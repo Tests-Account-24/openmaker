@@ -28,6 +28,25 @@ impl WorkerHost<'_> {
         })
     }
 
+    /// Before the file has a setup, both dialogs start with the layout's
+    /// page orientation, just as report_paper does.
+    pub(super) fn initial_setup(&mut self) -> HostResult<Settings> {
+        if let Some(settings) = self.page_setup() {
+            return Ok(settings);
+        }
+        let id = self
+            .s
+            .file
+            .window
+            .state
+            .layout
+            .ok_or(ErrorCode::RECORD_MISSING)?;
+        let document = self.render(id).ok_or(HostError::Unsupported)?;
+        PaperSettings::initial(&document.layout)
+            .map(Settings::new)
+            .map_err(|e| self.page_setup_error(e))
+    }
+
     fn page_setup_error(&mut self, message: String) -> HostError {
         note_failure(message);
         HostError::Error(ErrorCode(3))
@@ -72,22 +91,9 @@ impl WorkerHost<'_> {
         if restored.is_none() && call.step.has_flag(flag::NO_INTERACT) {
             return Ok(());
         }
-        let mut candidate = match restored.or_else(|| self.page_setup()) {
+        let mut candidate = match restored {
             Some(settings) => settings,
-            None => {
-                let id = self
-                    .s
-                    .file
-                    .window
-                    .state
-                    .layout
-                    .ok_or(ErrorCode::RECORD_MISSING)?;
-                let document = self.render(id).ok_or(HostError::Unsupported)?;
-                Settings::new(
-                    PaperSettings::initial(&document.layout)
-                        .map_err(|e| self.page_setup_error(e))?,
-                )
-            }
+            None => self.initial_setup()?,
         };
         let dialog = !call.step.has_flag(flag::NO_INTERACT);
         if dialog {

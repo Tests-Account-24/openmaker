@@ -1054,8 +1054,35 @@ matching `MMod` copies.
 
 [I] The last header word of `PrNm` appears to count the following
 Unicode scalars. The 46 in `M_PD` could count the byte order mark and
-text together. The other header fields, the final common word and Pro's
-handling of these steps at runtime are unmeasured.
+text together. The other header fields and the final common word remain
+unmeasured.
+
+**Paper after Print Setup.** [O] In FileMaker Pro 26.1.1 for macOS, a
+local script ran Print Setup with Restore and no dialog, then Print with
+Restore and the dialog. The macOS Print sheet's PDF > Save as PDF gave
+these page sizes in points without editing the paper controls. A and B
+are the two named settings above, A without the trailing mirror in
+`88` and B with it. A's `87` stores a 288 by 167 landscape sheet.
+B's stores portrait Letter.
+
+| Setup | Print key 88 | Print key 87 | PDF page |
+| --- | --- | --- | --- |
+| Letter portrait | A | A | 612 x 792 |
+| Letter landscape | A | A | 792 x 612 |
+| Letter landscape | B | B | 612 x 792 |
+| Letter landscape | Unnamed | Unnamed | 612 x 792 |
+| A4 landscape | A | A or B | 842 x 595 |
+| A4 landscape | B | A or B | 595 x 842 |
+
+For the A4 comparisons only the common format was stored on Print Setup.
+Save Records as PDF immediately after Print still gave 842 x 595.
+Changing only B's `com.apple.print.PrintSettings.PMOrientation` integer
+in `88` from 1 to 2, or renaming both occurrences of that key, still
+gave 595 x 842 from Print. [I] The named jobs followed the session
+sheet size. The direction differed with the settings in `88` even when
+the sheets in `87` were exchanged. [U] Which setting controls direction,
+the behavior without a preceding setup, other scales, printer availability
+and physical output. See [#1359](https://github.com/OpenMaker-Dev/openmaker/issues/1359).
 
 Which record FileMaker Pro reads when `Comm` and the macOS record
 disagree, and what it does with a value that holds only `Comm`, was

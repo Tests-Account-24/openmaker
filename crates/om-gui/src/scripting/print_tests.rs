@@ -53,9 +53,11 @@ fn answer(c: &mut Client, accepted: Option<Options>) -> std::thread::JoinHandle<
                     ctx: Default::default(),
                     request: Request::Answer {
                         prompt: id,
-                        answer: Answer::Print(
-                            accepted.map(|options| (options, crate::printing::Consent::None)),
-                        ),
+                        answer: Answer::Print(accepted.map(|options| crate::printing::Selection {
+                            options,
+                            paper: dialog.paper,
+                            consent: crate::printing::Consent::None,
+                        })),
                     },
                 })
                 .unwrap();
