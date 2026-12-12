@@ -289,7 +289,13 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   left as they are (unmeasured in Pro). Go to Object on a portal leaves no
   visible focus, where Pro focuses the portal as a whole ([#259](https://github.com/OpenMaker-Dev/openmaker/issues/259)).
 - Set Field fails on the rules checked at entry, only for fields validated
-  Always; typing into a global and Set Field By Name into one work.
+  Always. Typing into a global and Set Field By Name into one work.
+  Set Field By Name returns 102 without writing if its calculated target
+  flag is clear, even with a saved field-name formula
+  ([script-steps.md 5.1](re/script-steps.md#51-selected-schemas-in-prose)).
+  OpenMaker skips both formulas and applies the same refusal if an inline
+  field is present. These two details are unverified. Editing the target
+  formula sets or clears the flag. Editing only the value leaves it alone.
 - New Window opens an OS window with its own layout, found set, mode and
   record; Select Window and Close Window work by name.
 - New Window's Card style opens a card over its parent window's layout

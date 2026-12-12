@@ -366,8 +366,17 @@ value calculation slot 1, repetition calculation slot 2 (absent = 1) [O
 
 **Set Field (76).** Field in `mReserved`; value calculation slot 0;
 repetition calculation slot 1 when the target repetition is calculated [O
-name/value]. **Set Field By Name (147):** value slot 0, field-name
-calculation slot 1 with `kFieldSpecByCalc` [O].
+name/value].
+
+**Set Field By Name (147).** Value slot 0, field-name calculation slot 1
+with `kFieldSpecByCalc` [O]. On a local file in FileMaker Pro 26.1.1 for
+macOS, two scripts targeted the same stored Number field by name with
+both calculations present and no inline field. With flags `0x4000`
+(`kCalculation` alone), assigning 41.5 left the field at 33 and the
+record's modification timestamp unchanged. The next step saved
+`Get ( LastError )` as 102. With flags `0x8004000`, assigning 42.5
+saved 42.5 and returned 0 [O]. The effect of an inline field and whether
+either calculation runs with the bit clear are unmeasured.
 
 **Show Custom Dialog (87).** Title calculation slot 0, message slot 1;
 button labels text slots 0-2 (Default Button, Button 2, Button 3) with their
