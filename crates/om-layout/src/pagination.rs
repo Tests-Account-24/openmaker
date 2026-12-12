@@ -72,6 +72,9 @@ pub const DETAILS_BODY_FLAG: u64 = 0x400;
 // Its meaning is unknown. The paired PDFs in layout-model.md 4.3 agree
 // for whole parts, but differ for a body taller than the printable page.
 const PART_FLAG_80: u64 = 0x80;
+// Also observed alone on a body, with and without a visible group
+// heading. Neither bit changed the page breaks there (layout-model.md 4.3).
+const BODY_FLAG_8: u64 = 0x8;
 
 /// `LayoutDef.flags` bit `0x400`: Layout Setup > Printing's "Print in 2
 /// columns" is checked (layout-model.md 4.2, #925). The stored column count
@@ -184,12 +187,15 @@ pub fn paginate_with<E: From<String>>(
     // fit. A title header or footer can also leave less space on page one.
     let available = capacity(true).min(capacity(false));
     if layout.parts.iter().any(|p| {
-        p.flags == PART_FLAG_80
-            && matches!(p.kind(), PartKind::Body | PartKind::TrailingGrandSummary)
+        matches!(p.flags, PART_FLAG_80 | BODY_FLAG_8)
+            && matches!(
+                p.kind(),
+                PartKind::Body | PartKind::LeadingSubSummary | PartKind::TrailingGrandSummary
+            )
             && p.height > available
     }) {
         return Err(String::from(
-            "Part flag 0x80 requires the whole part to fit between the header and footer on both first and ordinary pages",
+            "A part with flag 0x80 or 0x8 that exceeds the space between the header and footer on the first or an ordinary page is unsupported",
         )
         .into());
     }
@@ -365,9 +371,12 @@ fn report_flow(
         let supported_flags = matches!(
             (p.kind(), p.flags),
             (_, 0)
-                | (PartKind::Body, DETAILS_BODY_FLAG)
+                | (PartKind::Body, DETAILS_BODY_FLAG | BODY_FLAG_8)
                 | (
-                    PartKind::Header | PartKind::Body | PartKind::TrailingGrandSummary,
+                    PartKind::Header
+                        | PartKind::Body
+                        | PartKind::LeadingSubSummary
+                        | PartKind::TrailingGrandSummary,
                     PART_FLAG_80
                 )
         );
@@ -792,7 +801,19 @@ mod tests {
         };
         // 720 printable points: the header, 11 bodies and one heading fill
         // page 2 exactly when the heading stays there.
-        let plan = paginate(&layout, 60, PageSize::default(), &[groups]).unwrap();
+        let groups = [groups];
+        let plan = paginate(&layout, 60, PageSize::default(), &groups).unwrap();
+        // Clearing these two flags kept the heading with its first row
+        // and did not repeat it on continuation pages (layout-model.md 4.3).
+        let mut flagged = layout.clone();
+        flagged.parts[1].flags = 0x80;
+        flagged.parts[2].flags = 0x8;
+        assert_eq!(
+            paginate(&flagged, 60, PageSize::default(), &groups).unwrap(),
+            plan
+        );
+        flagged.parts[2].flags |= 0x80;
+        assert!(paginate(&flagged, 60, PageSize::default(), &groups).is_err());
         let page = |n: usize| {
             plan.pages[n]
                 .iter()

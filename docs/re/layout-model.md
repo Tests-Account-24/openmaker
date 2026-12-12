@@ -467,6 +467,31 @@ page's last row takes the body's white fill. What happens with several nested
 leading sub-summaries, or a leading grand summary, is [U]. OpenMaker moves
 consecutive leading sub-summaries together with the record they head [I].
 
+**Leading sub-summary `0x80` and body `0x8`.** [O] In FileMaker Pro
+26.1.1 on macOS, a local report had a 75 pt header (`0x80`), a 38 pt
+leading sub-summary (`0x80`), a 22 pt body (`0x8`) and a 29 pt footer.
+The six records were sorted into groups of one, one, one and three.
+I saved PDFs of disposable copies with both the sub-summary and body
+flags retained, each cleared separately and both cleared. The header
+stayed the same. Within each of these three sets of four PDFs, the
+extracted text and the rendered image matched on every page:
+
+| Footer height | Sort includes the break field | Body rows per page |
+|---|---|---|
+| 29 pt | Yes | 6 |
+| 559 pt | Yes | 1, 1, 1, 2, 1 |
+| 559 pt | No, the break field was changed | 4, 2 |
+
+The taller footer left 100 pt between the header and footer. On each of
+the first three grouped pages, the next heading would fit in the last
+40 pt but moved to the next page with its first row. The last group
+continued on page five without repeating the heading. With the other
+break field no headings printed.
+
+[I] These bits alone do not change the placement of whole parts in
+this example. [U] Their meaning, effects on other styles, combinations
+with other bits, nested groups and oversized parts.
+
 **The printed page behind the parts.** [O] FileMaker Pro 26.0.3's PDFs of
 Task Details, Content Details and Content List show the order in which a page
 is painted ([#201](https://github.com/OpenMaker-Dev/openmaker/issues/201), 2026-11-13, read from the content streams):
