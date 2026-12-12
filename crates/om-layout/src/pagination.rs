@@ -791,17 +791,16 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        let groups = BreakGroups {
+        let groups = [BreakGroups {
             field: BreakField {
                 occurrence: 5,
                 field: 1,
             },
             depth: 0,
             groups: (0..60).map(|r| usize::from(r >= 22)).collect(),
-        };
+        }];
         // 720 printable points: the header, 11 bodies and one heading fill
         // page 2 exactly when the heading stays there.
-        let groups = [groups];
         let plan = paginate(&layout, 60, PageSize::default(), &groups).unwrap();
         // Clearing these two flags kept the heading with its first row
         // and did not repeat it on continuation pages (layout-model.md 4.3).
@@ -814,6 +813,15 @@ mod tests {
         );
         flagged.parts[2].flags |= 0x80;
         assert!(paginate(&flagged, 60, PageSize::default(), &groups).is_err());
+        // Even if measurement would shrink the body to fit.
+        flagged.parts[2].flags = 0x8;
+        flagged.parts[2].height = 700.0;
+        assert!(
+            paginate_with::<String>(&flagged, 60, PageSize::default(), &groups, |_, _, _| Ok(
+                1.0
+            ))
+            .is_err()
+        );
         let page = |n: usize| {
             plan.pages[n]
                 .iter()

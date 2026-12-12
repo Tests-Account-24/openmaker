@@ -99,10 +99,11 @@ Browse reads them. Refused with 3:
   Solid colors/borders, font size, regular, bold and italic faces (italic in
   Arial and Helvetica only), horizontal/vertical alignment,
   padding and measured line wrapping are supported. Header/footer/body backgrounds
-  use the layout style cascade. A body prints in its own style on every record:
-  where a body keeps "Use alternate row state" is not decoded (layout-model.md
-  4.3), so alternate row fills do not print. The two starter bodies read in
-  FileMaker, Task Details and Task List, have the option off. Fonts are
+  use the layout style cascade. A body prints in its normal style on
+  every record. FileMaker Pro uses the alternate fill on even rows when
+  body style property 616 is on (layout-model.md 4.3). OpenMaker still
+  omits it ([#1358](https://github.com/OpenMaker-Dev/openmaker/issues/1358)).
+  Fonts are
   covered in [report fonts](#report-fonts).
 - Calculations the report evaluates when a script prints it, with Save Records
   as PDF or Print (unstored calculation fields, hide conditions, conditional

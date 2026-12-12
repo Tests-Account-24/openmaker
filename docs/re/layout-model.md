@@ -428,7 +428,7 @@ bit means is [U]:
   store either checkbox as a plain bit, set or inverted [I]. Whether it takes
   part in their storage some other way is [U]; settling it needs a toggle
   experiment. Portals keep these two options in style properties 610
-  and 620 (5.3.2); whether bodies do too is [U].
+  and 620 (5.3.2). For printed bodies see property 616 below.
 - [O] Preview of Task Details with two records shows the same body fill on
   both pages ([#107](https://github.com/OpenMaker-Dev/openmaker/issues/107); compared by eye, not sampled). OpenMaker prints these
   bodies as it prints bodies without the bit.
@@ -471,8 +471,8 @@ consecutive leading sub-summaries together with the record they head [I].
 26.1.1 on macOS, a local report had a 75 pt header (`0x80`), a 38 pt
 leading sub-summary (`0x80`), a 22 pt body (`0x8`) and a 29 pt footer.
 The six records were sorted into groups of one, one, one and three.
-I saved PDFs of disposable copies with both the sub-summary and body
-flags retained, each cleared separately and both cleared. The header
+Save Records as PDF ran on disposable copies with both the sub-summary
+and body flags retained, each cleared separately and both cleared. The header
 stayed the same. Within each of these three sets of four PDFs, the
 extracted text and the rendered image matched on every page:
 
@@ -491,6 +491,18 @@ break field no headings printed.
 [I] These bits alone do not change the placement of whole parts in
 this example. [U] Their meaning, effects on other styles, combinations
 with other bits, nested groups and oversized parts.
+
+**Alternate body fill.** [O] In eight more PDFs of the grouped report,
+the body was white and the alternate body style (type 35) had an orange
+background (property 7). For each footer height, the four copies varied
+body flag `0x8` and local property 616 (`-fm-body-alt-background`, 6.5)
+independently. The property was on the normal body style (type 34).
+Both properties used component 1, state 1. With 616 set to 1, rows 2,
+4 and 6 printed orange whether the bit was set or clear. On five pages
+these were the sole row on page two, the first on page four and the
+continued row on page five. With 616 set to 0 all six rows stayed
+white. [U] Other alternate style properties, the active row and how
+the Part Setup checkboxes write these settings.
 
 **The printed page behind the parts.** [O] FileMaker Pro 26.0.3's PDFs of
 Task Details, Content Details and Content List show the order in which a page
@@ -3769,8 +3781,9 @@ Part Definition, on each part type selected (without saving), enables:
 Before each occurrence and after every N exclude each other: enabling one
 clears the other. N is 1 to 32,767: Pro refuses more with "The selected
 value must be in the range 1 to 32767, inclusively." The alternate and
-active row states are enabled for a body only; their storage is [U]
-(4.3). A trailing sub-summary was not selected.
+active row states are enabled for a body only. What these controls
+write is [U]. For the observed effect of property 616 on printed
+rows see 4.3. A trailing sub-summary was not selected.
 
 [U] Pro's untouched Contacts baseline and its Tasks twin hold a layout
 member key `[4, 5, L, 16]` = `00 00` that the starter copies OpenMaker
