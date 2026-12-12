@@ -1662,6 +1662,19 @@ field used [O for decoded ones, I otherwise].
 | 614 | -fm-borders-between-reps | bool | 621 | -fm-icon-padding | length |
 | | | | 625-627 | -fm-grid-width, -fm-grid-height, -fm-grid-content | |
 
+[O] In one third-party file 75 objects have zero decoded object rotation
+and a nonzero local property 613 on component 1, state 1. All 40 Text
+objects store 900, including a nine-character caption in a 16 by 54 pt
+frame. Of 33 buttons, 26 store 900 and seven store 2700. Both fields
+store 2700. None of these turns requires vertical Japanese text (612).
+
+[I] These values are tenths of a degree. Treat 900 as clockwise and
+2700 as counterclockwise about the saved frame's center, laying out the
+text before turning it. [Claris Help](https://help.claris.com/archive/help/12/fmp/en/html/edit_layout.10.49.html)
+describes clockwise quarter turns. The sign in storage, placement in
+FileMaker Pro 26 and precedence over a nonzero object rotation remain
+unmeasured.
+
 **Text margins, insets and a placed field's height.** An edit box's text
 component (61, component 3) can space its text with margins (105-108) or
 with insets (117-120, with position 121 absolute).

@@ -385,6 +385,28 @@ pub(super) fn button_group_document() -> RenderLayout {
             alpha: 1.0,
         },
     );
+    // Some vertical captions store their turn only in the local style.
+    let mut vertical = label(
+        31,
+        "Side label",
+        rect(482.0, 120.0, 16.0, 56.0),
+        10.0,
+        false,
+    );
+    vertical
+        .style
+        .as_mut()
+        .unwrap()
+        .local_styles
+        .as_mut()
+        .unwrap()
+        .components[0]
+        .properties
+        .push(Property {
+            id: 613,
+            int: Some(900),
+            ..Default::default()
+        });
     let layout = &mut document.layout;
     layout.name = "Buttons and groups".into();
     // The ordinary report's header and footer labels and its name field.
@@ -395,8 +417,8 @@ pub(super) fn button_group_document() -> RenderLayout {
     layout
         .objects
         .objects
-        .extend([group, backdrop, caption, button]);
-    layout.objects.root = vec![1, 2, 3, 20, 30, 9];
+        .extend([group, backdrop, caption, button, vertical]);
+    layout.objects.root = vec![1, 2, 3, 20, 30, 31, 9];
     document
 }
 
@@ -2169,6 +2191,33 @@ fn buttons_and_groups_print_and_other_containers_stay_refused() {
         })
     });
     assert!(ink, "the grouped caption is hidden under its backdrop");
+    // Quarter-turn the same text back to horizontal and compare the
+    // ink, including its reading direction, in the two frames.
+    let mut horizontal = layout.clone();
+    let side = horizontal
+        .objects
+        .objects
+        .iter_mut()
+        .find(|o| o.id == 31)
+        .unwrap();
+    side.bounds = Some(rect(462.0, 140.0, 56.0, 16.0));
+    side.style = Some(style(10.0, false, None));
+    let reference = raster(&render(&horizontal).unwrap().bytes, 0);
+    let mut dark = 0;
+    let mut matched = 0;
+    for y in 0..16 {
+        for x in 0..56 {
+            let p =
+                reference.get_pixel(margins.left as u32 + 462 + x, margins.top as u32 + 140 + y);
+            if p[0] < 100 {
+                dark += 1;
+                if pixel(497.0 - f64::from(y), 120.0 + f64::from(x))[0] < 160 {
+                    matched += 1;
+                }
+            }
+        }
+    }
+    assert!(dark > 20 && matched * 10 >= dark * 9, "{matched}/{dark}");
 
     let refuse = |layout: &Layout| render(layout).unwrap_err().message;
     let edited = |id: u64, change: &dyn Fn(&mut LayoutObject)| {
