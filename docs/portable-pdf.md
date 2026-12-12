@@ -747,8 +747,9 @@ out of the page entirely, including its frame, text and container data.
 Its space remains. Hide when printing still takes precedence.
 
 The flag and mode checks follow [layout-model.md](re/layout-model.md)
-5.5.2. Apply in Find mode has no effect here. The record context and
-spacing are inferred. Printed results have not been compared with Pro.
+5.5.2. Apply in Find mode has no effect here. The record context is
+inferred. Spacing was compared with FileMaker Pro in one trailing grand
+summary (layout-model.md 5.8) and is inferred elsewhere.
 
 Each hide condition reads a snapshot of the report's variables.
 Assignments within that evaluation stay local to it. This lets a

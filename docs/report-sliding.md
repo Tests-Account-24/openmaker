@@ -121,7 +121,9 @@ file is staged or job spooled. Preview shows the reason instead of a page.
   if every object set to slide is an unconditional Text object or line
   set to slide up only, without resizing the part. Nothing can shrink
   there to move the labels or lines. This matches the signature area
-  in layout-model.md 5.8 and is inferred for other summaries.
+  in [layout-model.md 5.8](re/layout-model.md#58-printing-and-sliding).
+  It is inferred for other trailing grand summaries, including labels
+  with merge fields and lines at other angles.
 - An object that slides (up or left) and overlaps another object in its
   part. Whether it would natively move over, under or out of the other
   object is unmeasured.

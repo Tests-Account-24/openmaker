@@ -1468,10 +1468,11 @@ Evidence:
   from a local file in FileMaker Pro 26.1.1 on macOS had the same 25
   rows and two pages. In the trailing grand summary, changing a rate
   from 1% to zero hid two fixed labels and two fixed fields. Two Text
-  objects and two horizontal lines below them had Slide up set, with
-  neither Slide left nor Also resize enclosing part. No field in that
-  part slid. The hidden text disappeared from the second PDF. At 900
-  by 1,164 pixels all differences on page two lay in the two affected
+  objects without merges and two horizontal lines below them had Slide
+  up based on all objects above, with neither Slide left nor Also resize
+  enclosing part. No field in that part slid. The hidden text disappeared
+  from the second PDF. At 900 by 1,164 pixels page one was identical
+  and all differences on page two lay in the two affected
   rows. The labels and lines below stayed in place. How hiding affects
   a part with sliding fields or part resizing is unmeasured.
 - **Unknown tolerances [U].** `GetSlideDV` compares edges with ±4-point
