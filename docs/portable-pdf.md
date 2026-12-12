@@ -143,13 +143,20 @@ Browse reads them. Refused with 3:
   their codes. Normal script alerts include the reason; error capture suppresses
   the alert as for other script steps.
 
+Two nonzero part flags print when set alone (layout-model.md 4.3).
+Body bit `0x400` occurs in the starter solutions' Details layouts.
+Bit `0x80` prints on a header, body or trailing grand summary. The body
+or summary must fit at its stored height between the regular header and
+footer, even if sliding would shrink it. The bit changed the page count
+of a tall body in FileMaker Pro. Keeping whole parts together with this
+bit matches the paired PDFs and is inferred for other files. Neither
+bit enables splitting.
+
 The supported slice refuses bodyless reports, responsive layouts, layouts set
 to print in columns (Layout Setup's "Print in 2 columns", bit `0x400` of the
 layout's flags; the column count and width FileMaker Pro keeps with it off
 print in one column, #925),
-nonzero part flags (except body bit `0x400`, which the starter solutions'
-Details layouts set and FileMaker prints without visible effect,
-layout-model.md 4.3),
+other part flags and combinations,
 malformed or unsupported sub-summary breaks and sorts, break
 keys on other parts, unknown part options or explicit part breaks,
 split/oversize parts, objects inside any container but a group, a portal or
