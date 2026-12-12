@@ -333,7 +333,8 @@ a custom value list in the file, in list order. The field and list must
 both be readable. Each portal row uses its own related record. As in
 Browse, a cross marks each choice equal to a whole line of the value,
 before applying any layout number format. An empty value leaves the boxes
-clear. Lines absent from the list add no item.
+clear. Lines absent from the list add no item. Whether FileMaker Pro
+prints such values is unverified.
 
 Preview and PDF share the positions, marker styles and labels. They use
 Browse's column layout and omit a label that does not fit beside its box.

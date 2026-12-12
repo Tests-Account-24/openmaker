@@ -2661,13 +2661,36 @@ fn checkbox_sets_print_the_list_and_mark_each_records_choices() {
             assert_eq!(page.get_pixel(x, y)[0] < 180, checked, "{label} row {i}");
         }
     }
-    // Printing is allowed, but the value list is not. Even unchecked
-    // labels would disclose its contents.
+    // Denying the field, limiting the records or denying the list must
+    // also guard a source that reads labels without reading field values.
     let mut access = super::print_tests::no_print_no_export();
     let om_data::host::security::SetAccess::Custom(rules) = &mut access else {
         unreachable!()
     };
+    use om_data::host::privilege_set::{AccessLevel, Allow};
     rules.prints = true;
+    rules.default.fields = AccessLevel::No;
+    let field = &layout.objects.objects[2];
+    let mut restricted = rows.0.clone();
+    restricted.authenticated_account.set_access =
+        Some(om_data::host::security::SetAccess::Custom(rules.clone()));
+    assert_eq!(
+        report::checkbox::values(&restricted, field)
+            .unwrap_err()
+            .code,
+        3
+    );
+    rules.default.fields = AccessLevel::ViewOnly;
+    rules.default.actions.view = Allow::Limited(Vec::new());
+    restricted.authenticated_account.set_access =
+        Some(om_data::host::security::SetAccess::Custom(rules.clone()));
+    assert_eq!(
+        report::checkbox::values(&restricted, field)
+            .unwrap_err()
+            .code,
+        3
+    );
+    rules.default.actions.view = Allow::Yes;
     rules.value_lists = Default::default();
     rows.0.authenticated_account.set_access = Some(access);
     assert_eq!(render(&layout, &mut rows).unwrap_err().code, 9);

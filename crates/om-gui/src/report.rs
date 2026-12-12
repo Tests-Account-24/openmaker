@@ -5257,7 +5257,7 @@ pub(crate) fn object_text(
             .field_id()
             .ok_or_else(|| ReportError::unsupported("A report field key is invalid"))?;
         if checkbox::is_set(object) {
-            checkbox::validate(schema, object, occurrence, id)?;
+            checkbox::validate(schema, object)?;
         }
         return piece_text(Piece::Field(FieldRef {
             occurrence,

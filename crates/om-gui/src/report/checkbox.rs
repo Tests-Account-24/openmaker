@@ -12,18 +12,16 @@ pub(crate) fn is_set(object: &LayoutObject) -> bool {
             .is_some_and(|f| f.display_type == 3)
 }
 
-pub(super) fn validate(
-    schema: &CalcSchema,
-    object: &LayoutObject,
-    occurrence: u64,
-    id: u64,
-) -> Result<(), ReportError> {
+pub(super) fn validate(schema: &CalcSchema, object: &LayoutObject) -> Result<(), ReportError> {
     let unsupported = || {
         ReportError::unsupported(
             "Only ordinary text and number checkbox sets with a custom value list can print",
         )
     };
     let field = object.field_obj.as_ref().ok_or_else(unsupported)?;
+    let spec = field.field_spec.as_ref().ok_or_else(unsupported)?;
+    let occurrence = om_layout::occurrence_id(spec.table_key).ok_or_else(unsupported)?;
+    let id = spec.field_id().ok_or_else(unsupported)?;
     let def = schema.field(occurrence, id).ok_or_else(unsupported)?;
     let table = schema.table_of(occurrence).ok_or_else(unsupported)?.id;
     if !matches!(
@@ -33,9 +31,7 @@ pub(super) fn validate(
         || field.flags & (om_data::choice::OTHER_ITEM | om_data::choice::EDIT_ITEM) != 0
         || def.repetitions != 1
         || field.num_of_reps != 1
-        || object
-            .field_spec()
-            .is_none_or(|spec| !(0..=1).contains(&spec.repetition))
+        || !(0..=1).contains(&spec.repetition)
         || schema.table_context(table).is_some()
     {
         return Err(unsupported());
@@ -57,6 +53,9 @@ pub(crate) fn values<'a>(
     schema: &'a CalcSchema,
     object: &LayoutObject,
 ) -> Result<Vec<&'a str>, ReportError> {
+    // A source measuring empty fields can read labels without ever
+    // reading the field through object_text. Check both privileges here.
+    validate(schema, object)?;
     let list = om_data::choice::value_list(schema, object).map_err(|e| ReportError {
         code: e.code().unwrap_or(3),
         message: e.message(),
