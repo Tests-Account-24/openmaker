@@ -1837,6 +1837,11 @@ walkthrough's Task Details, Assignee Details, Content Details and Content List
   Pro's flipped page space, has its text box at (51, 905)-(308, 924). That
   a label's overflowing text is cut at this clip, as a field's is, is [I]:
   no overflowing label was printed.
+  - [O] In a separate third-party layout, FileMaker Pro 26.1.1 on macOS
+    printed a 52 by 13 pt caption ("Accepted by") on one line. PDFKit
+    identified Optima-Regular at 9 pt in the saved PDF. The sum of the
+    glyph advances for that string in the installed face at 9 pt was
+    48.519 pt (Core Text). [U] How Pro substitutes a missing Optima face.
 - **Button labels.** [O] Three header buttons were measured: Task Details'
   `<<Task>>`, and Assignee Details' `<<First Name>>` and `<<Last Name>>`. Each is
   13-point and top-aligned (611 = 0), with no border width stored.
