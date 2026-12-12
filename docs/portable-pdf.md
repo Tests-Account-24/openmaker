@@ -163,8 +163,8 @@ label calculations, the hide conditions outside the scope of
 variables listed above, mixed rich text other than runs that differ only in color,
 unsupported character faces in the runs described below, italic text in a
 family other than Arial or Helvetica,
-colors outside 0-1, unsupported glyphs/shaping, text overflow in anything but a
-field that does not slide ([field text](#field-text)), and object/page overflow. Ordinary
+colors outside 0-1, unsupported glyphs/shaping, text overflow outside the
+[field text](#field-text) cases, and object/page overflow. Ordinary
 flat character and paragraph styles, including uniform paragraph leading, can
 be used. A text object's or button's character runs that differ in nothing but
 their color print each in its own: a run's color, else the object's text color,
@@ -382,8 +382,11 @@ With Liberation Sans ([report fonts](#report-fonts)) OpenMaker breaks the first
 line where Pro does, after "…review for". Lines Pro keeps in its text below the
 second are unmeasured.
 Text objects and button labels are cut the same way
-([where text sits](#where-text-sits)). A sliding field's text, and every other
-overflow, still refuse (error 3). A container's picture and file name keep
+([where text sits](#where-text-sits)). A field beside its
+[sliding caption](report-sliding.md#portable-model) also clips at its box.
+FileMaker kept a hidden fourth line in the measured PDF's text. OpenMaker
+omits lines starting below the box. Other fields that slide up still
+refuse overflow with error 3. A container's picture and file name keep
 their earlier insets: text margins do not move them.
 
 ## Where text sits

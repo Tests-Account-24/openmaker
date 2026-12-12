@@ -1467,6 +1467,34 @@ Evidence:
 - **Unknown tolerances [U].** `GetSlideDV` compares edges with ±4-point
   margins whose role is not decoded.
 
+**A label beside a shrinking field.** [O] In a local FileMaker Pro
+26.1.1 report on macOS, a 12 pt high label and a 33 pt high field began
+at the same height. The label's right edge extended 9 pt into the field.
+A horizontal rule began 1 pt below the field. All three slid up based
+on all objects above and resized the body. In PDFs saved with four field
+values the rule appeared at these distances from the top of the page
+(first dark row at four pixels per point):
+
+| Label height | Horizontal overlap | Empty | One line | Two lines | Four lines |
+|---|---|---|---|---|---|
+| 12 pt | 9 pt | 127 | 127 | 137 | 148 |
+| 12 pt | Edges touch | 127 | 127 | 137 | 148 |
+| 19 pt | 9 pt | 134 | 134 | 137 | 148 |
+
+[O] With four lines the PDF showed three. The rule stayed at the
+original bottom of the field plus 1 pt. The PDF still contained the
+fourth line as extractable text.
+
+[I] The rule keeps its gap below the lower printed edge of the pair.
+The label stays at its full height even when the field is empty.
+Different top edges, other slide options and larger groups are [U].
+
+[O] In a leading sub-summary with no sliding field, sliding labels
+overlapped a fixed rectangle and a sliding horizontal line. Clearing
+Slide up and Also resize on the labels and lines in a disposable copy
+left the rendered PDF page identical across four groups of six records
+in total. [I] Without any field to shrink, these objects stay in place.
+
 Buttons and groups [I]: no flag but Hide when printing (`0x200`) keeps any
 object from printing, so a button prints its appearance and a group its
 members. A group's members are positioned relative to the group's top-left

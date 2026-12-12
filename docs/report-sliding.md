@@ -51,6 +51,18 @@ summary) is laid out on its own:
   - with nothing above it, an object does not move;
   - *All objects above* keeps rows level across columns, while *Only
     objects directly above* lets each column close up on its own.
+- **A caption beside a field.** A shorter plain label can touch or extend
+  into the left of a taller field if both start at the same height, slide
+  up based on all objects above and resize the part. The field clips
+  overflowing text at its original height. When these two are the only
+  nearest neighbours above an object, it follows the lower printed edge
+  of the pair. An empty field still leaves the caption's height. The same
+  rule applies if the pair alone determines the part's bottom.
+  [FileMaker measurements](re/layout-model.md#58-printing-and-sliding)
+  cover a rule below one such pair and a 9 pt overlap or touching edges.
+  Other widths, followers and part resizing are inferred. Larger sets of
+  neighbours still use the least movement above. Font metrics can change
+  the resulting heights.
 - **No new overlaps.** An object never rises over an object above it that
   overlaps it horizontally. This clamp only matters when a neighbour is held
   by objects in another column.
@@ -116,9 +128,11 @@ file is staged or job spooled. Preview shows the reason instead of a page.
 - An object that slides (up or left) in a part that holds an object hidden
   when printing or one beyond the printable width: whether FileMaker lets it
   slide into the space of what is left out is unmeasured.
-- An object that slides (up or left) and overlaps another object in its
-  part. Whether it would natively move over, under or out of the other
-  object is unmeasured.
+- An object that slides and overlaps another object in its part, except
+  the caption and field above and overlaps among labels, lines and
+  rectangles when only sliding up and no field in the part can shrink.
+  These decorations stay in place. This is inferred from a leading
+  sub-summary with labels and lines over a fixed rectangle.
 - An object that would be cut off by its resized part. For example, a fixed
   object near the bottom of a part whose higher objects resize it. Set it to
   slide up and resize the part too.
@@ -190,6 +204,7 @@ Its tests are:
   without writes.
 - `sliding_refuses_unsupported_options_overlaps_and_cut_off_objects`:
   - the overlap clamp (a 60-point body);
+  - an overlapping caption beside an empty field and an overflowing one;
   - refusals of sliding left and up in one part, sliding beside a hidden
     object, overlap, cut-off and rotation;
   - header and footer objects set to slide up, one of them overlapping
