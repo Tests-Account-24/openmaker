@@ -138,7 +138,9 @@ pub struct HostMessage {
 pub enum RecordCreation {
     /// The window's ordinary New Record command or script step.
     NewRecord,
-    /// A duplicate, related row, preview, or other write.
+    /// The window's Duplicate Record command or script step.
+    DuplicateRecord,
+    /// A related row, preview, or other write.
     Other,
 }
 

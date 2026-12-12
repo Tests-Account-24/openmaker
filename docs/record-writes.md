@@ -866,15 +866,20 @@ keeps a nonempty global. Constants, replacing calculations and creation
 serials overwrite it, including on later creations. A creation serial
 also advances the stored next serial. The value goes to the session
 immediately and is absent from the new record's cells. Revert Record
-leaves the session value in place in OpenMaker. FileMaker's Revert
-behavior is unmeasured.
+leaves the session value in place. This was observed in FileMaker for a
+local Text constant and is inferred for the other modes.
 
-Hosted files, Duplicate Record, portal creation and routed writes still
-return error 3 when the global already holds a value. The hosted test
+Local Duplicate Record also replaces a nonempty global Text field with
+its Data constant when its option word is `0x00010004` and it has one
+repetition and no validation. Revert removes the duplicate and keeps the
+constant in the session. FileMaker persisted the global on close in this
+test. OpenMaker's local session values are in memory only.
+
+Other nonempty global auto-entries on Duplicate Record, hosted files,
+portal creation and routed writes still return error 3. The hosted test
 covered an empty global with constant auto-entry only. Import with
 auto-entry, new records from a preview and explicit script transactions
-remain unsupported for global auto-entry. OpenMaker keeps local globals
-in memory for the session. See the native
+remain unsupported for global auto-entry. See the native
 observations in [auto-entry.md](re/auto-entry.md#auto-entry-into-global-storage)
 and [#987](https://github.com/OpenMaker-Dev/openmaker/issues/987).
 

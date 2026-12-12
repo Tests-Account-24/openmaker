@@ -1148,8 +1148,21 @@ All steps returned 0 and the resulting globals survived a local reopen.
 Closed copies read back the serial's next-value member `0c` as `1`
 before creation, `2` after one creation, and `3` after two. The resulting
 records had no cell for the global field. This measures the counter
-persisted at close. The timing of the counter write before close and
-the result of reverting a newly created record were not measured.
+persisted at close. The timing of the counter write and the result of
+reverting a record with a global serial were not measured.
+
+[O] In FileMaker Pro 26.1.1 on macOS, a local single-repetition global
+Text field with options `0x00010004` and no validation held a value
+different from its Data constant. In separate disposable files, scripted
+Duplicate Record and New Record both replaced it with the exact constant
+(member `0d`, including literal quotes). The next step observed error 0,
+record open state 1 and three records instead of two. Commit and Revert
+both returned 0 and left the constant in place, with record open state 0
+and three or two records respectively. Records > Duplicate Record also
+applied the constant. After close, all five files held the constant at
+`[T, 08, F]`, no row held a cell for it and both source rows were unchanged.
+[U] Duplication with global calculations, serials or hosted files.
+[Comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1314).
 [O, closed-file readback](https://github.com/OpenMaker-Dev/openmaker/issues/987#issuecomment-7185027447).
 
 ### A global calculation discarding an Evaluate result
