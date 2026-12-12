@@ -873,7 +873,10 @@ Local Duplicate Record also replaces a nonempty global Text field with
 its Data constant when its option word is `0x00010004` and it has one
 repetition and no validation. Revert removes the duplicate and keeps the
 constant in the session. FileMaker persisted the global on close in this
-test. OpenMaker's local session values are in memory only.
+test. OpenMaker keeps the values
+[in memory only](https://github.com/OpenMaker-Dev/openmaker/issues/1005).
+On a duplicate, other empty globals can still receive calculated defaults
+or advance a serial. FileMaker's behavior in that combination is unmeasured.
 
 Other nonempty global auto-entries on Duplicate Record, hosted files,
 portal creation and routed writes still return error 3. The hosted test

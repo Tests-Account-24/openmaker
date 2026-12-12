@@ -4139,8 +4139,9 @@ fn new_record_auto_enters_the_session_globals() {
     assert!(
         matches!(values.get(CONSTANT, 1), Some(Value::Text(value)) if value.as_str() == "Changed")
     );
-    // A duplicate without a record session and a portal write held in
-    // one both keep all nonempty globals and the serial counter.
+    // The duplicate permits the constant but refuses the nonempty
+    // calculated global. Neither it nor a portal write may change any
+    // global or advance the serial counter on refusal.
     let duplicate = om_data::ScriptWrite {
         cells: [(NAME, Some("A note".into()))].into(),
         ..new.clone()
