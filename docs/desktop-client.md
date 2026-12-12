@@ -629,6 +629,11 @@ Slide panel contents use their own fill and border and clip their children
 to the contents frame.
 Browse shows no authoring part tabs or object kind captions.
 
+- A conditional format replaces text color, fill and point size only
+  for the options enabled in that rule. Otherwise the object's style or
+  an earlier matching rule supplies the value. Browse follows the flags
+  observed in [FileMaker PDF output](re/layout-model.md#67-cascade-how-local-overrides-combine-with-theme-styles).
+  Their effect in FileMaker Browse mode is inferred.
 - Browse draws a single opaque outer shadow behind the fill and border of
   an opaque, square, unrotated top-level rectangle. The offset and spread
   come from the stored style, with egui edge feathering approximating the

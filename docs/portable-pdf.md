@@ -777,10 +777,12 @@ shows them, record by record:
   part its group's first or last record), with the report's page number.
   `Self` is the field's value for a field, otherwise the object's printed
   text, and `LayoutObjectUUID` is the object's, as in Browse.
-- The formats whose condition holds lay their styles over the object's, in
-  stored order: fill, borders, and the text's font, size, color and weight,
-  which also replace a stored character style's, as Browse lays them. A
-  condition that gives an error or `?` holds, as in Browse.
+- Matching formats apply in stored order. A rule can keep a text color,
+  fill or point size even when that option is off. Only enabled options
+  replace those values from the object, a character style or an earlier
+  rule. Other properties, including borders, font family and weight, still
+  apply as stored. A condition that gives an error or `?` holds, as in
+  Browse.
 - Preview evaluates them with the window's calculations, PDF and Print with
   the script host's: the same formulas on the same records. `Get (
   WindowMode )` is 2 in Preview and 3 in PDF and Print output (Claris: 3
@@ -797,8 +799,11 @@ Refused (error 3, before any output file or print job):
 - what a condition makes unsupported elsewhere, such as italic text in a
   family other than Arial or Helvetica.
 
-That FileMaker Pro prints conditional formatting this way is inferred from
-the model and Browse; its printed output has not been compared.
+FileMaker Pro's saved PDFs showed which flags enable text color, fill
+and point size for a field with a formula condition
+([layout-model.md 6.7](re/layout-model.md#67-cascade-how-local-overrides-combine-with-theme-styles)).
+Other properties, predefined conditions, other object types and the
+behavior in Preview and Print are inferred.
 
 ## Web viewers
 

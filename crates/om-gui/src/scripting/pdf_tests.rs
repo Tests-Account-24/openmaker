@@ -1823,7 +1823,8 @@ pub(super) fn conditional_document() -> RenderLayout {
             UUID_FILL,
         ),
     ] {
-        let mut format = style(12.0, false, Some(fill));
+        // The rule stores 22 pt but only enables the fill and text color.
+        let mut format = style(22.0, false, Some(fill));
         format.local_styles.as_mut().unwrap().components[0]
             .properties
             .push(Property {
@@ -1840,6 +1841,7 @@ pub(super) fn conditional_document() -> RenderLayout {
         field.calcs.conditions.push(om_layout::ConditionalFormat {
             formula: Some(conditional_formula(source)),
             condition: om_layout::CfCondition {
+                flags: 0x07,
                 style: Some(format),
                 ..Default::default()
             },
@@ -1936,6 +1938,7 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
     assert_eq!(pages("Row 02 - café / record 2"), [0]);
     assert_eq!(pages("Label / calculated row context"), [1, 2]);
     assert_eq!(pages("Repeated footer"), [0, 2]);
+    assert!(!pdf.contains(" 22 Tf"), "the rule's stored size is off");
     let layout = &conditional_document().layout;
     let paper = om_layout::pagination::PageSize::for_layout(layout).unwrap();
     let plan = om_layout::pagination::paginate(layout, 9, paper, &[]).unwrap();
