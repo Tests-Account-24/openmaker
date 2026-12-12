@@ -701,3 +701,122 @@ fn a_read_only_file_exports_its_container_but_never_inserts() {
     drop(app);
     assert_eq!(digest(&file), before);
 }
+
+/// A script can address an existing row without a portal or related field
+/// on the layout. The two tables have separate libraries and the same field id.
+#[test]
+fn set_field_stores_decoded_data_on_the_first_related_record() {
+    use fixture::{NOTES, NOTES_OCCURRENCE, TASK};
+    let temporary = tempfile::tempdir().unwrap();
+    let file = temporary.path().join(fixture::FILE);
+    let assign = |name: &str| {
+        let mut step = ScriptStep::new(76);
+        step.set_field_spec(
+            0,
+            Some(FieldSpec::new(
+                StoredKey::from_id(NOTES_OCCURRENCE).unwrap(),
+                StoredKey::from_id(PHOTO).unwrap(),
+                0,
+            )),
+        );
+        step.set_calculation(
+            0,
+            Some(&calc(&format!(
+                "Base64Decode ( Base64Encode ( Tasks::Photo ) ; \"{name}\" )"
+            ))),
+        );
+        step
+    };
+    let mut revert = ScriptStep::new(51);
+    revert.flags |= om_scripts::flag::NO_INTERACT;
+    let script = fixture::script(
+        1,
+        "Attach",
+        vec![
+            fixture::on(86, true),
+            fixture::go_to_record(2),
+            assign("missing.png"),
+            fixture::set_variable("$missing", "Get ( LastError )"),
+            fixture::go_to_record(1),
+            assign("cancel.png"),
+            revert,
+            assign("replace.png"),
+            assign("saved.png"),
+            fixture::set_variable("$set", "Get ( LastError )"),
+            ScriptStep::new(75),
+            show("\"result \" & $missing & \":\" & $set & \":\" & Get ( LastError )"),
+        ],
+    );
+    let denied = fixture::script(
+        2,
+        "Try attachment",
+        vec![
+            fixture::on(86, true),
+            assign("denied.png"),
+            show("\"refused \" & Get ( LastError )"),
+        ],
+    );
+    let table = uint_segment(NOTES);
+    let root = tree(&[script, denied], |root| {
+        fixture::add_local_accounts(root);
+        fixture::add_calculated(root);
+        fixture::add_field(root, NOTES, PHOTO, "Picture", 1, 6, 0, 0, 0);
+        let mut ids = om_hbam::RidList::new();
+        for id in 1..=3 {
+            ids.insert(id);
+            if id > 1 {
+                root.put(
+                    &[&table, &[5], &serial::encode(id), &uint_segment(TASK)],
+                    om_scripts::text_node(&[], "Write tests"),
+                );
+            }
+        }
+        root.put(&[&table, &[0x0d]], ids.to_node(Vec::new()));
+        root.put(&[&table, &[0]], OwnedNode::leaf(Vec::new(), vec![1, 3]));
+    });
+    fixture::write_tree(&file, &root);
+    let mut app = local_app();
+    open_local(&mut app, &file);
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Attach");
+    common::wait_for_label(&mut app, "result 101:0:0");
+    common::click(&mut app, "OK");
+    settle(&mut app);
+    assert_eq!(photo_shows(&app), "photo2.png");
+    drop(app);
+
+    let reopened = HbamFile::open(&file).unwrap();
+    let notes = reopened.records(NOTES).unwrap();
+    let photos: Vec<_> = notes
+        .iter()
+        .filter_map(|row| Some((row.id, row.text(PHOTO)?.unwrap())))
+        .collect();
+    assert_eq!(photos.len(), 1);
+    assert_eq!(photos[0].0, 2);
+    let key = om_data::containers::reference(&photos[0].1).unwrap();
+    let root = reopened.key_tree().unwrap().root.to_owned_node();
+    let members = root.at(&[&table, &[0x1f], &[5]]).unwrap();
+    assert_eq!(members.children.len(), 1, "no reverted or replaced member");
+    let member = members.child(&key).unwrap();
+    assert_eq!(
+        member.child(&[0x12]).unwrap().value.as_deref(),
+        Some(1u32.to_be_bytes().as_slice())
+    );
+    let stored = om_data::containers::read(member).unwrap();
+    assert!(stored.intact);
+    assert_eq!(stored.data.text.as_str(), "saved.png");
+    assert_eq!(stored.data.stored_data(), fixture::png());
+
+    // A second link makes the local file read-only. Refuse before upload.
+    std::fs::hard_link(&file, temporary.path().join("alias.fmp12")).unwrap();
+    let before = digest(&file);
+    let mut app = local_app();
+    open_local(&mut app, &file);
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Try attachment");
+    common::wait_for_label(&mut app, "refused 6");
+    common::click(&mut app, "OK");
+    settle(&mut app);
+    drop(app);
+    assert_eq!(digest(&file), before);
+}
