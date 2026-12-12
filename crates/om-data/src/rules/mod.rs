@@ -1538,7 +1538,7 @@ fn lookup_matches(
             && right.options == 0x8008_0020
             && right.formula.as_deref().is_some_and(literal_one);
         if !constant_numbers {
-            return Err("Unsupported match fields or index options for a Text-to-Date lookup.");
+            return Err("unsupported match fields or index options for a Text-to-Date lookup.");
         }
         return Ok((vec![key.left], true));
     }
@@ -13448,21 +13448,16 @@ mod tests {
                 right: 1,
             }],
         ));
-        // A's field 1 the key, then one lookup field per (type, copied).
-        let plan_for = |lookups: &[(DataType, u8)], local, date_dependency: bool| {
+        // A's field 1 the key, then one lookup field per (type, copied, options).
+        let plan_for = |lookups: &[(DataType, u8, u32)], local, date_dependency: bool| {
             let mut fields = vec![field(1, FieldKind::Normal, DataType::Text, 0, 0, 0)];
             let leaves: Vec<(u64, Vec<u8>)> = lookups
                 .iter()
                 .enumerate()
-                .map(|(i, (data_type, copied))| {
+                .map(|(i, &(data_type, copied, options))| {
                     let id = 2 + i as u64;
-                    let options = if (*data_type, *copied) == (DataType::Date, 3) {
-                        0x8000_0400
-                    } else {
-                        0x400
-                    };
-                    fields.push(field(id, FieldKind::Normal, *data_type, 0, options, 0));
-                    (id, lookup(*copied))
+                    fields.push(field(id, FieldKind::Normal, data_type, 0, options, 0));
+                    (id, lookup(copied))
                 })
                 .collect();
             let paths: Vec<Vec<Vec<u8>>> = leaves
@@ -13532,10 +13527,10 @@ mod tests {
         };
         let plan = plan_for(
             &[
-                (DataType::Number, 2),
-                (DataType::Number, 3),
-                (DataType::Text, 4),
-                (DataType::Date, 4),
+                (DataType::Number, 2, 0x400),
+                (DataType::Number, 3, 0x400),
+                (DataType::Text, 4, 0x400),
+                (DataType::Date, 4, 0x400),
             ],
             false,
             false,
@@ -13574,10 +13569,15 @@ mod tests {
             refused.message
         );
         // A time field, and hosted text into a date field: read-only.
-        for lookups in [[(DataType::Time, 4)], [(DataType::Date, 3)]] {
+        for lookups in [
+            [(DataType::Time, 4, 0x400)],
+            [(DataType::Date, 3, 0x8000_0400)],
+        ] {
             assert!(plan_for(&lookups, false, false).is_err(), "{lookups:?}");
         }
-        let plan = plan_for(&[(DataType::Date, 3)], true, false).unwrap();
+        // An unindexed Date remains unsupported with plain Text keys.
+        assert!(plan_for(&[(DataType::Date, 3, 0x400)], true, false).is_err());
+        let plan = plan_for(&[(DataType::Date, 3, 0x8000_0400)], true, false).unwrap();
         for (input, expected) in [
             ("2/3/24", Some("2/3/2024")),
             ("3/14/2025", Some("3/14/2025")),
@@ -13610,7 +13610,7 @@ mod tests {
                 "{input:?}"
             );
         }
-        let plan = plan_for(&[(DataType::Date, 3)], true, true).unwrap();
+        let plan = plan_for(&[(DataType::Date, 3, 0x8000_0400)], true, true).unwrap();
         let refusal = read(&plan, &source("", "not-a-date")).unwrap_err();
         assert_eq!(refusal.code, Some(error::UNAVAILABLE));
         assert!(refusal

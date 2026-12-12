@@ -2046,7 +2046,7 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   text reads as text in calculations where FileMaker reads an invalid
   date (`+ 1` gives 1/1/0001). Lookups of times and timestamps and of
   numbers into a date field keep the table read-only. Text into Date
-  also keeps it read-only outside the local case below ([#235](https://github.com/OpenMaker-Dev/openmaker/issues/235),
+  also keeps it read-only outside the local cases below ([#235](https://github.com/OpenMaker-Dev/openmaker/issues/235),
   [#236](https://github.com/OpenMaker-Dev/openmaker/issues/236));
 - a local English MDY, value-indexed Date field (`0x80000400`, no
   validation, one repetition) copying plain Text through one unsorted
@@ -2070,7 +2070,8 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   used an indexed Date (`0x80000400`). OpenMaker infers the same copy
   for an unindexed Date (`0x400`) with these keys and writes no Date
   index for it. Relookup Field Contents still refuses a calculation
-  target with 201, even though FileMaker Pro refreshed these copies;
+  target with 201, even though FileMaker Pro refreshed these copies
+  ([#1315](https://github.com/OpenMaker-Dev/openmaker/issues/1315));
 - for other lookups, a field of another table of the same file through
   one relationship with only `=` predicates on stored Text match fields,
   unsorted or sorted only by the related table's own data fields and stored
