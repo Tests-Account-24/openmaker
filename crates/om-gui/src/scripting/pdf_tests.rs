@@ -752,7 +752,24 @@ fn title_grand_pdf_and_fake_print_share_complete_report_and_physical_page_contex
     {
         let mut server = c.server.lock().unwrap();
         server.report_grands = true;
-        server.refresh_render = Some(title_grand_document());
+        let mut doc = title_grand_document();
+        // A fixed label hides above a label set to slide up. No field
+        // in the trailing grand summary can shrink (layout-model.md 5.8).
+        let mut hidden = label(
+            31,
+            "Hidden rate",
+            rect(12.0, 510.0, 200.0, 20.0),
+            12.0,
+            false,
+        );
+        hidden.flags |= 0x4;
+        hidden.calcs.hide = Some(conditional_formula("1"));
+        let mut signature = label(32, "Signature", rect(12.0, 540.0, 200.0, 20.0), 12.0, false);
+        signature.flags |= om_layout::sliding::UP;
+        let objects = &mut doc.layout.objects;
+        objects.root.extend([hidden.id, signature.id]);
+        objects.objects.extend([hidden, signature]);
+        server.refresh_render = Some(doc);
     }
     let fake = Arc::new(crate::printing::tests::Fake::default());
     c.session.set_print_dispatcher(fake.clone());
@@ -769,6 +786,12 @@ fn title_grand_pdf_and_fake_print_share_complete_report_and_physical_page_contex
     assert_eq!(jobs[0].bytes, saved);
     assert!(!jobs[0].path.exists());
     let text = String::from_utf8_lossy(&saved);
+    assert!(text_origins(&text, 4, "Hidden rate").is_empty());
+    let signature = text_origins(&text, 4, "Signature");
+    let total = text_origins(&text, 4, "Trailing total 5625");
+    assert_eq!(signature.len(), 1);
+    assert_eq!(signature[0].0, 3);
+    assert!((total[0].2 - signature[0].2 - (540.0 - 368.0)).abs() < 0.01);
     assert!(text.contains("/Count 4"));
     assert!(text.contains("/MediaBox [0 0 612 792]"));
     let font =

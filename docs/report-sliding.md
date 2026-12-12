@@ -116,6 +116,12 @@ file is staged or job spooled. Preview shows the reason instead of a page.
 - An object that slides (up or left) in a part that holds an object hidden
   when printing or one beyond the printable width: whether FileMaker lets it
   slide into the space of what is left out is unmeasured.
+- A part with both a hide condition and sliding, with one exception.
+  A trailing grand summary may have fixed objects hidden by a condition
+  if every object set to slide is an unconditional Text object or line
+  set to slide up only, without resizing the part. Nothing can shrink
+  there to move the labels or lines. This matches the signature area
+  in layout-model.md 5.8 and is inferred for other summaries.
 - An object that slides (up or left) and overlaps another object in its
   part. Whether it would natively move over, under or out of the other
   object is unmeasured.
@@ -123,7 +129,7 @@ file is staged or job spooled. Preview shows the reason instead of a page.
   object near the bottom of a part whose higher objects resize it. Set it to
   slide up and resize the part too.
 - Everything the ordinary report contract still refuses
-  ([portable PDF](portable-pdf.md)): rotation, hide and label
+  ([portable PDF](portable-pdf.md)): rotation, unsupported hide and label
   calculations, repeating fields and so on. A fixed field's overflowing
   text and a left-sliding field's vertical overflow print cut. Groups,
   portals and conditionally formatted objects print only when they do

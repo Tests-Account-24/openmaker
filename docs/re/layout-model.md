@@ -1464,6 +1464,16 @@ Evidence:
 - **The resize option accumulates.** `SlideDeltaCalculator::GetSlideDV`
   (0x6c349c) adds to a separate running total the shrink of items carrying
   the `0x4` (resize) bit.
+- **Fixed objects hidden above a signature area [O].** Two PDFs saved
+  from a local file in FileMaker Pro 26.1.1 on macOS had the same 25
+  rows and two pages. In the trailing grand summary, changing a rate
+  from 1% to zero hid two fixed labels and two fixed fields. Two Text
+  objects and two horizontal lines below them had Slide up set, with
+  neither Slide left nor Also resize enclosing part. No field in that
+  part slid. The hidden text disappeared from the second PDF. At 900
+  by 1,164 pixels all differences on page two lay in the two affected
+  rows. The labels and lines below stayed in place. How hiding affects
+  a part with sliding fields or part resizing is unmeasured.
 - **Unknown tolerances [U].** `GetSlideDV` compares edges with ±4-point
   margins whose role is not decoded.
 

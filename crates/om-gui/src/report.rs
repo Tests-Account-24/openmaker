@@ -2224,11 +2224,26 @@ fn walk_report_objects<'a>(
         .filter(|o| o.flags & sliding::NON_PRINTING != 0)
         .filter_map(part_of)
         .collect();
-    let conditional: BTreeSet<usize> = objects
+    let mut conditional: BTreeSet<usize> = objects
         .iter()
         .filter(|(object, _, _)| object.calcs.hide.is_some())
         .map(|(_, _, part)| *part)
         .collect();
+    // With only unconditional labels and lines set to slide up, there
+    // is no sliding field to shrink and start a movement. The signature
+    // area stays put with either visibility result (layout-model.md 5.8).
+    conditional.retain(|&part| {
+        layout.parts[part].kind() != PartKind::TrailingGrandSummary
+            || objects.iter().any(|(o, _, p)| {
+                *p == part
+                    && (o.flags & sliding::LEFT != 0
+                        || o.slide_up().is_some_and(|slide| {
+                            slide.resize_part
+                                || o.calcs.hide.is_some()
+                                || !matches!(o.kind(), ObjectKind::Text | ObjectKind::Line)
+                        }))
+            })
+    });
     for (parts, what) in [
         (&beyond, "objects beyond the printable width"),
         (&hidden, "objects hidden when printing"),
