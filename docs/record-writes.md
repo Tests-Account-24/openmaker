@@ -56,7 +56,15 @@ FileMaker Pro's order:
   disconnects.
 - An edit is refused when the record's modification count, from the lock
   and from the stored `fc`, differs from the count read when the record was
-  displayed: another client changed it.
+  displayed. In a desktop script, a successful single-file record session
+  advances the current record's version to the count verified on readback
+  for that table and record. This lets a second Set Field after Commit
+  Records edit the same record. A refresh, a write to a different record,
+  a no-change save and a failed commit cannot advance it. The same rule
+  has not been implemented for a commit spanning files or a script's
+  explicit transaction. This is OpenMaker's conflict handling. The exact
+  sequence has not been compared with FileMaker Pro
+  ([#1284](https://github.com/OpenMaker-Dev/openmaker/issues/1284)).
 - op70's reply carries no commit status (3.4); OpenMaker Server fails an
   op70 it could not save instead
   ([below](#a-commit-openmaker-server-cannot-save)). After every write the
