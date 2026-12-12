@@ -4388,11 +4388,13 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
             _: ContentContext,
         ) -> Result<Option<Arc<StoredContainer>>, ReportError> {
             let (name, kind, data) = match object.id {
-                // 40 x 20: its left half red, its right half blue.
+                // 40 x 20: red and blue halves, top left marked green.
                 40 | 44 => {
                     let mut png = std::io::Cursor::new(Vec::new());
-                    image::RgbaImage::from_fn(40, 20, |x, _| {
-                        image::Rgba(if x < 20 {
+                    image::RgbaImage::from_fn(40, 20, |x, y| {
+                        image::Rgba(if x < 20 && y < 6 {
+                            [0, 255, 0, 255]
+                        } else if x < 20 {
                             [255, 0, 0, 255]
                         } else {
                             [0, 0, 255, 255]
@@ -4537,6 +4539,7 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
     assert!((turned.width() - frame.height() / 2.0).abs() < 0.01);
     let center = (frame.left + frame.right) / 2.0;
     assert!((turned.left + turned.width() / 2.0 - center).abs() < 0.01);
+    assert_eq!(at(turned.right - 5.0, frame.top + 10.0), [0, 255, 0, 255]);
     assert_eq!(at(center, frame.top + 10.0), [255, 0, 0, 255]);
     assert_eq!(at(center, frame.bottom - 10.0), [0, 0, 255, 255]);
     // The rest of the frame stays the field's own.

@@ -625,12 +625,12 @@ and resampling. An empty field stays empty. A turned field containing
 a file without a picture or an undecodable picture refuses output.
 
 FileMaker Pro 26.1.1 printed a PNG in this direction (layout-model.md
-6.5). The picture was smaller because of
+6.5). Both pictures were smaller in FileMaker than in OpenMaker because of
 [the content inset](https://github.com/OpenMaker-Dev/openmaker/issues/1347).
 Other image formats, EXIF with a turn and the orientation of the frame
 decorations are inferred. Browse and Layout still draw fields upright.
-In an upright field a GIF prints its first frame. PDFs without a stored
-preview, movies and sounds print as files.
+A GIF prints its first frame in either orientation. In upright fields,
+PDFs without a stored preview, movies and sounds print as files.
 
 ## Buttons and groups
 
