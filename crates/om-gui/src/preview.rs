@@ -440,6 +440,10 @@ pub(crate) fn paint(
         let painter = painter.with_clip_rect(rect(&part.bounds).intersect(ui.clip_rect()));
         box_style(&painter, rect(&part.bounds), &part.style, 0.0, scale);
         for object in &part.objects {
+            let painter = match &object.row_clip {
+                Some(clip) => painter.with_clip_rect(rect(clip)),
+                None => painter.clone(),
+            };
             let r = rect(&object.bounds);
             match object.kind {
                 ObjectKind::Line => {
