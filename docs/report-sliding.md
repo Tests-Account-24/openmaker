@@ -51,16 +51,19 @@ summary) is laid out on its own:
   - with nothing above it, an object does not move;
   - *All objects above* keeps rows level across columns, while *Only
     objects directly above* lets each column close up on its own.
-- **A caption beside a field.** A shorter plain label can touch or extend
-  into the left of a taller field if both start at the same height, slide
-  up based on all objects above and resize the part. The field clips
+- **A caption beside a field.** A shorter plain label on the left of a
+  taller field can start level with it or up to 5 pt lower and must end
+  above its bottom. Both slide up based on all objects above and resize
+  the part. The gap can range from a 9 pt overlap to 10 pt of space.
+  OpenMaker uses the range tested in
+  [FileMaker](re/layout-model.md#58-printing-and-sliding). FileMaker's
+  actual thresholds are unknown. The field clips
   overflowing text at its original height. When these two are the only
   nearest neighbours above an object, it follows the lower printed edge
   of the pair. An empty field still leaves the caption's height. The same
   rule applies if the pair alone determines the part's bottom.
-  [FileMaker measurements](re/layout-model.md#58-printing-and-sliding)
-  cover a rule below one such pair and a 9 pt overlap or touching edges.
-  Other widths, followers and part resizing are inferred. Larger sets of
+  Measurements cover a horizontal rule below one pair. Intermediate
+  spacings, other followers and part resizing are inferred. Larger sets of
   neighbours still use the least movement above. Font metrics can change
   the resulting heights.
 - **No new overlaps.** An object never rises over an object above it that
@@ -129,10 +132,11 @@ file is staged or job spooled. Preview shows the reason instead of a page.
   when printing or one beyond the printable width: whether FileMaker lets it
   slide into the space of what is left out is unmeasured.
 - An object that slides and overlaps another object in its part, except
-  the caption and field above and overlaps among labels, lines and
-  rectangles when only sliding up and no field in the part can shrink.
-  These decorations stay in place. This is inferred from a leading
-  sub-summary with labels and lines over a fixed rectangle.
+  the caption and field above and overlaps among plain labels, lines and
+  rectangles or fixed fields when only sliding up and no field in the
+  part can shrink. These objects stay in place. This is inferred from a
+  leading sub-summary with labels and lines over a fixed rectangle and
+  a line across a fixed field.
 - An object that would be cut off by its resized part. For example, a fixed
   object near the bottom of a part whose higher objects resize it. Set it to
   slide up and resize the part too.
@@ -169,7 +173,7 @@ file is staged or job spooled. Preview shows the reason instead of a page.
 - Repeating-field repetitions, portal row omission, panel controls,
   merge-field line collapse and part page breaks are not implemented.
 
-Native parity is **unmeasured**: no FileMaker output was compared. The
+Native observations cover the caption and stationary summary above. The
 "nearest objects" reading of *All objects above* and *Only objects directly
 above*, the clamp, the shrinking of borders and fill, and the refusals are
 OpenMaker's interpretation of the evidence above.

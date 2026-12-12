@@ -1551,6 +1551,21 @@ fn sliding_refuses_unsupported_options_overlaps_and_cut_off_objects() {
     assert_eq!(plan.pages[0][2].height, 140.0);
     find(&mut row, 60).flags |= om_layout::sliding::DIRECTLY_ABOVE;
     assert!(refuse(&row).contains("overlap"));
+    // Without a shrinking field, even a line through the field stays put.
+    find(&mut row, 61).flags = 0;
+    find(&mut row, 58).bounds = Some(rect(8.0, 128.0, 502.0, 0.0));
+    let printed = |layout: &Layout| {
+        crate::report::render_pdf(layout, 1, paper.clone(), &[], |o, _| {
+            Ok(o.text.clone().unwrap_or_else(|| "Fixed".to_owned()))
+        })
+        .unwrap()
+        .bytes
+    };
+    let stationary = printed(&row);
+    for o in &mut row.objects.objects {
+        o.flags &= !(om_layout::sliding::UP | om_layout::sliding::RESIZE_PART);
+    }
+    assert_eq!(stationary, printed(&row));
     for (change, reason) in [
         (
             &(|l: &mut Layout| find(l, 53).flags |= om_layout::sliding::LEFT)

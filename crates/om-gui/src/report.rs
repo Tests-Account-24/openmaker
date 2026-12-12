@@ -2269,18 +2269,18 @@ fn walk_report_objects<'a>(
         }
     }
     // Without a shrinking field, slide-up labels and lines have no space
-    // to close up. A backdrop or another caption can share their bounds
+    // to close up. A backdrop, caption or fixed field can share their bounds
     // (layout-model.md 5.8). Sliding left has its own movement rules.
     let shrinking: BTreeSet<_> = objects
         .iter()
         .filter(|(o, _, p)| o.kind() == ObjectKind::Field && slide_in_part(layout, o, *p).is_some())
         .map(|(_, _, p)| *p)
         .collect();
-    let decoration = |o: &LayoutObject| {
+    let stationary = |o: &LayoutObject| {
         matches!(
             o.kind(),
-            ObjectKind::Text | ObjectKind::Line | ObjectKind::Rectangle
-        )
+            ObjectKind::Line | ObjectKind::Rectangle | ObjectKind::Field
+        ) || plain_caption(o)
     };
     for (i, (a, ra, pa)) in objects.iter().enumerate() {
         for (b, rb, pb) in &objects[i + 1..] {
@@ -2293,7 +2293,7 @@ fn walk_report_objects<'a>(
                 && rb.top < ra.bottom - SLIDE_EPSILON
             {
                 if way == Some("up")
-                    && ((!shrinking.contains(pa) && decoration(a) && decoration(b))
+                    && ((!shrinking.contains(pa) && stationary(a) && stationary(b))
                         || caption_row(a, ra, b, rb))
                 {
                     continue;
@@ -3028,27 +3028,37 @@ fn alignment_flags(layout: &Layout, object: &LayoutObject) -> u64 {
 /// Tolerance, in points, for touching edges of sliding objects.
 const SLIDE_EPSILON: f64 = 0.01;
 
-/// A shorter label to the left of a field, touching or extending into
-/// its frame. Both follow the same objects above (layout-model.md 5.8).
+/// Empty merge lines might change the height of a sliding label.
+fn plain_caption(object: &LayoutObject) -> bool {
+    object.kind() == ObjectKind::Text
+        && object
+            .text_runs
+            .iter()
+            .all(|r| matches!(r, om_layout::TextRun::Literal(_)))
+        && !object
+            .text
+            .as_deref()
+            .is_some_and(|text| text.contains("{{"))
+}
+
+/// A shorter label to the left of a field. Limit the gaps and offsets to
+/// the range probed in layout-model.md 5.8, not a native tolerance.
 fn caption_row(a: &LayoutObject, ra: &Rect, b: &LayoutObject, rb: &Rect) -> bool {
     let (label, left, field, right) = match (a.kind(), b.kind()) {
         (ObjectKind::Text, ObjectKind::Field) => (a, ra, b, rb),
         (ObjectKind::Field, ObjectKind::Text) => (b, rb, a, ra),
         _ => return false,
     };
-    left.top == right.top
+    (0.0..=5.0).contains(&(left.top - right.top))
         && left.bottom < right.bottom
         && left.left < right.left
-        && left.right >= right.left
+        && (-10.0..=9.0).contains(&(left.right - right.left))
         && left.right < right.right
         && label
             .slide_up()
             .is_some_and(|s| s.resize_part && !s.directly_above)
         && label.slide_up() == field.slide_up()
-        && label
-            .text_runs
-            .iter()
-            .all(|r| matches!(r, om_layout::TextRun::Literal(_)))
+        && plain_caption(label)
 }
 
 /// Parts that can shrink and whose objects can slide. Claris: "Headers,

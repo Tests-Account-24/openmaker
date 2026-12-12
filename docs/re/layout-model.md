@@ -1472,7 +1472,7 @@ Evidence:
 at the same height. The label's right edge extended 9 pt into the field.
 A horizontal rule began 1 pt below the field. All three slid up based
 on all objects above and resized the body. In PDFs saved with four field
-values the rule appeared at these distances from the top of the page
+values the rule appeared at these distances in points from the top of the page
 (first dark row at four pixels per point):
 
 | Label height | Horizontal overlap | Empty | One line | Two lines | Four lines |
@@ -1481,19 +1481,25 @@ values the rule appeared at these distances from the top of the page
 | 12 pt | Edges touch | 127 | 127 | 137 | 148 |
 | 19 pt | 9 pt | 134 | 134 | 137 | 148 |
 
+[O] Shortening the 12 pt high label to leave a 1 or 10 pt gap between
+the frames left all four rule positions unchanged. Moving the original
+label down 1 or 5 pt moved the rule down by the same amount for empty
+and one-line values. The two longer values kept their positions.
+
 [O] With four lines the PDF showed three. The rule stayed at the
 original bottom of the field plus 1 pt. The PDF still contained the
 fourth line as extractable text.
 
 [I] The rule keeps its gap below the lower printed edge of the pair.
 The label stays at its full height even when the field is empty.
-Different top edges, other slide options and larger groups are [U].
+The limits of the spacing, other slide options and larger groups are [U].
 
 [O] In a leading sub-summary with no sliding field, sliding labels
-overlapped a fixed rectangle and a sliding horizontal line. Clearing
+overlapped a fixed rectangle and a sliding horizontal line. A second
+sliding line crossed a fixed field 1 pt above its bottom. Clearing
 Slide up and Also resize on the labels and lines in a disposable copy
-left the rendered PDF page identical across four groups of six records
-in total. [I] Without any field to shrink, these objects stay in place.
+left the rendered PDF page identical for six records in four groups.
+[I] Without any field to shrink, these objects stay in place.
 
 Buttons and groups [I]: no flag but Hide when printing (`0x200`) keeps any
 object from printing, so a button prints its appearance and a group its
