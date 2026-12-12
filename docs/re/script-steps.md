@@ -1082,7 +1082,7 @@ gave 595 x 842 from Print. [I] The named jobs followed the session
 sheet size. The direction differed with the settings in `88` even when
 the sheets in `87` were exchanged. [U] Which setting controls direction,
 the behavior without a preceding setup, other scales, printer availability
-and physical output. See [#1359](https://github.com/OpenMaker-Dev/openmaker/issues/1359).
+and physical output. See [#1361](https://github.com/OpenMaker-Dev/openmaker/issues/1361).
 
 Which record FileMaker Pro reads when `Comm` and the macOS record
 disagree, and what it does with a value that holds only `Comm`, was

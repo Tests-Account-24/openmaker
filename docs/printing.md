@@ -89,13 +89,15 @@ nonblank UTF-32BE text without control characters. The descriptor must
 match the observed 56-byte PostScript descriptor exactly. OpenMaker
 neither displays the saved name nor uses it to select a destination.
 
-When replacing a named printer after a Page Setup or Print Setup in
-this session, Print starts with that setup. If the script restores
+When replacing a named printer, Print starts with the last Page Setup
+or Print Setup accepted in this session. Before either, it uses the
+file's stored setup if readable, otherwise the script's paper. If the script restores
 different paper settings, **Page Setup** and **Script paper** let the
 user return to either set of values before printing. The sheet size
 follows two named settings observed in FileMaker Pro 26.1.1 for macOS
 ([script-steps.md 11.6](re/script-steps.md#116-print-setup-42-print-43-87-88-o-4646-re-encode)).
-Starting with the setup's orientation and scale is OpenMaker's choice.
+Using the file's stored setup before an explicit choice, and starting
+with the setup's orientation and scale, are OpenMaker's choices.
 One of the two settings printed portrait in Pro after a landscape
 setup ([#1361](https://github.com/OpenMaker-Dev/openmaker/issues/1361)).
 

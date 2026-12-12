@@ -120,7 +120,7 @@ impl WorkerHost<'_> {
             // sheet size. Its orientation is our editable starting choice
             // since the jobs differed there (script-steps.md 11.6).
             if consent == Consent::ReplacePrinter {
-                if let Some(setup) = &self.s.file.page_setup {
+                if let Some(setup) = self.page_setup() {
                     dialog.use_setup(&setup.paper);
                 }
             }

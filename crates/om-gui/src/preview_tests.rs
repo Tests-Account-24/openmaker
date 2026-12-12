@@ -1308,13 +1308,22 @@ fn print_menu_shortcut_and_preview_toolbar_use_owned_fake_dispatch() {
     app.state_mut().run_command(&ctx, setup);
     wait(&mut app, |a| !a.script_running());
     let previous = app.state().w.session.as_ref().unwrap().paper.clone();
-    app.state_mut().run_command(&ctx, small);
-    wait(&mut app, |a| a.script.prompt.is_some());
     let width = |app: &Harness<'_, OpenMakerApp>| {
         app.get_by_label("Width (pt)")
             .accesskit_node()
             .numeric_value()
     };
+    // An unnamed ticket still starts on its saved A4 after a setup.
+    app.state_mut()
+        .run_command(&ctx, crate::printing::tests::mac_print_step());
+    wait(&mut app, |a| a.script.prompt.is_some());
+    assert!((width(&app).unwrap() - 595.27).abs() < 0.01);
+    assert!(app.query_by_label("Script paper").is_none());
+    click(&mut app, "Cancel");
+    wait(&mut app, |a| !a.script_running());
+
+    app.state_mut().run_command(&ctx, small);
+    wait(&mut app, |a| a.script.prompt.is_some());
     assert_eq!(width(&app), Some(612.0));
     app.run_steps(6);
     shot(&mut app, "print-session-paper");
@@ -1328,7 +1337,6 @@ fn print_menu_shortcut_and_preview_toolbar_use_owned_fake_dispatch() {
     enter(&mut app, "Scale", "50");
     app.key_press(egui::Key::Enter);
     app.run_steps(3);
-    assert_eq!(fake.jobs.lock().unwrap().len(), 5);
     click(&mut app, replace);
     app.get_all_by_role_and_label(egui::Role::Button, "Print")
         .last()
@@ -1339,6 +1347,7 @@ fn print_menu_shortcut_and_preview_toolbar_use_owned_fake_dispatch() {
     assert_eq!(jobs.len(), 6);
     let pdf = String::from_utf8_lossy(&jobs[5].bytes);
     assert!(pdf.contains("/MediaBox [0 0 612 792]"));
+    assert!(pdf.contains("stream\n0.5 0 0 0.5 0 0 cm\n"));
     assert!(pdf.contains("/Count 2"));
     assert_eq!(app.state().w.session.as_ref().unwrap().paper, previous);
     assert!(!events().iter().any(|e| e.ends_with(":write")));

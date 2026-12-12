@@ -21,7 +21,7 @@ impl WorkerHost<'_> {
     /// The file session's page setup: the one accepted in it, else the one
     /// the file stores (`[2, 87]`) when its common format reads; `None`
     /// before either, for the layout's own defaults.
-    fn page_setup(&self) -> Option<Settings> {
+    pub(super) fn page_setup(&self) -> Option<Settings> {
         self.s.file.page_setup.clone().or_else(|| {
             let bytes = self.schema()?.page_format.as_deref()?;
             Settings::restored(bytes).ok()
