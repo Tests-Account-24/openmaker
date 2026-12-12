@@ -517,6 +517,10 @@ impl ScriptStep {
         self.has_flag(flag::MEMBER_KEY).then(|| self.reserved_key())
     }
 
+    /// The standard menu set key (script-steps.md 4.1), with the zero
+    /// padding used for a reference parsed from step text.
+    pub const STANDARD_MENU_SET: StoredKey = StoredKey([2, 1, 1, 0, 0, 0]);
+
     /// Install Menu Set (142, script-steps.md 4.1). Zero selects the file
     /// default, one standard menus. An absent reference is the standard
     /// choice. A damaged key must not turn into either built-in choice.

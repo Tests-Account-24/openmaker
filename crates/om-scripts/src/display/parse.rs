@@ -1178,7 +1178,9 @@ fn rule(p: &mut Parser<'_>) {
             if let Some(text) = p.take() {
                 match text.as_str() {
                     "[File Default]" => p.step.set_member_key(id_key(0)),
-                    "[Standard FileMaker Menus]" => p.step.set_member_key(id_key(1)),
+                    "[Standard FileMaker Menus]" => {
+                        p.step.set_member_key(Some(ScriptStep::STANDARD_MENU_SET))
+                    }
                     _ => p.issue(
                         format!("The menu set {text} is not resolved"),
                         Some(Part::Reserved),

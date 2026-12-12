@@ -1512,6 +1512,12 @@ mod tests {
         let mut close = ScriptStep::new(34);
         close.set_data_leaf(StepData::FILE_REFERENCES, Some(source));
         let mut menus = ScriptStep::new(142);
+        // Preserve an earlier unkeyed step byte for byte, even though
+        // it displays like an explicit reference to the standard set.
+        let text = step_text(&menus, &NoStepNames);
+        assert!(text.contains("[Standard FileMaker Menus]") && text.contains("Stored"));
+        let back = parse_record(&text, &NoStepNames, Origin::ThisFile).unwrap();
+        assert_eq!(canonical(&back), canonical(&menus));
         // The two built-in choices have the same ids in every file.
         // Only nonzero padding needs a Stored option.
         for (id, label) in [(0, "[File Default]"), (1, "[Standard FileMaker Menus]")] {

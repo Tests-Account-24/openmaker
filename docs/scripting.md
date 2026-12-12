@@ -1004,11 +1004,14 @@ a file or layout remains open ([#57](https://github.com/OpenMaker-Dev/openmaker/
 
 Script Workspace displays the two built-in choices as `[File Default]`
 and `[Standard FileMaker Menus]`. Pasting either label as step text
-writes its explicit menu key (0 or 1). These labels are inferred from
-the Database Design Report and OpenMaker's existing spelling for the
-standard set. The native editor wording remains unverified. A custom
-set still needs a name from the file. This text rule does not apply to
-XML paste.
+writes its explicit menu key (0 or 1). A new step uses key 1. An old
+step with no key still displays as standard and carries its original
+form in Stored options when copied as text. The labels are inferred
+from the Database Design Report and OpenMaker's existing spelling for
+the standard set. The native editor wording remains unverified.
+Custom menu names are not yet read and display as `<unknown>`.
+[XML paste](https://github.com/OpenMaker-Dev/openmaker/issues/1316)
+handles menu references separately.
 
 ## Script Debugger
 
