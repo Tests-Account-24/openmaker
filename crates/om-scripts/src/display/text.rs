@@ -866,7 +866,13 @@ fn from_elsewhere(step: &mut ScriptStep, resolved: &ScriptStep) -> Result<(), St
         );
     }
     if step.flags & REFERENCES == 0 {
-        step.reserved = resolved.reserved;
+        // A legacy Install Menu Set without a key displays as standard.
+        // Do not put the displayed key into its unused reference bytes.
+        step.reserved = if step.id() == 142 {
+            [0; 14]
+        } else {
+            resolved.reserved
+        };
     }
     let named_slot = |n: u16, key: u8| {
         resolved
@@ -1516,8 +1522,12 @@ mod tests {
         // it displays like an explicit reference to the standard set.
         let text = step_text(&menus, &NoStepNames);
         assert!(text.contains("[Standard FileMaker Menus]") && text.contains("Stored"));
-        let back = parse_record(&text, &NoStepNames, Origin::ThisFile).unwrap();
-        assert_eq!(canonical(&back), canonical(&menus));
+        for origin in [Origin::ThisFile, Origin::Unknown] {
+            let back = parse_record(&text, &NoStepNames, origin).unwrap();
+            assert_eq!(canonical(&back), canonical(&menus));
+        }
+        let bare = parse_record("Install Menu Set", &NoStepNames, Origin::Unknown).unwrap();
+        assert_eq!(bare.member_key(), Some(ScriptStep::STANDARD_MENU_SET));
         // The two built-in choices have the same ids in every file.
         // Only nonzero padding needs a Stored option.
         for (id, label) in [(0, "[File Default]"), (1, "[Standard FileMaker Menus]")] {

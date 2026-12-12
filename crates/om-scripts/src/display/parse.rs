@@ -1175,17 +1175,15 @@ fn rule(p: &mut Parser<'_>) {
             }
         }
         142 => {
-            if let Some(text) = p.take() {
-                match text.as_str() {
-                    "[File Default]" => p.step.set_member_key(id_key(0)),
-                    "[Standard FileMaker Menus]" => {
-                        p.step.set_member_key(Some(ScriptStep::STANDARD_MENU_SET))
-                    }
-                    _ => p.issue(
-                        format!("The menu set {text} is not resolved"),
-                        Some(Part::Reserved),
-                    ),
+            match p.take().as_deref() {
+                Some("[File Default]") => p.step.set_member_key(id_key(0)),
+                None | Some("[Standard FileMaker Menus]") => {
+                    p.step.set_member_key(Some(ScriptStep::STANDARD_MENU_SET))
                 }
+                Some(text) => p.issue(
+                    format!("The menu set {text} is not resolved"),
+                    Some(Part::Reserved),
+                ),
             }
             p.on_off("Use as file default", flag::OPTION2);
         }
