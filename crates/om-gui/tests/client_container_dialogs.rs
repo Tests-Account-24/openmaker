@@ -777,11 +777,14 @@ fn set_field_stores_decoded_data_on_the_first_related_record() {
     fixture::write_tree(&file, &root);
     let mut app = local_app();
     open_local(&mut app, &file);
-    common::open_menu(&mut app, "Scripts");
-    common::click(&mut app, "Attach");
-    common::wait_for_label(&mut app, "result 101:0:0");
-    common::click(&mut app, "OK");
-    settle(&mut app);
+    // Run again over the identical stored value. Its count must stay one.
+    for _ in 0..2 {
+        common::open_menu(&mut app, "Scripts");
+        common::click(&mut app, "Attach");
+        common::wait_for_label(&mut app, "result 101:0:0");
+        common::click(&mut app, "OK");
+        settle(&mut app);
+    }
     assert_eq!(photo_shows(&app), "photo2.png");
     drop(app);
 
