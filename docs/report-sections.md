@@ -111,7 +111,7 @@ options remain bounded by [portable PDF](portable-pdf.md) and [Print](printing.m
 
 Body bit `0x400` prints alone. Bit `0x80` alone prints on a header, body
 or trailing grand summary. For the latter two the stored height must fit
-between the regular header and footer before any sliding.
+between the header and footer on first and ordinary pages before sliding.
 
 Parts remain whole: when the next part will not fit, it moves to a fresh page.
 A leading sub-summary moves to the next page with its group's first record when

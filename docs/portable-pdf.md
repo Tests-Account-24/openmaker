@@ -146,8 +146,9 @@ Browse reads them. Refused with 3:
 Two nonzero part flags print when set alone (layout-model.md 4.3).
 Body bit `0x400` occurs in the starter solutions' Details layouts.
 Bit `0x80` prints on a header, body or trailing grand summary. The body
-or summary must fit at its stored height between the regular header and
-footer, even if sliding would shrink it. The bit changed the page count
+or summary must fit at its stored height between the header and footer
+on both first and ordinary pages, even if sliding would shrink it.
+The bit changed the page count
 of a tall body in FileMaker Pro. Keeping whole parts together with this
 bit matches the paired PDFs and is inferred for other files. Neither
 bit enables splitting.

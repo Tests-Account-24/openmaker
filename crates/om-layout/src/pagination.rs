@@ -180,16 +180,22 @@ pub fn paginate_with<E: From<String>>(
             String::from("The first-page header and footer exceed the printable height").into(),
         );
     }
+    // Refuse before reading records, even if sliding could make the part
+    // fit. A title header or footer can also leave less space on page one.
+    let available = capacity(true).min(capacity(false));
+    if layout.parts.iter().any(|p| {
+        p.flags == PART_FLAG_80
+            && matches!(p.kind(), PartKind::Body | PartKind::TrailingGrandSummary)
+            && p.height > available
+    }) {
+        return Err(String::from(
+            "Part flag 0x80 requires the whole part to fit between the header and footer on both first and ordinary pages",
+        )
+        .into());
+    }
     let mut measure = |part: usize, record: usize, page: usize| -> Result<f64, E> {
-        let stored = &layout.parts[part];
-        if stored.flags == PART_FLAG_80 && stored.height > capacity(false) {
-            return Err(String::from(
-                "Part flag 0x80 on a part taller than an ordinary page is unsupported",
-            )
-            .into());
-        }
         let measured = height(part, record, page)?;
-        if !measured.is_finite() || measured < 0.0 || measured > stored.height + 0.001 {
+        if !measured.is_finite() || measured < 0.0 || measured > layout.parts[part].height + 0.001 {
             return Err(String::from("A report part was measured outside its bounds").into());
         }
         Ok(measured)
@@ -956,6 +962,9 @@ mod tests {
         }
         layout.parts.pop(); // No title footer.
         layout.parts.pop(); // No ordinary footer on the cover.
+        assert!(paginate(&layout, 1, paper.clone(), &[]).is_err());
+        layout.parts[3].flags = 0;
+        layout.parts[4].flags = 0;
         let cover = paginate(&layout, 1, paper.clone(), &[]).unwrap();
         assert_eq!(
             cover.pages[0],
@@ -967,6 +976,8 @@ mod tests {
             }]
         );
         assert_eq!(cover.pages[1][0].part, 1);
+        layout.parts[0].height = 80.0;
+        layout.parts[4].flags = 0x80;
         layout.parts[4].height = 721.0;
         // A short measured height must not enable an oversized part
         // with this bit. FileMaker can change the number of pages.

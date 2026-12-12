@@ -440,9 +440,10 @@ Checking only "Allow part to break across page boundaries" changed
 layout. Neither part had a break count. The summary's Discard checkbox
 became available when Break across was on (see 10.15).
 
-[O] Save Records as PDF, records being browsed, on two local copies of
-a third-party file, clearing only this bit on the tested parts in the
-second copy. Page counts, extracted text and rendered page images
+[O] Save Records as PDF, records being browsed, on two pairs of local
+copies of a third-party file. In the second copy of each pair this bit
+was cleared on eight parts across seven layouts. Page counts, extracted
+text and rendered page images
 matched for a header and body together, three single bodies and a
 189 pt trailing grand summary. The summary followed the last row on
 page two with 25 rows. With 16 rows, it did not fit below the last
@@ -450,7 +451,9 @@ row on page one and moved whole to page two in both copies.
 
 On a fourth single body, 3,348 pt high before sliding, the bit **did**
 make a difference. The copy with it printed one page and the copy
-without it printed five. Their first pages matched. [U] Whether the
+without it printed five. Their first pages matched. This body and two
+shorter bodies had sliding fields set to resize the part. The remaining
+731 pt body had no such field. Fixed page margins were off. [U] Whether the
 bit affects sliding, clipping or continuation, and what happens with
 other part types or combinations of bits.
 
