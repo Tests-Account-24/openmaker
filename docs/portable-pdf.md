@@ -473,13 +473,16 @@ Pro's italic Arial widths remain inferred and no starter text is italic.
 On macOS, Pro printed three portal fields in 9 pt Optima Bold Italic
 ([layout-model.md 6.5](re/layout-model.md#65-properties)). Liberation
 Sans is OpenMaker's approximation for Optima, including regular-weight
-italic. Widths, line breaks and clipping can differ. An unavailable glyph
+italic. In first-page crops at four pixels per point, the ink in two
+59 pt fields was 46.5 pt wide against 42.75 pt in Pro. In the third it
+was 14 pt against 12.5 pt. All three values fit. Other values can wrap
+or clip differently. An unavailable glyph
 in italic text or an unsupported italic family still refuses the report
 with error 3. There is no italic Inter fallback.
 
 A line whose glyph outlines extend beyond the text box, as an italic
-overhang can even when the advances fit, is cut at the sides (for a label, its frame less the
-1-point inset), as Pro clips text to its box (layout-model.md 6.5); only a
+overhang can even when the advances fit, is cut at the sides. For a label,
+the box is its frame less the 1-point inset (layout-model.md 6.5). Only a
 line that overflows the box is also cut at its top and bottom, so an accent
 above the box is not cut for a bearing at its side. Liberation
 Sans stands in for Helvetica as well, though Helvetica's widths differ from

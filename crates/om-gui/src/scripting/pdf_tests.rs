@@ -3309,7 +3309,7 @@ fn report_text_face_follows_font_family() {
     .unwrap();
     assert!(pdf.contains("/BaseFont /LiberationSans-Italic"));
     for italic in [
-        // Inter covers this character upright only.
+        // Only Inter has ✓, and no italic Inter is bundled.
         italic_style(text(Some("Optima"), false, "Accepted ✓")),
         italic_style(text(Some("Verdana"), false, "Ada")),
         italic_run(text(None, false, "Ada"), true),

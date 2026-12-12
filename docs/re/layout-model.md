@@ -1830,6 +1830,12 @@ walkthrough's Task Details, Assignee Details, Content Details and Content List
     border from printing.
   - Task List's Task field is inset the same way, on all 60 rows.
   - That this holds for other widths, styles and conditional borders is [I].
+- **Portal fields.** [O] On three local reports in FileMaker Pro 26.1.1
+  for macOS, Save Records as PDF returned 0 with a 9 pt bold italic Optima field
+  in a portal. PDFKit identified Optima-BoldItalic at 9 pt on the
+  first page of each report. The fields were 59 pt wide. The reports
+  had two, one and two pages. [U] Regular-weight italic, other sizes
+  and substitution without Optima were not measured.
 - **Text objects.** [O] All 26 labels and headings compared are 13-point and
   left-aligned, on those five layouts. Each is clipped to its frame less 1
   point on every side, though the objects store no border width, padding or
@@ -1843,12 +1849,6 @@ walkthrough's Task Details, Assignee Details, Content Details and Content List
     48.519 pt (Core Text). [I] The 1 pt inset above would leave 50 pt
     for text. [U] This caption's exact clip, the embedded subset's widths
     and Pro's substitution on a system without Optima.
-  - [O] On three other local reports in FileMaker Pro 26.1.1 for macOS,
-    Save Records as PDF returned 0 with a 9 pt bold italic Optima field
-    in a portal. PDFKit identified Optima-BoldItalic at 9 pt on the
-    first page of each report. The fields were 59 pt wide. The reports
-    had two, one and two pages. [U] Regular-weight italic, other sizes
-    and substitution without Optima were not measured.
   - [O] Replacing just the 11 characters of that caption in a closed
     copy with "WWWW XX Ada" kept the style runs. Save Records as PDF
     placed all words on one baseline (PDFKit) in both the original box
