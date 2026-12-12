@@ -1000,9 +1000,15 @@ Custom sets, malformed references, an unreadable or missing default
 when needed, and Use as file default still stop the script with error 3.
 The step writes nothing to disk. OpenMaker Go shares this host decision.
 Native Go and hosted behavior are unmeasured. Applying custom menus to
-a file or layout remains open ([#57](https://github.com/OpenMaker-Dev/openmaker/issues/57)),
-as does displaying the built-in choices in Script Workspace
-([#1304](https://github.com/OpenMaker-Dev/openmaker/issues/1304)).
+a file or layout remains open ([#57](https://github.com/OpenMaker-Dev/openmaker/issues/57)).
+
+Script Workspace displays the two built-in choices as `[File Default]`
+and `[Standard FileMaker Menus]`. Pasting either label as step text
+writes its explicit menu key (0 or 1). These labels are inferred from
+the Database Design Report and OpenMaker's existing spelling for the
+standard set. The native editor wording remains unverified. A custom
+set still needs a name from the file. This text rule does not apply to
+XML paste.
 
 ## Script Debugger
 

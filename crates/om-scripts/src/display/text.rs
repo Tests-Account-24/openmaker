@@ -1512,6 +1512,18 @@ mod tests {
         let mut close = ScriptStep::new(34);
         close.set_data_leaf(StepData::FILE_REFERENCES, Some(source));
         let mut menus = ScriptStep::new(142);
+        // The two built-in choices have the same ids in every file.
+        // Only nonzero padding needs a Stored option.
+        for (id, label) in [(0, "[File Default]"), (1, "[Standard FileMaker Menus]")] {
+            for pad in [0, 0xbe] {
+                menus.set_member_key(Some(crate::StoredKey([2, 1, id, 0, pad, pad])));
+                let text = step_text(&menus, &NoStepNames);
+                assert!(text.contains(label), "{text}");
+                assert_eq!(text.contains("Stored"), pad != 0, "{text}");
+                let back = parse_record(&text, &NoStepNames, Origin::Unknown).unwrap();
+                assert_eq!(canonical(&back), canonical(&menus), "{text}");
+            }
+        }
         menus.set_member_key(crate::StoredKey::from_id(5));
         for step in [&set, &from_file, &close, &menus] {
             let text = step_text(step, &NoStepNames);

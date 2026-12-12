@@ -1176,11 +1176,13 @@ fn rule(p: &mut Parser<'_>) {
         }
         142 => {
             if let Some(text) = p.take() {
-                if text != "[Standard FileMaker Menus]" {
-                    p.issue(
+                match text.as_str() {
+                    "[File Default]" => p.step.set_member_key(id_key(0)),
+                    "[Standard FileMaker Menus]" => p.step.set_member_key(id_key(1)),
+                    _ => p.issue(
                         format!("The menu set {text} is not resolved"),
                         Some(Part::Reserved),
-                    );
+                    ),
                 }
             }
             p.on_off("Use as file default", flag::OPTION2);
