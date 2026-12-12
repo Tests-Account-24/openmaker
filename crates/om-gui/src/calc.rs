@@ -2799,6 +2799,7 @@ impl<'a> Evaluator<'a> {
         group: Option<om_layout::BreakField>,
     ) -> Result<String, crate::report::ReportError> {
         self.report_text_in(object, record, page, group, None)
+            .map(|text| text.value)
     }
 
     /// [`Self::report_text`] in portal row `row`, if any.
@@ -2809,7 +2810,7 @@ impl<'a> Evaluator<'a> {
         page: u64,
         group: Option<om_layout::BreakField>,
         row: Option<crate::report::PortalRowContext>,
-    ) -> Result<String, crate::report::ReportError> {
+    ) -> Result<crate::report::ReportText, crate::report::ReportError> {
         (self.report_eval(page))
             .report_shown(object, record, group, row)
             .map(|(text, _)| text)
@@ -2855,7 +2856,7 @@ impl<'a> Evaluator<'a> {
         let report_eval = self.report_eval(page);
         let (text, own) = report_eval.report_shown(object, record, group, row)?;
         let context = crate::report::in_row(Context::record(self.occurrence, record), row)
-            .with_self(own.unwrap_or_else(|| Value::text(text)));
+            .with_self(own.unwrap_or_else(|| Value::text(text.value)));
         // `LayoutObjectUUID` is the object's, as in Browse.
         let uuid = (object.uuid.as_ref()).map(om_data::host::layout_objects::uuid_text);
         report_eval
@@ -2896,7 +2897,7 @@ impl<'a> Evaluator<'a> {
         record: u64,
         group: Option<om_layout::BreakField>,
         row: Option<crate::report::PortalRowContext>,
-    ) -> Result<(String, Option<Value>), crate::report::ReportError> {
+    ) -> Result<(crate::report::ReportText, Option<Value>), crate::report::ReportError> {
         use crate::report::{self, ReportError};
         let report_eval = self;
         let mut own = None;

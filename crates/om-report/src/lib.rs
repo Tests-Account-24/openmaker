@@ -90,6 +90,24 @@ pub struct PortalRowContext {
     pub number: usize,
 }
 
+/// Display text and the UTF-8 byte range of each merge field's replacement,
+/// in stored order (including empty replacements). A plain text source
+/// supplies no ranges and cannot render changes of weight across fields.
+#[derive(Default)]
+pub struct ReportText {
+    pub value: String,
+    pub fields: Vec<std::ops::Range<usize>>,
+}
+
+impl From<String> for ReportText {
+    fn from(value: String) -> Self {
+        Self {
+            value,
+            fields: Vec::new(),
+        }
+    }
+}
+
 /// What a report shows of its objects for a record: the text of a text,
 /// button or field object, the data of a container field, whether an
 /// object is hidden and the conditional formats that hold for it. A
@@ -101,6 +119,15 @@ pub trait ReportContent {
         object: &LayoutObject,
         context: ContentContext,
     ) -> Result<String, ReportError>;
+
+    /// Keep replacement boundaries for character styles on merged text.
+    fn text_with_fields(
+        &mut self,
+        object: &LayoutObject,
+        context: ContentContext,
+    ) -> Result<ReportText, ReportError> {
+        self.text(object, context).map(Into::into)
+    }
 
     /// The data a field object shows when it is a container field holding
     /// data, its streams loaded; `None` for other objects and empty fields.

@@ -934,13 +934,25 @@ fn report_card(layout: &Layout, schema: &CalcSchema) -> ReportCard {
     struct Content<F>(F);
     impl<F> report::ReportContent for Content<F>
     where
-        F: Fn(&LayoutObject, Option<om_layout::BreakField>) -> Result<String, ReportError>,
+        F: Fn(
+            &LayoutObject,
+            Option<om_layout::BreakField>,
+        ) -> Result<report::ReportText, ReportError>,
     {
         fn text(
             &mut self,
             object: &LayoutObject,
             context: report::ContentContext,
         ) -> Result<String, ReportError> {
+            self.text_with_fields(object, context)
+                .map(|text| text.value)
+        }
+
+        fn text_with_fields(
+            &mut self,
+            object: &LayoutObject,
+            context: report::ContentContext,
+        ) -> Result<report::ReportText, ReportError> {
             (self.0)(object, context.group)
         }
 

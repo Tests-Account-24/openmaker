@@ -129,6 +129,7 @@ impl ReportFace {
 // (#104).
 pub use om_report::{
     in_row, ContentContext, PdfReport, PdfView, PortalRowContext, ReportContent, ReportError,
+    ReportText,
 };
 
 /// A color as the PDF paints it: RGB, and its opacity in 255ths when it is
@@ -462,8 +463,8 @@ fn single_merge_field(object: &LayoutObject, rich: &om_layout::StyledText) -> bo
 
 /// `object`'s text style with the conditional formats `conditions` laid
 /// over it as Browse lays them: over the theme and local style, and then
-/// over a stored character style, whose font, size, color and faces a
-/// condition replaces.
+/// over the first stored character style, whose font, size, color and faces
+/// a condition replaces. Later runs can supply colors or paragraph weights.
 fn text_style(
     layout: &Layout,
     object: &LayoutObject,
@@ -472,14 +473,13 @@ fn text_style(
     let mut style = crate::document::text_style(layout, object, conditions, 1);
     if let Some(rich) = &object.rich_text {
         if let Some(first) = rich.character_runs.first() {
-            // A single merge field uses only the opening run. Otherwise
-            // a text object's or button's runs in several colors print each
-            // in its own (`run_colors`); runs in several fonts, sizes or
-            // faces, and a field's in several anything, are refused.
-            let colors = matches!(object.kind(), ObjectKind::Text | ObjectKind::Button);
-            if !single_merge_field(object, rich)
-                && (rich.character_runs.iter()).any(|r| {
-                    r.style != first.style && !(colors && same_but_color(&r.style, &first.style))
+            // Text objects are checked after substitution (paragraph_faces).
+            // A button may change color only. A field needs one style.
+            if object.kind() != ObjectKind::Text
+                && rich.character_runs.iter().any(|r| {
+                    r.style != first.style
+                        && !(object.kind() == ObjectKind::Button
+                            && same_but_color(&r.style, &first.style))
                 })
             {
                 return Err(ReportError::unsupported(
@@ -508,9 +508,7 @@ fn text_style(
                          is supported",
                     ));
                 }
-                if ch.face_mask.unwrap_or(u16::MAX) & 256 != 0 {
-                    style.font_weight = Some(if faces & 256 != 0 { 700 } else { 400 });
-                }
+                style.font_weight = run_weight(ch).or(style.font_weight);
                 // Italic as font-style italic (2), upright as normal (1).
                 if ch.face_mask.unwrap_or(u16::MAX) & 512 != 0 {
                     style.font_style = Some(if faces & 512 != 0 { 2 } else { 1 });
@@ -596,6 +594,141 @@ fn same_but_color(a: &om_layout::CharacterStyle, b: &om_layout::CharacterStyle) 
     }
 }
 
+/// A change of weight may also select a different file-local font ID
+/// for the same resolved family. Keep every other stored attribute,
+/// including the size mask, unused slots and extension, identical (8.1).
+fn same_but_weight(a: &om_layout::CharacterStyle, b: &om_layout::CharacterStyle) -> bool {
+    fn other_faces(s: &om_layout::CharacterStyle) -> (u16, u16) {
+        let mask = s.faces.map_or(0, |_| s.face_mask.unwrap_or(u16::MAX)) & !256;
+        (mask, s.faces.unwrap_or(0) & mask)
+    }
+    if a.font_family != b.font_family
+        || (a.font_id != b.font_id && a.font_family.as_deref().is_none_or(str::is_empty))
+        || a.font_size != b.font_size
+        || a.color != b.color
+        || other_faces(a) != other_faces(b)
+    {
+        return false;
+    }
+    if a.raw.is_empty() && b.raw.is_empty() {
+        return true;
+    }
+    let (x, y) = (&a.raw, &b.raw);
+    matches!(x.len(), 12 | 13)
+        && x.len() == y.len()
+        && x[0] == y[0]
+        && x[1] & !0x10 == y[1] & !0x10
+        && (x[2..4] == y[2..4] || a.font_id != b.font_id)
+        && x[4] & !1 == y[4] & !1
+        && x[5..] == y[5..]
+}
+
+/// A weight change is supported between paragraphs. Field values can
+/// contain their own breaks or be empty. Check all the literal spans
+/// against the stored text before mapping the runs as Browse does (8.2).
+fn paragraph_faces(
+    layout: &Layout,
+    object: &LayoutObject,
+    text: &ReportText,
+    style: &ResolvedStyle,
+    conditions: &[usize],
+) -> Result<Option<Vec<ReportFace>>, ReportError> {
+    let Some(rich) = &object.rich_text else {
+        return Ok(None);
+    };
+    let Some(first) = rich.character_runs.first() else {
+        return Ok(None);
+    };
+    if single_merge_field(object, rich)
+        || rich
+            .character_runs
+            .iter()
+            .all(|r| r.style == first.style || same_but_color(&r.style, &first.style))
+    {
+        return Ok(None);
+    }
+    let mixed = || ReportError::unsupported("Mixed character styles are unsupported");
+    if object.kind() != ObjectKind::Text
+        || !covers_text(rich)
+        || matches!(style.text_transform, Some(3 | 4))
+        || !rich
+            .character_runs
+            .iter()
+            .all(|r| same_but_weight(&r.style, &first.style))
+    {
+        return Err(mixed());
+    }
+    let shown = text.value.as_str();
+    let mapped;
+    let runs = if let Some(source) = object.merge_source.as_deref() {
+        if source != rich.text {
+            return Err(mixed());
+        }
+        let mut fields = text.fields.iter();
+        let mut replacements = Vec::new();
+        let (mut from, mut to) = (0, 0);
+        for range in object.stored_merge_field_ranges() {
+            let display = fields.next().ok_or_else(mixed)?;
+            if shown.get(to..display.start) != Some(&source[from..range.start])
+                || shown.get(display.clone()).is_none()
+            {
+                return Err(mixed());
+            }
+            (from, to) = (range.end, display.end);
+            replacements.push(om_data::host::layout::TextSubstitution {
+                source: range,
+                display: display.clone(),
+            });
+        }
+        if fields.next().is_some() || shown[to..] != source[from..] {
+            return Err(mixed());
+        }
+        mapped = crate::document::substitute(rich, shown, &replacements);
+        &mapped.character_runs
+    } else if shown == rich.text && text.fields.is_empty() {
+        &rich.character_runs
+    } else {
+        return Err(mixed());
+    };
+    let base = crate::document::text_style(layout, object, conditions, 1).font_weight;
+    let condition =
+        crate::document::conditional_text_style(layout, object, conditions, 1).font_weight;
+    let mut current = style.clone();
+    let mut faces = Vec::new();
+    let mut previous = None;
+    let mut at_start = true;
+    for run in runs {
+        current.font_weight = condition.or_else(|| run_weight(&run.style)).or(base);
+        let face = ReportFace::of(&current)?;
+        for ch in shown[run.range.clone()].chars() {
+            if ch == '\n' && previous == Some('\r') {
+                previous = Some(ch);
+                continue;
+            }
+            if at_start {
+                faces.push(face);
+            } else if !matches!(ch, '\r' | '\n') && faces.last() != Some(&face) {
+                return Err(mixed());
+            }
+            at_start = matches!(ch, '\r' | '\n');
+            previous = Some(ch);
+        }
+    }
+    if at_start {
+        faces.push(ReportFace::of(style)?);
+    }
+    Ok(Some(faces))
+}
+
+fn run_weight(ch: &om_layout::CharacterStyle) -> Option<i32> {
+    let faces = ch.faces?;
+    (ch.face_mask.unwrap_or(u16::MAX) & 256 != 0).then_some(if faces & 256 != 0 {
+        700
+    } else {
+        400
+    })
+}
+
 /// The color of each character [`prepare_text_in`] lays out of `value` (CR
 /// and LF, which break paragraphs, have none), when `object`'s character
 /// runs give its text more than one, as Browse colors them (a run's color,
@@ -674,7 +807,7 @@ const UNDERLINE: u16 = 1024;
 const STRIKETHROUGH: u16 = 1;
 
 /// Whether `object`'s text is underlined and struck through: its character
-/// runs' faces, which [`text_style`] lets differ in nothing but color, as
+/// runs' decoration bits, shared across colors and weights, as
 /// Browse draws them (`rich_text::text_format`).
 fn decorations(object: &LayoutObject) -> (bool, bool) {
     let faces = (object.rich_text.as_ref())
@@ -693,20 +826,28 @@ fn decorate(object: &LayoutObject, lines: &mut [TextLine]) {
     }
 }
 
-/// [`prepare_text_in`] for `object`'s text `value`, in the colors of its
-/// character runs ([`run_colors`]).
+/// [`prepare_text_in`] for `object`'s displayed text, in the colors of its
+/// character runs ([`run_colors`]) and each paragraph's weight.
 fn prepare_object_text(
     layout: &Layout,
     object: &LayoutObject,
-    value: &str,
+    text: &ReportText,
     r: &Rect,
     style: &ResolvedStyle,
     overflow: Overflow,
     conditions: &[usize],
 ) -> Result<(Vec<TextLine>, f64, bool), ReportError> {
+    let value = &text.value;
+    let faces = paragraph_faces(layout, object, text, style, conditions)?;
     let colors = run_colors(layout, object, value, style, conditions)?;
-    let (mut lines, needed, overflowed) =
-        prepare_colored_text_in(value, r, style, overflow, colors.as_deref())?;
+    let (mut lines, needed, overflowed) = prepare_styled_text_in(
+        value,
+        r,
+        style,
+        overflow,
+        colors.as_deref(),
+        faces.as_deref(),
+    )?;
     decorate(object, &mut lines);
     Ok((lines, needed, overflowed))
 }
@@ -835,19 +976,18 @@ fn prepare_text_in(
     style: &ResolvedStyle,
     overflow: Overflow,
 ) -> Result<(Vec<TextLine>, f64, bool), ReportError> {
-    prepare_colored_text_in(value, r, style, overflow, None)
+    prepare_styled_text_in(value, r, style, overflow, None, None)
 }
 
-/// [`prepare_text_in`], with each character in its own color when
-/// `colors` gives them (one each, CR and LF excepted, [`run_colors`]): a
-/// line prints as one [`TextLine`] for each run of one color, from where
-/// that run starts.
-fn prepare_colored_text_in(
+/// Lay out each paragraph in its face and each glyph in its color.
+/// The two weights of a family share the same vertical metrics.
+fn prepare_styled_text_in(
     value: &str,
     r: &Rect,
     style: &ResolvedStyle,
     overflow: Overflow,
     colors: Option<&[Color]>,
+    faces: Option<&[ReportFace]>,
 ) -> Result<(Vec<TextLine>, f64, bool), ReportError> {
     if value.is_empty() {
         return Ok((Vec::new(), 0.0, false));
@@ -899,9 +1039,36 @@ fn prepare_colored_text_in(
     // Normalize FileMaker paragraphs. Prefer whitespace breaks, falling back
     // to character breaks for long tokens. Preserve all characters.
     let normalized = transformed.replace("\r\n", "\n").replace('\r', "\n");
-    type MeasuredLine = (Vec<(u16, f64, char)>, f64);
+    let alternate = faces
+        .and_then(|v| v.iter().find(|&&f| f != report_face))
+        .map(|&id| (id, id.face()));
+    if alternate.as_ref().is_some_and(|(_, other)| {
+        other.units_per_em() != face.units_per_em()
+            || other.ascender() != face.ascender()
+            || other.descender() != face.descender()
+    }) {
+        return Err(ReportError::unsupported(
+            "Mixed report fonts have different line heights",
+        ));
+    }
+    // Only weight can vary, so there are at most two faces.
+    let font = |id| match &alternate {
+        _ if id == report_face => Ok(&face),
+        Some((other, font)) if id == *other => Ok(font),
+        _ => Err(ReportError::unsupported(
+            "Mixed report fonts are unsupported",
+        )),
+    };
+    type MeasuredLine = (Vec<(u16, f64, char)>, f64, ReportFace);
     let mut lines: Vec<MeasuredLine> = Vec::new();
-    for paragraph in normalized.split('\n') {
+    for (index, paragraph) in normalized.split('\n').enumerate() {
+        let report_face = match faces {
+            None => report_face,
+            Some(faces) => *faces.get(index).ok_or_else(|| {
+                ReportError::unsupported("Report weights do not match its paragraphs")
+            })?,
+        };
+        let face = font(report_face)?;
         let mut glyphs = Vec::new();
         for ch in paragraph.chars() {
             // These ranges need shaping/bidi or combining mark positioning.
@@ -928,7 +1095,7 @@ fn prepare_colored_text_in(
             glyphs.push((glyph.0, advance, ch));
         }
         if glyphs.is_empty() {
-            lines.push((Vec::new(), 0.0));
+            lines.push((Vec::new(), 0.0, report_face));
         }
         let mut start = 0;
         while start < glyphs.len() {
@@ -948,7 +1115,7 @@ fn prepare_colored_text_in(
                 end = start + 1;
             }
             let line = &glyphs[start..end];
-            lines.push((line.to_vec(), line.iter().map(|g| g.1).sum()));
+            lines.push((line.to_vec(), line.iter().map(|g| g.1).sum(), report_face));
             start = end;
         }
     }
@@ -979,7 +1146,7 @@ fn prepare_colored_text_in(
         || overflow == Overflow::Clip
             && (dy + first_baseline + descent + (lines.len() - 1) as f64 * pitch
                 > available + 0.01
-                || lines.iter().any(|(_, used)| *used > width + 0.001));
+                || lines.iter().any(|(_, used, _)| *used > width + 0.001));
     let color = style.color.unwrap_or(Color {
         alpha: 1.0,
         ..Default::default()
@@ -1001,7 +1168,8 @@ fn prepare_colored_text_in(
     let mut output = Vec::new();
     // The colors of the characters laid out so far, line by line.
     let mut colored = 0;
-    for (i, (glyphs, used)) in lines.into_iter().enumerate() {
+    for (i, (glyphs, used, report_face)) in lines.into_iter().enumerate() {
+        let face = font(report_face)?;
         // A line that starts below the box shows nothing of itself.
         let top = text_top + i as f64 * pitch;
         if overflowed && top >= r.bottom {
@@ -3762,11 +3930,11 @@ fn layout_part(
             let style = text_box_style(layout, object, &conditions)?;
             // An "Image only" button prints its icon alone, centered
             // (layout-model.md 5.6.1): its stored label is not read.
-            let value = match object.shows_label() {
-                true => content.text(object, context)?,
-                false => String::new(),
+            let shown = match object.shows_label() {
+                true => content.text_with_fields(object, context)?,
+                false => ReportText::default(),
             };
-            Some((value, style, conditions))
+            Some((shown, style, conditions))
         } else {
             None
         };
@@ -3775,19 +3943,20 @@ fn layout_part(
             true => content.container(object, context)?,
             false => None,
         };
-        if let (Some((value, style, _)), true, None) = (&value, shrinks, &container) {
+        if let (Some((shown, style, _)), true, None) = (&value, shrinks, &container) {
             let rect = &part.rects[i];
-            shrink[i] = (rect.height() - prepare_text(value, rect, style)?.1).max(0.0);
+            shrink[i] = (rect.height() - prepare_text(&shown.value, rect, style)?.1).max(0.0);
         }
         // A field set to slide left narrows to the width its text needs on
         // one line, its padding included; an empty one to nothing (Claris:
         // "the minimum needed for their data"). A container's frame keeps
         // its width.
-        if let (Some((value, style, _)), true, ObjectKind::Field, None) =
+        if let (Some((shown, style, _)), true, ObjectKind::Field, None) =
             (&value, part.left[i], object.kind(), &container)
         {
             let rect = &part.rects[i];
-            narrow[i] = rect.width() - one_line_width(object.id, value, style, rect.width())?;
+            narrow[i] =
+                rect.width() - one_line_width(object.id, &shown.value, style, rect.width())?;
         }
         values.push((i, value, container));
     }
@@ -3864,13 +4033,13 @@ fn layout_part(
             ..Default::default()
         };
         let (lines, conditions, icon) = match value {
-            Some((value, style, conditions)) if text => {
+            Some((shown, style, conditions)) if text => {
                 let object = part.objects[i].0;
-                let icon = icon_square(object, &bounds, &value);
+                let icon = icon_square(object, &bounds, &shown.value);
                 // A label beside an icon starts its side plus 10 points
                 // from the frame's left edge, as in Browse.
                 let label = match &icon {
-                    Some(icon) if !value.is_empty() => Rect {
+                    Some(icon) if !shown.value.is_empty() => Rect {
                         left: bounds.left + icon.width() + 10.0,
                         ..bounds.clone()
                     },
@@ -3880,7 +4049,7 @@ fn layout_part(
                     prepare_object_text(
                         layout,
                         object,
-                        &value,
+                        &shown,
                         &label,
                         &style,
                         overflow_of(object, part.slides[i].is_some()),
@@ -4072,13 +4241,13 @@ fn portal_rows(
                         })?,
                     };
                     let style = text_box_style(layout, object, &conditions)?;
-                    let value = match object.shows_label() {
-                        true => content.text(object, context)?,
-                        false => String::new(),
+                    let shown = match object.shows_label() {
+                        true => content.text_with_fields(object, context)?,
+                        false => ReportText::default(),
                     };
-                    let icon = icon_square(object, &bounds, &value);
+                    let icon = icon_square(object, &bounds, &shown.value);
                     let label = match &icon {
-                        Some(icon) if !value.is_empty() => Rect {
+                        Some(icon) if !shown.value.is_empty() => Rect {
                             left: bounds.left + icon.width() + 10.0,
                             ..bounds.clone()
                         },
@@ -4088,7 +4257,7 @@ fn portal_rows(
                         prepare_object_text(
                             layout,
                             object,
-                            &value,
+                            &shown,
                             &label,
                             &style,
                             overflow_of(object, part.slides[j].is_some()),
@@ -5184,7 +5353,7 @@ pub(crate) fn object_text(
     origin: u64,
     schema: &om_data::host::CalcSchema,
     mut piece_text: impl FnMut(Piece<'_>) -> Result<String, ReportError>,
-) -> Result<String, ReportError> {
+) -> Result<ReportText, ReportError> {
     use om_data::formula::Names;
     use om_data::runtime::FieldRef;
     use om_layout::TextRun;
@@ -5211,15 +5380,17 @@ pub(crate) fn object_text(
             occurrence,
             field: id,
             repetition: spec.repetition.max(1) as u32,
-        }));
+        }))
+        .map(Into::into);
     }
     if object.text_runs.is_empty() {
-        return piece_text(Piece::Literal(object.text.as_deref().unwrap_or_default()));
+        return piece_text(Piece::Literal(object.text.as_deref().unwrap_or_default()))
+            .map(Into::into);
     }
-    let mut text = String::new();
+    let mut text = ReportText::default();
     for run in &object.text_runs {
         match run {
-            TextRun::Literal(literal) => text.push_str(&piece_text(Piece::Literal(literal))?),
+            TextRun::Literal(literal) => text.value.push_str(&piece_text(Piece::Literal(literal))?),
             TextRun::MergeField(name) => {
                 let (occurrence, name) = match name.split_once("::") {
                     Some((to, name)) => (
@@ -5234,11 +5405,13 @@ pub(crate) fn object_text(
                     .names()
                     .find_field(occurrence, name)
                     .ok_or_else(|| ReportError::unsupported("A report merge field is missing"))?;
-                text.push_str(&piece_text(Piece::Field(FieldRef {
+                let start = text.value.len();
+                text.value.push_str(&piece_text(Piece::Field(FieldRef {
                     occurrence,
                     field,
                     repetition: 1,
                 }))?);
+                text.fields.push(start..text.value.len());
             }
         }
     }
@@ -5250,6 +5423,102 @@ pub(crate) mod tests {
     //! Anonymous synthetic pictures, generated here, and the pixels both
     //! backends must show for them.
     use super::*;
+
+    /// A field's replacement can add paragraphs. Neither its stored
+    /// length nor a search for the next line break locates the next run.
+    #[test]
+    fn report_weights_follow_merge_fields_across_paragraphs() {
+        use om_data::calc::{Locale, ValueType};
+        use om_data::host::{CalcSchema, FieldDef};
+        use om_layout::{CharacterStyle, StyledRun, StyledText};
+
+        let mut schema = CalcSchema::new("Test", Locale::en_us());
+        schema.add_table(5, "Rows");
+        schema.add_occurrence(5, "Rows", 5);
+        schema.add_field(5, FieldDef::data(1, "Name", ValueType::Text));
+        let token = "<<\x01\x01\x0a0001050101>>";
+        let split = token.len() + 1;
+        let source = format!("{token}\r{token} end");
+        let mut object = LayoutObject {
+            object_type: 2,
+            text: Some(source.clone()),
+            rich_text: Some(StyledText {
+                character_runs: vec![
+                    StyledRun {
+                        range: 0..split,
+                        style: CharacterStyle {
+                            font_id: Some(1),
+                            font_family: Some("Arial".into()),
+                            faces: Some(256),
+                            face_mask: Some(256),
+                            raw: vec![0, 17, 0, 1, 1, 0, 0, 12, 0, 0, 0, 255, 0],
+                            ..Default::default()
+                        },
+                    },
+                    StyledRun {
+                        range: split..source.len(),
+                        style: CharacterStyle {
+                            font_id: Some(2),
+                            font_family: Some("Arial".into()),
+                            raw: vec![0, 1, 0, 2, 0, 0, 0, 12, 0, 0, 0, 255, 0],
+                            ..Default::default()
+                        },
+                    },
+                ],
+                text: source,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        object.resolve_merge_fields(&["Name".into(), "Name".into()]);
+        let mut values = ["Zoë\r\nJr.", ""].into_iter();
+        let text = object_text(&object, 5, &schema, |piece| {
+            Ok(match piece {
+                Piece::Literal(s) => s.to_owned(),
+                Piece::Field(_) => values.next().unwrap().to_owned(),
+            })
+        })
+        .unwrap();
+        let layout = Layout::default();
+        let bounds = at(0.0, 0.0, 200.0, 90.0).unwrap();
+        let render = |object: &LayoutObject, text: &ReportText| {
+            let style = text_box_style(&layout, object, &[])?;
+            prepare_object_text(
+                &layout,
+                object,
+                text,
+                &bounds,
+                &style,
+                Overflow::Refuse,
+                &[],
+            )
+        };
+        let lines = render(&object, &text).unwrap().0;
+        let drawn: Vec<_> = lines
+            .iter()
+            .map(|l| (l.glyphs.iter().map(|g| g.2).collect::<String>(), l.face))
+            .collect();
+        assert_eq!(
+            drawn,
+            [
+                ("Zoë".into(), ReportFace::SansBold),
+                ("Jr.".into(), ReportFace::SansBold),
+                (" end".into(), ReportFace::Sans),
+            ]
+        );
+        // A flattened source has lost the replacement boundaries.
+        assert_eq!(
+            render(&object, &text.value.clone().into())
+                .unwrap_err()
+                .code,
+            3
+        );
+        // A real change of weight within one displayed line still refuses.
+        let rich = object.rich_text.as_mut().unwrap();
+        rich.character_runs[0].range.end = rich.text.len() - 1;
+        rich.character_runs[1].range.start = rich.text.len() - 1;
+        assert_eq!(render(&object, &text).unwrap_err().code, 3);
+    }
 
     /// A conditional save (an append's) puts its file in place only over
     /// the file it read, or where there is none, and otherwise keeps what

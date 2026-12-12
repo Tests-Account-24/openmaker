@@ -325,6 +325,15 @@ impl report::ReportContent for Content<'_, '_, '_> {
         object: &om_layout::LayoutObject,
         context: report::ContentContext,
     ) -> Result<String, report::ReportError> {
+        self.text_with_fields(object, context)
+            .map(|text| text.value)
+    }
+
+    fn text_with_fields(
+        &mut self,
+        object: &om_layout::LayoutObject,
+        context: report::ContentContext,
+    ) -> Result<report::ReportText, report::ReportError> {
         // A static label (a text object's or a button's) needs no record,
         // unless it holds merge variables or symbols.
         if matches!(object.kind(), ObjectKind::Text | ObjectKind::Button)
@@ -336,7 +345,7 @@ impl report::ReportContent for Content<'_, '_, '_> {
                 .ok_or_else(|| {
                     report::ReportError::unsupported("A report record is unavailable")
                 })?;
-            return Ok(object.text.clone().unwrap_or_default());
+            return Ok(object.text.clone().unwrap_or_default().into());
         }
         let (record, calc) = self.record(context)?;
         calc.report_text_in(
