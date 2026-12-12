@@ -2073,8 +2073,18 @@ fn desktop_pdf_refuses_layout_overflow_before_replacing_a_file() {
     // that slides and cannot hold its text still refuses.
     assert!(render(&layout).is_ok());
     // The first body row starts at y=80. Ink from a plain caption
-    // starting just above it survives the header's clip.
+    // starting just above it survives the clip and the opaque body fill.
     let mut crossing = layout.clone();
+    crossing.parts[1].style = Some(style(
+        12.0,
+        false,
+        Some(Color {
+            red: 1.0,
+            green: 1.0,
+            blue: 0.0,
+            alpha: 1.0,
+        }),
+    ));
     let mut caption = label(2, "Below", rect(410.0, 76.0, 90.0, 18.0), 12.0, false);
     caption.text_runs = vec![om_layout::TextRun::Literal("Below".into())];
     caption.flags |= om_layout::sliding::UP | om_layout::sliding::RESIZE_PART;
@@ -2083,6 +2093,7 @@ fn desktop_pdf_refuses_layout_overflow_before_replacing_a_file() {
     let page = raster(&report.bytes, 0);
     let x = report.plan.paper.margins.left as u32 + 410;
     let y = report.plan.pages[0][1].top as u32;
+    assert_eq!(page.get_pixel(x + 60, y + 3).0, [255, 255, 0, 255]);
     assert!((y + 1..y + 12).any(|j| (x..x + 50).any(|i| page.get_pixel(i, j)[0] < 128)));
     crossing.objects.objects[1].text_runs = vec![om_layout::TextRun::MergeField("Page".into())];
     assert!(render(&crossing)

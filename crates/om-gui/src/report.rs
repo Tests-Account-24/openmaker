@@ -4277,6 +4277,7 @@ pub(crate) fn prepare_page(
     parts.extend(fill_part(area.clone(), layout.background_style(1, 1)));
     // Each part's slide geometry once per page, not per placement.
     let mut part_cache: BTreeMap<usize, PartObjects<'_, '_>> = BTreeMap::new();
+    let mut first_caption = None;
     for (position, placement) in placements.iter().enumerate() {
         let part = &layout.parts[placement.part];
         let in_part = part_cache
@@ -4320,6 +4321,15 @@ pub(crate) fn prepare_page(
             style: layout.part_style(part, 1, 1),
             objects: Vec::new(),
         };
+        // A caption crossing into this row remains visible over the row's
+        // background, but a field can cover it. Move only the fill behind
+        // the first such caption, once, even with several captions.
+        if let Some(index) = first_caption.take() {
+            if let Some(fill) = fill_part(prepared.bounds.clone(), prepared.style.clone()) {
+                parts.insert(index, fill);
+                prepared.style.background = None;
+            }
+        }
         for laid in laid.objects {
             let LaidOutObject {
                 index,
@@ -4488,6 +4498,7 @@ pub(crate) fn prepare_page(
                 // borders or any other object's clip. Resume in stacking order.
                 let bounds = prepared.bounds.clone();
                 parts.push(prepared);
+                first_caption.get_or_insert(parts.len());
                 parts.push(ReportPart {
                     bounds: Rect {
                         bottom: item.bounds.bottom,

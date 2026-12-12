@@ -465,10 +465,13 @@ PDF painted plain text below the ordinary header without moving the body.
 Two 15 pt captions with Slide up and resize started at y=62 in a 76 pt
 header. Moving their tops to 71 and 72 on a local copy left visible ink
 below the header, down to the first filled body field. Moving only that
-field down exposed the rest of both captions. The page still held one
-body row. See the [PDF comparisons](https://github.com/OpenMaker-Dev/openmaker/issues/1348).
-[U] Repeated headers, other objects, Preview and the extent of painting
-past a summary boundary.
+field down exposed the rest of both captions. The single body row had
+an opaque white background in the resolved style, as did the header.
+The captions had no fill or styled border. [I] The first body row's
+background paints behind the captions, its fields in front of them.
+See the [PDF comparisons](https://github.com/OpenMaker-Dev/openmaker/issues/1348).
+[U] The order of part borders, labels with frames, repeated headers,
+other objects, Preview and painting past a summary boundary.
 
 **Part borders.** [O] The starter lists' header and sub-summary parts
 store 0.25-point borders on all four sides, with a solid style (5) on the top
