@@ -302,6 +302,16 @@ Each page is painted as FileMaker Pro 26's PDFs paint it (layout-model.md 4.3):
 So a starter Details page is gray down to its bottom margin, as in Pro, and a
 list page is white below its last row.
 
+A plain text label starting in an ordinary header can extend into the
+first body row. The header keeps its height. The label paints in order
+with the other header objects, then the body can cover it. FileMaker Pro
+showed this on a single printed page ([layout-model.md 4.3](re/layout-model.md#43-parts)).
+Repeating it on later pages and using it in Preview are inferred.
+The label must be upright, at the top level, without merges, symbols,
+conditional formatting or a hide condition. The next part must be the
+body and the label must fit through the first printed row on that page,
+even after sliding. Other objects crossing a part boundary still refuse.
+
 A part edge whose border style is unset draws no line, in Preview, PDF, Print
 and Browse. The starter lists' headers and sub-summaries store a width and
 color on all four sides but a style only on the top and bottom, and Pro

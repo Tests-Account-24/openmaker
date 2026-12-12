@@ -2072,6 +2072,23 @@ fn desktop_pdf_refuses_layout_overflow_before_replacing_a_file() {
     // The title label is cut at its text box, as Pro clips a label; a field
     // that slides and cannot hold its text still refuses.
     assert!(render(&layout).is_ok());
+    // The first body row starts at y=80. Ink from a plain caption
+    // starting just above it survives the header's clip.
+    let mut crossing = layout.clone();
+    let mut caption = label(2, "Below", rect(410.0, 76.0, 90.0, 18.0), 12.0, false);
+    caption.text_runs = vec![om_layout::TextRun::Literal("Below".into())];
+    caption.flags |= om_layout::sliding::UP | om_layout::sliding::RESIZE_PART;
+    crossing.objects.objects[1] = caption;
+    let report = render(&crossing).unwrap();
+    let page = raster(&report.bytes, 0);
+    let x = report.plan.paper.margins.left as u32 + 410;
+    let y = report.plan.pages[0][1].top as u32;
+    assert!((y + 1..y + 12).any(|j| (x..x + 50).any(|i| page.get_pixel(i, j)[0] < 128)));
+    crossing.objects.objects[1].text_runs = vec![om_layout::TextRun::MergeField("Page".into())];
+    assert!(render(&crossing)
+        .unwrap_err()
+        .message
+        .contains("crosses its part"));
     let name = layout
         .objects
         .objects

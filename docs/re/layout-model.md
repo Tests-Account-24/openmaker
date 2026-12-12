@@ -460,6 +460,16 @@ On these pages the last part is always a body. When a summary part or a
 footer ends the page, it is [U] whether that area takes the body's fill or
 the last part's, and where it stops above a footer.
 
+**Header labels.** [O] In FileMaker Pro 26.1.1 on macOS, Save Records as
+PDF painted plain text below the ordinary header without moving the body.
+Two 15 pt captions with Slide up and resize started at y=62 in a 76 pt
+header. Moving their tops to 71 and 72 on a local copy left visible ink
+below the header, down to the first filled body field. Moving only that
+field down exposed the rest of both captions. The page still held one
+body row. See the [PDF comparisons](https://github.com/OpenMaker-Dev/openmaker/issues/1348).
+[U] Repeated headers, other objects, Preview and the extent of painting
+past a summary boundary.
+
 **Part borders.** [O] The starter lists' header and sub-summary parts
 store 0.25-point borders on all four sides, with a solid style (5) on the top
 and bottom and no style on the left and right. The Details body stores the
