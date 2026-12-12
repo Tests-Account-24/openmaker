@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use super::{forget_failure, Act, WorkerHost};
 use crate::{
     page_setup::Settings,
-    printing,
+    printing::{self, Consent},
     report::ReportError,
     scripting::{Answer, Prompt},
 };
@@ -68,16 +68,18 @@ impl WorkerHost<'_> {
         // being browsed though the step keeps Current record (#843; that it
         // also prints them is inferred from the dialog).
         let current_record = call.step.has_flag(flag::RESTORE) && call.step.value == 2;
-        let (mut options, paper, native) = if call.step.has_flag(flag::RESTORE) {
+        let (mut options, paper, consent) = if call.step.has_flag(flag::RESTORE) {
             let bytes = stored(call.step, 0x88).map_err(|e| self.report_error(e))?;
-            let (options, mut native) = printing::Options::restored(&bytes, current_record)
+            let (options, mut consent) = printing::Options::restored(&bytes, current_record)
                 .map_err(|e| self.report_error(e))?;
             let paper = if call.step.data_leaf(0x87).is_some() {
                 let bytes = stored(call.step, 0x87).map_err(|e| self.report_error(e))?;
-                let (_, native_paper) = printing::PrintRecord::Paper
+                let (_, paper_consent) = printing::PrintRecord::Paper
                     .read(&bytes)
                     .map_err(|e| self.report_error(e))?;
-                native |= native_paper;
+                if consent == Consent::None {
+                    consent = paper_consent;
+                }
                 Some(
                     Settings::restored(&bytes)
                         .map_err(|e| self.report_error(ReportError::unsupported(e)))?
@@ -86,7 +88,7 @@ impl WorkerHost<'_> {
             } else {
                 None
             };
-            (options, paper, native)
+            (options, paper, consent)
         } else {
             (
                 printing::Options {
@@ -94,10 +96,10 @@ impl WorkerHost<'_> {
                     ..Default::default()
                 },
                 None,
-                false,
+                Consent::None,
             )
         };
-        if native && call.step.has_flag(flag::NO_INTERACT) {
+        if consent != Consent::None && call.step.has_flag(flag::NO_INTERACT) {
             return Err(self.report_error(ReportError::unsupported(
                 "Saved macOS printer settings require the Print dialog",
             )));
@@ -109,11 +111,14 @@ impl WorkerHost<'_> {
             .printers()
             .map_err(|e| self.report_error(e))?;
         if !call.step.has_flag(flag::NO_INTERACT) {
-            let Some(Answer::Print(Some(accepted))) = self.ask(Prompt::Print(
-                printing::Dialog::new(options, printers.clone(), native),
+            let Some(Answer::Print(Some((accepted, agreed)))) = self.ask(Prompt::Print(
+                printing::Dialog::new(options, printers.clone(), consent),
             )) else {
                 return Err(ErrorCode::CANCELED.into());
             };
+            if agreed != consent {
+                return Err(ErrorCode::CANCELED.into());
+            }
             options = accepted;
         }
         options.validate().map_err(|e| self.report_error(e))?;

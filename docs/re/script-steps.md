@@ -1026,8 +1026,9 @@ the others belong to the platform that saved them and are kept as stored.
 |---|---|
 | `Comm` in `87` (29 bytes) | u8 orientation (0 portrait, 2 landscape), f32 scale (1.0 = 100%), f32 x 4 paper rectangle in points relative to the printable origin (left, top, right, bottom: A4 = -8.5, -8.5, 586.77, 833.36), f32 x 2 printable width and height [O 7 steps against XML `PageSetup`: `Orientation`, `scale`, `size` = paper height and width in 1/100 inch]. The rectangle stays the upright sheet in every orientation and scale, while the printable size is in the page's own orientation and divided by the scale: US Letter on -18, -18, 594, 774 stores 576 x 734 portrait, 734 x 576 landscape, 1223.33 x 960 landscape at 60%, and 1835 x 1440 at 40% [O: the `Comm` chunks of seven Print Setup steps FileMaker Pro 26 for macOS saved, [#817](https://github.com/OpenMaker-Dev/openmaker/issues/817)] |
 | `Comm` in `88` (11 bytes) | u16 page numbering offset (0; 0x13 for "number pages from 20"), u16 from page, u16 to page (`ffff` or 9999 = all), u16 copies, u8 1 = all pages, u16 1 (also 0 below) [O 11 steps against XML `Print/Pages All from to offset`, `Copies value`; collate not located] |
-| `PrNm` | printer name, UTF-32 text with a header [Low] |
-| `M_PM`, `M_PD` | macOS print records (PMPageFormat / PMPrintSettings XML property lists) [O tags] |
+| `PrNm` | apparent printer name, UTF-32BE following a header (below) |
+| `M_PM` | macOS page format or print settings XML property list [O] |
+| `M_PD` | binary descriptor containing a media type in the two named settings below [O] |
 | `MMod` | a byte-for-byte copy of the value's `Comm`: twice after `M_PM` in `87`, once in `88` [O: every page setup and print settings FileMaker Pro 26 for macOS saved in a file, file-format.md 3.8]. Pro does not use it to choose between `Comm` and `M_PM` (file-format.md 3.8) |
 
 [O, stored bytes of three enabled Print steps in a third-party file,
@@ -1038,11 +1039,23 @@ byte is 1 and the final word is **0**. Its XML ticket has no
 `printStyleSetting` key. It has PMCopies 1, PMFirstPage 1,
 PMLastPage 2147483647 and PMCopyCollate false. The accompanying
 `87` has a portrait US Letter `Comm`, an XML `M_PM` and two matching
-`MMod` copies. The two other steps have `PrNm`, `M_PM` and `M_PD`
-after `Comm` in `88`, one with a trailing `MMod`, one without.
-Both also have PMCopyCollate false and a final common word of 0.
-The last word's meaning and Pro's handling of these steps at runtime
-are unmeasured.
+`MMod` copies.
+
+[O, same tagged-stream check] The two other steps have `Comm`, `PrNm`,
+`M_PM` and `M_PD` in order in `88`. Both have common words 0, 1, 65535,
+1, all-pages byte 1, final word 0 and PMCopyCollate false. In the step
+with a trailing matching `MMod`, `PrNm` starts with big-endian u32s
+`3 3 3 0 0 15` followed by 15 UTF-32BE characters. In the step without
+that mirror it starts with `2 1 1 0 23` followed by 23 UTF-32BE characters.
+Both `M_PD` payloads are the same 56 bytes, starting with hex
+`00 01 00 00 00 2e ff fe`, then `application/postscript` in UTF-16LE
+and four zero bytes. Both `87` records have `Comm`, XML `M_PM` and two
+matching `MMod` copies.
+
+[I] The last header word of `PrNm` appears to count the following
+Unicode scalars. The 46 in `M_PD` could count the byte order mark and
+text together. The other header fields, the final common word and Pro's
+handling of these steps at runtime are unmeasured.
 
 Which record FileMaker Pro reads when `Comm` and the macOS record
 disagree, and what it does with a value that holds only `Comm`, was
@@ -1239,8 +1252,8 @@ container. The step builders could join `tools/fms-script-harness`.
   `FMPR` profile tail of older writers; ODBC profile layout (Med); Import's
   `mStepValue` for an ODBC source (3 expected).
 - Export: `ExpUseNameAlias` meaning (26.x, not in the corpus).
-- Print: `Comm` last u16 of `88` and the collate setting; the `PrNm`
-  layout; the macOS chunks are opaque by design. The #843 dialogs were
+- Print: `Comm` last u16 of `88` and the collate setting; the general
+  `PrNm` and `M_PD` formats beyond the two observations in 11.6. The #843 dialogs were
   canceled, so which records would be printed after confirmation is
   unmeasured. Whether Restore-off's Records being browsed selection is a
   fixed default or Pro's last choice in that session is also unmeasured.
