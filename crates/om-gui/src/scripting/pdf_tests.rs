@@ -3180,7 +3180,7 @@ fn field_and_text_borders_follow_the_layout_and_line_styles() {
 /// Liberation Sans Italic or Bold Italic; italic in another family refuses
 /// with 3 (no italic Inter is bundled).
 #[test]
-fn report_fonts_preserve_short_captions_and_refuse_unsupported_italics() {
+fn report_text_face_follows_font_family() {
     let text = |family: Option<&str>, bold: bool, value: &str| {
         let mut text = label(1, value, rect(10.0, 10.0, 300.0, 40.0), 12.0, bold);
         if let Some(family) = family {
@@ -3251,6 +3251,9 @@ fn report_fonts_preserve_short_captions_and_refuse_unsupported_italics() {
     };
     assert_eq!(lines("Accepted by"), 1);
     assert_eq!(lines("Accepted by Ada"), 2);
+    // Only Inter covers the check mark.
+    let checked = labelled_value(Some("Optima"), "Accepted ✓");
+    assert!(checked.contains("/F1 ") && !checked.contains("LiberationSans"));
     let bold = labelled(Some("arial,sans-serif"), true);
     assert!(bold.contains("/BaseFont /LiberationSans-Bold"));
     // A blank line sets no font, so a page whose Arial text is only blank

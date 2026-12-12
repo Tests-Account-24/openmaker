@@ -1841,7 +1841,9 @@ walkthrough's Task Details, Assignee Details, Content Details and Content List
     printed a 52 by 13 pt caption ("Accepted by") on one line. PDFKit
     identified Optima-Regular at 9 pt in the saved PDF. The sum of the
     glyph advances for that string in the installed face at 9 pt was
-    48.519 pt (Core Text). [U] How Pro substitutes a missing Optima face.
+    48.519 pt (Core Text). [I] The 1 pt inset above would leave 50 pt
+    for text. [U] This caption's exact clip, the embedded subset's widths
+    and Pro's substitution on a system without Optima.
 - **Button labels.** [O] Three header buttons were measured: Task Details'
   `<<Task>>`, and Assignee Details' `<<First Name>>` and `<<Last Name>>`. Each is
   13-point and top-aligned (611 = 0), with no border width stored.

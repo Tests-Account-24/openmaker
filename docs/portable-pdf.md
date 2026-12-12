@@ -454,8 +454,9 @@ file in the PDF:
   takes 48.519 pt in Optima, 49.531 pt in Liberation Sans and 54.053 pt
   in Inter. The first two fit the available 50 pt. This substitution is
   OpenMaker's choice. Other strings and bold widths can still differ from
-  Pro's and wrap or clip early. If Liberation Sans lacks a glyph, the
-  entire text stays in Inter.
+  Pro's, so a line may break earlier or later. If Liberation Sans lacks
+  a glyph, the whole value stays in Inter. Rows in a column can therefore
+  use different faces.
 - All other text, including text with no stored family (24 starter objects),
   prints in **Inter**, Regular or SemiBold, as before.
 

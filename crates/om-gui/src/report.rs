@@ -21,9 +21,8 @@ use pdf_writer::{Content, Filter, Finish, Name, Pdf, Ref, Str};
 
 const REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
 const BOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
-/// Liberation Sans 2.1.5 (SIL OFL 1.1), metric-compatible with Arial: reports
-/// set layout text whose font is Arial or Helvetica in it, so lines wrap and
-/// cut where FileMaker's do.
+/// Liberation Sans 2.1.5 (SIL OFL 1.1), metric-compatible with Arial.
+/// Reports also use it for Helvetica and as an approximation for Optima.
 pub(crate) const SANS: &[u8] = include_bytes!("../assets/fonts/LiberationSans-Regular.ttf");
 pub(crate) const SANS_BOLD: &[u8] = include_bytes!("../assets/fonts/LiberationSans-Bold.ttf");
 /// Liberation Sans Italic and Bold Italic 2.1.5, metric-compatible with
@@ -37,7 +36,7 @@ pub(crate) const SANS_BOLD_ITALIC: &[u8] =
 pub(crate) enum ReportFace {
     Inter,
     InterBold,
-    /// Liberation Sans, also used for upright Optima captions.
+    /// Liberation Sans for Arial, Helvetica and upright Optima.
     Sans,
     SansBold,
     SansItalic,
@@ -55,7 +54,8 @@ impl ReportFace {
     ];
 
     /// Choose the bundled face from the first family and the requested
-    /// weight and slant. Only Arial and Helvetica have italic substitutes.
+    /// weight and slant. Check glyph coverage on the case-transformed text.
+    /// Only Arial and Helvetica have italic substitutes.
     fn of(style: &ResolvedStyle, text: &str) -> Result<Self, ReportError> {
         let bold = style.font_weight.is_some_and(|w| w == 2 || w >= 600);
         let italic = matches!(style.font_style, Some(2 | 3));
