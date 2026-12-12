@@ -4596,6 +4596,8 @@ fn fitted_picture_inset(
     Some(padding + if border > 0.0 { border.max(1.0) } else { 0.0 })
 }
 
+/// The report clip for a picture or file. Outside the measured fit,
+/// use Browse's border widths and text padding.
 fn content_box(
     bounds: &Rect,
     style: &ResolvedStyle,

@@ -606,8 +606,10 @@ For a centered proportional fit with reduction and enlargement (format
 reports use the inner border's padding instead of the text padding. A
 positive border narrower than a point contributes one point. This
 matches the PDF clip of a PNG in FileMaker Pro 26.1.1 on macOS. Other
-image formats and Preview are inferred. For other styles and file icons
-the content box still uses [Browse's rule](desktop-client.md#browse-mode),
+image formats and Preview are inferred. Inner padding must resolve on
+all four sides, including when a theme supplies zero. For missing values,
+other styles and file icons the content box still uses
+[Browse's rule](desktop-client.md#browse-mode),
 the border width and text padding. This can differ from FileMaker when
 the outer frame also has padding. Other picture alignments, file icons
 and filenames have not been compared with FileMaker's PDF.

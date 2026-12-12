@@ -291,7 +291,13 @@ sides of component 2 (inner border), with no frame padding.
 [O] At 0.25 and 3, adding 6 or 10 pt of text padding (component 3)
 did not move or scale either picture. Adding frame padding (component 1)
 of 5 or 8 pt then reduced the clip by 10 or 16 pt on both axes without
-moving its origin in the field's own coordinates.
+changing the PDF transform at the clip. In page coordinates its local
+origin stayed 4 pt from the top and left of the upright field, or 4 pt
+from the top and right of the clockwise field.
+
+[O] Removing the local inner padding but keeping the text padding
+exposed a theme value of zero and gave 1 pt insets in both fields.
+[U] Placement without any resolved inner padding value is unmeasured.
 
 [I] Add the inner padding to the border width, counting a positive
 border narrower than a point as one point. [U] Unequal sides, other
