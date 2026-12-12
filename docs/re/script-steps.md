@@ -250,9 +250,13 @@ formatter at 738-745, `DDR/Strings.xsl` at 713) [O]. The standard menu set
 is key `02 01 01` (`KStandardMenuSet`, catalogs/hbkey-constants.csv).
 Seven enabled steps in a third-party file store flags `0x8` and key
 `02 01 00`. Its menu set catalog has members 1 and 4, and its index
-`[40, 1, 18]` (hex) holds `01 01` [O]. This agrees with the inferred
-default key in file-format.md 3.7. Reading the explicit zero key as
-the file default and that index value as standard menus is inferred.
+`[40, 1, 18]` (hex) holds `01 01` [O]. The constant `KDefaults` is
+`18` (catalogs/hbkey-constants.csv), consistent with file-format.md
+3.7. Reading the explicit zero key as the file default and that index
+value as standard menus is inferred. The value with a custom default
+remains unmeasured ([#1303](https://github.com/OpenMaker-Dev/openmaker/issues/1303)).
+With no member key at all, OpenMaker follows its own text parser and
+assumes standard menus. Native handling of an absent key is unknown.
 The [Claris step reference](https://help.claris.com/en/pro-help/content/install-menu-set.html)
 describes a separate option, Use as file default (`0x200`), which
 overrides the default until file close. Native execution of these

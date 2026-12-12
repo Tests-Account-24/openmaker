@@ -998,8 +998,11 @@ Report ([script-steps.md 4.1](re/script-steps.md#41-inline-references-in-mreserv
 
 Custom sets, malformed references, an unreadable or missing default
 when needed, and Use as file default still stop the script with error 3.
-The step writes nothing to disk. Applying custom menus to a file or
-layout remains open ([#57](https://github.com/OpenMaker-Dev/openmaker/issues/57)).
+The step writes nothing to disk. OpenMaker Go shares this host decision.
+Native Go and hosted behavior are unmeasured. Applying custom menus to
+a file or layout remains open ([#57](https://github.com/OpenMaker-Dev/openmaker/issues/57)),
+as does displaying the built-in choices in Script Workspace
+([#1304](https://github.com/OpenMaker-Dev/openmaker/issues/1304)).
 
 ## Script Debugger
 
