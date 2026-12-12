@@ -1799,10 +1799,11 @@ impl Runtime {
                 let number = self.slot_text(host, step, 0).unwrap_or_default();
                 host.dial_phone(&number, dialog)
             }
-            142 => host.install_menu_set(
-                step.member_key().and_then(|k| k.id()),
-                step.has_flag(flag::OPTION2),
-            ),
+            142 => match step.menu_set_id() {
+                Some(id) => host
+                    .install_menu_set(step.member_key().map(|_| id), step.has_flag(flag::OPTION2)),
+                None => Err(HostError::Unsupported),
+            },
             115 => host.allow_formatting_bar(step.has_flag(flag::TURN_ON)),
             157 => host.install_plugin_file(field),
             _ if is_open_menu_item(id) => host.open_menu_item(id),

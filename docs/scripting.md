@@ -986,6 +986,21 @@ Open items:
   notes). The memory budget makes a huge unfiltered product fail with
   error 2 where FileMaker would finish it.
 
+## Install Menu Set on the desktop
+
+Install Menu Set (142) can select standard menus. They are already
+displayed, with the account's menu restrictions still in effect. When
+the step selects File Default, the provider reads the file's menu set
+index at `[40, 1, 18]` (hex). Only the exact standard menu key `01 01`
+allows the step to continue. The interpretation of this key and the
+zero reference is inferred from the catalog and the Database Design
+Report ([script-steps.md 4.1](re/script-steps.md#41-inline-references-in-mreserved)).
+
+Custom sets, malformed references, an unreadable or missing default
+when needed, and Use as file default still stop the script with error 3.
+The step writes nothing to disk. Applying custom menus to a file or
+layout remains open ([#57](https://github.com/OpenMaker-Dev/openmaker/issues/57)).
+
 ## Script Debugger
 
 `om-scripts`'s runtime has the Script Debugger's control of the run loop

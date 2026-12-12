@@ -17,7 +17,8 @@
 //!   the script runtime against [`Probe`], a host with the capabilities the
 //!   desktop host leaves to the runtime's default (error 3), and those it
 //!   has for some steps only, which refuse the steps the desktop host
-//!   refuses by its own decision (`OPENED_MENU_ITEMS`, `bar_flag`).
+//!   refuses by its own decision. Install Menu Set also checks the open
+//!   file's saved default when the step selects it.
 //! - Output: each layout through the report builder Preview and Save
 //!   Records as PDF share, for one record of empty values.
 //! - Browse: each layout's objects by kind, and those Browse does not draw
@@ -374,7 +375,7 @@ fn measure_opened(
                 .filter(|s| s.kind == om_data::ScriptKind::Script)
                 .collect();
             card.scripts = scripts.len();
-            card.steps = steps(&scripts, &buttons, desktop);
+            card.steps = steps(&scripts, &buttons, desktop, provider);
             for script in &scripts {
                 for step in script.steps.iter().filter(|s| s.is_enabled()) {
                     uses.step(step, &format!("script {}", script.name));
@@ -1008,8 +1009,11 @@ fn steps(
     scripts: &[&om_data::Script],
     buttons: &[(ScriptStep, String)],
     desktop: &Desktop,
+    provider: &mut dyn DataProvider,
 ) -> Vec<StepCard> {
     let mut cards: BTreeMap<u16, StepCard> = BTreeMap::new();
+    // At most one catalog read for all File Default steps in this file.
+    let standard = std::cell::LazyCell::new(|| provider.standard_menu_default().unwrap_or(false));
     let card = |cards: &mut BTreeMap<u16, StepCard>, step: &ScriptStep, button: bool| {
         let id = step.id();
         let entry = cards.entry(id).or_insert_with(|| StepCard {
@@ -1023,7 +1027,7 @@ fn steps(
         });
         // Each stored form of the step: any refused one refuses the step.
         if entry.status == "implemented" {
-            let (status, why) = desktop.status(step, button);
+            let (status, why) = desktop.status(step, button, || *standard);
             entry.status = status;
             entry.why = why;
         }
@@ -1305,7 +1309,7 @@ impl Uses {
 /// The script host capabilities the desktop host (`WorkerHost`) leaves to
 /// the runtime's default, error 3 "Command is unavailable". [`Desktop::read`]
 /// checks this list against the sources it was built from.
-const PROBED: [&str; 15] = [
+const PROBED: [&str; 14] = [
     "undo_redo",
     "set_multi_user",
     "set_use_system_formats",
@@ -1318,7 +1322,6 @@ const PROBED: [&str; 15] = [
     "change_password",
     "re_login",
     "dial_phone",
-    "install_menu_set",
     "allow_formatting_bar",
     "install_plugin_file",
 ];
@@ -1386,7 +1389,12 @@ impl Desktop {
     /// runtime against [`Probe`], as a button's single step or as a script
     /// of one step; a step that reaches a capability the desktop host lacks
     /// fails with error 3.
-    fn status(&self, step: &ScriptStep, button: bool) -> (&'static str, Option<String>) {
+    fn status(
+        &self,
+        step: &ScriptStep,
+        button: bool,
+        standard_default: impl FnOnce() -> bool,
+    ) -> (&'static str, Option<String>) {
         let id = step.id();
         if !om_data::scripts::is_valid_step_id(id)
             || om_data::scripts::OBSOLETE_STEP_IDS.contains(&id)
@@ -1398,6 +1406,24 @@ impl Desktop {
                 "filemaker",
                 Some("FileMaker Pro has no handler for it either (error 3)".into()),
             );
+        }
+        // The bare step loses both its menu reference and its override
+        // flag. Check the stored form against the file it runs in.
+        if id == 142 {
+            return if step.menu_set_id().is_some_and(|key| {
+                crate::scripting::host::standard_menu_install(
+                    key,
+                    step.has_flag(om_data::scripts::flag::OPTION2),
+                    standard_default,
+                )
+            }) {
+                ("implemented", None)
+            } else {
+                (
+                    "error3",
+                    Some("the desktop cannot install this menu set".into()),
+                )
+            };
         }
         // The stored step, and the step with no options: a calculation the
         // probe cannot evaluate must not end the step before its host call.
@@ -1666,9 +1692,6 @@ impl Accounts for Probe {
 impl Platform for Probe {
     fn dial_phone(&mut self, _number: &str, _with_dialog: bool) -> HostResult {
         self.reach("dial_phone")
-    }
-    fn install_menu_set(&mut self, _menu_set: Option<u64>, _file_default: bool) -> HostResult {
-        self.reach("install_menu_set")
     }
     fn allow_formatting_bar(&mut self, _on: bool) -> HostResult {
         self.reach("allow_formatting_bar")

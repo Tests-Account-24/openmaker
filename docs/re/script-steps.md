@@ -243,6 +243,21 @@ Add Account probe exercised one serial-key prefix with all three
 reference flags clear. The editor's output and other key lengths still
 need verification.
 
+**Install Menu Set (142).** FileMaker Pro 26.1.1's English Database
+Design Report renders a script step's menu set id 0 as `[File Default]`
+(`DDR/Detail.xsl`, script references at 9371-9376 and the reference
+formatter at 738-745, `DDR/Strings.xsl` at 713) [O]. The standard menu set
+is key `02 01 01` (`KStandardMenuSet`, catalogs/hbkey-constants.csv).
+Seven enabled steps in a third-party file store flags `0x8` and key
+`02 01 00`. Its menu set catalog has members 1 and 4, and its index
+`[40, 1, 18]` (hex) holds `01 01` [O]. This agrees with the inferred
+default key in file-format.md 3.7. Reading the explicit zero key as
+the file default and that index value as standard menus is inferred.
+The [Claris step reference](https://help.claris.com/en/pro-help/content/install-menu-set.html)
+describes a separate option, Use as file default (`0x200`), which
+overrides the default until file close. Native execution of these
+stored steps and malformed keys has not been measured.
+
 **Variable targets.** A target that is a variable is a field spec whose table
 key is `HBAbstractKey(0)` and field key `HBAbstractKey(0x20)`
 (`VariableStore::kTargetVariableTableKey`/`kTargetVariableFieldKey`, compared by

@@ -517,6 +517,19 @@ impl ScriptStep {
         self.has_flag(flag::MEMBER_KEY).then(|| self.reserved_key())
     }
 
+    /// Install Menu Set (142, script-steps.md 4.1). Zero selects the file
+    /// default, one standard menus. An absent reference is the standard
+    /// choice. A damaged key must not turn into either built-in choice.
+    pub fn menu_set_id(&self) -> Option<u64> {
+        match self.member_key() {
+            None => Some(1),
+            Some(key) => {
+                let id = key.id()?;
+                key.same_key(&StoredKey::from_id(id)?).then_some(id)
+            }
+        }
+    }
+
     /// The inline script key, when `SCRIPT_KEY` is set.
     pub fn script_key(&self) -> Option<StoredKey> {
         self.has_flag(flag::SCRIPT_KEY).then(|| self.reserved_key())
