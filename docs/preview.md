@@ -29,7 +29,7 @@ application chrome retains its size. Zoom is the existing per-window zoom level.
 The shared pagination plan uses the found count. Objects that slide up and the
 parts they resize ([report sliding](report-sliding.md)) follow the same plan
 as PDF and Print. A part that resizes needs the found set's record ids and
-its shrinking fields' values, measured once per found set like groups. A layout with
+its shrinking fields' values and conditional formats. A layout with
 sub-summary parts also needs the found set's groups: they are read once per found
 set through the window's asynchronous calculation cache and kept with the plan
 until a refresh, write or new found set (bounded to 10,000 records; see

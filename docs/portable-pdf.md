@@ -789,12 +789,14 @@ shows them, record by record:
   while printing is in progress; that a PDF counts as printing is
   inferred), so a format such as the starter solutions' `Get ( WindowMode )
   = 0` shows in Browse only.
+- A [sliding field](report-sliding.md) uses its active formats when
+  measuring the text as well as when drawing it. If the field resizes
+  its part, its conditions can change the page breaks.
 
 Refused (error 3, before any output file or print job):
 
 - conditional formatting on any other object (a rectangle, line, oval,
   picture or group);
-- on an object set to slide up: pages are planned without conditions;
 - a condition whose style sets corner radii;
 - what a condition makes unsupported elsewhere, such as italic text in a
   family other than Arial or Helvetica.

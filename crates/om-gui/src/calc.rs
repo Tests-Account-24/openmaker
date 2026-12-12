@@ -1467,8 +1467,8 @@ impl Calculations {
     }
 }
 
-/// Preview's measurement of a report plan: each object's text and
-/// container data on the found set's records, through the window's cache.
+/// Preview measures text, conditional formats and containers on the
+/// found set's records through the window's cache.
 /// What is still being read leaves the plan pending.
 struct Measure<'e, 'a> {
     calc: &'e Evaluator<'a>,
@@ -1517,6 +1517,27 @@ impl crate::report::ReportContent for Measure<'_, '_> {
                 Ok(String::new())
             }
             other => other,
+        }
+    }
+
+    fn conditions(
+        &mut self,
+        object: &LayoutObject,
+        context: crate::report::ContentContext,
+    ) -> Result<Option<Vec<usize>>, crate::report::ReportError> {
+        let record = self.record(context)?;
+        match self.calc.report_conditions(
+            object,
+            record,
+            context.page as u64,
+            context.group,
+            context.portal,
+        ) {
+            Err(error) if error.code == -1 => {
+                self.pending = true;
+                Ok(Some(Vec::new()))
+            }
+            result => result.map(Some),
         }
     }
 
@@ -2858,15 +2879,23 @@ impl<'a> Evaluator<'a> {
             .with_self(own.unwrap_or_else(|| Value::text(text)));
         // `LayoutObjectUUID` is the object's, as in Browse.
         let uuid = (object.uuid.as_ref()).map(om_data::host::layout_objects::uuid_text);
-        report_eval
-            .with_host(|host| {
+        let (conditions, reads) = report_eval
+            .with_host_reads(|host| {
                 host.layout_object = uuid;
                 layout::conditions(host, object, &context)
             })
             .ok_or_else(|| crate::report::ReportError {
                 code: -1,
                 message: "Loading report values…".into(),
-            })
+            })?;
+        // A fallback answer can change the field height and every
+        // following page. Only a complete read can determine the size.
+        if object.slide_up().is_some() && reads.unknown {
+            return Err(crate::report::ReportError::unsupported(
+                "A sliding object's conditional format could not be evaluated",
+            ));
+        }
+        Ok(conditions)
     }
 
     /// This evaluator for report page `page`: its page number, and caches
@@ -5355,6 +5384,42 @@ mod tests {
         let reverted = evaluator(&calcs, &schema);
         assert_eq!(&*reverted.portal_records(&portal, 1).unwrap(), &[30, 10]);
         assert!(calcs.wanted.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_sliding_field_waits_for_its_format_and_refuses_a_failed_read() {
+        let schema = portal_schema();
+        let mut calcs = Calculations::default();
+        portal_data(&mut calcs);
+        // The field itself is loaded. Only the format needs the related row.
+        let mut field = LayoutObject {
+            object_type: 1,
+            flags: om_layout::sliding::UP | om_layout::sliding::RESIZE_PART,
+            field_obj: Some(om_layout::FieldObject {
+                field_spec: Some(FieldSpec {
+                    table_key: LAYOUT_OCCURRENCE,
+                    field_key: 1,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        field.calcs.conditions.push(om_layout::ConditionalFormat {
+            formula: Some(formula(&schema, "Items::Amount > 0")),
+            ..Default::default()
+        });
+        let formats = |calcs: &Calculations| {
+            evaluator(calcs, &schema).report_conditions(&field, 1, 0, None, None)
+        };
+        assert_eq!(formats(&calcs).unwrap(), [0]);
+        calcs.cache.get_mut().records.remove(&(ROW_TABLE, 30));
+        assert_eq!(formats(&calcs).unwrap_err().code, -1);
+        calcs.failed.insert(CalcNeed::Record {
+            table: ROW_TABLE,
+            record: 30,
+        });
+        assert_eq!(formats(&calcs).unwrap_err().code, 3);
     }
 
     #[test]
