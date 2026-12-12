@@ -1549,6 +1549,11 @@ fn sliding_refuses_unsupported_options_overlaps_and_cut_off_objects() {
     .plan;
     assert_eq!(plan.pages[0][1].height, 119.0);
     assert_eq!(plan.pages[0][2].height, 140.0);
+    let mut variable = row.clone();
+    let caption = find(&mut variable, 60);
+    caption.text = Some("<<$note>>".into());
+    caption.text_runs = vec![om_layout::TextRun::Literal("<<$note>>".into())];
+    assert!(refuse(&variable).contains("overlap"));
     find(&mut row, 60).flags |= om_layout::sliding::DIRECTLY_ABOVE;
     assert!(refuse(&row).contains("overlap"));
     // Without a shrinking field, even a line through the field stays put.

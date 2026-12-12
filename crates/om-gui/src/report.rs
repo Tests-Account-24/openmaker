@@ -2268,12 +2268,16 @@ fn walk_report_objects<'a>(
             )))?;
         }
     }
-    // Without a shrinking field, slide-up labels and lines have no space
+    // Without shrinking fields or merge text, labels and lines have no space
     // to close up. A backdrop, caption or fixed field can share their bounds
     // (layout-model.md 5.8). Sliding left has its own movement rules.
     let shrinking: BTreeSet<_> = objects
         .iter()
-        .filter(|(o, _, p)| o.kind() == ObjectKind::Field && slide_in_part(layout, o, *p).is_some())
+        .filter(|(o, _, p)| {
+            slide_in_part(layout, o, *p).is_some()
+                && (o.kind() == ObjectKind::Field
+                    || (o.kind() == ObjectKind::Text && !plain_caption(o)))
+        })
         .map(|(_, _, p)| *p)
         .collect();
     let stationary = |o: &LayoutObject| {
@@ -3030,15 +3034,14 @@ const SLIDE_EPSILON: f64 = 0.01;
 
 /// Empty merge lines might change the height of a sliding label.
 fn plain_caption(object: &LayoutObject) -> bool {
+    // Merge variables can be embedded in a literal run.
+    let plain = |text: &str| !text.contains("<<") && !text.contains("{{");
     object.kind() == ObjectKind::Text
+        && object.text.as_deref().is_none_or(plain)
         && object
             .text_runs
             .iter()
-            .all(|r| matches!(r, om_layout::TextRun::Literal(_)))
-        && !object
-            .text
-            .as_deref()
-            .is_some_and(|text| text.contains("{{"))
+            .all(|r| matches!(r, om_layout::TextRun::Literal(text) if plain(text)))
 }
 
 /// A shorter label to the left of a field. Limit the gaps and offsets to

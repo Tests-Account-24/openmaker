@@ -63,7 +63,8 @@ summary) is laid out on its own:
   of the pair. An empty field still leaves the caption's height. The same
   rule applies if the pair alone determines the part's bottom.
   Measurements cover a horizontal rule below one pair. Intermediate
-  spacings, other followers and part resizing are inferred. Larger sets of
+  spacings, a gap combined with a vertical offset, other followers and
+  part resizing are inferred. Larger sets of
   neighbours still use the least movement above. Font metrics can change
   the resulting heights.
 - **No new overlaps.** An object never rises over an object above it that
@@ -133,8 +134,9 @@ file is staged or job spooled. Preview shows the reason instead of a page.
   slide into the space of what is left out is unmeasured.
 - An object that slides and overlaps another object in its part, except
   the caption and field above and overlaps among plain labels, lines and
-  rectangles or fixed fields when only sliding up and no field in the
-  part can shrink. These objects stay in place. This is inferred from a
+  rectangles or fixed fields when only sliding up and the part has no
+  sliding field or sliding merge text. These objects stay in place.
+  This is inferred from a
   leading sub-summary with labels and lines over a fixed rectangle and
   a line across a fixed field.
 - An object that would be cut off by its resized part. For example, a fixed
@@ -209,6 +211,8 @@ Its tests are:
 - `sliding_refuses_unsupported_options_overlaps_and_cut_off_objects`:
   - the overlap clamp (a 60-point body);
   - an overlapping caption beside an empty field and an overflowing one;
+  - a merge variable excluded from the caption rule and an overlapping
+    rule and fixed field that print unchanged;
   - refusals of sliding left and up in one part, sliding beside a hidden
     object, overlap, cut-off and rotation;
   - header and footer objects set to slide up, one of them overlapping
