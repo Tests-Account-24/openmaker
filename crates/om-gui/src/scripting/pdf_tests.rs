@@ -2600,17 +2600,13 @@ fn checkbox_sets_print_the_list_and_mark_each_records_choices() {
     let spec = control.field_obj.as_mut().unwrap();
     spec.display_type = 3;
     spec.value_list_key = 2;
+    spec.num_of_reps = 0; // Omitted in the layout.
     let mut related = control.clone();
     related.id = 3;
     related.parent = Some(2);
-    related
-        .field_obj
-        .as_mut()
-        .unwrap()
-        .field_spec
-        .as_mut()
-        .unwrap()
-        .table_key = 6;
+    let field = related.field_obj.as_mut().unwrap();
+    field.num_of_reps = -1; // One horizontal repetition.
+    field.field_spec.as_mut().unwrap().table_key = 6;
     let portal = LayoutObject {
         id: 2,
         object_type: 9,

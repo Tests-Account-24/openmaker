@@ -30,7 +30,7 @@ pub(super) fn validate(schema: &CalcSchema, object: &LayoutObject) -> Result<(),
     ) || field.single_unlabeled_checkbox()
         || field.flags & (om_data::choice::OTHER_ITEM | om_data::choice::EDIT_ITEM) != 0
         || def.repetitions != 1
-        || field.num_of_reps != 1
+        || field.num_of_reps.unsigned_abs() > 1
         || !(0..=1).contains(&spec.repetition)
         || schema.table_context(table).is_some()
     {
@@ -254,7 +254,7 @@ pub(super) fn encode(
         }
         if let Some(paint) = check.ink.map(paint).transpose()?.flatten() {
             let opened = open(c, &paint, alphas);
-            let (l, r, t, b) = (
+            let (left, right, top, bottom) = (
                 (r.left + 1.0) as f32,
                 (r.right - 1.0) as f32,
                 (h - r.top - 1.0) as f32,
@@ -262,10 +262,10 @@ pub(super) fn encode(
             );
             c.set_stroke_rgb(paint.rgb[0], paint.rgb[1], paint.rgb[2])
                 .set_line_width(0.8)
-                .move_to(l, t)
-                .line_to(r, b)
-                .move_to(l, b)
-                .line_to(r, t)
+                .move_to(left, top)
+                .line_to(right, bottom)
+                .move_to(left, bottom)
+                .line_to(right, top)
                 .stroke();
             close(c, opened);
         }
