@@ -2068,8 +2068,9 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   computes the key before reading the first match. Unrelated edits
   keep the copy. [FileMaker Pro](re/auto-entry.md#text-to-date-lookup-over-stored-number-calculations)
   used an indexed Date (`0x80000400`). OpenMaker infers the same copy
-  for an unindexed Date (`0x400`) with these keys and writes no Date
-  index for it. Relookup Field Contents still refuses a calculation
+  for a Date without the index bit (`0x400`) with these keys. The local
+  host maintains the indexes the file holds, including any built on
+  demand. Relookup Field Contents still refuses a calculation
   target with 201, even though FileMaker Pro refreshed these copies
   ([#1315](https://github.com/OpenMaker-Dev/openmaker/issues/1315));
 - for other lookups, a field of another table of the same file through

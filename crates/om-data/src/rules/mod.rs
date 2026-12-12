@@ -1302,8 +1302,8 @@ impl PlannedField {
 /// An auto-enter lookup across one relationship of `=` predicates on
 /// stored fields (auto-entry.md, Lookups).
 /// It uses the first match in the relationship's order or an optional
-/// fallback. Ordinary copies retain stored text (battery s43). The measured
-/// local Text-to-Date case converts it before the write.
+/// fallback. Ordinary copies retain stored text (battery s43). Local
+/// Text-to-Date lookups convert it before the write.
 #[derive(Clone, Debug)]
 struct Lookup {
     /// The occurrence it starts from (of the field's table) and the one it
@@ -1521,8 +1521,8 @@ fn lookup_matches(
             return Ok((vec![key.left], true));
         }
         // auto-entry.md, Text-to-Date lookup over stored Number calculations.
-        // Only the literal pair has been measured. The target's index bit
-        // controls index maintenance independently of the value copied.
+        // Only the literal pair has been measured. We infer the same copy
+        // without the target's index bit. The host maintains existing indexes.
         let one = om_formula::Decimal::parse_literal("1").map(om_formula::Number::Decimal);
         let literal_one =
             |f: &Formula| matches!(&f.polish, Expr::Number(n) if Some(n) == one.as_ref());
@@ -13634,8 +13634,6 @@ mod tests {
         let code = one();
         let formula = Formula::decode(Some(&[3, 0xd0, 0, 7]), None, &code).unwrap();
         let mut key = FieldDef::calculation(1, "k", ValueType::Number, formula, true);
-        key.options = 0x8008_0020;
-        file.add_field(0x8007, key);
         let mut tree = KeyTree::default();
         let text = lookup(3);
         for (member, bytes) in [(&[4][..], &[3, 0xd0, 0, 6][..]), (&[6], &code)] {
@@ -13657,6 +13655,12 @@ mod tests {
                 field(3, FieldKind::Normal, DataType::Date, 0, 0x400, 0),
             ],
         };
+        // The related calculation has a different option word in the trial.
+        key.options = 0x8008_0000;
+        file.add_field(0x8007, key.clone());
+        assert!(RecordPlan::from_desktop_file_schema(&table, &tree, &file, true).is_err());
+        key.options = 0x8008_0020;
+        file.add_field(0x8007, key);
         let plan = RecordPlan::from_desktop_file_schema(&table, &tree, &file, true).unwrap();
         assert!(RecordPlan::from_desktop_file_schema(&table, &tree, &file, false).is_err());
         let mut periods = MemorySource::new();
