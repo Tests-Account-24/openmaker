@@ -2718,14 +2718,14 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
     assert!(border[0] < 100, "{border:?}");
 
     // The saved field starts one border width above the first row and
-    // crosses its right and bottom edges. Keep the same text origin and
-    // pitch, even in the half row at the bottom of the portal.
+    // crosses its right edge. Keep the same text origin and pitch, even
+    // in the half row where it also crosses the bottom of the portal.
     let mut clipped = layout.clone();
     let frame = &mut clipped.objects.objects[0];
     frame.bounds = Some(rect(20.0, 0.0, 300.0, 102.0));
     frame.portal.as_mut().unwrap().num_rows = 2.5;
     let child = &mut clipped.objects.objects[1];
-    child.bounds = Some(rect(10.0, -1.0, 300.0, 45.0));
+    child.bounds = Some(rect(10.0, -1.0, 300.0, 32.0));
     child.style = Some(style(12.0, false, Some(gray)));
     let report = render(&clipped, vec![101, 102, 103, 104]).unwrap();
     let pdf = String::from_utf8_lossy(&report.bytes);
@@ -2739,6 +2739,9 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
     let pixel =
         |x: f64, y: f64| *page.get_pixel((margins.left + x) as u32, (margins.top + y) as u32);
     assert!(pixel(300.0, 0.0)[0] < 100);
+    // Row 2's field starts at y = 40. Its fill must stop at the row
+    // boundary (41), leaving the last point of the first row white.
+    assert_eq!(pixel(300.0, 40.0), image::Rgba([255; 4]));
     assert_eq!(pixel(318.0, 99.0), image::Rgba([204, 204, 204, 255]));
     assert_eq!(pixel(322.0, 99.0), image::Rgba([255; 4]));
     assert_eq!(pixel(318.0, 103.0), image::Rgba([255; 4]));
@@ -2754,6 +2757,10 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
         "Report portal 40 has an unsupported sort order or filter"
     );
     let mut low = layout.clone();
+    low.objects.objects[1].bounds = Some(rect(10.0, 2.0, 200.0, 0.0));
+    render(&low, vec![101]).unwrap();
+    low.objects.objects[1].bounds = Some(rect(10.0, 30.0, 200.0, 20.0));
+    render(&low, vec![101]).unwrap();
     low.objects.objects[1].bounds = Some(rect(10.0, 40.0, 200.0, 20.0));
     assert_eq!(
         refuse(&low),

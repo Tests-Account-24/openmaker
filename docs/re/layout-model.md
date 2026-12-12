@@ -740,14 +740,14 @@ templates (2026-11-11): the templates store 273 (`0x111`) and 257
 [Selecting and working with portals](https://help.claris.com/en/pro-help/content/selecting-working-portals.html)
 and [Printing records](https://help.claris.com/en/pro-help/content/printing-records.html)]
 First-row objects repeat for each record. A scrolling portal prints only
-what is visible without scrolling. The first row starts inside the drawn
-frame borders (5.4, 10.17).
+what is visible without scrolling.
 
-[O, decoded layout object stores, 2026-12-12] A portal can list fields
-as children whose relative top is the negative of its top border width.
-Other fields start at zero and end at a whole point just past the inner
-height divided by `numRows`. Full containment in that calculated row is
-therefore not a condition of stored membership.
+[O] The first row starts inside the drawn frame borders (5.4, 10.17).
+In one third-party file's decoded object stores (2026-12-12), some
+portal fields had a relative top equal to the negative of the top
+border width. Others started at zero and ended at a whole point just
+past the inner height divided by `numRows`. Stored membership therefore
+does not require full containment in that calculated row.
 
 [I] Repeat the stored child at its relative position in each visible
 row with a record. Clip the drawing to the row inside the frame, keeping

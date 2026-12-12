@@ -2705,8 +2705,8 @@ fn report_object<'a>(
         _ => {}
     }
     // Saved children can straddle a row edge (layout-model.md 5.3.2).
-    // Require an intersection with the first row. A line on an edge
-    // still draws half its stroke inside the row.
+    // An edge contact counts for a line's stroke or an object with
+    // zero extent on that axis, as it did for fully contained objects.
     if let Some((portal, portal_rect, _)) = in_portal {
         let overlaps = portal_geometry(layout, portal, portal_rect).is_some_and(|rows| {
             // Both the child and the row get the same border inset.
@@ -2714,11 +2714,11 @@ fn report_object<'a>(
             let bottom = portal_rect.top + rows.row_height.min(rows.viewport.height());
             let width = rect.right.min(right) - rect.left.max(portal_rect.left);
             let height = rect.bottom.min(bottom) - rect.top.max(portal_rect.top);
-            if object.kind() == ObjectKind::Line {
-                width >= 0.0 && height >= 0.0
-            } else {
-                width > 0.0 && height > 0.0
-            }
+            let intersects = |overlap: f64, extent: f64| {
+                overlap > 0.0
+                    || (overlap == 0.0 && (extent == 0.0 || object.kind() == ObjectKind::Line))
+            };
+            intersects(width, rect.width()) && intersects(height, rect.height())
         });
         if !overlaps {
             return Err(ReportError::unsupported(format!(
@@ -4085,7 +4085,9 @@ fn portal_rows(
             // A fractional last row can end before this child starts.
             // Leave a line on the edge for the clip to cut through its stroke.
             if bounds.top > row_clip.bottom
-                || (bounds.top == row_clip.bottom && object.kind() != ObjectKind::Line)
+                || (bounds.top == row_clip.bottom
+                    && bounds.height() > 0.0
+                    && object.kind() != ObjectKind::Line)
             {
                 continue;
             }
