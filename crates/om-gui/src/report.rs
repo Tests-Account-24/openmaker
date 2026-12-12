@@ -36,7 +36,7 @@ pub(crate) const SANS_BOLD_ITALIC: &[u8] =
 pub(crate) enum ReportFace {
     Inter,
     InterBold,
-    /// Liberation Sans for Arial, Helvetica and upright Optima.
+    /// Liberation Sans for Arial, Helvetica and Optima.
     Sans,
     SansBold,
     SansItalic,
@@ -55,7 +55,7 @@ impl ReportFace {
 
     /// Choose the bundled face from the first family and the requested
     /// weight and slant. Check glyph coverage on the case-transformed text.
-    /// Only Arial and Helvetica have italic substitutes.
+    /// Only upright Optima can fall back to Inter for missing glyphs.
     fn of(style: &ResolvedStyle, text: &str) -> Result<Self, ReportError> {
         let bold = style.font_weight.is_some_and(|w| w == 2 || w >= 600);
         let italic = matches!(style.font_style, Some(2 | 3));
@@ -82,13 +82,14 @@ impl ReportFace {
                 return Ok(substitute);
             }
         }
-        let sans = matches!(family.as_deref(), Some("arial" | "helvetica"));
+        let sans = matches!(family.as_deref(), Some("arial" | "helvetica"))
+            || (italic && family.as_deref() == Some("optima"));
         Ok(match (sans, bold, italic) {
             (false, false, false) => ReportFace::Inter,
             (false, true, false) => ReportFace::InterBold,
             (false, _, true) => {
                 return Err(ReportError::unsupported(
-                    "Italic report text is supported only in Arial and Helvetica",
+                    "Italic report text is supported only in Arial, Helvetica and Optima",
                 ))
             }
             (true, false, false) => ReportFace::Sans,

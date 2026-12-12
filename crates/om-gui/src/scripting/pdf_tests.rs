@@ -3173,9 +3173,9 @@ fn field_and_text_borders_follow_the_layout_and_line_styles() {
 
 /// Text whose font is Arial or Helvetica prints in the bundled Liberation
 /// Sans, which is metric-compatible with Arial, so it wraps where FileMaker
-/// Pro's does (#265). Upright Optima uses the same substitute when it
-/// covers the text. Other families stay on Inter. A face is
-/// embedded only when the document uses it. Italic Arial or Helvetica, from
+/// Pro's does (#265). Optima uses the same substitute when it covers the
+/// text. Other families stay on Inter. A face is embedded only when the
+/// document uses it. Italic Arial, Helvetica or Optima, from
 /// the style's font-style or a character run's italic face, prints in
 /// Liberation Sans Italic or Bold Italic; italic in another family refuses
 /// with 3 (no italic Inter is bundled).
@@ -3287,12 +3287,10 @@ fn report_text_face_follows_font_family() {
     assert!(pdf.contains("/BaseFont /LiberationSans-Italic"), "{pdf}");
     assert!(pdf.contains("/F5 ") && !pdf.contains("/F3 "));
     assert!(pdf.contains("/ItalicAngle -12"));
-    let pdf = render(italic_run(
-        text(Some("Helvetica"), true, "Ada Lovelace"),
-        true,
-    ))
-    .unwrap();
-    assert!(pdf.contains("/BaseFont /LiberationSans-BoldItalic"));
+    for family in ["Helvetica", "Optima"] {
+        let pdf = render(italic_run(text(Some(family), true, "Ada Lovelace"), true)).unwrap();
+        assert!(pdf.contains("/BaseFont /LiberationSans-BoldItalic"));
+    }
     let upright = italic_run(italic_style(text(Some("Arial"), false, "Ada")), false);
     let pdf = render(upright).unwrap();
     assert!(pdf.contains("/F3 ") && !pdf.contains("LiberationSans-Italic"));
@@ -3311,6 +3309,8 @@ fn report_text_face_follows_font_family() {
     .unwrap();
     assert!(pdf.contains("/BaseFont /LiberationSans-Italic"));
     for italic in [
+        // Inter covers this character upright only.
+        italic_style(text(Some("Optima"), false, "Accepted ✓")),
         italic_style(text(Some("Verdana"), false, "Ada")),
         italic_run(text(None, false, "Ada"), true),
         run_family(
