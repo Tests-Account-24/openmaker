@@ -2547,6 +2547,139 @@ fn tab_controls_print_their_front_panel_and_tabs() {
     assert!(text_origins(&pdf, 1, "Beta content").is_empty());
 }
 
+/// An ordinary field and each related row share the same custom list,
+/// while their checked items come from their own field values.
+#[test]
+fn checkbox_sets_print_the_list_and_mark_each_records_choices() {
+    use crate::report::{self, ContentContext, ReportContent, ReportError};
+    use om_data::host::{CalcSchema, FieldDef};
+    struct Rows(CalcSchema);
+    impl ReportContent for Rows {
+        fn text(
+            &mut self,
+            object: &LayoutObject,
+            context: ContentContext,
+        ) -> Result<String, ReportError> {
+            report::object_text(object, 5, &self.0, |_| Ok(String::new()))?;
+            Ok(match context.portal {
+                None => "Blue\rRed",
+                Some(row) if row.record == 101 => "Red",
+                Some(row) if row.record == 102 => "Blue",
+                _ => "",
+            }
+            .into())
+        }
+        fn checkbox_values(&self, object: &LayoutObject) -> Result<Vec<&str>, ReportError> {
+            report::checkbox::values(&self.0, object)
+        }
+        fn portal_records(
+            &mut self,
+            _: &LayoutObject,
+            _: ContentContext,
+        ) -> Result<Option<Vec<u64>>, ReportError> {
+            Ok(Some(vec![101, 102, 103]))
+        }
+    }
+    let mut schema = CalcSchema::new("Sample", om_data::calc::Locale::en_us());
+    schema.add_table(5, "Rows");
+    schema.add_occurrence(5, "Rows", 5);
+    schema.add_occurrence(6, "Related", 5);
+    schema.add_field(
+        5,
+        FieldDef::data(1, "Choices", om_data::calc::ValueType::Text),
+    );
+    schema.add_value_list(om_data::meta::ValueList {
+        id: 2,
+        name: "Colors".into(),
+        source: om_data::meta::ValueSource::Custom(vec!["Red\nBlue".into()]),
+        options: 0,
+        sort_locale: 0,
+        separator: " ".into(),
+    });
+    let mut control = field(1, 1, rect(20., 0., 150., 40.));
+    let spec = control.field_obj.as_mut().unwrap();
+    spec.display_type = 3;
+    spec.value_list_key = 2;
+    let mut related = control.clone();
+    related.id = 3;
+    related.parent = Some(2);
+    related
+        .field_obj
+        .as_mut()
+        .unwrap()
+        .field_spec
+        .as_mut()
+        .unwrap()
+        .table_key = 6;
+    let portal = LayoutObject {
+        id: 2,
+        object_type: 9,
+        children: vec![3],
+        bounds: Some(rect(0., 40., 240., 120.)),
+        portal: Some(om_layout::PortalObject {
+            table_alias_key: 6,
+            num_rows: 3.,
+            initial_row: 1,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut layout = Layout {
+        def: Some(LayoutDef {
+            base_width: 540.,
+            table_alias_key: 5,
+            ..Default::default()
+        }),
+        parts: vec![Part {
+            part_type: 4,
+            height: 180.,
+            ..Default::default()
+        }],
+        objects: ObjectStore {
+            root: vec![1, 2],
+            objects: vec![control, portal, related],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut rows = Rows(schema);
+    let render = |layout: &Layout, rows: &mut Rows| {
+        report::render_pdf_with(layout, 1, Default::default(), &[], rows)
+    };
+    let printed = render(&layout, &mut rows).unwrap();
+    let page = raster(&printed.bytes, 0);
+    let pdf = String::from_utf8_lossy(&printed.bytes);
+    let margins = &printed.plan.paper.margins;
+    for (label, offset, expected) in [
+        ("Red", 7, [true, true, false, false]),
+        ("Blue", 21, [true, false, true, false]),
+    ] {
+        assert_eq!(text_origins(&pdf, 1, label).len(), 4);
+        for (i, checked) in expected.into_iter().enumerate() {
+            let x = margins.left as u32 + 25;
+            let y = margins.top as u32 + 40 * i as u32 + offset;
+            assert_eq!(page.get_pixel(x, y)[0] < 180, checked, "{label} row {i}");
+        }
+    }
+    // Printing is allowed, but the value list is not. Even unchecked
+    // labels would disclose its contents.
+    let mut access = super::print_tests::no_print_no_export();
+    let om_data::host::security::SetAccess::Custom(rules) = &mut access else {
+        unreachable!()
+    };
+    rules.prints = true;
+    rules.value_lists = Default::default();
+    rows.0.authenticated_account.set_access = Some(access);
+    assert_eq!(render(&layout, &mut rows).unwrap_err().code, 9);
+    rows.0.authenticated_account.set_access = None;
+    layout.objects.objects[2]
+        .field_obj
+        .as_mut()
+        .unwrap()
+        .value_list_key = 0;
+    assert_eq!(render(&layout, &mut rows).unwrap_err().code, 3);
+}
+
 /// A portal prints the rows it shows without scrolling (#263), as Browse
 /// lays them out: its first-row objects in each row with a related record,
 /// reading that record; each row's background in the row style, alternate

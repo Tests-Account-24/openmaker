@@ -5,6 +5,8 @@
 //! XObjects; nothing else is rasterized.
 //! Unsupported content and text overflow fail before any destination is opened.
 
+pub(crate) mod checkbox;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -791,6 +793,26 @@ fn label_inset(object: &LayoutObject) -> [f64; 4] {
     }
 }
 
+/// The distance between baselines, also used to space checkbox labels.
+fn line_pitch(style: &ResolvedStyle, size: f64, natural: f64) -> Result<f64, ReportError> {
+    let pitch = match &style.line_height {
+        None => natural.max(size * 1.2),
+        Some(l) if l.unit == 9 => natural * l.value,
+        Some(l) if matches!(l.unit, 0 | 6 | 8) => l.value,
+        _ => {
+            return Err(ReportError::unsupported(
+                "Unsupported report line height units",
+            ))
+        }
+    };
+    if !pitch.is_finite() || pitch < natural {
+        return Err(ReportError::unsupported(
+            "Report leading would overlap lines",
+        ));
+    }
+    Ok(pitch)
+}
+
 /// Wrapped lines of `value` in `r`, and the height of `r` its lines need
 /// (padding included; zero for no text): a shrinking field's printed height.
 /// Text that does not fit `r` refuses the report.
@@ -865,21 +887,7 @@ fn prepare_colored_text_in(
     // of its text box: the ascent, rounded (12 for 13-point Arial, 14 for
     // 16-point; layout-model.md 6.5).
     let first_baseline = ascent.round();
-    let pitch = match &style.line_height {
-        None => (ascent + descent).max(size * 1.2),
-        Some(l) if l.unit == 9 => (ascent + descent) * l.value,
-        Some(l) if matches!(l.unit, 0 | 6 | 8) => l.value,
-        _ => {
-            return Err(ReportError::unsupported(
-                "Unsupported report line height units",
-            ))
-        }
-    };
-    if !pitch.is_finite() || pitch < ascent + descent {
-        return Err(ReportError::unsupported(
-            "Report leading would overlap lines",
-        ));
-    }
+    let pitch = line_pitch(style, size, ascent + descent)?;
     let pad = style.padding.map(|p| p.unwrap_or(0.0));
     if pad.iter().any(|p| !p.is_finite() || *p < 0.0) {
         return Err(ReportError::unsupported("Invalid text padding"));
@@ -1235,6 +1243,7 @@ pub(crate) struct ReportObject {
     pub bounds: Rect,
     pub style: ResolvedStyle,
     pub text: Vec<TextLine>,
+    pub checks: Vec<checkbox::Mark>,
     /// A static Graphic's decoded picture. Like Browse (egui's
     /// `Image::paint_at`), both backends stretch it over the whole `bounds`,
     /// above the object's own fill and borders. A container field's picture
@@ -2370,6 +2379,7 @@ fn tab_headers(
                 crate::document::formatted_style(layout, panel, &[], 1, state),
                 radius,
             )),
+            checks: Vec::new(),
             container: None,
         });
         left = x + width;
@@ -2522,6 +2532,11 @@ fn report_object<'a>(
         )));
     }
     if let Some(way) = sliding_way(layout, object, part) {
+        if checkbox::is_set(object) {
+            return Err(ReportError::unsupported(
+                "Sliding checkbox sets in reports are unsupported",
+            ));
+        }
         // A portal's rows have its height; how its objects would slide in
         // a row, or a tab control, is unmeasured.
         if in_portal.is_some()
@@ -2962,6 +2977,7 @@ fn web_viewer_caption(
         picture: None,
         placed: None,
         file_icon: None,
+        checks: Vec::new(),
         radius: 2.0,
         icon: None,
         line: None,
@@ -3282,6 +3298,7 @@ struct LaidOutObject {
     /// A portal row's background or a tab: drawn as a rectangle of this
     /// style, with `text`, instead of the object `index` names.
     fill: Option<(ResolvedStyle, f64)>,
+    checks: Vec<checkbox::Mark>,
     /// A container field's data.
     container: Option<Arc<om_data::calc::eval::StoredContainer>>,
 }
@@ -3748,6 +3765,7 @@ fn layout_part(
             ObjectKind::Text | ObjectKind::Field | ObjectKind::Button
         ) && (text || shrinks)
             && part.in_portal[i].is_none()
+            && !checkbox::is_set(object)
         {
             // Conditions only format printed text; sliding objects have none.
             let conditions = match text && !object.calcs.conditions.is_empty() {
@@ -3771,7 +3789,10 @@ fn layout_part(
             None
         };
         // A container's picture keeps its frame: it does not shrink.
-        let container = match object.kind() == ObjectKind::Field && (text || shrinks) {
+        let container = match object.kind() == ObjectKind::Field
+            && !checkbox::is_set(object)
+            && (text || shrinks)
+        {
             true => content.container(object, context)?,
             false => None,
         };
@@ -3863,6 +3884,7 @@ fn layout_part(
             right: right + origin.0,
             ..Default::default()
         };
+        let mut checks = Vec::new();
         let (lines, conditions, icon) = match value {
             Some((value, style, conditions)) if text => {
                 let object = part.objects[i].0;
@@ -3891,6 +3913,17 @@ fn layout_part(
                     icon,
                 )
             }
+            None if text && checkbox::is_set(part.objects[i].0) => {
+                let (lines, conditions) = checkbox::prepare(
+                    layout,
+                    part.objects[i].0,
+                    context,
+                    content,
+                    &bounds,
+                    &mut checks,
+                )?;
+                (lines, conditions, None)
+            }
             _ => (Vec::new(), Vec::new(), None),
         };
         let placed = part.objects[i].0;
@@ -3901,6 +3934,7 @@ fn layout_part(
             conditions,
             icon,
             fill: None,
+            checks,
             container,
         });
         if placed.kind() == ObjectKind::Portal && text {
@@ -4017,6 +4051,7 @@ fn portal_rows(
             conditions: Vec::new(),
             icon: None,
             fill: Some((fill, 0.0)),
+            checks: Vec::new(),
             container: None,
         });
         style.background = None;
@@ -4060,7 +4095,13 @@ fn portal_rows(
             if bounds.bottom > geometry.viewport.bottom + 0.01 {
                 continue;
             }
+            let mut checks = Vec::new();
             let (text, conditions, icon) = match object.kind() {
+                ObjectKind::Field if checkbox::is_set(object) => {
+                    let (lines, conditions) =
+                        checkbox::prepare(layout, object, context, content, &bounds, &mut checks)?;
+                    (lines, conditions, None)
+                }
                 ObjectKind::Text | ObjectKind::Field | ObjectKind::Button => {
                     let conditions = match object.calcs.conditions.is_empty() {
                         true => Vec::new(),
@@ -4102,7 +4143,7 @@ fn portal_rows(
                 _ => (Vec::new(), Vec::new(), None),
             };
             // A container field in the row shows the row record's data.
-            let container = match object.kind() == ObjectKind::Field {
+            let container = match object.kind() == ObjectKind::Field && !checkbox::is_set(object) {
                 true => content.container(object, context)?,
                 false => None,
             };
@@ -4113,6 +4154,7 @@ fn portal_rows(
                 conditions,
                 icon,
                 fill: None,
+                checks,
                 container,
             });
         }
@@ -4125,6 +4167,7 @@ fn portal_rows(
             conditions: Vec::new(),
             icon: None,
             fill: Some((style, 0.0)),
+            checks: Vec::new(),
             container: None,
         });
     }
@@ -4285,6 +4328,7 @@ pub(crate) fn prepare_page(
                 conditions,
                 icon,
                 fill,
+                checks,
                 container: data,
             } = laid;
             // A portal row's background, or a tab with its label.
@@ -4297,6 +4341,7 @@ pub(crate) fn prepare_page(
                     picture: None,
                     placed: None,
                     file_icon: None,
+                    checks,
                     radius,
                     icon: None,
                     line: None,
@@ -4423,6 +4468,7 @@ pub(crate) fn prepare_page(
                 picture,
                 placed,
                 file_icon,
+                checks,
                 radius,
                 icon,
                 line,
@@ -4713,6 +4759,9 @@ fn encode_page(
                             .x_object(Name(name.as_bytes()));
                         }
                         c.restore_state();
+                    }
+                    if !object.checks.is_empty() {
+                        checkbox::encode(&mut c, h, alphas, r, &object.checks)?;
                     }
                     if let Some(icon) = &object.file_icon {
                         let color = style.color.unwrap_or(Color {
@@ -5193,9 +5242,9 @@ pub(crate) fn object_text(
             .field_obj
             .as_ref()
             .ok_or_else(|| ReportError::unsupported("A report field has no binding"))?;
-        if field.num_of_reps > 1 || matches!(field.display_type, 3..=5) {
+        if field.num_of_reps > 1 || matches!(field.display_type, 4 | 5) {
             return Err(ReportError::unsupported(
-                "Repeating fields, option sets and container controls in reports are unsupported",
+                "Repeating fields, radio sets and container controls in reports are unsupported",
             ));
         }
         let spec = field
@@ -5207,6 +5256,9 @@ pub(crate) fn object_text(
         let id = spec
             .field_id()
             .ok_or_else(|| ReportError::unsupported("A report field key is invalid"))?;
+        if checkbox::is_set(object) {
+            checkbox::validate(schema, object, occurrence, id)?;
+        }
         return piece_text(Piece::Field(FieldRef {
             occurrence,
             field: id,

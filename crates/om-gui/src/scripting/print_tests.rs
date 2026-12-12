@@ -438,7 +438,7 @@ fn desktop_print_commit_veto_and_external_trigger_resume_owning_window() {
 }
 
 /// A custom set that may do everything but print and export.
-fn no_print_no_export() -> om_data::host::security::SetAccess {
+pub(super) fn no_print_no_export() -> om_data::host::security::SetAccess {
     use om_data::host::privilege_set::{
         AccessLevel, Actions, Allow, CustomRules, ItemAccess, MenuCommands, Quad, TableRules,
     };

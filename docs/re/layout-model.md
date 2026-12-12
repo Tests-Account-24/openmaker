@@ -897,6 +897,10 @@ value and stores its first-field value [Claris: FileMaker Pro Help,
 stored value (how FileMaker labels a set whose list also displays the
 second field is [U]).
 
+[I] A printed checkbox set uses the same choices and checked lines as in
+Browse, including the value of the related record in a portal row. [U]
+The printed marker, spacing and clipping have not been measured in Pro.
+
 Editing a set in Browse (OpenMaker's `document/options.rs`), as the help
 pages "Entering data into checkbox sets and radio button sets" (FileMaker
 Pro 13) and "Setting up a field control" describe it: clicking a checkbox

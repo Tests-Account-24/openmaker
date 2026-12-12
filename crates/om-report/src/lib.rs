@@ -96,6 +96,8 @@ pub struct PortalRowContext {
 /// closure gives text only. It refuses hide conditions and conditional
 /// formatting and prints container fields as their text.
 pub trait ReportContent {
+    /// For a checkbox set return the field's value before layout formatting.
+    /// Each complete line selects a stored choice.
     fn text(
         &mut self,
         object: &LayoutObject,
@@ -146,6 +148,15 @@ pub trait ReportContent {
         _context: ContentContext,
     ) -> Result<Option<Vec<u64>>, ReportError> {
         Ok(None)
+    }
+
+    /// The accessible custom list of a checkbox set, in display order.
+    /// Its labels are the stored choices. A text-only source cannot
+    /// substitute the field's value for the list.
+    fn checkbox_values(&self, _object: &LayoutObject) -> Result<Vec<&str>, ReportError> {
+        Err(ReportError::unsupported(
+            "This report source cannot read checkbox choices",
+        ))
     }
 
     /// The panel tab control `control` shows in the window the report is

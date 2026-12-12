@@ -898,6 +898,11 @@ fn report_card(layout: &Layout, schema: &CalcSchema) -> ReportCard {
     }
     // What `pdf_field` checks before it reads a value; no value is read.
     let content = |object: &LayoutObject, group: Option<om_layout::BreakField>| {
+        // An empty portal draws no children. Check their list bindings
+        // here too, before a real record can expose a missing list.
+        if report::checkbox::is_set(object) {
+            report::checkbox::values(schema, object)?;
+        }
         report::object_text(object, occurrence, schema, |piece| {
             let field = match piece {
                 report::Piece::Field(field) => field,
@@ -931,8 +936,8 @@ fn report_card(layout: &Layout, schema: &CalcSchema) -> ReportCard {
     }
     // Without data no condition is decided: every conditional format
     // holds, so a style a condition would bring that reports refuse shows.
-    struct Content<F>(F);
-    impl<F> report::ReportContent for Content<F>
+    struct Content<'a, F>(F, &'a CalcSchema);
+    impl<F> report::ReportContent for Content<'_, F>
     where
         F: Fn(&LayoutObject, Option<om_layout::BreakField>) -> Result<String, ReportError>,
     {
@@ -961,6 +966,10 @@ fn report_card(layout: &Layout, schema: &CalcSchema) -> ReportCard {
             Ok(Some((0..object.calcs.conditions.len()).collect()))
         }
 
+        fn checkbox_values(&self, object: &LayoutObject) -> Result<Vec<&str>, ReportError> {
+            report::checkbox::values(self.1, object)
+        }
+
         // No related records: the rows print their backgrounds only.
         fn portal_records(
             &mut self,
@@ -971,7 +980,14 @@ fn report_card(layout: &Layout, schema: &CalcSchema) -> ReportCard {
         }
     }
     let render = |layout: &Layout| {
-        report::render_pdf_with(layout, 1, paper.clone(), &[], &mut Content(&content)).err()
+        report::render_pdf_with(
+            layout,
+            1,
+            paper.clone(),
+            &[],
+            &mut Content(&content, schema),
+        )
+        .err()
     };
     let mut one_column = false;
     if let Some(error) = render(layout) {
