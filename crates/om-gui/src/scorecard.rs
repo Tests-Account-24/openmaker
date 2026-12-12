@@ -1072,7 +1072,7 @@ fn calendar_gap(
 }
 
 /// What Browse does not draw or open of `object` as FileMaker does, read
-/// from `paint_object` (document.rs): it paints no rotation, no chart's or
+/// from `paint_object` (document.rs): it turns only Text labels, paints no chart's or
 /// plug-in object's content (only its styling) and no unknown kind; a
 /// web viewer's page needs the `web-viewer` feature and shows in Form view on the current record only
 /// (#278). Containers draw their picture or a file icon (`container.rs`);
@@ -1080,7 +1080,9 @@ fn calendar_gap(
 /// there instead depends on an object option OpenMaker does not read.
 fn browse_gap(object: &LayoutObject) -> Option<&'static str> {
     match object.kind() {
-        _ if object.rotation != 0 => Some("rotated object: drawn unrotated"),
+        _ if crate::document::LabelTurn::read(object).is_none() => {
+            Some("rotated object: drawn unrotated")
+        }
         ObjectKind::External if object.web_viewer().is_some() => {
             if cfg!(feature = "web-viewer") {
                 Some("web viewer: page in Form view on the current record only")

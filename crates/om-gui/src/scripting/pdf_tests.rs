@@ -2211,7 +2211,7 @@ fn buttons_and_groups_print_and_other_containers_stay_refused() {
                 reference.get_pixel(margins.left as u32 + 462 + x, margins.top as u32 + 140 + y);
             if p[0] < 100 {
                 dark += 1;
-                if pixel(497.0 - f64::from(y), 120.0 + f64::from(x))[0] < 160 {
+                if pixel(482.0 + f64::from(y), 175.0 - f64::from(x))[0] < 160 {
                     matched += 1;
                 }
             }
@@ -2232,6 +2232,12 @@ fn buttons_and_groups_print_and_other_containers_stay_refused() {
         );
         layout
     };
+    let sliding = edited(31, &|o| o.flags |= om_layout::sliding::UP);
+    assert!(refuse(&sliding).contains("rotation"));
+    let turned_button = edited(30, &|o| {
+        o.style = layout.objects.get(31).unwrap().style.clone();
+    });
+    assert!(refuse(&turned_button).contains("rotation"));
     // An icon with display type 4, Button Setup's "Icon at left, text at
     // right" (Add Assignee's button in the Tasks starter), prints left of the
     // label as Browse paints it: 16 points square, centered 6 + 8 points from

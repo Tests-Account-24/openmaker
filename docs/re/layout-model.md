@@ -1668,11 +1668,14 @@ objects store 900, including a nine-character caption in a 16 by 54 pt
 frame. Of 33 buttons, 26 store 900 and seven store 2700. Both fields
 store 2700. None of these turns requires vertical Japanese text (612).
 
-[I] These values are tenths of a degree. Treat 900 as clockwise and
-2700 as counterclockwise about the saved frame's center, laying out the
-text before turning it. [Claris Help](https://help.claris.com/archive/help/12/fmp/en/html/edit_layout.10.49.html)
-describes clockwise quarter turns. The sign in storage, placement in
-FileMaker Pro 26 and precedence over a nonzero object rotation remain
+[O] The 16 by 54 pt caption reads from bottom to top in both Browse
+and Preview in FileMaker Pro 26.1.1 on macOS. Its letters face left.
+The local value 900 therefore turns text counterclockwise. See the
+rotation entry in section 3 for how the style reaches the object.
+
+[I] The unit is a tenth of a degree. By symmetry 2700 turns clockwise.
+The exact pivot, rotation of the frame's decorations, the effect of
+2700 on Text and precedence over a nonzero object rotation remain
 unmeasured.
 
 **Text margins, insets and a placed field's height.** An edit box's text

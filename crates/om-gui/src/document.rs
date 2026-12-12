@@ -9806,8 +9806,8 @@ impl LabelTurn {
             .map_or(Some(0), om_layout::ObjectStyle::local_rotation)
         {
             Some(0) => Some(Self::Upright),
-            Some(900) if object.kind() == ObjectKind::Text => Some(Self::Clockwise),
-            Some(2700) if object.kind() == ObjectKind::Text => Some(Self::Counterclockwise),
+            Some(900) if object.kind() == ObjectKind::Text => Some(Self::Counterclockwise),
+            Some(2700) if object.kind() == ObjectKind::Text => Some(Self::Clockwise),
             _ => None,
         }
     }

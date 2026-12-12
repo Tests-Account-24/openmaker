@@ -284,10 +284,12 @@ A fixed Text object outside a portal can store a quarter turn in its
 local style (property 613, layout-model.md 6.5). Browse, Preview, PDF
 and Print lay out the label with the width and height exchanged, then
 turn the text and its clip about the center. The frame stays in place.
-OpenMaker reads 900 as clockwise and 2700 as counterclockwise. The
-direction and native placement are inferred. The separate object
-rotation, other angles and turns on other kinds of object remain
-unsupported. Browse leaves unsupported turns upright.
+FileMaker Pro 26.1.1 showed 900 counterclockwise in Browse and
+Preview. The clockwise turn at 2700 and keeping the fill and borders
+in their original orientation are inferred. Reports refuse turns on
+sliding labels, portal children and other kinds of object. They also
+refuse other angles and a separate nonzero object rotation. Browse
+leaves unsupported turns upright.
 
 ## Page background
 
