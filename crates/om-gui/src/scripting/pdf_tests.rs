@@ -4389,7 +4389,7 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
         ) -> Result<Option<Arc<StoredContainer>>, ReportError> {
             let (name, kind, data) = match object.id {
                 // 40 x 20: its left half red, its right half blue.
-                40 => {
+                40 | 44 => {
                     let mut png = std::io::Cursor::new(Vec::new());
                     image::RgbaImage::from_fn(40, 20, |x, _| {
                         image::Rgba(if x < 20 {
@@ -4420,9 +4420,28 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
     let mut document = document();
     let layout = &mut document.layout;
     layout.objects.objects.retain(|o| !(3..=8).contains(&o.id));
-    let mut photo = field(40, 40, rect(12.0, 90.0, 100.0, 100.0));
+    let mut photo = field(40, 40, rect(12.0, 90.0, 100.0, 80.0));
     // Reduce or enlarge, keeping proportions, centered.
     photo.graphic_format = Some(om_layout::GraphicFormat(7));
+    // Same data, format and frame size: only the turn distinguishes
+    // the two pictures in the cache.
+    let mut turned = photo.clone();
+    turned.id = 44;
+    turned.bounds = Some(rect(430.0, 120.0, 100.0, 80.0));
+    turned
+        .style
+        .as_mut()
+        .unwrap()
+        .local_styles
+        .as_mut()
+        .unwrap()
+        .components[0]
+        .properties
+        .push(Property {
+            id: 613,
+            int: Some(2700),
+            ..Default::default()
+        });
     // A file's name prints in its field's faces, underlined included.
     let mut notes = field(41, 41, rect(130.0, 90.0, 120.0, 80.0));
     notes.rich_text = Some(om_layout::StyledText {
@@ -4449,6 +4468,7 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
         notes,
         field(42, 42, rect(270.0, 90.0, 60.0, 60.0)),
         tight_notes,
+        turned,
     ]);
     layout.objects.root = layout.objects.objects.iter().map(|o| o.id).collect();
     let paper = om_layout::pagination::PageSize::for_layout(layout).unwrap();
@@ -4496,7 +4516,7 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
         (stroke.bottom - tight.bounds.bottom).abs() < 0.01,
         "{stroke:?}"
     );
-    assert_eq!(objects.iter().filter(|o| o.picture.is_some()).count(), 1);
+    assert_eq!(objects.iter().filter(|o| o.picture.is_some()).count(), 2);
     let raster = raster(&report.bytes, 0);
     let at = |x: f64, y: f64| raster.get_pixel(x as u32, y as u32).0;
     let middle = (image.top + image.bottom) / 2.0;
@@ -4508,6 +4528,17 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
         at(image.right - image.width() / 4.0, middle),
         [0, 0, 255, 255]
     );
+    let [frame, turned] = objects
+        .iter()
+        .filter_map(|o| o.placed.clone())
+        .nth(1)
+        .unwrap();
+    assert!((turned.height() - frame.height()).abs() < 0.01);
+    assert!((turned.width() - frame.height() / 2.0).abs() < 0.01);
+    let center = (frame.left + frame.right) / 2.0;
+    assert!((turned.left + turned.width() / 2.0 - center).abs() < 0.01);
+    assert_eq!(at(center, frame.top + 10.0), [255, 0, 0, 255]);
+    assert_eq!(at(center, frame.bottom - 10.0), [0, 0, 255, 255]);
     // The rest of the frame stays the field's own.
     assert_eq!(at(image.left + 5.0, clip.top + 2.0), [255, 255, 255, 255]);
 }

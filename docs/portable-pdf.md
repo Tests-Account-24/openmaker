@@ -156,7 +156,7 @@ split/oversize parts, objects inside any container but a group, a portal or
 a tab control's front panel, the tab controls [Tab controls](#tab-controls) lists,
 the portals [Portals](#portals) lists, dynamic pictures, the button icons
 [Buttons and groups](#buttons-and-groups) lists, option controls and repeating fields, rotations outside the scope of
-[Vertical labels](#vertical-labels), the rounded frames
+[Vertical labels](#vertical-labels) and [Container fields](#container-fields), the rounded frames
 [Rounded frames](#rounded-frames) lists,
 label calculations, the hide conditions outside the scope of
 [Hide object when](#hide-object-when), the conditional formatting
@@ -286,10 +286,11 @@ and Print lay out the label with the width and height exchanged, then
 turn the text and its clip about the center. The frame stays in place.
 FileMaker Pro 26.1.1 showed 900 counterclockwise in Browse and
 Preview. The clockwise turn at 2700 and keeping the fill and borders
-in their original orientation are inferred. Reports refuse turns on
-sliding labels, portal children and other kinds of object. They also
-refuse other angles and a separate nonzero object rotation. Browse
-leaves unsupported turns upright.
+in their original orientation are inferred. Only Text and the
+[container pictures](#container-fields) below support turns in reports.
+Reports refuse turns on sliding labels and portal children, other angles
+and a separate nonzero object rotation. Browse leaves unsupported turns
+upright.
 
 ## Page background
 
@@ -595,7 +596,7 @@ for pictures is unmeasured.
 
 ## Container fields
 
-A container field object prints what Browse shows for it
+An upright container field object prints what Browse shows for it
 ([desktop client](desktop-client.md#browse-mode)): its picture placed by the
 object's graphic format (crop, reduce, enlarge, proportions, alignment;
 [data-format.md](re/data-format.md#graphic-format)) and clipped to the field's
@@ -612,12 +613,24 @@ text style, and data that does not decode as an empty field.
   beside a PDF or HEIC picture, containers.md 6.2) are decoded with Browse's
   limits (16,384 pixels a side, 256 MiB), turned by their EXIF orientation,
   and kept at most at 300 pixels an inch of their printed size and 8,192
-  pixels a side, once per data, frame and format in a document or Preview
+  pixels a side, once per data, frame, format and turn in a document or Preview
   session. One picture pixel is one point before scaling, as in Browse.
 - A container field keeps its frame when it slides: it does not shrink.
 
-FileMaker's own printed containers were not compared; a GIF prints its first
-frame; PDFs without a stored preview, movies and sounds print as files.
+For a fixed field outside a portal, Preview, PDF and Print also turn a
+picture clockwise when local property 613 is 2700, graphic format 7
+centers and fits it proportionally, and the content box has equal insets.
+Fit uses the exchanged dimensions. The turn follows EXIF correction
+and resampling. An empty field stays empty. A turned field containing
+a file without a picture or an undecodable picture refuses output.
+
+FileMaker Pro 26.1.1 printed a PNG in this direction (layout-model.md
+6.5). The picture was smaller because of
+[the content inset](https://github.com/OpenMaker-Dev/openmaker/issues/1347).
+Other image formats, EXIF with a turn and the orientation of the frame
+decorations are inferred. Browse and Layout still draw fields upright.
+In an upright field a GIF prints its first frame. PDFs without a stored
+preview, movies and sounds print as files.
 
 ## Buttons and groups
 
