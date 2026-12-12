@@ -1299,8 +1299,8 @@ impl PlannedField {
     }
 }
 
-/// An auto-enter lookup the rules perform (auto-entry.md, Lookups): an
-/// lookup across one relationship of `=` predicates on stored Text fields.
+/// An auto-enter lookup across one relationship of `=` predicates on
+/// stored fields (auto-entry.md, Lookups).
 /// It uses the first match in the relationship's order or an optional
 /// fallback. Ordinary copies retain stored text (battery s43). The measured
 /// local Text-to-Date case converts it before the write.
@@ -1465,7 +1465,7 @@ fn lookup_matches(
         && schema.table_context(to.table).is_none()
         && field.data_type == DataType::Date
         && field.options.field_kind == 1
-        && field.options.options == 0x8000_0400
+        && matches!(field.options.options, 0x8000_0400 | 0x400)
         && field.options.validation_options == 0
         && field.options.max_repetitions == 1
         && lookup.fallback.is_none()
@@ -1496,6 +1496,52 @@ fn lookup_matches(
              value list of field values) are unsupported.",
         );
     }
+    if text_to_date {
+        let [key] = hop.predicates.as_slice() else {
+            return Err("Text-to-Date lookups need one equality.");
+        };
+        if hop.sorted() {
+            return Err("Text-to-Date lookups need an unsorted relationship.");
+        }
+        let left = fields
+            .get(&key.left)
+            .filter(|f| f.in_row() && f.options.max_repetitions == 1);
+        let right = to_table.fields.get(&key.right).filter(|f| stored(f));
+        let (Some(left), Some(right)) = (left, right) else {
+            return Err("Text-to-Date lookups need stored match fields of one repetition.");
+        };
+        let plain_text = field.options.options == 0x8000_0400
+            && left.data_type == DataType::Text
+            && left.options.field_kind == 1
+            && left.options.options & !(INDEX_OPTIONS | BOOKKEEPING_OPTIONS) == 0
+            && right.value_type == ValueType::Text
+            && right.class == FieldClass::Data
+            && right.options & !(INDEX_OPTIONS | BOOKKEEPING_OPTIONS) == 0;
+        if plain_text {
+            return Ok((vec![key.left], true));
+        }
+        // auto-entry.md, Text-to-Date lookup over stored Number calculations.
+        // Only the literal pair has been measured. The target's index bit
+        // controls index maintenance independently of the value copied.
+        let one = om_formula::Decimal::parse_literal("1").map(om_formula::Number::Decimal);
+        let literal_one =
+            |f: &Formula| matches!(&f.polish, Expr::Number(n) if Some(n) == one.as_ref());
+        let constant_numbers = left.data_type == DataType::Number
+            && left.stored_calculation()
+            && left.options.options == 0x8008_0000
+            && left
+                .expression
+                .as_ref()
+                .is_some_and(|e| literal_one(&e.formula))
+            && right.value_type == ValueType::Number
+            && right.class == FieldClass::Calculation
+            && right.options == 0x8008_0020
+            && right.formula.as_deref().is_some_and(literal_one);
+        if !constant_numbers {
+            return Err("Unsupported match fields or index options for a Text-to-Date lookup.");
+        }
+        return Ok((vec![key.left], true));
+    }
     let mut matches = Vec::new();
     for predicate in &hop.predicates {
         // Plain Text and calculated Text stored in the row. An auto-entry
@@ -1525,19 +1571,7 @@ fn lookup_matches(
         }
         matches.push(predicate.left);
     }
-    if text_to_date
-        && (hop.sorted()
-            || !matches!(hop.predicates.as_slice(), [predicate]
-            if fields[&predicate.left].options.field_kind == 1
-                && fields[&predicate.left].options.options & !(INDEX_OPTIONS | BOOKKEEPING_OPTIONS) == 0
-            && to_table.fields.get(&predicate.right).is_some_and(|def| {
-                def.class == FieldClass::Data
-                    && def.options & !(INDEX_OPTIONS | BOOKKEEPING_OPTIONS) == 0
-            })))
-    {
-        return Err("Text-to-Date lookups need one unsorted equality on plain Text keys.");
-    }
-    Ok((matches, text_to_date))
+    Ok((matches, false))
 }
 
 /// The record a write's lookup reads its related records from: the
@@ -3787,7 +3821,7 @@ impl RecordPlan {
             };
             // A final-key demand can come from a key recalculated by an
             // audit field, even when the original inputs did not fire it.
-            // Text-to-Date keys are plain fields and cannot be recalculated.
+            // Text-to-Date keys are plain fields or constants with no inputs.
             let final_key_needed =
                 !lookup.text_to_date && keyed.contains_key(&(lookup.from, lookup.to));
             if !self.lookup_allowed(*id, lookup, mode, changes, entry)
@@ -13593,6 +13627,69 @@ mod tests {
             )
             .unwrap();
         assert_eq!(row.get(&3).and_then(|value| value.as_deref()), Some("1"));
+
+        // With literal Number keys, New Record supplies the key itself.
+        // The first matching row wins for both Date index settings.
+        use FieldKind::Calculation;
+        let code = one();
+        let formula = Formula::decode(Some(&[3, 0xd0, 0, 7]), None, &code).unwrap();
+        let mut key = FieldDef::calculation(1, "k", ValueType::Number, formula, true);
+        key.options = 0x8008_0020;
+        file.add_field(0x8007, key);
+        let mut tree = KeyTree::default();
+        let text = lookup(3);
+        for (member, bytes) in [(&[4][..], &[3, 0xd0, 0, 6][..]), (&[6], &code)] {
+            let path = [&[0x80, 6][..], &[3], &[5], &[1], &[5], member].map(KeySegment);
+            tree.insert(&path, om_hbam::slot::ChunkKind::Leaf, Some(bytes))
+                .unwrap();
+        }
+        for id in [&[2][..], &[3]] {
+            let path = [&[0x80, 6][..], &[3], &[5], id, &[8]].map(KeySegment);
+            tree.insert(&path, om_hbam::slot::ChunkKind::Leaf, Some(&text))
+                .unwrap();
+        }
+        let table = Table {
+            id: 0x8006,
+            name: "A".into(),
+            fields: vec![
+                field(1, Calculation, DataType::Number, 0, 0x8008_0000, 0),
+                field(2, FieldKind::Normal, DataType::Date, 0, 0x8000_0400, 0),
+                field(3, FieldKind::Normal, DataType::Date, 0, 0x400, 0),
+            ],
+        };
+        let plan = RecordPlan::from_desktop_file_schema(&table, &tree, &file, true).unwrap();
+        assert!(RecordPlan::from_desktop_file_schema(&table, &tree, &file, false).is_err());
+        let mut periods = MemorySource::new();
+        for (id, date) in [(1, "2/3/24"), (2, "3/4/25")] {
+            let mut values = RecordValues::default();
+            values.set(1, 1, Value::number(1));
+            values.set(3, 1, Value::text(date));
+            periods.put_record(0x8007, id, values);
+        }
+        let needs = Arc::new(RelatedNeeds::default());
+        environment.related_needs = Some(Arc::clone(&needs));
+        let empty = BTreeMap::new();
+        let changes = BTreeMap::new();
+        let mode = WriteMode::Create;
+        let create = |environment: &mut RecordEnvironment, keys: &BTreeMap<_, _>| {
+            environment.lookups = plan
+                .read_lookups_with(
+                    mode,
+                    &empty,
+                    &changes,
+                    Entry::default(),
+                    &periods,
+                    (keys, Written::New(None)),
+                )
+                .unwrap();
+            plan.prepare(mode, &empty, &changes, environment)
+        };
+        assert!(create(&mut environment, &BTreeMap::new()).is_err());
+        let row = create(&mut environment, &needs.take()).unwrap();
+        assert_eq!(decoded(&row, 1).as_deref(), Some("1"));
+        for field in [2, 3] {
+            assert_eq!(decoded(&row, field).as_deref(), Some("2/3/2024"));
+        }
     }
 
     /// A lookup through two `=` predicates, a replacing `Get ( UUID )` key
