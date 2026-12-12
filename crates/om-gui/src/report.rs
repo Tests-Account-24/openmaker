@@ -44,6 +44,10 @@ pub(crate) enum ReportFace {
     SansBoldItalic,
 }
 
+fn bold(weight: Option<i32>) -> bool {
+    weight.is_some_and(|w| w == 2 || w >= 600)
+}
+
 impl ReportFace {
     pub(crate) const ALL: [ReportFace; 6] = [
         ReportFace::Inter,
@@ -60,7 +64,7 @@ impl ReportFace {
     /// italic Inter is bundled, so italic text in another family refuses
     /// rather than print upright.
     fn of(style: &ResolvedStyle) -> Result<Self, ReportError> {
-        let bold = style.font_weight.is_some_and(|w| w == 2 || w >= 600);
+        let bold = bold(style.font_weight);
         let italic = matches!(style.font_style, Some(2 | 3));
         let family = style
             .font_family
@@ -651,12 +655,19 @@ fn paragraph_faces(
     if object.kind() != ObjectKind::Text
         || !covers_text(rich)
         || matches!(style.text_transform, Some(3 | 4))
-        || !rich
-            .character_runs
-            .iter()
-            .all(|r| same_but_weight(&r.style, &first.style))
     {
         return Err(mixed());
+    }
+    // A family name alone cannot distinguish its typefaces (8). Allow
+    // one font ID per authored weight before applying any conditions.
+    let base = crate::document::text_style(layout, object, &[], 1).font_weight;
+    let mut fonts = [None; 2];
+    for run in &rich.character_runs {
+        let weight = run_weight(&run.style).or(base);
+        let id = fonts[usize::from(bold(weight))].get_or_insert(run.style.font_id);
+        if *id != run.style.font_id || !same_but_weight(&run.style, &first.style) {
+            return Err(mixed());
+        }
     }
     let shown = text.value.as_str();
     let mapped;
@@ -690,13 +701,13 @@ fn paragraph_faces(
     } else {
         return Err(mixed());
     };
-    let base = crate::document::text_style(layout, object, conditions, 1).font_weight;
     let condition =
         crate::document::conditional_text_style(layout, object, conditions, 1).font_weight;
     let mut current = style.clone();
     let mut faces = Vec::new();
     let mut previous = None;
     let mut at_start = true;
+    let mut paragraph_font = None;
     for run in runs {
         current.font_weight = condition.or_else(|| run_weight(&run.style)).or(base);
         let face = ReportFace::of(&current)?;
@@ -707,7 +718,10 @@ fn paragraph_faces(
             }
             if at_start {
                 faces.push(face);
-            } else if !matches!(ch, '\r' | '\n') && faces.last() != Some(&face) {
+                paragraph_font = run.style.font_id;
+            } else if !matches!(ch, '\r' | '\n')
+                && (faces.last() != Some(&face) || paragraph_font != run.style.font_id)
+            {
                 return Err(mixed());
             }
             at_start = matches!(ch, '\r' | '\n');
@@ -5513,6 +5527,14 @@ pub(crate) mod tests {
                 .code,
             3
         );
+        // A change of font ID alone is ambiguous even at a paragraph break.
+        let mut aliases = object.clone();
+        let other = &mut aliases.rich_text.as_mut().unwrap().character_runs[1].style;
+        other.faces = Some(256);
+        other.face_mask = Some(256);
+        other.raw[1] |= 0x10;
+        other.raw[4] |= 1;
+        assert_eq!(render(&aliases, &text).unwrap_err().code, 3);
         // A real change of weight within one displayed line still refuses.
         let rich = object.rich_text.as_mut().unwrap();
         rich.character_runs[0].range.end = rich.text.len() - 1;

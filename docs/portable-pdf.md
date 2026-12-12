@@ -180,7 +180,8 @@ carries its own styles), and a merged or calculated value, a `{{PageNumber}}` or
 a case transform in several colors.
 
 A text object can change between regular and bold at paragraph breaks.
-The font IDs may differ if they resolve to the same family. Size, color,
+Each weight can use one font ID in the same family. Font IDs must
+stay the same within a displayed paragraph. Size, color,
 other faces and paragraph style must stay the same. A run without a bold
 override inherits the object's weight. A conditional weight overrides all
 runs. Preview, Print and PDF measure and wrap each paragraph in its own
@@ -193,7 +194,9 @@ colors inside the reference. For several fields or surrounding literal
 text, the renderer uses the byte ranges recorded during substitution
 to place the weight changes. Empty and multiline values keep the next
 run on its own text. Missing ranges or changed literal text refuse
-mixed weights. FileMaker Pro's Browse color choice was observed
+mixed weights. The scorecard measures with empty values, so it can miss
+an inline weight change that appears only when a field has a value.
+FileMaker Pro's Browse color choice was observed
 ([layout-model.md 8.2](re/layout-model.md#82-styled-merge-values)).
 Extending it to weight, size and printed output is inferred.
 
