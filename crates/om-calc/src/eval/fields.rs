@@ -301,7 +301,7 @@ impl Solver<'_> {
             Place::Context(r) => vec![r],
             Place::Portal(_) | Place::Related { .. } => {
                 let before = self.dependency_mark();
-                let records = self.related(t.occurrence);
+                let records = self.related(t.occurrence, t.field);
                 self.wait_for_field_target(&info, before)?;
                 match records {
                     Ok(records) => records,
@@ -327,11 +327,13 @@ impl Solver<'_> {
     }
 
     /// The records of `occurrence` related to the context's record.
-    fn related(&mut self, occurrence: u64) -> Result<Vec<u64>, CalcError> {
+    fn related(&mut self, occurrence: u64, field: u64) -> Result<Vec<u64>, CalcError> {
         let Some((from, record)) = self.host.relationship_origin(&self.context, occurrence) else {
             return Ok(Vec::new());
         };
-        let records = self.host.related_records(from, record, occurrence)?;
+        let records = self
+            .host
+            .aggregate_records(from, record, occurrence, field, None)?;
         if records.is_empty() {
             self.invalid = true;
         }

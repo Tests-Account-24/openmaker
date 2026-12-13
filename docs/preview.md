@@ -8,9 +8,11 @@ a whole body moves to the next page when it will not fit. Navigation parts and
 field placeholders do not print. Layout orientation, the printer's margins
 (see [list pages](#starter-list-pages-compared-with-filemaker)), root stacking,
 text wrapping, field calculations, merge fields and display formatting use the
-shared report preparation contract. Arial and Helvetica text shows in Liberation
-Sans and other text in Inter, as it prints
-([report fonts](portable-pdf.md#report-fonts)). A dotted outline marks the printable margins.
+shared report preparation contract. Preview uses the same
+[report fonts](portable-pdf.md#report-fonts) as Print. Arial, Helvetica and
+upright Optima use Liberation Sans, with Inter for Optima text missing a
+glyph in Liberation Sans and for other families. A dotted outline marks the
+printable margins.
 
 The toolbar's page number, slider and Previous/Next buttons, Records > Go to
 Record > First/Previous/Next/Last, keyboard navigation, and script Go to
@@ -73,7 +75,7 @@ the page if it cannot determine visibility.
 Conditional formatting on text, fields and buttons shows record by record
 ([conditional formatting](portable-pdf.md#conditional-formatting)). Static PNG/JPEG/GIF/BMP/TIFF/WebP/SVG layout pictures and container fields are shown from the same decoded scene
 as PDF and Print ([static layout pictures](portable-pdf.md#static-layout-pictures),
-[container fields](portable-pdf.md#container-fields)).
+[container fields](portable-pdf.md#container-fields)), including the clockwise turn of a centered, proportionally fitted container picture.
 Pages show the layout background behind the parts and the body's fill below
 the last part, as Pro's PDFs do ([page background](portable-pdf.md#page-background)).
 Translucent colors show blended over what is beneath them. The PDF and Print
