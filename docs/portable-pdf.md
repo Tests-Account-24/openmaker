@@ -688,7 +688,8 @@ scrolling prints), laid out as Browse lays them out:
   ends within the portal's height and has no children. The first row's
   bottom uses the same border inset as the clip. For example, with
   14 rows in 476 pt and two 0.25 pt borders, OpenMaker uses a row height
-  of about 33.96 pt. FileMaker Pro printed two rows 34 pt apart.
+  of about 33.96 pt. FileMaker Pro printed two rows 34 pt apart
+  ([#1406](https://github.com/OpenMaker-Dev/openmaker/issues/1406)).
   Other object checks still apply. OpenMaker refuses sliding in the
   same part because an omitted child might still hold back a slider.
 - Related rows follow the relationship's order unless the portal has

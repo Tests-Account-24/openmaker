@@ -752,8 +752,10 @@ does not require full containment in that calculated row.
 [O, seven FileMaker Pro 26.1.1 PDF exports on macOS,
 [#1405](https://github.com/OpenMaker-Dev/openmaker/issues/1405)]
 A portal 476 pt tall had 14 rows starting at related record 11. Its
-decoded style had solid 0.25 pt borders on all four sides. Records 11
-and 12 printed 34 pt apart on page two. Both labels were 15 pt tall.
+decoded style had solid 0.25 pt borders on all four sides. PDFKit text
+selection bounds for the control caption on records 11 and 12 started
+175.855 and 209.855 pt from the top of page two, 34 pt apart. Both
+labels were 15 pt tall.
 The control label at a relative top of 17 pt appeared in both rows.
 With both horizontal edges inside the portal, the second label appeared
 twice at 17 pt and disappeared at 34, 35 and 325 pt. Those three exports
@@ -767,7 +769,7 @@ All seven exports had two pages.
 contributes nothing to the printed rows, even if its stored parent
 is the portal. [U] Other object kinds, objects wholly above or beside
 the row, boxes extending below the portal, the exact threshold between
-33 and 34 pt, whether omitted children affect sliding, and native Preview.
+17 and 34 pt, whether omitted children affect sliding, and native Preview.
 
 [I] Repeat the stored child at its relative position in each visible
 row with a record. Clip the drawing to the row inside the frame, keeping
