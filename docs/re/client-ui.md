@@ -240,7 +240,9 @@ gray.
 - **Format**: Font >, Size >, Style >, Align Text >, Line Spacing >,
   Text Color >.
 - **Records** (Browse/Preview): New Record ⌘N, Duplicate Record ⌘D, Delete
-  Record... ⌘E | Delete All Records... | Go to Record >, Refresh Window ⇧⌘R |
+  Record... ⌘E | Delete All Records... (Delete Found Records... for a
+  [partial found set](script-runtime.md#browse-commands-during-a-pause)) |
+  Go to Record >, Refresh Window ⇧⌘R |
   Show All Records ⌘J, Show Omitted Only, Omit Record ⌘T, Omit Multiple...
   ⇧⌘T | Modify Last Find ⌘R, Saved Finds > | Sort Records... ⌘S, Unsort |
   Replace Field Contents... ⌘=, Relookup Field Contents | Revert Record...

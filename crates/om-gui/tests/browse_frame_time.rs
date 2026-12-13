@@ -304,6 +304,7 @@ fn document() -> RenderLayout {
                 .expr,
         }),
         condition: CfCondition {
+            flags: 0x05,
             style: Some(ObjectStyle {
                 local_styles: Some(styles(vec![(1, 1, vec![paint(7, color(0.85, 1.0, 0.85))])])),
                 ..Default::default()

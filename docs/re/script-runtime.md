@@ -823,6 +823,54 @@ also governs unknown-step handling (4.9).
   session was disconnected (obs). WebDirect and Data API have their own
   handlers (fmwipd routes 62 specially; doc says avoid it there).
 
+#### Browse commands during a pause
+
+[O] In FileMaker Pro 26.1.1 on macOS, a generated local file opened
+in Browse with one record and full menus
+([#1481](https://github.com/OpenMaker-Dev/openmaker/issues/1481)).
+A script paused indefinitely, set two local variables, paused again,
+then edited and committed the original record, created another and
+committed it. The open Records menu gave these states before the
+script, at both pauses and after the script ended.
+
+| Commands | Before | Paused | After |
+| --- | --- | --- | --- |
+| New Record, Duplicate Record, Delete Record, Delete All Records | On | Off | On |
+| Show Omitted Only, Omit Record, Omit Multiple, Sort Records | On | Off | On |
+| Go to Record, Refresh Window, Modify Last Find | On | On | On |
+| Saved Finds submenu | On | On | On |
+| Show All Records, Unsort | Off | Off | Off |
+| Replace Field Contents, Relookup Field Contents, Revert Record | Off | Off | Off |
+
+In a separate run, Command-N at the first pause and Command-D at the
+second left Continue available. The file closed with just the original
+record and the one the script created, with their respective memos.
+The toolbar's New Record, Delete Record, Sort and Share were enabled
+before and after and disabled at both pauses. Replacing both pauses
+with seven-second pauses gave the same toolbar states and the same
+New, Duplicate and Delete menu states.
+
+[O] A further script created two more records, omitted one and sorted
+the remaining two by Text before pausing. Show All Records, Unsort,
+Delete Found Records and the toolbar's Show All were disabled during
+the pause and enabled after Continue. Go to Record, Refresh Window
+and Modify Last Find stayed enabled.
+
+[O] In another copy, the File menu at the second indefinite pause
+kept Print and Save/Send Records As > PDF enabled. Export Records,
+Save a Copy As, Import Records > File and Save/Send Records As > Excel
+and Snapshot Link were disabled. Both submenu headings stayed enabled.
+After Continue and script completion all these items were enabled.
+The trial read menu states only
+([#1488](https://github.com/OpenMaker-Dev/openmaker/issues/1488)).
+
+[I] The pause restricts these user commands independently of the
+script's ability to perform the corresponding steps.
+[U] Other shortcuts, a field with pending edits, layout buttons,
+selected portal rows, multiple windows or files, restricted menus,
+hosted files, Quick Find, the Find button, switching modes, Find mode
+and FileMaker Go.
+
 ### 6.3 Freeze Window, animation
 
 Set Layout Object Animation (168) sets `mAllowAnimation` from kTurnOn (obs).
@@ -1181,6 +1229,26 @@ or opened by `WindowFromFileRef`; context changes made by any script are
 visible to its caller afterwards (inf). Server scripts start in the FMSE
 session's window for the file on the file's default (or last) layout with
 all records (doc: "don't have the client's context").
+
+[O] **Go to Layout [original layout] in a subscript.** In two synthetic
+local files in FileMaker Pro 26.1.1 on macOS, three layouts A, B and C
+showed the same table. In Browse in one window, Outer went to B and
+called Inner with Perform Script. Inner went to C, then to the original
+layout. Starting Outer on A or C left the window on B in both files.
+The final layout was read from the layout menu after each script
+([trial and controls](https://github.com/OpenMaker-Dev/openmaker/issues/1478)).
+
+In the second file, omitting Inner's last step left the window on C.
+Adding Go to Layout [original layout] in Outer after the original Inner
+returned took the window back to A or C, whichever Outer started on.
+In a single script, going from A to B to C and then to the original
+layout ended on A. Running Inner directly on B ended on B.
+
+[I] Each script frame remembers its own starting layout. Returning
+from a call leaves the window on the layout the subscript reached.
+
+[U] Switching windows, other files, queued or paused scripts, triggers
+and Go to Related Record's original layout option were not compared.
 
 A file a script in it is performed from is opened for it: "There is no
 need to open an external file when using a script in it—FileMaker Pro
@@ -3598,8 +3666,8 @@ Execution (2.1, 6)
   the window for layout calculations.
 - Go to Layout keeps the current record when the new layout shows the same
   table, and returns to the record a table showed last otherwise.
-  Go to Layout [original layout] is the layout when the top-level script
-  started, not per frame (unconfirmed for sub-scripts).
+  Go to Layout [original layout] uses the current script's starting
+  layout, including in a subscript (9.2).
 
 Errors and dialogs (4.4, U1)
 
@@ -3620,9 +3688,11 @@ Errors and dialogs (4.4, U1)
   chooses button 1, Esc button 2 when there is one; only a committing
   button stores the inputs. `Get ( LastMessageChoice )` numbers the stored
   buttons 1-3.
-- Pause/Resume: indefinite or timed. While paused the user works in the
-  window (records, edits, buttons; triggers fire); Continue resumes from
-  the window as the user left it, Cancel (or Esc) halts with Allow User
+- Pause/Resume: indefinite or timed. The user can navigate, edit and
+  use buttons, and triggers fire. The desktop disables the
+  [restricted Browse commands](#browse-commands-during-a-pause).
+  Continue resumes from the window as the user left it.
+  Cancel (or Esc) halts with Allow User
   Abort On and resumes otherwise. A script started during the pause runs
   on top of the paused one.
 - "With dialog" confirmations: Delete Record ("Permanently delete this

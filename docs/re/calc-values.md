@@ -369,7 +369,9 @@ truncated (not rounded) to microseconds in the value itself:
 
 Out of range dates and timestamps are `?` with error 500 (dates: `Date(1;1;4001)`,
 `Date(1;1;0)`, `Date(12;31;4000) + 1`, `GetAsDate(0)`, `GetAsTimestamp(-1)`);
-time text that cannot be parsed is error 501.
+time text that cannot be parsed is error 501. For a Timestamp auto-entry
+that stored just the time from an out-of-range UTC clock reading, see
+[the conditional auto-entry trials](auto-entry.md#get--currenttimeutcmilliseconds-).
 
 ### 4.2 Construction [O-run]
 
@@ -645,6 +647,11 @@ with n and m empty number fields, `n = 0` = 1, `n = ""` = 1, `n < 1` = 1,
 branch, `not n` = 1, `Count(n)` = 0, `Sum(n;2)` = 2, `Average(n;2)` = 2.
 
 ### 6.5 Declared result type [O-run, I]
+
+[O-run] In a [conditional Timestamp auto-entry](auto-entry.md#get--currenttimeutcmilliseconds-),
+a UTC millisecond count beyond the timestamp range left a time alone.
+Reading that field as text kept the time alone. Explicit `GetAsTimestamp`
+added 1/1/0001. These observations concern field storage and readback.
 
 A calculation's result type converts the final value with
 `DBData::ConvertData(DBDataType)` (`0xe9b6d0`). The stored-calculation path
@@ -1494,11 +1501,13 @@ templates).
   Repetitions above 255 and fields with multi-byte ids follow the same
   rule [I].
 - **Global values [O].** A table's global fields are stored once at
-  `[T, 08, F]` (repetitions as above [I]). Styled text, there and in
-  records, is a chunked value (`0` header, `1..n` pieces) beside a style
-  subtree `ff`; the client reads the pieces and drops the styles. A global
-  from another table in the same file is available without a matching
-  related record or a relationship. The value belongs to the session.
+  `[T, 08, F]`. The [global calculation trials](auto-entry.md#record-writes-with-global-calculation-fields)
+  confirmed the repetition keys above for Date and Text results through
+  repetition 42. Other global repetitions are inferred. Styled text in
+  globals and records is a chunked value (`0` header, `1..n` pieces) beside
+  a style subtree `ff`. The client reads the pieces and drops the styles.
+  A global from another table in the same file is available without a
+  matching related record or a relationship. The value belongs to the session.
   [Claris global-field documentation](https://help.claris.com/en/pro-help/content/global-fields.html).
 - **Summary definitions [O, I].** Field key `09`: byte 0 the kind (1 Total
   and 3 Count, the only kinds in the corpus), at offset 8 the summarized

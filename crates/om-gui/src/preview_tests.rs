@@ -263,6 +263,7 @@ fn preview_shows_buttons_and_groups_like_the_pdf() {
     let bodies = app.query_all_by_label("Grouped caption").count();
     assert!(bodies > 0);
     assert_eq!(app.query_all_by_label("Print button").count(), bodies);
+    assert_eq!(app.query_all_by_label("Side label").count(), bodies);
     // Each body keeps its record's Name (the fixture's field 1, "Row NN -
     // café"): the first page's records in found order.
     let names = [
@@ -1278,6 +1279,78 @@ fn print_menu_shortcut_and_preview_toolbar_use_owned_fake_dispatch() {
     // the next, leaving the trailing grand summary on its own page.
     assert!(pdf.contains("/Count 3"));
     assert!(pdf.contains("/MediaBox [0 0 595.27 841.86]"));
+    drop(jobs);
+
+    // The restored sheet is too small for this report. Change it for
+    // this job without changing the script or Preview's page setup.
+    let mut small = crate::printing::tests::named_mac_print_step();
+    let sheet = om_layout::paper::PaperSettings {
+        width: 167.0,
+        height: 288.0,
+        orientation: om_layout::paper::Orientation::Landscape,
+        scale: 1.0,
+    };
+    small.set_data_leaf(
+        0x87,
+        Some(om_data::scripts::bytes_node(
+            &[0x87],
+            &sheet.common_format(),
+        )),
+    );
+    let mut setup = om_data::ScriptStep::new(42);
+    setup.flags = om_data::flag::RESTORE | om_data::flag::NO_INTERACT;
+    setup.set_data_leaf(
+        0x87,
+        Some(om_data::scripts::bytes_node(
+            &[0x87],
+            crate::page_setup::tests::STORED_LETTER,
+        )),
+    );
+    app.state_mut().run_command(&ctx, setup);
+    wait(&mut app, |a| !a.script_running());
+    let previous = app.state().w.session.as_ref().unwrap().paper.clone();
+    let width = |app: &Harness<'_, OpenMakerApp>| {
+        app.get_by_label("Width (pt)")
+            .accesskit_node()
+            .numeric_value()
+    };
+    // An unnamed ticket still starts on its saved A4 after a setup.
+    app.state_mut()
+        .run_command(&ctx, crate::printing::tests::mac_print_step());
+    wait(&mut app, |a| a.script.prompt.is_some());
+    assert!((width(&app).unwrap() - 595.27).abs() < 0.01);
+    assert!(app.query_by_label("Script paper").is_none());
+    click(&mut app, "Cancel");
+    wait(&mut app, |a| !a.script_running());
+
+    app.state_mut().run_command(&ctx, small);
+    wait(&mut app, |a| a.script.prompt.is_some());
+    assert_eq!(width(&app), Some(612.0));
+    app.run_steps(6);
+    shot(&mut app, "print-session-paper");
+    click(&mut app, "Script paper");
+    app.run_steps(4);
+    assert_eq!(width(&app), Some(sheet.width));
+    shot(&mut app, "print-custom-paper");
+    click(&mut app, "Paper size");
+    click(&mut app, "US Letter");
+    click(&mut app, "Portrait");
+    enter(&mut app, "Scale", "50");
+    app.key_press(egui::Key::Enter);
+    app.run_steps(3);
+    click(&mut app, replace);
+    app.get_all_by_role_and_label(egui::Role::Button, "Print")
+        .last()
+        .unwrap()
+        .click();
+    wait(&mut app, |a| !a.script_running());
+    let jobs = fake.jobs.lock().unwrap();
+    assert_eq!(jobs.len(), 6);
+    let pdf = String::from_utf8_lossy(&jobs[5].bytes);
+    assert!(pdf.contains("/MediaBox [0 0 612 792]"));
+    assert!(pdf.contains("stream\n0.5 0 0 0.5 0 0 cm\n"));
+    assert!(pdf.contains("/Count 2"));
+    assert_eq!(app.state().w.session.as_ref().unwrap().paper, previous);
     assert!(!events().iter().any(|e| e.ends_with(":write")));
 }
 

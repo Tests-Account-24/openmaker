@@ -430,8 +430,38 @@ bit means is [U]:
   experiment. Portals keep these two options in style properties 610
   and 620 (5.3.2). For printed bodies see property 616 below.
 - [O] Preview of Task Details with two records shows the same body fill on
-  both pages ([#107](https://github.com/OpenMaker-Dev/openmaker/issues/107); compared by eye, not sampled). OpenMaker prints these
-  bodies as it prints bodies without the bit.
+  both pages ([#107](https://github.com/OpenMaker-Dev/openmaker/issues/107),
+  compared by eye). [U] This leaves the bit's effect on page breaks open.
+
+**One fixed body across two pages.** [O] Six FileMaker Pro 26.1.1
+PDF exports on macOS used disposable copies with one selected record
+and one 1,467 pt body with flags `0x400`. No object slid. The 612 by
+792 pt sheet had 18 pt above the printable area and 40 pt below it,
+leaving 734 pt. Only the position and width of a 15 pt label varied.
+The table gives PDFKit selection tops in points from the page top.
+The second label stayed 764 pt down the body and printed on page two.
+
+| Moved label top in body | Bottom | Pages | Label page | Selection top | Second label top |
+|---|---|---|---|---|---|
+| 688 | 703 | 2 | 1 | 706.711 | 48.711 |
+| 719 | 734 | 2 | 1 | 737.711 | 48.711 |
+| 725 | 740 | 3 | 2 | 18.711 | 57.711 |
+| 732 | 747 | 3 | 2 | 18.711 | 50.711 |
+| 734 | 749 | 2 | 2 | 19.711 | 49.711 |
+| 740 | 755 | 2 | 2 | 24.711 | 48.711 |
+
+[O] Three further exports repeated the 725, 734 and 740 pt placements
+with Hide when printing set on the moved label (object flag `0x200`).
+All three gave two pages. The moved label was absent from the PDF text
+and the second label's selection began 48.711 pt down page two in each.
+
+[I] With a clear break, the second page resumes 734 pt down the body.
+A label ending at the break stays on the first page. A label straddling
+the break moved the break up to its top unless hidden for printing.
+[U] Whether other hidden objects affect the break, why a label
+starting exactly at the break moved both selections down 1 pt, how a
+crossing field, line or portal affects the break, the role of `0x400`,
+other paper sizes, margins and scales, multiple records and native Preview.
 
 **Part flag `0x80`.** [O] In FileMaker Pro 26.1.1 on macOS, a trailing
 grand summary with this bit alone had all five pagination boxes off.
@@ -551,6 +581,44 @@ On these pages the last part is always a body. When a summary part or a
 footer ends the page, it is [U] whether that area takes the body's fill or
 the last part's, and where it stops above a footer.
 
+**Header labels.** [O] In FileMaker Pro 26.1.1 on macOS, Save Records as
+PDF painted plain text below the ordinary header without moving the body.
+Two 15 pt captions with Slide up and resize started at y=62 in a 76 pt
+header. Moving their tops to 71 and 72 on a local copy left visible ink
+below the header, down to the first filled body field. Moving only that
+field down exposed the rest of both captions. The single body row had
+an opaque white background in the resolved style, as did the header.
+The captions had no fill or styled border. [I] The first body row's
+background paints behind the captions, its fields in front of them.
+See the [PDF comparisons](https://github.com/OpenMaker-Dev/openmaker/issues/1348).
+[U] The order of part borders, labels with frames, repeated headers,
+other objects, Preview and painting past a summary boundary.
+
+**Labels at the bottom of a body.** [O] FileMaker Pro 26.1.1 on macOS
+saved one page for one record on each disposable copy of a layout whose
+only part was a 731.9296875 pt body. The top margin was 18 pt. Two fixed
+Text objects were moved separately, a 17 pt high current-date symbol
+and an 18 pt high literal label. The table gives the saved frame bottom
+in layout points and the ink extent in page points from the top, measured
+at four pixels per point. A dash means the case was not tried.
+
+| Frame bottom | Date | Literal |
+|---|---|---|
+| 731.9296875 | 741.5 to 748.25 | - |
+| 732 | 741.5 to 748.25 | 735.25 to 749.75 |
+| 732.125 | 741.75 to 748.5 | - |
+| 732.5 | 742 to 748.75 | - |
+| 733 | 742.5 to 749.25 | 736.25 to 750 |
+| 734 | 743.5 to 750 | 737.25 to 750 |
+| 735, 736, 737, 744, 748 | omitted | - |
+| 740 | - | omitted |
+
+Through 734 the whole string was extractable, even where the ink was
+cut. The omitted labels had no text draw in the PDF. [I] A small
+overhang leaves the text at its saved position with the body as a clip.
+[U] The exact omission rule, other part heights, adjacent rows and
+sliding parts. See [#1348](https://github.com/OpenMaker-Dev/openmaker/issues/1348).
+
 **Part borders.** [O] The starter lists' header and sub-summary parts
 store 0.25-point borders on all four sides, with a solid style (5) on the top
 and bottom and no style on the left and right. The Details body stores the
@@ -562,6 +630,28 @@ does the same is [I]. For layout objects an unset style is not measured.
 Theme metadata supplies minimum part sizes and padding for new layouts
 (`kTitleHeaderMinSize`, `kBodyMinSize`, ... in 7.4); they are layout-builder
 hints, not render rules [I].
+
+**A fixed label at the end of a trailing grand summary.** [O, FileMaker
+Pro 26.1.1 on macOS, six local PDF exports] A 24 pt summary ended at
+layout y 165. A 17 pt Text object held a caption and one merge field
+([8.2](#82-styled-merge-values)). With its top at 150 it extended 2 pt
+below the summary. With its top at 157 it extended 9 pt below. The
+report had one body row. All six saves succeeded. The table gives
+distances in points from the top of the printed page. Ink was sampled
+at four pixels per point.
+
+| Footer height | Summary position | 2 pt past the edge | 9 pt past the edge |
+| --- | --- | --- | --- |
+| 33 | Page 1, 95 to 119 | Ink at 106.25 to 116.25 | Ink stopped at 119 |
+| 633 | Page 1, 95 to 119, against the footer | Ink at 106.25 to 116.25 | No text operation for the label |
+| 634 | Page 2, 72 to 96 | Ink at 83.25 to 93.25 | Ink stopped at 96 |
+
+The clipped labels retained their full text for extraction. Lowering the
+label did not add a page. [I] The summary clips its contents at the part
+edge. [U] The omission threshold when the summary meets the footer,
+other fonts, sizes, label heights and alignments, borders and fills
+at the edge, other part types and sliding.
+[Comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1348)
 
 ### 4.4 Layout-level data stored next to `LayoutDef`
 
@@ -828,6 +918,35 @@ named by its tag in `Base.lproj/IDD_PORTAL_SETUP.nib`:
 | `0x200` | `kMasterDetail` | none | [U]; not seen |
 | `0x400` | (26.1.1; no DWARF yet) | "Place row for new record at top" | FileMaker Pro 26.1.1 (x86_64): `CPortalSetupDlog::GetItems` (0x1005e10e4) sets it from the new checkbox, `PortalLayoutObjectView::HasNewRecordRowTop` (0x101d2f3b6) tests it; FMEngine `DataEntryModel::IsVisibleTopNewPortalRow` (0x5d2076) takes the top row only with `0x400` set and `0x1` clear. Claris: the option is offered when the relationship allows creating related records. Not seen in 26.0 files |
 
+**Sorting on an unrelated occurrence.** [O] Ten Save Records as PDF
+exports in FileMaker Pro 26.1.1 on macOS used disposable copies of one
+layout. A portal showed the first ten of 24 records across a single
+equality join, with no relationship sort or portal filter. The original
+sort named a Date field on another table with no relationship path to
+the portal. A second series used a Number on that table. The portal
+table had a Date and a Number at the same respective field numbers.
+The portal rows had two distinct dates and 24 distinct numbers.
+
+For each field, the five trials kept the records fixed. They cleared
+bit `0x8` with the unrelated key still stored, or enabled it with the
+key on either occurrence in each direction. Numbering rows by their
+position with sorting off, PDFKit gave these results.
+
+| Sort | Date | Number |
+|---|---|---|
+| Off, unrelated ascending or unrelated descending | 1 to 10 | 1 to 10 |
+| Portal occurrence ascending | 1 to 10 | 1 to 10 |
+| Portal occurrence descending | 2 to 11 | 24 down to 15 |
+
+The four unrelated sorts matched the disabled exports in extracted
+page text and every pixel at two pixels per point. [I] An order on a
+disconnected occurrence leaves these rows in relationship order. The
+same field number on the portal's table does not select a local key.
+[U] Filtered portals, a relationship with its own sort, multiple hops,
+joins other than a single equality, globals, other field types, other
+files, multiple keys and sorts on reachable occurrences or another
+occurrence of the portal's own table.
+
 Portal Setup's OK writes the whole word from its controls, so it clears
 `0x2`, `0x20`, `0x40` and `0x200` [from bin]; 26.1.1's also writes `0x400`. "Use alternate row state"
 and "Use active row state" are not flags: they set style properties 610
@@ -856,6 +975,28 @@ portal fields had a relative top equal to the negative of the top
 border width. Others started at zero and ended at a whole point just
 past the inner height divided by `numRows`. Stored membership therefore
 does not require full containment in that calculated row.
+
+[O, seven FileMaker Pro 26.1.1 PDF exports on macOS,
+[#1405](https://github.com/OpenMaker-Dev/openmaker/issues/1405)]
+A portal 476 pt tall had 14 rows starting at related record 11. Its
+decoded style had solid 0.25 pt borders on all four sides. PDFKit text
+selection bounds for the control caption on records 11 and 12 started
+175.855 and 209.855 pt from the top of page two, 34 pt apart. Both
+labels were 15 pt tall.
+The control label at a relative top of 17 pt appeared in both rows.
+With both horizontal edges inside the portal, the second label appeared
+twice at 17 pt and disappeared at 34, 35 and 325 pt. Those three exports
+had the same extracted text and page images as the original placement
+at 325 pt with the right edge past the portal.
+Moving a field from 17 pt to 34 or 325 pt removed both distinct values
+from the image and text selection. The control label stayed in place.
+All seven exports had two pages.
+
+[I] A label or field starting at or below the first row's bottom
+contributes nothing to the printed rows, even if its stored parent
+is the portal. [U] Other object kinds, objects wholly above or beside
+the row, boxes extending below the portal, the exact threshold between
+17 and 34 pt, whether omitted children affect sliding, and native Preview.
 
 [I] Repeat the stored child at its relative position in each visible
 row with a record. Clip the drawing to the row inside the frame, keeping
@@ -1250,6 +1391,69 @@ row. [U] Vertical stacks, portal rows, references to other repeating
 fields, hiding a single cell, repetition numbers and field references in
 tooltips and placeholders, and the timing of reevaluation during edits.
 
+[O] In FileMaker Pro 26.1.1 on macOS, Save Records as PDF on local
+copies with a repeating global Text field gave these results. Coordinates
+are points from the page's top left, from PDF clip paths and PDFKit text
+bounds. The 500 by 190 pt frame at (42, 182) had 0.25 pt borders.
+
+- With `-7`, values 1, 2 and 4 through 7 appeared left to right. The
+  empty third repetition kept its cell. The first clip ended at x 113.643
+  and the second began at 114.393. The first two labels started at x 45
+  and 117.393, the fourth at 260.179. The last clip ended at 542.
+- With `-2`, the clips met a 0.75 pt gap from x 292.125 to 292.875.
+  With `2`, that gap ran from y 277.5 to 278.25. The second label began
+  250.875 pt to the right or 95.25 pt below the first, respectively.
+- A right-aligned pair starting at repetition 2 showed the second value
+  on the left and an empty right cell. With both horizontal fields set to
+  slide up and resize the part, this 46 pt high pair shrank to 12 pt.
+  The seven-cell row below rose 34 pt and kept a common 12 pt height
+  including the blank cell.
+- Two calculated globals displaying seven repetitions each printed seven
+  consecutive dates and text in the corresponding columns after their
+  date inputs and update flag were set.
+
+[O] Two aligned seven-cell rows printed with their labels 11, 12 and
+13 pt apart when the upper frame overlapped the lower by 1 pt, touched
+it or left a 1 pt gap, respectively. The upper frame was 46 pt high
+and both fields slid up based on all objects above and resized the part.
+With the overlap and the lower field fixed, the distance stayed at the
+saved 45 pt. With the upper field empty and both fields sliding, the
+lower field started at the upper field's original top. The trials used
+the same version and PDF measurement method as above.
+
+[O] Nine more single-record PDF exports in FileMaker Pro 26.1.1 on
+macOS showed how the body height changed. Measurements are in layout
+points. The PDF clip paths gave the body edges, and PDFKit gave text
+selection tops from the top of the page. Each pair had seven horizontal
+repetitions per field and a 1 pt overlap. The upper field slid up based
+on all objects above and resized the part. The body had flag `0x80`
+and began 18 pt down the page.
+
+- In a 553 pt body the upper frame ran from 58 to 70 and the fixed
+  lower frame from 69 to 552, relative to the body. The body clip
+  ended at 571 and the lower text began at 87.981 with the upper row
+  partly filled or empty. With the upper row empty, moving the lower
+  frame's bottom to 532 or 553 or clearing its resize bit without
+  turning on sliding gave the same results.
+- With the upper row empty and the lower one set to slide up, the
+  lower text began at 76.981. The clip still ended at 571 without
+  resizing on the lower row. With resizing on, it ended at 89,
+  leaving a 71 pt body.
+- In a 552 pt body with six pairs 81 pt apart, the fixed lower frames
+  were 69 pt high. With the upper rows partly filled or all empty,
+  the clip ended at 570 and the lower text began at 87.981, 168.981,
+  249.981, 330.981, 411.981 and 492.981.
+
+[I] A horizontal row shrinks as one object to its tallest cell. A saved
+1 pt overlap survives up to the remaining height of the upper row.
+The lower row controls how much height the pair gives up at the bottom
+of the body. A fixed lower row gives up none, even with space below it.
+[U] Part height with unrelated resizers, other body flags or summary
+parts, the effect of a third object beside the
+overlap, other overlaps, unequal line counts, different row widths,
+vertical sliding and the dependence of divider widths and insets on
+the style.
+
 #### 5.4.1 `FieldLayoutObject.flags` bits
 
 Claris documents the bits of a field object's flags in the Database
@@ -1466,6 +1670,20 @@ caused its re-evaluation is also unknown [U].
 These cases do not establish a general cache invalidation rule for every
 condition or window event [U].
 
+[O, FileMaker Pro 26.1.1 on macOS, four local PDF exports] A portal
+held a text label with `IsEmpty` of a field in the portal's occurrence
+as its hide condition. With one related record, an empty field left
+neither the label nor the value in PDF text selection. Filling the
+field added both. With two related records, putting the only value in
+the second row placed the label there. Moving the value to the first
+row moved the label with it. The label's selection started at x 34 pt
+and y 393.855 or 360.855 pt respectively, measured from the top left.
+All four exports had two pages. [Comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1400)
+
+[I] A printed portal evaluates the label's condition separately for
+each related record. [U] Sorted portals, `Self`, field objects, row
+numbers, Preview and physical printing.
+
 ### 5.6 Property table by object kind
 
 What OpenMaker must read and honor per object (O unless noted):
@@ -1661,6 +1879,43 @@ Evidence:
 - **Unknown tolerances [U].** `GetSlideDV` compares edges with ±4-point
   margins whose role is not decoded.
 
+**A label beside a shrinking field.** [O] In a local FileMaker Pro
+26.1.1 report on macOS, a 12 pt high label and a 33 pt high field began
+at the same height. The label's right edge extended 9 pt into the field.
+A horizontal rule began 1 pt below the field. All three slid up based
+on all objects above and resized the body. In PDFs saved with four field
+values the rule appeared at these distances in points from the top of the page
+(first dark row at four pixels per point):
+
+| Label height | Horizontal overlap | Empty | One line | Two lines | Four lines |
+|---|---|---|---|---|---|
+| 12 pt | 9 pt | 127 | 127 | 137 | 148 |
+| 12 pt | Edges touch | 127 | 127 | 137 | 148 |
+| 19 pt | 9 pt | 134 | 134 | 137 | 148 |
+
+[O] Narrowing the 12 pt high label to leave a 1 or 10 pt gap between
+the frames left all four rule positions unchanged. Moving the original
+label down 1 or 5 pt moved the rule down by the same amount for empty
+and one-line values. The two longer values kept their positions.
+
+[O] With four lines the PDF showed three. The rule stayed at the
+original bottom of the field plus 1 pt. The PDF still contained the
+fourth line as extractable text.
+
+[I] The rule keeps its gap below the lower printed edge of the pair.
+The label stays at its full height even when the field is empty.
+The same result with a 10 pt gap suggests the horizontal distance
+might not matter. Whether there is a distance threshold, how a gap
+combines with a vertical offset, other slide options and larger groups
+are [U].
+
+[O] In a leading sub-summary with no sliding field, sliding labels
+overlapped a fixed rectangle and a sliding horizontal line. A second
+sliding line crossed a fixed field 1 pt above its bottom. Clearing
+Slide up and Also resize on the labels and lines in a disposable copy
+left the rendered PDF page identical for six records in four groups.
+[I] Without any field to shrink, these objects stay in place.
+
 Buttons and groups [I]: no flag but Hide when printing (`0x200`) keeps any
 object from printing, so a button prints its appearance and a group its
 members. A group's members are positioned relative to the group's top-left
@@ -1669,11 +1924,49 @@ corner, as portal and button bar children are (section 3; `om_layout`'s
 too). How the slide manager treats a group and its members (whether they
 slide as one) is [U].
 
+**Fixed fields above sliding rows on a wide layout.** [O] Two local
+FileMaker Pro 26.1.1 PDF exports on macOS used the same inputs and
+one record. In portrait, the printable width was 576 pt. A fixed
+field at x 657-718, y 2-44 and a fixed field in a group at x 617-718,
+y 43-56 lay to the right of the printable area. In landscape at 90%
+scale, the page clip path had its left edge at x 20 and its right
+edge at x 835.556 in layout points.
+Both fields printed. The content stream drew a picture in the first
+and text in the second. Neither appeared in the portrait stream.
+Every sliding object in the body slid up based on all objects above
+and resized the body. None slid left. The first began at y 58.
+Each of the six date rows was one field with seven horizontal repetitions
+at x 24-718. Each row showed five numbers in portrait, where the
+field crossed the right edge, and seven in landscape.
+PDFKit gave selection tops of 76.981, 89.981, 123.981, 157.981, 170.981
+and 183.981 layout points down the portrait page. The landscape PDF
+used an 880 by 680 layout-point page at 90% scale. PDFKit gave each
+top 2 layout points farther down that page, matching the change in the
+top margin from 18 to 20 layout points.
+Both PDFs had one page ([#1409](https://github.com/OpenMaker-Dev/openmaker/issues/1409)).
+
+[I] A fixed field outside the printable width and wholly above the
+first sliding row can be left out without changing how far the rows
+rise. [U] Off-page objects beside or below a sliding row, off-page
+objects that slide or are not fields, sliding left, sliding based
+only on objects directly above, sliding without resizing the part,
+parts other than the body and the final body height.
+
 Claris documents the behavior: fields shrink to their data, objects slide by
 the shrink of the objects above (all of them, or only those directly above),
 the part shrinks with "Also resize enclosing part", and headers and footers
 never shrink ([Removing blank spaces in printouts](https://help.claris.com/en/pro-help/content/removing-blank-spaces.html)).
 OpenMaker's bounded report model is in [report sliding](../report-sliding.md).
+
+[O] In three calendar layouts decoded from a third-party file, 19 fields
+had both `0x10` and `0x40` set and a conditional format. Their base size
+was 9 pt. The rules storing 10 or 14 pt had condition flags `07`.
+In separate FileMaker Pro 26.1.1 PDF trials on macOS, that combination
+kept the base size. Enabling the size with flags `17` moved the sliding
+separator below the field (see [6.7](#67-cascade-how-local-overrides-combine-with-theme-styles)).
+[I] Measure the field
+with the effective size. [U] When Pro evaluates the conditions on a page
+break and how it treats changes between measurement and drawing.
 
 ## 6. Style model
 
@@ -1856,6 +2149,55 @@ field used [O for decoded ones, I otherwise].
 | 614 | -fm-borders-between-reps | bool | 621 | -fm-icon-padding | length |
 | | | | 625-627 | -fm-grid-width, -fm-grid-height, -fm-grid-content | |
 
+[O] In one third-party file 75 objects have zero decoded object rotation
+and a nonzero local property 613 on component 1, state 1. All 40 Text
+objects store 900, including a nine-character caption in a 16 by 54 pt
+frame. Of 33 buttons, 26 store 900 and seven store 2700. Both fields
+store 2700. None of these turns requires vertical Japanese text (612).
+
+[O] The 16 by 54 pt caption reads from bottom to top in both Browse
+and Preview in FileMaker Pro 26.1.1 on macOS. Its letters face left.
+The local value 900 therefore turns text counterclockwise. See the
+rotation entry in section 3 for how the style reaches the object.
+
+[O] In a disposable copy, Save Records as PDF in FileMaker Pro 26.1.1
+on macOS printed the same four-color 64 by 32 pixel PNG from two
+repetitions of a container field. Both objects showed one repetition
+and used graphic format 7. With local 613 set to 2700 the top left
+quadrant moved to the top right. The image was 80 by 160 pt inside
+a 102 by 160 pt clip. Without the turn it was 102 by 51 pt inside a
+102 by 150 pt clip, with the original quadrant order. Each clip was
+inset 4 pt on every side. Other fits and asymmetric insets were not
+tested.
+
+[I] The unit is a tenth of a degree. A picture turns clockwise at 2700
+after fitting it in the exchanged dimensions.
+The exact pivot, rotation of the frame's decorations, the effect of
+2700 on Text and precedence over a nonzero object rotation remain
+unmeasured.
+
+**Font stretch (66).** [O] In four disposable local copies, FileMaker Pro
+26.1.1 on macOS saved PDFs of an upright Optima label (50 pt in a 241 by
+63 pt frame) and edit box (24 pt in 295 by 63 pt). The copies differed
+only in the stored weight (65) and stretch (66) properties edited offline
+on component 1, state 1. Both objects gave the same scale and paint
+operators. The text origins stayed at (119, 65) pt for the label and
+(120, 97) pt for the field, measured from the page's upper left to the
+start of each baseline
+([measurements](https://github.com/OpenMaker-Dev/openmaker/issues/1391)).
+
+| 66 | 65 | Face | Horizontal scale | Paint |
+|---|---|---|---|---|
+| absent | 1 | Optima-Regular | 100% | fill |
+| absent | 2 | Optima-Bold | 100% | fill |
+| 6 | 1 | Optima-Regular | 90% | fill |
+| 6 | 2 | Optima-Regular | 90% | fill and stroke, 0.5 pt |
+
+At four pixels per point, setting 66 to 6 moved the field's rightmost
+ink from x 397.5 to 369.5 pt at weight 1 and from 401 to 370 pt at weight
+2. [I] Preview and Print use the same scale. [U] Other stretch values,
+weights, faces, italic text, mixed runs and the effect on line breaks.
+
 **Text margins, insets and a placed field's height.** An edit box's text
 component (61, component 3) can space its text with margins (105-108) or
 with insets (117-120, with position 121 absolute).
@@ -2024,13 +2366,51 @@ walkthrough's Task Details, Assignee Details, Content Details and Content List
     border from printing.
   - Task List's Task field is inset the same way, on all 60 rows.
   - That this holds for other widths, styles and conditional borders is [I].
+- **Portal fields.** [O] On three local reports in FileMaker Pro 26.1.1
+  for macOS, Save Records as PDF returned 0 with a 9 pt bold italic Optima field
+  in a portal. PDFKit identified Optima-BoldItalic at 9 pt on the
+  first page of each report. The fields were 59 pt wide. The reports
+  had two, one and two pages. [U] Regular-weight italic, other sizes
+  and substitution without Optima were not measured.
 - **Text objects.** [O] All 26 labels and headings compared are 13-point and
   left-aligned, on those five layouts. Each is clipped to its frame less 1
   point on every side, though the objects store no border width, padding or
   margin. Example: Task Details' "TASK" label, frame (50, 904)-(309, 925) in
-  Pro's flipped page space, has its text box at (51, 905)-(308, 924). That
-  a label's overflowing text is cut at this clip, as a field's is, is [I]:
-  no overflowing label was printed.
+  Pro's flipped page space, has its text box at (51, 905)-(308, 924).
+  None of these 26 labels overflowed.
+  - [O] In a separate third-party layout, FileMaker Pro 26.1.1 on macOS
+    printed a 52 by 13 pt caption ("Accepted by") on one line. PDFKit
+    identified Optima-Regular at 9 pt in the saved PDF. The sum of the
+    glyph advances for that string in the installed face at 9 pt was
+    48.519 pt (Core Text). [I] The 1 pt inset above would leave 50 pt
+    for text. [U] This caption's exact clip, the embedded subset's widths
+    and Pro's substitution on a system without Optima.
+  - [O] Replacing just the 11 characters of that caption in a closed
+    copy with "WWWW XX Ada" kept the style runs. Save Records as PDF
+    placed all words on one baseline (PDFKit) in both the original box
+    and one enlarged to 52 by 36 pt. Only "WWWW XX" was visible.
+    At 48 by 13 pt the right edge cut through the second X. [U] Whether
+    typing the same text in Layout mode changes how lines break.
+    [Three local trials](https://github.com/OpenMaker-Dev/openmaker/issues/1343).
+- **Two sizes in a literal label.** [O] In a FileMaker Pro 26.1.1 PDF
+  on macOS, two right-aligned labels, 76 and 73 pt wide and 15 pt
+  tall, used Optima-Bold at 10 pt. The first character run overrode
+  only size (mask 2) to 9 pt. A final colon had no overrides (mask 0).
+  Both runs shared a baseline 9 pt below the text box top. The PDF text
+  matrices placed them at x 8.202 and 71.220 in the 74 pt text box,
+  and 9.189 and 68.220 in the 71 pt text box. Coordinates are in points
+  from each box's left edge ([#1408](https://github.com/OpenMaker-Dev/openmaker/issues/1408)).
+  - [O] Four further exports used disposable copies with short
+    substitute text of the same character counts, ending in a colon
+    and an exclamation mark respectively. Only the first run's size
+    varied between copies. At 7, 9 and 10 pt both baselines stayed
+    9 pt down. At 11 pt both moved to 10 pt down. In all four exports
+    the colon was at x 71.220 and the exclamation mark at x 67.670.
+    Core Text's `CTFontGetAscent` for the installed Optima-Bold at
+    7, 9, 10 and 11 pt gave 6.447, 8.289, 9.210 and 10.131 pt.
+  - [I] Align the whole line at the right inset and use the greater
+    rounded ascent for both runs. [U] Other fonts, alignment, wrapping,
+    more than two runs and a longer suffix.
 - **Button labels.** [O] Three header buttons were measured: Task Details'
   `<<Task>>`, and Assignee Details' `<<First Name>>` and `<<Last Name>>`. Each is
   13-point and top-aligned (611 = 0), with no border width stored.
@@ -2125,6 +2505,44 @@ For a request (component C, state S, property P) on an object:
 Conditional formatting styles (`CFCondition.style`) override the object's
 cascaded values while their formula is true [I, mechanism names
 `ApplyConditionalFormatting`, `RuntimeCFCondition`].
+
+[O] FileMaker Pro 26.1.1 for macOS, Save Records as PDF on local
+copies. A 9 pt field slid up and resized the body. One formula returned
+1. Its `CFCondition` stored a blue fill (property 7) and 14 pt size
+(property 69, unit 6, autoValue 1), both in component 1, state 1. Only
+the condition flags changed between these copies. PDFKit gave the
+printed size. The last two columns give the y of the sliding separator
+below the field in points from the page top. The raster resolution was
+four pixels per point.
+
+| Flags (hex) | Blue fill | Printed size | One line | Two lines |
+| --- | --- | --- | --- | --- |
+| 00, 01, 04, 06, 10, 12, 14 | no | 9 | 127 | 137 |
+| 05, 07, 87 | yes | 9 | 127 | 137 |
+| 11, 13 | no | 14 | 133 | 148 |
+| 15, 17, 97 | yes | 14 | 133 | 148 |
+
+[O] A false condition with flags `07` left the text at 9 pt with no
+blue fill. At `07`, changing only the size's autoValue to 0 still gave
+9 pt. Substituting a rule storing 10 pt gave 9 pt with flags `07`
+and at 10 pt with `17` (separator at 128 and 139 pt). Replacing the
+first style's fill with red text (property 70) printed red with flags
+`03` and black with `01` or `02`. See
+[#1362](https://github.com/OpenMaker-Dev/openmaker/issues/1362).
+
+[O] A predefined condition (type 3, kind 106, `Self = 0`) from a
+shipped starter was placed on the field in three more copies. The
+stored text color was gray and the stored fill was changed from white
+to blue for visibility. For the value 0, flags `01` gave black text
+without blue, `03` gray without blue and `07` gray on blue. For the
+value 1, the three page rasters were identical.
+
+[I] When the condition holds, each of these overrides requires bit
+`01` and its own bit, `02` for text color, `04` for fill and `10` for
+point size. The size that takes effect matters for sliding (5.8).
+[U] Other properties, other predefined conditions, size on a predefined
+condition, other components, Browse and Preview, and when Pro evaluates
+the formulas during pagination.
 
 Results for the normal state are cached per object (`BaseStyle::gCacheEnabled`).
 
@@ -2381,6 +2799,25 @@ the replacement's style, and the suffix kept its own style on the second
 line. Different paragraph spacing and merge-variable styling were not
 measured.
 [Native comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1030)
+
+[O, FileMaker Pro 26.1.1 on macOS, local PDF exports] A right-aligned
+510 by 17 pt label in a trailing grand summary had two character runs.
+The literal set Arial at 11 pt. The following merge field had no overrides.
+The object specified 12 pt and no font family. In five PDFs that included
+the label, the PDF text matrices placed ArialMT and Helvetica on the same
+baseline, 10 pt below the inset top. Their starts were 407.657715 and
+477.970703 pt from the inset left, including when the summary moved to
+page two. The literal's advance was 70.312988 pt and the value's was
+30.029297 pt using the installed fonts. Together they end at the right
+inset, 508 pt across the text box. [PDF comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1393).
+
+[O] On the same Mac, Core Text's `CTFontGetAscent` gave 9.958 pt for
+11 pt ArialMT and 9.240 pt for 12 pt Helvetica. [I] The greater rounded
+ascent gives the observed 10 pt baseline here and also fits the
+[two-size literal labels](#65-properties). The value inherits the
+object's size and uses Helvetica when the family is absent. [U] A merge
+whose value has the greater ascent, empty or wrapped values, additional
+runs and native Preview.
 
 ## 9. Rendering stack
 

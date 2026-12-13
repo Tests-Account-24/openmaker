@@ -5495,7 +5495,15 @@ fn paint_object_repetition(
                 (style_state, style.border_color[0]),
             );
             if let Some(label) = label {
-                let _ = paint_rich_text(ui, label, &text, &text_style, rich.as_deref(), None);
+                let _ = paint_turned_text(
+                    ui,
+                    label,
+                    &text,
+                    &text_style,
+                    rich.as_deref(),
+                    None,
+                    LabelTurn::read(object).unwrap_or_default(),
+                );
             }
         }
         ObjectKind::Graphic => {
@@ -9588,6 +9596,7 @@ pub(crate) fn text_style(
         font_family,
         font_size,
         font_weight,
+        font_stretch,
         font_style,
         text_align,
         vertical_align,
@@ -9770,6 +9779,58 @@ fn paint_text(ui: &mut Ui, rect: Rect, text: &str, style: &ResolvedStyle) {
     let _ = paint_rich_text(ui, rect, text, style, None, None);
 }
 
+/// A vertical Text label is laid out horizontally, then turned about
+/// the center of its saved frame. Keep the clip in page coordinates.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum LabelTurn {
+    #[default]
+    Upright,
+    Clockwise,
+    Counterclockwise,
+}
+
+impl LabelTurn {
+    pub(crate) fn read(object: &LayoutObject) -> Option<Self> {
+        if object.rotation != 0 {
+            return None;
+        }
+        match object
+            .style
+            .as_ref()
+            .map_or(Some(0), om_layout::ObjectStyle::local_rotation)
+        {
+            Some(0) => Some(Self::Upright),
+            Some(900) if object.kind() == ObjectKind::Text => Some(Self::Counterclockwise),
+            Some(2700) if object.kind() == ObjectKind::Text => Some(Self::Clockwise),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn angle(self) -> f32 {
+        match self {
+            Self::Upright => 0.0,
+            Self::Clockwise => std::f32::consts::FRAC_PI_2,
+            Self::Counterclockwise => -std::f32::consts::FRAC_PI_2,
+        }
+    }
+
+    pub(crate) fn point(self, center: egui::Pos2, point: egui::Pos2) -> egui::Pos2 {
+        let d = point - center;
+        match self {
+            Self::Upright => point,
+            Self::Clockwise => center + vec2(-d.y, d.x),
+            Self::Counterclockwise => center + vec2(d.y, -d.x),
+        }
+    }
+
+    pub(crate) fn rect(self, center: egui::Pos2, rect: Rect) -> Rect {
+        if self == Self::Upright {
+            return rect;
+        }
+        Rect::from_two_pos(self.point(center, rect.min), self.point(center, rect.max))
+    }
+}
+
 fn paint_rich_text(
     ui: &mut Ui,
     rect: Rect,
@@ -9778,6 +9839,20 @@ fn paint_rich_text(
     rich: Option<&om_layout::StyledText>,
     field: Option<&egui::Response>,
 ) -> Option<egui::text::CCursor> {
+    paint_turned_text(ui, rect, text, style, rich, field, LabelTurn::Upright)
+}
+
+fn paint_turned_text(
+    ui: &mut Ui,
+    rect: Rect,
+    text: &str,
+    style: &ResolvedStyle,
+    rich: Option<&om_layout::StyledText>,
+    field: Option<&egui::Response>,
+    turn: LabelTurn,
+) -> Option<egui::text::CCursor> {
+    let center = rect.center();
+    let rect = turn.rect(center, rect);
     if text.is_empty() {
         return None;
     }
@@ -9803,7 +9878,8 @@ fn paint_rich_text(
         _ => Align::Min,
     };
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-    child.set_clip_rect(ui.clip_rect().intersect(rect));
+    let visible = turn.rect(center, rect);
+    child.set_clip_rect(ui.clip_rect().intersect(visible));
     let scale = child
         .ctx()
         .layer_transform_to_global(child.layer_id())
@@ -9826,7 +9902,7 @@ fn paint_rich_text(
         Align::Center => rect.center().x,
         Align::Max => rect.right(),
     };
-    let response = child.allocate_rect(rect, Sense::hover());
+    let response = child.allocate_rect(visible, Sense::hover());
     if field.is_none() {
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, child.is_enabled(), text));
@@ -9841,7 +9917,10 @@ fn paint_rich_text(
                 galley.cursor_from_pos(pointer - pos2(x, y)),
             )
         });
-    child.painter().galley(pos2(x, y), galley, color);
+    let origin = turn.point(center, pos2(x, y));
+    child
+        .painter()
+        .add(egui::epaint::TextShape::new(origin, galley, color).with_angle(turn.angle()));
     cursor
 }
 

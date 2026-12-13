@@ -939,7 +939,9 @@ Open items:
   - At creation, OpenMaker reads an unstored equality key in the source
     record's occurrence with the relationship evaluator. It copies a
     single nonempty, single-line text value into an ordinary text match
-    field. Unsupported key shapes and failed reads refuse creation.
+    field. CR, LF, U+2028 and U+2029 count as line breaks, as for
+    [relationship matches](re/auto-entry.md#calculations-over-related-fields).
+    Unsupported key shapes and failed reads refuse creation.
     Browse shows already-staged rows in a multi-hop portal, as script
     navigation does. A blank creation row still requires a direct
     relationship. FileMaker parity for these cases is unmeasured.
@@ -1247,9 +1249,7 @@ Limits are explicit: targeted refresh uses Browse Form/List layout painting.
 Table view and non-Browse screens report unsupported because their column,
 request or authoring displays do not use the layout object evaluation path.
 External or unknown object contents, undecodable target calculations and
-fields showing several repetitions down a column report unsupported.
-The check misses horizontal rows because their repetition counts are
-negative (layout-model.md 5.4).
+fields showing several repetitions across or down report unsupported.
 Separate objects displaying individual repetitions are supported.
 Refresh Portal still requires an exact name when supplied and returns
 116 for a missing named or active object.
@@ -1348,7 +1348,10 @@ are the record the window painted there: a stored record, a record begun in
 the creation row, or the creation row itself. The triggers of the field the
 user is in read it (#1027). Rows a script moves to (Go to Portal Row, Go to
 Record) are numbered as Browse shows them, by the portal's sort and filter,
-and keep their record from then on (#192). Go to Related Record with
+and keep their record from then on (#192). In an unfiltered portal with
+a [disconnected Date or Number sort key](portable-pdf.md#portals), Browse
+and script row navigation keep relationship order. This is inferred from
+FileMaker Pro PDF exports. Go to Related Record with
 "Show only related records" and "Match current record only" keeps the
 active row's record current in the destination found set when the set
 contains it. A scrolling filtered portal contributes all saved filter

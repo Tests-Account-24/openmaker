@@ -255,7 +255,7 @@ fn candidates(
         if field.data_type == DataType::Text {
             out.extend(
                 value
-                    .split(['\r', '\n'])
+                    .split(om_query::keys::VALUE_SEPARATORS)
                     .filter(|line| !line.is_empty())
                     .map(str::to_owned),
             );
@@ -888,7 +888,7 @@ impl NativeProvider {
                 }
                 let first_value = repetition_text(&row, first.id, first_repetition)?;
                 let Some(line) = first_value
-                    .split(['\r', '\n'])
+                    .split(om_query::keys::VALUE_SEPARATORS)
                     .find(|l| !l.trim().is_empty())
                 else {
                     continue;
