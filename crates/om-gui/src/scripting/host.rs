@@ -81,6 +81,22 @@ pub(crate) fn bar_flag(state: &mut super::WindowState, bar: Bar) -> Option<&mut 
     }
 }
 
+/// The desktop already presents standard menus. Do not treat a custom
+/// default, a failed lookup or a request to override the default as that
+/// same operation (script-steps.md 4.1).
+pub(crate) fn standard_menu_install(
+    menu_set: u64,
+    file_default: bool,
+    standard_default: impl FnOnce() -> bool,
+) -> bool {
+    !file_default
+        && match menu_set {
+            1 => true,
+            0 => standard_default(),
+            _ => false,
+        }
+}
+
 /// Trigger action tokens the UI hands out carry this bit; the worker's own
 /// tokens do not.
 pub(crate) const UI_TOKEN: u64 = 1 << 63;
@@ -148,10 +164,21 @@ mod web_viewers;
 mod windows;
 mod writes;
 
+/// The step's scope can survive a pre-commit trigger. A button can
+/// commit a pending edit without supplying creation defaults.
+#[derive(Clone, Debug)]
+struct RecordScope {
+    file: FileId,
+    locals: om_data::rules::WriteFileVariables,
+    creation_scope: bool,
+}
+
 /// A held action and the stage its next trigger is at.
 #[derive(Clone, Debug)]
 pub(crate) struct Held {
     act: Act,
+    /// Keep the initiating scope across pre-commit triggers.
+    commit_scope: Option<RecordScope>,
     stage: usize,
     /// The event whose trigger holds it: the stages after it in FileMaker's
     /// order run when it lets the action go on ([`stage_rank`]).
@@ -214,6 +241,11 @@ pub(crate) struct WorkerHost<'a> {
     /// host performs a step itself ([`Self::lend`]): the rows of the report
     /// it prints read them (#596).
     lent: Option<(Variables, Variables)>,
+    /// The step which may create or commit a record in this window.
+    commit_scope: Option<RecordScope>,
+    /// Reuse a snapshot while a script runs steps without assigning locals.
+    /// Only commit_scope makes it available to the current step.
+    last_locals: Option<Arc<Variables>>,
 }
 
 impl<'a> WorkerHost<'a> {
@@ -238,6 +270,8 @@ impl<'a> WorkerHost<'a> {
             report_session: None,
             report_object: None,
             lent: None,
+            commit_scope: None,
+            last_locals: None,
         }
     }
 
@@ -1288,6 +1322,7 @@ impl<'a> WorkerHost<'a> {
                         token,
                         Held {
                             act,
+                            commit_scope: self.commit_scope.clone(),
                             stage: i + 1,
                             fired: *event,
                             window: self.s.file.window.id(),
@@ -1456,9 +1491,20 @@ impl<'a> WorkerHost<'a> {
                     self.create_duplicate()?;
                 } else {
                     let set = self.current_set_name();
+                    let locals = self
+                        .commit_scope
+                        .as_ref()
+                        .filter(|scope| scope.creation_scope && scope.file == self.s.file.id)
+                        .map(|scope| scope.locals.clone());
                     let (window, provider) = self.wp();
                     window
-                        .new_record(provider, FieldChanges::new(), Default::default(), set)
+                        .new_record(
+                            provider,
+                            FieldChanges::new(),
+                            Default::default(),
+                            set,
+                            locals,
+                        )
                         .map_err(data_error)?;
                 }
                 self.s.file.cache.borrow_mut().records.clear();
@@ -1512,6 +1558,11 @@ impl<'a> WorkerHost<'a> {
     /// validation". The records written go to OnWindowTransaction, at
     /// Commit Transaction when a transaction is open.
     fn commit_window_with(&mut self, skip_validation: bool) -> HostResult {
+        let locals = self
+            .commit_scope
+            .as_ref()
+            .filter(|scope| scope.file == self.s.file.id)
+            .map(|scope| scope.locals.clone());
         // What the commit sends its hosts from here on, through any file
         // (#152).
         let mark = self.p().submission_mark();
@@ -1563,7 +1614,7 @@ impl<'a> WorkerHost<'a> {
             file.window.commit(
                 self.provider.get_mut().as_mut(),
                 &|name| ids.get(name).copied(),
-                skip_validation,
+                (skip_validation, locals),
                 set,
                 &numbers,
                 file.transaction.as_mut(),
@@ -1834,7 +1885,15 @@ impl<'a> WorkerHost<'a> {
             .state
             .layout
             .zip(self.s.file.window.state.record);
-        match self.commit_window() {
+        // A user save outside a script has an empty local scope.
+        self.commit_scope = Some(RecordScope {
+            file: self.s.file.id,
+            locals: om_data::rules::WriteFileVariables::new(Default::default()),
+            creation_scope: false,
+        });
+        let saved = self.commit_window();
+        self.commit_scope = None;
+        match saved {
             Ok(()) => Ok(()),
             Err(error) => {
                 let code = match &error {
@@ -1870,7 +1929,7 @@ impl<'a> WorkerHost<'a> {
     /// related records' included, go with them (containers.md 5.1).
     fn discard_record(&mut self) -> Result<(), DataError> {
         let mut taken = self.container_drafts();
-        let mut related = self.related_container_drafts();
+        let mut related = self.related_container_drafts(|_| true);
         self.leave_provider_owned(&mut taken, &mut related);
         let (window, provider) = self.wp();
         let (id, layout, record) = (window.id(), window.state.layout, window.state.record);
@@ -2095,7 +2154,8 @@ impl<'a> WorkerHost<'a> {
                 session,
                 (values, cells),
                 (privilege_set, record_number),
-                om_data::RecordCreation::Other,
+                om_data::RecordCreation::DuplicateRecord,
+                None,
             )
         };
         let made = match made {
@@ -2896,6 +2956,8 @@ impl<'a> WorkerHost<'a> {
                 info
             }),
             layout_name: layout.map(|(_, l)| l.name.clone()).unwrap_or_default(),
+            window_layout_id: state.layout,
+            front_panels: crate::calc::front_panels(&state.panels, state.layout),
             layout_number: layout.map(|(i, _)| if layout_shown { i as u64 + 1 } else { 0 }),
             layout_count: Some(layouts.len() as u64),
             layout_access_here,
@@ -3767,6 +3829,43 @@ impl CalcHost for WorkerHost<'_> {
         Ok(records)
     }
 
+    fn aggregate_records(
+        &mut self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+        variables: Option<(&Variables, &Variables)>,
+    ) -> Result<Vec<u64>, CalcError> {
+        if self.s.file.context.local.is_some()
+            && record != NO_RECORD
+            && !is_begun(record)
+            && self.s.file.transaction.is_none()
+            && self.s.file.window.state.drafts.is_empty()
+            && self.s.file.window.state.uncommitted.is_empty()
+        {
+            if let Some(key) = self.schema().and_then(|schema| {
+                om_data::host::WindowMatch::for_aggregate(schema, occurrence, related, field)
+            }) {
+                let info = self.session_info();
+                let vars = variables
+                    // As in variables(), only report calculations use
+                    // the script's lent scopes outside the evaluator.
+                    .or_else(|| {
+                        self.lent
+                            .as_ref()
+                            .filter(|_| self.report_record.is_some())
+                            .map(|(l, g)| (l, g))
+                    })
+                    .unwrap_or((&self.s.file.variables, &self.s.file.variables));
+                return self
+                    .file(|file| key.records(file, record, &info, vars))
+                    .unwrap_or_else(|| Err(om_data::host::relationship_missing()));
+            }
+        }
+        self.related_records(occurrence, record, related)
+    }
+
     fn related_record(
         &self,
         occurrence: u64,
@@ -4236,6 +4335,10 @@ impl ScriptHost for WorkerHost<'_> {
         Some(u64::from(self.s.file.window.id()))
     }
 
+    fn current_layout_key(&mut self) -> Option<u64> {
+        self.s.file.window.state.layout.map(u64::from)
+    }
+
     fn current_file(&mut self) -> FileId {
         self.s.file.id
     }
@@ -4279,6 +4382,27 @@ impl ScriptHost for WorkerHost<'_> {
         // refused.
         let lost = self.connection_lost();
         lost || self.s.abort.swap(false, Ordering::SeqCst) || self.s.interrupted || self.s.halt
+    }
+
+    fn record_step_scope(&mut self, frame: Option<(FileId, &Variables)>, creation_scope: bool) {
+        self.commit_scope = frame.and_then(|(file, locals)| {
+            if file != self.s.file.id
+                || self.s.file.context.local.is_none()
+                || (!creation_scope && !self.s.file.window.is_modified())
+            {
+                self.last_locals = None;
+                return None;
+            }
+            let snapshot = match &self.last_locals {
+                Some(last) if last.revision() == locals.revision() => last.clone(),
+                _ => self.last_locals.insert(Arc::new(locals.clone())).clone(),
+            };
+            Some(RecordScope {
+                file,
+                locals: om_data::rules::WriteFileVariables::new(snapshot),
+                creation_scope,
+            })
+        });
     }
 
     fn file_variables_changed(&mut self, file: FileId, variables: &Variables) {
@@ -4338,7 +4462,10 @@ impl ScriptHost for WorkerHost<'_> {
         // The held step runs again: words the trigger's steps or the
         // window's selection left are not its failure's (#818).
         begin_step();
-        self.run_act_from(held.act, held.stage, Some(held.fired))
+        let outer = std::mem::replace(&mut self.commit_scope, held.commit_scope);
+        let result = self.run_act_from(held.act, held.stage, Some(held.fired));
+        self.commit_scope = outer;
+        result
     }
 
     fn error_alert(&mut self, alert: &ErrorAlert) -> AlertChoice {
@@ -4360,7 +4487,13 @@ impl ScriptHost for WorkerHost<'_> {
             // Go to Record past the last record is silent.
             return AlertChoice::Continue;
         }
-        let detail = take_failure().unwrap_or_default();
+        let detail = take_failure();
+        if alert.step == 167 && alert.code == ErrorCode(116) && detail.is_none() {
+            // Refresh Object leaves a missing target in Get ( LastError )
+            // without interrupting the script (script-runtime.md 4.4).
+            return AlertChoice::Continue;
+        }
+        let detail = detail.unwrap_or_default();
         if alert.script.is_empty()
             && matches!(alert.step, 28 | 126 | 127)
             && alert.code == ErrorCode(code::NO_MATCH)
@@ -5152,11 +5285,11 @@ impl Fields for WorkerHost<'_> {
     }
 
     fn set_field(&mut self, field: FieldRef, value: Value) -> HostResult {
-        self.assign_script_field(field, &value, true)
+        self.assign_script_field(field, &value, writes::Assignment::SetField)
     }
 
     fn set_dialog_field(&mut self, field: FieldRef, value: Value) -> HostResult {
-        self.assign_script_field(field, &value, false)
+        self.assign_script_field(field, &value, writes::Assignment::Other)
     }
 
     fn set_field_by_name(&mut self, name: &str, value: Value) -> HostResult {
@@ -5166,7 +5299,7 @@ impl Fields for WorkerHost<'_> {
             return self.write_named(&field, text);
         }
         let field = self.field_by_name(name)?;
-        self.write_field(field, &value, false)
+        self.write_field(field, &value, writes::Assignment::SetFieldByName)
     }
 
     fn field_by_name(&mut self, name: &str) -> HostResult<FieldRef> {
@@ -6437,6 +6570,16 @@ impl Network for WorkerHost<'_> {
 impl Accounts for WorkerHost<'_> {}
 
 impl Platform for WorkerHost<'_> {
+    fn install_menu_set(&mut self, menu_set: Option<u64>, file_default: bool) -> HostResult {
+        if standard_menu_install(menu_set.unwrap_or(1), file_default, || {
+            self.p().standard_menu_default().unwrap_or(false)
+        }) {
+            Ok(())
+        } else {
+            Err(HostError::Unsupported)
+        }
+    }
+
     fn beep(&mut self) -> HostResult {
         self.send(ScriptEvent::Beep);
         Ok(())

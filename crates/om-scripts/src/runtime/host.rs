@@ -744,6 +744,12 @@ pub trait ScriptHost:
         None
     }
 
+    /// The layout key in the current window. Hosts without a key handle
+    /// Go to Layout [original layout] as `LayoutTarget::Original`.
+    fn current_layout_key(&mut self) -> Option<u64> {
+        None
+    }
+
     /// A script of a file's catalog; `None` when missing (error 104).
     fn script(&mut self, _file: FileId, _id: u64) -> Option<Arc<Script>> {
         None
@@ -822,6 +828,11 @@ pub trait ScriptHost:
     /// up to date what may have changed since the last step, such as a
     /// server session's copy of a schema another client saved.
     fn before_step(&mut self) {}
+
+    /// Locals for a step that can create or commit a record, including
+    /// implicitly. Only a script's New Record or the user's idle command
+    /// supplies a creation scope. Cleared when the step returns.
+    fn record_step_scope(&mut self, _frame: Option<(FileId, &Variables)>, _creation_scope: bool) {}
 
     /// The owning file's globals after a step, before its delayed actions
     /// and triggers read a data source.
@@ -1640,7 +1651,8 @@ pub trait Platform {
     fn dial_phone(&mut self, _number: &str, _with_dialog: bool) -> HostResult {
         Err(HostError::Unsupported)
     }
-    /// Install Menu Set (142): a menu set key (`None` = standard menus).
+    /// Install Menu Set (142): `None` or 1 for standard menus, 0 for the
+    /// file default. The second argument requests a session override.
     fn install_menu_set(&mut self, _menu_set: Option<u64>, _file_default: bool) -> HostResult {
         Err(HostError::Unsupported)
     }

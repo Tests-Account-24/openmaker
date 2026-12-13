@@ -2352,6 +2352,8 @@ impl OpenMakerApp {
                     &self.w.calcs.account,
                     self.window_mode(),
                 );
+                info.front_panels =
+                    crate::calc::front_panels(&self.w.document.panels, session.layout);
                 info.host_application_version = self.w.calcs.host_version.clone();
                 info.privileges = self.w.calcs.privileges.clone();
                 info.privilege_set_name = info

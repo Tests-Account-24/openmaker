@@ -63,6 +63,8 @@ pub struct Time {
 #[derive(Clone, Copy, Debug)]
 pub struct Timestamp {
     micros: i128,
+    // A stored time alone still has a date for numeric and calendar operations.
+    time_only: bool,
     style: TimeStyle,
     sep: Option<char>,
 }
@@ -202,6 +204,7 @@ impl Date {
     /// Midnight of this day as a timestamp.
     pub fn to_timestamp(self) -> Timestamp {
         Timestamp {
+            time_only: false,
             micros: i128::from(self.day_number() - 1) * SECONDS_PER_DAY * MICROS_PER_SECOND,
             style: TimeStyle::TimeOfDay,
             sep: self.sep,
@@ -324,6 +327,7 @@ impl Timestamp {
         (0..=MAX_TIMESTAMP_MICROS)
             .contains(&micros)
             .then_some(Timestamp {
+                time_only: false,
                 micros,
                 style,
                 sep: None,
@@ -359,6 +363,14 @@ impl Timestamp {
 
     pub fn with_separator(self, sep: Option<char>) -> Timestamp {
         Timestamp { sep, ..self }
+    }
+
+    /// Explicit conversion supplies the date even for a time-only field.
+    pub(crate) fn with_date(self) -> Timestamp {
+        Timestamp {
+            time_only: false,
+            ..self
+        }
     }
 
     /// Seconds since 1/1/0001 as a number.

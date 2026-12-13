@@ -3201,13 +3201,6 @@ impl SchemaDraft {
         Ok(())
     }
 
-    /// Refuse a calculation OpenMaker cannot keep computed, and a change
-    /// that leaves another stored calculation unable to be computed:
-    /// OpenMaker Server recomputes a stored calculation only when record
-    /// rules can evaluate it (`rules::recalc`; a typed result, one
-    /// repetition, stored data or stored calculation inputs of its own
-    /// table), and a table with one it cannot compute is read-only to
-    /// OpenMaker. Nothing computes a global calculation's value.
     /// A calculation over its table's global or summary fields, in the
     /// forms FileMaker's engine was measured to write (5.16): with neither
     /// related inputs, nor `IsEmpty` and its kind or "Do not evaluate if all
@@ -3403,6 +3396,9 @@ impl SchemaDraft {
         Ok(())
     }
 
+    /// OpenMaker Server recomputes stored calculations through record
+    /// rules (`rules::recalc`). Record writes can leave existing global
+    /// calculations alone, but cannot maintain a new shared result.
     fn check_computable(
         &self,
         table: &[u8],
@@ -3417,7 +3413,7 @@ impl SchemaDraft {
             )))
         };
         if calculation.storage.global {
-            return refuse("nothing computes a global calculation's value yet.");
+            return refuse("record writes do not update a global calculation's saved result.");
         }
         if calculation.repetitions != 1 {
             return refuse("repeating calculations are not computed yet.");
