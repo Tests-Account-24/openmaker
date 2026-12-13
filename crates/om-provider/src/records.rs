@@ -983,9 +983,13 @@ impl NativeProvider {
                 "The table's global values could not be read.",
             )
         })?;
-        let allow_nonempty = creation == RecordCreation::NewRecord && self.local_path().is_some();
+        let local_creation = if self.local_path().is_some() {
+            creation
+        } else {
+            RecordCreation::Other
+        };
         let (values, serials) =
-            plan.new_record_globals(entry, globals, environment, allow_nonempty)?;
+            plan.new_record_globals(entry, globals, environment, local_creation)?;
         Ok(NewGlobals { values, serials })
     }
 

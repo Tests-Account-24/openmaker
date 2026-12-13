@@ -3337,14 +3337,14 @@ impl RecordPlan {
 
     /// Prepare the constant and calculated defaults, and the serial fields
     /// for which New Record must take a value. A calculated default with
-    /// replacement off keeps a nonempty global. Without `allow_nonempty`,
-    /// a nonempty global refuses the creation before any serial is reserved.
+    /// replacement off keeps a nonempty global. Only the measured local
+    /// operations may replace a nonempty value (auto-entry.md).
     pub fn new_record_globals(
         &self,
         entry: Entry,
         globals: &RecordValues,
         environment: &RecordEnvironment,
-        allow_nonempty: bool,
+        local_creation: crate::RecordCreation,
     ) -> Result<(crate::GlobalChanges, Vec<Serial>), DataError> {
         let mut values = crate::GlobalChanges::new();
         let mut serials = Vec::new();
@@ -3360,17 +3360,22 @@ impl RecordPlan {
             }
             let existing = globals.get(id, 1);
             let nonempty = existing.is_some_and(|value| !value.is_empty());
-            if nonempty && !allow_nonempty {
+            let new_record = local_creation == crate::RecordCreation::NewRecord;
+            let duplicate_constant = local_creation == crate::RecordCreation::DuplicateRecord
+                && field.options.options == 0x0001_0004
+                && field.options.validation_options == 0
+                && field.constant.is_some();
+            if nonempty && !new_record && !duplicate_constant {
                 return Err(DataError::with_code(
                     error::UNAVAILABLE,
                     format!(
-                        "Field {}: auto-entry into a nonempty global requires New Record in a local file.",
+                        "Field {}: auto-entry into a nonempty global is unsupported for this operation.",
                         field.name
                     ),
                 ));
             }
             if let Some(input) = field.global_evaluate_input {
-                if !allow_nonempty {
+                if !new_record {
                     return Err(DataError::with_code(
                         error::UNAVAILABLE,
                         "Global Evaluate auto-entry requires local New Record.",
@@ -3386,7 +3391,7 @@ impl RecordPlan {
                     values.insert((id, 1), String::new());
                 }
             } else if let Some(input) = field.global_text_input {
-                if !allow_nonempty {
+                if !new_record {
                     return Err(DataError::with_code(
                         error::UNAVAILABLE,
                         format!(
@@ -3408,7 +3413,7 @@ impl RecordPlan {
                     continue;
                 }
                 let value = match field.global_text_self {
-                    GlobalTextSelf::Supported if allow_nonempty => self
+                    GlobalTextSelf::Supported if new_record => self
                         .run(
                             id,
                             expression,
@@ -11765,7 +11770,12 @@ mod tests {
             plan.check_creation_context(&environment.context, entry)
                 .unwrap();
             let (changes, _) = plan
-                .new_record_globals(entry, &globals, &environment, true)
+                .new_record_globals(
+                    entry,
+                    &globals,
+                    &environment,
+                    crate::RecordCreation::NewRecord,
+                )
                 .unwrap();
             assert_eq!(changes.get(&(24, 1)).map(String::as_str), expected);
 

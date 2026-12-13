@@ -4057,10 +4057,28 @@ fn new_record_auto_enters_the_session_globals() {
     const CALCULATED: u64 = 41;
     const SERIAL: u64 = 42;
     const REPLACING: u64 = 43;
+    let add_constant = |root: &mut om_hbam::OwnedNode| {
+        let field = uint_segment(CONSTANT);
+        fixture::add_field(
+            root,
+            TABLE,
+            CONSTANT,
+            "Default setting",
+            1,
+            1,
+            0,
+            0x1_0004,
+            0,
+        );
+        root.put(
+            &[&uint_segment(TABLE), &[3], &[5], &field, &[0x0d]],
+            om_scripts::text_node(&[], "X"),
+        );
+    };
     let folder = Folder::new("global-auto-entry");
     let path = folder.file(FILE, PASSWORD, |root| {
+        add_constant(root);
         for (id, label, options) in [
-            (CONSTANT, "Default setting", 0x1_0004),
             (CALCULATED, "Calculated setting", 0x1_0008),
             (SERIAL, "Serial setting", 0x1_0002),
             (REPLACING, "Replacing setting", 0x1_0088),
@@ -4068,10 +4086,6 @@ fn new_record_auto_enters_the_session_globals() {
             fixture::add_field(root, TABLE, id, label, 1, 1, 0, options, 0);
         }
         let table = uint_segment(TABLE);
-        root.put(
-            &[&table, &[3], &[5], &uint_segment(CONSTANT), &[0x0d]],
-            om_scripts::text_node(&[], "X"),
-        );
         for id in [CALCULATED, REPLACING] {
             fixture::add_formula(root, &fixture::names(), (TABLE, OCCURRENCE), id, 5, "\"Y\"");
         }
@@ -4125,13 +4139,20 @@ fn new_record_auto_enters_the_session_globals() {
     assert!(
         matches!(values.get(CONSTANT, 1), Some(Value::Text(value)) if value.as_str() == "Changed")
     );
-    // A duplicate without a record session and a portal write held in
-    // one both keep all nonempty globals and the serial counter.
+    // The duplicate permits the constant but refuses the nonempty
+    // calculated global. Neither it nor a portal write may change any
+    // global or advance the serial counter on refusal.
     let duplicate = om_data::ScriptWrite {
         cells: [(NAME, Some("A note".into()))].into(),
         ..new.clone()
     };
-    assert_eq!(provider.write_record(&duplicate).unwrap_err().code, Some(3));
+    assert_eq!(
+        provider
+            .write_record_with_creation(&duplicate, om_data::RecordCreation::DuplicateRecord)
+            .unwrap_err()
+            .code,
+        Some(3)
+    );
     provider.begin_record_commit().unwrap();
     let portal = om_data::ScriptWrite {
         table: Some(TABLE),
@@ -4218,6 +4239,22 @@ fn new_record_auto_enters_the_session_globals() {
         matches!(globals(&mut hosted).get(CONSTANT, 1), Some(Value::Text(value)) if value.as_str() == "Hosted")
     );
     hosted.close();
+
+    // A constant alone is different. It replaces the session value even
+    // when the user reverts the duplicate (auto-entry.md).
+    let folder = Folder::new("duplicate-global-constant");
+    let path = folder.file(FILE, PASSWORD, add_constant);
+    let mut provider = opened(&path);
+    provider.set_global(TABLE, CONSTANT, 1, "Y").unwrap();
+    provider.begin_record_commit().unwrap();
+    provider
+        .write_record_with_creation(&duplicate, om_data::RecordCreation::DuplicateRecord)
+        .unwrap();
+    provider.revert_transaction().unwrap();
+    assert!(
+        matches!(globals(&mut provider).get(CONSTANT, 1), Some(Value::Text(value)) if value.as_str() == "X")
+    );
+    provider.close();
 }
 
 /// An auto-entered and a validation formula over a global field read the
