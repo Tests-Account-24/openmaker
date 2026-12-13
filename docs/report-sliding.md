@@ -137,9 +137,10 @@ file is staged or job spooled. Preview shows the reason instead of a page.
 - Centered or right-aligned text whose ink needs more than the field's
   original width, or whose right edge extends beyond its advance when
   right-aligned. That right edge cannot fit by widening the field.
-- An object that slides (up or left) in a part that holds an object hidden
-  when printing or one beyond the printable width: whether FileMaker lets it
-  slide into the space of what is left out is unmeasured.
+- An object that slides up or left in a part with an object hidden when
+  printing, one beyond the printable width or a label or field omitted
+  below a portal's first row. Whether FileMaker lets it slide into the
+  space of what is left out is unmeasured.
 - A part with both a hide condition and sliding, with one exception.
   A body or trailing grand summary may have fixed objects hidden by a
   condition if only labels or lines slide. They must slide up without

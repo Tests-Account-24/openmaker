@@ -917,6 +917,28 @@ border width. Others started at zero and ended at a whole point just
 past the inner height divided by `numRows`. Stored membership therefore
 does not require full containment in that calculated row.
 
+[O, seven FileMaker Pro 26.1.1 PDF exports on macOS,
+[#1405](https://github.com/OpenMaker-Dev/openmaker/issues/1405)]
+A portal 476 pt tall had 14 rows starting at related record 11. Its
+decoded style had solid 0.25 pt borders on all four sides. PDFKit text
+selection bounds for the control caption on records 11 and 12 started
+175.855 and 209.855 pt from the top of page two, 34 pt apart. Both
+labels were 15 pt tall.
+The control label at a relative top of 17 pt appeared in both rows.
+With both horizontal edges inside the portal, the second label appeared
+twice at 17 pt and disappeared at 34, 35 and 325 pt. Those three exports
+had the same extracted text and page images as the original placement
+at 325 pt with the right edge past the portal.
+Moving a field from 17 pt to 34 or 325 pt removed both distinct values
+from the image and text selection. The control label stayed in place.
+All seven exports had two pages.
+
+[I] A label or field starting at or below the first row's bottom
+contributes nothing to the printed rows, even if its stored parent
+is the portal. [U] Other object kinds, objects wholly above or beside
+the row, boxes extending below the portal, the exact threshold between
+17 and 34 pt, whether omitted children affect sliding, and native Preview.
+
 [I] Repeat the stored child at its relative position in each visible
 row with a record. Clip the drawing to the row inside the frame, keeping
 the object's own dimensions for text and picture placement. [U] Native

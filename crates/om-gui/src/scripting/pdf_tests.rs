@@ -3293,6 +3293,8 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
     let border = pixel(300.0, 20.5);
     assert!(border[0] < 100, "{border:?}");
 
+    let original = report.bytes;
+
     // The saved field starts one border width above the first row and
     // crosses its right edge. Keep the same text origin and pitch, even
     // in the half row where it also crosses the bottom of the portal.
@@ -3332,8 +3334,8 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
     assert!(text_origins(&text, 1, "Row 101 #1").is_empty());
     assert_eq!(text_origins(&text, 1, "Row 102 #2"), [(0, x2, y2)]);
 
-    // An unreadable sort order, a first-row object outside the first
-    // row, and a source that reads no related records refuse.
+    // An unreadable sort order, an object beside the row, and a source
+    // that reads no related records refuse.
     let refuse = |layout: &Layout| render(layout, vec![101]).unwrap_err().message;
     let mut sorted = layout.clone();
     sorted.objects.objects[0].portal.as_mut().unwrap().flags |= 0x8;
@@ -3347,7 +3349,26 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
     render(&low, vec![101]).unwrap();
     low.objects.objects[1].bounds = Some(rect(10.0, 30.0, 200.0, 20.0));
     render(&low, vec![101]).unwrap();
-    low.objects.objects[1].bounds = Some(rect(10.0, 40.0, 200.0, 20.0));
+    // Keep the visible field. A second field starting at the next row
+    // and a label farther down must leave the original PDF unchanged.
+    let mut extra = layout.clone();
+    let mut second = extra.objects.objects[1].clone();
+    second.id = 43;
+    second.bounds = Some(rect(10.0, 40.0, 200.0, 20.0));
+    let mut below = label(42, "Below", rect(120.0, 85.0, 220.0, 15.0), 12.0, false);
+    below.parent = Some(40);
+    extra.objects.objects[0].children.extend([43, 42]);
+    extra.objects.objects.extend([second, below]);
+    let omitted = render(&extra, vec![101, 102]).unwrap();
+    assert_eq!(omitted.bytes, original);
+    // The label extends to the right of the portal. We do not know
+    // whether it still holds back a slider below that edge.
+    let mut slider = label(44, "Next", rect(330.0, 155.0, 80.0, 20.0), 12.0, false);
+    slider.flags |= om_layout::sliding::UP | om_layout::sliding::DIRECTLY_ABOVE;
+    extra.objects.root.push(44);
+    extra.objects.objects.push(slider);
+    assert!(refuse(&extra).contains("omitted portal objects"));
+    low.objects.objects[1].bounds = Some(rect(300.0, 2.0, 100.0, 20.0));
     assert_eq!(
         refuse(&low),
         "Report object 41 is outside its portal's first row"

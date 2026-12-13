@@ -2544,6 +2544,7 @@ fn walk_report_objects<'a>(
     refuse: &mut dyn FnMut(ReportError) -> Result<(), ReportError>,
 ) -> Result<Vec<SourceObject<'a>>, ReportError> {
     let mut objects: Vec<SourceObject<'a>> = Vec::new();
+    let mut omitted_portal_parts = BTreeSet::new();
     let mut visited = BTreeSet::new();
     // Match Browse: roots define stacking, and each object is followed by
     // its contents, depth first in `childkey` order; unattached top-level
@@ -2571,7 +2572,14 @@ fn walk_report_objects<'a>(
             if !visited.insert(object.id) {
                 continue;
             }
-            let placed = match report_object(layout, paper, object, via, &objects) {
+            let placed = match report_object(
+                layout,
+                paper,
+                object,
+                via,
+                &objects,
+                &mut omitted_portal_parts,
+            ) {
                 Ok(placed) => placed,
                 Err(error) => {
                     refuse(error)?;
@@ -2611,9 +2619,8 @@ fn walk_report_objects<'a>(
                         stack.extend(contents(object).map(|child| (child, Some(group))));
                     }
                 }
-                // A navigation part never prints, nor what its objects hold;
-                // nor does what lies beyond the printable width. A refused
-                // object's contents are not checked.
+                // Omitted objects (including children below the first
+                // portal row) and refused objects contribute no descendants.
                 None => {
                     let mut skipped: Vec<_> = contents(object).collect();
                     while let Some(child) = skipped.pop() {
@@ -2690,6 +2697,7 @@ fn walk_report_objects<'a>(
     for (parts, what) in [
         (&beyond, "objects beyond the printable width"),
         (&hidden, "objects hidden when printing"),
+        (&omitted_portal_parts, "omitted portal objects"),
         (&conditional, "conditionally hidden objects"),
     ] {
         if parts.is_empty() {
@@ -2940,15 +2948,16 @@ fn beyond_page(object: &LayoutObject, rect: &Rect, paper: &PageSize) -> bool {
 /// One object's place in the report: its absolute bounds and part, after
 /// the checks every report object passes. `via` is the index in `objects`
 /// of the group the object was reached through, `None` for a top-level
-/// object. `None` for an object hidden when printing, in a navigation part
-/// or wholly beyond the printable width, which never prints (and neither
-/// do its contents).
+/// object. `None` omits the object and its contents when hidden for
+/// printing, in a navigation part, wholly beyond the printable width
+/// or when it is a label or field below its portal's first row.
 fn report_object<'a>(
     layout: &'a Layout,
     paper: &PageSize,
     object: &'a LayoutObject,
     via: Option<usize>,
     objects: &[SourceObject<'a>],
+    omitted_portal_parts: &mut BTreeSet<usize>,
 ) -> Result<Option<SourceObject<'a>>, ReportError> {
     // Hide when printing leaves the object, and what it holds, out of
     // every printed page (Claris, "Removing blank spaces in printouts";
@@ -3224,29 +3233,6 @@ fn report_object<'a>(
         },
         _ => {}
     }
-    // Saved children can straddle a row edge (layout-model.md 5.3.2).
-    // An edge contact counts for a line's stroke or an object with
-    // zero extent on that axis, as it did for fully contained objects.
-    if let Some((portal, portal_rect, _)) = in_portal {
-        let overlaps = portal_geometry(layout, portal, portal_rect).is_some_and(|rows| {
-            // Both the child and the row get the same border inset.
-            let right = portal_rect.left + rows.viewport.width();
-            let bottom = portal_rect.top + rows.row_height.min(rows.viewport.height());
-            let width = rect.right.min(right) - rect.left.max(portal_rect.left);
-            let height = rect.bottom.min(bottom) - rect.top.max(portal_rect.top);
-            let intersects = |overlap: f64, extent: f64| {
-                overlap > 0.0
-                    || (overlap == 0.0 && (extent == 0.0 || object.kind() == ObjectKind::Line))
-            };
-            intersects(width, rect.width()) && intersects(height, rect.height())
-        });
-        if !overlaps {
-            return Err(ReportError::unsupported(format!(
-                "Report object {} is outside its portal's first row",
-                object.id
-            )));
-        }
-    }
     // Browse paints only the library key's image and, like it, leaves
     // pictFormat to the stream's own signature. A mix color or undecoded
     // option might change the picture's appearance.
@@ -3301,6 +3287,43 @@ fn report_object<'a>(
         return Err(ReportError::unsupported(
             "A report object crosses its part or page bounds",
         ));
+    }
+    if let Some((portal, portal_rect, _)) = in_portal {
+        let outside = || {
+            ReportError::unsupported(format!(
+                "Report object {} is outside its portal's first row",
+                object.id
+            ))
+        };
+        let rows = portal_geometry(layout, portal, portal_rect).ok_or_else(outside)?;
+        // Both the child and the row get the same border inset.
+        let right = portal_rect.left + rows.viewport.width();
+        let bottom = portal_rect.top + rows.row_height.min(rows.viewport.height());
+        let width = rect.right.min(right) - rect.left.max(portal_rect.left);
+        let height = rect.bottom.min(bottom) - rect.top.max(portal_rect.top);
+        // A saved label or field can sit farther down inside the portal.
+        // Pro left it out at one row pitch (layout-model.md 5.3.2).
+        if matches!(object.kind(), ObjectKind::Text | ObjectKind::Field)
+            && object.children.is_empty()
+            && width > 0.0
+            && rect.height() > 0.0
+            && rect.top >= bottom
+            && rect.bottom <= portal_rect.bottom
+        {
+            // A child can extend sideways beyond the portal. It might
+            // still hold back objects that slide in the enclosing part.
+            omitted_portal_parts.insert(part);
+            return Ok(None);
+        }
+        // An edge contact counts for a line's stroke or an object with
+        // zero extent on that axis.
+        let intersects = |overlap: f64, extent: f64| {
+            overlap > 0.0
+                || (overlap == 0.0 && (extent == 0.0 || object.kind() == ObjectKind::Line))
+        };
+        if !intersects(width, rect.width()) || !intersects(height, rect.height()) {
+            return Err(outside());
+        }
     }
     Ok(Some((object, rect, part)))
 }

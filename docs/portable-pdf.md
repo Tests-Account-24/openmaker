@@ -908,6 +908,16 @@ scrolling prints), laid out as Browse lays them out:
   cross a row boundary. Fields, container fields, merge fields,
   conditional formatting and `LayoutObjectUUID` read the row's record
   (`Context::with_portal`, row number from 1), as a Browse portal row does.
+- A label or field saved at or below the first row's bottom is left out
+  of every row, including PDF text selection. This applies to a box with
+  positive width and height that overlaps the first row horizontally,
+  ends within the portal's height and has no children. The first row's
+  bottom uses the same border inset as the clip. For example, with
+  14 rows in 476 pt and two 0.25 pt borders, OpenMaker uses a row height
+  of about 33.96 pt. FileMaker Pro printed two rows 34 pt apart
+  ([#1406](https://github.com/OpenMaker-Dev/openmaker/issues/1406)).
+  Other object checks still apply. OpenMaker refuses sliding in the
+  same part because an omitted child might still hold back a slider.
 - Related rows follow the relationship's order unless the portal has
   Sort portal records on (flag `0x8`, layout-model.md 5.3.2). A stored
   order alone has no effect. Preview, PDF and Print sort the full set of
@@ -927,14 +937,17 @@ Refused (error 3, before any output file or print job):
   containers, global fields, calculations, custom orders and summary fields.
 - a portal of the layout's own table, which shows the found set;
 - a portal or a portal's object set to slide up, a group or portal inside
-  a portal, an object wholly outside the first row, and portal options this
-  version does not decode.
+  a portal, other objects wholly outside the first row, and portal
+  options this version does not decode.
 
-Row clipping is inferred from Claris Help, saved child positions and
-Browse ([layout-model.md](re/layout-model.md#532-portal-options-portalflags)).
-FileMaker Pro's PDF showed a label following the related record that
-made it visible (see [Hide object when](#hide-object-when)). Its other
-printed portal output has not been compared.
+FileMaker Pro's PDFs omitted a label and a text field below the first
+row while keeping an adjacent label in both populated rows
+([layout-model.md 5.3.2](re/layout-model.md#532-portal-options-portalflags)).
+FileMaker Pro's PDF also showed a label following the related record that
+made it visible (see [Hide object when](#hide-object-when)).
+The rule for other field types, border widths, Preview and physical
+printing is inferred. Clipping objects that straddle the row edge is
+also inferred from Claris Help, saved child positions and Browse.
 
 ## Tab controls
 
