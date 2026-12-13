@@ -978,7 +978,7 @@ pub fn date_at(utc_micros: i128, utc_offset: i64) -> Date {
 /// The local time of day to the second (`Get ( CurrentTime )`).
 fn time_of_day(utc_offset: i64) -> Time {
     let seconds = local_micros(utc_offset).rem_euclid(86_400_000_000) / 1_000_000;
-    Time::from_micros(seconds * 1_000_000, TimeStyle::default())
+    Time::from_micros(seconds * 1_000_000, TimeStyle::TimeOfDay)
 }
 
 /// The local date and time to the second (`Get ( CurrentTimestamp )`).

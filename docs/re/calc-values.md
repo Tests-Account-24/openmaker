@@ -406,7 +406,7 @@ By the result-type table (section 6.1) [O-code, O-run]:
 | From \ to | number | date | time | timestamp | text |
 |---|---|---|---|---|---|
 | date | day number | itself | elapsed (day − 1) × 86400 s (`GetAsTime(Date(1;1;2001))` = 17531640:00:00) | midnight of that day | locale date format |
-| time | seconds | `?` | itself | 1/1/0001 + time | elapsed format |
+| time | seconds | `?` | itself | 1/1/0001 + time | elapsed or time of day (4.5) |
 | timestamp | seconds since 0001 | its date | its time of day (12/24-hour per locale) | itself | locale timestamp format |
 | number | itself | day number, truncated; < 1 or > 1460970 is 500 | seconds (`GetAsTime(100000)` = 27:46:40, `GetAsTime(-1)` = -0:00:01) | seconds since 0001 | section 2.7 |
 | text | section 2.8 | section 4.6 | section 4.6 | section 4.6 | itself |
@@ -431,10 +431,12 @@ Rules seen in en-US [O-run]:
 - Years always have four digits (`1/1/0099`); en-US months and days have no
   leading zeros; de-DE, fr-FR and sv-SE pad hours to two digits, ja-JP and
   en-US do not.
-- A time from `Time()`, arithmetic or a number has the elapsed style:
-  `h:mm:ss`, hours unpadded and unbounded, a leading `-` for negatives
-  (`-0:00:01`), seconds always shown.
-- A time of day (from a timestamp, or parsed from text with AM/PM) uses the
+- A time from `Time()`, most arithmetic or a number has the elapsed style.
+  For the exception with `Get ( CurrentTime )` on the left, see
+  [calc-functions.md 6.1.4](calc-functions.md#614-currenttime-as-text).
+  Elapsed times use `h:mm:ss` with unpadded, unbounded hours, a leading
+  `-` for negatives (`-0:00:01`) and seconds always shown.
+- A time of day (from CurrentTime, a timestamp or text with AM/PM) uses the
   locale's time-of-day format and omits zero seconds: `GetAsTime(Timestamp(...23:00))`
   = `11:00 PM`, timestamps `1/1/2001 1:00 AM` and `1/1/2001 12:00:01 AM`.
 - Fractional seconds show as many digits as needed, up to six:
