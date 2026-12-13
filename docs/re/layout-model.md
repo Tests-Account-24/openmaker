@@ -433,6 +433,30 @@ bit means is [U]:
   both pages ([#107](https://github.com/OpenMaker-Dev/openmaker/issues/107); compared by eye, not sampled). OpenMaker prints these
   bodies as it prints bodies without the bit.
 
+**Part flag `0x80`.** [O] In FileMaker Pro 26.1.1 on macOS, a trailing
+grand summary with this bit alone had all five pagination boxes off.
+Checking only "Allow part to break across page boundaries" changed
+`0x80` to `0xc0` on the summary and 0 to `0x40` on the body in the same
+layout. Neither part had a break count. The summary's Discard checkbox
+became available when Break across was on (see 10.15).
+
+[O] Save Records as PDF, records being browsed, on two pairs of local
+copies of a third-party file. In the second copy of each pair this bit
+was cleared on eight parts across seven layouts. Page counts, extracted
+text and rendered page images
+matched for a header and body together, three single bodies and a
+189 pt trailing grand summary. The summary followed the last row on
+page two with 25 rows. With 16 rows, it did not fit below the last
+row on page one and moved whole to page two in both copies.
+
+On a fourth single body, 3,348 pt high before sliding, the bit **did**
+make a difference. The copy with it printed one page and the copy
+without it printed five. Their first pages matched. This body and two
+shorter bodies had sliding fields set to resize the part. The remaining
+731 pt body had no such field. Fixed page margins were off. [U] Whether the
+bit affects sliding, clipping or continuation, and what happens with
+other part types or combinations of bits.
+
 **Group headings stay with their first record.** [O] FileMaker Pro 26.0.3's PDF
 of the Tasks starter's Task List (#263, 2026-11-13) shows this. The 60 records
 are sorted by Status into a group of 22 (R00-R21) and one of 38. Page 2 holds
@@ -3737,7 +3761,7 @@ Part Definition, on each part type selected (without saving), enables:
 | Leading grand summary (2) |  | yes | yes | yes |  |
 | Leading sub-summary (3) | yes | yes | yes | yes |  |
 | Body (4) | yes | yes | yes | yes | once Break across is on |
-| Trailing grand summary (6) | yes | yes |  | yes |  |
+| Trailing grand summary (6) | yes | yes |  | yes | once Break across is on in 26.1.1 (4.3) |
 | Footer (7) |  |  | yes |  |  |
 | Title footer (8) |  |  |  |  |  |
 

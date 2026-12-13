@@ -69,6 +69,10 @@ impl PageSize {
 /// (layout-model.md 4.3). It changes no page plan and no part style.
 pub const DETAILS_BODY_FLAG: u64 = 0x400;
 
+// Its meaning is unknown. The paired PDFs in layout-model.md 4.3 agree
+// for whole parts, but differ for a body taller than the printable page.
+const PART_FLAG_80: u64 = 0x80;
+
 /// `LayoutDef.flags` bit `0x400`: Layout Setup > Printing's "Print in 2
 /// columns" is checked (layout-model.md 4.2, #925). The stored column count
 /// and width stay as they were when it is unchecked, so they do not tell.
@@ -175,6 +179,19 @@ pub fn paginate_with<E: From<String>>(
         return Err(
             String::from("The first-page header and footer exceed the printable height").into(),
         );
+    }
+    // Refuse before reading records, even if sliding could make the part
+    // fit. A title header or footer can also leave less space on page one.
+    let available = capacity(true).min(capacity(false));
+    if layout.parts.iter().any(|p| {
+        p.flags == PART_FLAG_80
+            && matches!(p.kind(), PartKind::Body | PartKind::TrailingGrandSummary)
+            && p.height > available
+    }) {
+        return Err(String::from(
+            "Part flag 0x80 requires the whole part to fit between the header and footer on both first and ordinary pages",
+        )
+        .into());
     }
     let mut measure = |part: usize, record: usize, page: usize| -> Result<f64, E> {
         let measured = height(part, record, page)?;
@@ -343,12 +360,19 @@ fn report_flow(
             return Err("Overlapping layout parts are unsupported".into());
         }
         ranges.push((p.top, p.bottom()));
-        // FileMaker prints a body with this bit as it prints one without.
-        let flags = match p.kind() {
-            PartKind::Body => p.flags & !DETAILS_BODY_FLAG,
-            _ => p.flags,
-        };
-        let unsupported_options = flags != 0 || p.page_break_after != 0 || !p.other.is_empty();
+        // Only the observed single-bit cases. The height check for
+        // flowing parts needs the header and footer, known in paginate_with.
+        let supported_flags = matches!(
+            (p.kind(), p.flags),
+            (_, 0)
+                | (PartKind::Body, DETAILS_BODY_FLAG)
+                | (
+                    PartKind::Header | PartKind::Body | PartKind::TrailingGrandSummary,
+                    PART_FLAG_80
+                )
+        );
+        let unsupported_options =
+            !supported_flags || p.page_break_after != 0 || !p.other.is_empty();
         let slot = match p.kind() {
             PartKind::TopNavigation | PartKind::BottomNavigation => continue,
             PartKind::LeadingSubSummary | PartKind::TrailingSubSummary => {
@@ -882,7 +906,15 @@ mod tests {
             ..Default::default()
         };
         let paper = PageSize::default();
+        // FileMaker also moves the trailing grand whole with 0x80 set.
+        // Check the same page breaks and placements for the three kinds
+        // observed in the paired PDFs (layout-model.md 4.3).
+        let plain = paginate(&layout, 9, paper.clone(), &[]).unwrap();
+        for i in [1, 3, 4] {
+            layout.parts[i].flags = 0x80;
+        }
         let plan = paginate(&layout, 9, paper.clone(), &[]).unwrap();
+        assert_eq!(plan.pages, plain.pages);
         assert_eq!(plan.paper, paper);
         let parts = |page: usize| {
             plan.pages[page]
@@ -918,6 +950,9 @@ mod tests {
         );
         assert_eq!(parts(3), [(1, 8, 36.0), (4, 8, 76.0), (5, 8, 716.0)]);
         assert_eq!(plan.pages.len(), 4);
+        layout.parts[4].flags |= 0x40;
+        assert!(paginate(&layout, 9, paper.clone(), &[]).is_err());
+        layout.parts[4].flags = 0x80;
         // A full-page title can be a cover; flow resumes on ordinary paper.
         layout.parts[0].height = 720.0;
         let mut offset = 0.0;
@@ -927,6 +962,9 @@ mod tests {
         }
         layout.parts.pop(); // No title footer.
         layout.parts.pop(); // No ordinary footer on the cover.
+        assert!(paginate(&layout, 1, paper.clone(), &[]).is_err());
+        layout.parts[3].flags = 0;
+        layout.parts[4].flags = 0;
         let cover = paginate(&layout, 1, paper.clone(), &[]).unwrap();
         assert_eq!(
             cover.pages[0],
@@ -938,7 +976,15 @@ mod tests {
             }]
         );
         assert_eq!(cover.pages[1][0].part, 1);
+        layout.parts[0].height = 80.0;
+        layout.parts[4].flags = 0x80;
         layout.parts[4].height = 721.0;
+        // A short measured height must not enable an oversized part
+        // with this bit. FileMaker can change the number of pages.
+        assert!(
+            paginate_with::<String>(&layout, 1, paper.clone(), &[], |_, _, _| Ok(1.0)).is_err()
+        );
+        layout.parts[4].flags = 0;
         assert!(paginate(&layout, 1, paper, &[])
             .unwrap_err()
             .contains("splitting parts"));
