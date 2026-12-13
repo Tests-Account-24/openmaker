@@ -62,27 +62,34 @@ unconfigured menu/default value 0) means found set; value 2 means current
 record. Values 3–6 (blank forms) and other record variants return 3 before
 committing or submitting.
 
-Restore On requires key 88. This slice accepts exactly one 11-byte `Comm`
-chunk: numbering offset 0, from 0/1, to 65535/9999, all-pages byte 1, copies 1–999
-and final observed word 1. Restored ranges, numbering offsets and other final
-word values refuse. Scalars/lengths follow the documented big-endian Swap-stream
-convention; native common-option acceptance is unmeasured. If key 87 coexists,
-its common page format is decoded by Page Setup's existing decoder and used for
-this job only. It never changes the file's session paper preference.
+Restore On requires key 88 to start with an 11-byte `Comm` chunk. The
+supported values are numbering offset 0, from 0 or 1, to 65535 or 9999,
+all-pages byte 1, copies 1-999 and a final word of 1. With a macOS ticket
+in this key the final word may also be 0, as observed in stored steps
+([script-steps.md 11.6](re/script-steps.md)). Its meaning is
+unknown. Restored ranges and other option values return 3. If key 87
+coexists, Page Setup decodes its common page format for this job only.
+It never changes the file's session paper preference.
 
-Restored Print keys may contain only the supported `Comm` chunk. Saved printer
-names (`PrNm`) have an unverified header; platform records (`M_PM`, `M_PD`,
-`MMod`) can encode options that this backend cannot honor. All such chunks,
-unknown tags, duplicates, malformed/truncated records and records over 1 MiB
-refuse explicitly, so a Print step whose options FileMaker Pro stored (with
-`PrNm`, `M_PM`, `M_PD` and `MMod`) does not run with Restore On. The original
-script bytes are preserved by the existing codec; Print does not rewrite them.
-The Script Workspace writes one byte of them: the records choice in `M_PM`'s
-`printStyleSetting` (script-steps.md, Implementation notes (Script
-Workspace)). With dialog On does not authorize silently
-discarding undecoded Restore options. Print Setup (42) continues to control the
-shared portable paper preference and has no printer selection; its opaque source
-provenance is not interpreted as an implicit request to Print.
+Either common chunk can stand alone or be followed by one macOS `M_PM`
+ticket and matching `MMod` copies of the common payload (up to two in
+87 and one in 88). OpenMaker checks the ticket's XML declaration prefix
+and closing plist tag only. It never interprets the driver data or sends
+it to a printer. With such a ticket, Print requires the dialog and
+explicit agreement to use the selected printer's defaults for settings
+OpenMaker cannot restore. The portable choices still apply. Until the
+user agrees, both the Print button and Return are disabled. Return on
+the checkbox changes the choice without submitting the job. With dialog
+Off the step returns 3. This fallback is an OpenMaker choice. Native
+handling of these tickets remains unmeasured.
+
+Saved printer names (`PrNm`), `M_PD`, conflicting mirrors, unknown or
+extra chunks, truncated streams and records over 1 MiB return 3.
+Print preserves the script bytes. Only Script Workspace edits the
+records choice in `M_PM`'s `printStyleSetting` (script-steps.md,
+Implementation notes). Print Setup (42) controls the shared portable
+paper preference and has no printer selection. Its opaque source data
+does not request a particular printer.
 
 Cancel returns 1 before any record commit, file creation or job submission.
 After acceptance, owning-window object-exit/record-commit triggers can veto;

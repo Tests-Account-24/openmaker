@@ -793,6 +793,30 @@ Browse shows no authoring part tabs or object kind captions.
 - A window asks its provider for what its calculations lack once per
   frame, all of it in one request. The request carries the window's token
   for its current layout, page revision, view and found set.
+  - While a script is executing, the script's thread answers the
+    window's request between steps, so the window draws related fields,
+    portals and calculations as the script moves through layouts and
+    records. Only a related set whose read would download a table in bulk
+    and hold the script up waits
+    ([#1245](https://github.com/OpenMaker-Dev/openmaker/issues/1245)):
+    one the host's value index cannot answer and no kept scan holds
+    (above), or one whose hop past the first would read more than one
+    record of the table before it that was not read yet, every record of
+    it after `×`. The rest of the request is answered. Meanwhile the
+    window draws the results it drew before the set was needed (nothing
+    on a layout or record it had not shown). It does not ask for the set
+    again on frames that change nothing. It asks once the script pauses,
+    waits at a dialog or ends, which read it in full, and again when the
+    window's data changes, as when the script commits a key the index can
+    answer. A calculation the script evaluates still reads such a set
+    within its step. Not covered: while the window holds an unsaved
+    change to a match field, or a new record not saved yet, it matches
+    over its draft and asks for the related table's rows as single
+    records, which are read between steps however many they are.
+    FileMaker Pro redraws the window during a script unless Freeze Window
+    is on (Claris documentation, not measured here); whether it draws a
+    set it must scan for before the script's next step is unmeasured, and
+    holding it is OpenMaker's choice.
   - The found set counts as changed after every find, omit or sort that
     replaced it, also one that keeps its counts.
   - When any of them changes, or the window's file closes, the token is
@@ -2201,6 +2225,11 @@ over 64 KiB or needs names from an unavailable schema, the caption says
 Web Viewer.
 The glyph, sizing rule and clipping are OpenMaker's choices
 ([FileMaker comparison](re/client-ui.md#web-viewer-artwork-in-layout-mode)).
+Saved portals on the canvas show their related occurrence at the lower
+left when the caption fits below the authored first row. If the name is
+unavailable, the caption says Portal. OpenMaker omits the row indicator
+and hides the caption when it has no room below the first row
+([FileMaker comparison](re/client-ui.md#saved-portal-captions-in-layout-mode)).
 Unsupported objects and geometry-only providers still use outlines and
 captions.
 The scrollable canvas, part tabs, objects and selection handles scale
@@ -2654,7 +2683,10 @@ when the object has no name. Renaming and object tooltips are unavailable
 ([#887](https://github.com/OpenMaker-Dev/openmaker/issues/887)). The
 Autosizing section lists the selected object's stored edge anchors as
 read-only. The list shows the saved flags before constraints from enclosing
-objects. Changing anchors is unavailable
+objects. In FileMaker Pro 26.1.1, the Inspector still showed a grouped
+child's saved Right anchor after reopening, while the group had only Left
+and Top. The child's effective resizing in Browse was not measured.
+Changing anchors is unavailable
 ([#888](https://github.com/OpenMaker-Dev/openmaker/issues/888)). Data
 Formatting shows OpenMaker's read-only summary of the decoded number,
 date, time or graphic format for

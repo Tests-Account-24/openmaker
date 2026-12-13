@@ -509,7 +509,16 @@ impl<'a> WorkerHost<'a> {
                     self.s.observe(&request);
                     let current = self.s.file.window.id();
                     let provider = self.provider.get_mut().as_mut();
-                    let reply = worker::handle_in(provider, self.store, job.window, request);
+                    let reply = match request {
+                        // A window drawn between the script's steps: a
+                        // read that would scan a whole table waits until
+                        // the script pauses, shows a dialog or ends; the
+                        // rest is read now (#1245).
+                        Request::CalcData { needs, cancel } if wait_for.is_none() => {
+                            worker::calc_data_between_steps(provider, job.window, needs, &cancel)
+                        }
+                        request => worker::handle_in(provider, self.store, job.window, request),
+                    };
                     // Asked of the provider that answered, before the switch
                     // back may make another file's current.
                     let held = worker::holds_in_transaction(provider);
@@ -2264,6 +2273,12 @@ impl<'a> WorkerHost<'a> {
     /// schema, with the window's drafts on the current record. `None`
     /// without a schema.
     fn file<R>(&self, f: impl Fn(&FileCalc<'_>) -> R) -> Option<R> {
+        self.file_with_source(|file, _| f(file))
+    }
+
+    /// A calculation that must distinguish a missing provider answer
+    /// from a FileMaker error can inspect the source after its reads.
+    fn file_with_source<R>(&self, f: impl Fn(&FileCalc<'_>, &CachedSource<'_>) -> R) -> Option<R> {
         let schema = self.current_schema()?;
         let (result, waited) = self.file_over(&schema, &f);
         if !waited {
@@ -2278,7 +2293,11 @@ impl<'a> WorkerHost<'a> {
 
     /// [`Self::file`] over `schema`, and whether a read waited for a
     /// related file ([`CalcNeed::Occurrence`]).
-    fn file_over<R>(&self, schema: &Arc<CalcSchema>, f: &impl Fn(&FileCalc<'_>) -> R) -> (R, bool) {
+    fn file_over<R>(
+        &self,
+        schema: &Arc<CalcSchema>,
+        f: &impl Fn(&FileCalc<'_>, &CachedSource<'_>) -> R,
+    ) -> (R, bool) {
         let schema = Arc::clone(schema);
         let provider = &self.provider;
         let fetch = |needs: &[CalcNeed]| provider.borrow_mut().calc_data(needs).ok();
@@ -2307,7 +2326,7 @@ impl<'a> WorkerHost<'a> {
             .report_session
             .as_ref()
             .map_or(file, |info| file.with_session(info));
-        let result = f(&file);
+        let result = f(&file, &source);
         let waited = source
             .missing()
             .iter()
@@ -3010,6 +3029,24 @@ impl<'a> WorkerHost<'a> {
                 .clone()
                 .ok_or(HostError::Error(ErrorCode::FIELD_MISSING)),
         }
+    }
+
+    /// Whether a named insert would lose the identity of a related record.
+    /// A global aliases the same session value through either occurrence.
+    fn related_insert(&mut self, field: FieldRef) -> bool {
+        self.s.file.window.state.mode != Mode::Find
+            && self.is_related(field.occurrence)
+            && self
+                .schema()
+                .and_then(|schema| schema.field(field.occurrence, field.field))
+                .is_some_and(|def| !def.global)
+    }
+
+    fn named_insert_target(&mut self, field: Option<FieldRef>) -> HostResult<String> {
+        if field.is_some_and(|field| self.related_insert(field)) {
+            return Err(HostError::Unsupported);
+        }
+        self.target_name(field)
     }
 
     fn set_named(&mut self, name: &str, text: String) -> HostResult {
@@ -5192,6 +5229,19 @@ impl Fields for WorkerHost<'_> {
     /// point follows it; the field is being typed into until it is left.
     fn insert(&mut self, target: InsertTarget, value: Value) -> HostResult {
         let name = self.target_name(target.field)?;
+        if let Some(field) = target.field.filter(|&field| self.related_insert(field)) {
+            // An entire text replacement needs no selection or text read
+            // from the layout's editor. Partial insertion must first know
+            // the target row's value and selection.
+            if self.s.file.window.state.mode != Mode::Browse
+                || !target.select_all
+                || matches!(value, Value::Container(_))
+                || self.is_container_field(&name)
+            {
+                return Err(HostError::Unsupported);
+            }
+            return self.replace_related_text(field, &value);
+        }
         if matches!(value, Value::Container(_))
             && self.s.file.window.state.mode == Mode::Browse
             && self.is_container_field(&name)
@@ -5244,7 +5294,7 @@ impl Fields for WorkerHost<'_> {
     }
 
     fn insert_from(&mut self, target: InsertTarget, last_visited: bool) -> HostResult {
-        let name = self.target_name(target.field)?;
+        let name = self.named_insert_target(target.field)?;
         if self.s.file.window.state.mode == Mode::Browse && self.is_container_field(&name) {
             return Err(ErrorCode::UNAVAILABLE.into());
         }
@@ -5279,7 +5329,7 @@ impl Fields for WorkerHost<'_> {
     }
 
     fn clipboard(&mut self, op: Clipboard, target: InsertTarget) -> HostResult {
-        let name = self.target_name(target.field)?;
+        let name = self.named_insert_target(target.field)?;
         // The text clipboard carries raw field strings, not owned
         // container values. Refuse transfers until it preserves those
         // values and acquires a reference for every pasted target.
@@ -5484,7 +5534,7 @@ impl WorkerHost<'_> {
     /// the field) or replaces the contents with "Select entire contents".
     /// Cancel is error 1.
     fn insert_from_index(&mut self, target: InsertTarget) -> HostResult {
-        let name = self.target_name(target.field)?;
+        let name = self.named_insert_target(target.field)?;
         let layout = self
             .s
             .file
@@ -6315,7 +6365,7 @@ impl Network for WorkerHost<'_> {
         let into = match request.target {
             None => om_url::Into::Variable,
             Some(target) => {
-                let name = self.target_name(target.field)?;
+                let name = self.named_insert_target(target.field)?;
                 if self.is_container_field(&name) {
                     om_url::Into::Container
                 } else {

@@ -315,6 +315,13 @@ fn preview_applies_conditional_formatting_per_record_like_the_pdf() {
         app.query_by_label_contains("Preview unavailable")
             .map(|n| format!("{n:?}"))
     );
+    app.get_by_label("Row 02 - café");
+    assert!(app.query_by_label_contains("Row 07 - café").is_none());
+    assert_eq!(app.query_all_by_label_contains("Wrapped text").count(), 3);
+    assert!(app
+        .query_by_label("Label / calculated row context")
+        .is_none());
+    app.get_by_label("Repeated footer");
     app.set_render_cursor(false);
     let rendered = app.render().unwrap();
     let scale = f64::from(app.ctx.pixels_per_point());
@@ -1189,6 +1196,40 @@ fn print_menu_shortcut_and_preview_toolbar_use_owned_fake_dispatch() {
     assert_eq!(jobs[2].options.pages, PageRange::All);
     assert!(!jobs[2].options.current_record);
     assert!(String::from_utf8_lossy(&jobs[2].bytes).contains("/Count 4"));
+    drop(jobs);
+
+    // A script with an unnamed macOS ticket needs explicit consent,
+    // even when the default button is activated with Return.
+    let ctx = app.ctx.clone();
+    app.state_mut()
+        .run_command(&ctx, crate::printing::tests::mac_print_step());
+    wait(&mut app, |a| a.script.prompt.is_some());
+    app.key_press(egui::Key::Enter);
+    app.run_steps(3);
+    assert_eq!(fake.jobs.lock().unwrap().len(), 3);
+    shot(&mut app, "print-saved-mac-settings");
+    use egui_kittest::kittest::NodeT;
+    let consent = "Keep the choices above and use printer defaults for other settings";
+    app.get_by_label(consent).focus();
+    app.run_steps(2);
+    app.key_press(egui::Key::Enter);
+    app.run_steps(3);
+    assert_eq!(fake.jobs.lock().unwrap().len(), 3);
+    assert_eq!(
+        app.get_by_label(consent).accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    app.get_all_by_role_and_label(egui::Role::Button, "Print")
+        .last()
+        .unwrap()
+        .click();
+    app.run_steps(2);
+    wait(&mut app, |a| !a.script_running());
+    let jobs = fake.jobs.lock().unwrap();
+    assert_eq!(jobs.len(), 4);
+    assert!(jobs[3].options.current_record);
+    assert_eq!(jobs[3].options.copies, 1);
+    assert!(String::from_utf8_lossy(&jobs[3].bytes).contains("/MediaBox [0 0 595.27 841.86]"));
     assert!(!events().iter().any(|e| e.ends_with(":write")));
 }
 

@@ -1818,6 +1818,7 @@ impl LayoutWorkspace {
 pub(crate) struct LayoutPanels {
     pub inspector: bool,
     pub objects: bool,
+    pub closing: bool,
 }
 
 /// The selected field object's control for the Inspector's Data tab: as
@@ -1908,9 +1909,18 @@ pub(crate) fn layout(
     state: &mut LayoutWorkspace,
     document: &mut crate::document::DocumentState,
 ) {
-    let LayoutPanels { inspector, objects } = panels;
+    let LayoutPanels {
+        inspector,
+        objects,
+        closing,
+    } = panels;
+    if closing {
+        ui.style_mut().visuals.disabled_alpha = 1.0;
+        ui.disable();
+    }
+    let draft_held = state.saving || closing;
     state.canvas.synchronize(session);
-    let before = if state.saving {
+    let before = if draft_held {
         None
     } else {
         state.canvas.checkpoint()
@@ -1938,7 +1948,7 @@ pub(crate) fn layout(
         let table = crate::calc::layout_occurrence(session)
             .and_then(|own| schema?.table_of(own))
             .map(|table| table.name.as_str());
-        let frozen = state.saving
+        let frozen = draft_held
             || state.new_button().is_some()
             || state.new_text().is_some()
             || state.new_portal().is_some()
@@ -1966,7 +1976,7 @@ pub(crate) fn layout(
         tool,
         (fields, schema),
         &mut state.canvas,
-        state.saving,
+        draft_held,
         document,
     );
     if inspector {
@@ -1983,16 +1993,16 @@ pub(crate) fn layout(
         } else if let Some(new_field) = state.canvas.new_field_mut() {
             state
                 .inspector
-                .new_field(&mut child, new_field, (fields, &lists), state.saving);
+                .new_field(&mut child, new_field, (fields, &lists), draft_held);
         } else if let Some(new_button) = state.canvas.new_button_mut() {
             if state
                 .inspector
-                .new_button(&mut child, new_button, state.saving)
+                .new_button(&mut child, new_button, draft_held)
             {
                 state.canvas.request_button_setup();
             }
         } else if let Some(new_text) = state.canvas.new_text_mut() {
-            state.inspector.new_text(&mut child, new_text, state.saving);
+            state.inspector.new_text(&mut child, new_text, draft_held);
         } else {
             // A movable object's frame is set here too, as an unsaved change.
             let selected = state.canvas.selected_object(session).cloned();
@@ -2005,7 +2015,7 @@ pub(crate) fn layout(
                 .and_then(|o| state.canvas.moved().frames.get(&o.key).copied());
             let editable = selected
                 .as_ref()
-                .is_some_and(|o| o.movable && o.key != 0 && !state.saving && revision.is_some());
+                .is_some_and(|o| o.movable && o.key != 0 && !draft_held && revision.is_some());
             let view = selected
                 .as_ref()
                 .and_then(|o| control_view(session, schema, o, (state, revision), &lists));
@@ -2029,7 +2039,7 @@ pub(crate) fn layout(
             }
         }
     }
-    if !state.saving {
+    if !draft_held {
         state.canvas.record_frame(before, ui.ctx());
     }
     ui.allocate_rect(full, Sense::hover());
@@ -2220,6 +2230,7 @@ mod tests {
                                 LayoutPanels {
                                     inspector: true,
                                     objects: false,
+                                    closing: false,
                                 },
                                 (&fields, None),
                                 state,

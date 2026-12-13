@@ -956,9 +956,11 @@ and commit. That timing is inferred when the variable changes between
 those two steps. Planning refuses with error 3 when a calculated
 auto-entry formula reads a script variable outside this form, including
 a bare read in a hosted file. A non-Text value in the supported form
-returns error 3 at evaluation. The plan check covers the field's
-auto-entry formula itself. Variable reads through custom functions,
-validation and stored calculations remain separate.
+returns error 3 at evaluation. The plan check follows calls from the
+auto-entry formula through nested custom functions. The record evaluator
+has no script-local variables and only supplies the file variable for
+the supported direct read. Validation and stored calculations remain
+separate.
 [FileMaker Pro measurement](https://github.com/OpenMaker-Dev/openmaker/issues/1037#issuecomment-7185794811).
 
 A local stored Text calculation can use a literal `Evaluate` with
@@ -1059,6 +1061,11 @@ Commit, and a later assignment to just the indirect input keeps it.
 This covers option words `0x00000028` and
 `0x000000a8` without validation. Qualified, repeating and computed
 targets, other helper forms, and other creation contexts remain unsupported.
+An unsupported custom function in an auto-enter formula stops planning
+with error 3. This includes recursive GetField helpers that append to
+the previous value on a modification timestamp. They can append both
+at New Record and at Commit after an edit, even within the same second
+([native timing](re/auto-entry.md#a-modification-timestamp-and-a-recursive-getfield-helper)).
 A save that would evaluate the rule without a complete local Set Field
 sequence returns error 3. Interactive entry and explicit transactions are
 outside the measured scope.
@@ -1793,10 +1800,13 @@ can hold stale memberships for a record OpenMaker Server changes
 ([#448](https://github.com/OpenMaker-Dev/openmaker/issues/448)):
 - The first write that changes a field's value, after the server starts or
   the schema changes, compares each of the field's indexes with one built
-  from every stored record (`Store::index_agrees`).
+  from every stored record, first by the number of entries
+  (`engine::records::checked_index`), and keeps the
+  answer as the index's mark (docs/server-storage.md 5, "The
+  verified-index marks").
 - In an index that disagrees, every record the commit changes or deletes
   leaves the entries its new value does not give when the commit finishes
-  (`Store::sweep_index`). For example, an earlier build indexed `1.5`
+  (`engine::records::sweep_index`). For example, an earlier build indexed `1.5`
   as 1.5 in a German file. The current reader gives both `1.5` and `15,0`
   the key for 15. Editing the record from `1.5` to `15,0` moves its stored
   membership even though its computed keys are equal.

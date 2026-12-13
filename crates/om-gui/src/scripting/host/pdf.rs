@@ -397,7 +397,7 @@ impl WorkerHost<'_> {
     }
 
     /// The records of `portal`'s occurrence related to
-    /// `selected[context.record]`, in the relationship's order.
+    /// `selected[context.record]`, in the portal's display order.
     fn report_portal_records(
         &mut self,
         found: &[i64],
@@ -410,10 +410,23 @@ impl WorkerHost<'_> {
         let related = (portal.portal.as_ref())
             .and_then(|p| om_layout::occurrence_id(p.table_alias_key))
             .ok_or_else(|| ReportError::unsupported("A report portal's table is invalid"))?;
-        CalcHost::related_records(self, occurrence, record, related).map_err(|e| ReportError {
-            code: if e.code() == 0 { 3 } else { e.code() },
-            message: "A report portal's related records could not be read".into(),
-        })
+        let records =
+            CalcHost::related_records(self, occurrence, record, related).map_err(|e| {
+                ReportError {
+                    code: if e.code() == 0 { 3 } else { e.code() },
+                    message: "A report portal's related records could not be read".into(),
+                }
+            })?;
+        // A related draft stands alone and has no stored id to fetch or
+        // sort. The host reads its values from the open record.
+        if matches!(records.as_slice(), [id] if super::is_begun(*id)) {
+            return Ok(records);
+        }
+        let Some(sort) = report::portal_sort(portal)? else {
+            return Ok(records);
+        };
+        self.file(|file| report::sorted_portal_rows(file, related, &records, &sort))
+            .ok_or_else(|| ReportError::unsupported("Missing schema for a sorted report portal"))?
     }
 
     /// Make `selected[context.record]` the report's record, at its found-set
@@ -702,6 +715,38 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
             object,
             context,
         )
+    }
+
+    fn hidden(
+        &mut self,
+        object: &LayoutObject,
+        context: report::ContentContext,
+    ) -> Result<bool, ReportError> {
+        use report::visibility;
+        let record = self.host.report_at(self.found, self.selected, context);
+        let session = self
+            .host
+            .report_session
+            .as_ref()
+            .ok_or_else(visibility::unresolved)?;
+        self.host
+            .file_with_source(|file, source| {
+                // A schema fetch may cause this evaluation to be repeated.
+                // Read the script's variables without changing them on retry.
+                let (mut locals, mut globals) = self.host.lent.clone().unwrap_or_else(|| {
+                    let vars = &self.host.s.file.variables;
+                    (vars.clone(), vars.clone())
+                });
+                let mut host =
+                    om_data::host::FileHost::new(*file, session, &mut locals, &mut globals);
+                let result =
+                    visibility::hidden(&mut host, object, self.occurrence, record, context.group);
+                if source.has_missing() {
+                    return Err(visibility::unresolved());
+                }
+                result
+            })
+            .ok_or_else(visibility::unresolved)?
     }
 
     fn conditions(

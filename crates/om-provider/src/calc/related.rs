@@ -304,6 +304,15 @@ fn indexed_related<S: CalcSource + RecordOrder + ?Sized>(
             // empty here), so they are listed once, not once per record.
             next.extend(records.iter().copied());
         } else {
+            // A hop the index cannot answer leaves the path to the scan.
+            if hop_plan(schema, hop, cx).is_none() {
+                return Ok(None);
+            }
+            // Past the first hop, each record related so far is read for
+            // its keys: after `×`, every record of its table.
+            if let Some(table) = schema.table_of(hop.from) {
+                om_data::host::may_read_hop_records(source, table.id, related.iter().copied())?;
+            }
             for &record in &related {
                 let Some(records) = indexed_hop(source, schema, hop, record, cx)? else {
                     return Ok(None);

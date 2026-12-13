@@ -14,10 +14,9 @@ use om_protocol::write::{Conflict, KeyPath};
 
 use super::view::{Child, Direction, Head, ReadError, Step, Version, View};
 use crate::derived::Derived;
-use crate::library::BinaryData;
 use crate::locks::{LockTable, LockUser};
 use crate::recalc::TableBasis;
-use crate::store::{Journal, Store, Written};
+use crate::store::{IndexId, Journal, Store, Writing, Written};
 
 /// What the engine holds of a file for an operation: what the operation
 /// needs, and no more (`FileEngine::submit`).
@@ -103,6 +102,8 @@ pub struct Transaction<'a> {
     /// Whether a store helper changed the tree ([`Self::by_store`]), which
     /// says nothing of where.
     by_helpers: bool,
+    /// Whether the writes are a commit's own upkeep ([`Self::upkeep`]).
+    upkeep: bool,
     /// The check of its writes, in tests (`super::checking`).
     #[cfg(debug_assertions)]
     pub(super) check: Option<Box<super::checking::Check>>,
@@ -171,6 +172,7 @@ impl<'a> Transaction<'a> {
             schema_pending: false,
             written: Vec::new(),
             by_helpers: false,
+            upkeep: false,
             #[cfg(debug_assertions)]
             check: None,
         }
@@ -209,11 +211,77 @@ impl<'a> Transaction<'a> {
     /// parent that holds an empty value becomes an empty list, as
     /// `OwnedNode::put` puts it. A put the file cannot hold there
     /// (`om_hbam::writer::put_refusals`) is refused, for a log line, and
-    /// changes nothing.
+    /// changes nothing; within a commit's upkeep ([`Self::upkeep`]) it is
+    /// not asked.
     pub fn replace(&mut self, path: Vec<Vec<u8>>, node: OwnedNode) -> Result<(), String> {
+        self.put_node(path, node, false)
+    }
+
+    /// [`Self::replace`] of a record a commit writes, a change even when it
+    /// is the record there: the commit is saved, and a save that fails
+    /// answers that it was not stored, as a commit always answered for the
+    /// records it wrote (`main`'s behaviour, kept: what FileMaker Server
+    /// does with a record uploaded as it is stored is unmeasured). The
+    /// store engine's entry carries it as any put of the record, the
+    /// record's node and then each node under it.
+    pub(super) fn replace_counted(
+        &mut self,
+        path: Vec<Vec<u8>>,
+        node: OwnedNode,
+    ) -> Result<(), String> {
+        self.put_node(path, node, true)
+    }
+
+    /// [`Self::replace`] of a server script's commit's change to a
+    /// container library, outside the upkeep ([`Self::upkeep`]), put
+    /// without the check of what the file can hold beneath the library
+    /// (`om_hbam::writer::put_refusals`): the commit
+    /// always changed the library in place, beneath whatever it held (a
+    /// header held as a value among them), asking only the library's own
+    /// rules first (`library::refusal`), and a node the file cannot hold
+    /// then failed its save, which took the commit back. Kept so: what
+    /// FileMaker Server does with such a library is unmeasured. The store
+    /// engine, which has no save to fail, will have to refuse such a node
+    /// before it logs the entry.
+    pub(super) fn replace_unchecked(
+        &mut self,
+        path: Vec<Vec<u8>>,
+        node: OwnedNode,
+    ) -> Result<(), String> {
+        let how = Writing {
+            upkeep: self.upkeep,
+            counted: false,
+            unchecked: true,
+        };
+        self.write_node(path, node, how)
+    }
+
+    fn put_node(
+        &mut self,
+        path: Vec<Vec<u8>>,
+        node: OwnedNode,
+        counted: bool,
+    ) -> Result<(), String> {
+        let how = Writing {
+            upkeep: self.upkeep,
+            counted,
+            unchecked: self.upkeep,
+        };
+        self.write_node(path, node, how)
+    }
+
+    fn write_node(
+        &mut self,
+        path: Vec<Vec<u8>>,
+        node: OwnedNode,
+        how: Writing,
+    ) -> Result<(), String> {
         #[cfg(debug_assertions)]
         let recorded = self.check.as_ref().map(|_| node.clone());
-        let Some(written) = self.store.write_in(&mut self.journal, &path, Some(node))? else {
+        let Some(written) = self
+            .store
+            .write_in(&mut self.journal, &path, Some(node), how)?
+        else {
             return Ok(());
         };
         #[cfg(debug_assertions)]
@@ -237,7 +305,12 @@ impl<'a> Transaction<'a> {
     /// Remove the node at `path` and everything under it
     /// (`om_store::tree::Edit::Delete`).
     pub fn remove(&mut self, path: Vec<Vec<u8>>) -> Result<(), String> {
-        let Some(written) = self.store.write_in(&mut self.journal, &path, None)? else {
+        let how = Writing {
+            upkeep: self.upkeep,
+            counted: false,
+            unchecked: false,
+        };
+        let Some(written) = self.store.write_in(&mut self.journal, &path, None, how)? else {
             return Ok(());
         };
         #[cfg(debug_assertions)]
@@ -247,6 +320,58 @@ impl<'a> Transaction<'a> {
         self.forget_table_basis(&path);
         self.wrote(path, written);
         Ok(())
+    }
+
+    /// Run `work`, a commit's own upkeep of its records, their table's
+    /// record list `[T, 0d]` and its stored indexes (`engine::records`),
+    /// whose writes forget no verified-index mark: inside it the upkeep
+    /// answers for the marks. It keeps the mark of an index it kept current
+    /// entry by entry, as the rules key each record
+    /// (`derived::record_keys`), and says the others itself
+    /// ([`Self::mark_index`]): an index a value the rules key to nothing
+    /// leaves without that record is marked as disagreeing, and one marked
+    /// so stays so, swept rather than kept; a record it refuses it writes
+    /// nothing of. Only a commit's record writes open it. Its guard is the
+    /// check, at the end of every checked operation, that every mark saying
+    /// an index agrees holds for the tree (`checking::marks_hold`).
+    ///
+    /// Its puts are made as the commit always made them, in place, without
+    /// the check of what the file can hold there
+    /// (`om_hbam::writer::put_refusals`): the commit asks its questions of
+    /// the tree as it stands before it writes a record (the record's, each
+    /// index's, `records::record_refusal`), and none of its own writes after
+    /// them may be refused part way by a shape its writes left a moment
+    /// before (an index node that reads as a value once a move took out its
+    /// last entry beside a length header: the second review of
+    /// [#1241](https://github.com/OpenMaker-Dev/openmaker/pull/1241)), as none
+    /// could be when the commit edited the store's tree in place. A node
+    /// the file cannot hold fails the commit's save, which takes it back,
+    /// as before. A removal is refused only at the root.
+    pub(super) fn upkeep<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = std::mem::replace(&mut self.upkeep, true);
+        let done = work(self);
+        self.upkeep = outer;
+        done
+    }
+
+    /// Keep the verified-index mark of index `id`, that it agrees with its
+    /// records or not: a write of the version's derived state, not of the
+    /// tree, which the journal keeps to take back (`Store::keep_mark`). The
+    /// store engine keeps the marks as each server's own cache, carried
+    /// with a version and never logged (docs/server-storage.md 5, "The
+    /// verified-index marks").
+    pub(super) fn mark_index(&mut self, id: IndexId, agrees: bool) {
+        self.store.keep_mark(&mut self.journal, id, agrees);
+    }
+
+    /// Keep `counts` as index `id`'s counts (its entries' records together
+    /// and its entries): a write of the version's derived state, as
+    /// [`Self::mark_index`] keeps a mark, which the journal keeps to take
+    /// back (`Store::keep_counts`). Only a commit's upkeep keeps counts, of
+    /// an index it counted whole or whose entries it changed itself from
+    /// counts it knew (`engine::records`).
+    pub(super) fn keep_counts(&mut self, id: IndexId, counts: (u64, u64)) {
+        self.store.keep_counts(&mut self.journal, id, counts);
     }
 
     /// A write of a table's own node `[T]`, its delete or its subtree
@@ -290,32 +415,9 @@ impl<'a> Transaction<'a> {
         }
     }
 
-    /// The tree as the transaction has it, for state derived from it.
-    pub fn view(&self) -> &Store {
-        self.store
-    }
-
     /// Whether the file may not be written.
     pub fn is_read_only(&self) -> bool {
         self.store.is_read_only()
-    }
-
-    pub fn has_table(&self, table: &[u8]) -> bool {
-        self.store.has_table(table)
-    }
-
-    pub fn has_record(&self, table: &[u8], record: u64) -> bool {
-        self.store.has_record(table, record)
-    }
-
-    pub fn last_record_id(&self, table: &[u8]) -> u64 {
-        self.store.last_record_id(table)
-    }
-
-    /// The node at `path` with everything under it, from the store: for
-    /// the operations not moved onto the transaction's reads ([`View`]).
-    pub fn store_node(&self, path: &[&[u8]]) -> Option<&OwnedNode> {
-        self.store.node(path)
     }
 
     /// A write the operation needed was refused ([`Self::replace`]): the
@@ -350,66 +452,24 @@ impl<'a> Transaction<'a> {
         self.committing = true;
     }
 
-    /// Write record `id` of `table` (`None` deletes it) within the commit
-    /// (`Store::write_record_in`).
-    pub fn write_record(&mut self, table: &[u8], id: u64, record: Option<OwnedNode>) {
-        self.committing = true;
-        self.by_store(|store, journal| store.write_record_in(journal, table, id, record));
-        #[cfg(test)]
-        if PANIC_WRITING_RECORDS.with(std::cell::Cell::get) {
-            panic!("a test's panic after writing a record");
-        }
+    /// Whether the operation is past its first write, as its journal knows:
+    /// it wrote the tree, or a write of it was refused ([`Self::refuse`]),
+    /// whose save must fail with the refusal's reason, logged, as a refused
+    /// write's does. A commit not past it is refused, not taken back, when a
+    /// read fails, every upload given back (`writes::commit`,
+    /// `writes::commit_records`).
+    pub fn past_first_write(&self) -> bool {
+        self.journal.wrote_tree() || self.journal.is_refused()
     }
 
-    /// Store container data a server script set into a cell of a record of
-    /// `table` in the table's library, within the commit
-    /// (`Store::store_container_in`), a new member's unique id from
-    /// `unique_id`. Returns the member, its reference counted.
-    pub fn store_container(
-        &mut self,
-        table: &[u8],
-        data: BinaryData,
-        unique_id: &mut dyn FnMut() -> [u8; 16],
-    ) -> Vec<u8> {
-        self.committing = true;
-        self.by_store(|store, journal| store.store_container_in(journal, table, data, unique_id))
-    }
-
-    /// Count the container references of a server script's record of
-    /// `table`, `old` as stored and `new` as it will be, within the commit
-    /// (`Store::count_containers_in`).
-    pub fn count_containers(
-        &mut self,
-        table: &[u8],
-        old: Option<&OwnedNode>,
-        new: Option<&OwnedNode>,
-        counted: &[Vec<u8>],
-    ) {
-        self.committing = true;
-        self.by_store(|store, journal| {
-            store.count_containers_in(journal, table, old, new, counted);
-        });
-    }
-
-    /// Release the container references of the records the commit deleted
-    /// (`Store::release_deleted_record_containers`).
-    pub fn release_deleted_record_containers(&mut self) {
-        self.committing = true;
-        self.by_store(|store, journal| store.release_deleted_record_containers(journal));
-    }
-
-    /// Delete All Records or Truncate Table: drop the library of `table`
-    /// when the commit left it without records
-    /// (`Store::drop_emptied_library_in`), its thumbnails forgotten once
-    /// the commit is stored. Whether it did.
-    pub fn drop_emptied_library(&mut self, table: &[u8]) -> bool {
-        self.committing = true;
-        let dropped = self.by_store(|store, journal| store.drop_emptied_library_in(journal, table));
-        if dropped {
-            self.emptied_libraries
-                .push(vec![table.to_vec(), vec![crate::library::LIBRARY]]);
-        }
-        dropped
+    /// The commit begun ([`Self::begin_commit`]) is refused before its
+    /// first write: like one refused before it began, it is not saved.
+    pub fn withdraw_commit(&mut self) {
+        debug_assert!(
+            !self.past_first_write(),
+            "a commit withdrawn after it wrote or had a write refused"
+        );
+        self.committing = false;
     }
 
     /// Run `work`: when it panics, the operation's changes are put back
@@ -528,6 +588,8 @@ impl View for Transaction<'_> {
     }
 
     fn node(&self, path: &[&[u8]]) -> Result<Option<Head<'_>>, ReadError> {
+        #[cfg(test)]
+        self.read_fault(path)?;
         let ours = self.store.tree_view().head(path);
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
@@ -544,6 +606,8 @@ impl View for Transaction<'_> {
         path: &[&[u8]],
         limit: usize,
     ) -> Result<Option<Cow<'_, OwnedNode>>, ReadError> {
+        #[cfg(test)]
+        self.read_fault(path)?;
         let ours = self.store.tree_view().lend(path, limit);
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
@@ -564,6 +628,8 @@ impl View for Transaction<'_> {
         max: usize,
         out: &mut Vec<Child<'v>>,
     ) -> Result<bool, ReadError> {
+        #[cfg(test)]
+        self.read_fault(path)?;
         let given = out.len();
         let more = self
             .store
@@ -594,6 +660,8 @@ impl View for Transaction<'_> {
         limit: usize,
         out: &mut Vec<Cow<'v, OwnedNode>>,
     ) -> Result<bool, ReadError> {
+        #[cfg(test)]
+        self.read_fault(path)?;
         let given = out.len();
         let more = self
             .store
@@ -626,6 +694,8 @@ impl View for Transaction<'_> {
         max: usize,
         out: &mut Vec<Step<'v>>,
     ) -> Result<Option<Vec<Vec<u8>>>, ReadError> {
+        #[cfg(test)]
+        self.read_fault(path)?;
         let given = out.len();
         let resume = self.store.tree_view().walk_into(path, after, max, out);
         #[cfg(debug_assertions)]
@@ -660,6 +730,8 @@ impl View for Transaction<'_> {
     }
 
     fn count_children(&self, path: &[&[u8]]) -> Result<usize, ReadError> {
+        #[cfg(test)]
+        self.read_fault(path)?;
         let ours = self.store.tree_view().count_children(path)?;
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
@@ -699,14 +771,50 @@ thread_local! {
     /// (`engine::tests`).
     pub(super) static PANIC_STORING_INDEXES: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
-    /// Makes [`Transaction::write_record`] panic on this thread once it
-    /// wrote (`engine::tests`).
+    /// Makes a commit's record write (`engine::records`) panic on this
+    /// thread once it wrote (`engine::tests`).
     pub(super) static PANIC_WRITING_RECORDS: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
     /// Makes [`Transaction::recover`] panic on this thread once it
     /// finished the work (`engine::tests`).
     pub(super) static PANIC_RECOVERING: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    /// The reads of the file transactions made on this thread, and the one
+    /// of them that fails (counted from 1; 0, none fails and none is
+    /// counted), as storage that cannot be read fails it (`engine::tests`).
+    pub(super) static READ_FAULT: std::cell::Cell<(u64, u64)> =
+        const { std::cell::Cell::new((0, 0)) };
+    /// Whether the transaction whose read [`READ_FAULT`] failed was past its
+    /// first write then: it had written the tree, or had a write refused
+    /// ([`Transaction::past_first_write`]).
+    pub(super) static READ_FAULT_WROTE: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+impl Transaction<'_> {
+    /// A read at `path` of the file through the transaction, failed when it
+    /// is the one [`READ_FAULT`] names: the file engine's reads never fail,
+    /// so a test fails them here to see what an operation does with one
+    /// that does. Whether the transaction was past its first write then
+    /// goes into [`READ_FAULT_WROTE`].
+    fn read_fault(&self, path: &[&[u8]]) -> Result<(), ReadError> {
+        READ_FAULT.with(|fault| {
+            let (reads, fails) = fault.get();
+            if fails == 0 {
+                return Ok(());
+            }
+            fault.set((reads + 1, fails));
+            if reads + 1 != fails {
+                return Ok(());
+            }
+            READ_FAULT_WROTE.with(|wrote| wrote.set(Some(self.past_first_write())));
+            Err(ReadError::Unreadable {
+                path: path.iter().map(|s| s.to_vec()).collect(),
+                why: "a test fails this read".into(),
+            })
+        })
+    }
 }
 
 /// A file's lock table as an operation uses it ([`super::run`]). It takes

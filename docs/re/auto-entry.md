@@ -99,6 +99,32 @@ after Commit and position 3 after the script ended and after reopen.
 The measurement does not locate the reorder within that interval.
 [Native comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1210#issuecomment-7232048701)
 
+### Date Self with a same-table Date dependency
+
+In a local English MDY FileMaker Pro 26.1.1 file, the unindexed,
+single-repetition Date `EventDate` had no validation and used replacing
+auto-entry (`0x00000088`). Its calculation was
+`Case ( IsEmpty ( Self ) ; Get ( CurrentDate ) ; Self < ReferenceDate ; ReferenceDate ; 1 ; Self )`.
+`ReferenceDate` was an ordinary unindexed Date on the same occurrence.
+
+- New Record stored today's date in `EventDate` while `ReferenceDate`
+  was empty. A Note-only write and Commit kept the default.
+- With yesterday in `ReferenceDate`, Set Field raised an earlier
+  `EventDate` to yesterday, kept an equal or later date, and restored
+  today on clear. In Browse, the earlier text and the clear stayed in
+  the editor until Tab. The calculated value was visible with the
+  record still open and persisted at commit.
+- Changing `ReferenceDate` to tomorrow on a committed row with an
+  earlier `EventDate` raised `EventDate` to tomorrow in the same Set
+  Field. Clearing `ReferenceDate` and changing only Note kept that
+  `EventDate`. In a second fixture `ReferenceDate` itself used the
+  replacing current-date clamp above. Setting it to a future date
+  produced today in both fields immediately.
+
+All sampled script steps returned 0. Closed-file inspection confirmed
+the final Date cells. The comparison covers unsorted local records and
+this one dependency. [Native comparison and closed-file evidence](https://github.com/OpenMaker-Dev/openmaker/issues/1217#issuecomment-7266203567)
+
 ### Self in an ordinary Number field
 
 FileMaker Pro 26.1.1 [measured the `Self` token](https://github.com/OpenMaker-Dev/openmaker/issues/1059)
@@ -164,6 +190,26 @@ produced by the Trigger step. A change only to the field reached through
 GetField left the result alone before and after Commit. This measured
 scripted Set Field. Interactive edits were outside the run.
 [Set Field ordering](https://github.com/OpenMaker-Dev/openmaker/issues/39#issuecomment-7209664301)
+
+### A modification timestamp and a recursive GetField helper
+
+In a separate local FileMaker Pro 26.1.1 test, a replacing Text calculation
+(`0x88`) read its previous value and a Modification Timestamp (`0x01`).
+It appended a snapshot from a recursive helper reading two ordinary Text
+fields by name. A control read just one of them without recursion.
+Both appended at New Record with empty inputs. Set Field left the
+timestamp and history alone while the record was open. Commit after an
+assignment appended again with the final values, even on the first
+commit, an assignment of the same value or a change to an unrelated
+field. Opening an existing record and committing without an edit left
+both cells unchanged. The saved results survived reopening.
+[Recursive and single-read comparison](https://github.com/OpenMaker-Dev/openmaker/issues/39#issuecomment-7209355245)
+and [commit timing](https://github.com/OpenMaker-Dev/openmaker/issues/39#issuecomment-7209580266).
+
+The observations are consistent with a modification trigger. Comparing
+the displayed timestamps alone cannot identify it as two appends can
+occur in the same second. Neither run established which script variables
+a helper sees, or the ordering of reads of other calculated auto-entries.
 
 ## Fixed field definition
 
@@ -392,8 +438,8 @@ allows calculation results as match fields and requires the related-side
 match field to be indexable. Its
 [Relookup Field Contents help](https://help.claris.com/en/pro-help/content/relookup-field-contents.html)
 says that, when the matching value is calculated, a relookup targets an
-editable input of that calculation. This documents calculated matching,
-not the timing of automatic lookups during creation or an input edit.
+editable input of that calculation. See the [stored Number-key trial](#text-to-date-lookup-over-stored-number-calculations)
+for New Record and scripted Relookup using a literal calculation key.
 
 **Relookup from the Records menu (documented, unmeasured).** Claris's
 [lookups help](https://help.claris.com/en/pro-help/content/lookups.html):
@@ -565,9 +611,35 @@ relationship with "If no exact match: Use" selected
 
 Unmeasured for this option: explicit clear with a blank fallback, a replacing
 `Get ( UUID )` match key, hosting, imports and other field types. More generally,
-copying the next lower or higher value, container fields, Relookup Field
-Contents, which of several matches an unsorted relationship gives, and
-additional scripted and import cases remain unmeasured here.
+copying the next lower or higher value, container fields, unsorted match
+order beyond the cases observed, and additional scripted and import cases
+remain unmeasured here.
+
+### Text-to-Date lookup over stored Number calculations
+
+In local English MDY FileMaker Pro 26.1.1, one unsorted equality joined
+two stored, value-indexed Number calculations returning `1`. Their option
+words were `0x80080000` and `0x80080020`. The Date target had `0x80000400`
+and lookup bytes `00 00` for no copy on miss and skip empty source.
+
+- At New Record, the local key already read `1`. With no related row or
+  an empty source, the target stayed blank. With two matching rows
+  inserted in order, the relationship and the lookup both read the first
+  row in this trial. The copied result was visible before any Set Field
+  or Commit.
+- With one source row, `2/3/24` was stored as `02/03/2024` in this file's
+  date format. `not-a-date` was stored verbatim. The closed Date index
+  held numeric keys for valid dates, `feff` for invalid text, and `01`
+  for rows with no Date cell. The Number index keyed `1` as `800120`.
+- Changing the source and then editing only the destination's Note kept
+  the old copy. Scripted Relookup Field Contents with the calculation key
+  focused prompted for all five records in the found set. Confirmation
+  kept existing copies with an empty source. With a nonempty source it
+  refreshed all five cells and their Date index in the closed file.
+
+The measured script steps returned 0. Other calculation expressions,
+relationship sort orders and hosted writes were outside the trial.
+[Native comparison and closed-file evidence](https://github.com/OpenMaker-Dev/openmaker/issues/1213#issuecomment-7266203324)
 
 ## Reading a global from an unrelated table
 

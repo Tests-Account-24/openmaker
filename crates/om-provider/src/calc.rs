@@ -447,6 +447,13 @@ pub(crate) struct NativeSource<'a> {
     /// The window's token for this read, when it may stop needing it
     /// (#987): once cancelled, no further request goes out.
     cancel: Option<&'a CalcCancel>,
+    /// A relationship scan of a whole table is refused rather than read
+    /// ([`Self::deferring_scans`], #1245).
+    defer_scans: bool,
+    /// The scans refused so far, and their tables
+    /// ([`CalcSource::pending`]).
+    deferred_scans: std::cell::Cell<u64>,
+    deferred_tables: RefCell<BTreeSet<u64>>,
     /// The provider's own font families ([`CalcState::fonts`]), when it
     /// gives them: read here the first time styled text of its own tables
     /// names a font, if it has not read them yet.
@@ -501,6 +508,9 @@ impl<'a> NativeSource<'a> {
             unseeded: RefCell::default(),
             scans: None,
             cancel: None,
+            defer_scans: false,
+            deferred_scans: std::cell::Cell::new(0),
+            deferred_tables: RefCell::default(),
             fonts: None,
             own_fonts: RefCell::default(),
             layouts: RefCell::default(),
@@ -638,6 +648,15 @@ impl<'a> NativeSource<'a> {
     /// Whether the window stopped needing this read (#987).
     fn stopped(&self) -> bool {
         self.cancel.is_some_and(CalcCancel::cancelled)
+    }
+
+    /// With `defer`, a relationship the index cannot narrow is not scanned
+    /// unless rows kept from an earlier scan answer it: the read waits
+    /// (1224) and counts among the pending reads, so that its caller can
+    /// ask again later (#1245).
+    pub fn deferring_scans(mut self, defer: bool) -> Self {
+        self.defer_scans = defer;
+        self
     }
 
     /// Start from data already read (the last record page).
@@ -904,6 +923,24 @@ impl CalcSource for NativeSource<'_> {
 
     fn scan_rows(&self, table: u64, fields: &[u64]) -> Option<om_data::host::ScanRows> {
         self.scans?.borrow().get(table, fields)
+    }
+
+    fn may_scan_table(&self, table: u64) -> Result<(), CalcError> {
+        if !self.defer_scans {
+            return Ok(());
+        }
+        self.deferred_scans.set(self.deferred_scans.get() + 1);
+        self.deferred_tables.borrow_mut().insert(table);
+        Err(CalcError::from_code(1224).expect("nonzero"))
+    }
+
+    /// The scans refused ([`Self::may_scan_table`]): an unstored match
+    /// key or sort value that read through one waits with them.
+    fn pending(&self) -> om_data::calc::eval::Pending {
+        om_data::calc::eval::Pending {
+            reads: self.deferred_scans.get(),
+            needs: self.deferred_tables.borrow().len() as u64,
+        }
     }
 
     fn scan_keep_budget(&self) -> usize {
@@ -1511,7 +1548,7 @@ impl NativeProvider {
     /// answered, with why each such table failed ([`CalcData::failures`]);
     /// the first failure is returned only when nothing was read.
     pub(crate) fn read_calc_data(&mut self, needs: &[CalcNeed]) -> Result<CalcData, DataError> {
-        self.read_calc_data_for(needs, None)
+        self.read_calc_data_for(needs, None, false)
     }
 
     /// [`Self::read_calc_data`] for a window that may stop needing it
@@ -1519,11 +1556,14 @@ impl NativeProvider {
     /// the answer is `CalcData::superseded()`, nothing partial and nothing
     /// marked missing or failed because of it. What was read before stays
     /// in the working set, valid across record pages until a change
-    /// (#1042).
+    /// (#1042). With `defer_scans`, a need that would scan a whole table
+    /// is listed in [`CalcData::deferred`] instead of read
+    /// ([`NativeSource::deferring_scans`], #1245).
     pub(crate) fn read_calc_data_for(
         &mut self,
         needs: &[CalcNeed],
         cancel: Option<&CalcCancel>,
+        defer_scans: bool,
     ) -> Result<CalcData, DataError> {
         let stopped = || cancel.is_some_and(CalcCancel::cancelled);
         if stopped() {
@@ -1572,7 +1612,7 @@ impl NativeProvider {
         let mut asked = BTreeSet::new();
         let mut changed = 0;
         loop {
-            let batch = self.read_calc_batch(needs, cancel);
+            let batch = self.read_calc_batch(needs, cancel, defer_scans);
             if stopped() {
                 return Ok(CalcData::superseded());
             }
@@ -1681,6 +1721,7 @@ impl NativeProvider {
         &mut self,
         needs: &[CalcNeed],
         cancel: Option<&CalcCancel>,
+        defer_scans: bool,
     ) -> Result<(CalcData, SchemaNeeds), DataError> {
         let schema = self.calc_schema_cached()?;
         let session_info = self.session_info();
@@ -1716,7 +1757,8 @@ impl NativeProvider {
             .with_fonts(&self.calc.fonts)
             .with_external(&self.external)
             .with_scans(&self.calc.scans)
-            .with_cancel(cancel);
+            .with_cancel(cancel)
+            .deferring_scans(defer_scans);
         source.seed(&page);
         source.unseeded.replace(unseeded);
         // Records in as few op92 requests as possible (a query's found set
@@ -1749,6 +1791,7 @@ impl NativeProvider {
             }
         }
         let recorder = Recorder::new(&source);
+        let mut deferred = Vec::new();
         for need in needs {
             // A read the window stopped answers no further need (#987).
             if source.stopped() {
@@ -1774,13 +1817,29 @@ impl NativeProvider {
                 | CalcNeed::MemberData { table, .. } => schema.table_context(*table),
             };
             let cx = Ctx::new(file.map_or(&schema.locale, |file| &file.locale), today);
+            let waited = source.pending().reads;
             // A failed need is left out of the answer, which the caller
             // reads as failed; the others still count.
             let _ = recorder.fetch(&schema, need, &cx);
+            // A need that came to a scan this read may not make is left
+            // for a later read: unanswered, not failed (#1245).
+            if source.pending().reads > waited {
+                deferred.push(need.clone());
+            }
         }
         let failure = source.take_failure();
         let mut data = recorder.take();
         data.generation = Some(self.calc.generation);
+        for need in &deferred {
+            // Never a set read over one that waited.
+            if let CalcNeed::Related { from, record, to }
+            | CalcNeed::RelatedIds { from, record, to } = need
+            {
+                data.related.remove(&(*from, *record, *to));
+                data.related_ids.remove(&(*from, *record, *to));
+            }
+        }
+        data.deferred = deferred;
         page.merge(source.snapshot());
         self.calc.page = bounded_page(page);
         let failures = source.table_failures();
@@ -1789,7 +1848,9 @@ impl NativeProvider {
         self.overlay_held_new(&schema, needs, &mut data, today);
         self.overlay_unsettled_related(&schema, &mut data, today)?;
         match failure {
-            Some(error) if data.is_empty() => Err(error),
+            // A deferred need is answered as deferred, never failed with
+            // the batch: the answer then carries the tables' failures.
+            Some(error) if data.is_empty() && data.deferred.is_empty() => Err(error),
             _ => {
                 data.failures = failures;
                 Ok((data, pending))

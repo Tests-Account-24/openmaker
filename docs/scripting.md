@@ -788,6 +788,14 @@ Open items:
   run of digits, keeping its width, on every host; one past an `i128` or
   below zero fails with error 3 (how FileMaker spells a negative serial
   is not measured).
+- In Browse, text inserts with "Select entire contents" into a self-join's
+  field use the active portal row or first related record, as Set Field
+  does. The write commits with the current record. Partial insertion,
+  implicit creation of a related record, and clipboard, index and last
+  visited steps with explicit related record targets fail with error 3.
+  Shared globals still address the session's value. The related insertion
+  limits are OpenMaker's. FileMaker Pro 26.1.1 has not been compared for
+  these cases ([#531](https://github.com/OpenMaker-Dev/openmaker/issues/531)).
 - On the desktop Replace Field Contents and Replace Field Contents by Name
   refuse with error 3 a field reached through a relationship from the
   layout's occurrence, a self-join's too, whose related records Set Field

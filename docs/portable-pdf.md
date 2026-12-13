@@ -92,7 +92,8 @@ Browse reads them. Refused with 3:
   Print Setup (42) restores supported common key `87` settings; opaque native
   records remain unapplied. Scaling other than 100% is explicitly unsupported.
 - Top-level static text, single-repetition text/number/date/time fields, merge
-  fields, rectangles, straight lines, plain ovals,
+  fields, rectangles, [rounded rectangles](#rounded-frames), straight lines,
+  plain ovals,
   [static layout pictures](#static-layout-pictures), and
   [buttons, their icons, and groups](#buttons-and-groups). Geometry is in layout points.
   Solid colors/borders, font size, regular, bold and italic faces (italic in
@@ -104,8 +105,8 @@ Browse reads them. Refused with 3:
   FileMaker, Task Details and Task List, have the option off. Fonts are
   covered in [report fonts](#report-fonts).
 - Calculations the report evaluates when a script prints it, with Save Records
-  as PDF or Print (unstored calculation fields, conditional formats, and
-  ExecuteSQL's own reads in them), read the running script's `$` variables and
+  as PDF or Print (unstored calculation fields, hide conditions, conditional
+  formats and ExecuteSQL's own reads in them), read the running script's `$` variables and
   its file's `$$` variables as the script set them before the step
   ([#596](https://github.com/OpenMaker-Dev/openmaker/issues/596)). A Print a
   trigger held reads the initiating script's live variables when the
@@ -156,7 +157,8 @@ a tab control's front panel, the tab controls [Tab controls](#tab-controls) list
 the portals [Portals](#portals) lists, dynamic pictures, the button icons
 [Buttons and groups](#buttons-and-groups) lists, option controls and repeating fields, rotated objects, the rounded frames
 [Rounded frames](#rounded-frames) lists,
-hide/label calculations, the conditional formatting
+label calculations, the hide conditions outside the scope of
+[Hide object when](#hide-object-when), the conditional formatting
 [Conditional formatting](#conditional-formatting) lists, the layout symbols and merge
 variables listed above, mixed rich text other than runs that differ only in color,
 unsupported character faces in the runs described below, italic text in a
@@ -176,8 +178,19 @@ runs that are not their text's partition in order on character boundaries (the
 layout decoder always gives one), a field's layout runs (its record value
 carries its own styles), and a merged or calculated value, a `{{PageNumber}}` or
 a case transform in several colors. Runs in several fonts, sizes or faces, and
-several paragraph styles, are refused. A text object's, button's or field's
-underlined (face `0x0400`) and struck-through (`0x0001`) runs, the faces their
+several paragraph styles, are refused.
+
+When a text object consists of one merge field, its whole replacement
+takes the opening delimiter's character style. This follows FileMaker
+Pro's observed Browse color choice (layout-model.md 8.2). Extending
+that choice to point size and other character attributes and to printed
+output is inferred. Runs on the rest of the reference do not style any
+visible text. Mixed paragraph styles still refuse, as do mixed fonts,
+sizes, faces or colors across multiple references or surrounding
+literal text.
+
+A text object's, button's or field's underlined (face `0x0400`) and
+struck-through (`0x0001`) runs, the faces their
 mask sets, print a stroke under or through each line, each part in its color,
 from the line's start through its last non-whitespace character. The strokes use
 the bundled face's `post` underline and OS/2 strikeout metrics, with the position
@@ -188,12 +201,19 @@ box on all four sides. Reports refuse word and double underline, case,
 superscript, subscript, condense, extend and other unsupported faces in these
 runs with error 3. Tab captions print without their character runs, as in
 Browse. Reports also omit style-level underline and strikethrough
-([#644](https://github.com/OpenMaker-Dev/openmaker/issues/644)). Common object flags other than the anchor, plain-text/tooltip,
-tab-order (`kTabOrderOmit`, which nothing printed shows) and slide-up bits,
-and on a line its start corner, refuse output. A line runs
-between the corners its start bits name, as Browse draws it (layout-model.md
-5.3.1), without Browse's half-width extension of its ends. Sliding up and left and Hide when
-printing print as [report sliding](report-sliding.md) describes, which also lists what of them is refused. The supported slice does not silently clip oversized
+([#644](https://github.com/OpenMaker-Dev/openmaker/issues/644)). Reports
+accept the Layout mode lock (`kLocked`), saved selection (`kSelected`) and
+tab-order omission (`kTabOrderOmit`) on printable objects. Their lack of
+effect on paper is inferred (layout-model.md 5.2.1 and 10.5).
+Reports also accept the anchor, conditional formatting, tooltip, sliding
+and `kFixedPart` bits and, on a line, its start corner.
+Text and field objects can also carry the two visibility flags
+described under [Hide object when](#hide-object-when). Other flags refuse
+output. A line runs between the corners its start bits name
+(layout-model.md 5.3.1), without Browse's half-width
+extension of its ends. [Report sliding](report-sliding.md) describes how
+sliding up and left and Hide when printing work and what they refuse.
+The supported slice does not silently clip oversized
 objects or drop records returned incompletely by the provider.
 
 Target/container/variable/currently-open-PDF destinations, blank records,
@@ -272,10 +292,14 @@ A part edge whose border style is unset draws no line, in Preview, PDF, Print
 and Browse. The starter lists' headers and sub-summaries store a width and
 color on all four sides but a style only on the top and bottom, and Pro
 strokes only those two (layout-model.md 4.3). Browse following Pro here is
-inferred. Layout objects still draw an edge with an unset style, as
-before. When a page has a footer, OpenMaker
-stops that fill at the footer and uses the body's fill even if a summary part
-ends the page. Both choices are inferred, since Pro was measured only on pages
+inferred. Text objects also omit edges with no resolved line style, even
+when a width and color remain. This follows FileMaker Pro's Browse
+behavior (layout-model.md 6.5). Its application to print is inferred.
+A rounded Text frame with only some edges styled refuses output under
+the equal-sides rule. Other layout objects keep their existing border rules.
+
+On a page with a footer, OpenMaker stops the body fill at the footer and
+uses the body's fill even if a summary part ends the page. Both choices are inferred, since Pro was measured only on pages
 that end with a body.
 
 ## Field borders and fill
@@ -397,6 +421,15 @@ Measured against Pro's PDFs of five starter layouts, 13- and 16-point Arial:
   measured, but no long value in one was printed;
 - labels that are centered or right-aligned;
 - button labels that are centered, bottom-aligned or beside an icon.
+
+**Vertical alignment flags.** As an exception to the general object flag
+check, reports accept `kVertCenter` or `kVertBottom` on Text and Field
+objects when the normal text style and every conditional format agree
+with the flag (property 611, layout-model.md 5.2.1). The style positions
+the text once. Missing or conflicting alignment, including both flags
+together, returns error 3. This rule is inferred. FileMaker Pro's handling
+of conflicts is unmeasured. Container images still use graphic alignment.
+The effect of these flags on containers is unmeasured.
 
 **A label that overflows its text box** is cut there, as a field's text is,
 instead of refusing the report. Pro clips every label's text to its text box,
@@ -618,7 +651,7 @@ Still refused (error 3, before any output file or print job):
 - a group, or a group's member, set to slide up, and a member whose top is
   in another part than its group's: how FileMaker slides grouped objects is
   unmeasured;
-- what refuses any object: rotation, hide/label calculations, unknown
+- hide conditions on buttons and groups, rotation, label calculations, unknown
   flags, the rounded frames [Rounded frames](#rounded-frames) lists and the
   conditional formatting [Conditional formatting](#conditional-formatting)
   lists.
@@ -647,14 +680,23 @@ scrolling prints), laid out as Browse lays them out:
   top borders and the row; their fields, container fields, merge fields,
   conditional formatting and `LayoutObjectUUID` read the row's record
   (`Context::with_portal`, row number from 1), as a Browse portal row does.
-- Related records come in the relationship's order: the script host's
-  related records for PDF and Print, the window's portal records for
-  Preview.
+- Related rows follow the relationship's order unless the portal has
+  Sort portal records on (flag `0x8`, layout-model.md 5.3.2). A stored
+  order alone has no effect. Preview, PDF and Print sort the full set of
+  visible related records before taking the initial row and row count.
+  A missing sort row holds Preview while loading. A failed read refuses
+  the report even if Browse has cached the relationship order as a fallback.
+- The supported order uses one ordinary stored data field of the
+  portal's occurrence, first repetition, ascending or descending, with
+  the field's collation and the stored empty-values option. Reports use
+  Browse's sorter and its record ID tie break. A sorted portal can have
+  up to 10,000 related records, the same bound as a grouped report.
 
 Refused (error 3, before any output file or print job):
 
-- a portal that sorts (flag `0x8` with a stored order) or filters its rows,
-  whose order is not read for reports yet;
+- a portal with a filter, a missing or unreadable enabled sort, a
+  noncanonical sort stream or a sort outside those options, including
+  containers, global fields, calculations, custom orders and summary fields.
 - a portal of the layout's own table, which shows the found set;
 - a portal or a portal's object set to slide up, a group or portal inside
   a portal, an object outside the first row, and portal options this
@@ -691,6 +733,39 @@ That FileMaker prints the window's front tab is inferred from its
 display; a panel a script brings to the front with Go to Object is the
 front one from that step on. FileMaker's printed tab output has not been
 compared.
+
+## Hide object when
+
+Preview, Save Records as PDF and Print evaluate a text or field object's
+hide condition on each printed instance of its part. The record is the
+one used for [conditional formatting](#conditional-formatting), including
+the first or last record of a page or group. The condition sees the
+physical page number and the object's UUID. When needed, `Self` reads
+the field value in its repetition or the text with its merges resolved.
+A true condition (including a FileMaker `?` result) leaves the object
+out of the page entirely, including its frame, text and container data.
+Its space remains. Hide when printing still takes precedence.
+
+The flag and mode checks follow [layout-model.md](re/layout-model.md)
+5.5.2. Apply in Find mode has no effect here. The record context and
+spacing are inferred. Printed results have not been compared with Pro.
+
+Each hide condition reads a snapshot of the report's variables.
+Assignments within that evaluation stay local to it. This lets a
+calculation that waits for data run again without applying side effects
+twice. FileMaker's handling of these assignments is unmeasured.
+An unanswered `Get` selector, such as `Get ( ScriptName )` without the
+script frame, leaves visibility unknown. As in Browse, nested ExecuteSQL
+evaluations do not report their own unknown answers.
+
+Preview waits for pending reads. A failed read, an unknown answer
+reported by the calculation host or an unreadable condition refuses
+the report (error 3 for PDF and Print). As a precaution, a mismatch
+between flag `0x4` and the stored formula also refuses output, even
+though FileMaker shows an object with the flag alone. Hide conditions
+inside portal rows or on other kinds of object are unsupported. A part
+with a hide condition and sliding is refused because how a hidden
+object affects its neighbors' positions is unmeasured.
 
 ## Conditional formatting
 
@@ -750,14 +825,15 @@ not been measured. The caption is OpenMaker's own, not FileMaker behavior.
 A frame's corner radii are style properties 32-35, one per corner
 (layout-model.md 6.5), each a length or a horizontal and vertical pair
 (`coordVal`, which the starter solutions' themes use; a pair of equal radii
-is one circular radius). When all four corners share one absolute radius (pt,
-px, cm, in, mm or pica; a corner without one counts as 0), the report draws
-the frame as Browse does: the fill takes the rounded shape, and the border
-is stroked once along the corners, inside the bounds. A radius larger than
-half the frame's smaller side is reduced to it, as CSS does. This applies to
-text objects, fields, rectangles, buttons and groups; theme buttons usually
-have rounded corners. Preview draws the same radius, rounded to whole points
-as Browse's frames are.
+is one circular radius). A missing radius counts as 0. When all four corners
+share one absolute radius (pt, px, cm, in, mm or pica), the report rounds
+the fill and strokes the border once along the rounded outline, inside the
+bounds. The radius is capped at half the frame's smaller side, as in CSS.
+This applies to
+text objects, fields, rectangles, rounded rectangles, buttons and groups.
+Rounded rectangles (type 6) use their own `rounded` style (52), so the
+layout's style cascade supplies the radius, fill and border. Preview rounds
+the scaled radius to whole points, up to 255.
 
 Refused (error 3, before any output file or print job):
 
@@ -770,9 +846,10 @@ Refused (error 3, before any output file or print job):
   dimension (OpenMaker refuses a collapsed or reversed inset);
 - a rounded frame on a picture, and a rounded part.
 
-Rounded-rectangle objects (type 4) stay refused, as other unsupported kinds
-are. That FileMaker Pro prints rounded frames this way is inferred from the
-model and Browse; FileMaker's printed or PDF output has not been compared.
+This print geometry is inferred from the layout model. FileMaker Pro's
+printed and PDF output for rounded frames is unmeasured. OpenMaker's
+Browse mode rounds the fill but draws straight borders
+([#1273](https://github.com/OpenMaker-Dev/openmaker/issues/1273)).
 
 ## Translucent colors
 

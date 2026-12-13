@@ -208,6 +208,8 @@ pub(super) struct ScriptUi {
     /// The file a script's own Close File closes once the script has ended
     /// (`close_after_script`).
     close_file: Option<u64>,
+    /// The peer whose layout editing is held for an approved scripted close.
+    pub(super) closing_peer: Option<u64>,
     /// What started each script sent to the worker, oldest first and at
     /// most [`STARTED_KEPT`]: for measures that run a file's scripts and
     /// triggers (`OpenMakerApp::scripts_started`).
@@ -1821,8 +1823,18 @@ impl OpenMakerApp {
         match event {
             ScriptEvent::FileOpened(_)
             | ScriptEvent::FileClosed(_)
+            | ScriptEvent::FileCloseRefused(_)
             | ScriptEvent::Globals { .. }
             | ScriptEvent::Unsettled { .. } => {}
+            ScriptEvent::CheckCloseFile { id, file } => {
+                let result = if self.has_unsaved_layouts(Some(file)) {
+                    Err(super::LAYOUT_UNSAVED.into())
+                } else {
+                    self.script.closing_peer = Some(file);
+                    Ok(())
+                };
+                self.answer(ctx, id, Answer::CloseFile(result));
+            }
             ScriptEvent::Started => {
                 self.script.running = true;
                 self.script.paused = None;
@@ -1986,6 +1998,7 @@ impl OpenMakerApp {
                 globals,
                 message,
             } => {
+                self.script.closing_peer = None;
                 self.script.running = false;
                 self.script.owner_file = None;
                 self.script.paused = None;
@@ -2090,6 +2103,7 @@ impl OpenMakerApp {
                 }
             }
             ScriptEvent::Failed(message) => {
+                self.script.closing_peer = None;
                 self.script.running = false;
                 self.script.owner_file = None;
                 self.script.paused = None;

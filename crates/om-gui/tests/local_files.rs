@@ -2611,3 +2611,134 @@ fn local_first_related(probe: RelatedProbe) {
         );
     }
 }
+
+#[test]
+fn scripted_close_file_preserves_a_peer_windows_layout_draft() {
+    use egui_kittest::kittest::By;
+    use om_scripts::ScriptStep;
+
+    for capture in [false, true] {
+        let folder = Folder::new("close-peer-layout");
+        let named_step = |id| {
+            let mut step = ScriptStep::new(id);
+            step.set_calculation(0, Some(&fixture::calc("\"Peer\"")));
+            step
+        };
+        let scripts = [
+            fixture::script(1, "Open peer", vec![named_step(33)]),
+            fixture::script(
+                2,
+                "Close peer",
+                vec![
+                    fixture::on(86, capture),
+                    named_step(34),
+                    show("\"Close result \" & Get ( LastError )"),
+                ],
+            ),
+        ];
+        let mut root = fixture::tree(&scripts, true);
+        fixture::add_local_accounts(&mut root);
+        add_name_field(&mut root);
+        fixture::write_tree(&folder.file(), &root);
+
+        let mut peer = fixture::tree(&[fixture::script(1, "Blank", vec![])], true);
+        fixture::add_local_accounts(&mut peer);
+        add_name_field(&mut peer);
+        fixture::write_tree(&folder.0.join("Peer.fmp12"), &peer);
+
+        let mut app = app();
+        common::show_open_file(&mut app);
+        choose(&mut app, &folder.file());
+        sign_in(&mut app, fixture::PASSWORD);
+        wait_open(&mut app);
+        let run = |app: &mut App, script| {
+            app.query_all(By::new().role(egui::Role::Button).label("Scripts"))
+                .next()
+                .unwrap()
+                .click_accesskit();
+            app.run_steps(3);
+            common::click(app, script);
+        };
+        run(&mut app, "Open peer");
+        common::wait_until(&mut app, "peer window", |a| {
+            !a.state().script_running()
+                && a.state().window_name().starts_with("Peer")
+                && a.state().is_settled()
+        });
+        app.get_all_by_label("Edit Layout").last().unwrap().click();
+        let object = "Field: Name (object 1)";
+        common::wait_for_label(&mut app, object);
+        let original = app.get_by_label(object).rect();
+        let from = original.center();
+        let to = from + egui::vec2(40.0, 45.0);
+        let left_mouse = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        app.event(egui::Event::PointerMoved(from));
+        app.event(left_mouse(from, true));
+        app.step();
+        for quarter in 1..=4 {
+            app.event(egui::Event::PointerMoved(
+                from.lerp(to, quarter as f32 / 4.0),
+            ));
+            app.step();
+        }
+        app.event(left_mouse(to, false));
+        app.run_steps(3);
+        assert!(app.state().layout_unsaved());
+        let moved = app.get_by_label(object).rect();
+        assert_ne!(moved, original);
+
+        let select = |app: &mut App, title: &str| {
+            {
+                let mut menus = app.query_all(By::new().role(egui::Role::Button).label("Window"));
+                let menu = if title == "Tasks" {
+                    menus.next_back()
+                } else {
+                    menus.next()
+                };
+                menu.unwrap().click_accesskit();
+            }
+            app.run_steps(3);
+            app.get_by_role_and_label(egui::Role::Button, title)
+                .click_accesskit();
+            common::wait_until(app, title, |a| a.state().window_name().starts_with(title));
+        };
+        select(&mut app, "Tasks");
+        run(&mut app, "Close peer");
+        if !capture {
+            common::wait_until(&mut app, "layout draft alert", |a| {
+                a.state().error().is_some() || a.query_by_label_contains("Close result ").is_some()
+            });
+            assert!(app
+                .state()
+                .error()
+                .is_some_and(|s| s.contains("Save Layout")));
+            common::click(&mut app, "OK");
+        }
+        common::wait_until(&mut app, "Close File result", |a| {
+            a.query_by_label_contains("Close result ").is_some()
+        });
+        assert!(app.query_by_label("Close result 3").is_some());
+        common::click(&mut app, "OK");
+        common::wait_until(&mut app, "script to finish", |a| {
+            !a.state().script_running()
+        });
+        assert_eq!(app.state_mut().window_titles().len(), 2);
+        select(&mut app, "Peer ()");
+        assert!(app.state().layout_unsaved());
+        assert_eq!(app.get_by_label(object).rect(), moved);
+
+        common::open_menu(&mut app, "Layouts");
+        common::click(&mut app, "Revert Layout");
+        assert!(!app.state().layout_unsaved());
+        select(&mut app, "Tasks");
+        run(&mut app, "Close peer");
+        common::wait_for_label(&mut app, "Close result 0");
+        assert_eq!(app.state_mut().window_titles(), ["Tasks"]);
+        common::click(&mut app, "OK");
+    }
+}

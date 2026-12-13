@@ -63,10 +63,10 @@ use om_calc::{CalcError, Ctx, Date, Locale, Value};
 use om_formula::{Expr, Names};
 
 pub use data::{
-    join_compare_op, library_data, library_value, related_by_scan, relationship_missing,
-    scan_values_bytes, stored_text, stored_value, styled_value, CachedSource, CalcCancel, CalcData,
-    CalcNeed, CalcSource, Fetch, LookupKey, MemberKey, MemorySource, RecordValues, Recorder,
-    ScanRows, ScannedSets, MEMBER_DATA_BUDGET, UNRESOLVED_SORT_FIELD,
+    join_compare_op, library_data, library_value, may_read_hop_records, related_by_scan,
+    relationship_missing, scan_values_bytes, stored_text, stored_value, styled_value, CachedSource,
+    CalcCancel, CalcData, CalcNeed, CalcSource, Fetch, LookupKey, MemberKey, MemorySource,
+    RecordValues, Recorder, ScanRows, ScannedSets, MEMBER_DATA_BUDGET, UNRESOLVED_SORT_FIELD,
 };
 pub use design::{layout_object_names, ValueListEntry};
 pub use match_keys::source_match_values;
@@ -1151,7 +1151,13 @@ impl CalcHost for FileHost<'_> {
         self.reads.unknown |= self.session.unknown_answer(selector);
         self.session
             .get(selector, context, &self.file)
-            .unwrap_or_else(|| Ok(Value::empty_text()))
+            .unwrap_or_else(|| {
+                // A report's FileHost has no script frame for selectors
+                // such as ScriptName. Its empty fallback must never decide
+                // that a conditionally hidden object can print.
+                self.reads.unknown |= self.session.report_page_number.is_some();
+                Ok(Value::empty_text())
+            })
     }
 
     fn variables(&mut self, scope: VarScope) -> &mut Variables {

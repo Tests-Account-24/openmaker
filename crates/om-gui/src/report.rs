@@ -434,6 +434,32 @@ fn rounded_border(
     Ok(())
 }
 
+fn covers_text(rich: &om_layout::StyledText) -> bool {
+    let runs = &rich.character_runs;
+    let text = rich.text.as_str();
+    runs.first().is_some_and(|r| r.range.start == 0)
+        && runs.last().is_some_and(|r| r.range.end == text.len())
+        && runs.windows(2).all(|w| w[0].range.end == w[1].range.start)
+        && runs.iter().all(|r| {
+            r.range.start < r.range.end
+                && text.is_char_boundary(r.range.start)
+                && text.is_char_boundary(r.range.end)
+        })
+}
+
+/// A replacement takes the opening delimiter's character style
+/// (layout-model.md 8.2). Only when it replaces the entire object can
+/// we use that one style without remapping any remaining literal runs.
+fn single_merge_field(object: &LayoutObject, rich: &om_layout::StyledText) -> bool {
+    object.kind() == ObjectKind::Text
+        && matches!(
+            object.text_runs.as_slice(),
+            [om_layout::TextRun::MergeField(_)]
+        )
+        && object.merge_source.as_deref() == Some(rich.text.as_str())
+        && covers_text(rich)
+}
+
 /// `object`'s text style with the conditional formats `conditions` laid
 /// over it as Browse lays them: over the theme and local style, and then
 /// over a stored character style, whose font, size, color and faces a
@@ -446,13 +472,16 @@ fn text_style(
     let mut style = crate::document::text_style(layout, object, conditions, 1);
     if let Some(rich) = &object.rich_text {
         if let Some(first) = rich.character_runs.first() {
-            // A text object's or button's runs in several colors print each
+            // A single merge field uses only the opening run. Otherwise
+            // a text object's or button's runs in several colors print each
             // in its own (`run_colors`); runs in several fonts, sizes or
             // faces, and a field's in several anything, are refused.
             let colors = matches!(object.kind(), ObjectKind::Text | ObjectKind::Button);
-            if (rich.character_runs.iter()).any(|r| {
-                r.style != first.style && !(colors && same_but_color(&r.style, &first.style))
-            }) {
+            if !single_merge_field(object, rich)
+                && (rich.character_runs.iter()).any(|r| {
+                    r.style != first.style && !(colors && same_but_color(&r.style, &first.style))
+                })
+            {
                 return Err(ReportError::unsupported(
                     "Mixed character styles are unsupported",
                 ));
@@ -571,15 +600,16 @@ fn same_but_color(a: &om_layout::CharacterStyle, b: &om_layout::CharacterStyle) 
 /// and LF, which break paragraphs, have none), when `object`'s character
 /// runs give its text more than one, as Browse colors them (a run's color,
 /// else the object's text color, else black; `rich_text::text_format`).
-/// `None` for one color, for no text, and when a conditional format's color
-/// replaces every run's.
+/// `None` for one color, no text, a single merge field, or a conditional
+/// format that sets the color of every run.
 ///
 /// Refused with 3 rather than coloring the wrong characters:
 /// - runs that are not the stored text's complete partition, in order, on
 ///   character boundaries, as the layout decoder gives them;
 /// - a field's layout runs: its record value carries its own styles;
 /// - a value that differs from the text the runs are stored for (merged
-///   fields or symbols, a label calculation) or a case transform.
+///   text other than a single merge field, symbols, a label calculation)
+///   or a case transform.
 fn run_colors(
     layout: &Layout,
     object: &LayoutObject,
@@ -594,19 +624,14 @@ fn run_colors(
     let Some(first) = runs.first() else {
         return Ok(None);
     };
-    if value.is_empty() || runs.iter().all(|r| r.style.color == first.style.color) {
+    if value.is_empty()
+        || runs.iter().all(|r| r.style.color == first.style.color)
+        || single_merge_field(object, rich)
+    {
         return Ok(None);
     }
     let text = rich.text.as_str();
-    let partition = runs.first().is_some_and(|r| r.range.start == 0)
-        && runs.last().is_some_and(|r| r.range.end == text.len())
-        && runs.windows(2).all(|w| w[0].range.end == w[1].range.start)
-        && runs.iter().all(|r| {
-            r.range.start < r.range.end
-                && text.is_char_boundary(r.range.start)
-                && text.is_char_boundary(r.range.end)
-        });
-    if !partition {
+    if !covers_text(rich) {
         return Err(ReportError::unsupported(format!(
             "Report object {}'s character runs do not cover its text in order",
             object.id
@@ -1271,6 +1296,7 @@ impl std::fmt::Debug for Picture {
 
 mod static_picture;
 pub mod svg_worker;
+pub(crate) mod visibility;
 
 /// An SVG drawn at `size` pixels as Browse draws it (what the worker does
 /// not draw left out): in the SVG worker, or in this process in unit
@@ -2198,10 +2224,19 @@ fn walk_report_objects<'a>(
         .filter(|o| o.flags & sliding::NON_PRINTING != 0)
         .filter_map(part_of)
         .collect();
+    let conditional: BTreeSet<usize> = objects
+        .iter()
+        .filter(|(object, _, _)| object.calcs.hide.is_some())
+        .map(|(_, _, part)| *part)
+        .collect();
     for (parts, what) in [
         (&beyond, "objects beyond the printable width"),
         (&hidden, "objects hidden when printing"),
+        (&conditional, "conditionally hidden objects"),
     ] {
+        if parts.is_empty() {
+            continue;
+        }
         // Only what prints can slide: a slider that is itself left out (or
         // inside what is) moves nothing.
         if let Some((object, way)) = objects.iter().find_map(|(o, _, _)| {
@@ -2522,6 +2557,7 @@ fn report_object<'a>(
         ObjectKind::Text
             | ObjectKind::Field
             | ObjectKind::Rectangle
+            | ObjectKind::RoundedRectangle
             | ObjectKind::Line
             | ObjectKind::Oval
             | ObjectKind::Graphic
@@ -2546,13 +2582,21 @@ fn report_object<'a>(
             object.kind()
         )));
     }
-    let options = object.flags & !printed_flags(object.kind());
+    // LayoutObject.flags 0x4 enables Hide object when. Its Find-mode
+    // option (0x100) has no effect in Preview or Print (layout-model.md
+    // 5.5.2).
+    let hide = object.flags & 0x4 != 0;
+    let options = object.flags & !printed_flags(object.kind()) & !alignment_flags(layout, object);
     let unsupported = if object.rotation != 0 {
         Some("rotation".to_owned())
     } else if options != 0 {
         Some(format!("object options {options:#x}"))
-    } else if object.calcs.hide.is_some() {
-        Some("a hide condition".to_owned())
+    } else if object.has_undecodable_calcs() {
+        Some("calculations OpenMaker cannot read".to_owned())
+    } else if hide != object.calcs.hide.is_some() {
+        Some("inconsistent hide condition and flags".to_owned())
+    } else if hide && in_portal.is_some() {
+        Some("a hide condition inside a portal row".to_owned())
     } else if object.calcs.label.is_some() {
         Some("a label calculation".to_owned())
     } else if !object.calcs.conditions.is_empty()
@@ -2562,8 +2606,6 @@ fn report_object<'a>(
         )
     {
         Some("conditional formatting".to_owned())
-    } else if object.has_undecodable_calcs() {
-        Some("calculations OpenMaker cannot read".to_owned())
     } else {
         None
     };
@@ -2628,18 +2670,6 @@ fn report_object<'a>(
             )))
         }
         ObjectKind::Portal => match &object.portal {
-            // Browse orders a sorted portal's rows (flag 0x8 turns its
-            // stored order on) and filters them; that is not read here yet.
-            Some(portal)
-                if object.calcs.portal_filter.is_some()
-                    || (portal.flags & 0x8 != 0 && object.calcs.portal_sort.is_some()) =>
-            {
-                return Err(ReportError::unsupported(format!(
-                    "Report portal {} sorts or filters its rows; sorted and filtered portals \
-                     are unsupported",
-                    object.id
-                )))
-            }
             // A portal of the layout's own table shows the found set, which
             // a report's record does not read.
             Some(portal)
@@ -2652,7 +2682,10 @@ fn report_object<'a>(
                                 != (layout.def.as_ref())
                                     .and_then(|d| om_layout::occurrence_id(d.table_alias_key))
                         },
-                    ) => {}
+                    ) =>
+            {
+                portal_sort(object)?;
+            }
             _ => {
                 return Err(ReportError::unsupported(format!(
                     "Unsupported report portal options: {}",
@@ -2713,18 +2746,138 @@ fn report_object<'a>(
 
 /// The slide-up bits a report object may carry ([`sliding`]).
 const SLIDE_UP_FLAGS: u64 = sliding::UP | sliding::RESIZE_PART | sliding::DIRECTLY_ABOVE;
+/// `kLocked` (layout-model.md 5.2.1) prevents edits in Layout mode.
+/// Like tab order, it has no effect on the printed object.
+const LAYOUT_LOCK: u64 = 0x2;
 /// `kTabOrderOmit` (layout-model.md 5.2.1, read by
 /// `LayoutObject::GetTabOrderOmitted`): the object is left out of the tab
 /// order, which nothing printed shows.
 const TAB_ORDER_OMIT: u64 = 0x8;
+/// Pro saves `kSelected` on the selected layout object (layout-model.md
+/// 5.2.1, 10.5). Selection belongs to Layout mode.
+const SELECTED: u64 = 0x0040_0000;
 /// `kLineStartLeft` and `kLineStartTop`: the corner a line starts at
 /// (layout-model.md 5.3.1), drawn as Browse draws it. On other objects
 /// the same bits are the undecoded table-view options, which refuse.
 const LINE_START: u64 = 0x1000 | 0x2000;
 
-/// The object flags a report prints `kind` with: anchors, the slide-up
-/// bits, the tab order and tooltip bits, `kFixedPart` and `0x1`, and a
-/// line's start corner. Any other bit refuses the report.
+/// A stale sort order does not enable sorting (layout-model.md 5.3.2).
+/// Check the saved order before reading any rows, even for an empty portal.
+/// Only a single ordinary field of the portal's occurrence is supported.
+pub(crate) fn portal_sort(
+    object: &LayoutObject,
+) -> Result<Option<om_data::specs::SortSpec>, ReportError> {
+    let unsupported = || {
+        ReportError::unsupported(format!(
+            "Report portal {} has an unsupported sort order or filter",
+            object.id
+        ))
+    };
+    let portal = object.portal.as_ref().ok_or_else(unsupported)?;
+    if portal.flags & 0x80 != 0 || object.calcs.portal_filter.is_some() {
+        return Err(unsupported());
+    }
+    if portal.flags & 0x8 == 0 {
+        return Ok(None);
+    }
+    let bytes = object
+        .calcs
+        .portal_sort
+        .as_deref()
+        .ok_or_else(unsupported)?;
+    // Check the field count before the decoder reserves its entry array.
+    if bytes.get(2..4) != Some(&[0, 1]) {
+        return Err(unsupported());
+    }
+    let sort = om_data::specs::SortSpec::decode(bytes).ok_or_else(unsupported)?;
+    let [key] = sort.fields.as_slice() else {
+        return Err(unsupported());
+    };
+    let occurrence = om_layout::occurrence_id(portal.table_alias_key).ok_or_else(unsupported)?;
+    if key.field.occurrence.unwrap_or(occurrence) != occurrence
+        || key.field.repetition != 1
+        || key.summary.is_some()
+        || key.value_list.is_some()
+        || key.locale != 0
+        || sort.encode() != bytes
+    {
+        return Err(unsupported());
+    }
+    Ok(Some(sort))
+}
+
+/// Order the entire relationship before taking the portal's visible slice.
+/// The shared sorter treats absent fields and unstored calculations as
+/// empty keys. A report must not print a different set of rows that way.
+pub(crate) fn sorted_portal_rows(
+    file: &om_data::host::FileCalc<'_>,
+    occurrence: u64,
+    records: &[u64],
+    sort: &om_data::specs::SortSpec,
+) -> Result<Vec<u64>, ReportError> {
+    let failed =
+        || ReportError::unsupported("A report portal's sort field or records could not be read");
+    let table = file.schema.table_of(occurrence).ok_or_else(failed)?;
+    let key = sort.fields.first().ok_or_else(failed)?;
+    let field = table.fields.get(&key.field.field).ok_or_else(failed)?;
+    let hidden = match file.schema.table_context(table.id) {
+        None => file
+            .schema
+            .authenticated_account
+            .set_access
+            .as_ref()
+            .is_some_and(|access| access.hides_field_id(table.id, field.id)),
+        Some(source) => source
+            .account_info
+            .set_access
+            .as_ref()
+            .is_some_and(|access| {
+                access.hides_field_id(source.file_id(table.id), source.file_id(field.id))
+            }),
+    };
+    if field.class != om_data::host::FieldClass::Data
+        || field.global
+        || field.value_type == om_data::calc::ValueType::Container
+        || hidden
+    {
+        return Err(failed());
+    }
+    if records.len() as u64 > MAX_GROUPED_RECORDS {
+        return Err(ReportError::unsupported(format!(
+            "Sorted report portals support at most {MAX_GROUPED_RECORDS} related records"
+        )));
+    }
+    file.source.prefetch_records(table.id, records);
+    let mut visible = Vec::with_capacity(records.len());
+    for &id in records {
+        let data = file
+            .source
+            .record(table.id, id)
+            .map_err(|_| failed())?
+            .ok_or_else(failed)?;
+        if data.no_access {
+            continue;
+        }
+        if data
+            .unavailable_fields
+            .as_ref()
+            .is_some_and(|fields| fields.contains(&field.id))
+        {
+            return Err(failed());
+        }
+        visible.push(id);
+    }
+    om_data::host::sort_records(
+        file.source,
+        file.schema,
+        occurrence,
+        visible,
+        sort,
+        &file.cx(),
+    )
+    .map_err(|_| failed())
+}
+
 /// A web viewer (an external object with web viewer options); charts and
 /// plug-in objects are external objects too, and stay refused.
 fn is_web_viewer(object: &LayoutObject) -> bool {
@@ -2815,14 +2968,46 @@ fn web_viewer_caption(
     })
 }
 
+/// The flags a report accepts on an object of this kind. Other bits
+/// refuse the report, including a line's start bits on any other object.
 fn printed_flags(kind: ObjectKind) -> u64 {
-    let line = if kind == ObjectKind::Line {
-        LINE_START
+    let specific = match kind {
+        ObjectKind::Line => LINE_START,
+        ObjectKind::Text | ObjectKind::Field => 0x4 | 0x100,
+        _ => 0,
+    };
+    0xf000_0000
+        | 0x0002_4001
+        | LAYOUT_LOCK
+        | SELECTED
+        | TAB_ORDER_OMIT
+        | SLIDE_UP_FLAGS
+        | sliding::LEFT
+        | specific
+}
+/// Vertical alignment bits backed by the text style.
+fn alignment_flags(layout: &Layout, object: &LayoutObject) -> u64 {
+    let kind = object.kind();
+    // layout-model.md 5.2.1: a vertical flag and property 611 can conflict.
+    // Use the existing text placement only when both say the same thing.
+    const CENTER: u64 = 0x0100_0000;
+    const BOTTOM: u64 = 0x0200_0000;
+    let vertical = object.flags & (CENTER | BOTTOM);
+    let agrees = |conditions: &[usize]| {
+        crate::document::text_style(layout, object, conditions, 1).vertical_align
+            == Some((vertical >> 24) as i32)
+    };
+    if matches!(kind, ObjectKind::Text | ObjectKind::Field)
+        && matches!(vertical, CENTER | BOTTOM)
+        && agrees(&[])
+        && (0..object.calcs.conditions.len()).all(|i| agrees(&[i]))
+    {
+        vertical
     } else {
         0
-    };
-    0xf000_0000 | 0x0002_4001 | TAB_ORDER_OMIT | SLIDE_UP_FLAGS | sliding::LEFT | line
+    }
 }
+
 /// Tolerance, in points, for touching edges of sliding objects.
 const SLIDE_EPSILON: f64 = 0.01;
 
@@ -3546,12 +3731,17 @@ fn layout_part(
 ) -> Result<LaidOutPart, ReportError> {
     let count = part.objects.len();
     let mut values = Vec::with_capacity(count);
-    let mut data = Vec::with_capacity(count);
     let mut shrink = vec![0.0; count];
     let mut narrow = vec![0.0; count];
     for (i, (object, _, _)) in part.objects.iter().enumerate() {
         let paged = on_page(object, context.page);
         let object = paged.as_ref();
+        // Hidden objects keep their space but contribute no frame, text,
+        // data or formatting. They never slide, so measuring a part needs
+        // no visibility decisions.
+        if text && object.calcs.hide.is_some() && content.hidden(object, context)? {
+            continue;
+        }
         let shrinks = part.slides[i].is_some() && object.kind() == ObjectKind::Field;
         let value = if matches!(
             object.kind(),
@@ -3599,8 +3789,7 @@ fn layout_part(
             let rect = &part.rects[i];
             narrow[i] = rect.width() - one_line_width(object.id, value, style, rect.width())?;
         }
-        values.push(value);
-        data.push(container);
+        values.push((i, value, container));
     }
     let mut rise = vec![0.0; count];
     for &o in &part.order {
@@ -3646,7 +3835,7 @@ fn layout_part(
             .unwrap_or(0.0))
     .max(0.0);
     let mut laid = Vec::with_capacity(count);
-    for (i, (value, container)) in values.into_iter().zip(data).enumerate() {
+    for (i, value, container) in values {
         // A portal's objects print in its rows, with it.
         if part.in_portal[i].is_some() {
             continue;
@@ -4220,7 +4409,9 @@ pub(crate) fn prepare_page(
             // current record"; FileMaker Pro 26, #263, #536). Its box keeps
             // the borders' inset, and a container keeps its picture.
             let mut style = style;
-            if object.kind() == ObjectKind::Field && delineates_current_record_only(layout) {
+            if object.kind() == ObjectKind::Text {
+                crate::document::omit_unstyled_text_borders(&mut style);
+            } else if object.kind() == ObjectKind::Field && delineates_current_record_only(layout) {
                 style.border_width = [None; 4];
                 style.background = None;
             }

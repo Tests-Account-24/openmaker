@@ -55,17 +55,21 @@ Records as PDF and Print refuse merge variables,
 
 The portable PDF refusal contract also applies to Preview: bodyless reports,
 unsupported sub-summary sorts/breaks, advanced part options, the sliding [report sliding](report-sliding.md) refuses, split parts,
-layouts set to print in columns, responsive layouts, sorted, filtered or sliding portals, slide controls, objects inside any container but a group, a portal or a tab control's front panel,
+layouts set to print in columns, responsive layouts, filtered or sliding portals, sorts outside the [supported portal orders](portable-pdf.md#portals), slide controls, objects inside any container but a group, a portal or a tab control's front panel,
 dynamic pictures, the button icons portable-pdf.md lists, unsupported text/styles and overflow remain
 unavailable, except a field's text, which shows cut at the field
 ([field text](portable-pdf.md#field-text)) as it prints. A layout wider than the page shows what fits
 ([wide layouts](portable-pdf.md#wide-layouts)). Buttons, their icons, and groups show as they print
-([buttons and groups](portable-pdf.md#buttons-and-groups)), and frames with equal absolute corner
-radii show rounded ([rounded frames](portable-pdf.md#rounded-frames)).
+([buttons and groups](portable-pdf.md#buttons-and-groups)). Rounded rectangles
+and other frames use the same rules for corner radii, fill and borders as
+Print and PDF ([rounded frames](portable-pdf.md#rounded-frames)).
 A web viewer shows its frame and the caption "Web viewer: OpenMaker does not
 print web pages." instead of its page, as Print and the PDF do
 ([web viewers](portable-pdf.md#web-viewers), #278); charts and plug-in objects
 remain unavailable.
+[Hide object when](portable-pdf.md#hide-object-when) omits text and field
+objects per record. Preview waits for data the condition needs and refuses
+the page if it cannot determine visibility.
 Conditional formatting on text, fields and buttons shows record by record
 ([conditional formatting](portable-pdf.md#conditional-formatting)). Static PNG/JPEG/GIF/BMP/TIFF/WebP/SVG layout pictures and container fields are shown from the same decoded scene
 as PDF and Print ([static layout pictures](portable-pdf.md#static-layout-pictures),

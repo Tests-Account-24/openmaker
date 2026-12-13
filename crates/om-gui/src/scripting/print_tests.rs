@@ -198,14 +198,18 @@ fn desktop_print_cancel_restore_refusal_and_spool_error_cleanup() {
     let mut bytes = COMMON.to_vec();
     bytes.extend_from_slice(b"M_PD\0\0\0\x03raw");
     opaque.set_data_leaf(0x88, Some(om_data::scripts::bytes_node(&[0x88], &bytes)));
-    let (mut refused, fake) = client(vec![opaque.clone(), exit("Get ( LastError )")], vec![]);
-    refused.run_in(dirty());
-    assert_eq!(refused.result(), "3");
-    assert!(fake.jobs.lock().unwrap().is_empty());
-    assert_eq!(
-        refused.session.s.file.window.state.drafts["Text"].as_deref(),
-        Some("unsaved")
-    );
+    let mut unattended = crate::printing::tests::mac_print_step();
+    unattended.flags |= flag::NO_INTERACT;
+    for step in [opaque.clone(), unattended] {
+        let (mut refused, fake) = client(vec![step, exit("Get ( LastError )")], vec![]);
+        refused.run_in(dirty());
+        assert_eq!(refused.result(), "3");
+        assert!(fake.jobs.lock().unwrap().is_empty());
+        assert_eq!(
+            refused.session.s.file.window.state.drafts["Text"].as_deref(),
+            Some("unsaved")
+        );
+    }
     // Restore off ignores stale bytes and uses defaults; an actual spool error
     // returns 600 and removes the temporary PDF without touching paper settings.
     opaque.flags &= !flag::RESTORE;

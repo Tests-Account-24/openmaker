@@ -68,13 +68,16 @@ impl WorkerHost<'_> {
         // being browsed though the step keeps Current record (#843; that it
         // also prints them is inferred from the dialog).
         let current_record = call.step.has_flag(flag::RESTORE) && call.step.value == 2;
-        let (mut options, paper) = if call.step.has_flag(flag::RESTORE) {
+        let (mut options, paper, native) = if call.step.has_flag(flag::RESTORE) {
             let bytes = stored(call.step, 0x88).map_err(|e| self.report_error(e))?;
-            let options = printing::Options::restored(&bytes, current_record)
+            let (options, mut native) = printing::Options::restored(&bytes, current_record)
                 .map_err(|e| self.report_error(e))?;
             let paper = if call.step.data_leaf(0x87).is_some() {
                 let bytes = stored(call.step, 0x87).map_err(|e| self.report_error(e))?;
-                printing::common_chunk(&bytes).map_err(|e| self.report_error(e))?;
+                let (_, native_paper) = printing::PrintRecord::Paper
+                    .read(&bytes)
+                    .map_err(|e| self.report_error(e))?;
+                native |= native_paper;
                 Some(
                     Settings::restored(&bytes)
                         .map_err(|e| self.report_error(ReportError::unsupported(e)))?
@@ -83,7 +86,7 @@ impl WorkerHost<'_> {
             } else {
                 None
             };
-            (options, paper)
+            (options, paper, native)
         } else {
             (
                 printing::Options {
@@ -91,8 +94,14 @@ impl WorkerHost<'_> {
                     ..Default::default()
                 },
                 None,
+                false,
             )
         };
+        if native && call.step.has_flag(flag::NO_INTERACT) {
+            return Err(self.report_error(ReportError::unsupported(
+                "Saved macOS printer settings require the Print dialog",
+            )));
+        }
         let owner = self.print_owner();
         let printers = self
             .s
@@ -101,7 +110,7 @@ impl WorkerHost<'_> {
             .map_err(|e| self.report_error(e))?;
         if !call.step.has_flag(flag::NO_INTERACT) {
             let Some(Answer::Print(Some(accepted))) = self.ask(Prompt::Print(
-                printing::Dialog::new(options, printers.clone()),
+                printing::Dialog::new(options, printers.clone(), native),
             )) else {
                 return Err(ErrorCode::CANCELED.into());
             };

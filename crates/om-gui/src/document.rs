@@ -4899,13 +4899,7 @@ fn paint_object_repetition(
         .layout_cache
         .formatted_style(layout, object, conditions, 1, style_state);
     if !finding && object.kind() == ObjectKind::Text {
-        // Browse draws no Text edge without a line style, even when the
-        // definition retained its width and color (layout-model.md 6.2).
-        for (width, line_style) in style.border_width.iter_mut().zip(style.border_style) {
-            if line_style.is_none() {
-                *width = None;
-            }
-        }
+        omit_unstyled_text_borders(&mut style);
     }
     if object.kind() == ObjectKind::Line {
         line::paint(ui.painter(), rect, object.flags, &style);
@@ -9755,6 +9749,17 @@ fn paint_box(ui: &Ui, rect: Rect, style: &ResolvedStyle, kind: ObjectKind) {
                         .unwrap_or(Color32::BLACK),
                 ),
             );
+        }
+    }
+}
+
+/// Clear the widths a Text object retains on edges without a resolved
+/// line style (layout-model.md 6.5). Apply this after the
+/// cascade so inherited and conditional lines still draw.
+pub(crate) fn omit_unstyled_text_borders(style: &mut ResolvedStyle) {
+    for (width, line_style) in style.border_width.iter_mut().zip(style.border_style) {
+        if line_style.is_none() {
+            *width = None;
         }
     }
 }

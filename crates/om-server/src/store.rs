@@ -25,21 +25,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
 
-use log::{debug, error, info, warn};
+use log::{error, info, warn};
 use om_calc::Locale;
 use om_collate::DateOrder;
 use om_data::containers::{self, MemberInfo};
 use om_data::rules::recalc::{ContainerResult, Recalculation};
 use om_data::rules::RecordEnvironment;
 use om_hbam::slot::{be_uint, uint_segment};
-use om_hbam::writer::{holds_value, put_refusals, unwritable_in_tree, value_on_path, Unwritable};
+use om_hbam::writer::{holds_value, put_refusals, unwritable_in_tree, Unwritable};
 use om_hbam::{serial, Catalog, DataType, HbamFile, KeyTree, OwnedNode, RidList};
-use om_query::keys::{Reading, TextKeys};
+use om_query::keys::TextKeys;
 
 use crate::anchored::{FileAt, FileId, Folder};
-use crate::derived::{self, cell_text, counts_key, field_texts, Derived, Marks, ENGLISH};
+use crate::derived::{self, cell_text, counts_key, Counts, Derived, Marks};
 use crate::engine::{OnDisk, Source, TreeView, Version, Waiting};
 use crate::filelock::FileLock;
 use crate::library::{self, BinaryData, Stored, LIBRARY};
@@ -181,7 +180,7 @@ pub struct Store {
     unknown: Option<String>,
     /// Counts the changes of what the derived state reads (a write the
     /// derived state reads, op73's field work, a roll-back): the
-    /// verified-index marks ([`Store::index_agrees`]) and the accounts
+    /// verified-index marks and kept counts (`engine::records`) and the accounts
     /// ([`Store::follow_accounts`]) read before a change are stale after
     /// it.
     generation: u64,
@@ -365,18 +364,6 @@ pub struct Journal {
     /// The paths of the nodes saved in `undo`: the first saving of a path
     /// holds its state before the commit, later ones are not needed.
     saved: BTreeSet<Vec<Vec<u8>>>,
-    /// Per table, the record ids the commit added to and removed from its
-    /// record list `[T, 0d]`.
-    ids: BTreeMap<Vec<u8>, (Vec<u64>, Vec<u64>)>,
-    /// Container names of deleted script records, by table. Their releases
-    /// are checked once all the commit's record changes are in the tree.
-    deleted_container_refs: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, i32>>,
-    /// The indexes whose counts the commit's records changed.
-    recount: BTreeSet<Recount>,
-    /// Per index that disagrees with the current rules, the records the
-    /// commit changed or deleted in it and the keys each keeps: when the
-    /// commit finishes they leave every other entry ([`Store::sweep_index`]).
-    sweep: BTreeMap<IndexId, BTreeMap<u64, BTreeSet<Vec<u8>>>>,
     /// The derived state (`derived::Derived`, the decoded catalog and the
     /// accounts with it) as the store held it before the commit's first
     /// change to the catalogs it reads or to its accounts
@@ -470,9 +457,6 @@ impl From<std::io::Error> for SaveError {
     }
 }
 
-/// An index whose counts leaf is due: table, field, index and counts keys.
-type Recount = (Vec<u8>, Vec<u8>, u8, u8);
-
 /// Pending field operations and the named cell keys used to resolve them.
 type DeferredFieldWork<'a> = (&'a [(Vec<u8>, u32)], &'a BTreeSet<Vec<u8>>);
 
@@ -482,10 +466,6 @@ type Draws<'a> = (
     &'a mut dyn FnMut() -> RecordEnvironment,
     &'a mut dyn FnMut() -> [u8; 16],
 );
-
-/// One index a record write changes: the field, the index (value 0, word
-/// 1), and the record's entries in it before and after.
-type Reindex = (Vec<u8>, u8, BTreeSet<Vec<u8>>, BTreeSet<Vec<u8>>);
 
 #[cfg(test)]
 thread_local! {
@@ -585,10 +565,27 @@ impl Journal {
 
     /// Put `node` at `path` of `root`, replacing what is there, which is
     /// kept here (moved) with the parents the put creates.
-    fn replace(&mut self, root: &mut OwnedNode, path: Vec<Vec<u8>>, node: OwnedNode) {
+    ///
+    /// A node that is there, beneath parents that are all lists already, is
+    /// swapped where it stands ([`in_place`]): `OwnedNode::put` would
+    /// replace it there and change no parent, so the tree is the same, and
+    /// no sibling moves. Taking it out and putting it back would move every
+    /// sibling after it twice, which for a record of a table of N records
+    /// is a move of the N records' list on each record written.
+    fn replace(&mut self, root: &mut OwnedNode, path: Vec<Vec<u8>>, mut node: OwnedNode) {
         entry();
-        self.save_parents(root, &path);
         let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+        if let Some(slot) = in_place(root, &segments) {
+            node.segment = std::mem::take(&mut slot.segment);
+            let old = std::mem::replace(slot, node);
+            if self.saved.insert(path.clone()) {
+                self.undo.push(Undo::Node(path, Some(old)));
+            }
+            return;
+        }
+        self.save_parents(root, &path);
+        #[cfg(test)]
+        count_siblings_moved(root, &segments);
         let old = root.remove(&segments);
         root.put(&segments, node);
         if self.saved.insert(path.clone()) {
@@ -648,15 +645,70 @@ impl Journal {
         self.bases.as_ref()
     }
 
+    /// Whether a write of the change was refused, so that its save fails
+    /// and takes it back ([`Self::refuse`]).
+    pub(crate) fn is_refused(&self) -> bool {
+        self.refused.is_some()
+    }
+
+    /// Whether the change wrote the tree: a node put, replaced or removed,
+    /// which a roll-back would put back.
+    pub(crate) fn wrote_tree(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
     /// Whether the change has effects to store or take back: it changed
     /// the tree, a basis of stored calculations, or a write of it was
     /// refused.
     pub fn changed(&self) -> bool {
-        !self.undo.is_empty()
-            || self.bases.is_some()
-            || self.refused.is_some()
-            || !self.ids.is_empty()
+        !self.undo.is_empty() || self.bases.is_some() || self.refused.is_some()
     }
+}
+
+/// The node at `path` of `root` when `OwnedNode::put` at `path` would
+/// replace it where it stands and change nothing else: it is there, and
+/// every node above it is a list already, so that `ensure` creates no
+/// parent and turns none into a list (dropping an empty value of its
+/// own), the root too when `path` is one of its children, as `set_child`
+/// turns its parent into a list.
+fn in_place<'r>(root: &'r mut OwnedNode, path: &[&[u8]]) -> Option<&'r mut OwnedNode> {
+    let (last, parents) = path.split_last()?;
+    let mut node = root;
+    if parents.is_empty() && !node.push {
+        return None;
+    }
+    for segment in parents {
+        node = node.child_mut(segment).filter(|child| child.push)?;
+    }
+    node.child_mut(last)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The siblings [`Journal::replace`] moved on this thread, taking a
+    /// node out and putting it back, for a test that counts them.
+    pub(crate) static SIBLINGS_MOVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count into [`SIBLINGS_MOVED`] the siblings that taking the node at
+/// `path` of `root` out and putting it back moves: those after it, once
+/// each way.
+#[cfg(test)]
+fn count_siblings_moved(root: &OwnedNode, path: &[&[u8]]) {
+    let Some((last, parents)) = path.split_last() else {
+        return;
+    };
+    let Some(parent) = root.at(parents) else {
+        return;
+    };
+    let after = match parent
+        .children
+        .binary_search_by(|c| c.segment.as_slice().cmp(last))
+    {
+        Ok(i) => 2 * (parent.children.len() - i - 1),
+        Err(i) => parent.children.len() - i,
+    };
+    SIBLINGS_MOVED.with(|moved| moved.set(moved.get() + after));
 }
 
 /// Whether the node at `path`, or anything under it, is part of what the
@@ -708,6 +760,29 @@ pub(crate) struct Written {
     pub from: usize,
 }
 
+/// How a write of an operation's transaction counts ([`Store::write_in`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Writing {
+    /// A commit's own upkeep of its records, record list and stored indexes
+    /// (`engine::Transaction::upkeep`), which answers for the verified-index
+    /// marks itself: the write forgets none of them.
+    pub upkeep: bool,
+    /// A record a commit writes: a change even when it is the node there,
+    /// kept in the journal and counting the tree as changed, as a commit
+    /// always counted the records it wrote (docs/server-storage.md 5, "The
+    /// operations' transaction").
+    pub counted: bool,
+    /// A put made as a commit always made it, in place, beneath whatever
+    /// the tree holds, not asked what the file can hold there
+    /// ([`put_refusals`]): a commit's upkeep, its questions asked before it
+    /// writes a record (`engine::Transaction::upkeep`), and a server
+    /// script's commit's change to a container library, which only the
+    /// library's own rules refuse beforehand (`library::refusal`). A node
+    /// the file cannot hold fails the commit's save, as before
+    /// (`engine::records`).
+    pub unchecked: bool,
+}
+
 /// Write `line` about the file named `name` into `journal`'s log lines, or
 /// now without one.
 fn note(name: &str, journal: Option<&mut Journal>, line: String) {
@@ -720,8 +795,6 @@ fn note(name: &str, journal: Option<&mut Journal>, line: String) {
 
 #[derive(Debug)]
 enum Undo {
-    /// A record of a table as it was (`None`: it did not exist).
-    Record(Vec<u8>, u64, Option<OwnedNode>),
     /// The node at a path as it was.
     Node(Vec<Vec<u8>>, Option<OwnedNode>),
 }
@@ -863,7 +936,7 @@ pub(crate) fn describe(unwritable: &[Unwritable]) -> String {
 }
 
 /// A node that holds a value a write would have gone beneath, for a log line.
-fn describe_value(path: &[Vec<u8>]) -> String {
+pub(crate) fn describe_value(path: &[Vec<u8>]) -> String {
     describe(&[Unwritable {
         path: path.to_vec(),
         reason: "a value cannot become a list",
@@ -1504,166 +1577,10 @@ impl Store {
             root_push: self.root.push,
             undo: Vec::new(),
             saved: BTreeSet::new(),
-            ids: BTreeMap::new(),
-            deleted_container_refs: BTreeMap::new(),
-            recount: BTreeSet::new(),
-            sweep: BTreeMap::new(),
             schema: None,
             refused: None,
             bases: None,
             lines: Vec::new(),
-        }
-    }
-
-    /// [`Store::write_record`] within a commit: the record's old version
-    /// goes into `journal`, and the record list and index counts are
-    /// written when the commit is saved ([`Store::save_commit`]).
-    pub fn write_record_in(
-        &mut self,
-        journal: &mut Journal,
-        table: &[u8],
-        id: u64,
-        record: Option<OwnedNode>,
-    ) {
-        let old = self
-            .node(&[table, &[keys::RECORDS], &serial::encode(id)])
-            .cloned();
-        journal.save_node(&self.root, vec![table.to_vec(), vec![keys::RECORD_IDS]]);
-        // The first record of a table creates its record list `[T, 05]`.
-        let at = vec![table.to_vec(), vec![keys::RECORDS], serial::encode(id)];
-        journal.save_parents(&self.root, &at);
-        let (existed, exists) = (old.is_some(), record.is_some());
-        let mut recount = std::mem::take(&mut journal.recount);
-        entry();
-        let put = self.put_record(
-            table,
-            id,
-            old.as_ref(),
-            record,
-            Some(journal),
-            &mut recount,
-            true,
-        );
-        journal.recount = recount;
-        if let Err(reason) = put {
-            journal.refused.get_or_insert(reason);
-            return;
-        }
-        journal.undo.push(Undo::Record(table.to_vec(), id, old));
-        let ids = journal.ids.entry(table.to_vec()).or_default();
-        match (existed, exists) {
-            (false, true) => ids.0.push(id),
-            (true, false) => ids.1.push(id),
-            _ => {}
-        }
-    }
-
-    /// The bookkeeping a commit does once: each table's record list with
-    /// the ids it added and removed, each changed index's counts. The
-    /// nodes it replaces go into `journal`.
-    fn finish_commit(&mut self, journal: &mut Journal) {
-        for (table, (added, removed)) in std::mem::take(&mut journal.ids) {
-            self.update_record_ids(&table, |ids| {
-                for id in added {
-                    ids.insert(id);
-                }
-                if !removed.is_empty() {
-                    *ids = ids.and_not(&removed.into_iter().collect());
-                }
-            });
-        }
-        for ((table, field, kind), records) in std::mem::take(&mut journal.sweep) {
-            let mut recount = std::mem::take(&mut journal.recount);
-            self.sweep_index(
-                Some(journal),
-                &mut recount,
-                (&table, &field, kind),
-                &records,
-            );
-            journal.recount = recount;
-        }
-        for (table, field, index, counts) in std::mem::take(&mut journal.recount) {
-            journal.save_node(
-                &self.root,
-                vec![
-                    table.clone(),
-                    vec![keys::INDEXES],
-                    field.clone(),
-                    vec![counts],
-                ],
-            );
-            self.recount_index(&table, &field, index, counts);
-        }
-    }
-
-    /// Within a commit of a server script's record of `table`, count its
-    /// container references as FileMaker Pro's op87 counts a client's
-    /// (containers.md 5.1): a value the record holds now and did not
-    /// before (one Duplicate Record copied) takes a reference (+1), one it
-    /// held and no longer does (the record is deleted, 7.3) releases it
-    /// (-1, deleting the member at 0). `old` is the record as stored,
-    /// `new` as it will be (`None`: absent). Without the +1 two records
-    /// share a member counted once and the first released deletes the
-    /// other's data; without the -1 a deleted record's data stays behind.
-    /// Everything changed goes into `journal`, so a failed save puts it
-    /// back, a deleted member included. `counted` names the references
-    /// of `new` that [`Store::store_container_in`] already counted.
-    pub fn count_containers_in(
-        &mut self,
-        journal: &mut Journal,
-        table: &[u8],
-        old: Option<&OwnedNode>,
-        new: Option<&OwnedNode>,
-        counted: &[Vec<u8>],
-    ) {
-        if new.is_none() {
-            for cell in old.iter().flat_map(|r| &r.children) {
-                if self.container_cell(table, &cell.segment) {
-                    if let Some(member) = member_key(cell) {
-                        let count = journal
-                            .deleted_container_refs
-                            .entry(table.to_vec())
-                            .or_default()
-                            .entry(member)
-                            .or_default();
-                        *count = count.saturating_add(1);
-                    }
-                }
-            }
-            return;
-        }
-        let mut deltas: BTreeMap<Vec<u8>, i32> = BTreeMap::new();
-        for member in counted {
-            *deltas.entry(member.clone()).or_default() -= 1;
-        }
-        for (record, delta) in [(old, -1), (new, 1)] {
-            for cell in record.iter().flat_map(|r| &r.children) {
-                if self.container_cell(table, &cell.segment) {
-                    if let Some(member) = member_key(cell) {
-                        *deltas.entry(member).or_default() += delta;
-                    }
-                }
-            }
-        }
-        self.adjust_container_counts(journal, table, deltas);
-    }
-
-    /// Retained text from a converted field can name a member without a
-    /// counted reference. Protect the names that remain in records and
-    /// globals, scanning each affected table only once per script commit.
-    pub fn release_deleted_record_containers(&mut self, journal: &mut Journal) {
-        for (table, removed) in std::mem::take(&mut journal.deleted_container_refs) {
-            let naming = self.naming_cells(&table, &[], &BTreeSet::new());
-            let deltas = removed
-                .into_iter()
-                .map(|(member, removed)| {
-                    let surviving = naming.get(&member).copied().unwrap_or_default();
-                    let release =
-                        self.guarded_container_release(&table, &member, 0, surviving, removed);
-                    (member, -release)
-                })
-                .collect();
-            self.adjust_container_counts(journal, &table, deltas);
         }
     }
 
@@ -1769,26 +1686,14 @@ impl Store {
         release
     }
 
-    /// Store container data a server script set into a field of a record
-    /// of `table` in the table's library, within a commit (containers.md
-    /// 3.4, as op88 stores a client's upload): a member that already holds
-    /// the data counts one more reference, otherwise a new member holds it
-    /// with count 1, the library made on first use. Returns the member; the
-    /// reference is counted, for [`Store::count_containers_in`]. What the
+    /// Store container data op73's recalculation made into a field of a
+    /// record of `table` in the table's library (containers.md 3.4, as op88
+    /// stores a client's upload): a member that already holds the data
+    /// counts one more reference, otherwise a new member holds it with
+    /// count 1, the library made on first use. Returns the member; what the
     /// store changes goes into `journal`. A new member's unique id comes
-    /// from `unique_id`.
-    pub fn store_container_in(
-        &mut self,
-        journal: &mut Journal,
-        table: &[u8],
-        data: BinaryData,
-        unique_id: &mut dyn FnMut() -> [u8; 16],
-    ) -> Vec<u8> {
-        self.store_container_with(journal, table, data, unique_id)
-    }
-
-    /// [`Store::store_container_in`], a new member's unique id taken from
-    /// `unique_id`.
+    /// from `unique_id`. (A commit's container data goes through the
+    /// transaction, `engine::records`.)
     fn store_container_with(
         &mut self,
         journal: &mut Journal,
@@ -1826,24 +1731,6 @@ impl Store {
                 Vec::new()
             }
         }
-    }
-
-    /// After Delete All Records or Truncate Table, within their commit: a
-    /// table left without records loses its whole library `[T, 1f]`, header
-    /// and orphans included, as on FileMaker Server's engine (script oracle
-    /// s34-containers-release; record by record its header stays, 5.3).
-    /// Returns whether it did; the library goes into `journal`.
-    pub fn drop_emptied_library_in(&mut self, journal: &mut Journal, table: &[u8]) -> bool {
-        let empty = self
-            .node(&[table, &[keys::RECORDS]])
-            .map_or(true, |records| records.children.is_empty());
-        if !empty || self.node(&[table, &[LIBRARY]]).is_none() {
-            return false;
-        }
-        journal.save_node(&self.root, vec![table.to_vec(), vec![LIBRARY]]);
-        self.root.remove(&[table, &[LIBRARY]]);
-        self.dirty = true;
-        true
     }
 
     /// Whether `cell` of a record of `table` is a container field's value
@@ -1892,7 +1779,6 @@ impl Store {
                     format!("a write of the commit was refused: {reason}"),
                 )));
             }
-            store.finish_commit(journal);
             #[cfg(debug_assertions)]
             if commit && store.fail_commit_saves {
                 return Err(SaveError::NotWritten(std::io::Error::other(
@@ -2043,16 +1929,6 @@ impl Store {
         // undo, so they are put back after it, as they were.
         for undo in journal.undo.into_iter().rev() {
             match undo {
-                Undo::Record(table, id, old) => {
-                    let segment = serial::encode(id);
-                    let path: [&[u8]; 3] = [&table, &[keys::RECORDS], &segment];
-                    match old {
-                        Some(node) => self.root.put(&path, node),
-                        None => {
-                            self.root.remove(&path);
-                        }
-                    }
-                }
                 Undo::Node(path, old) => {
                     let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
                     match old {
@@ -2127,12 +2003,6 @@ impl Store {
         self.derived.date_order()
     }
 
-    /// How the file's stored numbers and dates are read for their index
-    /// keys ([`Derived::reading`]).
-    fn reading(&self) -> Reading {
-        self.derived.reading()
-    }
-
     /// The node at `path`, if present.
     pub fn node(&self, path: &[&[u8]]) -> Option<&OwnedNode> {
         self.root.at(path)
@@ -2169,12 +2039,6 @@ impl Store {
         text: &str,
     ) -> Vec<Vec<u8>> {
         self.derived.value_keys(table, field, data_type, text)
-    }
-
-    /// How `field` of `table` keys text in its indexes
-    /// ([`Derived::text_keys`]).
-    fn text_keys(&self, table: &[u8], field: &[u8]) -> Option<TextKeys> {
-        self.derived.text_keys(table, field)
     }
 
     /// The form `field` of `table`, of `data_type`, is written in when its
@@ -2363,18 +2227,23 @@ impl Store {
     /// `path` and everything under it removed. What it replaces, and the
     /// parents a put creates, go into `journal`. A put the file cannot hold
     /// there (`put_refusals`) is refused, for a log line, and changes
-    /// nothing; so is a write at the empty path. A write that would leave
+    /// nothing, unless it is made unchecked ([`Writing::unchecked`]); so is
+    /// a write at the empty path, always. A write that would leave
     /// the tree as it is (the same node put where it is, a missing node
     /// removed) is no change: nothing goes into `journal`, and the tree
     /// does not count as changed for it. Otherwise the tree then has
     /// changes the file on disk lacks, the verified-index marks the write
-    /// can affect are forgotten ([`Store::forget_verified`]), and the
-    /// result ([`Written`]) says what changed; `None` for no change.
+    /// can affect are forgotten ([`Store::forget_verified`]) unless it is a
+    /// commit's own upkeep ([`Writing::upkeep`]), and the result
+    /// ([`Written`]) says what changed; `None` for no change. A record a
+    /// commit writes is a change even when it is the node there
+    /// ([`Writing::counted`]).
     pub(crate) fn write_in(
         &mut self,
         journal: &mut Journal,
         path: &[Vec<u8>],
         node: Option<OwnedNode>,
+        how: Writing,
     ) -> Result<Option<Written>, String> {
         let Some(last) = path.last() else {
             return Err("a write at the root".into());
@@ -2388,22 +2257,33 @@ impl Store {
                     segment: last.clone(),
                     ..node
                 };
-                if let Some(reason) = self.put_refusal(&segments[..segments.len() - 1], &placed) {
-                    return Err(reason);
+                if !how.unchecked {
+                    if let Some(reason) = self.put_refusal(&segments[..segments.len() - 1], &placed)
+                    {
+                        return Err(reason);
+                    }
                 }
                 // The same node where it is, with every parent a list
                 // already. The root's own list flag is not content: the
                 // writer writes its children only, and a file loaded from
                 // disk has it clear, as no slot names the root.
                 let ancestor = self.changed_ancestor(path);
-                if ancestor.is_none() && self.root.at(&segments) == Some(&placed) {
+                if ancestor.is_none() && self.root.at(&segments) == Some(&placed) && !how.counted {
                     return Ok(None);
                 }
                 // A put below what the derived state leaves out (a field's
                 // deferred work) still changes what it reads when it
-                // creates a parent, or turns one into a list.
+                // creates a parent, or turns one into a list. A commit's
+                // upkeep writes beneath a table's records, record list and
+                // indexes: a parent it makes or turns into a list there
+                // (the table's node, when the tree has none) holds no field
+                // catalog `[T, 03]` and nothing else the derived state reads
+                // (`derived::read_catalog`), and the commit never read the
+                // schema again for it, nor forgot the marks.
                 if let Some(depth) = ancestor {
-                    feeds |= feeds_derived(&path[..depth]);
+                    if !how.upkeep {
+                        feeds |= feeds_derived(&path[..depth]);
+                    }
                     from = depth;
                 }
                 journal.replace(&mut self.root, path.to_vec(), placed);
@@ -2416,7 +2296,9 @@ impl Store {
             }
         }
         self.dirty = true;
-        self.forget_verified(Some(journal), path);
+        if !how.upkeep {
+            self.forget_verified(Some(journal), path);
+        }
         if feeds {
             // Who read what the schema derives from reads it again: the
             // accounts follow the count, and every verified-index mark is
@@ -2442,9 +2324,11 @@ impl Store {
         None
     }
 
-    /// Forget the verified-index marks ([`Store::index_agrees`]) a write at
-    /// `path` that is not a commit's own upkeep can make wrong: at, above or
-    /// below a table's records `[T, 05]` or its record list `[T, 0d]`, or
+    /// Forget the verified-index marks and the kept counts
+    /// (`derived::Marks`, `derived::Counts`) a write at `path` that is not
+    /// a commit's own upkeep (`engine::records`) can make wrong, the counts
+    /// by the marks' rules: at, above or below a table's records `[T, 05]`
+    /// or its record list `[T, 0d]`, or
     /// at or above its indexes `[T, 01]` and a field's `[T, 01, F]`, a mark
     /// of that table or field; at or below a field's postings, value
     /// `[T, 01, F, 00]` or word `[T, 01, F, 01]`, a mark of that index. The
@@ -2481,8 +2365,10 @@ impl Store {
             // generation forgets all for that) and the rest of a table.
             _ => return,
         };
-        // Only a table has marks.
-        if self.derived.marks().is_empty() || !be_uint(table).is_some_and(|t| t >= 0x8000) {
+        // Only a table has marks and counts.
+        if (self.derived.marks().is_empty() && self.derived.counts().is_empty())
+            || !be_uint(table).is_some_and(|t| t >= 0x8000)
+        {
             return;
         }
         let affected = |(t, f, kind): &IndexId| {
@@ -2493,20 +2379,61 @@ impl Store {
                     Scope::Index(field, index) => f.as_slice() == field && *kind == index,
                 }
         };
-        if !self.derived.marks().keys().any(affected) {
+        let counted = self.derived.counts().keys().any(affected);
+        if !self.derived.marks().keys().any(affected) && !counted {
             return;
         }
         let mut marks = self.derived.marks().clone();
         marks.retain(|id, _| !affected(id));
-        self.keep_marks(journal, marks);
+        let mut counts = self.derived.counts().clone();
+        counts.retain(|id, _| !affected(id));
+        if let Some(journal) = journal {
+            journal.schema_from(&self.derived);
+        }
+        self.derived = Arc::new(self.derived.with_marks(marks).with_counts(counts));
     }
 
-    /// Forget every verified-index mark: a change of what the derived state
-    /// reads, op73's field work.
-    fn forget_marks(&mut self, journal: Option<&mut Journal>) {
-        if !self.derived.marks().is_empty() {
-            self.keep_marks(journal, Marks::new());
+    /// Keep the verified-index mark of index `id`, that it agrees with its
+    /// records or not, in the derived state of the version, the state from
+    /// before the change's first change of it kept in `journal`
+    /// (`engine::Transaction::mark_index`).
+    pub(crate) fn keep_mark(&mut self, journal: &mut Journal, id: IndexId, agrees: bool) {
+        if self.derived.marks().get(&id) == Some(&agrees) {
+            return;
         }
+        let mut marks = self.derived.marks().clone();
+        marks.insert(id, agrees);
+        self.keep_marks(Some(journal), marks);
+    }
+
+    /// Keep the counts of index `id` (its entries' records together and its
+    /// entries, [`Counts`]) in the derived state of the version, the state
+    /// from before the change's first change of it kept in `journal`
+    /// (`engine::Transaction::keep_counts`).
+    pub(crate) fn keep_counts(&mut self, journal: &mut Journal, id: IndexId, counts: (u64, u64)) {
+        if self.derived.counts().get(&id) == Some(&counts) {
+            return;
+        }
+        let mut kept = self.derived.counts().clone();
+        kept.insert(id, counts);
+        journal.schema_from(&self.derived);
+        self.derived = Arc::new(self.derived.with_counts(kept));
+    }
+
+    /// Forget every verified-index mark and every index's counts: a change
+    /// of what the derived state reads, op73's field work.
+    fn forget_marks(&mut self, journal: Option<&mut Journal>) {
+        if self.derived.marks().is_empty() && self.derived.counts().is_empty() {
+            return;
+        }
+        if let Some(journal) = journal {
+            journal.schema_from(&self.derived);
+        }
+        self.derived = Arc::new(
+            self.derived
+                .with_marks(Marks::new())
+                .with_counts(Counts::new()),
+        );
     }
 
     /// Keep `marks` as the verified-index marks of the version, in its
@@ -2563,7 +2490,9 @@ impl Store {
     #[cfg(test)]
     pub fn put_subtree(&mut self, path: &[Vec<u8>], node: OwnedNode) -> bool {
         let mut journal = self.begin_commit();
-        let stored = self.write_in(&mut journal, path, Some(node)).is_ok();
+        let stored = self
+            .write_in(&mut journal, path, Some(node), Writing::default())
+            .is_ok();
         if stored {
             // Read again, as after any upload, whatever the path.
             self.generation += 1;
@@ -2829,7 +2758,9 @@ impl Store {
     }
 
     /// The evaluator of a custom privilege set's formula `code` limiting a
-    /// record action on base table `table` ([`derived::record_limit`]).
+    /// record action on base table `table` ([`derived::record_limit`]), for
+    /// a test (a commit reads it through its transaction).
+    #[cfg(test)]
     pub(crate) fn record_limit(
         &self,
         table: &[u8],
@@ -3489,20 +3420,6 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// [`Store::index_keys`], or `None` when a record holds a value in the
-    /// field that the current rules give no value-index key, which another
-    /// rule (FileMaker's) may have given one.
-    fn accounted_index(
-        &self,
-        table: &[u8],
-        field: &[u8],
-        data_type: DataType,
-        kind: u8,
-        form: TextKeys,
-    ) -> Option<BTreeMap<Vec<u8>, RidList>> {
-        self.index_entries(table, field, data_type, kind, form, true)
-    }
-
     fn index_entries(
         &self,
         table: &[u8],
@@ -3678,357 +3595,6 @@ impl Store {
             .is_some()
     }
 
-    /// Write `record` (a new or modified record node, as uploaded) as record
-    /// `id` of `table`, or delete the record when `record` is `None`, keeping
-    /// `[T, 0d]` and the field indexes current (write-path.md 5.2-5.5).
-    pub fn write_record(&mut self, table: &[u8], id: u64, record: Option<OwnedNode>) {
-        let segment = serial::encode(id);
-        let old = self.node(&[table, &[keys::RECORDS], &segment]).cloned();
-        let (existed, exists) = (old.is_some(), record.is_some());
-        let mut recount = BTreeSet::new();
-        if let Err(reason) =
-            self.put_record(table, id, old.as_ref(), record, None, &mut recount, true)
-        {
-            error!(
-                "{}: record {id} of table {table:02x?} not written: {reason}",
-                self.name
-            );
-            return;
-        }
-        for (table, field, index, counts) in recount {
-            self.recount_index(&table, &field, index, counts);
-        }
-        match (existed, exists) {
-            (false, true) => self.update_record_ids(table, |ids| {
-                ids.insert(id);
-            }),
-            (true, false) => {
-                self.update_record_ids(table, |ids| *ids = ids.and_not(&[id].into_iter().collect()))
-            }
-            _ => {}
-        }
-    }
-
-    /// Store `record` (or remove it) as record `id` of `table`, `old` as it
-    /// was, moving it between the keys of the table's indexes; the indexes
-    /// whose counts are then due go into `recount`. Every index entry a
-    /// move touches is kept in `journal` first, so a failed save puts each
-    /// back as it was, whatever rule wrote it. With `sweep`, a record that
-    /// existed leaves the entries of an index that disagrees with the
-    /// current rules ([`Store::index_agrees`]) other than the ones its new
-    /// value gives: when `journal`'s commit finishes, or at once without one
-    /// ([`Store::sweep_index`]). A roll-back moves without sweeping. The
-    /// record list is the caller's. A write the tree cannot take as it is
-    /// ([`Store::record_refusal`]) changes nothing and returns why.
-    #[allow(clippy::too_many_arguments)]
-    fn put_record(
-        &mut self,
-        table: &[u8],
-        id: u64,
-        old: Option<&OwnedNode>,
-        record: Option<OwnedNode>,
-        mut journal: Option<&mut Journal>,
-        recount: &mut BTreeSet<Recount>,
-        sweep: bool,
-    ) -> Result<(), String> {
-        let segment = serial::encode(id);
-        let path: [&[u8]; 3] = [table, &[keys::RECORDS], &segment];
-        let mut unaccounted = Vec::new();
-        let plan = self.reindex_plan(table, id, old, record.as_ref(), recount, &mut unaccounted)?;
-        if let Some(reason) = self.record_refusal(table, &segment, record.as_ref(), &plan) {
-            return Err(reason);
-        }
-        self.dirty = true;
-        let mut sweeps = Vec::new();
-        for (field, index, before, after) in plan {
-            if let Some(journal) = journal.as_deref_mut().filter(|_| before != after) {
-                let path: Vec<Vec<u8>> = vec![
-                    table.to_vec(),
-                    vec![keys::INDEXES],
-                    field.clone(),
-                    vec![index],
-                ];
-                // A move that may empty the index removes its node, and one
-                // into an index without keys creates it: the node is kept as
-                // it was (or its absence), so a failed save leaves no list
-                // behind and finds the index to move the record back into.
-                let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
-                if self
-                    .node(&segments)
-                    .is_none_or(|node| node.children.len() <= before.len())
-                {
-                    journal.save_node(&self.root, path.clone());
-                }
-                for key in before.union(&after) {
-                    let mut entry = path.clone();
-                    entry.push(key.clone());
-                    journal.save_node(&self.root, entry);
-                }
-            }
-            if sweep
-                && old.is_some()
-                && !self.index_agrees(journal.as_deref_mut(), table, &field, index)
-            {
-                sweeps.push((field.clone(), index, after.clone()));
-            }
-            if self.move_record(table, &field, index, id, &before, &after) {
-                recount.insert((table.to_vec(), field, index, counts_key(index)));
-            }
-        }
-        // A value the current rules key to nothing makes its index disagree
-        // with them (`derived::record_keys`): with the record holding it,
-        // the check would find so, whatever it found before this write, so
-        // the mark says so and the next edit sweeps without checking the
-        // index whole again. A later write that changes the value back
-        // leaves the mark stale, which costs only a sweep that changes
-        // nothing (the checking transaction checks only the marks that say
-        // an index agrees).
-        for (field, index) in unaccounted {
-            let id: IndexId = (table.to_vec(), field, index);
-            if self.derived.marks().get(&id) != Some(&false) {
-                let mut marks = self.derived.marks().clone();
-                marks.insert(id, false);
-                self.keep_marks(journal.as_deref_mut(), marks);
-            }
-        }
-        for (field, index, after) in sweeps {
-            let records = BTreeMap::from([(id, after)]);
-            match journal.as_deref_mut() {
-                Some(journal) => journal
-                    .sweep
-                    .entry((table.to_vec(), field, index))
-                    .or_default()
-                    .extend(records),
-                None => self.sweep_index(None, recount, (table, &field, index), &records),
-            }
-        }
-        match record {
-            Some(record) => self.root.put(
-                &path,
-                OwnedNode {
-                    push: true,
-                    ..record
-                },
-            ),
-            None => {
-                self.root.remove(&path);
-            }
-        }
-        Ok(())
-    }
-
-    /// Why a write of `record` (or its deletion) as `[T, 05, segment]`, with
-    /// the index changes `plan`, would change something it does not name:
-    /// a node it writes through or into that holds a value
-    /// (`om_hbam::writer::value_on_path`; the table, the record list and
-    /// records, an index the write changes, an index entry it adds the
-    /// record to or takes it from), or a record the file cannot hold there
-    /// (`put_refusals`). `None` when the write is safe.
-    fn record_refusal(
-        &self,
-        table: &[u8],
-        segment: &[u8],
-        record: Option<&OwnedNode>,
-        plan: &[Reindex],
-    ) -> Option<String> {
-        let parents: [&[u8]; 2] = [table, &[keys::RECORDS]];
-        if let Some(record) = record {
-            // As `put_record` puts it: named by its id, a list.
-            let renamed;
-            let placed = if record.segment == segment && record.push {
-                record
-            } else {
-                renamed = OwnedNode {
-                    segment: segment.to_vec(),
-                    push: true,
-                    ..record.clone()
-                };
-                &renamed
-            };
-            let refused = put_refusals(&self.root, &parents, placed, 3);
-            if !refused.is_empty() {
-                return Some(describe(&refused));
-            }
-        } else if let Some(path) = value_on_path(&self.root, &parents) {
-            return Some(describe_value(&path));
-        }
-        for (field, index, before, after) in plan {
-            let path: [&[u8]; 4] = [table, &[keys::INDEXES], field, &[*index]];
-            if let Some(path) = value_on_path(&self.root, &path) {
-                return Some(describe_value(&path));
-            }
-            // A move can replace a posting in the difference, and a sweep
-            // can add a missing membership even to a key on both sides.
-            for key in before.union(after) {
-                let entry: [&[u8]; 5] = [path[0], path[1], path[2], path[3], key];
-                let Some(posting) = self.node(&entry) else {
-                    continue;
-                };
-                if holds_value(posting) {
-                    return Some(describe_value(&entry.map(<[u8]>::to_vec)));
-                }
-                if plain_entry(posting).is_none() {
-                    return Some(format!(
-                        "index posting {entry:02x?} has a RID encoding this server cannot edit losslessly"
-                    ));
-                }
-            }
-        }
-        None
-    }
-
-    fn update_record_ids(&mut self, table: &[u8], change: impl FnOnce(&mut RidList)) {
-        let path: [&[u8]; 2] = [table, &[keys::RECORD_IDS]];
-        let mut ids = self
-            .node(&path)
-            .and_then(|n| RidList::from_owned(n).ok())
-            .unwrap_or_default();
-        change(&mut ids);
-        self.root.put(&path, ids.to_node(Vec::new()));
-    }
-
-    /// The index changes a write of record `id` of `table` from `old` to
-    /// `new` makes: for every indexed field of `table` whose entries or
-    /// stored value differ, or every one when the record is created or
-    /// deleted (write-path.md 5.5), the field, the index, and the record's
-    /// entries before and after. An index the commit already changed
-    /// (`pending`) counts as present though its last key went. A planned
-    /// index whose keys do not move still lets [`Store::put_record`] sweep
-    /// the record's entries another rule wrote. Refused, saying why, when
-    /// it would change the text
-    /// of a field indexed in a language whose keys this server does not
-    /// build ([`Self::text_keys`]): a new or deleted record with text there,
-    /// or another text. English keys there would not be FileMaker's, and
-    /// finds would miss the record (#159).
-    fn reindex_plan(
-        &self,
-        table: &[u8],
-        id: u64,
-        old: Option<&OwnedNode>,
-        new: Option<&OwnedNode>,
-        pending: &BTreeSet<Recount>,
-        unaccounted: &mut Vec<(Vec<u8>, u8)>,
-    ) -> Result<Vec<Reindex>, String> {
-        let mut plan = Vec::new();
-        let Some(definition) = be_uint(table).and_then(|t| self.derived.catalog().table(t)) else {
-            return Ok(plan);
-        };
-        // Per field: whether it has a value index and a word index.
-        let mut present: BTreeMap<Vec<u8>, (bool, bool)> = BTreeMap::new();
-        for index in self
-            .node(&[table, &[keys::INDEXES]])
-            .map_or(&[][..], |n| &n.children)
-        {
-            let has = |a: u8, b: u8| index.child(&[a]).is_some() || index.child(&[b]).is_some();
-            let kinds = present.entry(index.segment.clone()).or_default();
-            kinds.0 |= has(keys::VALUE_INDEX, keys::VALUE_COUNTS);
-            kinds.1 |= has(keys::WORD_INDEX, keys::WORD_COUNTS);
-        }
-        for (_, field, index, _) in pending.iter().filter(|(t, ..)| t.as_slice() == table) {
-            let kinds = present.entry(field.clone()).or_default();
-            kinds.0 |= *index == keys::VALUE_INDEX;
-            kinds.1 |= *index == keys::WORD_INDEX;
-        }
-        let mut work = Vec::new();
-        for (segment, (value, word)) in present {
-            let Some(field) = be_uint(&segment).and_then(|f| definition.field(f)) else {
-                continue;
-            };
-            let word = word && field.data_type == DataType::Text;
-            work.push((segment, field.data_type, value, word));
-        }
-        let changes = old.is_some() != new.is_some();
-        for (field, data_type, value, word) in work {
-            let repetitions = self.repetitions(table, &field);
-            let texts = |record: Option<&OwnedNode>| {
-                record
-                    .map(|r| field_texts(r, &field, repetitions))
-                    .unwrap_or_default()
-            };
-            let (old_texts, new_texts) = (texts(old), texts(new));
-            let form = match self.text_keys(table, &field) {
-                Some(form) => form,
-                None if data_type != DataType::Text => ENGLISH,
-                None => {
-                    let held = |texts: &[String]| texts.iter().any(|t| !t.is_empty());
-                    if old_texts != new_texts && (held(&old_texts) || held(&new_texts)) {
-                        return Err(format!(
-                            "record {id} would change the text of field {field:02x?}, indexed \
-                             in a language whose keys OpenMaker does not build (#1279)"
-                        ));
-                    }
-                    ENGLISH
-                }
-            };
-            // The keys and whether they account for the value, as the check
-            // of the index finds them (`derived::record_keys`).
-            let keys_of = |kind: u8, record: Option<&OwnedNode>, texts: &[String]| match record {
-                None => (BTreeSet::new(), true),
-                Some(_) => derived::record_keys(kind, data_type, texts, self.reading(), form),
-            };
-            if value {
-                let (before, _) = keys_of(keys::VALUE_INDEX, old, &old_texts);
-                let (after, accounted) = keys_of(keys::VALUE_INDEX, new, &new_texts);
-                if !accounted {
-                    warn!("no index key for {data_type:?} value {new_texts:?}; record {id} is left out of the index");
-                    unaccounted.push((field.clone(), keys::VALUE_INDEX));
-                }
-                if before != after || old_texts != new_texts || changes {
-                    plan.push((field.clone(), keys::VALUE_INDEX, before, after));
-                }
-            }
-            if word {
-                let (before, after) = (
-                    keys_of(keys::WORD_INDEX, old, &old_texts).0,
-                    keys_of(keys::WORD_INDEX, new, &new_texts).0,
-                );
-                if before != after || old_texts != new_texts || changes {
-                    plan.push((field.clone(), keys::WORD_INDEX, before, after));
-                }
-            }
-        }
-        Ok(plan)
-    }
-
-    /// Whether index `kind` of `field` holds the keys the current rules give
-    /// every stored record of `table` (#448), checked once per schema
-    /// generation against an index built from the records
-    /// ([`Store::index_keys`]), entry by entry on the compact lists. An
-    /// index another rule wrote (an earlier OpenMaker build's, or
-    /// FileMaker's where OpenMaker's rules differ or do not key a value)
-    /// disagrees; so does one with an entry that is not a plain record list
-    /// ([`plain_entry`]). A disagreeing index is never rebuilt, so the
-    /// memberships of records no write touches stay as FileMaker wrote
-    /// them; instead a record changed in it leaves its other entries
-    /// ([`Store::sweep_index`]). A text field in a language whose keys this
-    /// server does not build counts as agreeing: no write changes its text
-    /// ([`Store::reindex_plan`] refuses that).
-    fn index_agrees(
-        &mut self,
-        journal: Option<&mut Journal>,
-        table: &[u8],
-        field: &[u8],
-        kind: u8,
-    ) -> bool {
-        let id: IndexId = (table.to_vec(), field.to_vec(), kind);
-        if let Some(agrees) = self.derived.marks().get(&id) {
-            return *agrees;
-        }
-        let started = Instant::now();
-        let agrees = self.check_index(table, field, kind);
-        debug!(
-            "{}: index {kind} of table {table:02x?} field {field:02x?} checked against its \
-             records in {:?}: {}",
-            self.name,
-            started.elapsed(),
-            if agrees { "agrees" } else { "disagrees" }
-        );
-        let mut marks = self.derived.marks().clone();
-        marks.insert(id, agrees);
-        self.keep_marks(journal, marks);
-        agrees
-    }
-
     /// The field indexes saves that failed took out, in order
     /// (`engine::checking`).
     #[cfg(debug_assertions)]
@@ -4041,207 +3607,8 @@ impl Store {
     /// say (`engine::checking`).
     #[cfg(debug_assertions)]
     pub(crate) fn index_holds(&self, id: &IndexId) -> bool {
-        self.check_index(&id.0, &id.1, id.2)
-    }
-
-    fn check_index(&self, table: &[u8], field: &[u8], kind: u8) -> bool {
-        let Some(data_type) = be_uint(table)
-            .and_then(|t| self.derived.catalog().table(t))
-            .and_then(|t| be_uint(field).and_then(|f| t.field(f)))
-            .map(|f| f.data_type)
-        else {
-            return true;
-        };
-        let form = match self.text_keys(table, field) {
-            Some(form) => form,
-            None if data_type != DataType::Text => ENGLISH,
-            None => return true,
-        };
-        let Some(built) = self.accounted_index(table, field, data_type, kind, form) else {
-            return false;
-        };
-        let path: [&[u8]; 4] = [table, &[keys::INDEXES], field, &[kind]];
-        match self.node(&path) {
-            None => built.is_empty(),
-            Some(node) => {
-                node.value.is_none()
-                    && node.children.len() == built.len()
-                    && node.children.iter().all(|entry| {
-                        plain_entry(entry)
-                            .is_some_and(|ids| built.get(&entry.segment) == Some(&ids))
-                    })
-            }
-        }
-    }
-
-    /// Make `records` (each with the keys its value gives) hold exactly those
-    /// keys in `index` (table, field, kind), one that disagrees with the
-    /// current rules: each leaves every other entry, as an entry another
-    /// rule wrote for its old value (`1.5` read by an earlier build, a
-    /// FileMaker word break, a number among letters) is not among the keys
-    /// its move took it from; and each is put under every key of its value
-    /// it is missing from, as its move added none when the computed keys
-    /// did not change (`a_b` to `a b` in Unicode raw). Other records'
-    /// memberships are not touched. Each entry changed goes into `journal`
-    /// first. The index's counts go into `recount`. Entries outside the
-    /// computed keys that fail [`plain_entry`] stay as stored.
-    /// [`Store::record_refusal`] checks every computed key before any move.
-    fn sweep_index(
-        &mut self,
-        journal: Option<&mut Journal>,
-        recount: &mut BTreeSet<Recount>,
-        (table, field, kind): (&[u8], &[u8], u8),
-        records: &BTreeMap<u64, BTreeSet<Vec<u8>>>,
-    ) {
-        let path: [&[u8]; 4] = [table, &[keys::INDEXES], field, &[kind]];
-        let swept: RidList = records.keys().copied().collect();
-        // Per key, the records its entry must hold.
-        let mut wanted: BTreeMap<&[u8], RidList> = BTreeMap::new();
-        for (id, keys) in records {
-            for key in keys {
-                wanted.entry(key).or_default().insert(*id);
-            }
-        }
-        // The entries to write (`None`: removed), by key.
-        let mut changed: BTreeMap<Vec<u8>, Option<OwnedNode>> = BTreeMap::new();
-        for entry in self.node(&path).map_or(&[][..], |n| &n.children) {
-            let want = wanted.remove(entry.segment.as_slice());
-            let Some(list) = plain_entry(entry) else {
-                continue;
-            };
-            let leaving = list
-                .and(&swept)
-                .and_not(want.as_ref().unwrap_or(&RidList::new()));
-            let joining = want.map_or_else(RidList::new, |w| w.and_not(&list));
-            if leaving.is_empty() && joining.is_empty() {
-                continue;
-            }
-            let kept = list.and_not(&leaving).or(&joining);
-            let replacement = (!kept.is_empty()).then(|| kept.to_node(entry.segment.clone()));
-            changed.insert(entry.segment.clone(), replacement);
-        }
-        // Only missing keys remain in `wanted`.
-        for (key, ids) in wanted {
-            changed.insert(key.to_vec(), Some(ids.to_node(key.to_vec())));
-        }
-        if changed.is_empty() {
-            return;
-        }
-        if let Some(journal) = journal {
-            let base: Vec<Vec<u8>> = path.iter().map(|s| s.to_vec()).collect();
-            if self.node(&path).is_none() {
-                journal.save_node(&self.root, base.clone());
-            }
-            for key in changed.keys() {
-                let mut entry = base.clone();
-                entry.push(key.clone());
-                journal.save_node(&self.root, entry);
-            }
-        }
-        // Move untouched postings into the merged list after journaling
-        // the replacements, so even a large unchanged posting stays intact.
-        let old_len = self.node(&path).map_or(0, |n| n.children.len());
-        let mut entries = Vec::with_capacity(old_len + changed.len());
-        let old = self
-            .root
-            .at_mut(&path)
-            .map(|n| std::mem::take(&mut n.children))
-            .unwrap_or_default();
-        let mut changes = changed.into_iter().peekable();
-        for entry in old {
-            while let Some((_, replacement)) = changes.next_if(|(key, _)| *key < entry.segment) {
-                entries.extend(replacement);
-            }
-            match changes.next_if(|(key, _)| *key == entry.segment) {
-                Some((_, replacement)) => entries.extend(replacement),
-                None => entries.push(entry),
-            }
-        }
-        entries.extend(changes.filter_map(|(_, replacement)| replacement));
-        if entries.is_empty() {
-            self.root.remove(&path);
-        } else {
-            self.root.put(&path, OwnedNode::list(vec![kind], entries));
-        }
-        recount.insert((table.to_vec(), field.to_vec(), kind, counts_key(kind)));
-    }
-
-    /// Remove `id` from the index keys only in `before` and add it to those
-    /// only in `after`. Returns whether the index changed (its counts are
-    /// then due, [`Store::recount_index`]).
-    fn move_record(
-        &mut self,
-        table: &[u8],
-        field: &[u8],
-        index: u8,
-        id: u64,
-        before: &BTreeSet<Vec<u8>>,
-        after: &BTreeSet<Vec<u8>>,
-    ) -> bool {
-        if before == after {
-            return false;
-        }
-        let path: [&[u8]; 4] = [table, &[keys::INDEXES], field, &[index]];
-        let node = self.root.ensure(&path);
-        for key in before.difference(after) {
-            let Some(entry) = node.child_mut(key) else {
-                continue;
-            };
-            let mut records = RidList::from_owned(entry).unwrap_or_default();
-            records = records.and_not(&[id].into_iter().collect());
-            if records.is_empty() {
-                node.remove(&[key]);
-            } else {
-                entry.children = records.entries();
-            }
-        }
-        for key in after.difference(before) {
-            let entry = node.ensure(&[key]);
-            let mut records = RidList::from_owned(entry).unwrap_or_default();
-            records.insert(id);
-            entry.children = records.entries();
-        }
-        if node.children.is_empty() {
-            self.root.remove(&path);
-        }
-        true
-    }
-
-    /// Count an index's entries and distinct keys into its counts leaf
-    /// (write-path.md 5.5; FileMaker Server's own counts drift, so these
-    /// are recomputed, once per commit).
-    fn recount_index(&mut self, table: &[u8], field: &[u8], index: u8, counts: u8) {
-        // A counts node of another shape than the 16-byte leaf this writes
-        // is FileMaker's or unknown: it is left as it is, not replaced.
-        if self
-            .node(&[table, &[keys::INDEXES], field, &[counts]])
-            .is_some_and(|node| {
-                node.value.as_ref().is_none_or(|v| v.len() != 16) || !node.children.is_empty()
-            })
-        {
-            warn!(
-                "{}: the counts of index {index} of field {field:02x?} in table {table:02x?} \
-                 have an unknown shape and are left as they are",
-                self.name
-            );
-            return;
-        }
-        let (entries, distinct) = self
-            .node(&[table, &[keys::INDEXES], field, &[index]])
-            .map_or((0, 0), |node| {
-                let entries: usize = node
-                    .children
-                    .iter()
-                    .map(|k| RidList::from_owned(k).map_or(0, |r| r.len()))
-                    .sum();
-                (entries, node.children.len())
-            });
-        let mut value = (entries as u64).to_be_bytes().to_vec();
-        value.extend((distinct as u64).to_be_bytes());
-        self.root.put(
-            &[table, &[keys::INDEXES], field, &[counts]],
-            OwnedNode::leaf(Vec::new(), value),
-        );
+        crate::engine::records::check_index(&self.tree_view(), &self.derived, &id.0, &id.1, id.2)
+            .expect("the file engine's tree never fails a read")
     }
 }
 
@@ -4312,7 +3679,7 @@ impl om_data::rules::ContainerReader for LibraryContainers {
 /// list of record-id runs written as [`RidList::entries`] writes them
 /// (FileMaker Server's form, write-path.md 5.3): no value of its own, each
 /// run a leaf. `None` if re-encoding would discard the stored shape.
-fn plain_entry(entry: &OwnedNode) -> Option<RidList> {
+pub(crate) fn plain_entry(entry: &OwnedNode) -> Option<RidList> {
     if entry.value.is_some() {
         return None;
     }
@@ -4329,7 +3696,7 @@ fn plain_entry(entry: &OwnedNode) -> Option<RidList> {
 
 /// The library member a container field's value names (containers.md
 /// 1.4, [`containers::reference`]).
-fn member_key(value: &OwnedNode) -> Option<Vec<u8>> {
+pub(crate) fn member_key(value: &OwnedNode) -> Option<Vec<u8>> {
     containers::reference(&cell_text(value)?)
 }
 
@@ -4492,6 +3859,52 @@ pub(crate) mod tests {
         assert_eq!(cause, ReadOnlyCause::Unchecked);
         assert!(why.contains("not the file it loaded"), "{why}");
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A record replaced in a table of N records, as a transaction's write
+    /// replaces it (`Store::write_in`), is swapped where it stands: no other
+    /// record moves. A record put between two others moves those after it,
+    /// as the count shows.
+    #[test]
+    fn a_record_replaced_moves_no_other_record() {
+        let table = uint_segment(0x8001);
+        let mut root = OwnedNode::default();
+        for id in (2..=2_000u64).step_by(2) {
+            root.put(
+                &[&table, &[keys::RECORDS], &serial::encode(id)],
+                OwnedNode::list(Vec::new(), vec![OwnedNode::leaf(vec![1], b"a".to_vec())]),
+            );
+        }
+        let mut store = store_of(root);
+        let mut journal = store.begin_commit();
+        let moved = |store: &mut Store, journal: &mut Journal, id: u64| {
+            SIBLINGS_MOVED.with(|moved| moved.set(0));
+            let path = vec![table.clone(), vec![keys::RECORDS], serial::encode(id)];
+            let record = OwnedNode::list(Vec::new(), vec![OwnedNode::leaf(vec![1], b"b".to_vec())]);
+            store
+                .write_in(journal, &path, Some(record), Writing::default())
+                .unwrap()
+                .unwrap();
+            SIBLINGS_MOVED.with(std::cell::Cell::get)
+        };
+        assert_eq!(moved(&mut store, &mut journal, 1_000), 0);
+        assert_eq!(moved(&mut store, &mut journal, 1_001), 500);
+        let path: [&[u8]; 3] = [&table, &[keys::RECORDS], &serial::encode(1_000)];
+        assert_eq!(
+            store
+                .node(&path)
+                .and_then(|r| r.child(&[1]))
+                .and_then(|c| c.value.clone()),
+            Some(b"b".to_vec())
+        );
+        store.roll_back(journal);
+        assert_eq!(
+            store
+                .node(&path)
+                .and_then(|r| r.child(&[1]))
+                .and_then(|c| c.value.clone()),
+            Some(b"a".to_vec())
+        );
     }
 
     /// A store holding `root`, with nothing unsaved and no lock.
@@ -4891,6 +4304,7 @@ pub(crate) mod tests {
     /// has a cell, and the others read as empty.
     #[test]
     fn repetitions_of_the_largest_field_ids() {
+        use crate::derived::field_texts;
         let text = |id: u64, value: &str| om_scripts::text_node(&uint_segment(id), value);
         let largest = u64::MAX / 256;
         let record = OwnedNode::list(

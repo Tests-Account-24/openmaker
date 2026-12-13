@@ -78,17 +78,20 @@ pub struct BinaryData {
 impl BinaryData {
     /// Read an op88 payload (spec 2, 3.1). The directory must list streams
     /// that are present with the declared sizes, and the MD5 must be the
-    /// one of the streams (2.2); FileMaker Server checks neither.
+    /// one of the streams (2.2); FileMaker Server checks neither. Hosts read
+    /// one within the memory they reserved ([`Self::parse_within`]).
+    #[cfg(test)]
     pub fn parse(payload: &[u8]) -> Result<Self, String> {
         Self::parse_within(payload, tree_limit(payload.len()))
             .unwrap_or_else(|| Err(Self::TOO_LARGE.to_string()))
     }
 
-    /// Why [`BinaryData::parse`] refuses a payload whose tree would pass
-    /// [`tree_limit`].
+    /// Why a payload whose tree would pass [`tree_limit`] is refused.
     pub(crate) const TOO_LARGE: &'static str = "binary data takes too much memory for its size";
 
-    /// [`BinaryData::parse`], its tree read within `limit` bytes of memory:
+    /// Read an op88 payload (spec 2, 3.1), checked as FileMaker Server does
+    /// not (the directory against the streams, the MD5 of the streams, 2.2),
+    /// its tree read within `limit` bytes of memory:
     /// the memory a host reserved for it ([`tree_limit`] at most). `None`
     /// when the tree would take more, so that the host can tell its own
     /// limit from data that is not binary data.
@@ -683,7 +686,7 @@ pub fn reference_count(member: &OwnedNode) -> u32 {
 }
 
 /// [`reference_count`] of `member` in the library `library` reads.
-fn reference_count_at(library: &dyn Reads, member: &[u8]) -> Result<u32, ReadError> {
+pub(crate) fn reference_count_at(library: &dyn Reads, member: &[u8]) -> Result<u32, ReadError> {
     let value = library
         .value(&[&[keys::MEMBERS], member, &[keys::REF_COUNT]])?
         .flatten();

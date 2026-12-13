@@ -1587,6 +1587,27 @@ fn answer(
     }
 }
 
+/// [`Request::CalcData`] for window `window` while a script runs on this
+/// thread, served between its steps (`WorkerHost::pump`): what would scan
+/// a whole table is not read but listed as deferred, for the window to ask
+/// again once the script yields (`DataProvider::calc_data_without_scans`,
+/// #1245). The rest of the request is answered as [`handle_in`] answers it.
+pub(crate) fn calc_data_between_steps(
+    provider: &mut dyn DataProvider,
+    window: u32,
+    needs: Vec<CalcNeed>,
+    cancel: &om_data::host::CalcCancel,
+) -> Reply {
+    let result = contain(provider, |p| {
+        p.use_window(window);
+        p.calc_data_without_scans(&needs, cancel)
+    });
+    Reply::CalcData {
+        needs,
+        result: Box::new(result),
+    }
+}
+
 /// Run a provider call, turning a panic into a [`DataError`]. An error
 /// after the connection was lost says so ([`DataError::lost`]).
 pub(crate) fn contain<T>(

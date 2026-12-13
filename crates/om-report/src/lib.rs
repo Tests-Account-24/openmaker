@@ -91,10 +91,10 @@ pub struct PortalRowContext {
 }
 
 /// What a report shows of its objects for a record: the text of a text,
-/// button or field object, the data of a container field, and the
-/// conditional formats that hold for it. A closure gives text only: its
-/// container fields print as their text, and an object with conditional
-/// formatting is refused rather than printed unformatted.
+/// button or field object, the data of a container field, whether an
+/// object is hidden and the conditional formats that hold for it. A
+/// closure gives text only. It refuses hide conditions and conditional
+/// formatting and prints container fields as their text.
 pub trait ReportContent {
     fn text(
         &mut self,
@@ -113,6 +113,18 @@ pub trait ReportContent {
         Ok(None)
     }
 
+    /// Called only for an active Hide object when calculation. A source
+    /// that cannot decide must refuse before the object enters the page.
+    fn hidden(
+        &mut self,
+        _object: &LayoutObject,
+        _context: ContentContext,
+    ) -> Result<bool, ReportError> {
+        Err(ReportError::unsupported(
+            "This report source cannot evaluate hide conditions",
+        ))
+    }
+
     /// The conditional formats of `object` whose condition holds for the
     /// record and page, as indexes into `calcs.conditions` in stored order;
     /// `None` when this source does not evaluate them.
@@ -125,7 +137,8 @@ pub trait ReportContent {
     }
 
     /// The related records `portal` shows for the record in `context`, in
-    /// the relationship's order; `None` when this source does not read
+    /// display order, before applying the initial row and visible row count.
+    /// `None` when this source does not read
     /// them. A pending read is an error, as for text.
     fn portal_records(
         &mut self,

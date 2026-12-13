@@ -6645,3 +6645,32 @@ fn find_mode_takes_criteria_in_the_layouts_own_and_portal_fields() {
     common::wait_for_value(&mut app, "Write tests");
     assert_eq!(common::record_number(&app), "1");
 }
+
+#[test]
+fn insert_text_select_commits_to_the_related_occurrence_of_the_same_table() {
+    let mut insert = ScriptStep::new(61);
+    insert.set_field_spec(0, Some(field_spec(OTHER_TASKS, NAME, 0)));
+    insert.set_text(1, Some("Updated"));
+    insert.set_flag(flag::SELECT_ALL, true);
+    let script = fixture::script(
+        1,
+        "Insert related text",
+        vec![
+            fixture::go_to_record(1),
+            insert,
+            without_dialog(75),
+            show("\"Commit result \" & Get ( LastError )"),
+        ],
+    );
+    let host = host_note_tasks("insert-related-text", &[script], add_other_tasks);
+    let before = stored(&host, TABLE, &[(NAME, 1)]);
+    assert_eq!(before.len(), 2);
+    assert_ne!(before[0].1, before[1].1);
+    let mut app = open(&host);
+    expect(&mut app, "Insert related text", "Commit result 0");
+    let after = stored(&host, TABLE, &[(NAME, 1)]);
+    assert_eq!(
+        after,
+        vec![before[0].clone(), (before[1].0, vec!["Updated".into()])]
+    );
+}

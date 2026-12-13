@@ -83,19 +83,19 @@ impl Options {
         self.pages.validate()
     }
 
-    pub fn restored(bytes: &[u8], current_record: bool) -> Result<Self, ReportError> {
-        let common = common_chunk(bytes)?;
+    pub fn restored(bytes: &[u8], current_record: bool) -> Result<(Self, bool), ReportError> {
+        let (common, native) = PrintRecord::Settings.read(bytes)?;
         if common.len() != 11 {
             return Err(ReportError::unsupported("Invalid common print settings"));
         }
         let word = |n| u16::from_be_bytes([common[n], common[n + 1]]);
-        // script-steps.md 11.6: no decoding of PrNm or platform records.
-        // The last word is observed as 1, but its other values are unknown.
+        // The final Comm word can also be 0 when a macOS ticket follows
+        // (script-steps.md 11.6). Only offer that value for review.
         if word(0) != 0
             || !matches!(word(2), 0 | 1)
             || !matches!(word(4), 9999 | 65535)
             || common[8] != 1
-            || word(9) != 1
+            || !(word(9) == 1 || (native && word(9) == 0))
         {
             return Err(ReportError::unsupported(
                 "Restored Print page ranges, numbering offsets and undecoded common options are unsupported",
@@ -107,34 +107,67 @@ impl Options {
             ..Default::default()
         };
         options.validate()?;
-        Ok(options)
+        Ok((options, native))
     }
 }
 
-/// A restored Print request may contain only the evidenced common chunk.
-/// Opaque records stay in the script codec, but cannot be silently discarded.
-pub(crate) fn common_chunk(bytes: &[u8]) -> Result<&[u8], ReportError> {
-    if bytes.len() > 1024 * 1024 {
-        return Err(ReportError::unsupported("Print record exceeds 1 MiB"));
-    }
-    let mut rest = bytes;
-    let mut common = None;
-    while !rest.is_empty() {
-        let header = rest
-            .get(..8)
-            .ok_or_else(|| ReportError::unsupported("Truncated print chunk header"))?;
-        let len = u32::from_be_bytes(header[4..8].try_into().unwrap()) as usize;
-        let payload = rest
-            .get(8..)
-            .and_then(|r| r.get(..len))
-            .ok_or_else(|| ReportError::unsupported("Truncated print chunk"))?;
-        if &header[..4] != b"Comm" || common.is_some() {
-            return Err(ReportError::unsupported("Restored printer names, driver options and unknown/duplicate print chunks are unsupported"));
+pub(crate) enum PrintRecord {
+    Settings,
+    Paper,
+}
+
+impl PrintRecord {
+    /// Return the common settings and whether the user must explicitly
+    /// choose portable settings. Never hand the native payload to a driver.
+    pub fn read(self, bytes: &[u8]) -> Result<(&[u8], bool), ReportError> {
+        if bytes.len() > 1024 * 1024 {
+            return Err(ReportError::unsupported("Print record exceeds 1 MiB"));
         }
-        common = Some(payload);
-        rest = &rest[8 + len..];
+        let mut rest = bytes;
+        let common = print_chunk(&mut rest, b"Comm")?;
+        if rest.is_empty() {
+            return Ok((common, false));
+        }
+        // Only the unnamed-printer form of 11.6. The XML ticket is
+        // opaque. Its presence always requires an interactive choice.
+        let ticket = print_chunk(&mut rest, b"M_PM")?;
+        if !ticket.starts_with(b"<?xml ") || !ticket.trim_ascii_end().ends_with(b"</plist>") {
+            return Err(ReportError::unsupported(
+                "Unsupported saved printer or print settings",
+            ));
+        }
+        let copies = match self {
+            Self::Settings => 1,
+            Self::Paper => 2,
+        };
+        for _ in 0..copies {
+            if rest.is_empty() {
+                break;
+            }
+            if print_chunk(&mut rest, b"MMod")? != common {
+                return Err(ReportError::unsupported(
+                    "Unsupported or conflicting native print settings",
+                ));
+            }
+        }
+        if !rest.is_empty() {
+            return Err(ReportError::unsupported("Unexpected extra print settings"));
+        }
+        Ok((common, true))
     }
-    common.ok_or_else(|| ReportError::unsupported("Print record has no common settings"))
+}
+
+fn print_chunk<'a>(bytes: &mut &'a [u8], tag: &[u8; 4]) -> Result<&'a [u8], ReportError> {
+    let truncated = || ReportError::unsupported("Truncated print chunk");
+    let rest = bytes.strip_prefix(tag).ok_or_else(|| {
+        ReportError::unsupported("Unsupported saved printer or unexpected print chunk")
+    })?;
+    let (length, rest) = rest.split_first_chunk().ok_or_else(truncated)?;
+    let (payload, rest) = rest
+        .split_at_checked(u32::from_be_bytes(*length) as usize)
+        .ok_or_else(truncated)?;
+    *bytes = rest;
+    Ok(payload)
 }
 
 /// The bytes of a step's stored print record (`87`, `88`), with its
@@ -243,12 +276,13 @@ pub(crate) fn with_print_style(
 pub(crate) struct Dialog {
     pub options: Options,
     pub printers: Vec<String>,
+    use_defaults: Option<bool>,
     all_pages: bool,
     from: String,
     to: String,
 }
 impl Dialog {
-    pub fn new(options: Options, printers: Vec<String>) -> Self {
+    pub fn new(options: Options, printers: Vec<String>, native: bool) -> Self {
         let (all_pages, from, to) = match options.pages {
             PageRange::All => (true, 1, 1),
             PageRange::Range { from, to } => (false, from, to),
@@ -256,6 +290,7 @@ impl Dialog {
         Self {
             options,
             printers,
+            use_defaults: native.then_some(false),
             all_pages,
             from: from.to_string(),
             to: to.to_string(),
@@ -327,12 +362,24 @@ pub(crate) fn dialog(ui: &mut egui::Ui, dialog: &mut Dialog) -> Option<crate::sc
     });
     ui.label("Inclusive physical pages of the complete report, at 100%.");
     ui.label("The range must fit the report generated after record commit.");
-    ui.label("Driver finishing options use the queue defaults.");
+    // Return toggles a focused checkbox. That same key must never submit.
+    let toggled = if let Some(accepted) = &mut dialog.use_defaults {
+        ui.label("OpenMaker can’t restore this script’s macOS printer settings.");
+        ui.checkbox(
+            accepted,
+            "Keep the choices above and use printer defaults for other settings",
+        )
+        .changed()
+    } else {
+        ui.label("Driver finishing options use the queue defaults.");
+        false
+    };
     let accepted = dialog.accepted_options();
     if let Err(error) = &accepted {
         ui.colored_label(ui.visuals().error_fg_color, &error.message);
     }
     ui.label("Cancel stops before submission. Manage queued jobs in your OS print queue.");
+    let ready = accepted.is_ok() && dialog.use_defaults != Some(false) && !toggled;
     let mut answer = None;
     ui.horizontal(|ui| {
         if widgets::dialog_button(ui, "Cancel", false, true).clicked()
@@ -340,8 +387,9 @@ pub(crate) fn dialog(ui: &mut egui::Ui, dialog: &mut Dialog) -> Option<crate::sc
         {
             answer = Some(Answer::Print(None));
         }
-        if (widgets::dialog_button(ui, "Print", true, accepted.is_ok()).clicked()
+        if (widgets::dialog_button(ui, "Print", true, ready).clicked()
             || ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            && ready
             && answer.is_none()
         {
             if let Ok(options) = accepted {
@@ -519,9 +567,35 @@ pub(crate) mod tests {
         }
     }
     pub const COMMON: &[u8] = b"Comm\x00\x00\x00\x0b\x00\x00\x00\x01\xff\xff\x00\x02\x01\x00\x01";
+    /// Common words from the unnamed-printer step in script-steps.md
+    /// 11.6. Replace the machine-specific ticket with a synthetic plist.
+    pub fn mac_print_step() -> om_data::ScriptStep {
+        let mut step = om_data::ScriptStep::new(43);
+        step.flags = om_data::flag::RESTORE;
+        step.value = 2;
+        let settings = b"Comm\0\0\0\x0b\0\0\0\x01\x27\x0f\0\x01\x01\0\0";
+        let paper = &crate::page_setup::tests::A4[..37];
+        for (key, common) in [(0x87, paper), (0x88, settings.as_slice())] {
+            let mut bytes = common.to_vec();
+            let xml = br#"<?xml version="1.0"?><plist><dict/></plist>"#;
+            bytes.extend_from_slice(b"M_PM");
+            bytes.extend_from_slice(&(xml.len() as u32).to_be_bytes());
+            bytes.extend_from_slice(xml);
+            if key == 0x87 {
+                for _ in 0..2 {
+                    bytes.extend_from_slice(b"MMod");
+                    bytes.extend_from_slice(&common[4..]);
+                }
+            }
+            step.set_data_leaf(key, Some(om_data::scripts::bytes_node(&[key], &bytes)));
+        }
+        step
+    }
+
     #[test]
     fn print_common_options_and_cups_arguments_are_literal_and_bounded() {
-        let mut options = Options::restored(COMMON, true).unwrap();
+        let (mut options, native) = Options::restored(COMMON, true).unwrap();
+        assert!(!native);
         assert_eq!(options.copies, 2);
         assert!(options.current_record);
         let mut opaque = COMMON.to_vec();

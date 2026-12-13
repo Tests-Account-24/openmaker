@@ -581,6 +581,55 @@ fn calculation_data_reports_a_refused_download() {
     assert_eq!(failures(&data), [(TABLE, REFUSED)]);
 }
 
+/// A read without scans (#1245) whose only other need is a refused table
+/// still answers: its deferred set as deferred and the table's failure,
+/// not an error that would fail the deferred set as well.
+#[test]
+fn a_read_without_scans_keeps_its_deferral_beside_a_refused_download() {
+    use om_data::host::{CalcCancel, CalcNeed};
+    const REFUSED: &str = "Server record download failed (lock error 0x00c8).";
+    const OTHER_NOTES: u64 = 0xd0_0042;
+    let file = file_with("refused-beside-deferred", &[], |root| {
+        root.put(
+            &[
+                &uint_segment(fixture::NOTES),
+                &[5],
+                &serial::encode(1),
+                &uint_segment(fixture::BODY),
+            ],
+            text_node(&[], "Write tests"),
+        );
+        fixture::add_occurrence(root, OTHER_NOTES, "Other notes", fixture::NOTES);
+        fixture::add_relationship(
+            root,
+            42,
+            (fixture::NOTES_OCCURRENCE, fixture::BODY),
+            1,
+            (OTHER_NOTES, fixture::BODY),
+        );
+    });
+    let tasks = uint_segment(TABLE);
+    let (port, ca_pem) = host_with(&file.0, None, |server| {
+        server.refusing_downloads(&[&tasks, &[0x05]])
+    });
+    let mut provider = open(port, &ca_pem);
+    let scanned = CalcNeed::RelatedIds {
+        from: fixture::NOTES_OCCURRENCE,
+        record: 1,
+        to: OTHER_NOTES,
+    };
+    let refused = CalcNeed::Record {
+        table: TABLE,
+        record: 1,
+    };
+    let data = provider
+        .calc_data_without_scans(&[scanned.clone(), refused.clone()], &CalcCancel::default())
+        .expect("the deferral, not the refusal");
+    assert_eq!(data.deferred, std::slice::from_ref(&scanned));
+    assert!(!data.has(&scanned) && !data.has(&refused));
+    assert_eq!(failures(&data), [(TABLE, REFUSED)]);
+}
+
 /// Why an answer leaves out each table's needs.
 fn failures(data: &om_data::host::CalcData) -> Vec<(u64, &str)> {
     data.failures

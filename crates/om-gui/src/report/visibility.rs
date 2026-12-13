@@ -1,0 +1,81 @@
+//! Hide object when in a printed part (layout-model.md 5.5.2). Both
+//! report hosts use FileHost so a fallback answer can be distinguished
+//! from a real FileMaker result, including a '?' that hides the object.
+
+use om_data::calc::eval::{display, evaluate, CalcHost, Context};
+use om_data::calc::Value;
+use om_data::formula::{Expr, Field};
+use om_data::host::{layout, FileHost};
+use om_layout::{BreakField, LayoutObject, ObjectKind};
+
+use super::{field_def, group_summary, object_text, Piece, ReportError};
+
+pub(crate) fn unresolved() -> ReportError {
+    ReportError::unsupported("A report object's hide condition could not be evaluated")
+}
+
+/// The caller checks for pending and failed provider reads as well.
+pub(crate) fn hidden(
+    host: &mut FileHost<'_>,
+    object: &LayoutObject,
+    origin: u64,
+    record: u64,
+    group: Option<BreakField>,
+) -> Result<bool, ReportError> {
+    let formula = object.calcs.hide.as_ref().ok_or_else(unresolved)?;
+    let mut context = Context::record(origin, record);
+    // Do not fetch an object's content to decide whether to print it
+    // unless the calculation can actually use Self.
+    if formula.polish.may_read_self() {
+        let schema = host.file.schema;
+        let mut own = None;
+        let text = object_text(object, origin, schema, |piece| {
+            let field = match piece {
+                Piece::Literal(text) => {
+                    return layout::merge_text_checked(host, text, &context)
+                        .map_err(|_| unresolved());
+                }
+                Piece::Field(field) => field,
+            };
+            let def = field_def(schema, field, object)?;
+            let value = match group_summary(def, field, origin, group)? {
+                Some((summary, by)) => host
+                    .summary(&context, summary, by)
+                    .map_err(|_| unresolved())?,
+                None => {
+                    let expr = Expr::Field(Field::new(field.occurrence, field.field, true));
+                    let at = context.clone().with_repetition(field.repetition);
+                    let result = evaluate(&expr, host, &at);
+                    if result.pending_execution || result.error.is_some() {
+                        return Err(unresolved());
+                    }
+                    result.value
+                }
+            };
+            if value.is_invalid() {
+                return Err(unresolved());
+            }
+            if object.kind() == ObjectKind::Field {
+                own = Some(value);
+                return Ok(String::new());
+            }
+            Ok(crate::document::data_format::display(
+                &display(&value, host),
+                def.value_type,
+                object.data_format.as_ref(),
+                &host.file.cx(),
+            )
+            .into_owned())
+        })?;
+        context = context.with_self(own.unwrap_or_else(|| Value::text(text)));
+    }
+    host.layout_object = object
+        .uuid
+        .as_ref()
+        .map(om_data::host::layout_objects::uuid_text);
+    let hidden = layout::holds(host, formula, &context);
+    if host.read_provenance().unknown {
+        return Err(unresolved());
+    }
+    Ok(hidden)
+}

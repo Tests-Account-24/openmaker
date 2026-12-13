@@ -260,7 +260,25 @@ impl Check {
                  them as they were"
             );
         }
-        marks_hold(store, "by its end");
+        if store.derived().counts() != self.start.counts() {
+            assert!(
+                journal
+                    .kept_schema()
+                    .is_some_and(|kept| kept.counts() == self.start.counts()),
+                "an operation changed the indexes' kept counts, and its journal does not keep \
+                 them as they were"
+            );
+        }
+        // A change with a refused write is taken back by its save, part
+        // way as it may be (a read that failed between two of a record's
+        // index moves): what it left is not compared, the roll-back is
+        // (`Settled::after_roll_back`). A commit is never withdrawn unsaved
+        // once a write of it was refused (`Transaction::past_first_write`);
+        // a change kept without a save is compared after it all the same
+        // (`Settled::after_stored`).
+        if !journal.is_refused() {
+            marks_hold(store, "by its end");
+        }
         bases_have_tables(store, "by its end");
         if self.tree {
             derived_agrees(store);
@@ -303,16 +321,50 @@ impl Settled {
                 id.0, id.1, id.2
             );
         }
+        // The counts likewise.
+        let mut expected = self.start.counts().clone();
+        expected
+            .retain(|(table, field, _), _| !dropped.iter().any(|(t, f)| t == table && f == field));
+        if let Some(id) = expected
+            .keys()
+            .chain(store.derived().counts().keys())
+            .find(|id| expected.get(*id) != store.derived().counts().get(*id))
+        {
+            panic!(
+                "a roll-back left the kept counts of table {:02x?} field {:02x?} index {} other \
+                 than the operation found them",
+                id.0, id.1, id.2
+            );
+        }
         marks_hold(store, "after a roll-back");
         bases_have_tables(store, "after a roll-back");
     }
 
-    /// The operation's change was stored, with what its save wrote last
-    /// (a commit's record ids, its sweeps, its counts): every mark that an
-    /// index agrees holds, and every basis is of a table the tree holds.
+    /// The operation's change was stored, or kept without a save (an
+    /// operation that saves nothing, a commit withdrawn before its first
+    /// write): every mark that an index agrees holds, and every basis is of
+    /// a table the tree holds. A commit's record ids, sweeps and counts are
+    /// the end of its operation (`engine::records`), compared by its end.
     pub(crate) fn after_stored(&self, store: &Store) {
         marks_hold(store, "after its save");
         bases_have_tables(store, "after its save");
+    }
+}
+
+/// Every index's counts `store` keeps are what its tree holds: the records
+/// of the index's entries together and its entries, counted again
+/// (`records::walked_counts`), as a commit writes them into the counts leaf.
+fn counts_hold(store: &Store, when: &str) {
+    let view = store.tree_view();
+    for ((table, field, kind), counts) in store.derived().counts() {
+        let path: [&[u8]; 4] = [table, &[0x01], field, &[*kind]];
+        let counted = super::records::walked_counts(&view, &path)
+            .expect("the file engine's tree never fails a read");
+        assert_eq!(
+            counted, *counts,
+            "the kept counts of index {kind} of table {table:02x?} field {field:02x?} are not \
+             what it holds {when}"
+        );
     }
 }
 
@@ -338,8 +390,10 @@ fn first_different_basis(a: &Bases, b: &Bases) -> Option<Vec<u8>> {
 }
 
 /// Every verified-index mark of `store` that an index agrees with its
-/// records holds for its tree: a mark may be missing, never wrong.
+/// records holds for its tree, and so does every index's kept counts
+/// ([`counts_hold`]): a mark or a count may be missing, never wrong.
 fn marks_hold(store: &Store, when: &str) {
+    counts_hold(store, when);
     for (id, agrees) in store.derived().marks() {
         if *agrees {
             assert!(
@@ -548,16 +602,24 @@ mod tests {
     /// of #785, round 2).
     #[test]
     fn a_change_after_a_store_helper_returned_is_caught() {
-        let table: &[u8] = &[0x80, 0x01];
         for second_helper in [false, true] {
             let mut store = crate::store::tests::store_of(OwnedNode::default());
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::engine::written(&mut store, |tx| {
-                    tx.drop_emptied_library(table);
+                    // A store helper (`Store::recover`, the deferred work a
+                    // file is opened with), which finds none here.
+                    let helper = |tx: &mut crate::engine::Transaction<'_>| {
+                        let recovered = tx.recover(
+                            &mut || unreachable!("no stored value to recompute"),
+                            &mut || [0; 16],
+                        );
+                        assert!(matches!(recovered, Ok(false)));
+                    };
+                    helper(tx);
                     // Not through the transaction: unrecorded.
                     assert!(tx.store.put_subtree(&path(&[&[0x0e]]), leaf(b"unrecorded")));
                     if second_helper {
-                        tx.drop_emptied_library(table);
+                        helper(tx);
                     }
                     tx.put(path(&[&[0x0f]]), leaf(b"recorded")).unwrap();
                 })

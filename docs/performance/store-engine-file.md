@@ -287,6 +287,66 @@ of the tree after it, which hashes every page once more.
   tree, after a cold and a warm walk; interleaved, load 8 to 17; the file
   engine 37 ms). A warm walk of the same table takes 1.5 s.
 
+## Checking the range of each leaf a read enters
+
+Since [#1180](https://github.com/OpenMaker-Dev/openmaker/issues/1180) a cursor
+compares each leaf it enters with the separators around it at every level
+(docs/server-storage-format.md 2.6): at most two key comparisons a level for
+each leaf entered, none while it stays in one. Measured on the 1,000,000-record
+file of "Hosting on the store engine" (655.8 MB, Name's and Creator's indexes
+stored; imported: 11,200,625 nodes, 59,583 leaves and 334 index pages, four
+levels), `paged_measurement` `reads` with a 1 GiB cache, release builds of the
+same code with the check and with it taken out. Key comparisons were counted by
+a thread-local counter in `Pages::cmp_stored`, `Pages::cmp_known` and the
+check's comparison decided by the pages' own bytes (a measurement-only patch,
+as for [#767](https://github.com/OpenMaker-Dev/openmaker/issues/767)), in
+builds apart from the timed ones; the timed runs alternated
+the two builds, one process at a time, three rounds, load 5.6 to 5.9:
+
+| | Without the check | With it |
+|---|---:|---:|
+| Key comparisons, 1,000,000 records listed (`View::children`) | 14,958,373 | 15,201,214 (+242,841, 1.6%) |
+| Key comparisons, a walk of the table (9,000,001 nodes, `View::walk` through `walk_page`) | 1,047,886 | 1,467,579 (+419,693) |
+| 1,000,000 records listed | 957, 890, 868 ms | 884, 947, 889 ms |
+| The walk, warm | 1,478, 1,468, 1,503 ms | 1,569, 1,539, 1,528 ms |
+| The walk, first pass | 4,424, 4,333, 4,402 ms | 4,294, 4,389, 4,495 ms |
+
+The listing enters each of the table's leaves once and compares about five
+separators for each (three index levels, fewer at the first and last child of
+a page); its time does not move beyond the runs' spread. The walk in pages
+seeks each page of 256 nodes anew, and checks the leaf each page lands in as
+well as each leaf it steps into: a warm walk took about 4% longer, more than
+the spread of these runs; its first pass, which reads and checks every page,
+did not move beyond it.
+
+That file's keys are short. Where a leaf's first or last key is longer than
+1,024 bytes and begins as the separator beside it does, the bytes the two
+pages hold do not decide the comparison, and the check reads overflow pages
+that the seek itself does not (docs/server-storage-format.md 2.6). Measured in
+the review of the change, by a test that was not kept: trees the writer built
+in memory (`MemStore`, so the times are comparisons and page lookups, no
+I/O), one key read from the root (`Tree::range` from the key to the key, its
+first item), 2,000 keys drawn, in the last row each of the 10,000 short ones;
+release builds of the code before the check and with it, run in turn, one
+process at a time, three or four each, load under 8:
+
+| Tree | Levels | Pages read per key, before -> with the check | Of them overflow pages | Time per key |
+|---|---:|---:|---:|---:|
+| 40,000 keys of a 4,200-byte first segment, loaded in order | 4 | 21.53 -> 32.64 | 18.53 -> 29.64 | 56-61 us -> 103-110 us |
+| The same, loaded in random order | 5 | 23.04 -> 36.80 | 19.04 -> 32.80 | 60-62 us -> 119-130 us |
+| 12,000 keys of a 20,000-byte first segment | 4 | 36.69 -> 57.78 | 33.69 -> 54.78 | 219-226 us -> 390-424 us |
+| 4,000 keys of a 60,000-byte first segment | 4 | 64.26 -> 101.56 | 61.26 -> 98.56 | 570-585 us -> 1,002-1,144 us |
+| 250 groups of 20 keys of a 4,200-byte first segment and 40 short keys; the short keys read | 4 | 3.00 -> 6.83 | 0 -> 3.83 | 0.79-0.81 us -> 15.1-15.9 us |
+
+Among keys that all begin alike a seek already reads overflow pages to compare
+them, and the check adds 60% to 72% more. In the last tree the key
+sought differs from every separator within the bytes the pages hold, so the
+seek reads none, and the check reads those of the leaf's first and last keys
+and of the separators around them. A lookup (`Tree::get`) descends without a
+cursor and read the same pages in both builds. The cost is bounded, at most
+two comparisons a level for each leaf entered, and is not avoided yet
+([#1237](https://github.com/OpenMaker-Dev/openmaker/issues/1237)).
+
 ## Hosting on the store engine
 
 The server binary hosting one file on each engine (`--engine file` and

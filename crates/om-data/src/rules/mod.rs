@@ -2577,7 +2577,7 @@ impl RecordPlan {
                     ));
                 }
                 let usage = if auto_calculation {
-                    FormulaUse::Options
+                    FormulaUse::AutoEntry
                 } else if field.data_type == DataType::Number {
                     FormulaUse::StoredNumber
                 } else if local && field.data_type == DataType::Text {
@@ -2844,8 +2844,7 @@ impl RecordPlan {
                         check_custom_functions(
                             &schema,
                             &e.formula.polish,
-                            true,
-                            false,
+                            FormulaUse::Options,
                             &mut BTreeSet::new(),
                         )
                         .is_ok()
@@ -3095,14 +3094,27 @@ impl RecordPlan {
                 // dependency is an unstored calculation.
                 let mut counts = None;
                 if !own || field.named_auto_entry.is_none() {
+                    let usage = if calculation {
+                        FormulaUse::RecordOnly
+                    } else if own {
+                        FormulaUse::AutoEntry
+                    } else {
+                        FormulaUse::Options
+                    };
                     check_custom_functions(
                         &schema,
                         &expression.formula.polish,
-                        !calculation,
-                        false,
+                        usage,
                         &mut BTreeSet::new(),
                     )
-                    .map_err(|reason| DataError::new(format!("Field {}: {reason}", field.name)))?;
+                    .map_err(|reason| {
+                        let message = format!("Field {}: {reason}", field.name);
+                        if matches!(usage, FormulaUse::AutoEntry) {
+                            DataError::with_code(error::UNAVAILABLE, message)
+                        } else {
+                            DataError::new(message)
+                        }
+                    })?;
                 }
                 if context_selectors(&schema, &expression.formula.polish)
                     .contains(&selector::CURRENT_TIME_UTC_MILLISECONDS)
@@ -7439,8 +7451,7 @@ impl<'a> UnstoredGraph<'a> {
         check_custom_functions(
             schema,
             &expression.formula.polish,
-            false,
-            false,
+            FormulaUse::RecordOnly,
             &mut BTreeSet::new(),
         )
         .map_err(|reason| format!("Field {}: {reason}", def.name))?;
@@ -7514,10 +7525,11 @@ struct UnstoredReads {
 fn check_custom_functions(
     schema: &CalcSchema,
     expr: &Expr,
-    option: bool,
-    design: bool,
+    usage: FormulaUse,
     seen: &mut BTreeSet<u64>,
 ) -> Result<(), String> {
+    let option = matches!(usage, FormulaUse::AutoEntry | FormulaUse::Options);
+    let design = matches!(usage, FormulaUse::Recompute);
     let mut result = Ok(());
     walk(expr, &mut |e| {
         if result.is_err() {
@@ -7540,10 +7552,12 @@ fn check_custom_functions(
                 if problem.is_some() {
                     return;
                 }
-                if matches!(inner, Expr::Field(_) | Expr::FieldRef(_))
-                    || resolves_names_at_run_time(inner)
-                {
+                if matches!(inner, Expr::Field(_) | Expr::FieldRef(_)) {
                     problem = Some("calls a custom function that reads fields.".to_owned());
+                } else if matches!(inner, Expr::GetField { .. }) {
+                    problem = Some(
+                        "calls a custom function with an unsupported GetField read.".to_owned(),
+                    );
                 } else if let Some(reason) = unsupported_rule_operation(inner, option, design) {
                     problem = Some(format!("calls a custom function: {reason}"));
                 }
@@ -7552,7 +7566,13 @@ fn check_custom_functions(
                 result = Err(problem);
                 return;
             }
-            if let Err(e) = check_custom_functions(schema, &body.body, option, design, seen) {
+            // Only a direct file variable can be supplied to auto-entry.
+            // A helper's variable map would silently read as empty.
+            if matches!(usage, FormulaUse::AutoEntry) && reads_script_variable(&body.body) {
+                result = Err("calls a custom function that reads script variables.".into());
+                return;
+            }
+            if let Err(e) = check_custom_functions(schema, &body.body, usage, seen) {
                 result = Err(e);
             }
         }
@@ -8028,8 +8048,10 @@ enum FormulaUse {
     /// A local stored Text calculation can use Evaluate with explicit
     /// triggers (auto-entry.md, "Stored Evaluate").
     LocalStoredText,
-    /// An auto-entered or validation formula can read related fields and
-    /// the operation's [`CONTEXT_SELECTORS`].
+    /// As Options, with a restricted script variable snapshot.
+    AutoEntry,
+    /// Field options can read related fields and the operation's
+    /// [`CONTEXT_SELECTORS`].
     Options,
     /// The host's recomputation can answer the Design functions.
     Recompute,
@@ -8068,7 +8090,7 @@ fn decode_rule_code(code: &[u8]) -> Result<Expr, String> {
 }
 
 fn analyze_rule(polish: Expr, context: &[u8], usage: FormulaUse) -> Result<Expression, String> {
-    let related_reads = matches!(usage, FormulaUse::Options);
+    let related_reads = matches!(usage, FormulaUse::AutoEntry | FormulaUse::Options);
     let window_reads = related_reads
         || matches!(
             (usage, &polish),
@@ -9650,6 +9672,13 @@ mod tests {
                 .unwrap();
         }
         let plan = RecordPlan::from_desktop_file_schema(&table, &tree, &schema, true).unwrap();
+        // The same helper outside the measured local case must stop a
+        // script with error 3 before it can write the record.
+        let refusal = RecordPlan::from_desktop_file_schema(&table, &tree, &schema, false)
+            .err()
+            .unwrap();
+        assert_eq!(refusal.code, Some(error::UNAVAILABLE));
+        assert!(refusal.message.contains("GetField"));
         let entry = Entry::script(false, false);
         let mut row = [
             (1, "one".into()),
@@ -11927,10 +11956,28 @@ mod tests {
             op: om_formula::Opcode::SET_VARIABLE,
             args: vec![Expr::Empty, Expr::Empty, Expr::Variable("$Target".into())],
         };
+        // A helper calling a second helper must not turn a missing input
+        // into an empty string in the saved calculation.
+        let call = |id| Expr::CustomCall {
+            tail: false,
+            function: om_formula::Key::from_id(id),
+            args: vec![],
+        };
+        for (id, body) in [(1, call(2)), (2, compound.clone())] {
+            file.add_custom_function(
+                id,
+                om_calc::eval::CustomFunction {
+                    name: format!("Helper{id}"),
+                    parameters: vec![],
+                    body,
+                },
+            );
+        }
         for (formula, local, snapshots_file_variables) in [
             (bare.clone(), true, Some(true)),
             (bare, false, None),
             (compound, true, None),
+            (call(1), true, None),
             (Expr::Variable("$Marker".into()), true, None),
             (destination_only, true, Some(false)),
         ] {

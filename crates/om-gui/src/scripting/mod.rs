@@ -677,6 +677,8 @@ pub(crate) enum Answer {
     ContainerFile(Option<ContainerFileDialog>),
     /// A web viewer command's outcome: `Err` holds the step's error code.
     WebViewer(Result<(), i32>),
+    /// Whether the target file's windows can close without losing a layout draft.
+    CloseFile(Result<(), String>),
     /// Continue a paused script from the window as the user left it.
     Resume(Box<WindowState>),
     /// Cancel a paused script (Esc while paused).
@@ -713,6 +715,13 @@ pub(crate) enum ScriptEvent {
     },
     FileOpened(Box<OpenedFile>),
     FileClosed(u64),
+    /// Check the owning file's layout drafts before the worker commits or closes it.
+    CheckCloseFile {
+        id: u64,
+        file: u64,
+    },
+    /// Release the UI's preflight hold if the approved close could not finish.
+    FileCloseRefused(u64),
     Globals {
         file: u64,
         globals: Box<Variables>,

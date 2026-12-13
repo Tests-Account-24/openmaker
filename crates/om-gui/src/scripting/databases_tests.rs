@@ -12,7 +12,7 @@ use om_data::{
     file_refs::{FileDataSource, FilePath},
     *,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{mpsc, Mutex};
 
 #[derive(Default)]
@@ -76,6 +76,10 @@ struct Server {
     pending_text: Option<String>,
     pending_panics: bool,
     pending_proposed_self: bool,
+    /// Occurrences whose related sets the index cannot narrow: a read
+    /// without scans defers them, as the hosted provider defers a
+    /// relationship that would scan its whole table (#1245).
+    unindexed: BTreeSet<u64>,
 }
 struct Provider {
     server: Arc<Mutex<Server>>,
@@ -469,6 +473,22 @@ impl DataProvider for Provider {
                 .map_err(|e| DataError::new(e.to_string()))?;
         }
         Ok(recorder.take())
+    }
+    fn calc_data_without_scans(
+        &mut self,
+        needs: &[om_data::host::CalcNeed],
+        _: &om_data::host::CalcCancel,
+    ) -> Result<CalcData, DataError> {
+        use om_data::host::CalcNeed;
+        let unindexed = self.server.lock().unwrap().unindexed.clone();
+        let (deferred, read): (Vec<CalcNeed>, Vec<CalcNeed>) =
+            needs.iter().cloned().partition(|need| {
+                matches!(need, CalcNeed::Related { to, .. } | CalcNeed::RelatedIds { to, .. }
+                    if unindexed.contains(to))
+            });
+        let mut data = self.calc_data(&read)?;
+        data.deferred = deferred;
+        Ok(data)
     }
     fn render_layout(&mut self, _: u32) -> Result<Option<RenderLayout>, DataError> {
         let pending_peer =
@@ -1499,7 +1519,28 @@ fn desktop_open_file_close_peer_leaves_caller_and_reopen_has_fresh_variables() {
         ],
         vec![var("$$mark", "\"old\""), exit("$$mark")],
     );
+    let events = std::mem::replace(&mut c.events, mpsc::channel().1);
+    let jobs = std::mem::replace(&mut c._keep_jobs, mpsc::channel().0);
+    let preflight = std::thread::spawn(move || loop {
+        let response = events
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+        if let worker::Reply::Script(ScriptEvent::CheckCloseFile { id, .. }) = response.reply {
+            jobs.send(Job {
+                epoch: response.epoch,
+                window: response.window,
+                ctx: Default::default(),
+                request: Request::Answer {
+                    prompt: id,
+                    answer: crate::scripting::Answer::CloseFile(Ok(())),
+                },
+            })
+            .unwrap();
+            break;
+        }
+    });
     c.run();
+    preflight.join().unwrap();
     assert_eq!(c.result(), "Root|0");
     assert_eq!(c.files.peers.len(), 1);
     let id = *c.files.peers.keys().next().unwrap();
@@ -3616,4 +3657,77 @@ fn a_script_its_set_gives_no_access_is_refused_however_it_runs() {
     }
     c.run();
     assert_eq!(c.result(), "9|");
+}
+
+/// A window's calculation read queued while a script runs is served by
+/// the script's abort poll, between its steps (#1245).
+fn read_between_steps(unindexed: &[u64], needs: Vec<om_data::host::CalcNeed>) -> CalcData {
+    use om_data::host::CalcCancel;
+
+    let mut c = Client::new(vec![exit("\"finished\"")], vec![]);
+    {
+        let mut server = c.server.lock().unwrap();
+        server.related = true;
+        server.unindexed = unindexed.iter().copied().collect();
+    }
+    c._keep_jobs
+        .send(Job {
+            epoch: 1,
+            window: 1,
+            ctx: Default::default(),
+            request: Request::CalcData {
+                needs: needs.clone(),
+                cancel: CalcCancel::default(),
+            },
+        })
+        .unwrap();
+    c.run();
+
+    assert_eq!(c.result(), "finished");
+    let response = c
+        .events
+        .try_iter()
+        .find_map(|response| match response.reply {
+            worker::Reply::CalcData { needs, result } => Some((needs, result)),
+            _ => None,
+        });
+    let (answered, result) = response.expect("an answer so paint can request the data again");
+    assert_eq!(answered, needs);
+    let data = result.unwrap();
+    assert!(!data.superseded, "the request is answered, not dropped");
+    data
+}
+
+/// A related set that would scan a whole table waits for the script to
+/// yield, listed as deferred; the rest of the request is answered.
+#[test]
+fn a_runnable_scripts_abort_poll_defers_queued_display_relationship_reads() {
+    use om_data::host::CalcNeed;
+
+    let scan = CalcNeed::Related {
+        from: 5,
+        record: 1,
+        to: 90,
+    };
+    let globals = CalcNeed::Globals { table: 5 };
+    let data = read_between_steps(&[90], vec![scan.clone(), globals.clone()]);
+    assert_eq!(data.deferred, std::slice::from_ref(&scan));
+    assert!(!data.has(&scan));
+    assert!(data.has(&globals));
+}
+
+/// A related set the index answers is read between the script's steps,
+/// as the window draws it during the script when not frozen.
+#[test]
+fn a_runnable_scripts_abort_poll_answers_queued_indexed_relationship_reads() {
+    use om_data::host::CalcNeed;
+
+    let indexed = CalcNeed::Related {
+        from: 5,
+        record: 1,
+        to: 90,
+    };
+    let data = read_between_steps(&[], vec![indexed.clone()]);
+    assert!(data.deferred.is_empty());
+    assert!(data.has(&indexed));
 }

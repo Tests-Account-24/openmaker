@@ -391,6 +391,13 @@ pub(crate) struct Calculations {
     waiting: BTreeSet<CalcNeed>,
     /// When [`Self::waiting`] is asked again.
     retry_at: Option<std::time::Instant>,
+    /// Needs the provider left unread because they would scan a whole
+    /// table while a script ran on its thread (#1245): not failed, and
+    /// not asked again until the script yields ([`Self::ask_deferred`])
+    /// or, as [`Self::failed`], the data they read changes (a key the
+    /// script changed may let the index answer). The results drawn before
+    /// stay drawn meanwhile.
+    deferred: BTreeSet<CalcNeed>,
     /// Bodies already read by pending evaluations, retained across their
     /// subsequent branch downloads even over the soft byte budget.
     library_pins: RefCell<BTreeSet<MemberKey>>,
@@ -661,6 +668,7 @@ impl Calculations {
         self.failed.clear();
         self.waiting.clear();
         self.retry_at = None;
+        self.deferred.clear();
         self.lists.get_mut().clear();
         self.drop_built_lists(None);
         self.drop_host_lists();
@@ -709,6 +717,7 @@ impl Calculations {
         self.drop_host_lists();
         self.library_pins.get_mut().clear();
         self.failed.clear();
+        self.deferred.clear();
         self.field_overrides.clear();
         self.forget_results();
     }
@@ -758,6 +767,7 @@ impl Calculations {
         self.drop_host_lists();
         self.library_pins.get_mut().clear();
         self.failed.clear();
+        self.deferred.clear();
         self.field_overrides.clear();
         self.forget_results();
     }
@@ -840,6 +850,7 @@ impl Calculations {
         self.drop_host_lists();
         self.cache.get_mut().generation = refresh.generation;
         self.failed.clear();
+        self.deferred.clear();
         self.library_pins.get_mut().clear();
         for &id in &refresh.objects {
             let Some(object) = render.layout.objects.get(id) else {
@@ -1020,18 +1031,23 @@ impl Calculations {
                 self.see_generation(data.generation);
                 let failures = std::mem::take(&mut data.failures);
                 let retry = data.retry_after.take();
+                let deferred = std::mem::take(&mut data.deferred);
                 let cache = self.cache.get_mut();
                 refreshed = data.generation.is_some() && cache.generation != data.generation;
                 if refreshed {
                     self.failed.clear();
+                    self.deferred.clear();
                     self.library_pins.get_mut().clear();
                 }
                 cache.merge_with_members(data, self.library_pins.get_mut());
                 for need in needs {
                     if !cache.has(need) {
-                        // Waiting for a host that could not be reached:
-                        // asked again then, not failed (#740).
-                        if retry.is_some() {
+                        if deferred.contains(need) {
+                            // Left for when the script yields (#1245).
+                            self.deferred.insert(need.clone());
+                        } else if retry.is_some() {
+                            // Waiting for a host that could not be reached:
+                            // asked again then, not failed (#740).
                             self.waiting.insert(need.clone());
                         } else {
                             self.failed.insert(need.clone());
@@ -1394,12 +1410,14 @@ impl Calculations {
     }
 
     /// Whether data the window painted is not in yet: asked for and not
-    /// answered, or found missing and about to be asked for. Data that
+    /// answered, or found missing and about to be asked for, or left for
+    /// when the running script yields ([`Self::deferred`]). Data that
     /// waits for an unreachable related host, or that the provider could
     /// not supply, is not waited for here: it is asked again later, or
     /// only after the data changes.
     pub fn awaiting_data(&self) -> bool {
         !self.requested.is_empty()
+            || !self.deferred.is_empty()
             || !self.wanted.borrow().is_empty()
             || !self.building.borrow().is_empty()
             || !self.related_building.borrow().is_empty()
@@ -1415,6 +1433,13 @@ impl Calculations {
         self.wanted.get_mut().extend(needs);
     }
 
+    /// The script running on the provider's thread paused, waits at a
+    /// dialog or ended: what would have scanned a whole table while it
+    /// ran ([`Self::deferred`]) is asked for again if still wanted.
+    pub fn ask_deferred(&mut self) {
+        self.deferred.clear();
+    }
+
     /// What to ask the provider for now.
     pub fn take_wanted(&mut self) -> Vec<CalcNeed> {
         if self
@@ -1428,7 +1453,10 @@ impl Calculations {
         let needs: Vec<CalcNeed> = wanted
             .into_iter()
             .filter(|n| {
-                !self.requested.contains(n) && !self.failed.contains(n) && !self.waiting.contains(n)
+                !self.requested.contains(n)
+                    && !self.failed.contains(n)
+                    && !self.waiting.contains(n)
+                    && !self.deferred.contains(n)
             })
             .collect();
         self.requested.extend(needs.iter().cloned());
@@ -2146,6 +2174,46 @@ impl<'a> Evaluator<'a> {
         })
     }
 
+    /// A sorted report cannot use Browse's cached fallback to relationship
+    /// order on a failed read. Pending reads still schedule the next frame.
+    pub(crate) fn report_portal_records(
+        &self,
+        object: &LayoutObject,
+        parent: u64,
+    ) -> Result<Vec<u64>, crate::report::ReportError> {
+        use crate::report::{self, ReportError};
+        let pending = || ReportError {
+            code: -1,
+            message: "Loading report values…".into(),
+        };
+        let Some(sort) = report::portal_sort(object)? else {
+            return self
+                .portal_records(object, parent)
+                .map(|rows| rows.to_vec())
+                .ok_or_else(pending);
+        };
+        let failed =
+            || ReportError::unsupported("A report portal's related records could not be read");
+        let occurrence = object
+            .portal
+            .as_ref()
+            .and_then(|p| om_layout::occurrence_id(p.table_alias_key))
+            .ok_or_else(failed)?;
+        let (rows, reads) = self
+            .with_host_reads(|host| {
+                let records = host
+                    .file
+                    .related_records(self.occurrence, parent, occurrence)
+                    .map_err(|_| failed())?;
+                report::sorted_portal_rows(&host.file, occurrence, &records, &sort)
+            })
+            .ok_or_else(pending)?;
+        if reads.unknown {
+            return Err(failed());
+        }
+        rows
+    }
+
     /// Resolve the displayed set before row painting: relationship order,
     /// an enabled portal sort, then the portal's filter. Incomplete sets
     /// stay pending rather than being cached as empty or partially filtered.
@@ -2745,6 +2813,28 @@ impl<'a> Evaluator<'a> {
         (self.report_eval(page))
             .report_shown(object, record, group, row)
             .map(|(text, _)| text)
+    }
+
+    pub fn report_hidden(
+        &self,
+        object: &LayoutObject,
+        record: u64,
+        context: crate::report::ContentContext,
+    ) -> Result<bool, crate::report::ReportError> {
+        use crate::report::{visibility, ReportError};
+        let (result, reads) = self
+            .report_eval(context.page as u64)
+            .with_host_reads(|host| {
+                visibility::hidden(host, object, self.occurrence, record, context.group)
+            })
+            .ok_or_else(|| ReportError {
+                code: -1,
+                message: "Loading report values…".into(),
+            })?;
+        if reads.unknown {
+            return Err(visibility::unresolved());
+        }
+        result
     }
 
     /// The conditional formats of `object` that hold on a report `record`
@@ -4080,6 +4170,86 @@ mod tests {
         assert!(calcs.awaiting_data());
     }
 
+    /// A portal whose related set the provider left for when the script
+    /// running on its thread yields, because it would scan a whole table
+    /// (#1245): its need is not failed, is not asked for again on frames
+    /// that change nothing, and the results drawn before are kept. It is
+    /// asked for again once the script yields, or once its data changes:
+    /// a key the script commits that the index can answer brings the
+    /// portal's rows while the script still runs.
+    #[test]
+    fn a_portal_deferred_while_a_script_runs_is_asked_again_when_it_yields_or_its_data_changes() {
+        let schema = portal_schema();
+        let portal = portal_object();
+        let mut calcs = Calculations::default();
+        let ask = |calcs: &mut Calculations| {
+            assert!(evaluator(calcs, &schema)
+                .portal_records(&portal, 1)
+                .is_none());
+            calcs.take_wanted()
+        };
+        let needs = ask(&mut calcs);
+        assert_eq!(
+            needs,
+            [CalcNeed::RelatedIds {
+                from: OCCURRENCE,
+                record: 1,
+                to: ROW_OCCURRENCE
+            }]
+        );
+        let defer = |calcs: &mut Calculations, generation| {
+            let deferred = CalcData {
+                generation,
+                deferred: needs.clone(),
+                ..CalcData::default()
+            };
+            assert_eq!(calcs.accept_data(&needs, Ok(deferred)), None);
+        };
+        defer(&mut calcs, None);
+        for _ in 0..2 {
+            assert!(ask(&mut calcs).is_empty(), "not asked while it runs");
+            assert!(calcs.awaiting_data(), "the last results are kept");
+        }
+        calcs.ask_deferred();
+        assert_eq!(ask(&mut calcs), needs, "asked again, not failed");
+
+        // The script commits the parent's key: the window's data changes.
+        defer(&mut calcs, None);
+        calcs.data_changed();
+        assert_eq!(ask(&mut calcs), needs, "asked again while it runs");
+        // A newer generation in another answer changes it too.
+        defer(&mut calcs, Some(1));
+        let row = CalcNeed::Record {
+            table: ROW_TABLE,
+            record: 10,
+        };
+        let newer = CalcData {
+            generation: Some(2),
+            ..CalcData::default()
+        };
+        calcs.accept_data(std::slice::from_ref(&row), Ok(newer));
+        assert_eq!(
+            ask(&mut calcs),
+            needs,
+            "asked again after a newer generation"
+        );
+        let mut answer = CalcData {
+            generation: Some(2),
+            ..CalcData::default()
+        };
+        answer
+            .related_ids
+            .insert((OCCURRENCE, 1, ROW_OCCURRENCE), Arc::from([10, 20]));
+        calcs.accept_data(&needs, Ok(answer));
+        assert_eq!(
+            evaluator(&calcs, &schema)
+                .portal_records(&portal, 1)
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
     /// A read the window no longer needs stops (#987): the token stays the
     /// same while the window's context does and is cancelled when it
     /// changes; a superseded answer applies and reports nothing, and its
@@ -4736,11 +4906,19 @@ mod tests {
             &*evaluator.portal_records(&portal, 1).unwrap(),
             &[30, 10, 20]
         );
+        assert_eq!(
+            evaluator.report_portal_records(&portal, 1).unwrap(),
+            [30, 10, 20]
+        );
         calcs.forget_results();
         portal.portal.as_mut().unwrap().flags = 0x8;
         assert_eq!(
             &*evaluator.portal_records(&portal, 1).unwrap(),
             &[10, 20, 30]
+        );
+        assert_eq!(
+            evaluator.report_portal_records(&portal, 1).unwrap(),
+            [10, 20, 30]
         );
         calcs.forget_results();
         portal.calcs.portal_filter = Some(formula(&schema, "Items::Amount > 0"));
@@ -4761,6 +4939,13 @@ mod tests {
         portal.portal.as_mut().unwrap().flags = 0x8;
         portal.calcs.portal_sort = Some(label_sort());
         assert!(evaluator.portal_records(&portal, 1).is_none());
+        assert_eq!(
+            evaluator
+                .report_portal_records(&portal, 1)
+                .unwrap_err()
+                .code,
+            -1
+        );
         let wanted = calcs.wanted.borrow();
         assert_eq!(wanted.len(), 1000);
         assert!(wanted.contains(&CalcNeed::Record {
@@ -5214,6 +5399,14 @@ mod tests {
         assert_eq!(
             &*evaluator.portal_records(&portal, 1).unwrap(),
             &[30, 10, 20]
+        );
+        // Preview must not reuse the fallback Browse just cached.
+        assert_eq!(
+            evaluator
+                .report_portal_records(&portal, 1)
+                .unwrap_err()
+                .code,
+            3
         );
     }
 

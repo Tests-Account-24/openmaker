@@ -371,9 +371,9 @@ itself ("The engine's state of a file", below). `export` is built
 version and walks a view otherwise, and backup schedules and the
 desktop's Save a Copy as make their copies with it. The operations read
 and write through their transaction ("The operations' transaction",
-below), but for a commit's records, op73's field work and the indexes a
-find stores, which still hold the store; "Moving the other readers"
-below lists them and what they need. The server runs one engine for all
+below), but for op73's field work and the deferred work a file is opened
+with, which still hold the store; "Moving the other readers" below lists
+them and what they need. The server runs one engine for all
 its files, chosen when it starts (`--engine`, section 11): the file
 engine, or the store engine, which hosts each file read-only from a tree
 in its store folder, imported from the `.fmp12` when the server starts
@@ -1169,11 +1169,13 @@ Nothing of its write side is built.
   tree of the same file (`om_hbam::tree::memory` counts capacity). A
   listing or walk that meets a read that fails at any step of a page
   fails the call, and what the page had gathered is not given: a fault
-  of order (an item that would go back, in a stored tree whose pages
+  of order (an item that would go back, or a leaf whose keys lie outside
+  the range its separators give it, in a stored tree whose pages
   disagree) is not met again by a later seek, so a page that gave what
   came before it could end the read without what follows the fault
   ([#998](https://github.com/OpenMaker-Dev/openmaker/issues/998),
-  [#1149](https://github.com/OpenMaker-Dev/openmaker/issues/1149)). The
+  [#1149](https://github.com/OpenMaker-Dev/openmaker/issues/1149),
+  [#1180](https://github.com/OpenMaker-Dev/openmaker/issues/1180)). The
   look past a full page of children or subtrees, which asks only whether
   more follow, fails for the child it looks at and not for those before
   it ([#1200](https://github.com/OpenMaker-Dev/openmaker/issues/1200)).
@@ -1181,7 +1183,8 @@ Nothing of its write side is built.
   (`tree::Children::more`), so a value that cannot be read fails the
   page that gives its child. When that seek cannot read a page (one the
   store does not have or could not read, one damaged, or not the page and
-  version its parent names), the page gives its children and says more
+  version its parent names; one the range check of a leaf it enters
+  reads among them), the page gives its children and says more
   follow: the next call starts with the same seek, whose choices are
   those of a descent from the root wherever it starts, and reads that
   page again before it gives anything: it fails there, or, after a read
@@ -1375,9 +1378,11 @@ by the derived state's version now), and the read-only flag and the
 file's identity on disk.
 
 **The verified-index marks.** A commit keeps a table's stored indexes
-current only where they agree with its records (`put_record`;
-write-path.md 5): `Store::index_agrees` checks an index against every
-record once (`Store::check_index`) and keeps the answer as a mark. The
+current only where they agree with its records (`engine::records`;
+write-path.md 5): an index without a mark is checked against every record
+once (`engine::records::check_index`: an index built from the records,
+compared with the stored one in one walk that stops at the first
+difference) and the answer kept as its mark. The
 marks are derived state: whether an index agrees can always be checked
 again from the version's tree, so a mark may be missing (after a load,
 once forgotten) but is never wrong. They are kept in the derived state of
@@ -1391,8 +1396,9 @@ to empty them); a table's, a field's or an index's by a write at, above
 or below its records, its record list or its index postings
 (`Store::forget_verified`; "The operations' transaction", below); an
 index's when a save that failed took the index out
-(`Store::drop_unwritable_indexes`). A commit's own upkeep keeps them true:
-the check and a commit's plan of index moves take a record's keys from
+(`Store::drop_unwritable_indexes`). A commit's own upkeep keeps them true
+(its writes forget none, "The operations' transaction", below): the check
+and a commit's plan of index moves take a record's keys from
 one rule (`derived::record_keys`), which also says whether the keys
 account for its value, and a commit of a value the rules key to nothing
 (a date that does not parse, a time past the hour's minutes) leaves the
@@ -1412,6 +1418,46 @@ store engine keeps
 them the same way, as a cache each server holds for itself: they are not
 logged, a restart begins without them, and a version an entry makes
 carries them, forgotten by the entry's writes by the same rules.
+
+**The kept counts.** Each commit that changes an index writes its counts
+leaf `[T, 01, F, 10 | 11]` anew: the records its entries hold together
+and its entries (write-path.md 5.5; FileMaker Server's own counts drift,
+so they are never taken from the leaf). Counting them read the whole
+index on every such commit: of a commit of one changed record in a table
+of 1,000,000 records, 55 of its 61 ms went to counting the value index of
+a field every record holds another value of
+([commit-records-on-the-transaction](performance/commit-records-on-the-transaction.md)).
+So each index's counts are kept by version beside the marks
+(`Derived::counts`), the same kind of cache: a commit that knows an
+index's counts adds to them what its own moves change, and one that does
+not counts the index whole, in one walk, and keeps the counts from then
+on (`engine::records::recount_index`). A commit knows an index's counts
+when the version keeps them, when it checked the index without a mark
+and the check walked all of it (the index agrees, or is not there), or
+when it swept the index, which walks every entry; it adds to them only
+the moves of a record between entries it checked plain beforehand (each
+a record list in the form OpenMaker writes, `store::plain_entry`), so
+that every entry's records before and after are exact. An entry that is
+there and holds no record (an upload can leave one) counts as an entry:
+a move or a sweep that removes or replaces it takes it out of the counts,
+whatever it held, and one that makes an entry where there was none adds
+one. Anything else
+that writes an index's postings forgets its counts, by the rules that
+forget its mark: an upload into the index or the records, a stored
+index (a find's), a write the derived state reads, op73's field work, a
+failed save that took the index out. A commit taken back takes its
+counts back with the derived state that holds them. The checking
+transaction counts each kept count again (`checking::counts_hold`) where
+it checks the marks. That the counts leaf a commit writes is still the
+one it wrote before the counts were kept was compared, not proved: the
+commit oracle of
+[#1239](https://github.com/OpenMaker-Dev/openmaker/issues/1239)
+(`engine::tests::commit_oracle`) ran 20,000 seeds (240,000 operations,
+among them entries an upload left empty, swept and moved into) on `main`
+and on the change, with the same replies, trees, marks and files on both.
+The review of [#1241](https://github.com/OpenMaker-Dev/openmaker/pull/1241) found the one case its first 96 seeds had missed, a
+sweep that filled an entry left empty counting it twice, now counted once
+(`engine::tests::a_sweep_that_fills_an_empty_entry_counts_it_once`).
 
 **The basis of stored calculations.** The basis is a version's own state,
 not derived from its tree. It is what each table's stored values were
@@ -2063,17 +2109,28 @@ file cannot hold there (`om_hbam::writer::put_refusals`, checked on the
 node where it is: beneath a value, or a node the writer cannot write) is
 refused and changes nothing; an operation logs it as before, or, where its
 own checks leave no refusal to expect (op87, op88, op240), fails its
-commit with it (`Transaction::refuse`). Whether a write reaches the
+commit with it (`Transaction::refuse`). Two kinds of write are not
+checked so, each made as the commit always made it, in place, its
+questions asked before: a commit's upkeep of its records, record lists,
+index entries and counts (`Transaction::upkeep`), whose questions are
+asked of the tree as it stands before each record is written; and a
+server script's commit's change to a container library, beneath whatever
+the library holds, asking only the library's own rules
+(`Transaction::replace_unchecked`; both in "Moving the other readers",
+item 5). Whether a write reaches the
 derived state is decided by its path (`store::feeds_derived`): everything
 outside the tables and the file's container library `[1f]` does, and in a
 table its root and its field catalog `[T, 03]` do, but for a field's next
 serial value `[T, 03, 05, F, 0c]` and the deferred field work `[T, 03, 01,
 fd]`, which the derived state leaves out; a put that creates a parent or
 turns one that is not a list yet into one counts by that parent's path
-too. Such a write advances the store's generation, which the accounts
-follow, forgets every verified-index mark, and has the schema and the
-accounts read again before the derived state is next used, or when the
-operation ends (`Transaction::settle`). A write forgets the
+too, but in a commit's upkeep, whose parents (a table's node the tree
+lacked among them) hold no catalog the derived state reads, and for which
+the commit never read the schema again. Such a write advances the
+store's generation, which the accounts follow, forgets every
+verified-index mark, and has the schema and the accounts read again
+before the derived state is next used, or when the operation ends
+(`Transaction::settle`). A write forgets the
 verified-index marks it can make wrong (`Store::forget_verified`): at,
 above or below a table's records `[T, 05]` or its record list `[T, 0d]`,
 or at or above its indexes `[T, 01]` and a field's `[T, 01, F]`, those
@@ -2081,11 +2138,26 @@ of the table or the field; at or below a field's postings, value `[T, 01,
 F, 00]` or word `[T, 01, F, 01]`, that index's. The agreement check reads
 the postings and the records alone, so a field's counts `[T, 01, F, 10]`
 and `[T, 01, F, 11]` touch no mark, nor does a serial value, a library
-member or the rest of a table. A commit keeps its own marks as it keeps
-the indexes, but for a value the rules key to nothing, which marks its
-index as disagreeing; an upload into an index or a record does not keep
-them. Every write
-that changed the tree counts it as changed since its save.
+member or the rest of a table; the kept counts ("The kept counts",
+above) are forgotten with the marks. A commit's own upkeep of its
+records, their record list and their indexes writes in a scope of its
+own (`Transaction::upkeep`, `engine::records`), whose writes forget no
+mark and no count: inside it the upkeep answers for them, keeping the
+mark of an index it kept current entry by entry and saying the others
+itself (`Transaction::mark_index`: a value the rules key to nothing marks
+its index as disagreeing, and an index marked so stays so, swept rather
+than kept), and keeping the counts it knows (`Transaction::keep_counts`).
+Only a commit's record writes open it; an upload into an index or a
+record does not keep them. Every write that changed the tree counts it
+as changed since its save, and a record a commit writes counts as a
+change even when it is the record there (`Transaction::replace_counted`):
+the commit is saved, and a save that fails answers that it was not
+stored, as a commit always answered for the records it wrote. That is
+OpenMaker's behaviour kept: what FileMaker Server does with a record
+uploaded as it is stored is unmeasured
+([#1008](https://github.com/OpenMaker-Dev/openmaker/issues/1008)). The
+store engine's entry would carry it as any put of the record, the
+record's node and then each node under it.
 
 Before, each operation changed the tree through the store's own helpers,
 which read the schema again after any upload or schema write, whatever
@@ -2095,7 +2167,7 @@ effect, and which writes do it now:
 | Side effect | Before, after | Now, after |
 | --- | --- | --- |
 | The derived state read again (the catalog, the calculation catalogs, whether the locale record is there; the locale, date order and file language stay those the file was loaded with), and with it the server script sessions' schema, which they keep by the derived state's version | every op13 upload, op86 write and op240 edit, and the account edits (not saved found sets, op71, op72, op87, op88, member keys) | a write at a path the derived state reads, or one that creates or turns such a parent; read at `Transaction::settle` |
-| The verified-index marks forgotten (`Store::index_agrees`) | each of those and a saved found set (the generation), op73's field work, a roll-back | all of them: a write the derived state reads, op73's field work; a table's: a write at, above or below `[T, 05]` or `[T, 0d]`, or at `[T, 01]`; a field's: a write at `[T, 01, F]`; an index's: a write at or below `[T, 01, F, 00]` or `[T, 01, F, 01]`, not the counts `[T, 01, F, 10]`, `[T, 01, F, 11]` (`Store::forget_verified`), and a failed save that took the index out. They are kept with the derived state ("The verified-index marks", above), so a roll-back puts back those from before the change instead of forgetting them |
+| The verified-index marks forgotten (`engine::records`) | each of those and a saved found set (the generation), op73's field work, a roll-back | all of them: a write the derived state reads, op73's field work; a table's: a write at, above or below `[T, 05]` or `[T, 0d]`, or at `[T, 01]`; a field's: a write at `[T, 01, F]`; an index's: a write at or below `[T, 01, F, 00]` or `[T, 01, F, 01]`, not the counts `[T, 01, F, 10]`, `[T, 01, F, 11]` (`Store::forget_verified`), and a failed save that took the index out. They are kept with the derived state ("The verified-index marks", above), so a roll-back puts back those from before the change instead of forgetting them |
 | The accounts decoded again (`Store::follow_accounts`) | after the operation, when the generation moved | at `Transaction::settle` with the schema, so `derived()` gives an account as written; after the operation when a later write moved the generation |
 | The tree counted as changed | every such write, one equal to what was there included, and an op86 batch of writes even when every one was refused (op13 returned before it on a refusal) | a write that changed the tree |
 | The derived state kept for a roll-back (`Journal::schema_from`) | at each such write | at `Transaction::settle`, before it changes |
@@ -2157,19 +2229,21 @@ A difference
 panics, naming paths only (an account's node holds its password's
 verifier). It checks the version's own state and the marks too: the
 bases must be those the transaction's basis writes made; whatever of the
-bases and the verified-index marks changed, the journal must keep as it
-was, to put back; every mark that an index agrees must hold for the tree
-at the end, and again once the change is stored or kept with a save
-whose outcome is unknown, after what the save writes last (a commit's
-record ids, its sweeps, its counts; `Settled::after_stored`); no basis
+bases, the verified-index marks and the kept counts changed, the journal
+must keep as it was, to put back; every mark that an index agrees must
+hold for the tree, and every kept count must be what its index holds, at
+the end (but for a change with a refused write, which its save takes back
+part way as it may be: its roll-back is checked), and again once the
+change is stored or kept with a save whose outcome is unknown
+(`Settled::after_stored`); no basis
 may be of a table the tree does not hold; and after a save that failed,
 whether or not the operation had anything of its own to take back, the
-bases must be those the operation started with, and the marks exactly
-those it started with, less those of the indexes the failed save took
-out, which the store lists for it (`Store::dropped_indexes`, debug
-builds; `Settled::after_roll_back`). The server's,
+bases must be those the operation started with, and the marks and the
+counts exactly those it started with, less those of the indexes the
+failed save took out, which the store lists for it
+(`Store::dropped_indexes`, debug builds; `Settled::after_roll_back`). The server's,
 `om-author`'s and `om-gui`'s tests run with it. An operation not moved at
-all (a commit's records, op73, the deferred work) has its tree writes
+all (op73, the deferred work) has its tree writes
 left unchecked, since it changes the tree through the store's helpers
 alone, and only its bases and marks checked. In one that moved and calls
 a store helper (none does now), the helper changes the tree without
@@ -2194,8 +2268,8 @@ catalog does not decode; what a store helper changed; and whatever the
 test suite does not run.
 
 **Moving the other readers.** The readers below, but those marked moved,
-still hold the store (`Hosted::read_store`, or
-`Transaction::view() -> &Store` inside `run`). Each is listed
+still hold the store (`Hosted::read_store`, or the transaction's
+delegates to the store's helpers inside `run`). Each is listed
 with the `Store` helpers it reads through, what it reads (one node, a
 list a node's children make, or a subtree whole), and what it needs that
 views and derived state do not give yet. No connection handler is among
@@ -2220,33 +2294,88 @@ first, each with the test view's runs of its tests:
    op60's modification count, op71's and op72's counters and Set Next
    Serial Value, op13's upload, op86's member keys and schema writes,
    op87's and op88's library members, op240's edits, the account edits,
-   the desktop's saved found sets, and the indexes a find stores (op86's
+   the desktop's saved found sets, the indexes a find stores (op86's
    `StoreIndexes` and its program's indexes, `schema::store_indexes`:
    the table's records read through the transaction, each index written
-   whole) ("The operations' transaction", above). Still on the store,
-   through `Transaction::view() -> &Store` and the transaction's
-   delegates to the store's helpers, whose tree writes the checking
-   transaction does not check:
-   - a commit's records (op70 and a server script's commit,
-     `writes::commit`): one record whole each, with `Store::record_limit`
-     and `views::hidden_fields`, written by `Store::write_record`, which
-     keeps `[T, 0d]` and the stored indexes current (`put_record`: index
-     entries by key, and `Store::index_agrees`, which checks an index
-     whole once), and stores, counts and releases container data. The
-     verified-index marks it reads and keeps are by version now ("The
-     verified-index marks", above). Needs: the indexes' upkeep moved onto
-     the reads `om_query::upkeep` gives over the listing a find reads an
-     index through
-     ([#783](https://github.com/OpenMaker-Dev/openmaker/issues/783)), so
-     that it reads and writes index entries through the transaction: a
-     commit's entries by key (`entries_at`), whether an index holds more
-     entries than a move leaves (`holds_more_than`: keys only, in pages no
-     larger than the keys still wanted), the check of an index against one
-     built from the records in one pass that stops at the first
-     difference, an entry's records read only when its key agrees
-     (`holds_exactly`), and a sweep's entries in key order (`entries`);
-     which fields have which indexes from the heads of `[T, 01, F]`'s
-     children, and an index node's own value from its head;
+   whole), and a commit's records (op70 and a server script's commit,
+   `engine::records`) ("The operations' transaction", above). A commit
+   reads a record's presence from its head and the record whole
+   (`View::subtree`), the last issued id from `[T, 00]`'s head, a
+   privilege set's record limits (`derived::record_limit`) and hidden
+   fields from the derived state; which fields have which indexes from
+   the heads of `[T, 01]`'s and each `[T, 01, F]`'s children; the entries
+   a move changes by their keys (`om_query::upkeep::entries_at`), each
+   written by its key, and whether an index is left without entries from
+   a page of one child; an index node's own value from its head, and a
+   value in pieces along a path from its children's heads
+   (`derived::value_on_path`, which reads no subtree to rule one out);
+   the record list `[T, 0d]` from a listing of its heads, written whole;
+   and every pass over a whole index (the check of an index without a
+   mark, a sweep, a count it does not know, "The kept counts", above) in
+   one walk of the index (`View::walk`), reading each entry as the walk
+   lends it and copying none, not through the listing a find reads an
+   index through. On the file engine a walk of a value index of
+   1,000,000 keys took 122 ms, listing its keys and reading each entry by
+   its key (`om_query::upkeep::entries`) 624 ms, and the index read
+   whole, as before, 59.5 ms; the store engine's own measurements give
+   2.3 to 2.6 s for a walk of such an index against 3.7 to 4.2 s for the
+   check through the listing ([store-engine-file.md](performance/store-engine-file.md),
+   "Hosting on the store engine"). A server script's container data is
+   stored, counted and released as the library's rules decide it
+   (`library::store_changes`, `adjust_changes`), as op87's and op88's
+   are, a refusal of `library::refusal` refusing the commit; and written as
+   the commit always wrote it, in place, beneath whatever the library
+   holds, without the transaction's check of what the file can hold
+   (`Transaction::replace_unchecked`): a release beneath a header held as
+   a value is made as before, and fails the save where the file cannot
+   hold what it leaves, as before, with the save's error, where the check
+   would have refused it with another text
+   ([#1242](https://github.com/OpenMaker-Dev/openmaker/issues/1242)). The
+   commit's other writes, its upkeep (its records, record lists, index
+   entries and counts, `Transaction::upkeep`), are made the same way, in
+   place, without that check: before it writes a record the commit asks
+   the questions it always asked, of the tree as it stands then (the
+   record's own and each index's, `engine::records::record_refusal`),
+   and none of its writes after them is asked again, so that none is
+   refused part way by a shape the commit's own writes left a moment
+   before. A move that takes a record out of the last entry beside a
+   length header leaves the index node reading as a value of length zero
+   (`OwnedNode::assembled`); the entry it joins is put beneath it all the
+   same, as when the commit edited the store's tree in place, where the
+   check refused it (the second review of
+   [#1241](https://github.com/OpenMaker-Dev/openmaker/pull/1241)). A record that a later
+   record of the same commit, or a later commit, would write beneath
+   such a node is refused by its own questions, as before. A node the
+   file cannot hold fails the save, as before. What a commit's save did before
+   it wrote the file (each table's record list, the sweeps, the counts)
+   is the end of the operation now, so the checking transaction checks
+   it and an entry would carry it, and the save writes only the file.
+   Nothing a client or a script can see changed: the operation and its
+   save run under one hold of the store's write lock, one journal for
+   each operation, and no reading can be taken between them; and the
+   bookkeeping writes what it wrote, after every record, as before. A
+   read that fails (the store engine's; the file engine's never fail)
+   refuses the commit. Before its first write, as the transaction's
+   journal tells it (`Transaction::past_first_write`: a write made, or a
+   write refused, as a record its own questions refused), wherever the
+   read is (in the checks before the commit begins or among its writes
+   before the first), it is refused as one that cannot be stored and not
+   saved:
+   nothing written, every upload of op70's left staged (the one a record
+   write had taken out put back), op70 answering with its system
+   exception and a server script's step with 802, as a read that fails
+   ends a script run ("A read that fails ends the run", above). After
+   it, the commit is taken back whole and answered as not stored, op70's
+   system exception and the step's 800, and an upload it had taken out
+   is lost with those it wrote, as a save that fails loses them; a write
+   refused before the read keeps its reason, which the failed save logs
+   and answers with, as it does without the read.
+   That is OpenMaker's own rule: FileMaker has no such failure to compare
+   (`engine::tests::a_read_that_fails_refuses_the_commit_and_changes_nothing`
+   fails each read of a commit in turn). Still on the store, through the
+   transaction's delegates to the store's helpers
+   (`Transaction::update_table`, `Transaction::recover`), whose tree
+   writes the checking transaction does not check:
    - op73's field work and the deferred work a file is opened with
      (`Store::update_table`, `Store::recover`): every record of a table,
      listed with each record whole, the bases of stored calculations (by
@@ -2524,9 +2653,9 @@ one journal (`store::Journal`, which `engine::Transaction` holds), which
 keeps what each change replaced; `Store::roll_back` puts it back, newest
 first, byte for byte and kind for kind, the root's list flag included: a
 record as it was kept too, never through the checks of a client's write
-(`put_record`, which makes a record a list and refused one held as a
-value, leaving it deleted), the index entries, record lists and counts it
-moved being nodes the journal kept before it. Each entry keeps,
+(a commit's record write, which makes a record a list and refuses one
+held as a value, would leave it deleted), the index entries, record
+lists and counts it moved being nodes the journal kept before it. Each entry keeps,
 with the node a change writes, the first of its parents the change
 creates (as absent), so that taking it back removes what it created: the
 first record of a table takes its record list `[T, 05]` back with it.
@@ -3124,6 +3253,47 @@ download is encoded once per version.
 
 Long reads hold their view: an export, a backup, a paged download, a
 large find or a SQL query sees one version while writes go on.
+
+A view's pages are checked one by one when they are read (section 6.4),
+and a page file can come from outside this process: a restored backup, a
+copied store, a file made to look valid. So the tree's reads also hold
+the pages to what the writer keeps across them, as far as a read reaches
+([server-storage-format.md](server-storage-format.md) 2.6): every leaf a
+read enters lies in the range its ancestors' separators give it, at every
+level (its first key at or above the separator before it, its last below
+the one after it), and a read's items only move on. A read gives the
+items it reaches in key order, from such leaves, or fails as malformed;
+a listing or a walk in pages ends on any tree, and never ends early
+without an error because the first or the last key of a leaf lies
+outside the leaf's range
+([#998](https://github.com/OpenMaker-Dev/openmaker/issues/998),
+[#1149](https://github.com/OpenMaker-Dev/openmaker/issues/1149),
+[#1180](https://github.com/OpenMaker-Dev/openmaker/issues/1180)). The
+check costs at most two key comparisons a level for each leaf a read
+enters, and nothing while it stays in one; where a key and a separator
+agree in the bytes their pages hold it reads their overflow pages, of
+keys the read may not return, and a page that cannot be read there
+fails the read (a paged read's look past a full page leaves it to its
+next call, as section 5 says). Listing a million records makes 242,841
+more comparisons, 1.6% of 15.2 million, in no more time than the spread
+of the runs. Among keys longer than 1,024 bytes that begin alike, where
+the check reads those overflow pages, a read of one key reads 1.5 to
+1.6 times the pages in about twice the time, and a read of a short key
+that lies between such keys, which read no overflow page before, takes
+19 times as long
+([store-engine-file.md](performance/store-engine-file.md),
+[#1237](https://github.com/OpenMaker-Dev/openmaker/issues/1237)). It does not
+make a damaged tree whole: a lookup routed past a misplaced key, and a
+read that never
+enters its leaf, answer that it is absent; within a leaf whose bytes
+cannot prove its keys in order only its first and last key are held to
+the range, and a key between them that lies past it can still end a
+listing or a walk in pages without the keys after it, those of the
+leaves that follow included
+([#1228](https://github.com/OpenMaker-Dev/openmaker/issues/1228));
+and only a check of the whole tree (section 6.12) finds every key where
+a search will find it
+([#1181](https://github.com/OpenMaker-Dev/openmaker/issues/1181)).
 
 ### 6.7 Checkpoints, space and recovery
 

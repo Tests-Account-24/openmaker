@@ -135,10 +135,7 @@ fn needs(operation: &Operation) -> Needs {
 fn on_the_store(operation: &Operation) -> bool {
     matches!(
         operation,
-        Operation::CommitRecords(_)
-            | Operation::CommitScriptRecords(_)
-            | Operation::UpdateTable(_)
-            | Operation::FinishDeferredWork
+        Operation::UpdateTable(_) | Operation::FinishDeferredWork
     )
 }
 

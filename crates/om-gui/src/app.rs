@@ -2452,6 +2452,7 @@ impl OpenMakerApp {
                                 content::LayoutPanels {
                                     inspector: self.w.inspector,
                                     objects: self.w.objects,
+                                    closing: self.script.closing_peer == Some(self.w.file_id),
                                 },
                                 (
                                     &placeable,
@@ -2743,6 +2744,13 @@ impl OpenMakerApp {
             let build = Box::new(build);
             self.request(&ctx, Request::BuildValueList { build, cancel });
         }
+        // The script and the window share a worker: between its steps the
+        // worker leaves a read that would scan a whole table for later
+        // (#1245). A paused script, or one waiting at a dialog, serves it
+        // in full, as the worker does once the script ends.
+        if !self.script.busy() || self.script.prompt.is_some() {
+            self.w.calcs.ask_deferred();
+        }
         let needs = self.w.calcs.take_wanted();
         if !needs.is_empty() {
             if self.w.connection_lost.is_some() {
@@ -2762,7 +2770,8 @@ impl OpenMakerApp {
         }
         // A frame that sent nothing and waits for nothing drew only fresh
         // results: needs that failed or wait for an unreachable host are
-        // not sent, and keep no result from before the last change.
+        // not sent, and keep no result from before the last change. Needs
+        // left for when a script yields keep theirs until then.
         self.w.calcs.settle_last_results();
         // What waits for a related file's unreachable host is asked again
         // then (#740): draw again at that time.
@@ -3566,6 +3575,10 @@ impl OpenMakerApp {
             },
             _ => return false,
         };
+        self.has_unsaved_layouts(file)
+    }
+
+    fn has_unsaved_layouts(&self, file: Option<u64>) -> bool {
         self.docs().any(|doc| {
             doc.session.is_some()
                 && file.is_none_or(|file| doc.file_id == file)
@@ -7196,6 +7209,7 @@ impl OpenMakerApp {
                 Err(PollError::Stopped) => {
                     if !self.worker_stopped {
                         self.worker_stopped = true;
+                        self.script.closing_peer = None;
                         // No answer will come for what waits on one.
                         self.part_setup = None;
                         // Hidden windows too, which Quit counts.

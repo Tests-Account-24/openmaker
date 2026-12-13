@@ -23,8 +23,8 @@ use om_hbam::{KeyTree, Table};
 
 use super::{
     cell_of, check_custom_functions, children, first_field_occurrence, is_aggregate, parse_code,
-    parse_recomputed, schema, walk, Expression, InRepetition, RecordEnvironment, RecordPlan,
-    ALWAYS_EVALUATE, FIELD_FORMULA, GLOBAL, MAX_CODE, MAX_DEPTH, MAX_NODES, UNSTORED,
+    parse_recomputed, schema, walk, Expression, FormulaUse, InRepetition, RecordEnvironment,
+    RecordPlan, ALWAYS_EVALUATE, FIELD_FORMULA, GLOBAL, MAX_CODE, MAX_DEPTH, MAX_NODES, UNSTORED,
 };
 use crate::containers;
 use crate::host::{CalcSchema, FieldClass};
@@ -496,8 +496,7 @@ fn evaluable(
     check_custom_functions(
         calc,
         &expression.formula.polish,
-        false,
-        true,
+        FormulaUse::Recompute,
         &mut BTreeSet::new(),
     )?;
     // A container input is read through the environment's container
@@ -868,8 +867,7 @@ impl RecordLimit {
         check_custom_functions(
             &calc,
             &expression.formula.polish,
-            false,
-            false,
+            FormulaUse::RecordOnly,
             &mut BTreeSet::new(),
         )?;
         let fields = calc.table(table.id).map(|t| &t.fields);

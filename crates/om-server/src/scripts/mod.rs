@@ -939,7 +939,9 @@ mod tests {
                 let mut store = hosted.write_store(&crate::engine::Writer::for_tests());
                 let mut journal = store.begin_commit();
                 store.guarded(&mut journal, |store, journal| {
-                    store.write_record_in(journal, &t, 1, None);
+                    let record = vec![t.clone(), vec![5], om_hbam::serial::encode(1)];
+                    let how = crate::store::Writing::default();
+                    store.write_in(journal, &record, None, how).unwrap();
                     panic!("a bug in the middle of a commit");
                 });
             })

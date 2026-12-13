@@ -302,7 +302,7 @@ fn file_card(path: &Path, dir: &Path, desktop: &Desktop) -> FileCard {
             return card;
         }
     }
-    measure_opened(&mut card, &mut *provider, Some(path), desktop);
+    measure_opened(&mut card, &mut *provider, Some(path), desktop, true);
     provider.close();
     card
 }
@@ -316,6 +316,7 @@ fn measure_opened(
     provider: &mut dyn DataProvider,
     path: Option<&Path>,
     desktop: &Desktop,
+    opened_locally: bool,
 ) {
     let schema = match provider.calc_schema() {
         Ok(Some(schema)) => schema,
@@ -326,7 +327,7 @@ fn measure_opened(
         }
     };
     let (tables, prohibited) = match path {
-        Some(path) => tables(path, &schema).unwrap_or_else(|error| {
+        Some(path) => tables(path, &schema, opened_locally).unwrap_or_else(|error| {
             card.open.error = Some(error);
             Default::default()
         }),
@@ -432,8 +433,14 @@ type Prohibited = BTreeSet<(u64, u64)>;
 
 /// Each base table of the file through the record planner the provider
 /// plans creation and edits with (`table_plan`): its definitions read
-/// from the file, in the open file's calculation schema.
-fn tables(path: &Path, schema: &CalcSchema) -> Result<(Vec<TableCard>, Prohibited), String> {
+/// from the file, in the open file's calculation schema. A hosted
+/// measurement can also have a local copy of the definitions. The
+/// connection determines which auto-entry rules the desktop can run.
+fn tables(
+    path: &Path,
+    schema: &CalcSchema,
+    opened_locally: bool,
+) -> Result<(Vec<TableCard>, Prohibited), String> {
     let file = om_hbam::HbamFile::open(path).map_err(|e| e.to_string())?;
     let tree = file.key_tree().map_err(|e| e.to_string())?;
     let catalog = om_hbam::Catalog::from_tree(&tree).map_err(|e| e.to_string())?;
@@ -453,7 +460,7 @@ fn tables(path: &Path, schema: &CalcSchema) -> Result<(Vec<TableCard>, Prohibite
                 .map(|f| (table.id, f.id)),
         );
         let name = table.name.clone();
-        let refusals = plan_refusals(table, &tree, schema);
+        let refusals = plan_refusals(table, &tree, schema, opened_locally);
         cards.push(TableCard {
             name,
             writable: refusals.is_empty(),
@@ -471,10 +478,12 @@ fn plan_refusals(
     mut table: om_hbam::Table,
     tree: &om_hbam::KeyTree<'_>,
     schema: &CalcSchema,
+    opened_locally: bool,
 ) -> Vec<Refusal> {
     let mut refusals = Vec::new();
     for _ in 0..=table.fields.len() {
-        let Err(error) = RecordPlan::from_file_schema(&table, tree, schema) else {
+        let Err(error) = RecordPlan::from_desktop_file_schema(&table, tree, schema, opened_locally)
+        else {
             break;
         };
         let named = |name: &str| {
@@ -935,6 +944,15 @@ fn report_card(layout: &Layout, schema: &CalcSchema) -> ReportCard {
             (self.0)(object, context.group)
         }
 
+        // Measure all potentially visible content with empty values.
+        fn hidden(
+            &mut self,
+            _: &om_layout::LayoutObject,
+            _: report::ContentContext,
+        ) -> Result<bool, report::ReportError> {
+            Ok(false)
+        }
+
         fn conditions(
             &mut self,
             object: &LayoutObject,
@@ -1287,9 +1305,8 @@ impl Uses {
 /// The script host capabilities the desktop host (`WorkerHost`) leaves to
 /// the runtime's default, error 3 "Command is unavailable". [`Desktop::read`]
 /// checks this list against the sources it was built from.
-const PROBED: [&str; 16] = [
+const PROBED: [&str; 15] = [
     "undo_redo",
-    "save_a_copy_as",
     "set_multi_user",
     "set_use_system_formats",
     "get_folder_path",
@@ -1492,10 +1509,9 @@ fn methods(block: &str) -> Vec<(String, &str)> {
 }
 
 /// A script host with only the capabilities in [`PROBED`], each recording
-/// that a step reached it; `other_step`; and `open_menu_item` and
-/// `show_hide`, which the desktop host has for some steps only: they refuse
-/// the steps it refuses, by its own decision. Everything else is the
-/// runtime's default.
+/// that a step reached it. It also checks `other_step` and the partial
+/// implementations of `open_menu_item`, `show_hide` and `save_a_copy_as`.
+/// Everything else is the runtime's default.
 struct Probe {
     calc: om_data::calc::eval::NullHost,
     /// The script a script step is probed in.
@@ -1585,8 +1601,14 @@ impl Dialogs for Probe {
     }
 }
 impl Files for Probe {
-    fn save_a_copy_as(&mut self, _paths: &[String], _kind: u16, _create: bool) -> HostResult {
-        self.reach("save_a_copy_as")
+    fn save_a_copy_as(&mut self, _paths: &[String], kind: u16, _create: bool) -> HostResult {
+        use om_data::CopyKind;
+        // The bare step retains its copy kind but has no path. Only the
+        // kind tells us about host support in both probes.
+        match CopyKind::of_step(kind) {
+            Some(CopyKind::Copy | CopyKind::Compacted) => Ok(()),
+            _ => self.refuse("save_a_copy_as"),
+        }
     }
     fn set_multi_user(&mut self, _choice: u16) -> HostResult {
         self.reach("set_multi_user")

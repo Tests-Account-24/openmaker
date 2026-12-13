@@ -681,6 +681,12 @@ impl OpenMakerApp {
             .unwrap_or(FIRST)
     }
 
+    fn release_peer_close(&mut self, file: u64) {
+        if self.script.closing_peer == Some(file) {
+            self.script.closing_peer = None;
+        }
+    }
+
     /// A reply to a window's request goes to that window; a script's
     /// events about its windows open, update, bring to the front and close
     /// them. Only the window the script works in comes to the front: a
@@ -742,7 +748,11 @@ impl OpenMakerApp {
             // asked (perhaps one closed since).
             Reply::Reconnected(result) => self.reconnected(ctx, *result),
             Reply::Script(ScriptEvent::FileOpened(opened)) => self.opened_peer(ctx, *opened),
+            Reply::Script(ScriptEvent::FileCloseRefused(file)) => {
+                self.release_peer_close(file);
+            }
             Reply::Script(ScriptEvent::FileClosed(file)) => {
+                self.release_peer_close(file);
                 self.parked_workspaces.remove(&file);
                 let ids: Vec<_> = std::iter::once(&self.w)
                     .chain(&self.windows)

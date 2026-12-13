@@ -5053,7 +5053,15 @@ impl DataProvider for NativeProvider {
         needs: &[om_data::host::CalcNeed],
         cancel: &om_data::host::CalcCancel,
     ) -> Result<om_data::host::CalcData, DataError> {
-        self.read_calc_data_for(needs, Some(cancel))
+        self.read_calc_data_for(needs, Some(cancel), false)
+    }
+
+    fn calc_data_without_scans(
+        &mut self,
+        needs: &[om_data::host::CalcNeed],
+        cancel: &om_data::host::CalcCancel,
+    ) -> Result<om_data::host::CalcData, DataError> {
+        self.read_calc_data_for(needs, Some(cancel), true)
     }
 
     fn scripts(&mut self) -> Result<om_data::ScriptCatalog, DataError> {

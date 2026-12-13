@@ -28,6 +28,7 @@ use om_protocol::write::{
 };
 
 use crate::connection::ACCESS_DENIED;
+use crate::engine::records::RecordWrites;
 use crate::engine::{
     CommitRecords, CommitReply, CommitScriptRecords, Environment, Locks, ReadError, ReleaseLock,
     ReleaseLocks, ReserveRecordIds, SetNextSerial, Staged, TakeLock, Transaction, UpgradeLock,
@@ -38,7 +39,6 @@ use crate::library::BinaryData;
 use crate::locks::LockUser;
 use crate::modcount;
 use crate::store::keys::{FIELDS, FIELD_DEFINITIONS, LAST_RECORD_ID, SERIAL_VALUE};
-use crate::store::Store;
 use crate::uploads::Charge;
 
 /// Key of a table's records, `[T, 05]`.
@@ -437,15 +437,19 @@ pub(crate) fn set_next_serial(
 
 /// The last record id issued in `table` (`[T, 00]`), 0 when none is.
 fn last_record_id(view: &dyn View, table: &[u8]) -> u64 {
-    view.node(&[table, &[LAST_RECORD_ID]])
-        .ok()
-        .flatten()
+    last_issued(view, table).unwrap_or(0)
+}
+
+/// [`last_record_id`], a read that fails returned.
+fn last_issued(view: &dyn View, table: &[u8]) -> Result<u64, ReadError> {
+    Ok(view
+        .node(&[table, &[LAST_RECORD_ID]])?
         .and_then(|head| head.value)
         .as_deref()
         .and_then(<[u8]>::split_first)
         .filter(|(&len, segment)| usize::from(len) == segment.len())
         .and_then(|(_, segment)| serial::decode(segment))
-        .unwrap_or(0)
+        .unwrap_or(0))
 }
 
 /// Reserve `count` record ids in `table` (op71): returns the first and
@@ -1027,30 +1031,34 @@ pub(crate) fn commit(
         );
     }
     let mut record_environment = || crate::recalc::record_environment_in(&account, environment);
-    if let Some((table, action)) = refused_action(
-        tx.view(),
-        &staged,
-        &list,
-        &access,
-        &mut record_environment,
-        &withheld,
-    ) {
-        let refused = CommitError::Refused(format!(
+    let derived = tx.derived();
+    let refused = {
+        let view: &dyn View = tx;
+        refused_action(
+            view,
+            &derived,
+            &staged,
+            &list,
+            &access,
+            &mut record_environment,
+            &withheld,
+        )
+    };
+    let unstored = match refused {
+        Ok(Some((table, action))) => Some(CommitError::Refused(format!(
             "commit refused: the account's privilege set does not allow {action:?} of a record of \
              table {table:02x?}"
-        ));
-        return (
-            CommitReply {
-                result: Err(refused),
-                unused: staged,
-            },
-            Vec::new(),
-        );
-    }
-    if let Some(why) = unstorable(user, locks, &staged, &lost, &list, tx) {
-        let refused = CommitError::Refused(format!(
-            "commit refused: {why}; nothing was written, and the staged records stay staged"
-        ));
+        ))),
+        Ok(None) => match unstorable(user, locks, &staged, &lost, &list, tx, &derived) {
+            Ok(Some(why)) => Some(CommitError::Refused(format!(
+                "commit refused: {why}; nothing was written, and the staged records stay staged"
+            ))),
+            Ok(None) => None,
+            Err(error) => Some(read_failed(&error)),
+        },
+        Err(error) => Some(read_failed(&error)),
+    };
+    if let Some(refused) = unstored {
         return (
             CommitReply {
                 result: Err(refused),
@@ -1061,9 +1069,47 @@ pub(crate) fn commit(
     }
     // A field without access keeps its stored value whatever an edit
     // uploads for it: the client never had it (`views::keep_hidden`).
-    let hidden = crate::views::hidden_fields(tx.view().derived(), &access);
+    let hidden = crate::views::hidden_fields(&derived, &access);
     tx.begin_commit();
-    let changes = tx.guarded(|tx| commit_list(file, user, locks, &mut staged, &list, tx, &hidden));
+    let written = tx.guarded(|tx| {
+        let mut writes = RecordWrites::default();
+        let (changes, failed) = commit_list(
+            file,
+            user,
+            locks,
+            &mut staged,
+            &list,
+            tx,
+            &hidden,
+            &mut writes,
+        );
+        match failed.and_then(|()| writes.finish(tx)) {
+            Ok(()) => Ok(changes),
+            // Nothing written or refused yet, as the journal says:
+            // refused as `unstorable` refuses a commit, every upload still
+            // staged.
+            Err(error) if !tx.past_first_write() => {
+                tx.withdraw_commit();
+                Err(read_failed(&error))
+            }
+            Err(error) => {
+                tx.refuse(format!("a read of the file failed: {error}"));
+                Ok(changes)
+            }
+        }
+    });
+    let changes = match written {
+        Ok(changes) => changes,
+        Err(refused) => {
+            return (
+                CommitReply {
+                    result: Err(refused),
+                    unused: staged,
+                },
+                Vec::new(),
+            )
+        }
+    };
     for change in &changes {
         locks.release_once_stored(change.path.clone(), user);
         tx.once_stored(change_line(file, "", change));
@@ -1075,6 +1121,22 @@ pub(crate) fn commit(
         },
         changes,
     )
+}
+
+/// A commit refused before its first write because a read of the file
+/// failed (the file engine's reads never fail): refused as [`unstorable`]
+/// refuses one, nothing written and the staged records left staged. Before
+/// the first write is decided by what the transaction's journal holds
+/// ([`Transaction::past_first_write`]), wherever the read is: in the checks
+/// before the commit begins, or among its writes before the first. A
+/// record whose write was refused counts as a write: the commit is then
+/// taken back with the refusal's reason, as a refused write's is.
+/// OpenMaker's own rule: FileMaker has no such failure to compare.
+fn read_failed(error: &om_hbam::Error) -> CommitError {
+    CommitError::Refused(format!(
+        "commit refused: a read of the file failed ({error}); nothing was written, and the staged \
+         records stay staged"
+    ))
 }
 
 /// Why an op70 [`commit`] wrote nothing, each with its log line.
@@ -1105,13 +1167,14 @@ pub enum CommitError {
 /// formulas read the account's `environment`, made the first time a record
 /// is checked.
 fn refused_action(
-    store: &Store,
+    view: &dyn View,
+    derived: &crate::derived::Derived,
     staged: &Staged,
     list: &OwnedNode,
     access: &om_data::host::security::SetAccess,
     environment: &mut dyn FnMut() -> om_data::rules::RecordEnvironment,
     withheld: &crate::views::Withheld,
-) -> Option<(Vec<u8>, om_data::host::security::RecordAction)> {
+) -> Result<Option<(Vec<u8>, om_data::host::security::RecordAction)>, om_hbam::Error> {
     use om_data::host::security::RecordAction;
     let mut made = None;
     for table in &list.children {
@@ -1120,7 +1183,11 @@ fn refused_action(
             continue;
         };
         for entry in &records.children {
-            let exists = serial::decode(&entry.segment).is_some_and(|id| store.has_record(t, id));
+            let path: [&[u8]; 3] = [t, RECORDS, &entry.segment];
+            let exists = match serial::decode(&entry.segment) {
+                Some(id) => view.node(&[t, RECORDS, &serial::encode(id)])?.is_some(),
+                None => false,
+            };
             let marked_new = !entry.push && entry.value.as_deref() == Some(&[COMMIT_NEW]);
             let action = if !entry.push && entry.value.as_deref() == Some(&[COMMIT_DELETED]) {
                 if !exists {
@@ -1143,48 +1210,55 @@ fn refused_action(
             // stored record, would erase them (#670). Being viewable now is
             // not enough: a formula may have turned true since the download.
             if action == RecordAction::Edit && withheld.contains(t, &entry.segment) {
-                return Some((t.to_vec(), action));
+                return Ok(Some((t.to_vec(), action)));
             }
             if action == RecordAction::Edit {
                 use om_data::host::security::RecordView;
-                let path: [&[u8]; 3] = [t, RECORDS, &entry.segment];
                 let viewable = match access.record_view(t) {
                     RecordView::All => true,
                     RecordView::Never => false,
-                    RecordView::Where(code) => store.node(&path).is_some_and(|record| {
-                        store.record_limit(t, code).is_ok_and(|limit| {
-                            limit.allows(&crate::recalc::texts(record), record_environment)
-                        })
-                    }),
+                    RecordView::Where(code) => match view.subtree(&path, NO_LIMIT)? {
+                        Some(record) => crate::derived::record_limit(view, derived, t, code)?
+                            .is_ok_and(|limit| {
+                                limit.allows(&crate::recalc::texts(&record), record_environment)
+                            }),
+                        None => false,
+                    },
                 };
                 if !viewable {
-                    return Some((t.to_vec(), action));
+                    return Ok(Some((t.to_vec(), action)));
                 }
             }
             if access.may(t, action) {
                 continue;
             }
             let Some(code) = access.limit(t, action) else {
-                return Some((t.to_vec(), action));
+                return Ok(Some((t.to_vec(), action)));
             };
-            let path: [&[u8]; 3] = [t, RECORDS, &entry.segment];
+            let stored;
             let record = match action {
                 RecordAction::Create => {
                     staged.get(&vec![t.to_vec(), RECORDS.to_vec(), entry.segment.clone()])
                 }
-                _ => store.node(&path),
+                _ => {
+                    stored = view.subtree(&path, NO_LIMIT)?;
+                    stored.as_deref()
+                }
             };
-            let allowed = record.is_some_and(|record| {
-                store.record_limit(t, code).is_ok_and(|limit| {
-                    limit.allows(&crate::recalc::texts(record), record_environment)
-                })
-            });
+            let allowed = match record {
+                Some(record) => {
+                    crate::derived::record_limit(view, derived, t, code)?.is_ok_and(|limit| {
+                        limit.allows(&crate::recalc::texts(record), record_environment)
+                    })
+                }
+                None => false,
+            };
             if !allowed {
-                return Some((t.to_vec(), action));
+                return Ok(Some((t.to_vec(), action)));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// Why commit `list` cannot store every record it names, checked before
@@ -1212,8 +1286,9 @@ fn unstorable(
     staged: &Staged,
     lost: &BTreeSet<KeyPath>,
     list: &OwnedNode,
-    tx: &mut Transaction<'_>,
-) -> Option<String> {
+    view: &dyn View,
+    derived: &crate::derived::Derived,
+) -> Result<Option<String>, om_hbam::Error> {
     for table in &list.children {
         let t = table.segment.as_slice();
         let Some(records) = table.child(RECORDS) else {
@@ -1221,14 +1296,22 @@ fn unstorable(
         };
         for entry in &records.children {
             let path = vec![t.to_vec(), RECORDS.to_vec(), entry.segment.clone()];
-            let id = serial::decode(&entry.segment).filter(|_| tx.has_table(t));
+            let id = serial::decode(&entry.segment).filter(|_| derived.has_table(t));
+            let held = |id: u64| -> Result<bool, ReadError> {
+                Ok(view.node(&[t, RECORDS, &serial::encode(id)])?.is_some())
+            };
             let value = entry.value.as_deref();
             if !entry.push && value == Some(&[COMMIT_DELETED]) {
-                let Some(id) = id.filter(|id| tx.has_record(t, *id)) else {
+                let Some(id) = id else {
                     continue;
                 };
+                if !held(id)? {
+                    continue;
+                }
                 if locks.held_by_other(&path, user) {
-                    return Some(format!("another session holds record {id}, to be deleted"));
+                    return Ok(Some(format!(
+                        "another session holds record {id}, to be deleted"
+                    )));
                 }
                 continue;
             }
@@ -1241,7 +1324,7 @@ fn unstorable(
                 // record that nothing makes, so that done cannot be true
                 // (OpenMaker's choice; FileMaker Server unmeasured).
                 if lost.contains(&path) {
-                    return Some(match id {
+                    return Ok(Some(match id {
                         Some(id) => format!(
                             "record {id}'s upload was taken by an earlier commit of this session \
                              whose save failed; it must be uploaded again"
@@ -1250,10 +1333,10 @@ fn unstorable(
                             "{path:02x?}'s upload was taken by an earlier commit of this session \
                              whose save failed; it must be uploaded again"
                         ),
-                    });
+                    }));
                 }
                 if !entry.push && value == Some(&[COMMIT_NEW]) {
-                    return Some(match id {
+                    return Ok(Some(match id {
                         Some(id) => format!(
                             "new record {id} was named with no upload; a commit creates a record \
                              only from its upload"
@@ -1262,41 +1345,47 @@ fn unstorable(
                             "{path:02x?} was named as a new record with no upload; a commit \
                              creates a record only from its upload"
                         ),
-                    });
+                    }));
                 }
                 continue;
             };
             let Some(id) = id else {
-                return Some(format!("{path:02x?} is no record of a table the file has"));
+                return Ok(Some(format!(
+                    "{path:02x?} is no record of a table the file has"
+                )));
             };
             if locks.held_by_other(&path, user) {
-                return Some(format!("another session holds record {id}"));
+                return Ok(Some(format!("another session holds record {id}")));
             }
             if !entry.push && value == Some(&[COMMIT_NEW]) {
-                if id > tx.last_record_id(t) {
-                    return Some(format!("new record {id} is past the last issued id"));
+                if id > last_issued(view, t)? {
+                    return Ok(Some(format!("new record {id} is past the last issued id")));
                 }
-                if tx.has_record(t, id) {
-                    return Some(format!("new record {id}: a record has that id"));
+                if held(id)? {
+                    return Ok(Some(format!("new record {id}: a record has that id")));
                 }
-            } else if !tx.has_record(t, id) {
-                return Some(format!(
+            } else if !held(id)? {
+                return Ok(Some(format!(
                     "record {id} is not in the file: an edit creates no record (deleted, or \
                      never created)"
-                ));
+                )));
             }
             if !modcount::counted(record) {
-                return Some(format!("record {id}'s modification count is not one"));
+                return Ok(Some(format!("record {id}'s modification count is not one")));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// op70's writes of the records `list` names (see [`commit`]), taking them
-/// out of `staged`; an edited record keeps its stored values of the
-/// `hidden` fields. Every entry passed [`unstorable`]: what it leaves out
-/// below asked for nothing.
+/// out of `staged`, through `writes`; an edited record keeps its stored
+/// values of the `hidden` fields. Every entry passed [`unstorable`]: what
+/// it leaves out below asked for nothing. Returns the changes made, and a
+/// read that failed, which ends the writes: a record taken out of `staged`
+/// and not written goes back while the commit has written nothing, so that
+/// a refusal then leaves every upload staged.
+#[allow(clippy::too_many_arguments)]
 fn commit_list(
     file: &str,
     user: LockUser,
@@ -1305,8 +1394,10 @@ fn commit_list(
     list: &OwnedNode,
     tx: &mut Transaction<'_>,
     hidden: &crate::views::HiddenFields,
-) -> Vec<Change> {
+    writes: &mut RecordWrites,
+) -> (Vec<Change>, Result<(), om_hbam::Error>) {
     let mut changes = Vec::new();
+    let derived = tx.derived();
     for table in &list.children {
         let t = table.segment.as_slice();
         let Some(records) = table.child(RECORDS) else {
@@ -1314,68 +1405,103 @@ fn commit_list(
         };
         for entry in &records.children {
             let path = vec![t.to_vec(), RECORDS.to_vec(), entry.segment.clone()];
-            let Some(id) = serial::decode(&entry.segment).filter(|_| tx.has_table(t)) else {
-                warn!("{file:?}: commit of unknown record {path:02x?}");
-                continue;
-            };
-            if locks.held_by_other(&path, user) {
-                warn!("{file:?}: commit of record {id} refused: another session holds it");
-                continue;
+            match commit_entry(
+                file, user, locks, staged, tx, hidden, writes, &derived, entry, &path,
+            ) {
+                Ok(Some(code)) => changes.push(Change {
+                    path,
+                    code: code | attention::RECORD,
+                }),
+                Ok(None) => {}
+                Err(error) => return (changes, Err(error)),
             }
-            let value = entry.value.as_deref();
-            let code = if !entry.push && value == Some(&[COMMIT_DELETED]) {
-                if !tx.has_record(t, id) {
-                    continue;
-                }
-                tx.write_record(t, id, None);
-                attention::DELETE
-            } else {
-                let new = !entry.push && value == Some(&[COMMIT_NEW]);
-                if !new && !tx.has_record(t, id) {
-                    warn!(
-                        "{file:?}: commit of an edit of record {id}, which is not there, refused"
-                    );
-                    continue;
-                }
-                if new && id > tx.last_record_id(t) {
-                    warn!("{file:?}: commit of new record {id} beyond the last issued id refused");
-                    continue;
-                }
-                if new && tx.has_record(t, id) {
-                    warn!("{file:?}: commit of new record {id} refused: a record has that id");
-                    continue;
-                }
-                let Some(mut record) = staged.remove(&path) else {
-                    warn!("{file:?}: commit of record {id} skipped: nothing is staged for it");
-                    continue;
-                };
-                if !modcount::counted(&record) {
-                    warn!(
-                        "{file:?}: commit of record {id} refused: its modification count is not \
-                         one"
-                    );
-                    continue;
-                }
-                let existed = tx.has_record(t, id);
-                let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
-                if let (Some(fields), Some(stored)) = (hidden.get(t), tx.store_node(&segments)) {
-                    let stored = stored.clone();
-                    crate::views::keep_hidden(&mut record, &stored, fields);
-                }
-                tx.write_record(t, id, Some(record));
-                if existed {
-                    attention::MODIFY
-                } else {
-                    attention::ADD
-                }
-            };
-            changes.push(Change {
-                path,
-                code: code | attention::RECORD,
-            });
         }
     }
-    changes
+    (changes, Ok(()))
+}
+
+/// One entry of [`commit_list`], record `path`: the attention code of the
+/// change it made, `None` for none.
+#[allow(clippy::too_many_arguments)]
+fn commit_entry(
+    file: &str,
+    user: LockUser,
+    locks: &mut Locks<'_>,
+    staged: &mut Staged,
+    tx: &mut Transaction<'_>,
+    hidden: &crate::views::HiddenFields,
+    writes: &mut RecordWrites,
+    derived: &crate::derived::Derived,
+    entry: &OwnedNode,
+    path: &[Vec<u8>],
+) -> Result<Option<u32>, om_hbam::Error> {
+    let t = path[0].as_slice();
+    let Some(id) = serial::decode(&entry.segment).filter(|_| derived.has_table(t)) else {
+        warn!("{file:?}: commit of unknown record {path:02x?}");
+        return Ok(None);
+    };
+    if locks.held_by_other(path, user) {
+        warn!("{file:?}: commit of record {id} refused: another session holds it");
+        return Ok(None);
+    }
+    let held = |tx: &Transaction<'_>| -> Result<bool, ReadError> {
+        Ok(tx.node(&[t, RECORDS, &serial::encode(id)])?.is_some())
+    };
+    let value = entry.value.as_deref();
+    if !entry.push && value == Some(&[COMMIT_DELETED]) {
+        if !held(tx)? {
+            return Ok(None);
+        }
+        writes.write(tx, t, id, None)?;
+        return Ok(Some(attention::DELETE));
+    }
+    let new = !entry.push && value == Some(&[COMMIT_NEW]);
+    if !new && !held(tx)? {
+        warn!("{file:?}: commit of an edit of record {id}, which is not there, refused");
+        return Ok(None);
+    }
+    if new && id > last_issued(tx, t)? {
+        warn!("{file:?}: commit of new record {id} beyond the last issued id refused");
+        return Ok(None);
+    }
+    if new && held(tx)? {
+        warn!("{file:?}: commit of new record {id} refused: a record has that id");
+        return Ok(None);
+    }
+    let Some(mut record) = staged.remove(path) else {
+        warn!("{file:?}: commit of record {id} skipped: nothing is staged for it");
+        return Ok(None);
+    };
+    if !modcount::counted(&record) {
+        warn!("{file:?}: commit of record {id} refused: its modification count is not one");
+        return Ok(None);
+    }
+    // The upload as it came, to go back to `staged` if a read fails before
+    // the commit's first write (`commit`): copied only until then.
+    let upload = (!tx.past_first_write()).then(|| record.clone());
+    let written = (|| {
+        if let Some(fields) = hidden.get(t) {
+            let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+            if let Some(stored) = tx.subtree(&segments, NO_LIMIT)? {
+                let stored = stored.into_owned();
+                crate::views::keep_hidden(&mut record, &stored, fields);
+            }
+        }
+        writes.write(tx, t, id, Some(record))
+    })();
+    if let Err(error) = written {
+        if let Some(upload) = upload.filter(|_| !tx.past_first_write()) {
+            staged.insert(path.to_vec(), upload);
+        }
+        return Err(error);
+    }
+    // An edit is of a record there, a new record of none: both were read
+    // just above, and nothing was written since.
+    Ok(Some(if new {
+        attention::ADD
+    } else {
+        attention::MODIFY
+    }))
 }
 
 /// The log line of a committed change of a record of `file` (`by` names a
@@ -1444,10 +1570,11 @@ pub(crate) fn commit_records(
         ]
     };
     let refused = |code: u32, reason: String| (Err((code, reason)), Vec::new());
+    let derived = tx.derived();
     for record in &records {
         let path = path(record);
         let table = &path[0];
-        if !tx.has_table(table) {
+        if !derived.has_table(table) {
             return refused(TABLE_MISSING, format!("no table {table:02x?}"));
         }
         if locks.held_by_other(&path, user) {
@@ -1456,8 +1583,20 @@ pub(crate) fn commit_records(
                 format!("another session holds record {}", record.id),
             );
         }
-        let exists = tx.has_record(table, record.id);
-        if record.new && (exists || record.id > tx.last_record_id(table)) {
+        // A read of the file that fails refuses the commit before it
+        // writes anything, with 802, as a failed read ends a script run
+        // (docs/server-storage.md 5, "A read that fails ends the run"):
+        // OpenMaker's own rule, the file engine's reads never fail.
+        let read = |error: ReadError| (802, format!("a read of the file failed: {error}"));
+        let exists = match tx.node(&[table, RECORDS, &path[2]]) {
+            Ok(head) => head.is_some(),
+            Err(error) => return (Err(read(error)), Vec::new()),
+        };
+        let last = match last_issued(tx, table) {
+            Ok(last) => last,
+            Err(error) => return (Err(read(error)), Vec::new()),
+        };
+        if record.new && (exists || record.id > last) {
             return refused(
                 UNAVAILABLE,
                 format!("record {} was not reserved", record.id),
@@ -1478,20 +1617,45 @@ pub(crate) fn commit_records(
         }
     }
     let tables: std::collections::BTreeSet<u64> = records.iter().map(|r| r.table).collect();
-    // The commit is saved even when it writes nothing, as it always was.
+    // The commit is saved even when it writes nothing, as it always was,
+    // unless a read fails before its first write, which refuses it.
     tx.begin_commit();
-    let changes = tx.guarded(|tx| {
-        let changes = write_records(tx, records, environment);
-        tx.release_deleted_record_containers();
-        // Delete All Records and Truncate Table that leave a table empty
-        // take its library with them (`Store::drop_emptied_library_in`).
-        if bulk_delete {
-            for table in &tables {
-                tx.drop_emptied_library(&uint_segment(*table));
+    let written = tx.guarded(|tx| {
+        let mut writes = RecordWrites::default();
+        let (changes, failed) = write_records(tx, records, environment, &mut writes);
+        let done = failed.and_then(|()| {
+            writes.release_deleted_record_containers(tx)?;
+            // Delete All Records and Truncate Table that leave a table
+            // empty take its library with them.
+            if bulk_delete {
+                for table in &tables {
+                    writes.drop_emptied_library(tx, &uint_segment(*table))?;
+                }
+            }
+            writes.finish(tx)
+        });
+        match done {
+            Ok(()) => Ok(changes),
+            // Nothing written or refused yet, as the journal says:
+            // refused with 802, as a read that fails before the commit
+            // begins refuses it.
+            Err(error) if !tx.past_first_write() => {
+                tx.withdraw_commit();
+                Err((802, format!("a read of the file failed: {error}")))
+            }
+            // A read that fails once the commit wrote refuses it: the
+            // engine takes it back, and the step fails with the save's
+            // error.
+            Err(error) => {
+                tx.refuse(format!("a read of the file failed: {error}"));
+                Ok(changes)
             }
         }
-        changes
     });
+    let changes = match written {
+        Ok(changes) => changes,
+        Err(refused) => return (Err(refused), Vec::new()),
+    };
     for change in &changes {
         locks.release_once_stored(change.path.clone(), user);
         tx.once_stored(change_line(file, "script ", change));
@@ -1499,12 +1663,14 @@ pub(crate) fn commit_records(
     (Ok(()), changes)
 }
 
-/// The writes of [`commit_records`], checked.
+/// The writes of [`commit_records`], checked, through `writes`; a read
+/// that failed ends them.
 fn write_records(
     tx: &mut Transaction<'_>,
     records: Vec<RecordWrite>,
     environment: &dyn Environment,
-) -> Vec<Change> {
+    writes: &mut RecordWrites,
+) -> (Vec<Change>, Result<(), om_hbam::Error>) {
     let path = |r: &RecordWrite| {
         vec![
             uint_segment(r.table),
@@ -1525,33 +1691,47 @@ fn write_records(
             (Some(_), true) => attention::ADD,
             (Some(_), false) => attention::MODIFY,
         };
-        // Data the script put into container fields goes into the
-        // library, as op88 stores a client's (counting the reference), and
-        // the cell names its member.
-        let mut counted = Vec::new();
-        if let Some(node) = record.record.as_mut() {
-            for (cell, data) in std::mem::take(&mut record.uploads) {
-                let member = tx.store_container(&path[0], data, &mut unique_id);
-                let reference = om_data::containers::reference_text(&member);
-                node.set_child(om_scripts::text_node(&uint_segment(cell), &reference));
-                counted.push(member);
+        let written = (|| -> Result<(), om_hbam::Error> {
+            // Data the script put into container fields goes into the
+            // library, as op88 stores a client's (counting the reference),
+            // and the cell names its member.
+            let mut counted = Vec::new();
+            if let Some(node) = record.record.as_mut() {
+                for (cell, data) in std::mem::take(&mut record.uploads) {
+                    let member = writes.store_container(tx, &path[0], data, &mut unique_id)?;
+                    let reference = om_data::containers::reference_text(&member);
+                    node.set_child(om_scripts::text_node(&uint_segment(cell), &reference));
+                    counted.push(member);
+                }
             }
+            // The record's container references, counted as FileMaker Pro's
+            // op87 counts a client's: a deleted record releases its values,
+            // a new one takes a reference to those it copied.
+            let old = match record.new {
+                true => None,
+                false => tx
+                    .subtree(&[&path[0], RECORDS, &path[2]], NO_LIMIT)?
+                    .map(std::borrow::Cow::into_owned),
+            };
+            writes.count_containers(
+                tx,
+                &path[0],
+                old.as_ref(),
+                record.record.as_ref(),
+                &counted,
+            )?;
+            writes.write(tx, &path[0], record.id, record.record.take())?;
+            Ok(())
+        })();
+        if let Err(error) = written {
+            return (changes, Err(error));
         }
-        // The record's container references, counted as FileMaker Pro's
-        // op87 counts a client's: a deleted record releases its values, a
-        // new one takes a reference to those it copied.
-        let old = tx
-            .store_node(&[&path[0], RECORDS, &path[2]])
-            .cloned()
-            .filter(|_| !record.new);
-        tx.count_containers(&path[0], old.as_ref(), record.record.as_ref(), &counted);
-        tx.write_record(&path[0], record.id, record.record);
         changes.push(Change {
             path,
             code: code | attention::RECORD,
         });
     }
-    changes
+    (changes, Ok(()))
 }
 
 /// Queue a notification of each change for every other connection
@@ -1780,7 +1960,18 @@ mod tests {
                     .join("../../re/work/137-custom-sets/Contacts-custom.fmp12")
             });
         let file = om_hbam::HbamFile::open(&path).unwrap();
-        let store = Store::load(&file, "Contacts-custom.fmp12").unwrap();
+        let store = crate::store::Store::load(&file, "Contacts-custom.fmp12").unwrap();
+        let view = store.tree_view();
+        let derived = store.derived().clone();
+        let refused_action = |staged: &Staged,
+                              list: &OwnedNode,
+                              access: &SetAccess,
+                              environment: &mut dyn FnMut()
+            -> om_data::rules::RecordEnvironment,
+                              withheld: &crate::views::Withheld| {
+            super::refused_action(&view, &derived, staged, list, access, environment, withheld)
+                .unwrap()
+        };
         let sets = file.subtree(&[&[23], &[2], &[5]]).unwrap().unwrap();
         let SetAccess::Custom(mut rules) = set_access(sets.child(&[4]).unwrap()).unwrap() else {
             panic!("`limited` is a custom set");
@@ -1817,16 +2008,9 @@ mod tests {
                 ..OwnedNode::default()
             };
             let none = crate::views::Withheld::default();
-            let action = refused_action(&store, &staged, &list, &access, &mut environment, &none);
+            let action = refused_action(&staged, &list, &access, &mut environment, &none);
             was_withheld.mark(&contacts, &record.segment);
-            let after = refused_action(
-                &store,
-                &staged,
-                &list,
-                &access,
-                &mut environment,
-                &was_withheld,
-            );
+            let after = refused_action(&staged, &list, &access, &mut environment, &was_withheld);
             refused.insert(first_name, (action.map(|(_, a)| a), after.map(|(_, a)| a)));
         }
         let edit = Some(RecordAction::Edit);
@@ -1865,7 +2049,7 @@ mod tests {
                 ..OwnedNode::default()
             };
             let none = crate::views::Withheld::default();
-            let action = refused_action(&store, &staged, &list, &access, &mut environment, &none);
+            let action = refused_action(&staged, &list, &access, &mut environment, &none);
             assert_eq!(action.map(|(_, a)| a), edit);
         }
     }

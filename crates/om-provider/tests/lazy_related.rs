@@ -6,7 +6,7 @@ mod fixture;
 mod related;
 
 use fixture::{BODY, NAME, NOTES, NOTES_LAYOUT, NOTES_OCCURRENCE, OCCURRENCE, SETTING, TABLE};
-use om_data::host::{CalcData, CalcNeed};
+use om_data::host::{CalcCancel, CalcData, CalcNeed};
 use om_data::{DataProvider, FieldChanges};
 use om_hbam::{serial, slot::uint_segment, OwnedNode};
 use related::Host;
@@ -356,6 +356,109 @@ fn indexed_related_sets_read_no_record_list() {
         );
     }
     assert_eq!(lists() - before, 0, "Notes' record list was read");
+}
+
+/// A window drawn while a script runs on the provider's thread reads
+/// without scans (#1245). A related set the index cannot narrow (a `≠`
+/// relationship, or a key of two lines) is deferred, and neither a row
+/// nor the record list of its table is read for it. So is a set past `×`,
+/// whose next hop would read every record between, by the index or by the
+/// scan: neither those rows nor the table beyond are read. A set the index
+/// answers, and the batch's other needs, are read as before. A key changed
+/// to one the index answers is read at once; asked in full, a set scans.
+#[test]
+fn a_read_without_scans_defers_only_the_sets_that_would_scan() {
+    const OTHER: u64 = 0xd0_0042;
+    const ALL_TASKS: u64 = 0xd0_0043;
+    const FAR_OTHER: u64 = 0xd0_0044;
+    const FAR_SAME: u64 = 0xd0_0045;
+    let mut root = matching(NAME);
+    for note in 2..=300 {
+        put(&mut root, NOTES, note, BODY, &format!("Note {note}"));
+    }
+    let notes: om_hbam::RidList = (1..=300).collect();
+    root.put(&[&uint_segment(NOTES), &[0x0d]], notes.to_node(Vec::new()));
+    fixture::add_tasks(&mut root, 3..=300);
+    put(&mut root, TABLE, 2, NAME, "Write tests\nlater");
+    fixture::add_occurrence(&mut root, OTHER, "Other notes", NOTES);
+    fixture::add_relationship(&mut root, 10, (OCCURRENCE, NAME), 1, (OTHER, BODY));
+    fixture::add_occurrence(&mut root, ALL_TASKS, "All tasks", TABLE);
+    fixture::add_relationship(&mut root, 11, (OCCURRENCE, NAME), 6, (ALL_TASKS, NAME));
+    fixture::add_occurrence(&mut root, FAR_OTHER, "Far other notes", NOTES);
+    fixture::add_relationship(&mut root, 12, (ALL_TASKS, NAME), 1, (FAR_OTHER, BODY));
+    fixture::add_occurrence(&mut root, FAR_SAME, "Far notes", NOTES);
+    fixture::add_relationship(&mut root, 13, (ALL_TASKS, NAME), 0, (FAR_SAME, BODY));
+    let host = Host::new("s4-without-scans", vec![(FILE, root)]);
+    let mut provider = host.open(FILE);
+    // The host builds a value index the first time a find needs it.
+    provider
+        .calc_data(&[CalcNeed::Lookup {
+            table: NOTES,
+            field: BODY,
+            text: "Write tests".into(),
+        }])
+        .unwrap();
+    let rows = |of: u64| -> usize {
+        host.captures
+            .row_downloads()
+            .iter()
+            .filter(|(_, table, _)| *table == of)
+            .map(|(_, _, n)| n)
+            .sum()
+    };
+    let note_lists = || {
+        host.captures
+            .with_opcode(om_protocol::Opcode::DownloadWithLock)
+            .iter()
+            .filter(|(_, t)| {
+                om_protocol::parse_download_request(t)
+                    .is_ok_and(|d| d.key_path == [uint_segment(NOTES), vec![0x0d]])
+            })
+            .count()
+    };
+    let (tasks, notes, lists) = (rows(TABLE), rows(NOTES), note_lists());
+    let indexed = need(1, NOTES_OCCURRENCE);
+    let deferred = [
+        need(1, OTHER),
+        need(2, NOTES_OCCURRENCE),
+        need(1, FAR_OTHER),
+        need(1, FAR_SAME),
+    ];
+    let record = CalcNeed::Record {
+        table: TABLE,
+        record: 1,
+    };
+    let mut needs = vec![indexed.clone(), record.clone()];
+    needs.extend(deferred.iter().cloned());
+    let answer = provider
+        .calc_data_without_scans(&needs, &CalcCancel::default())
+        .unwrap();
+    assert!(!answer.superseded);
+    assert_eq!(ids(&answer, 1, NOTES_OCCURRENCE), [1]);
+    assert!(answer.has(&record));
+    assert_eq!(answer.deferred, deferred);
+    assert!(deferred.iter().all(|need| !answer.has(need)));
+    assert!(answer.failures.is_empty());
+    assert_eq!(rows(NOTES) - notes, 1, "only the indexed candidate's note");
+    assert_eq!(rows(TABLE) - tasks, 2, "only the two parents' tasks");
+    assert_eq!(note_lists() - lists, 0, "Notes' record list was read");
+
+    // The script commits a key of one line: the index answers it.
+    provider
+        .update_record(1, 2, changes("Name", "Write tests"))
+        .unwrap();
+    let changed = provider
+        .calc_data_without_scans(&[need(2, NOTES_OCCURRENCE)], &CalcCancel::default())
+        .unwrap();
+    assert!(changed.deferred.is_empty());
+    assert_eq!(ids(&changed, 2, NOTES_OCCURRENCE), [1]);
+    assert_eq!(note_lists() - lists, 0, "Notes' record list was read");
+
+    let scanned = &deferred[0];
+    let full = provider.calc_data(std::slice::from_ref(scanned)).unwrap();
+    assert!(full.deferred.is_empty());
+    assert_eq!(ids(&full, 1, OTHER), (2..=300).collect::<Vec<_>>());
+    assert!(rows(NOTES) - notes >= 300, "the scan read every note");
 }
 
 /// A record the open transaction deleted is not related, although the

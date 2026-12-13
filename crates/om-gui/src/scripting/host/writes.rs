@@ -24,6 +24,7 @@ use om_data::calc::Value;
 use om_data::host::FieldClass;
 use om_data::runtime::{ErrorCode, FieldRef, HostError, HostResult, Mode};
 
+use super::portals::Target;
 use super::{data_error, WorkerHost, FIELD_LOCKED};
 
 /// "Repetition number is invalid" (Set Field past the field's
@@ -85,6 +86,26 @@ impl WorkerHost<'_> {
         field: FieldRef,
         value: &Value,
         direct_set_field: bool,
+    ) -> HostResult {
+        self.write_field_to(field, value, direct_set_field, None)
+    }
+
+    /// Insert [Select] can replace text in a resolved related row. The
+    /// step's behavior when no record exists has not been measured.
+    pub(super) fn replace_related_text(&mut self, field: FieldRef, value: &Value) -> HostResult {
+        let target = self.related_target(field.occurrence)?;
+        if matches!(target, Target::Create) {
+            return Err(HostError::Unsupported);
+        }
+        self.write_field_to(field, value, false, Some(target))
+    }
+
+    fn write_field_to(
+        &mut self,
+        field: FieldRef,
+        value: &Value,
+        direct_set_field: bool,
+        target: Option<Target>,
     ) -> HostResult {
         let Some(mut schema) = self.schema().cloned() else {
             // Without a calculation schema only the layout's own fields
@@ -187,6 +208,16 @@ impl WorkerHost<'_> {
             self.p()
                 .check_entry(table, cell, &text)
                 .map_err(|e| self.failed(e))?;
+        }
+        if let Some(target) = target {
+            return self.set_related_target(
+                target,
+                field.occurrence,
+                table,
+                cell,
+                text,
+                direct_set_field,
+            );
         }
         if related {
             return self.set_related(field.occurrence, table, cell, text, direct_set_field);

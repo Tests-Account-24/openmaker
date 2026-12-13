@@ -2079,6 +2079,21 @@ pub trait DataProvider: Send {
         self.calc_data(needs)
     }
 
+    /// [`DataProvider::calc_data_for`] that reads no table whole: a need
+    /// whose relationship the host's index cannot narrow, and whose scan
+    /// the provider has not kept, is not read but listed in
+    /// [`host::CalcData::deferred`]; the batch's other needs are answered.
+    /// A window drawn while a script runs on the provider's thread asks
+    /// this way, so a display read does not hold the script up (#1245). A
+    /// provider that cannot tell answers in full (the default).
+    fn calc_data_without_scans(
+        &mut self,
+        needs: &[host::CalcNeed],
+        cancel: &host::CalcCancel,
+    ) -> Result<host::CalcData, DataError> {
+        self.calc_data_for(needs, cancel)
+    }
+
     /// Explicit sample providers identify themselves in the window chrome.
     fn is_sample(&self) -> bool {
         false

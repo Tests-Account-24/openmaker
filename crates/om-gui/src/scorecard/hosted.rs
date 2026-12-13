@@ -317,7 +317,7 @@ fn measure_file(
     {
         let mut reads = ReadOnly(&mut a);
         extra.host = reads.host_application_version();
-        measure_opened(card, &mut reads, local, desktop);
+        measure_opened(card, &mut reads, local, desktop, false);
         extra.layouts = card.layouts.len();
         extra.finds = find_and_sort(&mut reads, read_only, &mut extra.left);
         extra.pages = page_counts(&mut reads);
@@ -584,6 +584,15 @@ impl report::ReportContent for Empty {
         _: report::ContentContext,
     ) -> Result<String, report::ReportError> {
         Ok(String::new())
+    }
+
+    // Measure all potentially visible content with empty values.
+    fn hidden(
+        &mut self,
+        _: &om_layout::LayoutObject,
+        _: report::ContentContext,
+    ) -> Result<bool, report::ReportError> {
+        Ok(false)
     }
 
     fn conditions(
