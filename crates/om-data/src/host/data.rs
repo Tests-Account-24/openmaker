@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use om_calc::eval::{Pending, StoredContainer};
 use om_calc::ops::{self, CompareOp};
-use om_calc::{CalcError, Container, Ctx, Text, Value, ValueType};
+use om_calc::{CalcError, Container, Ctx, Text, Timestamp, Value, ValueType};
 use om_query::keys::VALUE_SEPARATORS;
 use om_scripts::specs::SortSpec;
 
@@ -77,6 +77,11 @@ pub fn stored_text(text: Text, ty: ValueType, cx: &Ctx) -> Value {
     }
     match ty {
         ValueType::Text => Value::Text(text),
+        ValueType::Timestamp => match Timestamp::parse_stored(text.as_str(), cx.locale, cx.today) {
+            Ok(Some(stamp)) => Value::Timestamp(stamp),
+            Ok(None) => Value::empty(ty),
+            Err(_) => Value::Text(text),
+        },
         // Text a script put into the field is text (script oracle s34:
         // `GetContainerAttribute`'s file name is empty, `Length` counts
         // characters).

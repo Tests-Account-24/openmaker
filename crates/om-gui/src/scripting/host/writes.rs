@@ -213,6 +213,13 @@ impl WorkerHost<'_> {
                 text = clamped;
             }
         }
+        if def.value_type == om_data::calc::ValueType::Timestamp {
+            if let Some(dated) =
+                om_data::rules::scripted_timestamp(&schema, table, &text).map_err(data_error)?
+            {
+                text = dated;
+            }
+        }
         if !text.is_empty() {
             self.p()
                 .check_entry(table, cell, &text)

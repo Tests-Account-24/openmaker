@@ -965,6 +965,44 @@ clock reads in hosted writes, validation and stored calculations, are
 outside this support.
 [Native Browse check](https://github.com/OpenMaker-Dev/openmaker/issues/1055).
 
+For a local Timestamp destination, OpenMaker accepts
+`Case ( SourceTime ; Get ( CurrentTimeUTCMilliseconds ) )` where the
+condition is a creation Timestamp in the same occurrence. Both fields
+must have one repetition and no validation. The source must use option
+1 with variable 2 and the destination option 8. The file must have a
+readable, unpadded 12-hour clock with a colon and a trailing AM or PM.
+A blank source at the first evaluation leaves the destination empty.
+Clearing the source after New Record keeps the stamp already drawn.
+Under the same field and locale conditions, a non-replacing Text or
+Number destination keeps its own original millisecond count.
+For a current sample OpenMaker treats the millisecond count as seconds
+and keeps just the time within the day, as in the
+[local Timestamp trials](re/auto-entry.md#get--currenttimeutcmilliseconds-).
+Other clock magnitudes, other changes to the source, import
+and portal-row creation are inferred. OpenMaker refuses to resample
+the clock when editing an existing record. Other Timestamp formulas
+using this clock remain unsupported.
+
+A Timestamp cell holding a time alone reads as a time in the file's
+clock format. Its number counts seconds since midnight. A stored date,
+including 1/1/0001, remains visible. Explicit `GetAsTimestamp`, a
+Timestamp auto-entry copying that field and a script assigning a bare
+time to a record's Timestamp field supply the date 1/1/0001. The desktop
+client shows the date in the draft. Applying it before validation is
+inferred. A global Timestamp bypasses this conversion and can read back
+as a time alone ([#1456](https://github.com/OpenMaker-Dev/openmaker/issues/1456)).
+Duplicate Record copies the stored time alone for this non-replacing
+stamp. OpenMaker refuses the assignment conversion if
+the owning file's locale is unreadable or the Timestamp cannot be
+read back as the same instant. See the
+[local comparisons](https://github.com/OpenMaker-Dev/openmaker/issues/1448).
+Only Set Field by Name was compared for assignments. Set Field, Insert,
+Paste and Replace steps using the same path, other clock formats,
+stored calculations, repetitions and hosted script writes are inferred.
+A focused Insert can place the caret too early when the draft gains a
+date ([#1457](https://github.com/OpenMaker-Dev/openmaker/issues/1457)).
+Import keeps its existing text handling.
+
 A local Text auto-enter calculation can read a single-repetition plain
 Text global from another table in the same file, through an unrelated
 occurrence. The field is read from the session, independent of the

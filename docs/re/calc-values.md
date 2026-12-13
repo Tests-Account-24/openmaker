@@ -369,7 +369,9 @@ truncated (not rounded) to microseconds in the value itself:
 
 Out of range dates and timestamps are `?` with error 500 (dates: `Date(1;1;4001)`,
 `Date(1;1;0)`, `Date(12;31;4000) + 1`, `GetAsDate(0)`, `GetAsTimestamp(-1)`);
-time text that cannot be parsed is error 501.
+time text that cannot be parsed is error 501. For a Timestamp auto-entry
+that stored just the time from an out-of-range UTC clock reading, see
+[the conditional auto-entry trials](auto-entry.md#get--currenttimeutcmilliseconds-).
 
 ### 4.2 Construction [O-run]
 
@@ -645,6 +647,11 @@ with n and m empty number fields, `n = 0` = 1, `n = ""` = 1, `n < 1` = 1,
 branch, `not n` = 1, `Count(n)` = 0, `Sum(n;2)` = 2, `Average(n;2)` = 2.
 
 ### 6.5 Declared result type [O-run, I]
+
+[O-run] In a [conditional Timestamp auto-entry](auto-entry.md#get--currenttimeutcmilliseconds-),
+a UTC millisecond count beyond the timestamp range left a time alone.
+Reading that field as text kept the time alone. Explicit `GetAsTimestamp`
+added 1/1/0001. These observations concern field storage and readback.
 
 A calculation's result type converts the final value with
 `DBData::ConvertData(DBDataType)` (`0xe9b6d0`). The stored-calculation path
