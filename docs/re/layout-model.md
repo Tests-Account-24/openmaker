@@ -1837,6 +1837,23 @@ walkthrough's Task Details, Assignee Details, Content Details and Content List
   Pro's flipped page space, has its text box at (51, 905)-(308, 924). That
   a label's overflowing text is cut at this clip, as a field's is, is [I]:
   no overflowing label was printed.
+- **Two sizes in a literal label.** [O] In a FileMaker Pro 26.1.1 PDF
+  on macOS, two right-aligned labels, 76 and 73 pt wide and 15 pt
+  tall, used Optima-Bold at 10 pt. The first character run overrode
+  only size (mask 2) to 9 pt. A final colon had no overrides (mask 0).
+  Both runs shared a baseline 9 pt below the text box top. The PDF text
+  matrices placed them at x 8.202 and 71.220 in the 74 pt inner box,
+  and 9.189 and 68.220 in the 71 pt box. Coordinates are in points
+  from each box's left edge ([#1408](https://github.com/OpenMaker-Dev/openmaker/issues/1408)).
+  - [O] Four further exports used disposable copies with short
+    substitute text of the same character counts, ending in a colon
+    and an exclamation mark respectively. Only the first run's size
+    varied between copies. At 7, 9 and 10 pt both baselines stayed
+    9 pt down. At 11 pt both moved to 10 pt down. The last characters
+    stayed at x 71.220 and 67.670 in their respective boxes.
+  - [I] Align the whole line at the right inset and use the greater
+    rounded ascent for both runs. [U] Other fonts, alignment, wrapping,
+    more than two runs and a longer suffix.
 - **Button labels.** [O] Three header buttons were measured: Task Details'
   `<<Task>>`, and Assignee Details' `<<First Name>>` and `<<Last Name>>`. Each is
   13-point and top-aligned (611 = 0), with no border width stored.
