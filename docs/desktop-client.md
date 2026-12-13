@@ -629,6 +629,10 @@ Slide panel contents use their own fill and border and clip their children
 to the contents frame.
 Browse shows no authoring part tabs or object kind captions.
 
+- Browse and the Layout canvas draw [vertical Text labels](portable-pdf.md#vertical-labels)
+  using a quarter turn in the object's local style. Other angles, rotated
+  buttons and rotated fields still draw upright.
+
 - Browse draws a single opaque outer shadow behind the fill and border of
   an opaque, square, unrotated top-level rectangle. The offset and spread
   come from the stored style, with egui edge feathering approximating the
@@ -1011,9 +1015,13 @@ current record, as in a List's header and footer. Limits:
 - **Find mode:** Table view in Find mode still draws its criteria grid
   without the parts.
 
-**Limits.** List view shows no sub-summary parts, with a note saying why,
-when their groups cannot be read: a break field of another table, a summary
-or container break field, a malformed key, a related sort key before the
+**Limits.** List view omits a sub-summary on a related field when the
+sort uses only local fields or the records are unsorted, under the
+[report grouping limits](report-sections.md#sorted-sub-summary-groups).
+This is inferred from PDF output. List view shows no sub-summary parts,
+with a note saying why, when their groups cannot be read: an unsupported
+related break field, a summary or container break field, a malformed key,
+a related sort key before the
 break field, a sort whose order disagrees with the parts, groups that do
 not nest, or more than 10,000 sorted records. A part showing a summary
 field of another occurrence, a later repetition, or a summary field object

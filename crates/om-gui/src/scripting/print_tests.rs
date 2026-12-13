@@ -53,7 +53,9 @@ fn answer(c: &mut Client, accepted: Option<Options>) -> std::thread::JoinHandle<
                     ctx: Default::default(),
                     request: Request::Answer {
                         prompt: id,
-                        answer: Answer::Print(accepted),
+                        answer: Answer::Print(
+                            accepted.map(|options| (options, crate::printing::Consent::None)),
+                        ),
                     },
                 })
                 .unwrap();
@@ -194,13 +196,33 @@ fn desktop_print_cancel_restore_refusal_and_spool_error_cleanup() {
         Some("unsaved")
     );
 
+    // Ordinary options alone cannot authorize replacing a saved printer.
+    let (mut named, fake) = client(
+        vec![
+            crate::printing::tests::named_mac_print_step(),
+            exit("Get ( LastError )"),
+        ],
+        vec![],
+    );
+    let respond = answer(&mut named, Some(Options::default()));
+    named.run_in(dirty());
+    respond.join().unwrap();
+    assert_eq!(named.result(), "1");
+    assert!(fake.jobs.lock().unwrap().is_empty());
+    assert_eq!(
+        named.session.s.file.window.state.drafts["Text"].as_deref(),
+        Some("unsaved")
+    );
+
     let mut opaque = print(false, true, false);
     let mut bytes = COMMON.to_vec();
     bytes.extend_from_slice(b"M_PD\0\0\0\x03raw");
     opaque.set_data_leaf(0x88, Some(om_data::scripts::bytes_node(&[0x88], &bytes)));
     let mut unattended = crate::printing::tests::mac_print_step();
     unattended.flags |= flag::NO_INTERACT;
-    for step in [opaque.clone(), unattended] {
+    let mut named = crate::printing::tests::named_mac_print_step();
+    named.flags |= flag::NO_INTERACT;
+    for step in [opaque.clone(), unattended, named] {
         let (mut refused, fake) = client(vec![step, exit("Get ( LastError )")], vec![]);
         refused.run_in(dirty());
         assert_eq!(refused.result(), "3");
@@ -438,7 +460,7 @@ fn desktop_print_commit_veto_and_external_trigger_resume_owning_window() {
 }
 
 /// A custom set that may do everything but print and export.
-fn no_print_no_export() -> om_data::host::security::SetAccess {
+pub(super) fn no_print_no_export() -> om_data::host::security::SetAccess {
     use om_data::host::privilege_set::{
         AccessLevel, Actions, Allow, CustomRules, ItemAccess, MenuCommands, Quad, TableRules,
     };
