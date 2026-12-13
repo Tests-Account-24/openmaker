@@ -918,10 +918,33 @@ fn grouped_pdf_print_and_preview_pages_share_sorted_sub_summaries() {
     // and nothing is spooled.
     let existing = std::fs::read(&path).unwrap();
     reset(&mut c, vec![om_data::host::UNRESOLVED_SORT_FIELD, 10]);
-    c.run_in(state);
+    c.run_in(state.clone());
     assert!(c.result().starts_with("3|3|3|"), "{}", c.result());
     assert_eq!(std::fs::read(&path).unwrap(), existing);
     assert_eq!(fake.jobs.lock().unwrap().len(), 2);
+
+    // The local sort and the related break share a field number. Neither
+    // sub-summary should print, just as for the unsorted report.
+    let mut related = grouped_document();
+    for part in &mut related.layout.parts {
+        if !part.break_field_key.is_empty() {
+            part.break_field_key = vec![6, 5, 0, 1, 7, 1, 10];
+        }
+    }
+    c.server.lock().unwrap().refresh_render = Some(related);
+    c.session.s.file.rendered.clear();
+    reset(&mut c, vec![10]);
+    c.run_in(state.clone());
+    assert_eq!(c.result(), "0|0|0|3|9");
+    assert_eq!(std::fs::read(&path).unwrap(), existing);
+    assert_eq!(fake.jobs.lock().unwrap()[2].bytes, existing);
+
+    // An unresolved key might be the related break itself.
+    reset(&mut c, vec![om_data::host::UNRESOLVED_SORT_FIELD]);
+    c.run_in(state);
+    assert!(c.result().starts_with("3|3|3|"), "{}", c.result());
+    assert_eq!(std::fs::read(&path).unwrap(), existing);
+    assert_eq!(fake.jobs.lock().unwrap().len(), 3);
     assert!(!c
         .server
         .lock()

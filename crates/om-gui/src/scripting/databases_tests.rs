@@ -217,7 +217,21 @@ impl Provider {
             );
         }
         if self.server.lock().unwrap().report_groups {
+            use om_data::host::{JoinOp, JoinPredicate, RelationshipDef};
             schema.add_field(5, FieldDef::data(10, "Region", ValueType::Text));
+            schema.add_table(7, "Offices");
+            schema.add_occurrence(7, "Offices", 7);
+            schema.add_field(7, FieldDef::data(10, "District", ValueType::Text));
+            schema.add_relationship(RelationshipDef::new(
+                7,
+                5,
+                7,
+                vec![JoinPredicate {
+                    op: JoinOp::Equal,
+                    left: 10,
+                    right: 10,
+                }],
+            ));
         }
         if self.server.lock().unwrap().report_slides {
             for (id, name) in [(11, "Street"), (12, "Suite"), (13, "Notes")] {

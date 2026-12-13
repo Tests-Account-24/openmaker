@@ -481,12 +481,11 @@ impl WorkerHost<'_> {
                 report::MAX_GROUPED_RECORDS
             )));
         }
-        let fields: Vec<u64> = breaks.iter().map(|b| b.field).collect();
         let snapshot = self.variable_snapshot(printing);
         let found = self
             .file(|f| {
                 f.with_variables(snapshot.as_ref())
-                    .found_groups(occurrence, &fields)
+                    .found_groups(occurrence, &breaks.sort_fields)
             })
             .ok_or_else(|| {
                 ReportError::unsupported("This provider has no report calculation context")

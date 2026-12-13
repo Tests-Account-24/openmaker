@@ -32,6 +32,16 @@ set's actual sort and order, never from record storage order or a guess.
 Browse List view places the parts around its records with the same planner
 (`om_layout::pagination::RecordGroups`, [desktop client](desktop-client.md)).
 
+For a break on another table in the same file, an unsorted found set or
+a sort confined to the layout's table omits the part. Field numbers are
+local to each table. This applies to non-global fields across a single
+equality join, subject to the field limits below. Any unresolved sort key
+could name the related field, so in that case the report refuses.
+FileMaker Pro omitted a leading heading in saved PDFs even when the two
+field numbers were the same ([layout model 4.3](re/layout-model.md#43-parts)).
+Other field types than Text, trailing parts, mixed groups, Browse List
+view, Preview and physical printing are inferred.
+
 - A leading sub-summary prints before the first record of each group, anchored to
   that record; a trailing one prints after its last record, anchored to it
   (Claris: first record for leading, last for trailing). Leading parts of nested
@@ -52,7 +62,7 @@ Browse List view places the parts around its records with the same planner
 
 Break keys decode strictly (layout-model.md 4.3). Planning refuses, before any
 PDF is staged or spooled and with an explicit Preview message: malformed or
-other-file break keys, break fields that are not fields of the layout's table,
+other-file break keys, missing fields and other related break fields,
 summary or container break fields, duplicate parts for one break field and side,
 part flags outside the [supported cases](portable-pdf.md#supported-layout-and-output-contract), page
 breaks and unknown part options, a sort whose break order
@@ -143,8 +153,9 @@ crossing a page, unsorted breaks, sort/part order and inconsistent-group refusal
 and malformed keys; the break-key decoder; sort-key resolution; one script-host
 run that saves a nine-record, three-page PDF grouped by Region (East 2250, North
 2375 crossing pages 1-2, West 1000; grand 5625), byte-identical fake Print, the
-same page count for Preview page movement, unsorted omission and an atomic
-refusal after a related sort key; and a headless Preview test showing the same
+same page count for Preview page movement, unsorted omission, a local sort
+sharing a field number with a related break and atomic refusal on or after
+an unresolved sort key; and a headless Preview test showing the same
 three group pages and anchors without changing the Browse record or found set.
 The earlier title/grand checks (shuffled nine records, four pages, overall total
 5625, page summaries on a grand-only page) still apply. Artifact environment

@@ -2582,9 +2582,8 @@ impl<'a> Evaluator<'a> {
                 report::MAX_GROUPED_RECORDS
             ))));
         }
-        let fields: Vec<u64> = breaks.iter().map(|b| b.field).collect();
         let found_groups = match self.with_host(|host| {
-            host.with_file_variables(|file| file.found_groups(self.occurrence, &fields))
+            host.with_file_variables(|file| file.found_groups(self.occurrence, &breaks.sort_fields))
         })? {
             Ok(groups) => groups,
             Err(error) => return Some(Err(report::group_error(error))),
@@ -2628,7 +2627,7 @@ impl<'a> Evaluator<'a> {
                 .map(|ids| (ids.len(), source.found_sort(self.occurrence)))
         })? {
             Ok((count, sort)) => sort
-                .is_some_and(|sort| breaks.iter().any(|b| sort.contains(&b.field)))
+                .is_some_and(|sort| breaks.sort_fields.iter().any(|f| sort.contains(f)))
                 .then_some(count),
             Err(error) => {
                 let error = om_data::host::GroupError::Calc(error);
@@ -2644,9 +2643,8 @@ impl<'a> Evaluator<'a> {
                 report::MAX_GROUPED_RECORDS
             )));
         }
-        let fields: Vec<u64> = breaks.iter().map(|b| b.field).collect();
         let found_groups = match self.with_host(|host| {
-            host.with_file_variables(|file| file.found_groups(self.occurrence, &fields))
+            host.with_file_variables(|file| file.found_groups(self.occurrence, &breaks.sort_fields))
         })? {
             Ok(groups) => groups,
             Err(error) => return Some(Err(report::group_error(error).message)),
