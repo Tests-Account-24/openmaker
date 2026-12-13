@@ -155,7 +155,8 @@ keys on other parts, unknown part options or explicit part breaks,
 split/oversize parts, objects inside any container but a group, a portal or
 a tab control's front panel, the tab controls [Tab controls](#tab-controls) lists,
 the portals [Portals](#portals) lists, dynamic pictures, the button icons
-[Buttons and groups](#buttons-and-groups) lists, option controls and repeating fields, rotated objects, the rounded frames
+[Buttons and groups](#buttons-and-groups) lists, radio button sets, checkbox sets outside the limits in
+[Checkbox sets](#checkbox-sets), repeating fields, rotated objects, the rounded frames
 [Rounded frames](#rounded-frames) lists,
 label calculations, the hide conditions outside the scope of
 [Hide object when](#hide-object-when), the conditional formatting
@@ -335,6 +336,28 @@ which set the option:
 Claris also documents that fields in header, footer, summary and navigation
 parts never show borders and fill. OpenMaker does not apply that rule yet. No
 starter layout depends on it, since all of them delineate.
+
+## Checkbox sets
+
+A fixed-size checkbox set on a text or number field prints the choices of
+a custom value list in the file, in list order. The field and list must
+both be readable. Each portal row uses its own related record. As in
+Browse, a cross marks each choice equal to a whole line of the value,
+before applying any layout number format. An empty value leaves the boxes
+clear. Lines absent from the list add no item. Whether FileMaker Pro
+prints such values is unverified.
+
+Preview and PDF share the positions, marker styles and labels. They use
+Browse's column layout and omit a label that does not fit beside its box.
+Reports measure the labels in the embedded fonts, so column breaks can
+differ from Browse. The appearance in FileMaker Pro's printed output is
+unmeasured (layout-model.md 5.4).
+
+Reports refuse sliding sets, repeated fields, fields from another file,
+tables with restricted record visibility, the single unlabelled option,
+Other or Edit commands, lists with dividers, empty lists and lists supplied
+by fields, calculations or other files. OpenMaker limits a printed set to
+256 choices and 16 KiB of label text to bound the work of measuring a set.
 
 ## Field text
 

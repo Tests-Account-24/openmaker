@@ -31,7 +31,7 @@ pub(crate) mod data_format;
 mod drop_down;
 mod layout_cache;
 mod line;
-mod options;
+pub(crate) mod options;
 mod popup;
 pub(crate) mod portals;
 mod rich_text;

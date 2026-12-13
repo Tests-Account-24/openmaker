@@ -547,6 +547,9 @@ impl WorkerHost<'_> {
             }
         };
         let text = self.text(&value);
+        if report::checkbox::is_set(object) {
+            return Ok((value, text));
+        }
         let cx = Ctx::new(self.locale_for(&context), self.today);
         let text = crate::document::data_format::display(
             &text,
@@ -773,6 +776,10 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
                 context,
             )
             .map(Some)
+    }
+
+    fn checkbox_values(&self, object: &LayoutObject) -> Result<Vec<&str>, ReportError> {
+        report::checkbox::values(self.schema, object)
     }
 
     fn front_panel(&mut self, control: &LayoutObject) -> Option<u64> {

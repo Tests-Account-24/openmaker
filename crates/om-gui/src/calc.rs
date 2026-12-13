@@ -2816,6 +2816,13 @@ impl<'a> Evaluator<'a> {
             .map(|(text, _)| text)
     }
 
+    pub fn report_checkbox_values(
+        &self,
+        object: &LayoutObject,
+    ) -> Result<Vec<&str>, crate::report::ReportError> {
+        crate::report::checkbox::values(self.schema, object)
+    }
+
     pub fn report_hidden(
         &self,
         object: &LayoutObject,
@@ -2973,6 +2980,11 @@ impl<'a> Evaluator<'a> {
                     evaluated.value
                 }
             };
+            if report::checkbox::is_set(object) {
+                let text = self.display(&value);
+                own = Some(value);
+                return Ok(text);
+            }
             let text = crate::document::data_format::display(
                 &self.display(&value),
                 def.value_type,

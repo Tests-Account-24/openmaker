@@ -395,6 +395,17 @@ impl report::ReportContent for Content<'_, '_, '_> {
         .map(Some)
     }
 
+    fn checkbox_values(
+        &self,
+        object: &om_layout::LayoutObject,
+    ) -> Result<Vec<&str>, report::ReportError> {
+        self.calc
+            .ok_or_else(|| {
+                report::ReportError::unsupported("A report calculation context is missing")
+            })?
+            .report_checkbox_values(object)
+    }
+
     fn front_panel(&mut self, control: &om_layout::LayoutObject) -> Option<u64> {
         self.panels.get(&control.id).copied()
     }
@@ -516,6 +527,12 @@ pub(crate) fn paint(
                                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                                 Color32::WHITE,
                             );
+                    }
+                    if !object.checks.is_empty() {
+                        let clipped = painter.with_clip_rect(painter.clip_rect().intersect(r));
+                        for check in &object.checks {
+                            check.draw(&clipped, rect(&check.bounds), scale);
+                        }
                     }
                     if let Some(icon) = &object.file_icon {
                         crate::icons::paint(
