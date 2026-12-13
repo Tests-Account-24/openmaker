@@ -233,7 +233,7 @@ fn fonts() -> FontDefinitions {
     semibold.extend(fallbacks.iter().cloned());
     fonts.families.insert(self::semibold(), semibold);
     // Preview uses the same Liberation Sans faces as PDF for Arial,
-    // Helvetica and upright Optima. Browse also uses it for Arial where
+    // Helvetica and Optima. Browse also uses it for Arial where
     // the system Arial is unavailable (below).
     for (name, bytes) in [
         ("report-liberation-sans", crate::report::SANS),

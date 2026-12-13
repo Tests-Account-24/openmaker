@@ -10,8 +10,9 @@ field placeholders do not print. Layout orientation, the printer's margins
 text wrapping, field calculations, merge fields and display formatting use the
 shared report preparation contract. Preview uses the same
 [report fonts](portable-pdf.md#report-fonts) as Print. Arial, Helvetica and
-upright Optima use Liberation Sans, with Inter for Optima text missing a
-glyph in Liberation Sans and for other families. A dotted outline marks the
+Optima use Liberation Sans, including italic and bold italic. Upright
+Optima text missing a glyph in Liberation Sans and other upright families
+use Inter. Unsupported italic text refuses Preview. A dotted outline marks the
 printable margins.
 
 The toolbar's page number, slider and Previous/Next buttons, Records > Go to

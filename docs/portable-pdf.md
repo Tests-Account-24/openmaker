@@ -97,7 +97,7 @@ Browse reads them. Refused with 3:
   [static layout pictures](#static-layout-pictures), and
   [buttons, their icons, and groups](#buttons-and-groups). Geometry is in layout points.
   Solid colors/borders, font size, regular, bold and italic faces (italic in
-  Arial and Helvetica only), horizontal/vertical alignment,
+  Arial, Helvetica and Optima only), horizontal/vertical alignment,
   padding and measured line wrapping are supported. Header/footer/body backgrounds
   use the layout style cascade. A body prints in its normal style on
   every record. FileMaker Pro uses the alternate fill on even rows when
@@ -182,7 +182,7 @@ label calculations, the hide conditions outside the scope of
 [Conditional formatting](#conditional-formatting) lists, the layout symbols and merge
 variables listed above, mixed rich text outside the cases below,
 unsupported character faces in the runs described below, italic text in a
-family other than Arial or Helvetica,
+family other than Arial, Helvetica or Optima,
 colors outside 0-1, unsupported glyphs/shaping, text overflow in anything but a
 field that does not slide ([field text](#field-text)), and object/page overflow. Ordinary
 flat character and paragraph styles, including uniform paragraph leading, can
@@ -546,23 +546,31 @@ file in the PDF:
   Pro's, so a line may break earlier or later. If Liberation Sans lacks
   a glyph, the whole value stays in Inter. Rows in a column can therefore
   use different faces.
-- All other text, including text with no stored family (24 starter objects),
+- Other upright text, including text with no stored family (24 starter objects),
   prints in **Inter**, Regular or SemiBold, as before.
 
 Bold is weight 2, or 600 and up. Italic is a font-style of italic or oblique
 (property 67, 2 or 3), or a character run's italic face (`0x0200` under mask
 `0x0020`, layout-model.md 8.1), which a run can also turn off. A run's own
-font, as Browse reads it, chooses the family. Italic Arial or
-Helvetica text prints in Liberation Sans Italic or Bold Italic, metric-compatible
-with Arial Italic and Arial Bold Italic, and the PDF's font descriptor carries
-its italic flag and -12 degree angle. That FileMaker Pro prints these faces
-with Arial Italic's widths is inferred from Arial's; no FileMaker PDF with
-italic text has been compared, and no starter text is italic. Italic text in
-any other family still refuses (error 3): no italic Inter is bundled, and
-printing it upright would misrepresent the layout. A line whose glyph
-outlines reach past its text box's sides, as an italic overhang can though
-the advances fit, is cut at those sides (for a label, its frame less the
-1-point inset), as Pro clips text to its box (layout-model.md 6.5); only a
+font, as Browse reads it, chooses the family. Italic Arial, Helvetica and
+Optima print in Liberation Sans Italic or Bold Italic. The PDF's font
+descriptor carries its italic flag and -12 degree angle. The substitutes
+are metric-compatible with Arial Italic and Arial Bold Italic. FileMaker
+Pro's italic Arial widths remain inferred and no starter text is italic.
+
+On macOS, Pro printed three portal fields in 9 pt Optima Bold Italic
+([layout-model.md 6.5](re/layout-model.md#65-properties)). Liberation
+Sans is OpenMaker's approximation for Optima, including regular-weight
+italic. In first-page crops at four pixels per point, the ink in two
+59 pt fields was 46.5 pt wide against 42.75 pt in Pro. In the third it
+was 14 pt against 12.5 pt. All three values fit. Other values can wrap
+or clip differently. An unavailable glyph
+in italic text or an unsupported italic family still refuses the report
+with error 3. There is no italic Inter fallback.
+
+A line whose glyph outlines extend beyond the text box, as an italic
+overhang can even when the advances fit, is cut at the sides. For a label,
+the box is its frame less the 1-point inset (layout-model.md 6.5). Only a
 line that overflows the box is also cut at its top and bottom, so an accent
 above the box is not cut for a bearing at its side. Liberation
 Sans stands in for Helvetica as well, though Helvetica's widths differ from
@@ -920,7 +928,7 @@ Refused (error 3, before any output file or print job):
 - on an object set to slide up: pages are planned without conditions;
 - a condition whose style sets corner radii;
 - what a condition makes unsupported elsewhere, such as italic text in a
-  family other than Arial or Helvetica.
+  family other than Arial, Helvetica or Optima.
 
 That FileMaker Pro prints conditional formatting this way is inferred from
 the model and Browse; its printed output has not been compared.
