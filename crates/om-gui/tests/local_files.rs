@@ -2345,7 +2345,7 @@ fn related_tree(script: om_scripts::Script) -> om_hbam::OwnedNode {
 }
 
 #[test]
-fn an_aggregate_reads_the_first_related_amount_before_commit() {
+fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     use fixture::{NOTES, NOTES_OCCURRENCE, OCCURRENCE};
     use om_scripts::{flag, Calculation, ScriptStep};
 
@@ -2355,7 +2355,8 @@ fn an_aggregate_reads_the_first_related_amount_before_commit() {
     let mut context = om_formula::Context::new(&names);
     context.occurrence = Some(OCCURRENCE);
     let total = om_formula::compile(
-        r#"Get ( LastError ) & "|" & Count ( Notes::Amount ) & "|" & Sum ( Notes::Amount )"#,
+        r#"Get ( LastError ) & "|" & Count ( Notes::Amount ) & "|"
+           & Sum ( Notes::Amount ) & "|" & List ( Notes::Amount )"#,
         &context,
     )
     .unwrap();
@@ -2369,6 +2370,8 @@ fn an_aggregate_reads_the_first_related_amount_before_commit() {
     );
     let mut revert = ScriptStep::new(51);
     revert.flags |= flag::NO_INTERACT;
+    let mut commit = ScriptStep::new(75);
+    commit.flags |= flag::NO_INTERACT;
     let steps = vec![
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "10"),
         report.clone(),
@@ -2376,8 +2379,18 @@ fn an_aggregate_reads_the_first_related_amount_before_commit() {
         report.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "10"),
         fixture::set_field_in(NOTES_OCCURRENCE, fixture::TASK, r#""another key""#),
-        report,
+        report.clone(),
+        revert.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "10"),
+        commit.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "20"),
+        report.clone(),
+        commit,
+        report.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, r#""""#),
+        report.clone(),
         revert,
+        report,
     ];
     let mut root = related_tree(fixture::script(1, "Related total", steps));
     fixture::add_field(&mut root, NOTES, AMOUNT, "Amount", 1, 2, 0, 0x8000_0000, 0);
@@ -2391,11 +2404,19 @@ fn an_aggregate_reads_the_first_related_amount_before_commit() {
     wait_open(&mut app);
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Related total");
-    for expected in ["0|1|10", "0|0|", "0|0|"] {
+    for expected in [
+        "0|1|10|10",
+        "0|0||",
+        "0|0||",
+        "0|1|10|20",
+        "0|1|20|20",
+        "0|1|20|",
+        "0|1|20|20",
+    ] {
         common::wait_for_label(&mut app, expected);
         common::click(&mut app, "OK");
     }
-    common::wait_until(&mut app, "the final revert", |app| {
+    common::wait_until(&mut app, "the related total script", |app| {
         !app.state().script_running()
     });
     assert!(app.state().error().is_none());
