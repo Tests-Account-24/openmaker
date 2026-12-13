@@ -117,13 +117,13 @@ file is staged or job spooled. Preview shows the reason instead of a page.
   when printing or one beyond the printable width: whether FileMaker lets it
   slide into the space of what is left out is unmeasured.
 - A part with both a hide condition and sliding, with one exception.
-  A trailing grand summary may have fixed objects hidden by a condition
-  if every object set to slide is an unconditional Text object or line
-  set to slide up only, without resizing the part. Nothing can shrink
-  there to move the labels or lines. This matches the signature area
-  in [layout-model.md 5.8](re/layout-model.md#58-printing-and-sliding).
-  It is inferred for other trailing grand summaries, including labels
-  with merge fields and lines at other angles.
+  A body or trailing grand summary may have fixed objects hidden by a
+  condition if only labels or lines slide. They must slide up without
+  resizing the part and have no hide condition themselves. No field
+  can shrink to move them. FileMaker Pro kept the signature labels
+  and lines in place in [both kinds of part](re/layout-model.md#58-printing-and-sliding).
+  Other layouts, including labels with merge fields, lines at other
+  angles and sliding based only on objects directly above, are inferred.
 - An object that slides (up or left) and overlaps another object in its
   part. Whether it would natively move over, under or out of the other
   object is unmeasured.
@@ -196,6 +196,9 @@ Its tests are:
   (headless Preview, record ranges of two): shows the same two pages, body
   heights and object offsets, then keeps the Browse record and found set
   without writes.
+- `conditional_formatting_and_hide_conditions_follow_the_printed_record`
+  checks the spacing of signature labels when fixed fields above them
+  hide on the first record.
 - `sliding_refuses_unsupported_options_overlaps_and_cut_off_objects`:
   - the overlap clamp (a 60-point body);
   - refusals of sliding left and up in one part, sliding beside a hidden
