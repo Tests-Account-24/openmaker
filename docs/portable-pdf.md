@@ -186,8 +186,9 @@ effect on whole parts in other files is inferred. None enables splitting.
 An edit box can show several repetitions across or down. The magnitude
 of `numOfReps` gives the count and a negative sign means horizontal
 ([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)). Zero and
-`-1` still print one cell. Each cell takes its value and display format
-from the field, starting at the layout's first visible repetition.
+`-1` still print one cell. Each cell takes its value from the field
+and its display format from the layout object. The first cell shows
+the first repetition the layout specifies.
 Empty values leave their cells in place. As in Browse, OpenMaker divides
 the frame equally and draws each cell with the field's style. FileMaker
 Pro's printed order and blank cells were checked on macOS. Its clips
@@ -197,9 +198,8 @@ and text insets are approximations and can change wrapping.
 For multiple cells, Preview, PDF and Print support repetitions 1 through
 255 within the field's declared count, with at most 4,096 repeated cells
 per part. They refuse containers, summaries, other control styles, portal
-rows, hide conditions, conditional formats, sliding left and vertical
-stacks that slide up. A horizontal
-row can [shrink as a unit](report-sliding.md) and keep a 1 pt overlap
+rows, hide conditions, sliding left and vertical stacks that slide up.
+A horizontal row can [shrink as a unit](report-sliding.md) and keep a 1 pt overlap
 with another aligned row under the conditions described there.
 An unsupported combination makes Preview unavailable and returns error 3
 from Save Records as PDF or Print.
@@ -1077,6 +1077,15 @@ shows them, record by record:
   part its group's first or last record), with the report's page number.
   `Self` is the field's value for a field, otherwise the object's printed
   text, and `LayoutObjectUUID` is the object's, as in Browse.
+- Each field cell evaluates its own conditions. `Self` is that cell's
+  value. `Get ( CalculationRepetitionNumber )` gives 1 for an ordinary
+  field and the bound repetition for a repeating field, even when only
+  one cell is visible. If the visible range starts at 2, the third
+  cell reads 4. An unindexed repeating field reads that repetition.
+  A non-repeating field keeps its value in every cell without `Extend`.
+  FileMaker Pro showed this for horizontal rows and single cells in
+  saved PDFs ([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)).
+  Vertical stacks and references to other repeating fields are inferred.
 - Matching formats apply in stored order. A rule can keep a text color,
   fill or point size even when that option is off. Only enabled options
   replace those values from the object, a character style or an earlier
@@ -1091,8 +1100,9 @@ shows them, record by record:
   = 0` shows in Browse only.
 - A [sliding field](report-sliding.md) uses its active formats when
   measuring the text as well as when drawing it. If the field resizes
-  its part, its conditions can change the page breaks. A shrinking field's
-  formats use the same snapshot and read checks as hide conditions.
+  its part, its conditions can change the page breaks. Shrinking fields
+  and fields showing several repetitions, even at a fixed height, use
+  the same snapshot and read checks as hide conditions.
   A failed read or an unknown answer, including an unavailable script
   selector, stops output with error 3 even if the formula returns a value.
 

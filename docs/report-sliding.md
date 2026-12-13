@@ -212,6 +212,14 @@ file is staged or job spooled. Preview shows the reason instead of a page.
 - Portal row omission, panel controls,
   merge-field line collapse and part page breaks are not implemented.
 
+FileMaker Pro printed a horizontal row of repetitions at a common height
+and recovered the space above it ([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)).
+Increasing one repetition's point size with a conditional format
+moved the following row down. OpenMaker measures each cell in its
+active style and infers that the tallest cell sets the row height.
+A wholly empty row collapses. Unequal line counts and exact heights in OpenMaker
+have not been compared with FileMaker.
+
 Native observations cover the caption and stationary summary above.
 FileMaker Pro kept the same row spacing in two exports of a
 [wide report](re/layout-model.md#58-printing-and-sliding) with fixed

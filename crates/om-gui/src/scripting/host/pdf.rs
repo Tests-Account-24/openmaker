@@ -389,6 +389,7 @@ impl WorkerHost<'_> {
         let (text, own) = self.pdf_text(object, occurrence, record, context, schema)?;
         let context = report::in_row(Context::record(occurrence, record), context.portal)
             .with_self(own.unwrap_or_else(|| Value::text(text.value)));
+        let context = report::format_context(object, context);
         // `LayoutObjectUUID` is the object's, as in Browse.
         self.report_object = (object.uuid.as_ref()).map(om_data::host::layout_objects::uuid_text);
         let held = om_data::host::layout::conditions(self, object, &context);
@@ -795,7 +796,7 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
             .map(Some)
     }
 
-    fn shrinking_conditions(
+    fn checked_conditions(
         &mut self,
         object: &LayoutObject,
         context: report::ContentContext,
@@ -806,6 +807,7 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
                 .pdf_text(object, self.occurrence, record, context, self.schema)?;
         let at = report::in_row(Context::record(self.occurrence, record), context.portal)
             .with_self(own.unwrap_or_else(|| Value::text(text.value)));
+        let at = report::format_context(object, at);
         let uuid = || {
             object
                 .uuid
@@ -815,7 +817,7 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
         self.checked_calculation(
             || {
                 ReportError::unsupported(
-                    "A sliding object's conditional format could not be evaluated",
+                    "A report field's conditional format could not be evaluated",
                 )
             },
             |host| {
