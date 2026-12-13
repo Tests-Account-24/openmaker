@@ -56,13 +56,16 @@ summary) is laid out on its own:
   repetitions can keep a saved 1 pt overlap. They must have the same left
   and right edges and cell count. The upper row must slide up based on
   all objects above and resize its part. The lower one can do the same
-  or stay fixed if it still fits in the shortened part. No other object
-  in the part may have its top or bottom on or within the shared strip,
-  even in another column. If the upper row collapses, a sliding lower
-  row stops at its top. The overlap never grows.
+  or stay fixed. No other object in the part may have its top or bottom
+  on or within the shared strip, even in another column. If the upper
+  row collapses, a sliding lower row stops at its top. The overlap never
+  grows.
 - **Parts shrink.** A body, sub-summary or grand-summary part shrinks by the
   least that its lowest *resize enclosing part* objects rose. The gap below
-  them stays.
+  them stays. For the overlapping rows above, a fixed lower row keeps
+  the part at its saved height when the upper row is one of the lowest
+  resizing objects. This holds even when every upper cell is empty.
+  An unrelated object that would be cut off still stops the report.
 - **Sliding left** closes up a line the same way across, from Claris's
   description ("Reduce the width of the selected fields to the minimum
   needed for their data", the selected objects shifting left by "the amount
@@ -167,10 +170,14 @@ and recovered the space above it ([layout model 5.4](re/layout-model.md#54-field
 With a 1 pt overlap, touching edges and a 1 pt gap, a sliding row
 followed a 12 pt high row at distances of 11, 12 and 13 pt. The empty
 upper row collapsed and the lower row stopped at the upper row's top.
-These measurements established label spacing. Part heights were not
-measured. OpenMaker infers that the tallest cell sets the row height
-and that only the lower of two resizing rows determines how much space
-the pair gives up at the bottom of the part.
+The PDF clips showed that one or six pairs with fixed lower rows kept
+the full body height. With one empty upper row and both rows sliding
+and resizing, the body shrank from 553 to 71 pt. OpenMaker infers that
+the tallest cell sets the row height and that the lower row determines
+how much space the pair gives up at the bottom of the part. Applying
+this to summaries, other body flags or parts with unrelated resizing
+objects is inferred. A lower row that slides without resizing the part
+still refuses at a 1 pt overlap.
 
 Other cell counts, longer stacks, the "nearest objects" reading of
 *All objects above* and *Only objects directly above*, the general
