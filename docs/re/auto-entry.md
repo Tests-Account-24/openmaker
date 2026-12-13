@@ -343,13 +343,16 @@ saved new record. Both files closed with four records. The existing
 history cell was byte-for-byte unchanged. Each new history matched
 the text read after Commit and had one character run.
 
-[I] With these blank inputs no entry is needed at creation. At the
+[I] This helper adds no entry for blank Numbers. A helper that logs
+blanks could produce history at creation instead. At the
 first commit after editing, the helper sees the committing script's
 variable. The absence of history alone cannot tell whether the helper
 ran at New Record.
 
-[U] Nonempty Number defaults, other file locales, a script committing
-another script's creation, typed edits, sorted creation and duplication.
+[U] Nonempty Number defaults, other file locales, which time the
+modification timestamp records, a script committing another script's
+creation, typed edits, menu and button creation, scripts in another
+file, sorted creation and duplication.
 
 ## Fixed field definition
 

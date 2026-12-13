@@ -1443,11 +1443,13 @@ impl NativeProvider {
             && prepared.is_none()
             && cells.is_empty()
         {
-            // A menu New Record starts with no script variables. A later
-            // edit supplies its own scope when the record is committed.
-            context
-                .commit_locals
-                .get_or_insert_with(|| om_data::rules::WriteFileVariables::new(Default::default()));
+            // Missing locals can mean a different file's script. Only the
+            // creating script's own snapshot can establish an unset variable.
+            if context.commit_locals.is_none() {
+                return Err(unavailable(
+                    "New Record requires the creating script's local variables for history.",
+                ));
+            }
             context.creation_defaults.get_or_insert_default().history =
                 Some(HistoryAtCreation::Check);
         }

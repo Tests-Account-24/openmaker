@@ -4564,8 +4564,8 @@ impl RecordPlan {
         }))
     }
 
-    /// Reject record rules outside their measured creation contexts
-    /// before a create or preview reserves record IDs or serials.
+    /// Check the creation context before reserving record IDs or serials.
+    /// Checks on computed defaults, including initial history, run afterwards.
     pub fn check_creation_context(
         &self,
         context: &WriteContext,

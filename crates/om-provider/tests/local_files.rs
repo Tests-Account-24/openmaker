@@ -820,6 +820,14 @@ fn a_commit_reads_the_script_local_and_keeps_the_previous_history_runs() {
     };
     provider.begin_record_commit().unwrap();
     let failure = provider
+        .write_record_in_scope(&new, RecordCreation::NewRecord, None)
+        .unwrap_err();
+    assert_eq!(failure.code, Some(3));
+    assert!(failure.message.contains("local variables"), "{failure:?}");
+    provider.revert_record_session().unwrap();
+
+    provider.begin_record_commit().unwrap();
+    let failure = provider
         .write_record_in_scope(&new, RecordCreation::NewRecord, scope(None))
         .unwrap_err();
     assert_eq!(failure.code, Some(3));
@@ -842,10 +850,24 @@ fn a_commit_reads_the_script_local_and_keeps_the_previous_history_runs() {
         .write_record_in_scope(&edit, RecordCreation::Other, scope(Some(0)))
         .unwrap();
     provider.commit_record_session(false).unwrap();
+
+    // Without an edit, Commit must not run this helper a second time.
+    let blank = ScriptWrite {
+        record_number: Some(om_data::rules::RecordNumber::LocalNewRecord(4)),
+        ..new
+    };
+    provider.begin_record_commit().unwrap();
+    let blank = provider
+        .write_record_in_scope(&blank, RecordCreation::NewRecord, scope(Some(1)))
+        .unwrap();
+    provider.commit_record_session(false).unwrap();
     provider.close();
     let file = om_hbam::HbamFile::open(path).unwrap();
     let tree = file.key_tree().unwrap();
     let rows = om_hbam::record::records(&tree, TABLE);
+    assert_eq!(rows.len(), 4);
+    let blank = rows.iter().find(|r| r.id == blank.id as u64).unwrap();
+    assert!(!blank.cells.contains_key(&40));
     let fresh = rows.iter().find(|r| r.id == row.id as u64).unwrap();
     let log = om_layout::StyledText::from_cell(&fresh.cells[&40]).unwrap();
     assert_eq!(log.text, "📎Units=9\r📎Rate=8\r");

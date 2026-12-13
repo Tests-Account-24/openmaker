@@ -1115,16 +1115,25 @@ the first name with `GetField` and calls itself on the remaining names.
 The list is limited to 32 names and 4096 bytes. The file's formula
 decides which entries to add and how to style them.
 
-In an unsorted local window, New Record checks the helper before
+In an unsorted local window, a script's New Record checks the helper before
 showing the record. The Number inputs and initial history must all be
 blank. The history stays empty while the user edits the new record.
 On the first save after an edit, the helper reads the final inputs
 and the committing step's variable. Revert discards the new record.
 In [two scripted trials](re/auto-entry.md#number-history-on-a-new-record)
 the variable at Commit determined whether the new entries were
-tagged, untagged or suppressed. A menu New Record uses an empty
-script scope. That choice and applying the same rule to typed edits
-are inferred.
+tagged, untagged or suppressed. The helper gets the modification
+timestamp from New Record. That timing and applying the same rule to
+typed edits are inferred.
+
+OpenMaker needs the creating script's local variables even when the
+variable the helper reads is unset. A menu command, a single-step button
+(even over a paused script) or another file's script cannot supply that
+scope and gets error 3. FileMaker's behavior there is unmeasured.
+Validation against a related file's value list can also refuse the
+creation during its preliminary check. A nonempty initial history or
+Number input stops creation after record IDs and serials may already
+have been reserved.
 
 An ordinary local edit has an empty script scope. A script can save an
 open edit explicitly with Commit Records or implicitly with a step such
