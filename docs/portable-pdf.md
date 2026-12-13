@@ -148,9 +148,17 @@ Three nonzero part flags print when set alone (layout-model.md 4.3).
 Body bit `0x400` occurs in the starter solutions' Details layouts.
 Bit `0x80` prints on a header, body, leading sub-summary or trailing
 grand summary. Bit `0x8` prints on a body. A body or summary with
-`0x80` or `0x8` must fit at its stored height between the header and
-footer on both first and ordinary pages, even if sliding would shrink
-it. FileMaker Pro changed the page count of a tall body with `0x80`.
+`0x80` or `0x8` normally has to fit at its stored height between the
+header and footer on both first and ordinary pages. For a single
+record with a `0x80` body and no other parts except an optional ordinary
+header and footer, OpenMaker checks the height after sliding. The whole
+body must still fit. FileMaker Pro printed all 42 dates and six entries
+of one such report on a single page ([layout model 4.3](re/layout-model.md#43-parts)).
+A combined desktop build printed the same text at 90% on landscape
+Letter paper. The last row started about 5.4 pt higher in OpenMaker
+after normalizing the pages to the same width. Support for other layouts,
+including ones with a header, is inferred.
+
 In a grouped report, clearing the leading sub-summary's `0x80` or the
 body's `0x8` left the pages unchanged. Treating the flags as having no
 effect on whole parts in other files is inferred. None enables splitting.

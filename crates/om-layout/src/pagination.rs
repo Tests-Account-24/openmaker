@@ -183,8 +183,17 @@ pub fn paginate_with<E: From<String>>(
             String::from("The first-page header and footer exceed the printable height").into(),
         );
     }
-    // Refuse before reading records, even if sliding could make the part
-    // fit. A title header or footer can also leave less space on page one.
+    // One body with ordinary headers and footers has just one page
+    // capacity. With 0x80, let the whole-part check below use its height
+    // after sliding (layout-model.md 4.3). Elsewhere the effect on page
+    // breaks is unknown, so check the saved height before reading records.
+    let single_body = records == 1
+        && layout.parts.iter().all(|p| {
+            matches!(
+                p.kind(),
+                PartKind::Header | PartKind::Body | PartKind::Footer
+            )
+        });
     let available = capacity(true).min(capacity(false));
     if layout.parts.iter().any(|p| {
         matches!(p.flags, PART_FLAG_80 | BODY_FLAG_8)
@@ -193,6 +202,7 @@ pub fn paginate_with<E: From<String>>(
                 PartKind::Body | PartKind::LeadingSubSummary | PartKind::TrailingGrandSummary
             )
             && p.height > available
+            && !(single_body && p.kind() == PartKind::Body && p.flags == PART_FLAG_80)
     }) {
         return Err(String::from(
             "A part with flag 0x80 or 0x8 that exceeds the space between the header and footer on the first or an ordinary page is unsupported",
@@ -1111,5 +1121,23 @@ mod tests {
             .unwrap_err(),
             "pending"
         );
+
+        // One body between a header and footer can fit after sliding,
+        // even when its saved height spans several pages (layout-model.md 4.3).
+        let mut sheet = layout;
+        sheet.parts.remove(2);
+        sheet.parts[1].height = 3348.0;
+        sheet.parts[1].flags = 0x80;
+        sheet.parts[2].top = 3388.0;
+        let plan = |records, height| {
+            paginate_with::<String>(&sheet, records, PageSize::default(), &[], |_, _, _| {
+                Ok(height)
+            })
+        };
+        let page = plan(1, 171.0).unwrap();
+        assert_eq!(page.pages.len(), 1);
+        assert_eq!(page.pages[0][1].height, 171.0);
+        assert!(plan(1, 641.0).is_err());
+        assert!(plan(2, 171.0).is_err());
     }
 }

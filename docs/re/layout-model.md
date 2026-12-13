@@ -453,8 +453,21 @@ On a fourth single body, 3,348 pt high before sliding, the bit **did**
 make a difference. The copy with it printed one page and the copy
 without it printed five. Their first pages matched. This body and two
 shorter bodies had sliding fields set to resize the part. The remaining
-731 pt body had no such field. Fixed page margins were off. [U] Whether the
-bit affects sliding, clipping or continuation, and what happens with
+731 pt body had no such field. Fixed page margins were off.
+
+[O] A second run on the 3,348 pt body in FileMaker Pro 26.1.1 on macOS
+used one record, a footer and no header. A script set three global
+inputs, restored US Letter landscape at 90% and saved the records being
+browsed as a PDF. With `0x80` on the body, all six seven-cell date rows
+and six entries printed on one page. PDFKit reported an 880 by 680 pt
+page. At 90% of those coordinates the first date row began 71.08 pt
+from the top and the sixth at 167.38 pt. The row spacings were 11.7,
+30.6, 30.6, 11.7 and 11.7 pt. Without the setup step the same
+inputs gave one portrait page with only five columns visible.
+
+[I] A single body that fits after sliding can print whole with `0x80`.
+[U] The final part height, whether the bit affects sliding, clipping or
+continuation, and the effect on tall bodies with several records,
 other part types or combinations of bits.
 
 **Group headings stay with their first record.** [O] FileMaker Pro 26.0.3's PDF
