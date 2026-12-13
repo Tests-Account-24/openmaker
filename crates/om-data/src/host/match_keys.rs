@@ -3,10 +3,11 @@
 //! unstored target calculations.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use om_calc::eval::{evaluate, Context, Variables};
-use om_calc::{CalcError, Ctx, Value};
-use om_formula::{Expr, Field};
+use om_calc::{CalcError, Ctx, Value, ValueType};
+use om_formula::{Expr, Field, Opcode};
 
 use super::session::selector;
 use super::{
@@ -222,4 +223,357 @@ fn supported_get(get: u8, session: bool) -> bool {
             | selector::UUID | selector::UUID_NUMBER | selector::ACCOUNT_TYPE => session,
         _ => false,
     }
+}
+
+/// A direct aggregate whose source Date calculation needs the local window.
+/// Only the aggregate evaluator opts in. Record-only sources, relationship
+/// writes, and the provider's shared related-set cache never use this key.
+pub struct WindowMatch {
+    from: u64,
+    to: u64,
+    field: u64,
+    repetitions: u32,
+    panel: bool,
+}
+
+impl WindowMatch {
+    /// Identify the source without running the formula. Leave ordinary
+    /// aggregates on the provider's indexed path.
+    pub fn for_aggregate(schema: &CalcSchema, from: u64, to: u64, target: u64) -> Option<Self> {
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            return None;
+        }
+        let left = schema.table_of(from)?;
+        if !left
+            .fields
+            .values()
+            .any(|f| f.global && f.repetitions > 1 && f.is_unstored_calculation())
+        {
+            return None;
+        }
+        let right = schema.table_of(to)?;
+        if [left.id, right.id]
+            .iter()
+            .any(|id| schema.table_file(*id).unwrap_or_default() != 0)
+            || !readable(schema, right.id, target)
+            || !(1..=255).contains(&right.fields.get(&target)?.repetitions)
+        {
+            return None;
+        }
+        let path = schema.path(from, to)?;
+        let [hop] = path.as_slice() else { return None };
+        if hop.predicates.len() > 16 {
+            return None;
+        }
+        let mut key = None;
+        for p in &hop.predicates {
+            let a = left.fields.get(&p.left)?;
+            let b = right.fields.get(&p.right)?;
+            if p.op != super::JoinOp::Equal
+                || !readable(schema, left.id, p.left)
+                || !stored_target(schema, right.id, b)
+                || a.class == FieldClass::Summary
+                || a.value_type == ValueType::Container
+                || a.repetitions > 255
+            {
+                return None;
+            }
+            if !a.is_unstored_calculation() {
+                if a.repetitions != 1 {
+                    return None;
+                }
+                continue;
+            }
+            let formula = a.formula.as_ref()?;
+            if key.is_some()
+                || !a.global
+                || a.repetitions < 2
+                || a.value_type != ValueType::Date
+                || a.value_type != b.value_type
+                || formula.occurrence() != Some(from)
+            {
+                return None;
+            }
+            let panel = window_date(schema, from, &formula.polish)?;
+            key = Some(Self {
+                from,
+                to,
+                field: a.id,
+                repetitions: a.repetitions,
+                panel,
+            });
+        }
+        if let Some(sort) = &hop.sort {
+            if sort.fields.len() > 16 {
+                return None;
+            }
+            for entry in &sort.fields {
+                let field = right.fields.get(&entry.field.field)?;
+                if entry.summary.is_some()
+                    || entry.value_list.is_some()
+                    || entry
+                        .field
+                        .occurrence
+                        .is_some_and(|o| schema.table_of(o).map(|t| t.id) != Some(right.id))
+                    || u32::from(entry.field.repetition.max(1)) > field.repetitions
+                    || !stored_target(schema, right.id, field)
+                {
+                    return None;
+                }
+            }
+        }
+        key
+    }
+
+    /// Run each repetition with the previous one's assignments, discarding
+    /// them all at the end. A variable snapshot omits pending assignments,
+    /// so wait for those before copying it.
+    pub fn records(
+        &self,
+        file: &FileCalc<'_>,
+        record: u64,
+        session: &SessionInfo,
+        vars: (&Variables, &Variables),
+    ) -> Result<Vec<u64>, CalcError> {
+        let _depth = ReadDepth::enter().ok_or(CalcError::OUT_OF_MEMORY)?;
+        if vars.0.has_pending_assignments() || vars.1.has_pending_assignments() {
+            return Err(waiting());
+        }
+        if self.panel {
+            let layout = file
+                .schema
+                .layout_named(&session.layout_name)
+                .ok_or_else(unsupported)?;
+            if file.schema.is_layout_pending(layout.id) {
+                file.source.need_layout(layout.id);
+                return Err(waiting());
+            }
+            if layout.layout.is_none() {
+                return Err(unsupported());
+            }
+        }
+        let (mut locals, mut globals) = (vars.0.clone(), vars.1.clone());
+        let mut host = FileHost::new(*file, session, &mut locals, &mut globals);
+        let before = file.source.pending();
+        let mut values = Vec::new();
+        let reference = Expr::Field(Field::new(self.from, self.field, true));
+        for repetition in 1..=self.repetitions {
+            let result = evaluate(
+                &reference,
+                &mut host,
+                &Context {
+                    repetition,
+                    ..Context::record(self.from, record)
+                },
+            );
+            if result.pending_execution || file.source.pending().reads > before.reads {
+                return Err(waiting());
+            }
+            if let Some(error) = result.error {
+                return Err(error);
+            }
+            if host.read_provenance().unknown || result.value.is_invalid() {
+                return Err(unsupported());
+            }
+            if !result.value.is_empty() {
+                values.push(result.value);
+            }
+        }
+        let source = WindowRows {
+            source: file.source,
+            field: self.field,
+            values,
+        };
+        let ids = super::related_by_scan(
+            &source,
+            file.schema,
+            self.from,
+            record,
+            self.to,
+            &file.cx_for(self.from),
+        )?;
+        Ok(ids.to_vec())
+    }
+}
+
+fn waiting() -> CalcError {
+    CalcError::from_code(1224).expect("nonzero")
+}
+
+fn readable(schema: &CalcSchema, table: u64, field: u64) -> bool {
+    !schema
+        .authenticated_account
+        .set_access
+        .as_ref()
+        .is_some_and(|access| {
+            !access.views_every_record_id(table) || access.hides_field_id(table, field)
+        })
+}
+
+fn stored_target(schema: &CalcSchema, table: u64, field: &super::FieldDef) -> bool {
+    !field.global
+        && !field.is_unstored_calculation()
+        && field.class != FieldClass::Summary
+        && field.value_type != ValueType::Container
+        && field.repetitions == 1
+        && readable(schema, table, field.id)
+}
+
+/// Reuse ordinary predicate comparison and relationship ordering without
+/// caching membership under a key that omits the layout and variables.
+struct WindowRows<'a> {
+    source: &'a dyn CalcSource,
+    field: u64,
+    values: Vec<Value>,
+}
+
+impl CalcSource for WindowRows<'_> {
+    fn record(
+        &self,
+        table: u64,
+        record: u64,
+    ) -> Result<Option<Arc<super::RecordValues>>, CalcError> {
+        let row = self
+            .source
+            .record(table, record)?
+            .ok_or_else(super::record_missing)?;
+        check_access(&row)?;
+        Ok(Some(row))
+    }
+    fn globals(&self, table: u64) -> Result<Arc<super::RecordValues>, CalcError> {
+        let row = self.source.globals(table)?;
+        check_access(&row)?;
+        Ok(row)
+    }
+    fn records(&self, table: u64) -> Result<Arc<[u64]>, CalcError> {
+        self.source.may_scan_table(table)?;
+        let ids = self.source.records(table)?;
+        // Bound the work before asking for whole rows. A larger set needs
+        // an index lookup parameterized by the window's keys.
+        if ids.len() > 4096 {
+            return Err(unsupported());
+        }
+        self.source.prefetch(table, &ids)?;
+        Ok(ids)
+    }
+    fn source_match_values(
+        &self,
+        _schema: &CalcSchema,
+        _occurrence: u64,
+        _record: u64,
+        field: u64,
+        _cx: &Ctx,
+    ) -> Result<Vec<Value>, CalcError> {
+        if field != self.field {
+            return Err(unsupported());
+        }
+        Ok(self.values.clone())
+    }
+}
+
+fn check_access(row: &super::RecordValues) -> Result<(), CalcError> {
+    if row.no_access
+        || row
+            .unavailable_fields
+            .as_ref()
+            .is_some_and(|fields| !fields.is_empty())
+    {
+        return Err(unsupported());
+    }
+    Ok(())
+}
+
+/// Require only window variables, calendar arithmetic and ordinary
+/// globals. Evaluate must receive a quoted literal. Check even skipped
+/// branches, and remember whether a layout member must be loaded.
+fn window_date(schema: &CalcSchema, from: u64, expr: &Expr) -> Option<bool> {
+    const CALCULATION_REPETITION_NUMBER: u8 = 68;
+    let table = schema.table_of(from)?;
+    let mut stack = vec![expr];
+    let mut variable = false;
+    let mut panel = false;
+    let mut nodes = 0;
+    while let Some(node) = stack.pop() {
+        nodes += 1;
+        if nodes > 512 {
+            return None;
+        }
+        match node {
+            Expr::Variable(_) => variable = true,
+            Expr::Get(
+                selector::LAYOUT_NAME | selector::CURRENT_DATE | CALCULATION_REPETITION_NUMBER,
+            )
+            | Expr::Text(_)
+            | Expr::Number(_)
+            | Expr::Local(_)
+            | Expr::Empty => (),
+            Expr::Field(field) | Expr::FieldRef(field) => {
+                let id = field.field.id()?;
+                let def = table.fields.get(&id)?;
+                if field.occurrence.id() != Some(from)
+                    || !readable(schema, table.id, id)
+                    || def.class != FieldClass::Data
+                    || !def.global
+                    || def.repetitions != 1
+                    || def.value_type == ValueType::Container
+                {
+                    return None;
+                }
+            }
+            Expr::Evaluate { args, .. } => {
+                let Expr::Call { op, args: quoted } = args.first()? else {
+                    return None;
+                };
+                if op.name() != Some("Quote") || quoted.len() != 1 {
+                    return None;
+                }
+                stack.extend(args);
+            }
+            Expr::Call { op, args } if op.name() == Some("GetLayoutObjectAttribute") => {
+                let [Expr::Text(_), Expr::Text(attr)] = args.as_slice() else {
+                    return None;
+                };
+                if !attr.value.eq_ignore_ascii_case("isFrontTabPanel") {
+                    return None;
+                }
+                panel = true;
+            }
+            Expr::Call { op, args }
+                if matches!(
+                    *op,
+                    Opcode::NOT
+                        | Opcode::AND
+                        | Opcode::OR
+                        | Opcode::ADD
+                        | Opcode::SUBTRACT
+                        | Opcode::EQUAL
+                        | Opcode::IF
+                        | Opcode::SET_VARIABLE
+                ) || matches!(
+                    op.name(),
+                    Some(
+                        "Div"
+                            | "IsEmpty"
+                            | "PatternCount"
+                            | "GetAsDate"
+                            | "Date"
+                            | "Day"
+                            | "DayOfWeek"
+                            | "Month"
+                            | "Year"
+                            | "Quote"
+                    )
+                ) =>
+            {
+                stack.extend(args)
+            }
+            Expr::Case(pairs) => stack.extend(pairs.iter().flat_map(|(a, b)| [a, b])),
+            Expr::Let { bindings, body } => {
+                stack.extend(bindings);
+                stack.push(body)
+            }
+            _ => return None,
+        }
+    }
+    variable.then_some(panel)
 }

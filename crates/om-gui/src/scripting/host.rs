@@ -3767,6 +3767,36 @@ impl CalcHost for WorkerHost<'_> {
         Ok(records)
     }
 
+    fn aggregate_records(
+        &mut self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+        variables: Option<(&Variables, &Variables)>,
+    ) -> Result<Vec<u64>, CalcError> {
+        if self.s.file.context.local.is_some()
+            && record != NO_RECORD
+            && !is_begun(record)
+            && self.s.file.transaction.is_none()
+            && self.s.file.window.state.drafts.is_empty()
+            && self.s.file.window.state.uncommitted.is_empty()
+        {
+            if let Some(key) = self.schema().and_then(|schema| {
+                om_data::host::WindowMatch::for_aggregate(schema, occurrence, related, field)
+            }) {
+                let info = self.session_info();
+                let vars = variables
+                    .or_else(|| self.lent.as_ref().map(|(l, g)| (l, g)))
+                    .unwrap_or((&self.s.file.variables, &self.s.file.variables));
+                return self
+                    .file(|file| key.records(file, record, &info, vars))
+                    .unwrap_or_else(|| Err(om_data::host::relationship_missing()));
+            }
+        }
+        self.related_records(occurrence, record, related)
+    }
+
     fn related_record(
         &self,
         occurrence: u64,

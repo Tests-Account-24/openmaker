@@ -534,3 +534,87 @@ fn unread_catalogs_suspend_calculated_keys_and_sort_levels() {
         }]
     );
 }
+
+#[test]
+fn a_local_aggregate_reads_a_repeating_global_date_key_in_its_window() {
+    use om_data::calc::eval::{evaluate, Context, Variables};
+    use om_data::host::{FileCalc, FileHost};
+
+    let mut schema = make_schema(ValueType::Date, 1, "Input");
+    let key = compile(
+        &schema,
+        r#"GetAsDate ( Evaluate ( Quote ( Let ( [
+        $day = If ( Get ( CalculationRepetitionNumber ) = 1 ; $$start ; $day + 1 )
+    ] ; $day ) ) ) )"#,
+    );
+    schema.add_field(
+        P,
+        FieldDef::calculation(2, "Match", ValueType::Date, key, true)
+            .with_repetitions(2)
+            .with_global(true),
+    );
+    schema.add_field(C, FieldDef::data(3, "Label", ValueType::Text));
+    let mut rows = MemorySource::new();
+    rows.put_record(P, 1, RecordValues::default());
+    rows.put_record(
+        C,
+        10,
+        row(&[(1, 1, Value::Date(today())), (3, 1, Value::text("First"))]),
+    );
+    let next = Date::from_ymd(2026, 1, 3).unwrap();
+    rows.put_record(
+        C,
+        11,
+        row(&[(1, 1, Value::Date(next)), (3, 1, Value::text("Second"))]),
+    );
+    // The record-only provider cannot use window state.
+    assert_eq!(
+        related(&rows, &schema, 1).unwrap_err(),
+        CalcError::from_code(1225).unwrap()
+    );
+    let query = compile(&schema, "List ( Child::Label )");
+    let context = Context::record(FROM, 1);
+    let session = SessionInfo::default();
+    let (mut locals, mut globals) = (Variables::new(), Variables::new());
+    for (day, expected) in [(today(), "First\rSecond"), (next, "Second")] {
+        globals.set("$$start", 1, Value::Date(day));
+        let mut host = FileHost::new(
+            FileCalc::new(&schema, &rows, today()),
+            &session,
+            &mut locals,
+            &mut globals,
+        );
+        host.window_match_keys = true;
+        let result = evaluate(&query.polish, &mut host, &context);
+        assert_eq!(result.error, None);
+        assert_eq!(
+            result
+                .value
+                .to_text(&Ctx::new(&schema.locale, today()))
+                .as_str(),
+            expected
+        );
+        assert!(host.read_provenance().session);
+        assert!(locals.is_empty());
+    }
+
+    // An unavailable row must not silently disappear from the list.
+    rows.put_record(
+        C,
+        11,
+        RecordValues {
+            no_access: true,
+            ..Default::default()
+        },
+    );
+    let mut host = FileHost::new(
+        FileCalc::new(&schema, &rows, today()),
+        &session,
+        &mut locals,
+        &mut globals,
+    );
+    host.window_match_keys = true;
+    let result = evaluate(&query.polish, &mut host, &context);
+    assert_eq!(result.code(), 1225);
+    assert!(host.read_provenance().unknown);
+}

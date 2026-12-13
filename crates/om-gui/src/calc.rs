@@ -2119,6 +2119,7 @@ impl<'a> Evaluator<'a> {
             &mut locals,
             &mut globals,
         );
+        host.window_match_keys = !self.hosted && overlays.is_empty() && self.unformed.is_empty();
         let result = f(&mut host);
         let mut reads = host.read_provenance();
         let missing = source.missing();

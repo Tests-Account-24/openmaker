@@ -665,6 +665,36 @@ sort, every summary kind, file triggers and layout/object trigger records,
 and answers the Design functions it can from the schema; script ids are
 FileMaker's serial ids.
 
+A local desktop window can evaluate a repeating global Date key for a
+whole-field aggregate such as `List ( Related::Label )`. This lets a
+calculated date range follow a change of week. See the
+[FileMaker comparison](re/calc-values.md#implementation-notes-client-calculations).
+The way OpenMaker obtains the related rows is inferred.
+
+- The window evaluates the key's repetitions in order on private copies
+  of both variable scopes. Each repetition sees the previous one's
+  assignments. The caller keeps its own values. The window requests a
+  pending layout before answering a panel test. It does not reuse a
+  related set computed under another date, layout or script.
+- This applies to one equality relationship in the same file. One source
+  field is a global Date calculation with 2 to 255 repetitions in its own
+  occurrence. It must use a variable. OpenMaker accepts a limited set of
+  calendar and logic operations, ordinary globals, the current date,
+  layout name, repetition number, a literal `isFrontTabPanel` query and
+  `Evaluate` of a `Quote` result. The other keys have a single value.
+  The destination keys and sort fields must be stored, non-global
+  fields. There is no summary or value-list sort.
+- The window requires access to every record and the fields it uses.
+  Missing data waits for the provider. Unavailable rows, failed key
+  evaluations and scans over 4,096 target records fail the lookup.
+  OpenMaker also limits this path to 16 predicates, 16 sort fields and
+  512 visited expression nodes. These are local limits.
+- Ordinary field references, portal membership, writes, server and
+  mobile calculations, and hosted files still use their existing
+  relationship reads. The window does not apply this rule over draft
+  overlays or in a script transaction. FileMaker's handling of drafts,
+  variable side effects, and the exact order of evaluation are unmeasured.
+
 Open items:
 
 - Value core: `Sin(1529)` follows a glibc near-tie (glibc's code is not
