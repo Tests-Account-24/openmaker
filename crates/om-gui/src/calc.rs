@@ -1596,6 +1596,7 @@ pub(crate) fn session_info(
         },
         window_mode: mode,
         layout_name: session.layout_name().unwrap_or_default().to_owned(),
+        window_layout_id: session.layout,
         layout_number,
         layout_count: Some(session.layouts.len() as u64),
         // The account's set on this layout and its current record

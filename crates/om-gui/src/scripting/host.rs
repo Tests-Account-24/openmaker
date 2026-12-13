@@ -2896,6 +2896,7 @@ impl<'a> WorkerHost<'a> {
                 info
             }),
             layout_name: layout.map(|(_, l)| l.name.clone()).unwrap_or_default(),
+            window_layout_id: state.layout,
             front_panels: crate::calc::front_panels(&state.panels, state.layout),
             layout_number: layout.map(|(i, _)| if layout_shown { i as u64 + 1 } else { 0 }),
             layout_count: Some(layouts.len() as u64),
@@ -3781,7 +3782,6 @@ impl CalcHost for WorkerHost<'_> {
             && !is_begun(record)
             && self.s.file.transaction.is_none()
             && self.s.file.window.state.drafts.is_empty()
-            && self.s.file.window.cells().is_empty()
             && self.s.file.window.state.uncommitted.is_empty()
         {
             if let Some(key) = self.schema().and_then(|schema| {

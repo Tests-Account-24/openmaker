@@ -89,9 +89,9 @@ pub trait ObjectState {
     /// `repetition` (1-based) of portal row `row` (1-based); empty without a
     /// record.
     fn content(&mut self, object: &LayoutObject, repetition: u32, row: u32) -> String;
-    /// The panel selected by the window, when known.
-    fn selected_panel(&self, _control: u64) -> Option<u64> {
-        None
+    /// Hosts without a client window use the panel stored in the file.
+    fn front_panel(&self, _layout: &Layout, control: &LayoutObject) -> Option<u64> {
+        stored_panel(control)
     }
     /// Whether "Hide object when" holds for the current record.
     fn hidden(&mut self, object: &LayoutObject) -> bool;
@@ -755,13 +755,7 @@ pub fn layout_object_attribute(
                 && object
                     .parent
                     .and_then(|p| layout.objects.get(p))
-                    .is_some_and(|control| {
-                        state
-                            .selected_panel(control.id)
-                            .filter(|id| control.children.contains(id))
-                            .or_else(|| front_panel(control))
-                            == Some(object.id)
-                    });
+                    .is_some_and(|control| state.front_panel(layout, control) == Some(object.id));
             return flag(front);
         }
         "isobjecthidden" => return flag(state.hidden(object)),
@@ -817,9 +811,21 @@ fn is_within(layout: &Layout, inner: u64, outer: u64) -> bool {
     false
 }
 
-/// The front panel of a tab or slide control: the current panel, else the
-/// default, else the first.
-fn front_panel(control: &LayoutObject) -> Option<u64> {
+/// Resolve a client window's front panel in child order. A script can
+/// query this before Browse has drawn the control. Ignore stale keys.
+pub fn window_panel(
+    control: &LayoutObject,
+    chosen: Option<u64>,
+    panels: impl Iterator<Item = u64>,
+) -> Option<u64> {
+    let tab = control.tab.as_ref();
+    let default = tab.map(|t| t.default_panel_key);
+    let current = tab.map(|t| t.current_panel_key);
+    // min_by_key keeps the first child when several have the same priority.
+    panels.min_by_key(|&id| (Some(id) != chosen, Some(id) != default, Some(id) != current))
+}
+
+fn stored_panel(control: &LayoutObject) -> Option<u64> {
     let tab = control.tab.as_ref();
     tab.map(|t| t.current_panel_key)
         .filter(|k| *k != 0)
@@ -899,7 +905,14 @@ pub fn answer(
             .map_or(0, |n| u32::try_from(n.max(0)).unwrap_or(u32::MAX))
     };
     let (name, attribute, repetition, row) = (text(0), text(1), number(2), number(3));
-    let Some(entry) = schema.layout_named(&session.layout_name) else {
+    let entry = if attribute.eq_ignore_ascii_case("isFrontTabPanel")
+        || attribute.eq_ignore_ascii_case("isFrontPanel")
+    {
+        session.panel_layout(schema)
+    } else {
+        schema.layout_named(&session.layout_name)
+    };
+    let Some(entry) = entry else {
         return Value::empty_text();
     };
     let Some(layout) = entry.layout.as_deref() else {
@@ -941,8 +954,21 @@ struct HostState<'h, 'c> {
 }
 
 impl ObjectState for HostState<'_, '_> {
-    fn selected_panel(&self, control: u64) -> Option<u64> {
-        self.session.front_panels.get(&control).copied()
+    fn front_panel(&self, layout: &Layout, control: &LayoutObject) -> Option<u64> {
+        if self.session.window_layout_id.is_none() {
+            return stored_panel(control);
+        }
+        let panels = control.children.iter().copied().filter(|id| {
+            layout
+                .objects
+                .get(*id)
+                .is_some_and(|o| matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel))
+        });
+        window_panel(
+            control,
+            self.session.front_panels.get(&control.id).copied(),
+            panels,
+        )
     }
 
     fn content(&mut self, object: &LayoutObject, repetition: u32, row: u32) -> String {

@@ -419,6 +419,17 @@ desktop and server-script hosts both replay:
 - 4,199 Design-function answers over seven files;
 - 324 `GetLayoutObjectAttribute` answers.
 
+On the desktop and in OpenMaker Go, `GetLayoutObjectAttribute` for
+`isFrontTabPanel` and `isFrontPanel` uses the window's selection for
+that control on the current layout. This applies to scripts, field
+calculations and hide conditions. Before the first paint or without
+a valid selection, it uses the default panel, then the saved current
+panel, then the first panel in child order, as Browse does. The
+window keeps explicit choices by layout when navigating away and
+back. Changing the selection expires cached session results. These
+client rules are inferred. Server calculations still check the saved
+current panel first.
+
 All 140 Get selectors were measured on the server across 19 script
 states and in file context, where every Design function but
 `DatabaseNames` answers empty. calc-functions.md 6 holds the host matrix:
@@ -674,12 +685,8 @@ The way OpenMaker obtains the related rows is inferred.
 - The window evaluates the key's repetitions in order on private copies
   of both variable scopes. Each repetition sees the previous one's
   assignments. The caller keeps its own values. The window requests a
-  pending layout before answering a panel test. The panel selectors
-  read the window's selection for that control on the current layout.
-  Without one they use the layout's saved current panel, then the
-  default or first panel. A change of selection expires cached session
-  results. This behavior after a tab switch is inferred. The lookup
-  does not reuse a related set computed under another date or script.
+  pending layout before answering a panel test. The lookup does not
+  reuse a related set computed under another date, panel or script.
 - This applies to one equality relationship in the same file. One source
   field is a global Date calculation with 2 to 255 repetitions in its own
   occurrence. It must use a variable. OpenMaker accepts a limited set of
