@@ -1254,12 +1254,32 @@ as it does the validation calculation is inferred; what it shows when the
 message fails or is empty is unmeasured.
 
 An auto-entered calculation may read its own current value by field name
-(#1156). That reference still triggers recalculation on a change to the
-field and participates in the skip-all-empty check; replacement and
-"do not replace" retain their usual guards. Only the ordering self-edge
-is omitted. Stored self-cycles and cycles between different fields remain
-refused. The general rule is inferred from Claris's documented `Self`
-auto-entry support and a [native history calculation](re/auto-entry.md#a-styled-previous-value).
+(#1156). Changing the field still triggers the formula. Only the ordering
+self-edge is omitted. Stored self-cycles and cycles between different
+fields remain refused. Treating a named reference like `Self` is inferred
+from Claris's documentation, a
+[native history calculation](re/auto-entry.md#a-styled-previous-value)
+and the
+[Number default tested in FileMaker Pro](re/auto-entry.md#a-number-default-testing-its-own-field-by-name).
+
+On the local desktop, `If ( IsEmpty ( Units ) ; 1 )` on Units fills an
+empty Number at New Record and after a script clears the field, even with
+the skip-all-empty option on. Set Field also fills a field that was
+already blank. A script can read the result before Commit.
+An explicit nonempty value wins. This requires a nonreplacing formula
+with the field's own name in the same occurrence, a numeric literal and
+no other branch. The field must be ordinary, unvalidated, non-global and
+nonrepeating, with options `0x00000008`, `0x80000008` or `0x80000028`
+([#1490](https://github.com/OpenMaker-Dev/openmaker/issues/1490)).
+
+Other literals, typed entry at save, sorted windows, duplication, related
+creation and explicit transactions are inferred where supported. The
+editor can still show a blank while typing. Imports have separate rules
+for mapped and unmapped fields. Neither was measured here, so they keep
+their existing empty-input and replacement checks. Those checks also
+remain for hosted and routed writes, OpenMaker Go, other named formulas
+and other option words (including `0x28` and extra bookkeeping bits).
+A default can stay blank in these cases.
 
 OpenMaker's client supplies stored text to record rules even when the
 text chunks sit beside character formatting

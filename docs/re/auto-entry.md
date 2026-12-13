@@ -74,14 +74,54 @@ describes self-modifying auto-entry with replacement enabled.
 
 **Inference (#1156):** a named reference to the auto-entered field itself
 reads its current value, just as `Self` does, rather than forming a stored
-calculation cycle. Keep this reference for change triggers and the
-"all referenced fields are empty" guard; omit only its ordering edge.
+calculation cycle. Keep the reference for change triggers and omit
+its ordering edge. The empty-input guard has a measured exception below.
 An explicit change to that field can therefore evaluate its replacement
 formula once, using the entered value. A stored calculation referencing
 itself, or a dependency cycle involving different fields, is outside this
-inference and remains refused. Native timing and the named-reference
-substitution remain unmeasured for ordinary fields. For a global Date,
-see [the named and Self trials](#a-global-date-defaulting-to-today).
+inference and remains refused. Other named-reference formulas are
+unmeasured for ordinary fields. For a global Date, see [the named and
+Self trials](#a-global-date-defaulting-to-today).
+
+### A Number default testing its own field by name
+
+[O] In the first eight local files, FileMaker Pro 26.1.1 on macOS started
+unsorted on one blank row
+([#1490](https://github.com/OpenMaker-Dev/openmaker/issues/1490)).
+The Number field Units had a nonreplacing calculated value
+`If ( IsEmpty ( Units ) ; 1 )`. OpenMaker's schema writer prepared
+the definitions with `Self`. Seven copies substituted the named
+reference in the formatted formula and polish, keeping the creation
+and field triggers. The eighth kept `Self`.
+
+The named tests used Set Field with option words `0x00000008`,
+`0x80000008` and `0x80000028`. Another used Set Field by Name with
+`0x80000008`. These four and the value-indexed `Self` control gave the
+same 14 script readings. Every LastError was 0.
+
+| Read immediately after | Units in order |
+| --- | --- |
+| Start, New Record, set unrelated text, Commit | empty, 1, 1, 1 |
+| Set 25, Commit, clear, Commit | 25, 25, 1, 1 |
+| New Record, set 7, Commit, set 8, change layout, Commit | 1, 7, 7, 8, 8, 8 |
+
+The last three named trials used `0x80000008` and Set Field. With
+literal 0 or 2.5 each 1 in the table became that literal. Clearing
+instead of setting 7 gave 1 immediately and after Commit. In each
+closed file the first record had no Units cell, the second held the
+default and the third held 8.
+
+[O] A ninth copy with `0x80000008` replaced just the first New Record
+with Set Field assigning empty text to the already blank Units. Units
+immediately read 1 with RecordOpenState 2, before setting unrelated
+text. All 14 Units readings were as in the table and LastError stayed 0.
+The two saved rows held 1 and 8.
+
+[I] For this formula a named reference alone does not suppress the
+default when the proposed value is empty, even with option `0x20` clear.
+[U] Other literals, more inputs, replacement, validation, sorted windows,
+typed entry, imports, duplication, related creation, explicit transactions
+and hosted files.
 
 ### Self in an ordinary Text field
 

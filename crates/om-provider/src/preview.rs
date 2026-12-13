@@ -658,8 +658,10 @@ impl NativeProvider {
             let (_, plan) = self.table_plan(table)?;
             affected.extend(plan.replacing_groups_assigned(&write.cells));
             affected.extend(plan.ordered_auto_entries(&write.cells));
-            proposed_self.extend(write.cells.keys().copied().filter(|cell| {
-                !write.typed.contains(cell) && plan.auto_enters_proposed_self(*cell)
+            proposed_self.extend(write.cells.iter().filter_map(|(cell, value)| {
+                (!write.typed.contains(cell)
+                    && plan.auto_enters_proposed_self(*cell, value.as_deref()))
+                .then_some(*cell)
             }));
             affected.extend(&proposed_self);
         }
@@ -1171,7 +1173,9 @@ impl NativeProvider {
         let proposed_self = values
             .keys()
             .copied()
-            .filter(|cell| plan.auto_enters_proposed_self(*cell))
+            .filter(|cell| {
+                plan.auto_enters_proposed_self(*cell, given.get(cell).and_then(Option::as_deref))
+            })
             .collect();
         Ok(Created {
             stamp: Stamp::of(&environment),
