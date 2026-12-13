@@ -1310,6 +1310,16 @@ Limits:
   Object after changing what it reads) is unmeasured: OpenMaker shows the
   result for the current context. Native acceptance is unmeasured.
 
+## Portal focus between desktop scripts
+
+When a script enters a portal field, a [second script](https://github.com/OpenMaker-Dev/openmaker/issues/1508)
+in the same window takes that row even before its editor has drawn.
+The row belongs to the same layout and parent record. A field outside
+the portal overrides a remembered row once the new editor takes focus.
+This last rule and the behavior with triggers and hosted files are
+inferred. Layout calculations can read the pending row number but
+cannot read the new editor's text until it is available.
+
 ## Desktop buttons in portal rows
 
 A button in a portal row runs as a button outside portals does: its single

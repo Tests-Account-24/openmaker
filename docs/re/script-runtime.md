@@ -2156,6 +2156,13 @@ creating Attachments; its option word is 257.
   are 101 and keep the row; By calculation truncates (1.5 is 1, `"2"` is
   2), and 0, -1, past the last row, `abc` and empty are 101 and change
   nothing. Exit after last leaves the loop with 101 as LastError.
+- [O] In two local FileMaker Pro 26.1.1 copies, a script left a
+  field entered on row 1 after a request for row 4 returned 101.
+  With no intervening click, the next script reported row 1 at entry
+  and after Go to Field, even when an earlier step had entered the
+  creation row 3 ([comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1508)).
+  [I] A later click in a field outside the portal supersedes the row.
+  [U] Intervening clicks, triggers, other windows and hosted files.
 - Go to Object: a portal becomes the active object (row 0, or the row it
   had); a field in a portal is entered in the active row, else row 1; a
   field in a portal without rows is 101 (the portal active); no such
