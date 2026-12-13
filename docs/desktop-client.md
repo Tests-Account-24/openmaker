@@ -1418,7 +1418,7 @@ performing the find and how the value-list controls build criteria are
 OpenMaker's reading, not compared with FileMaker Pro (client-ui.md, "Find
 mode content").
 
-## Editing records
+## Browse commands during a script pause
 
 During [Pause/Resume Script](re/script-runtime.md#browse-commands-during-a-pause)
 in Browse, the Records menu disables New Record, Duplicate Record,
@@ -1433,10 +1433,15 @@ can run its own steps.
 
 The comparison covered a local file with full menus on macOS.
 Applying the same limits to other shortcuts beyond Command-N and
-Command-D, selected portal rows, other windows, hosted files and
-OpenMaker Go is inferred. Outside a pause the Records menu can still
+Command-D, selected portal rows, other windows and files, hosted files
+and OpenMaker Go is inferred. The File menu can still offer Excel,
+import and export during a pause
+([#1488](https://github.com/OpenMaker-Dev/openmaker/issues/1488)).
+Outside a pause the Records menu can still
 offer Show All Records and Unsort on a full, unsorted set
 ([#1487](https://github.com/OpenMaker-Dev/openmaker/issues/1487)).
+
+## Editing records
 
 Creating, editing and deleting records use per-layout operation capabilities
 and an editable-field allowlist ([record-writes.md](record-writes.md) has

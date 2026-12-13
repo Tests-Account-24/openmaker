@@ -4880,8 +4880,8 @@ impl OpenMakerApp {
             }
             action => action,
         };
-        // Shortcuts and deferred menu commands must stop before field
-        // triggers or a save can change the record the script left open.
+        // A deferred menu command may already have run field-exit triggers.
+        // Stop it or a shortcut before a save or its commit triggers.
         if self.w.mode == Mode::Browse && self.script_paused() {
             let step = match &action {
                 Action::NewRecord => Some(steps::NEW_RECORD),
