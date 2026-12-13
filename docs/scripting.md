@@ -1339,7 +1339,7 @@ The Number must have one repetition, no auto-entry and an explicit
 value in the draft. Transactions, mobile and hosted files keep their
 existing behavior.
 
-Min, Max and List also read the first draft. Last and other functions
+Average, Min, Max and List also read the first draft. Other functions
 that expand a related field use the same rows (inferred). A pending
 deletion of the only saved match can let the first draft count. FileMaker's
 behavior in that case is unmeasured. Field save timing for typing,
@@ -1347,12 +1347,27 @@ unindexed fields, Set Field by Name and sorted or filtered portals
 are inferred.
 
 After [typing in the same new field](https://github.com/OpenMaker-Dev/openmaker/issues/1535),
-a Set Field assignment can still be missing from the total. For an
-[edit to a saved row](https://github.com/OpenMaker-Dev/openmaker/issues/1534),
-Sum can include the edit before FileMaker does. [List](https://github.com/OpenMaker-Dev/openmaker/issues/1529)
+a Set Field assignment can still be missing from the total. [List](https://github.com/OpenMaker-Dev/openmaker/issues/1529)
 still omits a second draft. A [direct read](https://github.com/OpenMaker-Dev/openmaker/issues/1530)
 without a portal row can still miss the new value. [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1533)
 refuses creation with error 3.
+
+## Aggregates on a saved related row
+
+Under the same local relationship and field conditions, the single-argument
+forms of Count, Sum, Average, Min and Max use a related Number's saved value
+until commit, even when an [edit](https://github.com/OpenMaker-Dev/openmaker/issues/1534)
+clears that amount. Direct references and List see the change immediately.
+If a field save script copies Sum into a stored field before commit,
+that field can keep the previous total even after the edit is saved.
+See the [saved-row readings](re/script-runtime.md#aggregates-while-editing-a-saved-portal-row).
+
+The child key must be untouched. With [Number keys or child creation off](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
+totals can still include the edit. Exact trigger timing with keyboard
+input, multiple edits in one commit and unindexed amounts are inferred.
+StDev, StDevP, Variance, VarianceP and a Sum with a second argument
+still see the edit. [Last](#last-in-a-desktop-portal) reads the selected
+row's value, even when the edit cleared it.
 
 ## Portal focus between desktop scripts
 
@@ -1385,6 +1400,22 @@ Entering a field outside the portal supersedes the row. An
 can put the old row back in the window's state, where a later script
 may see it once the outside field loses focus. Behavior with intervening
 clicks, triggers, other windows and hosted files is inferred.
+
+## Last in a desktop portal
+
+For a non-repeating Text or Number data field on the portal row or on
+an [item reached through it](re/script-runtime.md#a-related-item-beyond-the-portal-row),
+[Last](https://github.com/OpenMaker-Dev/openmaker/issues/1537) reads
+the same value as a direct reference. Selecting the row is enough.
+The creation row gives empty until the field has a value. After leaving
+the portal, Last searches the related set for the last nonempty value.
+Globals, calculated fields, other types and repeating fields keep their
+usual evaluation. See the [portal trials](re/script-runtime.md#1324-portal-rows-s35-portals).
+
+With several items per line Last reads the line's first related item
+(inferred). Other relationships, longer paths, unstored calculations on
+the parent, sorted and filtered portals, transactions, hosted files and
+mobile use are also inferred.
 
 ## Desktop buttons in portal rows
 

@@ -3798,6 +3798,26 @@ impl CalcHost for WorkerHost<'_> {
         )
     }
 
+    fn last_uses_active_row(&self, context: &Context, related: u64, field: u64) -> bool {
+        let Some((parent, record)) = context.occurrence.zip(context.record) else {
+            return false;
+        };
+        // Selection matters even before the row has a record (script-runtime.md 13.24).
+        let Some((portal, _)) = self.calculation_row(parent, record) else {
+            return false;
+        };
+        let Some(schema) = self.current_schema() else {
+            return false;
+        };
+        (portal == related || schema.path_through_portal(parent, portal, related))
+            && schema.field(related, field).is_some_and(|def| {
+                def.class == FieldClass::Data
+                    && !def.global
+                    && def.repetitions == 1
+                    && matches!(def.value_type, ValueType::Number | ValueType::Text)
+            })
+    }
+
     fn related_records(
         &self,
         occurrence: u64,
@@ -3879,6 +3899,30 @@ impl CalcHost for WorkerHost<'_> {
             records.extend(self.first_aggregate_draft(occurrence, record, related, field));
         }
         Ok(records)
+    }
+
+    fn saved_aggregate_value(
+        &self,
+        context: &Context,
+        field: FieldId,
+        record: u64,
+    ) -> Option<Result<Value, CalcError>> {
+        if is_begun(record) || self.s.file.window.state.uncommitted.related.is_empty() {
+            return None;
+        }
+        self.aggregate_draft(
+            context.occurrence?,
+            context.record?,
+            field.occurrence,
+            field.field,
+            Some(record),
+        )?;
+        // Read through the same provider cache without the window's
+        // pending edits. List and direct reads keep using the overlays.
+        let fetch = |needs: &[CalcNeed]| self.provider.borrow_mut().calc_data(needs).ok();
+        let source = CachedSource::new(&self.s.file.cache).with_fetch(&fetch);
+        let file = FileCalc::new(self.schema()?, &source, self.today);
+        Some(file.field_value(field.occurrence, record, field.field, 1))
     }
 
     fn referenced_record(

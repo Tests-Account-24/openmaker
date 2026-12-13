@@ -294,6 +294,13 @@ pub trait CalcHost {
         context.occurrence.zip(context.record)
     }
 
+    /// Whether `Last ( Related::Field )` reads the active portal row like
+    /// a direct reference, including when the creation row is empty.
+    /// Without a selection it searches the related set (calc-values.md 8.7).
+    fn last_uses_active_row(&self, _context: &Context, _related: u64, _field: u64) -> bool {
+        false
+    }
+
     /// The records of `related` related to `record` of `occurrence` through
     /// the relationship graph, in the relationship's sort order (creation
     /// order when unsorted; calc-values.md 8.7). An occurrence with no path
@@ -319,6 +326,19 @@ pub trait CalcHost {
         _variables: Option<(&Variables, &Variables)>,
     ) -> Result<Vec<u64>, CalcError> {
         self.related_records(occurrence, record, related)
+    }
+
+    /// A saved Number for Count, Sum, Average, Min or Max over a related
+    /// field (script-runtime.md 13.24). A window can have a newer draft
+    /// that a direct reference or List already sees. Return `None` to
+    /// read the field normally, including on a newly created row.
+    fn saved_aggregate_value(
+        &self,
+        _context: &Context,
+        _field: FieldId,
+        _record: u64,
+    ) -> Option<Result<Value, CalcError>> {
+        None
     }
 
     /// The related record a direct reference `Related::Field` reads from
