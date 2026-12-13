@@ -648,32 +648,9 @@ pub fn member_tree(member: &OwnedNode) -> Option<BinaryData> {
     Some(BinaryData::from_tree(keys, md5))
 }
 
-/// The keys under `library` that an [`adjust`] of `member` by `delta`
-/// changes, by the decision it makes ([`deletes`]), for a caller that may
-/// have to put them back: the member's counts, or, when it goes, the
-/// member and the header that lists it; none for a delta of 0. `None` when
-/// the library has no such member.
-pub fn adjust_keys(library: &OwnedNode, member: &[u8], delta: i32) -> Option<Vec<Vec<Vec<u8>>>> {
-    let count = reference_count(library.at(&[&[keys::MEMBERS], member])?);
-    Some(match delta {
-        0 => Vec::new(),
-        _ if deletes(count, delta) => deletion_keys(member).into_iter().collect(),
-        _ => count_keys(member).into_iter().collect(),
-    })
-}
-
 /// Whether an [`adjust`] by `delta` of a member counted `count` deletes it.
 fn deletes(count: u32, delta: i32) -> bool {
     delta != 0 && adjusted(count, delta) == 0
-}
-
-/// The keys under a library that an [`adjust`] deleting `member` changes:
-/// the member and the header that lists it.
-fn deletion_keys(member: &[u8]) -> [Vec<Vec<u8>>; 2] {
-    [
-        vec![vec![keys::MEMBERS], member.to_vec()],
-        vec![vec![keys::HEADER]],
-    ]
 }
 
 /// A member's reference count (`12`, missing = 0).

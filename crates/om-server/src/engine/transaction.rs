@@ -7,7 +7,6 @@ use std::borrow::Cow;
 use std::ops::Bound;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use om_data::rules::RecordEnvironment;
 use om_hbam::slot::be_uint;
 use om_hbam::OwnedNode;
 use om_protocol::write::{Conflict, KeyPath};
@@ -53,13 +52,12 @@ pub enum Hold<'h, 'a> {
 /// of the tree as written, its catalog and its accounts both;
 /// [`View::changed_since`] is true for a path at, above or below one the
 /// transaction changed, a parent a put created or turned into a list
-/// included, and for every path once a store helper ran (it may be true
-/// where nothing changed, never false where something did);
-/// [`View::version`] stays the version the operation started on.
+/// included (it may be true where nothing changed, never false where
+/// something did); [`View::version`] stays the version the operation
+/// started on.
 ///
-/// The operations not moved yet use the `Store` methods it still exposes,
-/// and `view` for the state derived from the tree (a privilege set's
-/// hidden fields and record limits). Every change goes
+/// Every operation that changes the tree reads and writes through it
+/// alone. Every change goes
 /// into one `Journal`, which keeps what each replaced: a commit's record
 /// writes (with a server script's container data and reference counts), an
 /// authoring edit's and an account edit's catalog members, Set Next Serial
@@ -99,11 +97,11 @@ pub struct Transaction<'a> {
     /// prefix of a written path whose node changed, for
     /// [`View::changed_since`].
     written: Vec<Vec<Vec<u8>>>,
-    /// Whether a store helper changed the tree ([`Self::by_store`]), which
-    /// says nothing of where.
-    by_helpers: bool,
-    /// Whether the writes are a commit's own upkeep ([`Self::upkeep`]).
+    /// Whether the writes are made in the upkeep scope ([`Self::upkeep`]).
     upkeep: bool,
+    /// The path of the subtree lent out ([`Self::lend`]), for as long as
+    /// the loan lasts.
+    lent: Option<Vec<Vec<u8>>>,
     /// The check of its writes, in tests (`super::checking`).
     #[cfg(debug_assertions)]
     pub(super) check: Option<Box<super::checking::Check>>,
@@ -116,7 +114,7 @@ pub struct Transaction<'a> {
 pub(crate) fn written<T>(store: &mut Store, write: impl FnOnce(&mut Transaction<'_>) -> T) -> T {
     let mut tx = Transaction::new(store);
     #[cfg(debug_assertions)]
-    tx.checked(true);
+    tx.checked();
     let out = write(&mut tx);
     tx.settle();
     #[cfg(debug_assertions)]
@@ -140,7 +138,7 @@ pub(crate) fn written<T>(store: &mut Store, write: impl FnOnce(&mut Transaction<
 pub(crate) fn taken_back<T>(store: &mut Store, write: impl FnOnce(&mut Transaction<'_>) -> T) -> T {
     let mut tx = Transaction::new(store);
     #[cfg(debug_assertions)]
-    tx.checked(true);
+    tx.checked();
     let out = write(&mut tx);
     tx.settle();
     #[cfg(debug_assertions)]
@@ -171,38 +169,17 @@ impl<'a> Transaction<'a> {
             wrote_member_keys: false,
             schema_pending: false,
             written: Vec::new(),
-            by_helpers: false,
             upkeep: false,
+            lent: None,
             #[cfg(debug_assertions)]
             check: None,
         }
     }
 
-    /// Check the operation's reads and writes (`super::checking`); with
-    /// `tree` false, its state of its own and its verified-index marks
-    /// alone.
+    /// Check the operation's reads and writes (`super::checking`).
     #[cfg(debug_assertions)]
-    pub(super) fn checked(&mut self, tree: bool) {
-        self.check = Some(Box::new(super::checking::Check::new(self.store, tree)));
-    }
-
-    /// Run `work`, one of the store's own helpers (an operation not moved
-    /// onto the transaction's writes), which changes the tree without
-    /// saying what: the check skips what it does while it runs alone
-    /// (`super::checking::Check::before_store`, `after_store`), and
-    /// [`View::changed_since`] answers true from now on.
-    fn by_store<T>(&mut self, work: impl FnOnce(&mut Store, &mut Journal) -> T) -> T {
-        self.by_helpers = true;
-        #[cfg(debug_assertions)]
-        if let Some(check) = &self.check {
-            check.before_store(self.store);
-        }
-        let done = work(self.store, &mut self.journal);
-        #[cfg(debug_assertions)]
-        if let Some(check) = &mut self.check {
-            check.after_store(self.store);
-        }
-        done
+    pub(super) fn checked(&mut self) {
+        self.check = Some(Box::new(super::checking::Check::new(self.store)));
     }
 
     /// Put `node` (with its children) at `path`, replacing whatever is
@@ -276,6 +253,7 @@ impl<'a> Transaction<'a> {
         node: OwnedNode,
         how: Writing,
     ) -> Result<(), String> {
+        self.assert_not_lent(&path);
         #[cfg(debug_assertions)]
         let recorded = self.check.as_ref().map(|_| node.clone());
         let Some(written) = self
@@ -305,6 +283,7 @@ impl<'a> Transaction<'a> {
     /// Remove the node at `path` and everything under it
     /// (`om_store::tree::Edit::Delete`).
     pub fn remove(&mut self, path: Vec<Vec<u8>>) -> Result<(), String> {
+        self.assert_not_lent(&path);
         let how = Writing {
             upkeep: self.upkeep,
             counted: false,
@@ -322,36 +301,200 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
-    /// Run `work`, a commit's own upkeep of its records, their table's
-    /// record list `[T, 0d]` and its stored indexes (`engine::records`),
-    /// whose writes forget no verified-index mark: inside it the upkeep
-    /// answers for the marks. It keeps the mark of an index it kept current
-    /// entry by entry, as the rules key each record
-    /// (`derived::record_keys`), and says the others itself
-    /// ([`Self::mark_index`]): an index a value the rules key to nothing
-    /// leaves without that record is marked as disagreeing, and one marked
-    /// so stays so, swept rather than kept; a record it refuses it writes
-    /// nothing of. Only a commit's record writes open it. Its guard is the
-    /// check, at the end of every checked operation, that every mark saying
-    /// an index agrees holds for the tree (`checking::marks_hold`).
+    /// Run `work` in the upkeep scope: writes an operation makes as it has
+    /// always made them, in place on the tree, after asking its own
+    /// questions of the tree as it stands then. Inside it two things are
+    /// the operation's to answer for, not the transaction's:
     ///
-    /// Its puts are made as the commit always made them, in place, without
-    /// the check of what the file can hold there
-    /// (`om_hbam::writer::put_refusals`): the commit asks its questions of
-    /// the tree as it stands before it writes a record (the record's, each
-    /// index's, `records::record_refusal`), and none of its own writes after
-    /// them may be refused part way by a shape its writes left a moment
-    /// before (an index node that reads as a value once a move took out its
-    /// last entry beside a length header: the second review of
-    /// [#1241](https://github.com/OpenMaker-Dev/openmaker/pull/1241)), as none
-    /// could be when the commit edited the store's tree in place. A node
-    /// the file cannot hold fails the commit's save, which takes it back,
-    /// as before. A removal is refused only at the root.
+    /// - **The verified-index marks and the kept counts.** No write in the
+    ///   scope forgets a mark or a count by its path (`Store::forget_verified`),
+    ///   and a parent a put makes or turns into a list does not count as
+    ///   feeding the derived state. A commit (`engine::records`) keeps the
+    ///   mark of an index it kept current entry by entry, says the others
+    ///   ([`Self::mark_index`]: a value the rules key to nothing marks its
+    ///   index as disagreeing, and an index marked so stays so, swept rather
+    ///   than kept), and keeps the counts it knows ([`Self::keep_counts`]).
+    ///   op73's field work and the deferred work at opening
+    ///   (`engine::field_work`) keep none: when they changed anything they
+    ///   forget every mark and count of the file at their end
+    ///   ([`Self::forget_marks`]), as the store's own work always did, and
+    ///   nothing they do between reads a mark or a count. Its guard is the
+    ///   check, at the end of every checked operation, that every mark
+    ///   saying an index agrees holds for the tree and every kept count is
+    ///   what its index holds (`checking::marks_hold`).
+    /// - **What the file can hold.** No put in the scope is asked it
+    ///   (`om_hbam::writer::put_refusals`); a removal is refused only at the
+    ///   root. The operation asks its questions before it writes, of the
+    ///   tree as it stands then (a commit's `records::record_refusal` before
+    ///   each record; field work's at the points the store's work asked
+    ///   them, `engine::field_work`), and none of its writes after them may
+    ///   be refused part way by a shape its writes left a moment before (an
+    ///   index node that reads as a value once a move took out its last
+    ///   entry beside a length header: the second review of
+    ///   [#1241](https://github.com/OpenMaker-Dev/openmaker/pull/1241)), as
+    ///   none could be when the store's tree was edited in place. A node the
+    ///   file cannot hold fails the operation's save, which takes it back.
+    ///
+    /// Only these two kinds of operation open the scope; an upload into an
+    /// index or a record does not.
     pub(super) fn upkeep<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
         let outer = std::mem::replace(&mut self.upkeep, true);
         let done = work(self);
         self.upkeep = outer;
         done
+    }
+
+    /// Run `work` with the subtree at `path` lent to it, whole and
+    /// read-only, as a [`Lent`] that `work` may hand to what cannot borrow
+    /// the transaction (a calculation's container reader, which the
+    /// evaluator holds as `'static`), and take it back when `work` returns
+    /// or unwinds: op73's recalculation reads container data from its
+    /// table's library this way while it rewrites the table's records
+    /// (`engine::field_work`). While the loan lasts `work` writes elsewhere
+    /// and nothing writes beneath `path` (a debug build panics if it does);
+    /// nothing reads `path` or beneath it through the transaction either
+    /// (a debug build panics), so that every read of the lent subtree is
+    /// one of the loan's.
+    ///
+    /// The file engine moves the node out of its tree, uncopied, into the
+    /// loan, and puts it back where it was at the end, as the store's work
+    /// always lent its library to its calculations; nothing of it goes into
+    /// the journal or counts as a change, since the tree after the loan is
+    /// the tree before it. The checking transaction takes the same node out
+    /// of its own tree for the loan, so that every read in between is
+    /// compared on the same tree. The store engine will give an owned,
+    /// read-only view of the subtree as the transaction holds it at the
+    /// loan: the version's pages beneath `path` with the transaction's
+    /// earlier writes beneath it laid over (op73 releases container data
+    /// before its recalculation lends the library), frozen for the loan,
+    /// which is the same thing, since nothing beneath `path` is written
+    /// while it lasts. A read of it that fails there (the store engine's;
+    /// the file engine's never fail) is noted by the loan and answered as a
+    /// member the library does not hold; the operation then counts it as a
+    /// read that failed (docs/server-storage.md 5, "A read that fails"),
+    /// which takes its change back. A loan cannot outlive the operation: it
+    /// ends when `work` returns, and loans do not nest.
+    pub(super) fn lend<T>(
+        &mut self,
+        path: &[Vec<u8>],
+        work: impl FnOnce(&mut Self, Option<Lent>) -> T,
+    ) -> T {
+        assert!(self.lent.is_none(), "a loan while another lasts");
+        let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+        let taken = self.store.lend(&segments).map(|node| Lent(Arc::new(node)));
+        #[cfg(debug_assertions)]
+        if let Some(check) = &mut self.check {
+            check.lend(path);
+        }
+        self.lent = Some(path.to_vec());
+        let back = taken.as_ref().map(|lent| Arc::clone(&lent.0));
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(self, taken)));
+        self.lent = None;
+        if let Some(node) = back {
+            let node = Arc::try_unwrap(node).unwrap_or_else(|node| (*node).clone());
+            self.store.give_back(&segments, node);
+        }
+        #[cfg(debug_assertions)]
+        if let Some(check) = &mut self.check {
+            check.returned(path);
+        }
+        done.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    /// A debug build's guard of a loan ([`Self::lend`]): nothing writes or
+    /// reads at or beneath the lent path while it lasts.
+    fn assert_not_lent<S: AsRef<[u8]>>(&self, path: &[S]) {
+        if let Some(lent) = &self.lent {
+            let beneath = path.len() >= lent.len()
+                && lent
+                    .iter()
+                    .zip(path)
+                    .all(|(l, p)| l.as_slice() == p.as_ref());
+            debug_assert!(
+                !beneath,
+                "a write or read beneath the subtree lent out at {lent:02x?}"
+            );
+        }
+    }
+
+    /// Run `work` from a savepoint of the operation's change: when it
+    /// answers `Err`, everything it wrote is taken back to the savepoint
+    /// (the tree, the derived state, the bases), and the operation goes
+    /// on; when it answers `Ok`, its writes stay part of the change, kept
+    /// to be taken back with the rest. op73 stores each record's recomputed
+    /// container data this way, so that a refusal of the library's leaves
+    /// that record's container values as they were and the rest of the work
+    /// stands (`engine::field_work`).
+    ///
+    /// It is the store's nesting of journals, which the store's own work
+    /// always used for it: `work` writes into a journal of its own, begun
+    /// at the savepoint, which `Store::roll_back` takes back (newest
+    /// first, every node as it was at the savepoint) or the change's journal
+    /// takes in (`Journal::absorb`). A node written before the savepoint and
+    /// again after it is kept by both, and a roll-back of the whole change
+    /// puts back the older state last. When `work` unwinds, its writes are
+    /// taken back (`Store::roll_back_unwound`) and the unwind goes on, for
+    /// the engine to take back the rest. The checking transaction checks a
+    /// change taken back to a savepoint as it checks a roll-back: the tree
+    /// and the bases must be those at the savepoint. In the store engine's
+    /// vocabulary the writes taken back are not in the entry.
+    pub(super) fn savepoint<T, E>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let inner = self.store.begin_commit();
+        let outer = std::mem::replace(&mut self.journal, inner);
+        #[cfg(debug_assertions)]
+        if let Some(check) = &mut self.check {
+            check.savepoint(self.store);
+        }
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(self)));
+        let inner = std::mem::replace(&mut self.journal, outer);
+        match done {
+            Ok(Ok(value)) => {
+                self.journal.absorb(inner);
+                #[cfg(debug_assertions)]
+                if let Some(check) = &mut self.check {
+                    check.kept();
+                }
+                Ok(value)
+            }
+            Ok(Err(error)) => {
+                self.store.roll_back(inner);
+                #[cfg(debug_assertions)]
+                if let Some(check) = &mut self.check {
+                    check.taken_back(self.store);
+                }
+                Err(error)
+            }
+            Err(panic) => {
+                self.store.roll_back_unwound(inner);
+                std::panic::resume_unwind(panic)
+            }
+        }
+    }
+
+    /// Count the file as changed since its save, whether or not the
+    /// operation's writes changed the tree: op73's field work that says it
+    /// changed the file always counted so, the work list's removal, an
+    /// index it could not build in its language or values it found nothing
+    /// to remove from included, so that its save writes the file, and a
+    /// save that fails answers that the work was not stored. A roll-back
+    /// puts back what the file counted before. The store engine keeps no
+    /// such count: its change is the entry, empty or not.
+    pub(super) fn count_as_changed(&mut self) {
+        self.store.count_as_changed(&mut self.journal);
+    }
+
+    /// op73's field work changed the file: every verified-index mark and
+    /// kept count of the file is forgotten, and on the file engine the
+    /// generation advances, so the accounts are decoded again after the
+    /// operation (`Store::forget_every_mark`), as the store's own work
+    /// always did. A write of the version's derived state, which the
+    /// journal keeps to take back; the store engine keeps the marks and
+    /// counts as each server's cache, never logged, and has no generation.
+    pub(super) fn forget_marks(&mut self) {
+        self.store.forget_every_mark(&mut self.journal);
     }
 
     /// Keep the verified-index mark of index `id`, that it agrees with its
@@ -542,40 +685,18 @@ impl<'a> Transaction<'a> {
         basis.insert(field.id, entry);
         self.set_basis(table, Some(basis));
     }
+}
 
-    /// op73: a table's deferred field work (`Store::update_table`), each
-    /// record's environment for a recalculation from `environment`, and
-    /// the unique ids of container data it stores from `unique_id`, every
-    /// change in the journal. Work that cannot be done is kept and said
-    /// (`NotUpdated::Kept`), for the engine to hold the file read-only.
-    pub fn update_table(
-        &mut self,
-        table: &[u8],
-        environment: &mut dyn FnMut() -> RecordEnvironment,
-        unique_id: &mut dyn FnMut() -> [u8; 16],
-    ) -> Result<bool, crate::store::NotUpdated> {
-        self.by_store(|store, journal| {
-            store.update_table(Some(journal), table, environment, unique_id)
-        })
-    }
+/// A subtree lent out of the transaction for the length of a loan
+/// ([`Transaction::lend`]), whole and read-only, owned so that what cannot
+/// borrow the transaction may hold it.
+#[derive(Clone)]
+pub(crate) struct Lent(Arc<OwnedNode>);
 
-    /// The deferred field work the file records as pending, as op73 does
-    /// it for each table (`Store::recover`), every change in the journal:
-    /// whether it changed the file. Work that cannot be done is kept and
-    /// said ([`crate::store::WorkKept`]), nothing changed, for the engine
-    /// to hold the file read-only.
-    pub fn recover(
-        &mut self,
-        environment: &mut dyn FnMut() -> RecordEnvironment,
-        unique_id: &mut dyn FnMut() -> [u8; 16],
-    ) -> Result<bool, crate::store::WorkKept> {
-        let recovered =
-            self.by_store(|store, journal| store.recover(Some(journal), environment, unique_id));
-        #[cfg(test)]
-        if PANIC_RECOVERING.with(std::cell::Cell::get) {
-            panic!("a test's panic after finishing deferred work");
-        }
-        recovered
+impl Lent {
+    /// The node at `path` below the lent one, if it is there.
+    pub(crate) fn at(&self, path: &[&[u8]]) -> Option<Cow<'_, OwnedNode>> {
+        self.0.at(path).map(Cow::Borrowed)
     }
 }
 
@@ -588,6 +709,7 @@ impl View for Transaction<'_> {
     }
 
     fn node(&self, path: &[&[u8]]) -> Result<Option<Head<'_>>, ReadError> {
+        self.assert_not_lent(path);
         #[cfg(test)]
         self.read_fault(path)?;
         let ours = self.store.tree_view().head(path);
@@ -606,6 +728,7 @@ impl View for Transaction<'_> {
         path: &[&[u8]],
         limit: usize,
     ) -> Result<Option<Cow<'_, OwnedNode>>, ReadError> {
+        self.assert_not_lent(path);
         #[cfg(test)]
         self.read_fault(path)?;
         let ours = self.store.tree_view().lend(path, limit);
@@ -628,6 +751,7 @@ impl View for Transaction<'_> {
         max: usize,
         out: &mut Vec<Child<'v>>,
     ) -> Result<bool, ReadError> {
+        self.assert_not_lent(path);
         #[cfg(test)]
         self.read_fault(path)?;
         let given = out.len();
@@ -660,6 +784,7 @@ impl View for Transaction<'_> {
         limit: usize,
         out: &mut Vec<Cow<'v, OwnedNode>>,
     ) -> Result<bool, ReadError> {
+        self.assert_not_lent(path);
         #[cfg(test)]
         self.read_fault(path)?;
         let given = out.len();
@@ -694,6 +819,7 @@ impl View for Transaction<'_> {
         max: usize,
         out: &mut Vec<Step<'v>>,
     ) -> Result<Option<Vec<Vec<u8>>>, ReadError> {
+        self.assert_not_lent(path);
         #[cfg(test)]
         self.read_fault(path)?;
         let given = out.len();
@@ -714,22 +840,21 @@ impl View for Transaction<'_> {
 
     /// True for a path at, above or below one the transaction's writes
     /// changed (a parent a put created or turned into a list included),
-    /// and for any path once a store helper ran, besides what changed
-    /// between versions.
+    /// besides what changed between versions.
     fn changed_since(&self, path: &[&[u8]], since: Version) -> Result<bool, ReadError> {
-        let wrote = self.by_helpers
-            || self.written.iter().any(|written| {
-                written.len().min(path.len())
-                    == written
-                        .iter()
-                        .zip(path)
-                        .take_while(|(w, p)| w.as_slice() == **p)
-                        .count()
-            });
+        let wrote = self.written.iter().any(|written| {
+            written.len().min(path.len())
+                == written
+                    .iter()
+                    .zip(path)
+                    .take_while(|(w, p)| w.as_slice() == **p)
+                    .count()
+        });
         Ok(wrote || self.store.tree_view().changed_since(path, since)?)
     }
 
     fn count_children(&self, path: &[&[u8]]) -> Result<usize, ReadError> {
+        self.assert_not_lent(path);
         #[cfg(test)]
         self.read_fault(path)?;
         let ours = self.store.tree_view().count_children(path)?;

@@ -240,32 +240,87 @@ fn apply(writes: Vec<Write>, file: &str, tx: &mut Transaction<'_>) {
     }
 }
 
-/// op73: whether the table's field work changed the file. A recalculation
-/// takes each record's environment (the time, a UUID) and the unique ids of
-/// container data it stores from `environment`; the formulas it evaluates
-/// do not yet ([`Environment`]).
+/// Why op73 did no field work.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum NotDone {
+    /// The file is hosted read-only, or the work cannot be done
+    /// ([`crate::store::NotUpdated`]).
+    NotUpdated(crate::store::NotUpdated),
+    /// A read of the file failed before the work's first write, and nothing
+    /// changed; why, for the reply.
+    Unread(String),
+}
+
+/// op73: whether the table's field work changed the file
+/// (`super::field_work`). A recalculation takes each record's environment
+/// (the time, a UUID) and the unique ids of container data it stores from
+/// `environment`; the formulas it evaluates do not yet ([`Environment`]).
+///
+/// A read of the file that fails (the store engine's; the file engine's
+/// never fail) ends the work. Before its first write
+/// ([`Transaction::past_first_write`]) nothing changed: op73 is answered
+/// with why, the work list left pending. After it, the change is refused
+/// ([`Transaction::refuse`]), so that the save step takes it back whole
+/// whatever the reply (`FileEngine::submit`), and the reply is the save's
+/// "not stored": a change refused part way is never kept. OpenMaker's own
+/// rule; FileMaker has no such failure to compare.
 pub(super) fn update_table(
     op: UpdateTable,
     tx: &mut Transaction<'_>,
     environment: &dyn Environment,
-) -> Result<bool, crate::store::NotUpdated> {
+) -> Result<bool, NotDone> {
     let UpdateTable { table, account } = op;
     // Calculations that read `Get ( AccountName )` see the account that
     // saved the change.
     let (mut record_environment, mut unique_id) = recalculation(&account, environment);
-    tx.update_table(&table, &mut record_environment, &mut unique_id)
+    match super::field_work::update_table(tx, &table, &mut record_environment, &mut unique_id) {
+        Ok(done) => done.map_err(NotDone::NotUpdated),
+        Err(error) => {
+            let why = format!("a read of the file failed ({error})");
+            warn!("table {table:02x?}: field work ended: {why}");
+            if tx.past_first_write() {
+                tx.refuse(why.clone());
+            }
+            Err(NotDone::Unread(format!(
+                "{why}; nothing was changed, and the work stays pending"
+            )))
+        }
+    }
 }
 
 /// The deferred field work the file records as pending, finished as op73
-/// would have done it (`Store::recover`): whether it changed the file, or
-/// the work that cannot be done. Its calculations see no account, as no
-/// one saved the change in this session; the rest is [`update_table`]'s.
+/// would have done it (`super::field_work::recover`): whether it changed
+/// the file, or the work that cannot be done. Its calculations see no
+/// account, as no one saved the change in this session; the rest is
+/// [`update_table`]'s. A read that fails before the work's first write
+/// keeps the work, as work that cannot be done is kept, and the engine
+/// holds the file read-only; after it, the change is refused and answered
+/// as one that changed the file, so that its save takes it back and the
+/// engine holds the file read-only for that (`FileEngine::submit`).
 pub(super) fn finish_deferred_work(
     tx: &mut Transaction<'_>,
     environment: &dyn Environment,
 ) -> Result<bool, crate::store::WorkKept> {
     let (mut record_environment, mut unique_id) = recalculation("", environment);
-    tx.recover(&mut record_environment, &mut unique_id)
+    let recovered = match super::field_work::recover(tx, &mut record_environment, &mut unique_id) {
+        Ok(recovered) => recovered,
+        Err(error) => {
+            let why = format!("a read of the file failed ({error})");
+            if tx.past_first_write() {
+                warn!("the deferred field work ended, and is taken back: {why}");
+                tx.refuse(why);
+                Ok(true)
+            } else {
+                warn!("the deferred field work is kept, hosting read-only: {why}");
+                Err(crate::store::WorkKept("a read of the file failed"))
+            }
+        }
+    };
+    #[cfg(test)]
+    if super::transaction::PANIC_RECOVERING.with(std::cell::Cell::get) {
+        panic!("a test's panic after finishing deferred work");
+    }
+    recovered
 }
 
 /// What a recalculation of stored values takes from `environment`: each

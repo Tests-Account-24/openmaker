@@ -11,14 +11,10 @@
 //! the tree decodes to, and the tree must count as changed since its last
 //! save when it was written. A difference panics, failing the test that
 //! made it. That is the proof that an operation's writes say everything it
-//! changed.
-//!
-//! An operation not moved onto the transaction changes the tree through
-//! the store's own helpers, which say nothing of what they change. Only
-//! what a helper does while it runs goes unchecked: when it starts, the
-//! tree must be what the operation's writes made of it
-//! ([`Check::before_store`]), and when it returns, the check takes the
-//! tree as the helper left it ([`Check::after_store`]).
+//! changed. A subtree lent out for a while (`Transaction::lend`) is taken
+//! out of that tree too for the loan, and a change taken back to a
+//! savepoint (`Transaction::savepoint`) must leave the tree as it was
+//! there.
 
 use om_hbam::OwnedNode;
 use om_store::tree::{Edit, Node};
@@ -32,13 +28,7 @@ use crate::store::{Bases, Journal, Store};
 
 /// What a check keeps of one transaction.
 pub(crate) struct Check {
-    /// Whether the operation's tree writes are checked: an operation not
-    /// moved onto the transaction's writes at all has none, and only its
-    /// state of its own and its verified-index marks are
-    /// (`engine::file::on_the_store`).
-    tree: bool,
-    /// The tree the operation started on with the writes applied in order,
-    /// taken again as each store helper left it ([`Self::after_store`]).
+    /// The tree the operation started on with the writes applied in order.
     current: OwnedNode,
     version: Version,
     /// The writes, in order.
@@ -48,9 +38,15 @@ pub(crate) struct Check {
     start: Arc<Derived>,
     /// The bases of stored calculations the operation started with.
     start_bases: Arc<Bases>,
-    /// Those bases with the basis writes recorded applied, taken again as
-    /// each store helper left them.
+    /// Those bases with the basis writes recorded applied.
     bases: Bases,
+    /// At each savepoint the operation is in, innermost last: how many
+    /// writes came before it, and the tree and the bases then
+    /// (`Transaction::savepoint`).
+    savepoints: Vec<(usize, OwnedNode, Bases)>,
+    /// The subtree lent out (`Transaction::lend`), taken out of `current`
+    /// for the loan, with its path.
+    lent: Option<(Vec<Vec<u8>>, Option<OwnedNode>)>,
 }
 
 /// What a check keeps once the operation ended, to check its save
@@ -106,21 +102,61 @@ fn apply(root: &mut OwnedNode, edit: &Edit) {
 }
 
 impl Check {
-    /// A check of an operation on `store`; with `tree` false, of its state
-    /// of its own and its marks alone.
-    pub(crate) fn new(store: &Store, tree: bool) -> Self {
+    /// A check of an operation on `store`.
+    pub(crate) fn new(store: &Store) -> Self {
         Check {
-            tree,
-            current: if tree {
-                store.tree().clone()
-            } else {
-                OwnedNode::default()
-            },
+            current: store.tree().clone(),
             version: store.version(),
             edits: Vec::new(),
             start: store.derived().clone(),
             start_bases: store.bases().clone(),
             bases: (**store.bases()).clone(),
+            savepoints: Vec::new(),
+            lent: None,
+        }
+    }
+
+    /// The operation set a savepoint (`Transaction::savepoint`): the tree
+    /// and the bases its writes made so far are kept, to compare a taking
+    /// back with.
+    pub(crate) fn savepoint(&mut self, store: &Store) {
+        self.agrees(store, "at a savepoint");
+        self.savepoints
+            .push((self.edits.len(), self.current.clone(), self.bases.clone()));
+    }
+
+    /// The writes since the innermost savepoint stay part of the change.
+    pub(crate) fn kept(&mut self) {
+        self.savepoints.pop();
+    }
+
+    /// The writes since the innermost savepoint were taken back: `store`'s
+    /// tree and bases must be those at the savepoint, as after a roll-back,
+    /// and the writes after it are no longer the operation's.
+    pub(crate) fn taken_back(&mut self, store: &Store) {
+        let (writes, tree, bases) = self.savepoints.pop().expect("a savepoint");
+        self.edits.truncate(writes);
+        self.current = tree;
+        self.bases = bases;
+        self.agrees(store, "taken back to a savepoint");
+        self.bases_agree(store, "taken back to a savepoint");
+    }
+
+    /// The subtree at `path` is lent out (`Transaction::lend`): it is taken
+    /// out of the tree the writes make too, so that every read during the
+    /// loan is compared on the tree the file engine holds then.
+    pub(crate) fn lend(&mut self, path: &[Vec<u8>]) {
+        let taken = self.current.remove(&segments(path));
+        self.lent = Some((path.to_vec(), taken));
+    }
+
+    /// The loan of the subtree at `path` ended: it is back where it was.
+    pub(crate) fn returned(&mut self, path: &[Vec<u8>]) {
+        if let Some((lent, node)) = self.lent.take() {
+            debug_assert_eq!(lent, path, "the loan returned is the one lent");
+            if let Some(node) = node {
+                self.current.put(&segments(path), node);
+            }
         }
     }
 
@@ -164,25 +200,6 @@ impl Check {
         }
     }
 
-    /// A store helper is about to change the tree: the tree must be what
-    /// the operation's writes made of it, since the start or since the
-    /// last helper returned.
-    pub(crate) fn before_store(&self, store: &Store) {
-        if self.tree {
-            self.agrees(store, "before a store helper");
-            self.bases_agree(store, "before a store helper");
-        }
-    }
-
-    /// A store helper returned: what it changed is taken as it is, and the
-    /// writes after it are checked from there.
-    pub(crate) fn after_store(&mut self, store: &Store) {
-        if self.tree {
-            self.current = store.tree().clone();
-            self.bases = (**store.bases()).clone();
-        }
-    }
-
     /// `ours`, the file engine's answer to a read, against the answer the
     /// starting tree with the writes applied gives (`read`).
     pub(crate) fn read<T: PartialEq>(
@@ -192,9 +209,6 @@ impl Check {
         ours: &T,
         read: impl FnOnce(&dyn View) -> T,
     ) {
-        if !self.tree {
-            return;
-        }
         let theirs = read(&TreeView::new(&self.current, self.version));
         // Paths only: an account's node holds its password's verifier.
         assert!(
@@ -232,15 +246,13 @@ impl Check {
     /// as it was, to put back; and every mark that an index agrees holds
     /// for the tree.
     pub(crate) fn finish(self, store: &Store, journal: &Journal) -> Settled {
-        if self.tree {
-            self.agrees(store, "by its end");
-            self.bases_agree(store, "by its end");
-            if !self.edits.is_empty() {
-                assert!(
-                    store.has_unsaved_changes(),
-                    "an operation wrote the tree, and it does not count as changed since its save"
-                );
-            }
+        self.agrees(store, "by its end");
+        self.bases_agree(store, "by its end");
+        if !self.edits.is_empty() {
+            assert!(
+                store.has_unsaved_changes(),
+                "an operation wrote the tree, and it does not count as changed since its save"
+            );
         }
         if **store.bases() != *self.start_bases {
             assert!(
@@ -280,9 +292,7 @@ impl Check {
             marks_hold(store, "by its end");
         }
         bases_have_tables(store, "by its end");
-        if self.tree {
-            derived_agrees(store);
-        }
+        derived_agrees(store);
         Settled {
             start: self.start,
             start_bases: self.start_bases,
@@ -477,7 +487,7 @@ mod tests {
         writes: &[(Vec<Vec<u8>>, Option<OwnedNode>)],
     ) -> (OwnedNode, Check) {
         let store = crate::store::tests::store_of(start.clone());
-        let mut check = Check::new(&store, true);
+        let mut check = Check::new(&store);
         let mut expected = start.clone();
         for (at, node) in writes {
             check.wrote(at, node.as_ref());
@@ -595,46 +605,48 @@ mod tests {
         assert_eq!(answers, [true, true, true, true, true, true, false, false]);
     }
 
-    /// A change no write records, made after a store helper returned: the
-    /// check takes the tree as the helper left it when the helper returns,
-    /// so the change is caught at the next helper's start or the
-    /// operation's end, whatever the operation writes in between (review
-    /// of #785, round 2).
+    /// A savepoint (`Transaction::savepoint`) taken back leaves every node
+    /// as it was there, a node written before it and again after it
+    /// included, and a parent a write after it created gone; one kept stays
+    /// part of the change; a loan (`Transaction::lend`) lends the subtree as
+    /// it is and puts it back; and a roll-back of the whole change puts
+    /// back the tree the operation started on. The checking transaction
+    /// follows each step (it panics where the tree is not what it expects).
     #[test]
-    fn a_change_after_a_store_helper_returned_is_caught() {
-        for second_helper in [false, true] {
-            let mut store = crate::store::tests::store_of(OwnedNode::default());
-            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                crate::engine::written(&mut store, |tx| {
-                    // A store helper (`Store::recover`, the deferred work a
-                    // file is opened with), which finds none here.
-                    let helper = |tx: &mut crate::engine::Transaction<'_>| {
-                        let recovered = tx.recover(
-                            &mut || unreachable!("no stored value to recompute"),
-                            &mut || [0; 16],
-                        );
-                        assert!(matches!(recovered, Ok(false)));
-                    };
-                    helper(tx);
-                    // Not through the transaction: unrecorded.
-                    assert!(tx.store.put_subtree(&path(&[&[0x0e]]), leaf(b"unrecorded")));
-                    if second_helper {
-                        helper(tx);
-                    }
-                    tx.put(path(&[&[0x0f]]), leaf(b"recorded")).unwrap();
-                })
-            }));
-            let message = caught.expect_err("the change is caught");
-            let message = message
-                .downcast_ref::<String>()
-                .cloned()
-                .unwrap_or_default();
-            let when = if second_helper {
-                "before a store helper"
-            } else {
-                "by its end"
-            };
-            assert!(message.contains(when), "{message}");
-        }
+    fn a_savepoint_taken_back_leaves_the_tree_as_it_was_there() {
+        let (a, b, c, d) = (&[0x0a][..], &[0x0b][..], &[0x0c][..], &[0x0d][..]);
+        let mut start = OwnedNode::default();
+        start.put(&[a], leaf(b"a0"));
+        start.put(&[c], leaf(b"c0"));
+        let head = |tx: &crate::engine::Transaction<'_>, at: &[&[u8]]| {
+            View::node(tx, at)
+                .unwrap()
+                .and_then(|head| head.value.map(|value| value.into_owned()))
+        };
+        let mut store = crate::store::tests::store_of(start.clone());
+        crate::engine::transaction::taken_back(&mut store, |tx| {
+            tx.put(path(&[a]), leaf(b"a1")).unwrap();
+            let taken: Result<(), &str> = tx.savepoint(|tx| {
+                tx.put(path(&[a]), leaf(b"a2")).unwrap();
+                tx.put(path(&[b, d]), leaf(b"made with its parent"))
+                    .unwrap();
+                tx.remove(path(&[c])).unwrap();
+                Err("refused")
+            });
+            assert_eq!(taken, Err("refused"));
+            assert_eq!(head(tx, &[a]).as_deref(), Some(&b"a1"[..]));
+            assert!(View::node(tx, &[b]).unwrap().is_none());
+            assert_eq!(head(tx, &[c]).as_deref(), Some(&b"c0"[..]));
+            tx.savepoint(|tx| tx.put(path(&[d]), leaf(b"d1"))).unwrap();
+            assert_eq!(head(tx, &[d]).as_deref(), Some(&b"d1"[..]));
+            let lent = tx.lend(&path(&[c]), |tx, lent| {
+                assert!(View::node(tx, &[a]).unwrap().is_some());
+                tx.put(path(&[a]), leaf(b"a3")).unwrap();
+                lent.and_then(|lent| lent.at(&[]).and_then(|node| node.value.clone()))
+            });
+            assert_eq!(lent.as_deref(), Some(&b"c0"[..]));
+            assert_eq!(head(tx, &[c]).as_deref(), Some(&b"c0"[..]));
+        });
+        assert_eq!(store.tree(), &start, "taken back whole");
     }
 }

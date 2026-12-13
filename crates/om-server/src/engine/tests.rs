@@ -5996,9 +5996,11 @@ fn deferred_work_that_cannot_be_done_is_held_read_only_by_the_engine() {
         let refused = taken_back(&mut store, |tx| update_table(op, tx, &environment));
         assert_eq!(
             refused,
-            Err(crate::store::NotUpdated::Kept(crate::store::WorkKept(
-                "the deferred work list is not a list"
-            )))
+            Err(super::schema::NotDone::NotUpdated(
+                crate::store::NotUpdated::Kept(crate::store::WorkKept(
+                    "the deferred work list is not a list"
+                ))
+            ))
         );
         assert_eq!(
             store.read_only_cause(),

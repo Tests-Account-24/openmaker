@@ -85,7 +85,8 @@ enum Save {
     Always,
     /// op73 and the deferred field work finished at opening:
     /// [`Save::Always`] when the work changed the file, which is otherwise
-    /// not saved.
+    /// not saved; and whatever the reply, when a write of it was refused
+    /// (a read that failed part way), so that the save takes it back.
     IfChanged,
     /// op240's save, when the file may be written: the reply then says
     /// whether the disk holds every change the file holds. A server
@@ -122,21 +123,6 @@ fn needs(operation: &Operation) -> Needs {
         | Operation::ReleaseScriptLock(_)
         | Operation::ReleaseSessionLocks(_) => Needs::LockTable,
     }
-}
-
-/// The operations not moved onto the transaction's writes at all: they
-/// change the tree through the store's own helpers alone, so a check of
-/// the transaction's writes has nothing to check in them, and would compare
-/// and copy the whole tree around each record they write
-/// (docs/server-storage.md 5, "Moving the other readers", item 5). An
-/// operation that moved, even in part, is checked around each helper it
-/// calls (`super::checking::Check::before_store`).
-#[cfg(debug_assertions)]
-fn on_the_store(operation: &Operation) -> bool {
-    matches!(
-        operation,
-        Operation::UpdateTable(_) | Operation::FinishDeferredWork
-    )
 }
 
 fn save(operation: &Operation) -> Save {
@@ -434,7 +420,7 @@ impl FileEngine {
             .checking_writes
             .load(std::sync::atomic::Ordering::Relaxed)
         {
-            tx.checked(!on_the_store(&operation));
+            tx.checked();
         }
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let outcome = run(
@@ -494,21 +480,21 @@ impl FileEngine {
         };
         // An authoring edit's locks, released once the store is let go.
         let held = locks.after_stored();
-        let effects = journal.changed();
-        let lines = journal.take_lines();
+        let said_changed = matches!(
+            outcome.reply,
+            Reply::UpdateTable(Ok(true)) | Reply::FinishDeferredWork(Ok(true))
+        );
         let saves = match save {
             Save::Nothing => false,
             Save::Commit | Save::QuietCommit => committing,
             Save::Reservation => reserved,
             Save::Always => !store.is_read_only(),
-            Save::IfChanged => {
-                matches!(
-                    outcome.reply,
-                    Reply::UpdateTable(Ok(true)) | Reply::FinishDeferredWork(Ok(true))
-                ) && !store.is_read_only()
-            }
+            // A change refused part way is never kept: its save takes it
+            // back (a read that failed, docs/server-storage.md 5).
+            Save::IfChanged => journal.is_refused() || (said_changed && !store.is_read_only()),
             Save::Requested => outcome.reply == Reply::SaveFile(Ok(())),
         };
+        let effects = journal.changed();
         let saved = if !saves {
             // Kept in memory, unsaved: lock-table edits, what waits for a
             // later save, what a read-only file holds in memory.
@@ -536,7 +522,7 @@ impl FileEngine {
                 }
                 stored(file, &released_libraries, &emptied_libraries);
                 locks.keep();
-                for line in stored_lines.into_iter().chain(lines) {
+                for line in stored_lines {
                     info!("{line}");
                 }
                 outcome
@@ -551,7 +537,7 @@ impl FileEngine {
                 }
                 stored(file, &released_libraries, &emptied_libraries);
                 locks.keep();
-                for line in stored_lines.into_iter().chain(lines) {
+                for line in stored_lines {
                     info!("{line} (not confirmed on disk)");
                 }
                 let error = StorageError::of(&error);
@@ -602,7 +588,7 @@ impl FileEngine {
                     }
                     // The work list is back, and the file cannot hold the
                     // work finished: served read-only, as when the work
-                    // cannot be done (`Store::recover`).
+                    // cannot be done (`field_work::recover`).
                     let kept = outcome.reply == Reply::FinishDeferredWork(Ok(true));
                     let outcome = outcome.not_stored(&error);
                     if kept {
