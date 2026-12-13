@@ -1708,6 +1708,11 @@ impl LookupSource<'_> {
         if text.is_empty() {
             return Ok(Arc::from([]));
         }
+        // A single index probe could miss another line's earlier
+        // record. Let the scan compare all lines in creation order.
+        if text.contains(om_query::keys::VALUE_SEPARATORS) {
+            return Ok(all);
+        }
         self.check()?;
         let Some(candidates) = self.inner.lookup(table, *field, text)? else {
             return Ok(all);
@@ -4128,17 +4133,6 @@ impl RecordPlan {
                     .map(|m| row.get(m).cloned().unwrap_or_default())
                     .collect(),
             };
-            // Pro matches individual lines of the first key. Both the
-            // index lookup and the rescan still compare the whole key.
-            if self.first_key_only.contains(&(context, occurrence))
-                && keys.iter().any(|key| key.contains(['\r', '\n']))
-            {
-                return Err(DataError::with_code(
-                    error::UNAVAILABLE,
-                    "The first match field for a related Number contains a line break. \
-                     OpenMaker cannot match its lines separately. No values were changed.",
-                ));
-            }
             let own = self
                 .schema
                 .table_of(occurrence)
@@ -8900,7 +8894,7 @@ fn has_global_second_key(
 
 fn single_line_key(value: &str) -> bool {
     value
-        .split(['\r', '\n'])
+        .split(om_query::keys::VALUE_SEPARATORS)
         .filter(|line| !line.is_empty())
         .nth(1)
         .is_none()
@@ -12577,11 +12571,13 @@ mod tests {
             }
         }
         let mut source = MemorySource::new();
-        let mut row = RecordValues::default();
-        row.set(1, 1, Value::text("K1"));
-        row.set(2, 1, Value::text("Match"));
-        row.set(3, 1, Value::number(316));
-        source.put_record(0x8003, 1, row);
+        for (id, code, price) in [(1, "A\rK1\rZ", 316), (2, "B\rK2\rZ", 752)] {
+            let mut row = RecordValues::default();
+            row.set(1, 1, Value::text(code));
+            row.set(2, 1, Value::text("Third\rMatch"));
+            row.set(3, 1, Value::number(price));
+            source.put_record(0x8003, id, row);
+        }
         for global in [false, true] {
             let mut gate = FieldDef::data(2, "Gate", ValueType::Text);
             gate.global = global;
@@ -12590,29 +12586,57 @@ mod tests {
             let plan = |local| RecordPlan::from_desktop_file_schema(&table, &tree, &file, local);
             assert_eq!(plan(false).is_err(), global);
             let plan = plan(true).unwrap();
-            let create = |key: &str| -> Result<Option<String>, DataError> {
+            let create = |key: &str, tokens: &str| -> Result<Option<String>, DataError> {
                 let mut env = environment();
                 let old = BTreeMap::new();
-                let changes = BTreeMap::from([(1, Some(key.to_owned()))]);
-                env.lookups = plan.read_lookups(
-                    WriteMode::Create,
-                    &old,
-                    &changes,
-                    Entry::default(),
-                    &source,
-                )?;
-                Ok(decoded(
-                    &plan.prepare(WriteMode::Create, &old, &changes, &env)?,
-                    4,
-                ))
-            };
-            assert_eq!(create("K1").unwrap().as_deref(), global.then_some("316"));
-            assert_eq!(create("K3").unwrap(), None);
-            if global {
-                for key in ["K2\rK1", "\rK1", "K1\r"] {
-                    assert_eq!(create(key).unwrap_err().code, Some(error::UNAVAILABLE));
+                let changes =
+                    BTreeMap::from([(1, Some(key.to_owned())), (2, Some(tokens.to_owned()))]);
+                let needs = Arc::new(RelatedNeeds::default());
+                env.related_needs = Some(Arc::clone(&needs));
+                let mut keyed = BTreeMap::new();
+                for pass in 0..2 {
+                    env.lookups = plan.read_lookups_with(
+                        WriteMode::Create,
+                        &old,
+                        &changes,
+                        Entry::default(),
+                        &source,
+                        (&keyed, Written::Unknown),
+                    )?;
+                    let result = plan.prepare(WriteMode::Create, &old, &changes, &env);
+                    keyed = needs.take();
+                    if keyed.is_empty() {
+                        return Ok(decoded(&result?, 4));
+                    }
+                    assert_eq!(pass, 0, "only the calculated key needs a second read");
                 }
+                unreachable!()
+            };
+            assert_eq!(
+                create("K1", "").unwrap().as_deref(),
+                global.then_some("316")
+            );
+            assert_eq!(create("K3", "Match").unwrap(), None);
+            // The first seven keys are the related-side trial. K2
+            // comes before A in the list but record 1 still wins.
+            for (key, expected) in [
+                ("K1", "316"),
+                ("B", "752"),
+                ("Z", "316"),
+                ("K2\rA", "316"),
+                ("K3\nK2", "752"),
+                ("K3\u{2028}K1", "316"),
+                ("K3\u{2029}K2", "752"),
+                ("\rK1", "316"),
+                ("K1\r", "316"),
+            ] {
+                assert_eq!(create(key, "Match").unwrap().as_deref(), Some(expected));
             }
+            assert_eq!(
+                create("K2\rK1", "One\rMatch\rTwo").unwrap().as_deref(),
+                Some("316")
+            );
+            assert_eq!(create("\r\n", "Match").unwrap(), None);
 
             // A replacing reader of the same Price must qualify separately.
             let mut two = table.clone();
