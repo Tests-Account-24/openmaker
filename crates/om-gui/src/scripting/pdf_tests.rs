@@ -4521,10 +4521,6 @@ fn wide_layouts_print_what_fits_the_page() {
     assert!(stroke[0] < 80 && stroke[2] < 80, "{stroke:?}");
     assert_eq!(*page.get_pixel(18 + 578, 18 + 75), image::Rgba([255; 4]));
 
-    // "Use fixed page margins" (flag 0x40, #609): within stored 36 pt
-    // margins the text prints 18 pt further right and lower than within the
-    // printer's 18 pt, as FileMaker Pro 26 moved Task List's. Stored
-    // margins without the flag change nothing.
     let printed = |layout: &Layout| {
         let report = render(layout).unwrap();
         let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
@@ -4533,6 +4529,37 @@ fn wide_layouts_print_what_fits_the_page() {
         };
         (x, y)
     };
+    // A whole-point label can end just below the fractional body edge.
+    // Keep its baseline and refuse a larger crossing (layout-model.md 4.3).
+    let mut edge = layout.clone();
+    let caption = &mut edge.objects.objects[1];
+    caption.bounds = Some(rect(10.0, 80.0, 200.0, 20.0));
+    caption
+        .style
+        .as_mut()
+        .unwrap()
+        .local_styles
+        .as_mut()
+        .unwrap()
+        .components[0]
+        .properties
+        .push(Property {
+            id: 611,
+            int: Some(2),
+            ..Default::default()
+        });
+    let at_bottom = printed(&edge);
+    edge.parts[0].height = 99.9296875;
+    assert_eq!(printed(&edge), at_bottom);
+    edge.objects.objects[1].bounds = Some(rect(10.0, 82.0, 200.0, 20.0));
+    assert_eq!(printed(&edge).1, at_bottom.1 - 2.0);
+    edge.objects.objects[1].bounds = Some(rect(10.0, 83.0, 200.0, 20.0));
+    assert!(render(&edge).unwrap_err().contains("crosses its part"));
+
+    // "Use fixed page margins" (flag 0x40, #609): within stored 36 pt
+    // margins the text prints 18 pt further right and lower than within the
+    // printer's 18 pt, as FileMaker Pro 26 moved Task List's. Stored
+    // margins without the flag change nothing.
     let (x, y) = printed(&layout);
     let mut stored = layout.clone();
     stored.def.as_mut().unwrap().custom_margins = Some(om_layout::Rect {

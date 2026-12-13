@@ -3108,6 +3108,7 @@ fn report_object<'a>(
         || (in_portal.is_none()
             && (rect.left < 0.0
                 || (rect.bottom > layout.parts[part].bottom() + SLIDE_EPSILON
+                    && !body_edge_label(layout, object, &rect)
                     && !(via.is_none()
                         && layout.parts[part].kind() == PartKind::Header
                         && object.kind() == ObjectKind::Text
@@ -3128,6 +3129,30 @@ fn report_object<'a>(
         ));
     }
     Ok(Some((object, rect, part)))
+}
+
+/// The two fixed labels in layout-model.md 4.3 printed through two
+/// points past the nearest whole-point body edge. Keep the full frame
+/// for alignment. Preview and PDF already clip to the printed part.
+fn body_edge_label(layout: &Layout, object: &LayoutObject, rect: &Rect) -> bool {
+    let [body] = layout.parts.as_slice() else {
+        return false;
+    };
+    body.kind() == PartKind::Body
+        && rect.bottom <= body.bottom().round() + 2.0
+        && object.kind() == ObjectKind::Text
+        && object.parent.is_none()
+        && sliding_way(layout, object, 0).is_none()
+        && layout
+            .object_property(object, 1, 1, 613)
+            .is_none_or(|p| p.int == Some(0))
+        && object.calcs.hide.is_none()
+        && object.calcs.conditions.is_empty()
+        && object
+            .text_runs
+            .iter()
+            .all(|r| matches!(r, om_layout::TextRun::Literal(_)))
+        && !symbol_texts(object).any(|text| text.contains("<<"))
 }
 
 /// The slide-up bits a report object may carry ([`sliding`]).
@@ -4407,9 +4432,11 @@ fn layout_part(
         }
         let rect = cell.as_ref().unwrap_or(&part.rects[i]);
         let (top, bottom) = (rect.top - rise[i], rect.bottom - rise[i] - shrink[i]);
-        // Only a plain header label can pass report_object across a part
-        // boundary. Its printed limit depends on the following placement.
-        if bottom > printed + SLIDE_EPSILON
+        // report_object checked the saved edge. Even a fixed label
+        // allowed there must fit if sliding shortened the part. A plain
+        // header label's printed limit depends on the following placement.
+        if printed < height
+            && bottom > printed + SLIDE_EPSILON
             && layout.parts[part.objects[i].2].kind() != PartKind::Header
         {
             return Err(ReportError::unsupported(format!(
