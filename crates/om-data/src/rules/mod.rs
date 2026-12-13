@@ -24,7 +24,10 @@ mod global_evaluate;
 mod global_text_input;
 mod global_text_self;
 mod named_auto_entry;
-pub use date_self::{check_related_date_self, scripted_date_self_clamp, typed_date_self_clamp};
+pub use date_self::{
+    check_related_date_self, global_date_assignment, scripted_date_self_clamp,
+    typed_date_self_clamp,
+};
 pub use global_evaluate::{global_evaluate_changes, global_evaluate_outputs};
 pub use global_text_input::global_text_input_changes;
 pub use global_text_self::{global_text_assignment, typed_text_self_default};
@@ -2397,11 +2400,14 @@ impl RecordPlan {
             let auto_enters_global = global
                 && options.options & AUTO_ENTRY_OPTIONS & !0x100 != 0
                 && !inactive_global_replacement;
+            let global_date = local
+                && options.max_repetitions == 1
+                && date_self::global_default(&schema, table.id, &def);
             if auto_enters_global
                 && (!global_defaults
                     || options.options & AUTO_ENTRY_MODES & !GLOBAL_AUTO_ENTRY_MODES != 0
                     || options.options & GLOBAL_AUTO_ENTRY_MODES == 0
-                    || field.data_type != DataType::Text
+                    || (field.data_type != DataType::Text && !global_date)
                     || options.max_repetitions != 1
                     || options.validation_options & !VALIDATE_ALWAYS != 0)
             {
@@ -2568,7 +2574,9 @@ impl RecordPlan {
             };
             let mut global_text_input = None;
             let computed = (kind == FieldKind::Calculation && !unstored) || auto_calculation;
-            let expression = if computed {
+            // This global reads only the session value at New Record or
+            // assignment. Its named reference is not a row dependency.
+            let expression = if computed && !global_date {
                 if field.data_type == DataType::Container
                     || matches!(field.data_type, DataType::Unknown(_))
                 {
@@ -3335,7 +3343,29 @@ impl RecordPlan {
                     ),
                 ));
             }
-            if let Some(input) = field.global_evaluate_input {
+            if field.data_type == DataType::Date {
+                if !allow_nonempty {
+                    return Err(DataError::with_code(
+                        error::UNAVAILABLE,
+                        "Global Date auto-entry requires local New Record.",
+                    ));
+                }
+                match existing {
+                    Some(Value::Date(_) | Value::DateText(..)) => continue,
+                    None => {}
+                    Some(Value::Text(text)) if text.is_plain() && text.as_str() == "?" => {}
+                    _ => {
+                        return Err(DataError::with_code(
+                            error::UNAVAILABLE,
+                            "Unsupported existing global Date.",
+                        ))
+                    }
+                }
+                let now = session.info.now.ok_or_else(|| {
+                    DataError::with_code(error::UNAVAILABLE, "The local date is unavailable.")
+                })?;
+                values.insert((id, 1), now.date().format(&self.schema.locale));
+            } else if let Some(input) = field.global_evaluate_input {
                 if !allow_nonempty {
                     return Err(DataError::with_code(
                         error::UNAVAILABLE,

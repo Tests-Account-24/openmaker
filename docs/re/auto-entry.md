@@ -62,7 +62,8 @@ An explicit change to that field can therefore evaluate its replacement
 formula once, using the entered value. A stored calculation referencing
 itself, or a dependency cycle involving different fields, is outside this
 inference and remains refused. Native timing and the named-reference
-substitution have not been measured for this slice.
+substitution remain unmeasured for ordinary fields. For a global Date,
+see [the named and Self trials](#a-global-date-defaulting-to-today).
 
 ### Self in an ordinary Text field
 
@@ -1212,6 +1213,38 @@ These scripts all continued with LastError 0. The local global persisted
 across reopen. Hosted files, Browse typing, Duplicate Record and portal
 creation were not tested.
 [Native comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1095#issuecomment-7191245589)
+
+### A global Date defaulting to today
+
+[O, FileMaker Pro 26.1.1 on macOS, [#1454](https://github.com/OpenMaker-Dev/openmaker/issues/1454)]
+A test program rebuilt three local files with an unvalidated,
+single-repetition global Date. Two used replacing calculated auto-entry
+(`0x00010088`). One named the field in
+`If ( D = "?" or IsEmpty ( D ) ; Get ( CurrentDate ) ; D )`.
+The other used `Self` in all three places. The control had no rule
+(`0x00010000`). A script used Set Field by Name and read the Date as
+text, the current date, record open state and last error at 18 points
+in each file. All errors were zero. The two calculations agreed throughout.
+
+| Operation in order | Both calculations | Control |
+|---|---|---|
+| Edit unrelated text on the existing row and commit | Empty | Empty |
+| New Record, before and after editing text and committing | 12/13/2026 (today) | Empty |
+| Assign 2/28/2024 and commit | 2/28/2024 | 2/28/2024 |
+| New Record, then Revert | 2/28/2024 | 2/28/2024 |
+| Assign empty text and commit | Today | Empty |
+| Assign `?` and commit | Today | `?` |
+| Edit row text, assign 12/31/2025, revert and commit | 12/31/2025 | 12/31/2025 |
+
+The assignments took effect before Commit and did not open a closed
+record. Revert discarded the last text edit. In each closed file the
+global at `[T, 08, F]` held 12/31/2025 and neither record had a Date cell.
+
+[I] New Record tests the current session value. Assignment tests the
+proposed value. A reference by name in this formula acts like Self.
+
+[U] Other formulas, invalid dates besides `?`, typing, sorted windows,
+duplicate, portal creation, import, other locales and hosted files.
 
 ## A stored calculation before the commit
 

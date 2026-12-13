@@ -920,6 +920,25 @@ re-enters the default. These formulas require an ordinary local desktop
 file and one repetition. Browse typing and persistence across reopen
 remain separate. See [the native comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1095).
 
+A local desktop global Date can use the replacing rule
+`If ( D = "?" or IsEmpty ( D ) ; Get ( CurrentDate ) ; D )`.
+All three references must name this field in the same occurrence or
+all be `Self`. It needs one repetition, option word `0x00010088`, no
+validation and a readable English locale with unpadded month/day/year
+dates separated by slashes. Ordinary New Record tests the current
+session value. A scripted assignment tests the proposed value. Empty
+text and `?` give today's local date. Valid dates stay as supplied.
+Other unparseable script input stops with error 3. Revert keeps the
+session value. OpenMaker leaves the saved global unchanged on close
+([#1005](https://github.com/OpenMaker-Dev/openmaker/issues/1005)).
+
+The [local comparison](re/auto-entry.md#a-global-date-defaulting-to-today)
+used Set Field by Name. Plain Set Field, other date spellings, sorted
+windows and restoring today after a typed clear are inferred. Typed
+dates still go through entry validation first. Duplicate and portal
+creation with this rule refuse. Hosted and routed writes and OpenMaker
+Go still refuse record writes to tables with this rule.
+
 A local Text or Number calculated auto-enter may read
 `Get ( CurrentTimeUTCMilliseconds )` at New Record, including through a
 custom function. Each field takes its own samples and replays them
