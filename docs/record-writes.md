@@ -774,7 +774,8 @@ auto-enter and stored calculations of text, number, date, time and
 timestamp results over the record's own fields, constants, auto-entered
 dates, times, timestamps, account and user names, the clock, account, user
 and UUID `Get` selectors, not-empty, strict, maximum-length and
-by-calculation validation, and uniqueness of text fields. Summary and
+by-calculation validation, and uniqueness of Text fields and certain
+local Number serials. Summary and
 unstored-calculation fields may be present; they are not edited or
 written. Globals and repeating fields may be present too; Browse edits
 them as described below (globals as session values, later repetitions in
@@ -1912,8 +1913,23 @@ change as usual. Before, the option made the whole table read-only, as an
 unsupported field option. Whether FileMaker Pro fills the reading for a
 change by a script, an import or auto-entry is unmeasured.
 
-A number field with unique or existing-value validation keeps its table
-read-only, as before. Unique and existing values are checked in the field's
+A local desktop file can use a [unique Number serial](re/auto-entry.md#serial-numbers)
+generated on creation. The field must have one repetition, a positive
+increment, options `0x80000002` or `0x80000102` and validation `0x41c`
+or `0x1c` (required and unique, no override). The file must use a decimal
+point and a comma for thousands. The index, a scan and other records held
+in the same transaction use the Number key. For example, a stored
+`ABC01` keeps its spelling and blocks `1.0` with error 504. A nonempty
+value without a usable Number key stops the check with error 3.
+The local FileMaker trials covered scripted creation with increment 1,
+Always validation on an editable serial and validation during data entry
+on a protected serial. Other combinations, edits, imports, skipped
+validation and explicit transactions are inferred.
+Other Number fields with unique validation and all Number fields with
+existing-value validation still prevent writes to their table. Hosted
+and routed writes, OpenMaker Go and Server still refuse these tables.
+
+Unique and existing Text values are checked in the field's
 value index, so such a field must be defined for a value index in English (21,
 77), System (1), Unicode standard (3) or Unicode raw (2) (auto-entry.md,
 Index bits), the forms whose keys OpenMaker builds, or in language 0 when
@@ -2416,10 +2432,10 @@ takes (write-path.md 3.2). OpenMaker Server, and so files on this
 computer, serve op72 under the file's write lock and save the file at
 once, with the next value as text in `[T, 3, 5, F, 0c]`, where FileMaker
 reads it: FileMaker Pro and OpenMaker continue one sequence.
-- The last run of digits is advanced and keeps its width, however long
-  it is: a value that stayed as it was would go to two records. Text
-  without digits gets the increment appended. Both are OpenMaker's
-  choices; FileMaker's handling is unmeasured.
+- The last run of digits advances and keeps its width. FileMaker Pro
+  kept the prefix and two digits from `ABC01` through `ABC17` on a
+  Number serial. Other widths are inferred. OpenMaker appends the
+  increment to text without digits, which is unmeasured.
 - A serial generated on creation is taken when the record is created,
   as FileMaker Pro takes it right after op71, so a script reads it before
   the commit: by New Record and Duplicate Record, a script's or the menus',
@@ -2443,8 +2459,8 @@ reads it: FileMaker Pro and OpenMaker continue one sequence.
   when it is edited. What FileMaker does is unmeasured.
 - A serial in a date, time, timestamp or container field, in a repeating
   field, with an increment below 1, or with another auto-entered value
-  keeps the table read-only. So does a number serial with unique-value
-  validation, as any number field with it does (above).
+  keeps the table read-only. The local Number serials that support
+  unique validation are described above.
 
 Entry from the previous record, repeating
 calculated fields, globals (but for

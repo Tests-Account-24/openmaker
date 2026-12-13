@@ -2755,16 +2755,27 @@ impl RecordPlan {
                 return Err(error("multiple auto-entry modes are unsupported."));
             }
             if options.validation_unique() || options.validation_options & VALIDATE_EXISTING != 0 {
-                if field.data_type != DataType::Text {
+                // Local Number serials use the same numeric index key even
+                // with a prefix (auto-entry.md, Serial numbers). The client
+                // keys these with the default number separators.
+                let numeric_serial = local
+                    && field.data_type == DataType::Number
+                    && serial.is_some()
+                    && matches!(options.options, 0x8000_0002 | 0x8000_0102)
+                    && matches!(options.validation_options, 0x41c | 0x1c)
+                    && !schema.locale_unreadable
+                    && schema.locale.decimal_separator == '.'
+                    && schema.locale.thousands_separator == ',';
+                if field.data_type != DataType::Text && !numeric_serial {
                     return Err(error(
-                        "unique and existing values are currently supported only for text fields.",
+                        "unique and existing values require Text or a supported local unique Number serial.",
                     ));
                 }
-                // The server checks a unique or existing value in the
-                // field's value index (query-program.md 8.4), keyed in its
-                // index language.
+                // Only Text keys depend on the index language
+                // (query-program.md 7.2, 7.3 and 8.4).
                 if !options.value_indexed()
-                    || value_text_keys(options.index_language(), own_language).is_none()
+                    || (!numeric_serial
+                        && value_text_keys(options.index_language(), own_language).is_none())
                 {
                     return Err(error(
                         "unique and existing values require a value index in English, System, Unicode standard, Unicode raw or a language FileMaker leaves untailored.",
@@ -14158,9 +14169,11 @@ mod tests {
             .unwrap();
         assert!(!computed.contains_key(&30) && !computed.contains_key(&31));
 
-        // A date serial, an increment that does not advance, both kinds at
-        // once and a global serial keep the table read-only.
+        // Number uniqueness is local only. This plan has no local provider.
+        let mut unique = serial(33, DataType::Number, 0x8000_0002, 1);
+        unique.options[12..16].copy_from_slice(&0x41cu32.to_be_bytes());
         for refused in [
+            unique,
             serial(33, DataType::Date, 0x2, 1),
             serial(33, DataType::Text, 0x2, 0),
             serial(33, DataType::Text, 0x2, 0x8000_0000),

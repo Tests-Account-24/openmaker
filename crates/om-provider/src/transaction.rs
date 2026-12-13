@@ -4450,9 +4450,8 @@ type UniqueHeld = BTreeMap<(u64, u64), HeldUnique>;
 
 /// A unique field's values among a transaction's held records, as the
 /// committed records' check sees them: each key the records' values put in
-/// the field's value index, one per line (`record_value_keys`, as the host
-/// keys a stored value and the scan of stored records reads it), and each
-/// key a value is checked by (`TextKeys::key`, what op86 asks), with the
+/// the field's value index (one per line for Text), and each
+/// key a value is checked by (`IndexKeys::unique_key`, what op86 asks), with the
 /// records that hold it.
 #[derive(Default)]
 struct HeldUnique {
@@ -4477,14 +4476,8 @@ fn note_unique(
         let text = om_scsu::decode_scsu(value)
             .map_err(|e| failure("decode a unique value", format!("{e:?}")))?;
         let keys = super::records::checked_keys(table, field, file_language)?;
-        let checked = keys.key(&text).unwrap_or_default();
-        // Text keys do not depend on the file's date order.
-        let stored = om_query::keys::record_value_keys(
-            om_hbam::DataType::Text,
-            std::slice::from_ref(&text),
-            om_collate::DateOrder::MonthDayYear,
-            keys,
-        );
+        let checked = keys.unique_key(&text)?;
+        let stored = keys.stored(std::slice::from_ref(&text));
         let held = unique.entry((table.id, field)).or_default();
         let another = |records: Option<&BTreeSet<u64>>| {
             records.is_some_and(|records| records.iter().any(|r| *r != record))

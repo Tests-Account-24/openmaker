@@ -3441,6 +3441,72 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
 }
 
 #[test]
+fn a_local_number_serial_keeps_its_prefix_but_checks_the_number() {
+    use fixture::LAYOUT;
+    use om_data::ScriptWrite;
+    use om_hbam::slot::uint_segment;
+
+    const CODE: u64 = 40;
+    let folder = Folder::new("unique-number-serial");
+    let path = folder.file("Codes.fmp12", PASSWORD, |root| {
+        fixture::add_field(root, TABLE, CODE, "Code", 1, 2, 0, 0x8000_0002, 0x41c);
+        fixture::set_field_serial_increment(root, TABLE, CODE, 1);
+        root.put(
+            &[&uint_segment(TABLE), &[3], &[5], &uint_segment(CODE), &[12]],
+            om_scripts::text_node(&[], "ABC01"),
+        );
+    });
+    let mut provider = opened(&path);
+    let new = |value: Option<&str>| ScriptWrite {
+        layout: LAYOUT as u32,
+        cells: value
+            .map(|s| [(CODE, Some(s.to_owned()))].into())
+            .unwrap_or_default(),
+        ..Default::default()
+    };
+    let first = provider.write_record(&new(None)).unwrap();
+    // FileMaker checks the Number at commit and keeps the counter
+    // advanced after a failed commit and revert (auto-entry.md).
+    provider.begin_record_commit().unwrap();
+    provider.write_record(&new(Some("1.0"))).unwrap();
+    assert_eq!(
+        provider.commit_record_session(false).unwrap_err().code,
+        Some(504)
+    );
+    provider.revert_record_session().unwrap();
+    let next = provider.write_record(&new(None)).unwrap();
+    assert_eq!(
+        provider.write_record(&new(Some("ABC"))).unwrap_err().code,
+        Some(3)
+    );
+    // Two new rows can collide before either is in the stored index.
+    provider
+        .begin_transaction(TransactionOptions::default())
+        .unwrap();
+    provider.write_record(&new(Some("27"))).unwrap();
+    provider.write_record(&new(Some("XYZ027"))).unwrap();
+    assert_eq!(
+        provider.commit_transaction(false).unwrap_err().code,
+        Some(504)
+    );
+    provider.close();
+
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let rows = file.records(TABLE).unwrap();
+    let codes: Vec<_> = rows
+        .iter()
+        .filter_map(|r| r.text(CODE).map(|v| (r.id, v.unwrap())))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            (first.id as u64, "ABC01".into()),
+            (next.id as u64, "ABC03".into())
+        ]
+    );
+}
+
+#[test]
 fn unsupported_stored_record_position_does_not_reserve_a_serial() {
     use fixture::{LAYOUT, NAME, OCCURRENCE};
     use om_data::rules::{error, RecordNumber};

@@ -1106,11 +1106,42 @@ and the next value is the field member's `0c`, text (schema-path.md 5.5,
 - Revert Transaction does not take back a serial number's increment [doc:
   `revert-transaction.html`].
 
-Not measured: whether reverting a new record outside a transaction gives
-its serial back, whether an existing record whose on-commit field is
-empty gets a serial when it is next committed, which value a record keeps
-when a script or the user sets the field before an on-commit serial is
-generated, text without digits, and increments below 1.
+**Unique Number serials.** [O] In three disposable local files made by
+OpenMaker's schema writer, FileMaker Pro 26.1.1 on macOS ran a script
+with error capture on. Each field was an indexed Number serial generated
+on creation, increment 1, required and unique with no override. The
+script read the serial after each New Record. On attempts 2 through 7
+it set the field from a text literal. It recorded the error and field
+value after Set Field and after Commit Records, then ran Revert Record.
+
+| Options | Validation | First serial | Serials and overrides saved in order | Next at close |
+|---|---|---|---|---|
+| `0x80000002` | Always, `0x41c` | 1 | 1, 27, 8 | 9 |
+| `0x80000002` | Always, `0x41c` | ABC01 | ABC01, 27, ABC08 | ABC09 |
+| `0x80000102` | During entry, `0x1c` | 1 | 1, 27, 8 | 9 |
+
+Each Set Field returned 0, including with Prohibit modification on.
+For `1`, `01`, `1.0`, `ABC01` and `XYZ1`, Commit returned 504 and
+RecordOpenState stayed 1. For `27` and the two unchanged serials it
+returned 0 and RecordOpenState became 0. New Record gave consecutive
+serials even after the failed commits and reverts. Closed-file reads
+of the record cells and member `0c` gave the values above.
+
+[O] OpenMaker repeated the prefixed trial on a fresh copy. FileMaker
+Pro opened the result and ran the same script. It saved `ABC09` and
+`ABC16` and refused all six explicit values with 504, including the
+previously saved `27`. After close, the three values OpenMaker wrote
+were intact and member `0c` held `ABC17`.
+
+[I] Uniqueness compares Number index keys even when the serial has a
+letter prefix.
+[U] Other number formats, edits of committed records, imports, explicit
+transactions, skipped validation, hosted files and reverting a new
+record before any commit attempt.
+
+For serials generated on commit, it remains unknown whether a later
+edit fills an empty serial or a value set before generation survives.
+Text without digits and increments below 1 are also unmeasured.
 
 ## Auto-entry into global storage
 
