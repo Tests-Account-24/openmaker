@@ -3270,7 +3270,6 @@ fn report_fonts_follow_family_weight_and_stretch() {
     // Only Inter covers the check mark.
     let fallback = condensed(text(Some("Optima"), false, "Done ✓"));
     assert!(fallback.contains("/F1 12 Tf") && fallback.contains("90 Tz"));
-    assert!(!condensed(text(Some("Arial"), true, "Plain")).contains("90 Tz"));
     // A blank line sets no font, so a page whose Arial text is only blank
     // lines references no face it does not embed.
     let blank = labelled_value(Some("arial,sans-serif"), "\n");

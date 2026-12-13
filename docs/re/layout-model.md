@@ -1664,9 +1664,12 @@ field used [O for decoded ones, I otherwise].
 
 **Font stretch (66).** [O] In four disposable local copies, FileMaker Pro
 26.1.1 on macOS saved PDFs of an upright Optima label (50 pt in a 241 by
-63 pt frame) and edit box (24 pt in 295 by 63 pt). Only weight (65) and
-stretch (66) varied on component 1, state 1. Both objects gave the same
-PDF operators, with unchanged text origins and baselines across the trials
+63 pt frame) and edit box (24 pt in 295 by 63 pt). The copies differed
+only in the stored weight (65) and stretch (66) properties edited offline
+on component 1, state 1. Both objects gave the same scale and paint
+operators. The text origins stayed at (119, 65) pt for the label and
+(120, 97) pt for the field, measured from the page's upper left to the
+start of each baseline
 ([measurements](https://github.com/OpenMaker-Dev/openmaker/issues/1391)).
 
 | 66 | 65 | Face | Horizontal scale | Paint |

@@ -80,7 +80,8 @@ impl ReportFace {
         ReportFace::SansBoldItalic,
     ];
 
-    /// Use the transformed text to check coverage before substituting
+    /// Arial and Helvetica use Liberation Sans. Weight 2 or at least 600
+    /// selects bold. Check coverage on the transformed text before substituting
     /// Liberation Sans for condensed Optima. Unsupported italics refuse
     /// because no italic Inter is bundled.
     fn of(style: &ResolvedStyle, text: &str) -> Result<(Self, Stretch), ReportError> {

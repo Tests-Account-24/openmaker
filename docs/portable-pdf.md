@@ -449,18 +449,21 @@ file in the PDF:
   That other lines wrap and cut where Pro's do is inferred from those
   measurements. The starters' text is "arial,sans-serif" or "Arial" (405
   objects, 11 of them bold).
-- Upright text with Optima as the first family and font stretch 6
-  (property 66) uses **Liberation Sans Regular** at 90% of its normal
-  width. If the substitute lacks a glyph, the whole text uses Inter
+- For upright text with Optima as the first family and font stretch 6
+  (property 66), OpenMaker chooses **Liberation Sans Regular** at 90% of
+  its normal width. If it lacks a glyph, the whole text uses Inter
   Regular at the same scale. Bold adds a 0.5 pt stroke. Wrapping,
-  alignment, clipping and sliding use the narrower widths. Font size
-  and vertical metrics stay at full scale.
+  alignment, clipping and sliding use the narrower widths. Only the
+  horizontal measurements scale. The chosen font sets the ascent and
+  line pitch, so switching from Inter can move the baseline and
+  change the space between lines even at the same point size.
   [FileMaker Pro's PDFs](re/layout-model.md#65-properties) used that
   scale and stroke with Optima-Regular in one label and one edit box.
+  Pro kept both baselines fixed when the stretch changed.
   Substitute glyph widths can still make a line break earlier or later.
   Other weights than 1 and 2, style overrides, Preview and physical
-  printing are inferred. Other stretch values and families retain
-  their ordinary width.
+  printing are inferred. [Other stretch values and families](https://github.com/OpenMaker-Dev/openmaker/issues/1395)
+  retain their ordinary width, as does [Browse and Layout text](https://github.com/OpenMaker-Dev/openmaker/issues/1396).
 - All other text, including text with no stored family (24 starter objects),
   prints in **Inter**, Regular or SemiBold, as before.
 
