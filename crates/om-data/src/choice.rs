@@ -309,7 +309,7 @@ pub fn supported(
         .field_spec()
         .filter(|spec| spec.table_key == layout_alias)
         .ok_or(ChoiceError::Refused(Refusal::Related))?;
-    if spec.repetition > 1 || field.num_of_reps.unsigned_abs() > 1 {
+    if spec.repetition > 1 || field.shows_multiple_repetitions() {
         return Err(ChoiceError::Refused(Refusal::Repetitions));
     }
     Ok(())
@@ -344,7 +344,7 @@ pub fn availability(
 pub fn related_availability(object: &LayoutObject, may_change: bool) -> Result<(), ChoiceError> {
     let field = object.field_obj.as_ref().ok_or(ChoiceError::NoControl)?;
     let repetition = object.field_spec().map_or(1, |spec| spec.repetition);
-    if repetition > 1 || field.num_of_reps.unsigned_abs() > 1 {
+    if repetition > 1 || field.shows_multiple_repetitions() {
         return Err(ChoiceError::Refused(Refusal::Repetitions));
     }
     if field.field_entry(false) != FieldEntry::Edit {

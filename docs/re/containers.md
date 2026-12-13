@@ -1180,6 +1180,12 @@ Server's own behavior for them (12.6) is not observed.
   - The same data twice is one member with two references; another
     record's value of the same table one more reference to its member;
     a cleared value releases its member (deleted at 0).
+  - For a related container in the same file, the inferred destination is
+    the active portal record or otherwise the first related record
+    ([script-runtime.md](script-runtime.md) 13.24, s35), using that
+    record's table library (1.4). The s34 and s35 runs measured storage
+    and record selection separately. Their combination, including a missing
+    match or denied access, is unmeasured in FileMaker Pro.
   - Text, numbers and dates are stored as their text in the field, no
     member: `"hello"` reads `hello`, `Length` 5, `Base64Encode`
     `aGVsbG8=`; `Date ( 10 ; 29 ; 2026 )` is `10/29/2026`.

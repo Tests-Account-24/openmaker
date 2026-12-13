@@ -781,11 +781,19 @@ fn navigation_records_and_fields_reach_the_host() {
     let mut by_name = ScriptStep::new(147);
     by_name.set_calculation(1, Some(&calc(&h, "\"People::Age\"")));
     by_name.set_calculation(0, Some(&calc(&h, "40")));
+    // Both calculation slots survive even when the calculated target is
+    // disabled. Pro reports 102 without writing (script-steps.md 5.1).
+    let mut disabled_target = by_name.clone();
+    disabled_target.set_calculation(0, Some(&calc(&h, "41")));
+    disabled_target.set_flag(flag::FIELD_SPEC_BY_CALC, false);
     let steps = vec![
         go_to_layout(2),
         ScriptStep::new(7),
         set_name,
         by_name,
+        on(86, true),
+        disabled_target,
+        set_var(&h, "$$error", "Get ( LastError )"),
         set_var(&h, "$$count", "Get ( FoundCount )"),
         set_var(&h, "$$layout", "Get ( LayoutName )"),
         go_to_record(1),
@@ -802,6 +810,7 @@ fn navigation_records_and_fields_reach_the_host() {
     let window = h.window().unwrap();
     assert_eq!(window.found, [2, 3, 4]);
     assert_eq!(age_is(&h, 4), "40");
+    assert_eq!(g(&mut rt, "$$error"), "102");
 }
 
 /// FileMaker Pro 26.1.1's steps by name (script-steps.md 12.4, #349):
