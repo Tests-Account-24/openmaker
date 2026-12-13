@@ -665,13 +665,23 @@ for pictures is unmeasured.
 
 ## Container fields
 
-An upright container field object prints what Browse shows for it
-([desktop client](desktop-client.md#browse-mode)): its picture placed by the
-object's graphic format (crop, reduce, enlarge, proportions, alignment;
-[data-format.md](re/data-format.md#graphic-format)) and clipped to the field's
-content box (inside each side's border width, drawn or not, and its
-padding), any other file as a document icon above its name in the field's
-text style, and data that does not decode as an empty field.
+The object's [graphic format](re/data-format.md#graphic-format) places
+its picture inside the field's content box. In an upright field a file
+without a picture prints as a document icon above its name. A picture
+that does not decode leaves the field empty.
+
+For a centered proportional fit with reduction and enlargement (format
+7), a uniform solid border, uniform inner padding and no frame padding,
+reports use the inner border's padding instead of the text padding. A
+positive border narrower than a point contributes one point. This
+matches the PDF clip of a PNG in FileMaker Pro 26.1.1 on macOS. Other
+image formats and Preview are inferred. Inner padding must resolve on
+all four sides, including when a theme supplies zero. For missing values,
+other styles and file icons the content box still uses
+[Browse's rule](desktop-client.md#browse-mode),
+the border width and text padding. This can differ from FileMaker when
+the outer frame also has padding. Other picture alignments, file icons
+and filenames have not been compared with FileMaker's PDF.
 
 - The data is read for the printed record: Save Records as PDF and Print read
   the library member through the script host, waiting for it; Preview reads it
@@ -694,8 +704,7 @@ and resampling. An empty field stays empty. A turned field containing
 a file without a picture or an undecodable picture refuses output.
 
 FileMaker Pro 26.1.1 printed a PNG in this direction (layout-model.md
-6.5). Both pictures were smaller in FileMaker than in OpenMaker because of
-[the content inset](https://github.com/OpenMaker-Dev/openmaker/issues/1347).
+6.5). Centering can still differ by a fraction of a point.
 Other image formats, EXIF with a turn and the orientation of the frame
 decorations are inferred. Browse and Layout still draw fields upright.
 A GIF prints its first frame in either orientation. In upright fields,

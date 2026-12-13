@@ -4701,7 +4701,14 @@ pub(crate) fn prepare_page(
             }
             let (mut placed, mut file_icon) = (None, None);
             let frame = match &data {
-                Some(_) => Some(content_box(&bounds, &style, layout, object, &conditions)?),
+                Some(data) => Some(content_box(
+                    &bounds,
+                    &style,
+                    layout,
+                    object,
+                    &conditions,
+                    &data.data,
+                )?),
                 None => None,
             };
             // Borders and padding that leave no room print the field empty,
@@ -4885,19 +4892,52 @@ fn draw_picture(
     }
 }
 
-/// A container field's content box, as Browse places it: inside each
-/// side's border width, drawn or not (`style`, its box), and the padding of
-/// its text style.
+/// FileMaker's PDF clip for a centered proportional fit (data-format.md,
+/// Graphic format). The inner border has its own padding, independent of
+/// the text. Keep the Browse rule for files and unmeasured styles.
+fn fitted_picture_inset(
+    layout: &Layout,
+    object: &LayoutObject,
+    style: &ResolvedStyle,
+    conditions: &[usize],
+    data: &om_data::calc::Container,
+) -> Option<f64> {
+    if object.graphic_format != Some(GraphicFormat(7))
+        || style.padding.iter().flatten().any(|p| *p != 0.0)
+        || style.border_style != [Some(5); 4]
+        || om_data::containers::picture_stream(data).is_none()
+    {
+        return None;
+    }
+    let inner = crate::document::formatted_style(layout, object, conditions, 2, 1);
+    let padding = inner.padding[0]?;
+    let border = crate::document::container_border(style, 0);
+    if !(0.0..=1000.0).contains(&padding)
+        || inner.padding != [Some(padding); 4]
+        || (1..4).any(|i| crate::document::container_border(style, i) != border)
+    {
+        return None;
+    }
+    Some(padding + if border > 0.0 { border.max(1.0) } else { 0.0 })
+}
+
+/// The report clip for a picture or file. Outside the measured fit,
+/// use Browse's border widths and text padding.
 fn content_box(
     bounds: &Rect,
     style: &ResolvedStyle,
     layout: &Layout,
     object: &LayoutObject,
     conditions: &[usize],
+    data: &om_data::calc::Container,
 ) -> Result<Rect, ReportError> {
     let padding = text_style(layout, object, conditions)?.padding;
+    let inset = fitted_picture_inset(layout, object, style, conditions, data);
     let side = |i: usize| {
-        crate::document::container_border(style, i) + padding[i].unwrap_or(0.0).clamp(0.0, 1000.0)
+        inset.unwrap_or_else(|| {
+            crate::document::container_border(style, i)
+                + padding[i].unwrap_or(0.0).clamp(0.0, 1000.0)
+        })
     };
     if clockwise_picture(object) && (1..4).any(|i| side(i) != side(0)) {
         return Err(ReportError::unsupported(

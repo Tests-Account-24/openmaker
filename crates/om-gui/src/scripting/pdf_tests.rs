@@ -4696,6 +4696,33 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
     let mut photo = field(40, 40, rect(12.0, 90.0, 100.0, 80.0));
     // Reduce or enlarge, keeping proportions, centered.
     photo.graphic_format = Some(om_layout::GraphicFormat(7));
+    // A fractional border and inner padding were both visible in the
+    // PDF clip even when the text had different padding.
+    let style = photo.style.as_mut().unwrap();
+    rounded(style, 0.0, 6, 0.25, Color::default());
+    for (component, value) in [(2, 3.0), (3, 6.0)] {
+        style
+            .local_styles
+            .as_mut()
+            .unwrap()
+            .components
+            .push(om_layout::style::ComponentStyle {
+                component,
+                state: 1,
+                properties: (101..=104)
+                    .map(|id| Property {
+                        id,
+                        length: Some(om_layout::Length {
+                            value,
+                            unit: 6,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            });
+    }
     // Same data, format and frame size: only the turn distinguishes
     // the two pictures in the cache.
     let mut turned = photo.clone();
@@ -4756,6 +4783,7 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
     .unwrap();
     let objects: Vec<_> = page.parts.iter().flat_map(|part| &part.objects).collect();
     let [clip, image] = objects.iter().find_map(|o| o.placed.clone()).unwrap();
+    assert_eq!((clip.width(), clip.height()), (92.0, 72.0));
     // As wide as the content box, half as high, centered in it.
     assert!(
         (image.width() - clip.width()).abs() < 0.01,
