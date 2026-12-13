@@ -64,9 +64,10 @@ use om_formula::{Expr, Names};
 
 pub use data::{
     join_compare_op, library_data, library_value, may_read_hop_records, related_by_scan,
-    relationship_missing, scan_values_bytes, stored_text, stored_value, styled_value, CachedSource,
-    CalcCancel, CalcData, CalcNeed, CalcSource, Fetch, LookupKey, MemberKey, MemorySource,
-    RecordValues, Recorder, ScanRows, ScannedSets, MEMBER_DATA_BUDGET, UNRESOLVED_SORT_FIELD,
+    relationship_missing, scan_hop, scan_hop_first, scan_values_bytes, stored_text, stored_value,
+    styled_value, CachedSource, CalcCancel, CalcData, CalcNeed, CalcSource, Fetch, LookupKey,
+    MemberKey, MemorySource, RecordValues, Recorder, ScanRows, ScannedSets, MEMBER_DATA_BUDGET,
+    UNRESOLVED_SORT_FIELD,
 };
 pub use design::{layout_object_names, ValueListEntry};
 pub use match_keys::source_match_values;
@@ -740,6 +741,12 @@ impl<'a> FileCalc<'a> {
         related: u64,
         index: usize,
     ) -> Result<Option<u64>, CalcError> {
+        if index == 0 {
+            let cx = self.cx_for(occurrence);
+            return self
+                .source
+                .related_first(self.schema, occurrence, record, related, &cx);
+        }
         Ok(self
             .related_records(occurrence, record, related)?
             .get(index)

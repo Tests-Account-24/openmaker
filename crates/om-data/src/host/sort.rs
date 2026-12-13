@@ -101,6 +101,10 @@ pub fn sort_records<S: CalcSource + ?Sized>(
         .iter()
         .filter_map(|entry| Level::new(entry, schema, occurrence, table, cx))
         .collect();
+    if levels.is_empty() {
+        return Ok(records);
+    }
+    super::data::may_read_hop_records(source, table.id, records.iter().copied())?;
     source.prefetch_records(table.id, &records);
     let mut keyed = Vec::with_capacity(records.len());
     for record in records {

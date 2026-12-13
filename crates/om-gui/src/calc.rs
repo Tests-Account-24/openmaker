@@ -1113,7 +1113,9 @@ impl Calculations {
             | CalcNeed::FoundSet { table, .. }
             | CalcNeed::Globals { table }
             | CalcNeed::Lookup { table, .. } => Some(*table),
-            CalcNeed::Related { to, .. } | CalcNeed::RelatedIds { to, .. } => of(*to),
+            CalcNeed::Related { to, .. }
+            | CalcNeed::RelatedIds { to, .. }
+            | CalcNeed::RelatedFirst { to, .. } => of(*to),
             CalcNeed::Member { .. } | CalcNeed::MemberData { .. } => None,
             // A related file to open or a layout's member to read: a schema
             // answers it.
@@ -3131,10 +3133,10 @@ impl<'a> Evaluator<'a> {
                 Some(row) => (row.occurrence == occurrence
                     && !om_data::host::unsaved_record(row.record))
                 .then_some(row.record)?,
-                None => *self
+                None => self
                     .with_host(|host| {
                         let cx = host.file.cx();
-                        host.file.source.related_ids(
+                        host.file.source.related_first(
                             self.schema,
                             self.occurrence,
                             parent,
@@ -3142,8 +3144,7 @@ impl<'a> Evaluator<'a> {
                             &cx,
                         )
                     })?
-                    .ok()?
-                    .first()?,
+                    .ok()??,
             }
         };
         let own = self.schema.table_of(self.occurrence).map(|t| t.id);
@@ -7256,7 +7257,7 @@ mod tests {
             let needs = calcs.take_wanted();
             assert_eq!(
                 needs,
-                [CalcNeed::RelatedIds {
+                [CalcNeed::RelatedFirst {
                     from: OCCURRENCE,
                     record: 1,
                     to: ROW_OCCURRENCE
@@ -7313,7 +7314,7 @@ mod tests {
             let needs = calcs.take_wanted();
             assert_eq!(
                 needs,
-                [CalcNeed::RelatedIds {
+                [CalcNeed::RelatedFirst {
                     from: OCCURRENCE,
                     record: 1,
                     to: ROW_OCCURRENCE

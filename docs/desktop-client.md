@@ -674,20 +674,31 @@ Browse shows no authoring part tabs or object kind captions.
   come from the member's private flags at `4/5/<id>/0xf1`, not the protobuf
   field, which these files leave out.
 - Related sets (related fields, portal rows, calculations over related
-  records) of a hosted file come from the host's value index when every
-  hop of the relationship path can use it: `×` alone, or a hop with an `=`
-  predicate on a stored target field with a value index, of the same
-  type, and for text an English index. That predicate's index gives the
-  candidates, and every predicate of the hop (the inequalities of a date
-  range too) decides on them with the scan's comparison, so only the
-  candidates are downloaded. They are put in creation order, the record
-  ids' order (file-metadata.md 4.3), by sorting them: the related table's
-  record list is not read for it (#1100). A list the provider already
-  holds still filters them, so a record the open transaction deleted,
-  which the page read leaves out of the window's table and the host's
-  index still lists, is not related. Otherwise the window scans: it downloads every
-  record of the related table and matches in memory. A hop of `×` beside
-  other predicates, or of no usable `=`, scans. When one read asks for the
+  records) of a hosted file are resolved hop by hop. Each hop uses the
+  host's value index when it can: `×` alone lists the destination's record
+  ids without reading rows; a hop with at least one value-indexed predicate
+  on a stored target field of the same type (`=`, `≠`, `<`, `≤`, `>`, `≥`
+  on number, date, time or timestamp, or `=` on English text, including
+  mixed `×` predicates alongside them) runs a checked op86 query program
+  that returns definitely matching records without downloading their rows
+  and downloads only borderline candidates (rounding/sub-microsecond strips,
+  invalid keys `fe ff`, text `=`, or rows that also need an unindexed
+  predicate) for verification with the scan's comparison. Matched records
+  are put in creation order, the record ids' order (file-metadata.md 4.3),
+  by sorting them without reading the target table's record list (#1100);
+  a list the provider already holds still filters them, so a record the
+  open transaction deleted is not related. When one hop of a multi-hop
+  path cannot use the value index (a missing index, a text inequality or
+  range, a non-English text index, a multi-line text key, or an unindexed
+  target field), only that hop falls back to scanning while earlier indexed
+  hops stay narrowed. Reads that need only the first related record
+  (`Rel::field`, `Lookup`, `GetNthRecord(Rel::field; 1)`) on an unsorted
+  final hop request `CalcNeed::RelatedFirst`, stopping at the first
+  creation-order match and fetching scan rows in progressive chunks (16,
+  64, 256, then 500) rather than downloading the whole target table upfront.
+  Full related sets (`RelatedIds` / portals / aggregates) over unindexed
+  target fields or text inequalities/ranges, and sorted relationships over
+  unsorted scan hops, still scan the hop's target table. When one read asks for the
   related sets of many records through one relationship of one hop (a
   footer summary over the found set reads one per record, #982), their
   candidates come together: one JoinProjection per 256 records on that
@@ -798,11 +809,13 @@ Browse shows no authoring part tabs or object kind captions.
     portals and calculations as the script moves through layouts and
     records. Only a related set whose read would download a table in bulk
     and hold the script up waits
-    ([#1245](https://github.com/OpenMaker-Dev/openmaker/issues/1245)):
-    one the host's value index cannot answer and no kept scan holds
-    (above), or one whose hop past the first would read more than one
-    record of the table before it that was not read yet, every record of
-    it after `×`. The rest of the request is answered. Meanwhile the
+    ([#1245](https://github.com/OpenMaker-Dev/openmaker/issues/1245),
+    [#1299](https://github.com/OpenMaker-Dev/openmaker/issues/1299)):
+    one whose hop the host's value index cannot answer and no kept scan holds
+    (above), or a bulk read (a later hop's sources, a relationship sort, or
+    an eager `Related` body fetch) that would download more than 32 uncached
+    records, such as every record after `×`. The rest of the request is
+    answered. Meanwhile the
     window draws the results it drew before the set was needed (nothing
     on a layout or record it had not shown). It does not ask for the set
     again on frames that change nothing. It asks once the script pauses,
