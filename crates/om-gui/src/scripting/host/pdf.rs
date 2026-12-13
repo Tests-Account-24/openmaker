@@ -389,6 +389,7 @@ impl WorkerHost<'_> {
         let (text, own) = self.pdf_text(object, occurrence, record, context, schema)?;
         let context = report::in_row(Context::record(occurrence, record), context.portal)
             .with_self(own.unwrap_or_else(|| Value::text(text.value)));
+        let context = report::format_context(object, context);
         // `LayoutObjectUUID` is the object's, as in Browse.
         self.report_object = (object.uuid.as_ref()).map(om_data::host::layout_objects::uuid_text);
         let held = om_data::host::layout::conditions(self, object, &context);
@@ -417,15 +418,24 @@ impl WorkerHost<'_> {
                     message: "A report portal's related records could not be read".into(),
                 }
             })?;
-        // A related draft stands alone and has no stored id to fetch or
-        // sort. The host reads its values from the open record.
-        if matches!(records.as_slice(), [id] if super::is_begun(*id)) {
-            return Ok(records);
-        }
         let Some(sort) = report::portal_sort(portal)? else {
             return Ok(records);
         };
-        self.file(|file| report::sorted_portal_rows(file, related, &records, &sort))
+        // A related draft has no stored id to fetch. Keep the exemption
+        // for its own fields, without bypassing the cross-occurrence guard.
+        if matches!(records.as_slice(), [id] if super::is_begun(*id)) {
+            if sort
+                .fields
+                .iter()
+                .any(|key| key.field.occurrence.unwrap_or(related) != related)
+            {
+                return Err(ReportError::unsupported(
+                    "A report portal cannot sort a draft on another occurrence",
+                ));
+            }
+            return Ok(records);
+        }
+        self.file(|file| report::sorted_portal_rows(file, occurrence, related, &records, &sort))
             .ok_or_else(|| ReportError::unsupported("Missing schema for a sorted report portal"))?
     }
 
@@ -786,7 +796,7 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
             .map(Some)
     }
 
-    fn shrinking_conditions(
+    fn checked_conditions(
         &mut self,
         object: &LayoutObject,
         context: report::ContentContext,
@@ -797,6 +807,7 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
                 .pdf_text(object, self.occurrence, record, context, self.schema)?;
         let at = report::in_row(Context::record(self.occurrence, record), context.portal)
             .with_self(own.unwrap_or_else(|| Value::text(text.value)));
+        let at = report::format_context(object, at);
         let uuid = || {
             object
                 .uuid
@@ -806,7 +817,7 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
         self.checked_calculation(
             || {
                 ReportError::unsupported(
-                    "A sliding object's conditional format could not be evaluated",
+                    "A report field's conditional format could not be evaluated",
                 )
             },
             |host| {

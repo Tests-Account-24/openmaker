@@ -1268,6 +1268,7 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
     let after = positions("Row 07 - café")[0].2;
     assert!(top < after && after < y);
 
+    let original = report.clone();
     // With the same upper row, a lower row overlapping it by one
     // point should end up one point above the touching follower.
     let objects = &mut report.layout.objects;
@@ -1287,7 +1288,8 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
     let lower_y = |bytes: &[u8]| text_origins(&String::from_utf8_lossy(bytes), 1, "Skip")[0].2;
     assert!((lower_y(&pair) - after - 1.0).abs() < 0.01);
 
-    // The part has room for a fixed lower row at its saved position.
+    // A fixed lower row keeps both its position and the full body
+    // height, even when there is room below it for the body to shrink.
     let mut fixed = report.clone();
     fixed.layout.objects.objects[3].flags &=
         !(om_layout::sliding::UP | om_layout::sliding::RESIZE_PART);
@@ -1295,7 +1297,11 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
     c.session.s.file.rendered.clear();
     c.run();
     assert_eq!(c.result(), "0|0");
-    assert_eq!(lower_y(&std::fs::read(&path).unwrap()), y - 25.0);
+    let fixed_pdf = std::fs::read(&path).unwrap();
+    assert!(fake.jobs.lock().unwrap()[2].bytes == fixed_pdf);
+    let rows = text_origins(&String::from_utf8_lossy(&fixed_pdf), 1, "Skip");
+    assert_eq!(rows[0].2, y - 25.0);
+    assert_eq!(rows[0].2 - rows[1].2, report.layout.parts[1].height);
 
     // Repetitions 5 and 6 are empty. The lower row may reach the
     // original top of the upper row, but cannot pass it.
@@ -1338,6 +1344,71 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
         assert_eq!(std::fs::read(&path).unwrap(), previous);
         assert_eq!(fake.jobs.lock().unwrap().len(), 4);
     }
+
+    // Repetition 4 occupies the third cell. Its larger text sets the
+    // whole row's height, but only that cell takes the yellow fill.
+    // Leave room below the row for the part to shrink too.
+    let mut report = original;
+    let objects = &mut report.layout.objects;
+    objects.objects.retain(|o| ![6, 7, 8].contains(&o.id));
+    objects.root.retain(|o| ![6, 7, 8].contains(o));
+    let row = &mut objects.objects[2];
+    row.flags |= om_layout::sliding::RESIZE_PART;
+    row.calcs.conditions.push(om_layout::ConditionalFormat {
+        formula: Some(conditional_formula(
+            r#"Self = "Elm" and Get ( CalculationRepetitionNumber ) = 4
+                and Rows::Cells = "Elm" and not IsEmpty ( Rows::Text )"#,
+        )),
+        condition: om_layout::CfCondition {
+            flags: 0x15,
+            style: Some(style(16.0, false, Some(CONDITION_FILL))),
+            ..Default::default()
+        },
+        kind: None,
+    });
+    // A fixed field displaying just repetition 4 sees the same inputs.
+    let mut single = field(30, 14, rect(380.0, 112.0, 100.0, 26.0));
+    single
+        .field_obj
+        .as_mut()
+        .unwrap()
+        .field_spec
+        .as_mut()
+        .unwrap()
+        .repetition = 4;
+    single.calcs.conditions.clone_from(&row.calcs.conditions);
+    objects.root.push(single.id);
+    objects.objects.push(single);
+    c.server.lock().unwrap().refresh_render = Some(report.clone());
+    c.session.s.file.rendered.clear();
+    c.run();
+    assert_eq!(c.result(), "0|0");
+    let formatted = std::fs::read(&path).unwrap();
+    assert!(fake.jobs.lock().unwrap()[4].bytes == formatted);
+    let output = String::from_utf8_lossy(&formatted);
+    assert!(text_origins(&output, 3, "Row 07 - café")[0].2 < after);
+    // The vertical column also prints Oak between the two rows.
+    let rows = text_origins(&output, 1, "Oak");
+    assert!(rows[0].2 - rows[2].2 < 140.0);
+    let page = raster(&formatted, 0);
+    let (_, single_x, single_y) = text_origins(&output, 1, "Elm")[1];
+    assert!(single_x > x + 350.0);
+    assert!(page.get_pixel(single_x as u32 + 80, page.height() - single_y as u32 - 4)[2] < 100);
+    for cell in 0..7 {
+        let pixel = page.get_pixel(x as u32 + cell * 70 + 60, page.height() - y as u32 - 4);
+        assert_eq!(pixel[2] < 100, cell == 2);
+    }
+
+    // Even a fixed row must not silently use a fallback format.
+    let row = &mut report.layout.objects.objects[2];
+    row.flags &= !(om_layout::sliding::UP | om_layout::sliding::RESIZE_PART);
+    row.calcs.conditions[0].formula = Some(conditional_formula("Get ( ScriptName )"));
+    c.server.lock().unwrap().refresh_render = Some(report);
+    c.session.s.file.rendered.clear();
+    c.run();
+    assert_eq!(c.result(), "3|3");
+    assert_eq!(std::fs::read(&path).unwrap(), formatted);
+    assert_eq!(fake.jobs.lock().unwrap().len(), 5);
 }
 
 #[test]
@@ -2120,6 +2191,10 @@ fn conditional_formula(source: &str) -> om_data::formula::Formula {
     schema.add_table(5, "Rows");
     schema.add_occurrence(5, "Rows", 5);
     schema.add_field(5, FieldDef::data(1, "Text", ValueType::Text));
+    schema.add_field(
+        5,
+        FieldDef::data(14, "Cells", ValueType::Text).with_repetitions(8),
+    );
     let mut cx = om_data::formula::Context::new(schema.names());
     cx.support_self = true;
     let compiled = om_data::formula::compile(source, &cx).unwrap();
@@ -2388,8 +2463,51 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
 }
 
 #[test]
-fn desktop_pdf_refuses_layout_overflow_before_replacing_a_file() {
+fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow() {
     let mut layout = document().layout;
+    // A single fixed body can continue on the next sheet. Each label
+    // must be read only on its own page, with the same record context.
+    let mut tall = layout.clone();
+    tall.parts = vec![Part {
+        part_type: 4,
+        flags: om_layout::pagination::DETAILS_BODY_FLAG,
+        height: 1439.0,
+        ..Default::default()
+    }];
+    tall.objects = ObjectStore {
+        root: vec![1, 2],
+        objects: vec![
+            label(1, "First", rect(12.0, 20.0, 100.0, 20.0), 11.0, false),
+            label(2, "Second", rect(12.0, 740.0, 100.0, 20.0), 11.0, false),
+        ],
+        ..Default::default()
+    };
+    let paper = om_layout::pagination::PageSize::default();
+    let report = crate::report::render_pdf(&tall, 1, paper.clone(), &[], |object, context| {
+        assert_eq!((context.record, context.page), (0, object.id as usize - 1));
+        Ok(object.text.clone().unwrap())
+    })
+    .unwrap();
+    let text = String::from_utf8_lossy(&report.bytes);
+    let [(0, x, y)] = text_origins(&text, 2, "First")[..] else {
+        panic!("first page only")
+    };
+    assert_eq!(text_origins(&text, 2, "Second"), [(1, x, y)]);
+    // A label can end at the break. Crossing it or even starting on
+    // it changed the origin on page two in FileMaker Pro.
+    for top in [700.0, 710.0, 720.0] {
+        tall.objects.objects[0].bounds = Some(rect(12.0, top, 100.0, 20.0));
+        let plan = om_layout::pagination::paginate(&tall, 1, paper.clone(), &[]);
+        assert_eq!(plan.is_ok(), top == 700.0);
+        // With Hide when printing set, the very same label left
+        // the second page in place, even across the break.
+        tall.objects.objects[0].flags |= om_layout::sliding::NON_PRINTING;
+        let hidden = om_layout::pagination::paginate(&tall, 1, paper.clone(), &[]).unwrap();
+        assert_eq!(hidden.pages.len(), 2);
+        assert_eq!(hidden.pages[1][0].body_offset, Some(720.0));
+        tall.objects.objects[0].flags &= !om_layout::sliding::NON_PRINTING;
+    }
+
     let long = "A long title that cannot fit inside the deliberately tiny text box";
     layout.objects.objects[0].text = Some(long.into());
     layout.objects.objects[0].bounds = Some(rect(12.0, 6.0, 30.0, 20.0));
@@ -3323,6 +3441,37 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
     assert_eq!(pixel(318.0, 99.0), image::Rgba([204, 204, 204, 255]));
     assert_eq!(pixel(322.0, 99.0), image::Rgba([255; 4]));
     assert_eq!(pixel(318.0, 103.0), image::Rgba([255; 4]));
+
+    // In a header, such a child is not a header caption placed against
+    // the first body row: the header ends at 40, its portal fills 20-40,
+    // the child runs from 30 to 70 and the body row ends at 60. Its row
+    // (21-39) still cuts it.
+    let mut headed = layout.clone();
+    headed.parts = vec![
+        Part {
+            part_type: 1,
+            top: 0.0,
+            height: 40.0,
+            ..Default::default()
+        },
+        Part {
+            part_type: 4,
+            top: 40.0,
+            height: 20.0,
+            ..Default::default()
+        },
+    ];
+    let frame = &mut headed.objects.objects[0];
+    frame.bounds = Some(rect(20.0, 20.0, 300.0, 20.0));
+    frame.portal.as_mut().unwrap().num_rows = 1.0;
+    let child = &mut headed.objects.objects[1];
+    child.bounds = Some(rect(10.0, 10.0, 200.0, 40.0));
+    child.style = Some(style(12.0, false, Some(gray)));
+    let page = raster(&render(&headed, vec![101]).unwrap().bytes, 0);
+    let pixel =
+        |x: f64, y: f64| *page.get_pixel((margins.left + x) as u32, (margins.top + y) as u32);
+    assert_eq!(pixel(200.0, 35.0), image::Rgba([204, 204, 204, 255]));
+    assert_eq!(pixel(200.0, 50.0), image::Rgba([255; 4]));
 
     // Hiding the first field removes its text without closing the row.
     let mut hidden = layout.clone();
@@ -4711,6 +4860,45 @@ fn wide_layouts_print_what_fits_the_page() {
         "Report object 2 slides up in a part with objects beyond the printable width; how \
          those slide is unmeasured"
     );
+
+    // A fixed field in a group ends above the first sliding row.
+    // Leaving it off the page must not change the lift of the label
+    // below an empty field, or cause a read of the off-page value.
+    let mut rows = layout.clone();
+    let mut empty = field(1, 1, rect(24.0, 58.0, 694.0, 20.0));
+    empty.flags |= om_layout::sliding::UP;
+    let mut below = label(2, "Below", rect(24.0, 80.0, 200.0, 20.0), 12.0, false);
+    below.flags |= om_layout::sliding::UP;
+    let group = LayoutObject {
+        id: 3,
+        object_type: 8,
+        bounds: Some(rect(24.0, 43.0, 694.0, 13.0)),
+        group: Some(om_layout::GroupObject::default()),
+        children: vec![4],
+        ..Default::default()
+    };
+    let mut outside = field(4, 2, rect(593.0, 0.0, 101.0, 13.0));
+    outside.parent = Some(3);
+    rows.objects = ObjectStore {
+        root: vec![1, 2, 3],
+        objects: vec![empty, below, group, outside],
+        ..Default::default()
+    };
+    let with_field = render(&rows).unwrap();
+    // The group's top is 43. A member ending at 43 + 2 + 13 = 58
+    // touches the first slider and is outside the measured case.
+    rows.objects.objects[3].bounds = Some(rect(593.0, 2.0, 101.0, 13.0));
+    assert!(render(&rows)
+        .unwrap_err()
+        .contains("beyond the printable width"));
+    rows.objects.objects[3].bounds = Some(rect(593.0, 0.0, 101.0, 13.0));
+    rows.objects.objects[3].flags |= om_layout::sliding::UP;
+    assert!(render(&rows)
+        .unwrap_err()
+        .contains("beyond the printable width"));
+    rows.objects.objects.pop();
+    rows.objects.objects[2].children.clear();
+    assert_eq!(with_field.bytes, render(&rows).unwrap().bytes);
 }
 
 #[test]
@@ -5345,7 +5533,8 @@ fn report_calculations_read_the_running_scripts_variables() {
 /// (#106). Stored styles compare every byte but the color's, so an explicit
 /// size 0 differs from an unset size. A single merge field prints in the
 /// opening run's style. A caption and a following unstyled merge field
-/// can use different sizes on the same baseline. Incomplete partitions,
+/// share the caption's baseline. A size override on the first of two
+/// literal runs uses the greater ascent for both. Incomplete partitions,
 /// other mixed sizes and multicolor merged values still refuse output.
 #[test]
 fn character_runs_print_in_their_own_colors() {
@@ -5578,6 +5767,58 @@ fn character_runs_print_in_their_own_colors() {
     // Each run fits separately but their combined advance exceeds the box.
     summary.objects.objects[0].bounds = Some(rect(12.0, 10.0, 100.0, 17.0));
     assert_eq!(render(&summary, "Daily Balance:$0.00").unwrap_err().0, 3);
+
+    // A literal prefix changes size, the colon keeps the object's size.
+    // The larger run sets the baseline in either order.
+    let mut pair = layout.clone();
+    let mut caption = label(1, "Due:", rect(12.0, 10.0, 76.0, 17.0), 10.0, false);
+    caption.text_runs = vec![om_layout::TextRun::Literal("Due:".into())];
+    let local = caption
+        .style
+        .as_mut()
+        .unwrap()
+        .local_styles
+        .as_mut()
+        .unwrap();
+    local.components[0].properties.push(Property {
+        id: 74,
+        int: Some(3),
+        ..Default::default()
+    });
+    pair.objects.objects[0] = caption;
+    for size in [7u8, 11] {
+        pair.objects.objects[0]
+            .rich_text
+            .as_mut()
+            .unwrap()
+            .character_runs = vec![
+            StyledRun {
+                range: 0..3,
+                style: CharacterStyle {
+                    font_size: Some(f64::from(size)),
+                    raw: vec![0, 2, 0, 1, 0, 0, 0, size, 0, 0, 0, 255, 0],
+                    ..Default::default()
+                },
+            },
+            StyledRun {
+                range: 3..4,
+                style: CharacterStyle {
+                    raw: vec![0, 0, 0, 1, 0, 0, 0, 10, 0, 0, 0, 255, 0],
+                    ..Default::default()
+                },
+            },
+        ];
+        let pdf = render(&pair, "Due:").unwrap();
+        let (_, x, y) = text_origins(&pdf, 1, "Due")[0];
+        let (_, colon, baseline) = text_origins(&pdf, 1, ":")[0];
+        assert_eq!(baseline, y);
+        let ascent =
+            f64::from(font.ascender()) * f64::from(size.max(10)) / f64::from(font.units_per_em());
+        assert_eq!(paper.height - y, paper.margins.top + 11.0 + ascent.round());
+        assert!((colon - x - advance("Due") * f64::from(size) / 12.0).abs() < 0.001);
+        assert!((paper.margins.left + 87.0 - colon - advance(":") * 10.0 / 12.0).abs() < 0.001);
+    }
+    assert_eq!(render(&pair, "Due!").unwrap_err().0, 3);
 
     // An explicit size of 0 is not an unset size, nor are two sizes one.
     let mixed = (3, "Mixed character styles are unsupported".to_owned());

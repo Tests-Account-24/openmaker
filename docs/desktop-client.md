@@ -682,12 +682,34 @@ Browse shows no authoring part tabs or object kind captions.
   layout changes invalidate them. Each layout's default and disabled views
   come from the member's private flags at `4/5/<id>/0xf1`, not the protobuf
   field, which these files leave out.
+- For a Text equality between two Text fields, one nonempty line
+  on each side must match. CR, LF, U+2028 and U+2029 separate lines.
+  Each related record appears once even if several lines match.
+  The same test applies to scans and index candidates. The
+  [FileMaker Pro trials](re/auto-entry.md#calculations-over-related-fields)
+  used local unsorted relationships. Applying the rule to repetitions,
+  sorted relationships and hosted files is inferred. Other comparisons
+  still use the whole value of each repetition.
+- For one [two-key relationship](re/file-metadata.md#43-related-records-o-script-engine-on-the-probe),
+  ordinary client reads use only the first equality, even if the
+  second key or its related global is empty
+  ([#1438](https://github.com/OpenMaker-Dev/openmaker/issues/1438)).
+  This applies from left to right across one unsorted relationship
+  between different tables of the opened file. All four fields are
+  stored Text with one repetition. The first pair are non-global data
+  fields. The left one allows only index and bookkeeping bits. The
+  second pair are a non-global calculation with a decoded formula
+  (`0x80000000`) and an unvalidated global data field that auto-enters
+  a constant (`0x00010004`). Other relationships keep all predicates.
+  FileMaker Pro returned the first matching Number in local files.
+  Applying this to the full set, other returned fields, edits to the
+  global, hosted reads and OpenMaker Go is inferred.
 - Related sets (related fields, portal rows, calculations over related
   records) of a hosted file come from the host's value index when every
   hop of the relationship path can use it: `×` alone, or a hop with an `=`
   predicate on a stored target field with a value index, of the same
   type, and for text an English index. That predicate's index gives the
-  candidates, and every predicate of the hop (the inequalities of a date
+  candidates, and every applied predicate (the inequalities of a date
   range too) decides on them with the scan's comparison, so only the
   candidates are downloaded. They are put in creation order, the record
   ids' order (file-metadata.md 4.3), by sorting them: the related table's
@@ -711,10 +733,14 @@ Browse shows no authoring part tabs or object kind captions.
   own index key (query-program.md 7.2), on its own and in a join, not read
   as find text: characters a find reads as operators (`#`, `.`, `=`,
   quotes, as in a paper's `50#` weight or a decimal width) are its own
-  (#1068). A text key of several lines, with edge spaces or other control
-  characters still scans. What a scan read of a table's
-  match fields is kept for the window across records and List view rows,
-  so a session reads that table about once rather than once per record
+  (#1068). A source key with several lines, edge spaces or other control
+  characters still scans. A multiline target can be found by any of
+  its value-index keys. The batch keeps positions only for requested
+  Text keys. A scan prepares the comparison keys for up to 256 KiB of
+  multiline source text per hop. Larger lists are compared as needed.
+  A Text equality with only empty source lines needs no target rows.
+  The window reuses the scanned match fields across records and List
+  view rows, so a session reads that table about once
   (#804; OpenMaker's choice, FileMaker's own behavior is unmeasured). The
   kept values go with the rest of the window's calculation data: on a
   change notification of any file of the session (related files on the
@@ -1341,11 +1367,29 @@ FileMaker Pro does within a session (layout-model.md 4.2).
 - **A script's Go to Layout** uses the window's views. This is covered by
   reading the code, not by a test.
 
+**Go to Layout [original layout]** returns to the layout that was
+showing when that script started in its window. A subscript has its
+own starting layout. The caller sees the layout the subscript left
+on screen and can still return to its own starting layout. The
+[FileMaker trials](re/script-runtime.md#92-window-layout-found-set-and-record)
+used Perform Script in one local Browse window.
+
+OpenMaker records the layout after selecting the script's window,
+before its first step. Applying this to triggers, queued or paused
+scripts and hosted files is inferred. After switching to another
+window, the client uses that window's saved original layout if
+available. Window changes and calls across files are unverified.
+Go to Related Record has a separate layout option.
+
 Menu filtering does not change script targets by key, name or number
-(script-steps.md 3.2: a calculated number is step value 4),
-`Get ( LayoutNumber )` (position among listed layouts, calc-functions.md) or
-the Design functions. `LayoutNames` omits folders and end markers and keeps
-hidden layouts and separators (file-metadata.md 1.1).
+(script-steps.md 3.2) or the Design functions. The client uses catalog
+display order for `Get ( LayoutNumber )`, `Get ( LayoutCount )` and
+Go to Layout by number. As with `LayoutNames`, hidden layouts and
+separators count. Folders and their end markers do not count, even when
+they have a table occurrence ([file-metadata.md 1.1](re/file-metadata.md#11-display-order-member-flags-comments-data-sources-o-2026-10-29)).
+Applying the observed order to numeric navigation, separators in script
+positions and hosted files is inferred. The client skips definitions
+with no table occurrence in the numbered list.
 
 ### Find mode
 
@@ -1383,6 +1427,11 @@ international by primary weights, System and Unicode standard padded,
 Unicode raw by its code units with case kept, and language 0 in the file's
 own language. A field in another language is keyed in English, which keys
 most text as those languages do.
+
+Text value indexes split stored text at CR, LF, U+2028 and U+2029
+([measured keys](re/query-program.md#71-where-indexes-live-high)).
+OpenMaker uses the same separators for whole-value and empty-line
+find criteria. That extension to finds is inferred.
 
 Without the host's index, the client keys each record itself. That works
 in the forms above and, for finds that read the value index (`==`, `=`,
@@ -1430,6 +1479,29 @@ The badge's place, the portal's single row, empty merge fields, Return
 performing the find and how the value-list controls build criteria are
 OpenMaker's reading, not compared with FileMaker Pro (client-ui.md, "Find
 mode content").
+
+## Browse commands during a script pause
+
+During [Pause/Resume Script](re/script-runtime.md#browse-commands-during-a-pause)
+in Browse, the Records menu disables New Record, Duplicate Record,
+Delete Record, Delete All Records (Delete Found Records for a partial
+found set), Show All Records, Show Omitted Only, Omit Record, Omit
+Multiple, Sort Records and Unsort. The toolbar disables the corresponding
+buttons and Share. The desktop checks shortcuts before starting a save.
+Navigation, Refresh Window and Modify Last Find keep their usual
+availability. Next can still save the record the script left open.
+These limits apply to user commands. A script started during the pause
+can run its own steps.
+
+The comparison covered a local file with full menus on macOS.
+Applying the same limits to other shortcuts beyond Command-N and
+Command-D, selected portal rows, other windows and files, hosted files
+and OpenMaker Go is inferred. The File menu can still offer Excel,
+import and export during a pause
+([#1488](https://github.com/OpenMaker-Dev/openmaker/issues/1488)).
+Outside a pause the Records menu can still
+offer Show All Records and Unsort on a full, unsorted set
+([#1487](https://github.com/OpenMaker-Dev/openmaker/issues/1487)).
 
 ## Editing records
 

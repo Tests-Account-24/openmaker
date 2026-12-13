@@ -79,7 +79,7 @@
 //! up go with the checkpoint, named by its incident.
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::fmt;
 use std::sync::Arc;
@@ -96,11 +96,12 @@ use crate::pagefile::{
     self, CheckpointError, Checkpointed, EntryId, PageFile, Pin, PinError, Purpose, Reclaimed,
     RestorePoint, SpaceError,
 };
-use crate::state::{SlotFault, State, StateError};
+use crate::state::{Repair, SlotFault, State, StateError};
 use crate::sys::{self, ErrorKind, Fs, Random};
 use crate::tree::{self, Root, Tree};
 
 mod member;
+pub(crate) use member::Fencing;
 pub use member::Recovered;
 
 /// How the store is set up.
@@ -603,6 +604,12 @@ pub struct Opened {
     /// What the read of the journal found besides its records (a missing
     /// journal, places that do not check), until an acknowledgement.
     pub journal: incident::Found,
+    /// A member's repair (section 7.5), in force from this open on: the
+    /// record of an earlier start, or this open's own, recorded before it
+    /// returned, for a sign it found (`last_batch_may_be_lost`, which on a
+    /// member is recorded so rather than as an incident, or
+    /// `log.unreadable_end`). Always `None` on a single server.
+    pub repair: Option<Repair>,
 }
 
 /// What an open found before the replay.
@@ -616,6 +623,11 @@ struct Opening {
     gave_up: Option<GaveUp>,
     journal: Journal,
     last_batch_may_be_lost: bool,
+    /// A member's repair in force from this open on ([`Opened::repair`]).
+    fence: Option<Repair>,
+    /// The simulator's planted defect left the repair in force unrecorded.
+    #[cfg(test)]
+    fence_unrecorded: bool,
 }
 
 /// What an open's first steps leave.
@@ -753,6 +765,13 @@ pub struct Store {
     /// A member of a cluster ([`Store::open_member`]): entries reach its log
     /// through consensus, and only what is committed is applied.
     member: bool,
+    /// A member's repair in force (section 7.5): what `state` records, but
+    /// for the simulator's planted defects ([`member::Fencing`]).
+    fence: Option<Repair>,
+    /// The repair in force is not recorded yet: a planted defect that
+    /// records it only once the member has answered another member.
+    #[cfg(test)]
+    fence_unrecorded: bool,
     /// A member's entries applied since the simulator last looked
     /// ([`Store::take_applied`]).
     #[cfg(test)]
@@ -1114,7 +1133,7 @@ impl Store {
         creation_done(&*fs)?;
         drop(state);
         // The rest is an open of the store just made.
-        Store::start_as(fs, config, How::Normal, member)
+        Store::start_as(fs, config, How::Normal, member.then_some(Fencing::Kept))
     }
 
     /// Opens the store in the folder (section 6.7), or says why it cannot
@@ -1338,14 +1357,16 @@ impl Store {
     }
 
     fn start(fs: Arc<dyn Fs>, config: Config, how: How) -> Result<(Store, Opened), OpenError> {
-        Store::start_as(fs, config, how, false)
+        Store::start_as(fs, config, how, None)
     }
 
+    /// The open of a single server, or with `member` of a member of a
+    /// cluster, which keeps the fence of section 7.5 as `member` says.
     fn start_as(
         fs: Arc<dyn Fs>,
         config: Config,
         how: How,
-        member: bool,
+        member: Option<Fencing>,
     ) -> Result<(Store, Opened), OpenError> {
         let mut recorded = Vec::new();
         Store::start_recording(fs, config, how, member, &mut recorded)
@@ -1356,9 +1377,11 @@ impl Store {
         fs: Arc<dyn Fs>,
         config: Config,
         how: How,
-        member: bool,
+        fencing: Option<Fencing>,
         recorded: &mut Vec<Incident>,
     ) -> Result<(Store, Opened), OpenError> {
+        let member = fencing.is_some();
+        let fencing = fencing.unwrap_or(Fencing::Kept);
         let approval = match how {
             How::GiveUpPages(approval) => Some(approval),
             _ => None,
@@ -1377,6 +1400,11 @@ impl Store {
         // was.
         let failed = log_error;
         let mut last_batch_may_be_lost = false;
+        // A sign this open found that the member may have lost what it
+        // acknowledged (section 7.5); and one in force for this start that
+        // a planted defect left unrecorded.
+        let mut found = false;
+        let mut unrecorded = false;
         let (mut log, mut log_opened, mut gave_up) = match how {
             How::AcceptDamage(plan) => {
                 let earlier = journal.earlier_moves();
@@ -1444,6 +1472,29 @@ impl Store {
                 let (log, opened) = match Log::open(fs.clone(), state, config.log, start) {
                     Ok(opened) => opened,
                     Err(f) => match f.error {
+                        // On a member, the same finding is a sign that it may
+                        // have lost what it acknowledged (section 7.5): it is
+                        // recorded in repair, its required end not yet known,
+                        // both slots flushed, while the mark is still set;
+                        // then the open goes on as below, its update settling
+                        // the mark. A crash before the record leaves the
+                        // mark, after it the record.
+                        LogError::LossNotRecorded { .. } if member && fencing.fences() => {
+                            let mut state = f.state;
+                            if fencing.records_lost_batch() {
+                                state
+                                    .update(|v| {
+                                        v.repair.get_or_insert(Repair { required_end: None });
+                                    })
+                                    .map_err(OpenError::State)?;
+                            } else {
+                                unrecorded |= fencing.in_force_unrecorded();
+                            }
+                            found = true;
+                            last_batch_may_be_lost = true;
+                            Log::open_settling(fs.clone(), state, config.log, start)
+                                .map_err(|f| failed(f.error))?
+                        }
                         // `state`'s mark, no whole batch after the later of
                         // the marker and the start: the possible loss
                         // recorded, once, and the open goes on whatever it
@@ -1507,6 +1558,22 @@ impl Store {
                     "the log does not end at a place it cannot read",
                 ))
             }
+            // On a member, a sign that it may have lost what it acknowledged,
+            // whatever `state` showed (section 7.5): recorded in repair, its
+            // required end not yet known, both slots flushed, before the open
+            // returns and so before the member answers anyone. The log keeps
+            // refusing appends.
+            (How::Normal, Some(_)) if member && fencing.fences() => {
+                if fencing.records_unreadable_end() {
+                    log.update_state(|v| {
+                        v.repair.get_or_insert(Repair { required_end: None });
+                    })
+                    .map_err(OpenError::Log)?;
+                } else {
+                    unrecorded = true;
+                }
+                found = true;
+            }
             (_, Some(end)) => {
                 let error = OpenError::UnreadableEnd {
                     end,
@@ -1520,6 +1587,20 @@ impl Store {
             }
             (_, None) => {}
         }
+        // The repair in force from this open on: the record, an earlier
+        // start's or this one's (section 7.5).
+        let mut fence = log.state().values().repair;
+        if member && fence.is_some() && !found && fencing.clears_on_restart() {
+            // Planted: a restart that found no sign clears the record.
+            log.update_state(|v| v.repair = None)
+                .map_err(OpenError::Log)?;
+            fence = None;
+        }
+        // Planted: a sign in force for this start, left unrecorded.
+        let unrecorded = unrecorded && fence.is_none();
+        if unrecorded {
+            fence = Some(Repair { required_end: None });
+        }
         let opened = Opening {
             member,
             checkpoint,
@@ -1528,6 +1609,9 @@ impl Store {
             gave_up: gave_up.clone(),
             journal,
             last_batch_may_be_lost,
+            fence: fence.filter(|_| member),
+            #[cfg(test)]
+            fence_unrecorded: unrecorded && fencing.records_after_answer(),
         };
         match Store::recover(fs, config, Arc::new(pages), log, opened) {
             Err(error) => Err(match gave_up {
@@ -1555,6 +1639,9 @@ impl Store {
             gave_up,
             journal,
             last_batch_may_be_lost,
+            fence,
+            #[cfg(test)]
+            fence_unrecorded,
         } = opening;
         let values = *log.state().values();
         let start = position_of(log::Position {
@@ -1685,6 +1772,9 @@ impl Store {
             journal,
             groups: 0,
             member,
+            fence,
+            #[cfg(test)]
+            fence_unrecorded,
             #[cfg(test)]
             applied: replay_applied,
         };
@@ -1711,6 +1801,7 @@ impl Store {
                     fallback_cannot_replay: false,
                     incidents,
                     journal: journal_found,
+                    repair: fence,
                 },
             ));
         }
@@ -1795,6 +1886,7 @@ impl Store {
                 fallback_cannot_replay,
                 incidents,
                 journal: journal_found,
+                repair: None,
             },
         ))
     }

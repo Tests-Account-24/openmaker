@@ -144,7 +144,7 @@ pub enum RecordCreation {
     Other,
 }
 
-/// The local window's direct Set Field assignments in execution order.
+/// The local window's field assignments in execution order.
 /// A repeated assignment remains a separate step, even when its value
 /// matches the stored value.
 pub type ScriptAssignments = std::sync::Arc<Vec<(u64, Option<String>)>>;
@@ -204,9 +204,11 @@ pub struct ScriptWrite {
     /// This existing-record write is the result of one field-setting
     /// script step, rather than a record's accumulated draft.
     pub single_field_step: bool,
-    /// The ordered assignments for the local GetField auto-entry rule.
-    /// None means there is no complete direct Set Field sequence.
+    /// Ordered assignments for GetField or dependent Date auto-entry.
+    /// Only Date rules accept Set Field by Name as well as Set Field.
     pub assignments: Option<ScriptAssignments>,
+    /// The styled draft returned by Set Field for this record's history.
+    pub assigned_history: Option<rules::HistoryAssignment>,
 }
 
 /// A record of the window's that the host does not have as the window
@@ -1549,6 +1551,33 @@ pub trait DataProvider: Send {
         self.write_record(write)
     }
 
+    /// Write with the local variables of the step creating or committing the record.
+    /// A script's snapshot applies only to its own file. An idle New Record
+    /// command supplies empty locals. None means the scope is unavailable.
+    fn write_record_in_scope(
+        &mut self,
+        write: &ScriptWrite,
+        creation: RecordCreation,
+        _locals: Option<rules::WriteFileVariables>,
+    ) -> Result<Record, DataError> {
+        self.write_record_with_creation(write, creation)
+    }
+
+    /// Evaluate a direct, styled Set Field into a local history field,
+    /// over the record's preceding draft cells. None leaves the usual
+    /// entry rules in force, including refusals at commit.
+    fn assign_history(
+        &mut self,
+        _table: u64,
+        _record: i64,
+        _field: u64,
+        _changes: &std::collections::BTreeMap<u64, Option<String>>,
+        _value: &calc::Value,
+        _locals: &rules::WriteFileVariables,
+    ) -> Result<Option<rules::HistoryAssignment>, DataError> {
+        Ok(None)
+    }
+
     /// Set Field's own checks of `text` (the value as the step gives it)
     /// entered into `cell` of `table` (a field's id, or `F * 256 + n`):
     /// the rules FileMaker checks as a value is entered (maximum
@@ -1569,7 +1598,9 @@ pub trait DataProvider: Send {
 
     /// Whether this table uses ordered Set Field auto-entry, and whether
     /// a same-value assignment to this cell must open the record.
-    fn ordered_script_entry(&mut self, _table: u64, _cell: u64) -> (bool, bool) {
+    /// `by_name` distinguishes Set Field by Name, which can supply the
+    /// order for Date limits but has no measured GetField sequence.
+    fn ordered_script_entry(&mut self, _table: u64, _cell: u64, _by_name: bool) -> (bool, bool) {
         (false, false)
     }
 

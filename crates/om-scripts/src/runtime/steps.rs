@@ -1077,7 +1077,17 @@ impl Runtime {
             // Navigation
             6 => {
                 let layout = match step.value {
-                    1 => Some(LayoutTarget::Original),
+                    1 => {
+                        // A layout key belongs to its file. In another window
+                        // leave the destination to the host as before.
+                        let original = self.stack.last().and_then(|frame| {
+                            let (window, key) = frame.original_layout?;
+                            (host.current_window() == Some(window)
+                                && host.current_file() == frame.file)
+                                .then_some(LayoutTarget::Key(key))
+                        });
+                        Some(original.unwrap_or(LayoutTarget::Original))
+                    }
                     3 => self.layout_calc(host, step).map(LayoutTarget::Name),
                     4 => self.layout_calc(host, step).map(|n| {
                         let cx = Ctx::new(host.locale(), host.today());
@@ -1285,7 +1295,7 @@ impl Runtime {
             }
             154 => host.sort_by_field(field, step.value),
             // Fields
-            76 => {
+            id::SET_FIELD => {
                 let Some(value) = self.eval_slot(host, step, 0).map(|e| e.value) else {
                     return Exec::error(ErrorCode::INVALID);
                 };

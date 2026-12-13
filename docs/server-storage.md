@@ -2970,11 +2970,10 @@ possible loss first; what it then writes and publishes comes from its
 own walk, as any open's does. A
 crash therefore cannot hide that a copy was lost (server-storage-format.md
 1.3). On a single server the loss is reported by recording it in the
-incident journal (section 6.12) before the mark is settled. The repair
-record a cluster member needs, in repair with a required end not yet
-known (section 7.5), is not built: until it is, a member's open records
-the possible loss as a single server's does and goes on (section 7.1, "As
-built"). A server
+incident journal (section 6.12) before the mark is settled. On a cluster
+member it is recorded instead as the repair record of section 7.5, in
+repair with a required end not yet known, written to both slots while
+the mark is still set (section 7.1, "Repair, as built"). A server
 without a valid copy does not know what it confirmed, and does not start
 (section 7.5). The format and what the copies protect against are in
 [server-storage-format.md](server-storage-format.md) section 1
@@ -3094,7 +3093,8 @@ cluster the leader's consistency check has the follower cut from the entry
 after the last one it read, under the rule above; a cut from further on
 removes nothing. What followed that place may have been acknowledged, so
 the member is in repair until it holds the leader's log again (section
-7.5). On a single server the store stops and reports (section
+7.5; as built it is fenced, and the cut is not made yet: section 7.1,
+"Repair, as built"). On a single server the store stops and reports (section
 6.12), and the administrator opens it again later, restores, or accepts
 the loss of whatever may follow that place. Accepting it discards only what
 lies after the last entry the start verified, never an entry the marker
@@ -3432,7 +3432,8 @@ If the log does not hold every entry through the marker, or neither
 checkpoint can be used, the server cannot produce what it confirmed. A
 single server stops and reports (section 6.12). A cluster member is **in
 repair** (section 7.5), as is one that `state` already records as in
-repair.
+repair. As built, a member's open fails for these two, and does not come
+up in repair (section 7.1, "Repair, as built").
 
 ### 6.8 Clones
 
@@ -3733,9 +3734,9 @@ store take unbounded memory or disk:
 | Fault | Found by | Response |
 |---|---|---|
 | The log after the marker is damaged or incomplete | entry and batch hashes | cut after the last entry of the last whole batch kept, or at the later of the marker and the checkpoint's entry when none is (which can be before the first bad entry), and log the cut. Nothing after the marker was acknowledged, unless the same start passed over a copy of `state`, or found the mark of an earlier start that did (below) |
-| The log does not hold, whole, every entry through the marker: an entry is damaged, the log ends early, or a segment `state` lists is missing | the hash chain, against the marker and the segment list | never cut. A cluster member is in repair (section 7.5). A single server stops the store and reports; the administrator restores (section 11) or explicitly accepts the loss: first shown what would be kept and given up (a plan that writes nothing to the log; making it runs an open's first steps, which raise the start count and can give up a damaged newest checkpoint, recording it first), then that plan done exactly, recorded first, or refused. It can be refused at two points. Before anything is written: a fresh plan differs (the log changed since), or the journal cannot take the record; nothing of the acceptance remains, and the start's first steps do. After the decision is durable: the record, the files set aside, the tail copied, the files lengthened and `state` holding the decision remain, and the open that follows fails when its own walk does not find the log as planned (`AfterGivingUp`, with the decision recorded); the next open starts from that decision. The plan is made from the checkpoint the store opens on: the chain from it through every segment that still reads is kept, only what cannot be checked is given up, and every file given up is kept, set aside under a name no open removes (server-storage-format.md 6.2) |
-| The log cannot be read at a place after the marker | the device's error | the log ends there for that start, cuts nothing and takes no appends (section 6.3). A cluster member is in repair and is cut there by its leader (sections 7.1 and 7.5). A single server stops the store and reports; the administrator opens it again, restores (section 11), or explicitly accepts the loss of what may follow |
-| One copy of `state` is damaged or cannot be read, and the other is valid | its hash, the device's error | the valid copy counts and is written to both slots with a mark that one was passed over (section 6.1). Its marker can be one advance behind, which the server cannot tell. The open first walks the log writing nothing, to decide. When it finds a whole batch after `N`, the later of the marker and the checkpoint's entry, the marker is moved over it, and no entry the lost advance can have covered is lost (a committed position recorded alone can still be forgotten, and is learned again). Otherwise, whether the log's tail was cut or it ends at the marker, a cluster member is in repair (section 7.5), and a single server records in its incident journal that no whole batch was found after `N` (a read that failed there counts as not found), so whatever it confirmed after `N` may be lost, before it writes `state`, and reports it until acknowledged. That record covers whatever the open then finds after `N`, which can be a whole batch a read failed to find before. An open whose first walk found a whole batch there and whose own walk does not fails before writing `state`, having written again only bytes it had just read and checked (a checked prefix of the batch it then finds incomplete), and the loss is recorded. A marked open that cannot reach the marker fails before any of this, and records nothing |
+| The log does not hold, whole, every entry through the marker: an entry is damaged, the log ends early, or a segment `state` lists is missing | the hash chain, against the marker and the segment list | never cut. A cluster member is in repair (section 7.5); as built, its open fails and it does not come up (section 7.1, "Repair, as built"). A single server stops the store and reports; the administrator restores (section 11) or explicitly accepts the loss: first shown what would be kept and given up (a plan that writes nothing to the log; making it runs an open's first steps, which raise the start count and can give up a damaged newest checkpoint, recording it first), then that plan done exactly, recorded first, or refused. It can be refused at two points. Before anything is written: a fresh plan differs (the log changed since), or the journal cannot take the record; nothing of the acceptance remains, and the start's first steps do. After the decision is durable: the record, the files set aside, the tail copied, the files lengthened and `state` holding the decision remain, and the open that follows fails when its own walk does not find the log as planned (`AfterGivingUp`, with the decision recorded); the next open starts from that decision. The plan is made from the checkpoint the store opens on: the chain from it through every segment that still reads is kept, only what cannot be checked is given up, and every file given up is kept, set aside under a name no open removes (server-storage-format.md 6.2) |
+| The log cannot be read at a place after the marker | the device's error | the log ends there for that start, cuts nothing and takes no appends (section 6.3). A cluster member is in repair, recorded before it answers anyone, and is to be cut there by its leader (sections 7.1 and 7.5; the cut is not built: section 7.1, "Repair, as built"). A single server stops the store and reports; the administrator opens it again, restores (section 11), or explicitly accepts the loss of what may follow |
+| One copy of `state` is damaged or cannot be read, and the other is valid | its hash, the device's error | the valid copy counts and is written to both slots with a mark that one was passed over (section 6.1). Its marker can be one advance behind, which the server cannot tell. The open first walks the log writing nothing, to decide. When it finds a whole batch after `N`, the later of the marker and the checkpoint's entry, the marker is moved over it, and no entry the lost advance can have covered is lost (a committed position recorded alone can still be forgotten, and is learned again). Otherwise, whether the log's tail was cut or it ends at the marker, a cluster member records that it is in repair, its required end not yet known, before it writes anything else to `state` (section 7.5), and a single server records in its incident journal that no whole batch was found after `N` (a read that failed there counts as not found), so whatever it confirmed after `N` may be lost, before it writes `state`, and reports it until acknowledged. That record covers whatever the open then finds after `N`, which can be a whole batch a read failed to find before. An open whose first walk found a whole batch there and whose own walk does not fails before writing `state`, having written again only bytes it had just read and checked (a checked prefix of the batch it then finds incomplete), and the loss is recorded. A marked open that cannot reach the marker fails before any of this, and records nothing |
 | `state` has no valid copy | its hashes | the server does not start: it does not know what it confirmed. A cluster member comes back only as a new server (section 7.5). A single server is restored (section 11). A folder that holds a store's log or page file and no `state` at all is the same fault, and is never created over; only what a creation cut short left is (server-storage-format.md 6.1) |
 | A page is damaged, misplaced or missing | its parent's hash | on a cluster, fetch it (section 7.5). On one server, reads of that range fail, the file is marked damaged and the event is logged |
 | A blob or a kept original image is damaged or missing | the hashes in its reference, checked whenever it is read (section 8) | on a cluster, fetch it. On one server, the read or export fails and the event is logged; damaged bytes are never served or exported |
@@ -3816,7 +3817,9 @@ in `om-store`, with these rules as the paper gives them:
   has nothing readable there to compare. Once the leader has checked the
   follower's last readable entry against its own log, the follower cuts
   from the entry after it, under the same conditions, whether or not the
-  leader has an entry to send for that index.
+  leader has an entry to send for that index. Such a follower is in
+  repair (section 7.5), and as built it stores nothing from a leader yet,
+  so this cut is not made (section 7.1, "Repair, as built").
 - The leader counts servers only for entries of its own term. An entry is
   **committed** when the leader holds acknowledgements for it from a
   majority, its own durable copy counting as one, and it is of the
@@ -3932,6 +3935,10 @@ the term is the envelope's, the sender's own):
   refuses is after the one the append named, and larger than the limit
   it gives. Checked. Whether the entry was one the append carried is
   correlation, below.
+- Fenced (a member in repair took nothing of the append it repeats):
+  its term is at least the term it repeats, since the member records an
+  append's term before it answers. Checked. Whether it answers an append
+  the leader sent is correlation, below, as for any reply.
 - Left to members that follow the protocol, because no field of the
   message can show it: that a reply answers the very append it names
   (below), that a hint is where the follower's log really diverges, and
@@ -4069,7 +4076,9 @@ Beyond the rules above, these are OpenMaker's own choices:
   minority acknowledged it (of five, A leading and B, while C, D and E
   elect a leader that replaces B's entries before B's old reply reaches
   A), A counts B but reaches two of five. A restart that loses a flushed
-  write breaks the premise; repair must fence it (part 2).
+  write breaks the premise; the fence of section 7.5 keeps the argument
+  whole where the restart can see the loss (below, "A restart that loses
+  a flushed, acknowledged entry").
   This is how "a reply counts only against the request it answers" is
   kept, with no request numbers to age out, repeat or run out (round 1's
   numbered requests did all three, and were replaced).
@@ -4131,6 +4140,124 @@ Beyond the rules above, these are OpenMaker's own choices:
   pages on demand and acknowledging incidents are refused. A member's
   checkpoint frees what it can as any checkpoint does.
 
+**Repair, as built** (section 7.5). What a member's open does for each
+way into repair that section names:
+
+- A start that passed over a copy of `state`, or found the mark of an
+  earlier start that did, and whose first walk of the log found no whole
+  batch after the later of the marker and the checkpoint's entry
+  (`LogError::LossNotRecorded`): the open records in `state` that the
+  member is in repair with its required end not yet known, both slots
+  flushed, while the mark is still set, and only then opens the log as
+  `Log::open_settling` does, whose update settles the mark. A crash
+  before the record leaves the mark, and the next start decides again
+  from its own walk; a crash after it leaves the record. A single server
+  records the same finding in its incident journal instead (section
+  6.12); a member records no incident for it: the repair record says it,
+  and a running member's incidents cannot be acknowledged.
+- A log that ended at a place it could not read (`Opened::unreadable_end`),
+  whatever `state` showed: the open records the same, both slots
+  flushed, before it returns, so before the member answers anyone. The
+  log keeps refusing appends. A crash before the record leaves the place
+  for the next start to find, or to read. The sign is where the log ends
+  as the open opens it: a place that failed to read in the first walk of
+  a marked open, after a whole batch that settled the mark, and reads in
+  the open's own walk, is read (section 7.5).
+- A member that `state` records in repair opens fenced, whatever its
+  open finds. Nothing a member does lowers or clears the record yet:
+  leaving repair is not built (below).
+- A log that does not hold, whole, every entry through the marker
+  (`LogError::Damaged`), or no usable checkpoint: the open fails, as
+  before, and the member does not run, which keeps it from voting or
+  acknowledging as surely, but it does not come up in repair. Section 7.5
+  puts such a member in repair with its required end at its marker, and
+  does not say what its log is meanwhile: the log cannot be opened short
+  of its marker, and section 6.12 says a member's log is never cut there.
+  Coming up would need a member's own giving up of what does not check,
+  which that rule would have to allow, or, with no checkpoint, a state
+  copied from the leader (state transfer, below). Both are left open
+  ([#1227](https://github.com/OpenMaker-Dev/openmaker/issues/1227)).
+- No space to apply a committed entry: the member stops, and an open
+  that cannot replay as far as its recorded committed position fails and
+  says to free space, as before. It is not fenced: its log holds what it
+  acknowledged.
+- No valid copy of `state`: the member does not start (section 7.5).
+
+Both signs give a required end "not yet known" (section 7.5), which
+`state` records as a state of its own (server-storage-format.md 1.2), so
+no fence built so far has a known required end. The member's core
+(`Core::repair`) is fenced from that open on:
+
+- It casts no vote and grants no pre-vote: a grant promises the vote it
+  would cast, and it casts none.
+- It does not stand: its election timer runs out without a pre-vote.
+  It never leads, so it never serves; `Core::serving` says no for a
+  fenced member all the same.
+- It takes a higher term from any message and records it before it
+  answers, as any member does.
+- It answers an append of its leader's term with `Fenced`, which repeats
+  the append as a reply does (`echo`), and takes nothing of it: no entry,
+  no committed position, no cut. It follows that leader, its timer
+  restarted, as any follower. It stores nothing from a leader because
+  its required end is not yet known (section 7.5: the leader's answer is
+  recorded first), and every fence built so far is such. An append of an
+  earlier term is refused as any member refuses one, which is no
+  acknowledgement.
+
+The leader takes `Fenced` only as it takes any reply (its own term and
+start repeated, an entry no later than `sent` named), but for the answer
+that brings a higher start count of the member, which is tested against
+what the leader had sent the member before (the record of what it held
+is forgotten all the same): a member that restarts into repair is
+reported by its first answer, though it repeats an append sent before
+the restart. It then reports the
+member (`Core::fenced`, beside `Core::behind` and `Core::blocked`) and
+sends it only empty heartbeats, which read nothing from the log, across
+the member's restarts (a restart ends no repair), until it acknowledges
+an entry: a member that leaves repair answers those heartbeats as any
+follower, its refusals moving the probe back as for any follower, and its
+first acknowledgement ends the report. The leader does not count the
+answer as hearing from the member, nor the member, once reported, toward
+staying in office, however recently it answered before (OpenMaker's
+decision): a leader stays in office on the word of members that could
+elect another, so that one that cannot reach such a majority gives way
+to one that can, and a fenced member votes for no one and grants no
+pre-vote, so its answer says nothing either way. Counted, it would keep in
+office a leader that cannot commit and block the election that would let
+another commit: of five, two fenced, a leader that heard only one member
+that may vote and the two fenced ones would stay, unable to commit, while
+the member it could not hear stood in vain, the other refusing its
+pre-vote for still hearing the leader (the review by experiment's cut
+link). Not counted, that leader steps down after an election timeout and
+the member that still heard it is elected with the other two's votes.
+What it costs: a leader whose majority is fenced steps down, and no
+leader can be elected after it, so the cluster waits for an
+administrator, which is what section 7.5 says of a majority fenced; a
+leader kept in office could have let the fenced members recover from it
+once leaving repair is built. With one member of three fenced the other
+two commit; with a majority fenced no leader is in office (fenced
+members neither vote nor stand).
+
+**A restart that loses a flushed, acknowledged entry.** The leader keeps
+counting a follower's acknowledgements across its restart until it hears
+the new start count (above), so it can count a copy the restart lost. A
+restart loses a flushed entry in one of two ways. Either the copy of
+`state` that holds the marker advance over it is lost with it, damaged
+or unreadable at the start, beside a log whose tail is cut, damaged or
+ends at the older marker: the start passes over the copy and finds no
+whole batch after the marker, a sign, and the member is fenced from that
+open, before it answers anyone, and at every start after. Or the device
+reported both flushes done and holds neither the batch nor the advance,
+both copies of `state` whole and agreeing with the shortened log: no
+sign, the loss section 6.12 says cannot be found ("What is not found").
+In the first case the count stands for what Raft counts, an
+acknowledgement sent while the copy existed, and the fence keeps the
+majority argument whole: a later leader needs the votes of a majority,
+which meets every majority that acknowledged a committed entry in a
+member that votes, and a member that lost its copy does not vote, so the
+member met still holds the entry. The cluster simulator injects the
+first and never the second (section 12).
+
 Not built yet, and what stands in for it:
 
 - Checking an operation against the leader's working state before it is
@@ -4138,14 +4265,14 @@ Not built yet, and what stands in for it:
   outside `om-store`; an entry that cannot be applied would stop every
   member that learns it is committed
   ([#862](https://github.com/OpenMaker-Dev/openmaker/issues/862)).
-- Repair (section 7.5). A member's open that passed over a copy of
-  `state` and found no whole batch after the marker records the possible
-  loss as a single server's does and goes on, which is safe only while
-  flushed writes stay on the disk; the cluster simulator injects no other
-  faults yet. Repair must fence a restart that loses a flushed write: the
-  leader keeps a follower's acknowledgements across an ordinary restart
-  until it hears the new start count. An unreadable end is not handled
-  for a member: its open fails.
+- Leaving repair (section 7.5). A fenced member stays fenced: it asks no
+  leader for its required end, stores nothing from one, is not cut past
+  an unreadable end, and nothing clears its record. A cluster with a
+  majority fenced therefore waits for an administrator even where the
+  members could recover by themselves. A member whose log does not hold
+  every entry through its marker, or that has no usable checkpoint, does
+  not come up in repair: its open fails (Repair, as built, above;
+  [#1227](https://github.com/OpenMaker-Dev/openmaker/issues/1227)).
 - Members (section 7.6). The members are a fixed set given when the
   cluster is made (`consensus::Config::members`); `Core::members` is
   where the latest `members` entry will take their place for elections,
@@ -4166,7 +4293,10 @@ Not built yet, and what stands in for it:
   7.4). The transport must keep at most one unanswered append per
   follower queued, a newer one replacing an older repetition, because the
   core sends a probed follower one more at every heartbeat and does not
-  count them (part 2).
+  count them (part 2). What serves clients must ask `Core::serving`
+  before it reads: `Member::view` is the member's own published state,
+  for inspection and comparison, and gives it of a follower and of a
+  member in repair too, which `Core::serving` answers no.
 
 ### 7.2 Who executes
 
@@ -4356,7 +4486,16 @@ it.
   every later start honors it. A place that cannot be read is still
   there for the next start to find; if a crash comes before the record
   below is durable and the place then reads, that start judges the log
-  as it reads it, and nothing was passed over unseen. The
+  as it reads it, and nothing was passed over unseen. The sign is where
+  the log ends as the start opens it. A start whose copy was passed over
+  first walks the log writing nothing, to decide whether it must record
+  a possible loss; a place that failed to read in that walk and reads in
+  the walk the open then makes is read, and is no sign. Nor can that
+  walk's failure hide what the server acknowledged: when it came after a
+  whole batch after the marker, that batch makes up for the one advance a
+  passed-over copy can lose, and nothing past it was acknowledged; when
+  it came before one, no whole batch was found, and the server is in
+  repair anyway. The
   update of `state` that removes the mark is the one that settles it: it
   moves the marker over a whole batch the log held, or records the server
   in repair with its required end not yet known. A log that ended at a
@@ -4388,8 +4527,22 @@ it.
   above. A server that learns of a higher term while it recovers records
   that term first and begins again with that term's leader: what it had
   checked against the earlier one no longer counts toward leaving.
-- **Fenced.** It casts no vote, acknowledges no entry and serves no
-  client, across restarts.
+- **Fenced.** It casts no vote, grants no pre-vote, does not stand for
+  election, acknowledges no entry and serves no client, across restarts.
+  A pre-vote grant promises the vote the server would cast (section 7.1),
+  and a fenced server casts none: granting it would only let a candidate
+  stand, raising the term, on a vote it cannot have. It takes a higher
+  term from any message and records it before it answers, as every server
+  does, so that it holds back no term and leaves repair against the leader
+  of the term it is in. It stores nothing from a leader until it has
+  recorded its required end. From then on it may store the leader's
+  entries without acknowledging them (OpenMaker's decision), which is
+  safe: an entry it holds counts for nothing, no vote and no
+  acknowledgement, until it leaves, and leaving checks every entry against
+  the leader's log by the hash chain. It answers its leader's appends with
+  an answer of its own that says it is in repair and took nothing
+  (section 7.1, `Fenced`), so that the leader can report it to whatever
+  runs the cluster.
 - **Leaving.** It clears the record only when it holds a usable state
   and, durable, the log of the current term's leader through at least the
   required end, each entry checked by the hash chain against what the
@@ -5226,6 +5379,47 @@ follower whose acknowledgements are held back, the rest elect a leader
 that cuts its entries, and it leads again, with one real follower, before
 the held acknowledgements arrive.
 
+One schedule in three, drawn from a stream of its own so that the others
+are the schedules they would be without it, also draws the faults that
+lead to repair (section 7.5), each on a member's disk as it starts and
+each leaving what a real disk could leave (they reuse the store's own
+test machinery: its damage of the newest copy of `state`, and its disk
+with a place that fails every read): the newest copy of `state` damaged,
+or unreadable, alone; either with the batch after the marker the other
+copy holds damaged, cut short or emptied; and a place right after the
+marker's batch that fails every read, alone or with a damaged copy. One
+start in ten draws one, one in two right after the member acknowledged
+an entry, and then half the time a lost advance with its batch, where a
+lost write matters. A place that fails reads stays for the next start
+half the time where nothing writes over it, in a fenced member's log; one
+in `state` lasts a start, since the open writes a new copy over the slot
+it passed over (kept longer, with the other slot torn by a crash, it left
+no valid copy: seed 1000202 of the review's). Never drawn: a flushed batch lost with both copies whole
+and agreeing (section 6.12, "What is not found"), both copies at once (no
+valid copy: the member would not start), and anything at or before the
+marker or the member's published entry, where the log, or its checkpoint,
+cannot be opened short of it (#1227's case, not built). The other faults
+make a sign too, now and then: a crash that tears a write of `state` that
+covers no new batch leaves a damaged copy beside a log that ends at the
+marker, and the member is fenced though it lost nothing (section 7.5).
+Since nothing clears a repair yet, a schedule can end with a majority
+fenced. Of 240 seeds, 82 draw the faults that lead to repair: 92 copies
+damaged and 64 unreadable at a start, 24 tails after them (8 damaged, 6
+cut short, 10 emptied) and 73 places at a log's end that fail reads (none
+is drawn on a disk whose cache shows other bytes than the device, after
+a stop with a write pending, since the open reads the cache); 152 opens
+found a passed-over copy with no whole batch after the marker and 106 an
+unreadable end (the first counts include signs the crashes made on their
+own, in every kind of schedule), 563 opens came up fenced, 153 members
+were fenced when their cluster settled, and 38 runs ended with a
+majority fenced, skipping the steady phase's election and the minority
+phase, all of them schedules that draw the faults. Of the other 158, 7
+end with a member fenced by the crashes alone, and none skips a phase.
+In 3 runs (seeds 142, 176 and 182, three members each, one fenced and one
+behind) the leader in office could not commit: it stays on the answers
+of the follower that is behind, not the fenced one's. Of the minority
+phases judged, 174 took the leader down and 28 kept it.
+
 What is committed is the simulator's own record, taken from the disks
 and not from any member's core. Each term has one chain: every entry of
 term `t` that any member's disk held while its `state` recorded `t`,
@@ -5285,10 +5479,12 @@ every step it checks:
   member up, delivery keeping up) and one leader leads the newest term,
   every follower comes to hold the leader's durable entry, as it was when
   the watch began (its target), by a deadline fixed then, which later
-  writes do not move. A follower the leader reports behind or blocked is
-  exempt only once the disks confirm it: their logs agree nowhere at or
-  after the leader's base (what it lacks is retired there), or the entry
-  it refused is in the leader's log and larger than its own largest. The
+  writes do not move. A follower the leader reports behind, blocked or
+  fenced is exempt only once the disks confirm it: their logs agree
+  nowhere at or after the leader's base (what it lacks is retired there),
+  the entry it refused is in the leader's log and larger than its own
+  largest, or its `state` records it in repair (it takes nothing from a
+  leader yet). The
   deadline is
   six election timeouts and ten ticks, plus a round trip of the slowest
   healthy network (four ticks) for each entry of the follower's log past
@@ -5300,7 +5496,26 @@ every step it checks:
   election's bound (the election check);
 - that every server starts (check 11);
 - that every error a member's store returns follows a fault its disk
-  injected during that very call.
+  injected during that very call;
+- that a fenced member (section 7.5) sends no vote grant, no pre-vote
+  grant and no acknowledgement, answers an append of its own term only
+  with `Fenced`, and takes no entry, its log ending where its start left
+  it (the fenced answer check), seen as it sends or takes;
+- that the first message a member releases after a start that found a
+  sign, or came up fenced, finds the repair in both copies of `state` on
+  its disk (the record check: recorded before the member answers
+  anyone);
+- that a fenced member asks for no vote or pre-vote, and is never a
+  pre-candidate, candidate or leader, and never serves (the fenced role
+  check);
+- that a member's open that found a sign, a passed-over copy with no
+  whole batch after the marker or an unreadable end, comes up fenced (the
+  sign check);
+- that a member that came up fenced at a start comes up fenced at every
+  later one, across stops, power losses and crashes inside its opens (the
+  fence kept check): nothing clears a repair yet. A member counts as
+  fenced for the first two checks from the start at which it came up so,
+  whatever its core says later.
 
 The progress check needs writes while the network is healthy: in a calm
 phase the client writes only now and then, and the settle phase below
@@ -5331,9 +5546,10 @@ At a timeout of 4 the delay is one
 tick: one round trip takes two ticks, the pre-vote's and the vote's
 together four, so a member that does not restart its timer on standing
 has its votes processed after the tick a timeout drawn at 4 falls due,
-and the seeded runs find it there too: of 240 seeds with that plant, 126
-fail, all by this timing check, 48 of the 142 schedules with a timeout
-of 4, 36 of 52 with 10 and 42 of 46 with 16. The fixed test below holds it on a
+and the seeded runs find it there too: of 240 seeds with that plant, 106
+fail, all by this timing check, 39 of the 142 schedules with a timeout
+of 4, 33 of 52 with 10 and 34 of 46 with 16 (126 before part 2's faults:
+where members are fenced, fewer elections run). The fixed test below holds it on a
 network that delays every message two ticks. Then
 the client writes on every tick for twenty election timeouts (after five
 more for the member with a smaller largest entry, which then starts
@@ -5343,16 +5559,47 @@ answer arrives before the next entry's append has gone out: the history
 in which round 2's rule left a follower behind. The phase must also have
 a leader: a leader of the highest term any member has must be in office
 within an election's bound of the phase's start and of any leader's fall
-(the election check). The bound is eight attempts, each a timeout running
-out (at most twice the election timeout less a tick) and two round trips,
-the pre-vote's and the vote's, each of at most twice the larger of the
-opening election's delay and the phase's later largest delay, two ticks:
-120, 280 and 472 ticks for timeouts of 4, 10 and 16. Randomized
-timeouts make split votes rare but not impossible, which the attempts allow for; the longest time without a
-leader the runs measure, in attempts, is given with them. At the phase's close the writes go on until every member has
+(the election check). The bound is measured, and depends on how many
+members may vote, those free of a repair, since fewer voters leave fewer
+to break a tie: with two voters of three, or three of five, any second
+member that stands within a delay of the first splits the vote. Bare
+cores (`election_ticks_by_voters`), a leader in office that its
+followers have heard for a while, then restarted as the phase restarts a
+leader, its messages in flight still delivered, every message taking the
+phase's longest delay at the timing (the opening election's, 4 and 7
+ticks at timeouts of 10 and 16; at 4, whose opening delay is one tick,
+the later network's one or two), and the cores carrying their timers and
+messages from one attempt to the next: over 200,000 elections of each
+case, the ticks from the restart to a leader in office (a leader of the
+highest term any member has, the election check's own condition, by one
+shared predicate), largest seen,
+exceeded by 1 in 10,000 and by 1 in 100,000 elections, at timeouts of 4,
+10 and 16, are 79/62/71, 329/215/284 and 600/391/497 with three voters of
+three; 231/141/169, 651/465/569 and 1189/827/1019 with two of three;
+92/66/88, 292/202/252 and 595/354/470 with five of five; 140/105/124,
+382/319/376 and 776/569/699 with four of five; 315/221/273,
+1063/760/878 and 2308/1361/1682 with three of five. Each case's deadline
+is half again the largest seen, rounded up to ten ticks: 120, 500 and 900
+ticks with three of three; 350, 980 and 1790 with two of three; 140, 440
+and 900 with five of five; 210, 580 and 1170 with four of five; 480, 1600
+and 3470 with three of five: an empirical choice, which says nothing of
+how rare a longer election is. The bound it replaces (eight
+attempts of a timeout and two round trips each, more for fewer voters, by
+the share of failed attempts raised to the number of attempts) was a rule
+of thumb: a failed pre-vote uses time without raising a term, and a split
+vote leaves the next attempt the timers and messages of the one before.
+With all members voting it was passed by 3 and 4 of the 200,000 elections
+of three at timeouts of 10 and 16 (a seed of the review by experiment,
+1001340, failed it with two voters of three). A tie-break between
+concurrent pre-candidates would remove most of the splits
+([#1238](https://github.com/OpenMaker-Dev/openmaker/issues/1238)). The longest time without a leader the runs measure,
+in attempts, is given with them. At the phase's close the writes go on until every member has
 its verdict under a leader in office: a target reached, or the disks
-confirming it behind or blocked (a target dropped because the leader
-changed is armed again under the next one). The election and progress
+confirming it behind, blocked or fenced (a target dropped because the
+leader changed is armed again under the next one). A steady phase that
+opens with a majority of members fenced, as their disks say, has no
+leader to elect (fenced members neither vote nor stand) and nothing to
+judge but what every step checks. The election and progress
 deadlines bound the close, so every steady phase ends with a verdict on
 every member or the run fails; none is excused. The deadline is the
 simulator's, not a measured latency. It first counted only the entries a
@@ -5362,8 +5609,20 @@ step back one entry, slower than that bound but not stuck.
 
 At the end the faults stop: one leader must serve, and every member must
 hold and publish everything committed or be one the leader reports as
-behind. Then a minority goes down for good, the leader first, and the
-rest must elect a leader that serves and commit a new entry. A run where
+behind or fenced (a fenced one also recorded in repair on its disk); with
+a majority fenced no leader is asked for, and the run passes on the
+checks every step made, the fenced counted. Where the leader in office
+and the members neither fenced nor behind are fewer than a majority, the
+leader cannot commit its last entries, its `empty` perhaps among them, so
+that it may not serve: each of those members must hold its log and what
+it committed, and no more is asked. Then a minority goes down for
+good: the fenced members first, as part of the minority the cluster can
+lose, then the leader if the number allows, then the lowest-numbered
+others; the rest must elect a leader that serves, or keep the one in
+office, and commit a new entry. With as many fenced as may go down (one
+of three, two of five) the leader stays up, and the run checks that the
+cluster goes on committing without the fenced, but not an election after
+the leader's loss; the runs of each kind are counted. A run where
 they cannot is passed only where the disks show a barrier: some survivor's
 log agrees nowhere at or after the base of the log that would have to
 send it what it lacks, so what it lacks is retired there (state transfer
@@ -5371,10 +5630,13 @@ is not built). That log is the leader's in office, which a behind follower
 keeps in office by answering its empty heartbeats; with none in office,
 it is each survivor's that could be elected (the most up to date: every
 survivor's vote is needed). The leader's own report does not decide it.
+Only where more members are fenced than may go down, as their disks
+record, is the phase skipped, counted: whoever goes down, what is left
+cannot elect.
 
-Nineteen planted defects (`consensus::Plant`) each name the checks they
-must break, and a seed of the default run must find each one by one of
-them. A leader counting a success of an earlier term is thin: it needs
+Twenty-seven planted defects (`consensus::Plant`) each name the checks
+they must break, and a seed of the default run must find each one by one
+of them. A leader counting a success of an earlier term is thin: it needs
 the returning-leader history and then an acknowledgement past the new
 `empty`, and only 5 seeds of 240 find it (the first 15). Under round 4's
 schedules no seed of the default run found it, and a search pinned to its
@@ -5408,21 +5670,50 @@ hand and fails with the plant in. The plants:
 - a member that stands without restarting its election timer (the
   election check);
 - a leader that keeps a follower blocked when it starts again with a
-  larger limit (the progress check, in the steady phase).
+  larger limit (the progress check, in the steady phase);
+- a fenced member that grants a vote, that grants a pre-vote, and that
+  takes its leader's entries and refuses or acknowledges them as any
+  follower does (the fenced answer check, as it takes them or answers);
+- a fenced member that stands when its timer runs out (the fenced role
+  check);
+- a passed-over copy with no whole batch after the marker whose mark is
+  removed with no record and no fence (the sign check);
+- a repair recorded only after the start's first answer has gone out
+  (the record check, at that answer: 76 seeds of 240; in 5 more the
+  member starts again before answering anyone, the late record never
+  comes, and only the fence kept check sees it, which counts as not found
+  by the plant's own check);
+- a record cleared by a start that finds no sign (the fence kept check);
+- an unreadable end that fences its own start and is never recorded (the
+  record check at the member's first answer, or, when it starts again
+  before answering anyone and the place then reads, the fence kept
+  check).
 
-Two are measured but cannot be found, and a core-level test holds each:
-a leader counting a success past what it sent (only a member that lies
+Five are measured but not required, and a fixed test holds each: a
+leader counting a success past what it sent (only a member that lies
 claims more than it was sent), and a leader taking a size refusal of an
 entry the follower acknowledged (a follower that follows the protocol
 refuses before it takes anything, and a new start makes the leader forget
-what it acknowledged, so it never sends one). The checks that a leader keeps
+what it acknowledged, so it never sends one), each held at the level of
+the core; a fenced member that serves, which no seed can reach, since a
+fenced core never leads, and which a core-level test holds; the fence
+taken away whole (the member's open records the possible loss as a single
+server does and goes on, as before part 2), run with the fence's own
+checks off so that the checks of consensus must find what it costs, which
+needs a double fault followed by the right election and is found by 4
+seeds of 240, the first 58, by the completeness check (its guard is the
+fixed schedule below); and a leader that counts a fenced
+member's answer as hearing from it, which costs nothing on a network
+split in two sides, the only kind the simulator draws, and which the
+fixed test of one cut link holds. The checks that a leader keeps
 its entries, that logs match, that states are equal, that held views
 keep reading and that every server starts have no planted defect. Nor
 are four rules checked whose breach only disturbs on these disks: a
 pre-vote that raises the asker's term, a pre-vote granted while hearing
 from a leader, a leader that keeps leading without a majority, and the
-start count ignored, which becomes unsafe where flushed copies can be
-lost, with repair. Fixed schedules check, at the level of the core or on
+start count ignored, which only lengthens the time a leader counts a copy
+a restart lost: safety rests on the fence (section 7.1, "A restart that
+loses a flushed, acknowledged entry"). Fixed schedules check, at the level of the core or on
 the members themselves, a reply that answers no request or claims more
 than was sent, every check of a message's shape (one message breaking
 each relation of section 7.1's list alone, which changes nothing, the
@@ -5457,8 +5748,36 @@ where the first wins and the other's timer runs out with a grant on its
 way (caught with the timer not restarted on standing; without that
 plant every check holds), and the checker's own hand-built
 cases for the commit record, an acknowledgement at the base and an unconfirmed report of
-behind. Checks 1, 2, 5 to 9, 12 and 13,
-and check 10's repair, are not run on a cluster yet.
+behind; and part 2's: a member that acknowledged entry 3, which its
+leader committed with it, loses its newest copy of `state` and entry 3's
+batch at a restart while the leader is down; without the fence it is
+elected with the third member's vote, neither holding entry 3 (the
+completeness check), and with it no leader is elected until the old
+leader returns, which then leads and commits with the third member (one
+fenced member of three costs nothing); then the third member's start
+finds an unreadable end too, and with two of three fenced nothing more
+is committed, no leader is elected once the leader starts again, and
+nothing committed is lost. The repair outlasts a crash at every step of
+the open that records it, each settled three ways: after a passed-over
+copy with no whole batch the copy the next open reads holds the mark or
+the record and that open is fenced; after an unreadable end the next open
+is fenced while the place cannot be read, and once it reads, exactly
+when the crashed open had made its record durable, judging the log as it
+reads it otherwise. A fenced core refuses a vote and a pre-vote, records
+a higher term, answers an append with `Fenced` taking nothing, does not
+stand and does not serve; a leader takes `Fenced` only for an append it
+sent, reports the member and sends it only empty heartbeats, across its
+restarts, until it acknowledges an entry; a member reported in repair
+counts not toward staying in office, however recently it answered (the
+leader steps down at its next tick; with round 0's rule planted it
+stays). Of five bare cores, two fenced, a leader cut off from one
+unfenced follower, on a link cut both ways, steps down, and the follower
+that still heard it is elected and commits (the review by experiment's
+cut link; with the fenced members' answers counted as hearing, the old
+leader stays and nothing more is committed). And a measurement, not a
+test that fails: elections of bare cores by the members free of a repair,
+the ticks they take to elect, from which the bound above is set. Checks 1, 2, 5 to 9, 12 and 13 are not run on a cluster
+yet, and of check 10 only the fence is: leaving repair is not built.
 
 **Both engines behind one server.** Every server test runs against both
 engines, and generated request sequences are sent to both through the real

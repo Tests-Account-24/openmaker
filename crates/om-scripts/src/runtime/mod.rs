@@ -79,6 +79,7 @@ pub(crate) mod id {
     pub const LOOP: u16 = 71;
     pub const EXIT_LOOP_IF: u16 = 72;
     pub const END_LOOP: u16 = 73;
+    pub const SET_FIELD: u16 = 76;
     pub const ALLOW_USER_ABORT: u16 = 85;
     pub const SET_ERROR_CAPTURE: u16 = 86;
     pub const COMMENT: u16 = 89;
@@ -312,6 +313,7 @@ enum FrameKind {
     Step {
         step: Box<ScriptStep>,
         parameter: Option<Value>,
+        manual_creation: bool,
         done: bool,
     },
 }
@@ -362,6 +364,8 @@ struct Frame {
     kind: FrameKind,
     file: FileId,
     window: Option<WindowId>,
+    /// Unlike `window`, this pair stays fixed across navigation (script-runtime.md 9.2).
+    original_layout: Option<(WindowId, u64)>,
     /// `Get ( ScriptResult )` while this frame is current.
     result: Option<Arc<Value>>,
     /// Allow User Abort and Error Capture when the frame was created or
@@ -785,19 +789,37 @@ impl Runtime {
         step: ScriptStep,
         parameter: Option<Value>,
     ) -> Result<(), ErrorCode> {
+        self.push_step(host, step, parameter, false);
+        Ok(())
+    }
+
+    /// Run the user's New Record command (step 7). Only an idle runtime
+    /// can supply an empty scope. A button or a command over a paused
+    /// script keeps the ordinary step's restrictions on creation.
+    pub fn perform_new_record(&mut self, host: &mut dyn ScriptHost) {
+        self.push_step(host, ScriptStep::new(7), None, !self.is_running());
+    }
+
+    fn push_step(
+        &mut self,
+        host: &mut dyn ScriptHost,
+        step: ScriptStep,
+        parameter: Option<Value>,
+        manual_creation: bool,
+    ) {
         let file = host.current_file();
         let window = host.current_window();
         let frame = self.new_frame(
             FrameKind::Step {
                 step: Box::new(step),
                 parameter,
+                manual_creation,
                 done: false,
             },
             file,
             window,
         );
         self.push(frame, true);
-        Ok(())
     }
 
     /// An event with a trigger script happened (script-runtime.md 7.3).
@@ -1287,6 +1309,10 @@ impl Runtime {
                     self.exit_frame(host, false);
                     return false;
                 }
+                // A queued script may start after its window has changed layouts.
+                if frame.script().is_some() {
+                    frame.original_layout = host.current_layout_key().map(|key| (window, key));
+                }
             }
         }
         let owner = (
@@ -1365,7 +1391,28 @@ impl Runtime {
 
     fn execute_step(&mut self, host: &mut dyn ScriptHost, step: &ScriptStep) -> Exec {
         let file = self.script_file(host);
+        // A button step borrows its caller's locals, as in step_variables.
+        let (owner, locals) = match self.script_frame_index().map(|i| &self.stack[i]) {
+            Some(Frame {
+                file,
+                kind: FrameKind::Script { vars, .. },
+                ..
+            }) => (*file, vars),
+            _ => (file, &self.level0),
+        };
+        // The manual trials had no level-zero variables (F138). A button
+        // can leave some set, so keep creation defaults unavailable then.
+        let creation = step.id() == 7
+            && match self.stack.last().map(|f| &f.kind) {
+                Some(FrameKind::Script { .. }) => true,
+                Some(FrameKind::Step {
+                    manual_creation, ..
+                }) => *manual_creation && self.level0.is_empty(),
+                None => false,
+            };
+        host.record_step_scope(Some((owner, locals)), creation, step.id() == id::SET_FIELD);
         let exec = self.execute(host, step);
+        host.record_step_scope(None, false, false);
         if let Some(variables) = self.globals.get(&file) {
             host.file_variables_changed(file, variables);
         }
@@ -1593,6 +1640,7 @@ impl Runtime {
             kind,
             file,
             window,
+            original_layout: None,
             result: None,
             saved_allow_abort: self.allow_abort,
             saved_capture: self.capture,
@@ -2082,6 +2130,8 @@ mod host_error_tests {
         in_step: u32,
         begun: u32,
         asked: u32,
+        // Whether each step can supply creation defaults and its locals are empty.
+        scopes: Vec<(bool, bool)>,
     }
 
     impl CalcHost for Host {
@@ -2108,6 +2158,19 @@ mod host_error_tests {
     impl ScriptHost for Host {
         fn script(&mut self, _file: FileId, id: u64) -> Option<Arc<Script>> {
             self.scripts.iter().find(|s| s.id == id).cloned()
+        }
+        fn record_step_scope(
+            &mut self,
+            frame: Option<(FileId, &Variables)>,
+            creation: bool,
+            _setting_field: bool,
+        ) {
+            if let Some((_, locals)) = frame {
+                self.scopes.push((creation, locals.is_empty()));
+            }
+        }
+        fn pause(&mut self, _seconds: Option<f64>) -> HostResult<PauseEnd> {
+            Err(HostError::Pending)
         }
         fn before_step(&mut self) {
             self.begun += 1;
@@ -2153,6 +2216,49 @@ mod host_error_tests {
         Arc::new(script)
     }
 
+    #[test]
+    fn manual_new_record_keeps_button_and_paused_locals_out_of_defaults() {
+        let mut set = ScriptStep::new(141);
+        set.set_text(0, Some("$mark"));
+        set.set_calculation(1, Some(&calc("1")));
+        let mut host = Host {
+            calc: NullHost::new(Locale::en_us(), Date::from_ymd(2026, 1, 2).unwrap()),
+            scripts: vec![script(
+                1,
+                vec![set, ScriptStep::new(62), ScriptStep::new(7)],
+            )],
+            in_step: 0,
+            begun: 0,
+            asked: 0,
+            scopes: Vec::new(),
+        };
+        let mut runtime = Runtime::default();
+        runtime.perform_new_record(&mut host);
+        runtime.run(&mut host);
+        assert_eq!(host.scopes.pop(), Some((true, true)));
+        runtime.level0.set("$mark", 1, Value::text("button"));
+        runtime.perform_new_record(&mut host);
+        runtime.run(&mut host);
+        assert_eq!(host.scopes.pop(), Some((false, false)));
+        runtime
+            .perform_step(&mut host, ScriptStep::new(7), None)
+            .unwrap();
+        runtime.run(&mut host);
+        assert_eq!(host.scopes.pop(), Some((false, false)));
+
+        runtime.level0.clear();
+        runtime
+            .perform_script(&mut host, ScriptCall::new(0, 1))
+            .unwrap();
+        assert!(matches!(runtime.run(&mut host), RunState::Paused { .. }));
+        runtime.perform_new_record(&mut host);
+        assert!(matches!(runtime.run(&mut host), RunState::Paused { .. }));
+        assert_eq!(host.scopes.pop(), Some((false, false)));
+        runtime.resume();
+        runtime.run(&mut host);
+        assert_eq!(host.scopes.pop(), Some((true, false)));
+    }
+
     /// A run the host ends (`ScriptHost::take_step_error`) has no result
     /// (`Runtime::final_result`): not the one the Exit Script the host met
     /// its error in gave, at the top or in a subscript for its caller, and
@@ -2171,6 +2277,7 @@ mod host_error_tests {
                 in_step,
                 begun: 0,
                 asked: 0,
+                scopes: Vec::new(),
             };
             let mut runtime = Runtime::new(Options::new(crate::Client::Server));
             runtime

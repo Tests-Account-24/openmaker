@@ -2,6 +2,8 @@
 //! Record, editing and Delete Record. The server's commit reply carries no
 //! status, so every write is checked by reading the record back.
 
+pub(super) mod history;
+
 use super::*;
 use om_data::rules::{
     error, Entry, RecordEnvironment, RecordNumber, RecordPlan, Serial, WriteContext, WriteLayout,
@@ -333,19 +335,24 @@ pub(super) fn field_cells<'v>(
         .collect()
 }
 
-/// How the value index of `table`'s `field`, validated as unique or as an
-/// existing value, keys the text checked in it: its index language's form
-/// (query-program.md 7.2), which the record rules require to be one
-/// OpenMaker builds exactly.
+/// Index keys for unique or existing-value validation. The planner
+/// accepts Number only for the local serial case in auto-entry.md.
 pub(super) fn checked_keys(
     table: &Table,
     field: u64,
     file_language: Option<u32>,
-) -> Result<TextKeys, DataError> {
+) -> Result<IndexKeys, DataError> {
     table
         .field(field)
-        .and_then(|f| f.decoded_options())
-        .and_then(|o| om_data::rules::value_text_keys(o.index_language(), file_language))
+        .and_then(|f| match f.data_type {
+            om_hbam::DataType::Number => Some(IndexKeys::Typed(f.data_type, Default::default())),
+            om_hbam::DataType::Text => om_data::rules::value_text_keys(
+                f.decoded_options()?.index_language(),
+                file_language,
+            )
+            .map(IndexKeys::Text),
+            _ => None,
+        })
         .ok_or_else(|| {
             DataError::with_code(
                 om_data::found::code::UNSUPPORTED,
@@ -368,7 +375,7 @@ pub(super) enum IndexKeys {
 impl IndexKeys {
     /// The key `text` is looked up under, as the index holds it; for a
     /// typed source `None` when it is not one of the type's values
-    /// OpenMaker keys (empty, no digit, digits among other characters).
+    /// OpenMaker keys (for example, a Number without digits).
     fn key(self, text: &str) -> Option<Vec<u8>> {
         match self {
             IndexKeys::Text(keys) => keys.key(text),
@@ -382,8 +389,19 @@ impl IndexKeys {
         }
     }
 
+    /// A uniqueness check needs a real key even before a held row
+    /// reaches the index. Never treat an unreadable number as absent.
+    pub(super) fn unique_key(self, text: &str) -> Result<Vec<u8>, DataError> {
+        self.key(text).ok_or_else(|| {
+            DataError::with_code(
+                om_data::rules::error::UNAVAILABLE,
+                "The unique value has no supported index key.",
+            )
+        })
+    }
+
     /// The keys a stored value's repetitions `texts` have in the index.
-    fn stored(self, texts: &[String]) -> std::collections::BTreeSet<Vec<u8>> {
+    pub(super) fn stored(self, texts: &[String]) -> std::collections::BTreeSet<Vec<u8>> {
         match self {
             // Text keys do not depend on the file's date order.
             IndexKeys::Text(keys) => record_value_keys(
@@ -953,6 +971,15 @@ impl NativeProvider {
         let mut context = self.write_context(plan, origin.layout, origin.set)?;
         context.record_number = origin.record_number;
         context.assignments = origin.assignments;
+        context.assigned_history = origin.assigned_history;
+        if origin.creation == RecordCreation::NewRecord {
+            if let Some(scope) = &origin.commit_locals {
+                context.creation_defaults = plan.creation_defaults(scope)?;
+            }
+        }
+        if origin.creation != RecordCreation::NewRecord || plan.has_commit_history() {
+            context.commit_locals = origin.commit_locals;
+        }
         if origin.single_field_step && context.sequence == WriteSequence::Local {
             context.sequence = WriteSequence::SingleLocalFieldStep;
         }
@@ -1267,7 +1294,7 @@ impl NativeProvider {
                     field,
                     &text,
                     record,
-                    IndexKeys::Text(checked_keys(table, field, file_language)?),
+                    checked_keys(table, field, file_language)?,
                 )?
             {
                 return Err(plan.refusal(field, error::NOT_EXISTING));
@@ -1391,15 +1418,14 @@ impl NativeProvider {
         field: u64,
         texts: &[String],
         ignore: u64,
-        keys: TextKeys,
+        keys: IndexKeys,
     ) -> Result<bool, DataError> {
         // The keys as the index holds them (query-program.md 7.1, 7.2):
         // texts that differ only in case, or share a cut key, ask once.
         let asked = texts
             .iter()
-            .map(|text| keys.key(text))
-            .collect::<Option<BTreeSet<Vec<u8>>>>()
-            .ok_or_else(|| DataError::new("A validated field's index holds no keys."))?;
+            .map(|text| keys.unique_key(text))
+            .collect::<Result<BTreeSet<Vec<u8>>, _>>()?;
         let asked: Vec<Vec<u8>> = asked.into_iter().collect();
         let mut unanswered = Vec::new();
         for chunk in asked.chunks(EXISTS_KEYS) {
@@ -1412,14 +1438,7 @@ impl NativeProvider {
         if unanswered.is_empty() {
             return Ok(false);
         }
-        self.scan_index_keys(
-            table,
-            field,
-            &unanswered,
-            ignore,
-            IndexKeys::Text(keys),
-            None,
-        )
+        self.scan_index_keys(table, field, &unanswered, ignore, keys, None)
     }
 
     /// The host's op86 ExistsInIndex answer for `asked` in `field`'s value
@@ -1796,7 +1815,7 @@ impl NativeProvider {
             }
             match &expected {
                 Some(expected) => self.verify_record(table, record, expected, 0),
-                None => self.verify_cells(table, record, &values, 0),
+                None => self.verify_cells(table, record, &values, 0, &[]),
             }
         })()
         .map_err(|error| {
@@ -1817,7 +1836,13 @@ impl NativeProvider {
         self.require_open()?;
         let (table, plan) = self.record_plan(layout_id)?;
         let changes = Self::writable_values(&table, &plan, &values)?;
-        let context = self.write_context(&plan, Some(layout_id), CurrentSet::Account)?;
+        let mut context = self.write_context(&plan, Some(layout_id), CurrentSet::Account)?;
+        // A direct edit outside a script has no script variables. An
+        // implicit script commit cannot make that assumption.
+        if plan.has_commit_history() {
+            context.commit_locals =
+                Some(om_data::rules::WriteFileVariables::new(Default::default()));
+        }
         self.edit_table_record(&table, &plan, record_id, &changes, context)
     }
 
@@ -1880,7 +1905,7 @@ impl NativeProvider {
         // As the host served it just now: a record its view formula is not
         // true on arrived without its values (#670).
         self.require_viewable(table.id, &text_values(&stored))?;
-        let prepared = self.prepare_record(
+        let mut prepared = self.prepare_record(
             plan,
             (WriteMode::Update, entry, Written::Stored(record)),
             &text_values(&stored),
@@ -1930,7 +1955,7 @@ impl NativeProvider {
                 crate::related_lists::Holding::none(),
             ),
         )?;
-        let expected = (!checks_cells(entry))
+        let expected = (!checks_cells(entry) && prepared.history_styles.is_empty())
             .then(|| expected_values(table, &prepared.values))
             .transpose()?;
         let written = prepared.values.clone();
@@ -1946,7 +1971,7 @@ impl NativeProvider {
         );
         // The whole record with its new values and modification count; the
         // commit names the fields that changed (write-path.md 3.3, 3.4).
-        apply_values(&mut node, prepared.values);
+        let styled = history::apply(&mut node, &mut prepared)?;
         node.set_child(OwnedNode::leaf(key_bytes(MOD_COUNT), mod_count_value(next)));
         let changed = changed_fields(table, &prepared.changed_fields)
             .into_iter()
@@ -1961,7 +1986,7 @@ impl NativeProvider {
         self.commit_record(table.id, node, commit, txn)?;
         let verified = match &expected {
             Some(expected) => self.verify_record(table, record, expected, next),
-            None => self.verify_cells(table, record, &written, next),
+            None => self.verify_cells(table, record, &written, next, &styled),
         }?;
         self.release_members(table.id, replaced);
         Ok(verified)
@@ -2258,12 +2283,21 @@ impl NativeProvider {
         record: u64,
         values: &EncodedChanges,
         mod_count: u64,
+        styled: &[OwnedNode],
     ) -> Result<Record, DataError> {
         let node = self.read_record(table.id, record)?.ok_or_else(|| {
             DataError::new("The server did not keep the record. The write could not be verified.")
         })?;
         let stored = stored_record(record, &node);
         for (cell, value) in values {
+            if let Some(expected) = styled.iter().find(|n| n.segment == key_bytes(*cell)) {
+                if node.child(&expected.segment) != Some(expected) {
+                    return Err(DataError::new(
+                        "The stored history differs from the submitted styled value. Refresh before editing again.",
+                    ));
+                }
+                continue;
+            }
             let kept = stored.cells.get(cell).and_then(|c| c.text()?.ok());
             let sent = value
                 .as_ref()
@@ -2288,7 +2322,7 @@ impl NativeProvider {
         Ok(Record {
             id: i64::try_from(record)
                 .map_err(|_| DataError::new("Record ID exceeds the supported range."))?,
-            values: stored.values_for(table),
+            values: super::page_values(&stored, table),
         })
     }
 
@@ -2693,6 +2727,9 @@ pub(crate) struct Origin {
     pub single_field_step: bool,
     /// Ordered Set Field assignments from an ordinary local record draft.
     pub assignments: Option<om_data::ScriptAssignments>,
+    pub assigned_history: Option<om_data::rules::HistoryAssignment>,
+    /// The local script step creating or committing this record.
+    pub commit_locals: Option<om_data::rules::WriteFileVariables>,
 }
 
 /// Whose privilege set a write's formulas read as current

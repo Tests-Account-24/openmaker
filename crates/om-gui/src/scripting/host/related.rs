@@ -90,8 +90,18 @@ impl WorkerHost<'_> {
                     .collect()
             }
         };
+        // A portal between the parent and destination selects the current
+        // item. The parent still supplies the found set (script-runtime.md
+        // 13.24). Never substitute another line's item for an empty row.
+        let intermediate = self.s.file.window.state.portal.filter(|row| {
+            !request.match_found_set
+                && row.row > 0
+                && schema.path_through_portal(occurrence, row.occurrence, related)
+        });
         let row_record = if request.match_found_set {
             None
+        } else if let Some(row) = intermediate {
+            Some(self.item_through_row(row, related)?)
         } else {
             self.check_row_order(related)?;
             self.active_row_record(related)
@@ -122,10 +132,13 @@ impl WorkerHost<'_> {
         if ids.is_empty() {
             return Err(ErrorCode::RECORD_MISSING.into());
         }
-        let first = row_record
+        let selected = row_record
             .and_then(|r| i64::try_from(r).ok())
-            .filter(|r| ids.contains(r))
-            .unwrap_or(ids[0]);
+            .filter(|r| ids.contains(r));
+        if intermediate.is_some() && selected.is_none() {
+            return Err(HostError::Unsupported);
+        }
+        let first = selected.unwrap_or(ids[0]);
 
         // Evaluate geometry in the source's locale, before switching files.
         let name = request.window[0].as_ref().map(|v| self.text(v));

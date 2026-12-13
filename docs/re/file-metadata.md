@@ -119,6 +119,22 @@ key, not its big-endian reading (docs/scripting.md open item).
   members, keeps the rest]. A script folder keeps an empty step list (key
   `4`), so the flags, not the step list, tell it from a script. A layout
   separator has a table occurrence like a layout.
+- [O] A folder or end marker can have a layout definition with a nonzero
+  table occurrence. In a local copy in FileMaker Pro 26.1.1
+  ([#1495](https://github.com/OpenMaker-Dev/openmaker/issues/1495)),
+  37 folders (25 with flags `0x01`, 12 with `0x05`) and 36 of their 37
+  end markers (`0x02`) had such a definition. Counting every nonzero
+  occurrence gave 354 members. Excluding folders and their ends gave
+  281 layouts, including eight marked `0x08`. The scripts read
+  `Get ( LayoutCount )` and `ValueCount ( LayoutNames ( Get ( FileName ) ) )`
+  before and after Go to Related Record. Both counts were 281 in all
+  eight readings of each function. The two layouts numbered 84 and
+  106 by `Get ( LayoutNumber )` occupied positions 102 and 128 when
+  counting the folder entries with table occurrences. There were no
+  separators in this trial.
+  [I] Layout numbers follow the display order after dropping the two
+  kinds of folder member. [U] Numeric navigation, the position of a
+  separator and hosted files were not tested in this comparison.
 - A base table's comment is `[3, 16, 5, T, 03]` (text, `BaseTableComment`).
 - An auto-enter serial field's next value is `[T, 3, 5, F, 0c]` (text,
   `GetNextSerialValue`; schema-path.md 5.5).
@@ -621,7 +637,8 @@ fields are field ids of the occurrences' base tables. Operators
 
 A code above 6 fails the read (7 `kInvalidOp` and 8 `kBetweenOp` are
 in-memory only). A cartesian predicate still stores the two fields the
-dialog showed. All predicates of a relationship must hold (AND).
+dialog showed. The predicates are combined with AND when applied
+(section 4.3).
 `[3, fb, 1]` holds only the common catalog index keys (schema-path.md
 5.1); `[3, 11, 5, O, fb, <other O>]` and `[3, 11, 1, 08]` list
 relationships per occurrence (schema-path.md 5.3).
@@ -630,16 +647,29 @@ relationships per occurrence (schema-path.md 5.3).
 
 From a record of occurrence X to occurrence Y over relationship R:
 
-1. If X is R's left occurrence, a related record is one of Y's base table
-   where every predicate `X.left op Y.right` holds; if X is the right
-   occurrence, the predicates read `Y.left op X.right` (the stored left
-   field always belongs to the left occurrence) [I for the reverse
-   direction: the probe only travelled left to right].
-2. Values compare with the calculation comparison of the field types
-   (calc-values.md 6.2); an empty match value never matches, also for ≠
-   and the inequalities (a record with an empty N was in no inequality
-   result) [O]; a cartesian predicate relates every record (Claris; the
-   probe's results are consistent with it) [I].
+1. In the probe X was R's left occurrence. Related records in Y's base
+   table satisfied every predicate `X.left op Y.right`. [I] From the
+   right occurrence the predicates read `Y.left op X.right`. The stored
+   left field always belongs to the left occurrence.
+   [O] In a separate [two-key trial](auto-entry.md#calculations-over-related-fields)
+   the first equality joined ordinary Text fields. The second joined
+   an indexed stored Text calculation to a global Text field with a
+   constant (`0x00010004`). Reading the related Number gave the same
+   result for all three initial globals, even when the calculation
+   returned empty. With an indexed Text target the second equality
+   did restrict the results. On either side a single line could match.
+   [I] The first equality alone selects records for the global case
+   ([#1438](https://github.com/OpenMaker-Dev/openmaker/issues/1438)).
+   [U] The reverse direction, a global alone, other global options,
+   changing the global in an open file, sorted and indirect joins.
+   [I] For Text equality compare nonempty lines separated by CR, LF,
+   U+2028 or U+2029. A shared line suffices. The related record keeps
+   its place in the order below even when several lines match.
+2. Applied comparisons use the field types (calc-values.md 6.2).
+   [O] In the probe an empty match value never matched, even for ≠
+   and the inequalities. A record with an empty N was in no inequality
+   result. [I] A cartesian predicate relates every record (Claris,
+   consistent with the probe).
 3. Order: if the direction's sort bit is set (`0x40` from left, `0x80`
    from right), sort by the direction's sort spec with the rules of
    script-steps.md 11.1.3; otherwise creation order (record id) [O]. Over
@@ -1083,9 +1113,10 @@ the document preferences (section 3).
    the derived values of 2.4.
 3. Read `[2, 18]` for the default layout (only if `0x40`), the six file
    triggers and the OnWindowTransaction field name (section 3).
-4. Relationships: predicates `left op right`, AND, empty never matches
-   (cartesian excepted), order by the direction's sort spec when its bit is
-   set, else creation order (section 4).
+4. Relationships combine the applicable predicates with AND. See
+   section 4.3 for empty keys, cartesian joins and the measured exception
+   for a related global. Use the direction's sort spec when its bit is
+   set, else creation order.
 5. Summaries: the 30-byte definition and the rules of 5.3; the break field
    comes from the additional field and only acts when the found set is
    sorted by it.

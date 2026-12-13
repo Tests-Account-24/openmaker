@@ -264,6 +264,7 @@ fn related_read_only_rights_do_not_inherit_roots_edit_permission() {
         prepared: None,
         single_field_step: false,
         assignments: None,
+        assigned_history: None,
     };
     let denied = root.write_record(&write).unwrap_err();
     assert_eq!(

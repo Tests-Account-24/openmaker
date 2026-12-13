@@ -1898,8 +1898,8 @@ impl OpenMakerApp {
                 .calcs
                 .schema()
                 .and_then(|schema| schema.authenticated_account.set_access.as_ref()),
-            record_create: self.w.record_capabilities.create && !self.w.document.pending,
-            record_delete: self.delete_enabled(),
+            records: self.browse_commands(),
+            partial: self.w.found_set.is_some_and(|set| set.found < set.total),
             // Held edits wait for Keep or Discard My Changes, which
             // refuses every other command until then.
             revert_record: input
@@ -2312,9 +2312,7 @@ impl OpenMakerApp {
                             tool: self.w.tool,
                             inspector: self.w.inspector,
                             objects: self.w.objects,
-                            record_create: self.w.record_capabilities.create
-                                && !self.w.document.pending,
-                            record_delete: self.delete_enabled(),
+                            records: self.browse_commands(),
                             save_records: &save_records,
                             print: self.prints() && self.full_menus(),
                             usable: self.bars_usable(),
@@ -4683,6 +4681,14 @@ impl OpenMakerApp {
         )
     }
 
+    fn browse_commands(&self) -> om_data::scripts::BrowseCommands {
+        om_data::scripts::BrowseCommands {
+            paused: self.script_paused(),
+            create: self.w.record_capabilities.create && !self.w.document.pending,
+            delete: self.delete_enabled(),
+        }
+    }
+
     fn full_menus(&self) -> bool {
         self.menu_commands() == om_data::host::privilege_set::MenuCommands::All
     }
@@ -4876,6 +4882,20 @@ impl OpenMakerApp {
             }
             action => action,
         };
+        // A deferred menu command may already have run field-exit triggers.
+        // Stop it or a shortcut before a save or its commit triggers.
+        if self.w.mode == Mode::Browse && self.script_paused() {
+            let step = match &action {
+                Action::NewRecord => Some(steps::NEW_RECORD),
+                Action::DuplicateRecord => Some(steps::DUPLICATE_RECORD),
+                Action::DeleteRecord => Some(steps::DELETE_RECORD),
+                Action::Step(id, _) => Some(*id),
+                _ => None,
+            };
+            if step.is_some_and(|id| !self.browse_commands().allows(id)) {
+                return;
+            }
+        }
         if self.close_has_unsaved_layouts(&action) {
             self.error = Some(LAYOUT_UNSAVED.into());
             // A new close request must not turn an earlier deferred file

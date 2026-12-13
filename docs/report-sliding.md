@@ -74,13 +74,16 @@ summary) is laid out on its own:
   repetitions can keep a saved 1 pt overlap. They must have the same left
   and right edges and cell count. The upper row must slide up based on
   all objects above and resize its part. The lower one can do the same
-  or stay fixed if it still fits in the shortened part. No other object
-  in the part may have its top or bottom on or within the shared strip,
-  even in another column. If the upper row collapses, a sliding lower
-  row stops at its top. The overlap never grows.
+  or stay fixed. No other object in the part may have its top or bottom
+  on or within the shared strip, even in another column. If the upper
+  row collapses, a sliding lower row stops at its top. The overlap never
+  grows.
 - **Parts shrink.** A body, sub-summary or grand-summary part shrinks by the
   least that its lowest *resize enclosing part* objects rose. The gap below
-  them stays.
+  them stays. For the overlapping rows above, a fixed lower row keeps
+  the part at its saved height when the upper row is one of the lowest
+  resizing objects. This holds even when every upper cell is empty.
+  An unrelated object that would be cut off still stops the report.
 - **Sliding left** closes up a line the same way across, from Claris's
   description ("Reduce the width of the selected fields to the minimum
   needed for their data", the selected objects shifting left by "the amount
@@ -139,8 +142,12 @@ file is staged or job spooled. Preview shows the reason instead of a page.
   right-aligned. That right edge cannot fit by widening the field.
 - An object that slides up or left in a part with an object hidden when
   printing, one beyond the printable width or a label or field omitted
-  below a portal's first row. Whether FileMaker lets it slide into the
-  space of what is left out is unmeasured.
+  below a portal's first row. The [exception for fixed fields above
+  the first sliding object](portable-pdf.md#wide-layouts) applies only
+  beyond the printable width. With Hide when printing set on any object,
+  OpenMaker still refuses sliding in that part. Whether FileMaker lets
+  an object slide into the space of the other omitted objects is
+  unmeasured.
 - A part with both a hide condition and sliding, with one exception.
   A body or trailing grand summary may have fixed objects hidden by a
   condition if only labels or lines slide. They must slide up without
@@ -206,19 +213,30 @@ file is staged or job spooled. Preview shows the reason instead of a page.
   merge-field line collapse and part page breaks are not implemented.
 
 Native observations cover the caption and stationary summary above.
+FileMaker Pro kept the same row spacing in two exports of a
+[wide report](re/layout-model.md#58-printing-and-sliding) with fixed
+fields beyond the printable width.
 FileMaker PDF trials showed that enabling a different font size in a
 conditional format can move the next object
 ([layout-model.md 6.7](re/layout-model.md#67-cascade-how-local-overrides-combine-with-theme-styles)).
 Exact heights and the evaluation order in Pro remain unverified.
 FileMaker Pro printed a horizontal row of repetitions at a common height
 and recovered the space above it ([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)).
+Increasing one repetition's point size with a conditional format moved
+the following row down. OpenMaker measures each cell in its active
+style. Unequal line counts have not been compared with FileMaker.
+
 With a 1 pt overlap, touching edges and a 1 pt gap, a sliding row
 followed a 12 pt high row at distances of 11, 12 and 13 pt. The empty
 upper row collapsed and the lower row stopped at the upper row's top.
-These measurements established label spacing. Part heights were not
-measured. OpenMaker infers that the tallest cell sets the row height
-and that only the lower of two resizing rows determines how much space
-the pair gives up at the bottom of the part.
+The PDF clips showed that one or six pairs with fixed lower rows kept
+the full body height. With one empty upper row and both rows sliding
+and resizing, the body shrank from 553 to 71 pt. OpenMaker infers that
+the tallest cell sets the row height and that the lower row determines
+how much space the pair gives up at the bottom of the part. Applying
+this to summaries, other body flags or parts with unrelated resizing
+objects is inferred. A lower row that slides without resizing the part
+still refuses at a 1 pt overlap.
 
 Other cell counts, longer stacks, the "nearest objects" reading of
 *All objects above* and *Only objects directly above*, the general

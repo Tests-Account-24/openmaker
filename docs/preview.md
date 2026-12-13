@@ -3,8 +3,10 @@
 Preview displays the found set as physical pages for the same ordinary,
 one-column body reports supported by [portable PDF](portable-pdf.md), including
 [title, grand-summary and sorted sub-summary parts](report-sections.md).
-Form, List and Table have the same printed page plan. Headers and footers repeat;
-a whole body moves to the next page when it will not fit. Navigation parts and
+Form, List and Table have the same printed page plan. Headers and footers
+repeat. A body normally moves intact to the next page. A single
+[fixed body](report-sections.md#fixed-body-continuation) can span two
+pages, both showing the same record. Navigation parts and
 field placeholders do not print. Layout orientation, the printer's margins
 (see [list pages](#starter-list-pages-compared-with-filemaker)), root stacking,
 text wrapping, field calculations, merge fields and display formatting use the
@@ -61,7 +63,9 @@ Records as PDF and Print refuse merge variables,
 ([layout symbols](portable-pdf.md)).
 
 The portable PDF refusal contract also applies to Preview: bodyless reports,
-unsupported sub-summary sorts/breaks, advanced part options, the sliding [report sliding](report-sliding.md) refuses, split parts,
+unsupported sub-summary sorts/breaks, advanced part options,
+[unsupported sliding](report-sliding.md), split parts outside the
+[fixed body case](report-sections.md#fixed-body-continuation),
 layouts set to print in columns, responsive layouts, filtered or sliding portals, sorts outside the [supported portal orders](portable-pdf.md#portals), slide controls, objects inside any container but a group, a portal or a tab control's front panel,
 dynamic pictures, the button icons portable-pdf.md lists, unsupported text/styles and overflow remain
 unavailable, except a field's text, which shows cut at the field
@@ -78,6 +82,7 @@ remain unavailable.
 objects per record. Preview waits for data the condition needs and refuses
 the page if it cannot determine visibility.
 Conditional formatting on text, fields and buttons shows record by record
+and, for a repeating field, cell by cell
 ([conditional formatting](portable-pdf.md#conditional-formatting)). Static PNG/JPEG/GIF/BMP/TIFF/WebP/SVG layout pictures and container fields are shown from the same decoded scene
 as PDF and Print ([static layout pictures](portable-pdf.md#static-layout-pictures),
 [container fields](portable-pdf.md#container-fields)), including the clockwise turn of a centered, proportionally fitted container picture.

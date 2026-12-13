@@ -157,6 +157,9 @@ the original typed text in these cases.
 | Time | `13:30` | `13:30` |
 | Timestamp | `1/2/26 13:30` | `1/2/2026 13:30` |
 
+For the separate measurement of Set Field by Name with padded dates and
+a two-digit year, see [Script locals at New Record](auto-entry.md#script-locals-at-new-record).
+
 Date entries `1/2/2003 13:00`, `abc`, `2/30/2003` and `13:30` were
 refused on field exit, as were Time `abc` and Timestamp `1/2/2026` or
 `13:30` alone. All offered **Revert Field** and **OK**. The exact alert

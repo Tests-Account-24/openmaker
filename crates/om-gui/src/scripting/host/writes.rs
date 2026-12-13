@@ -41,14 +41,23 @@ pub(crate) fn cell_of(field: u64, repetition: u32) -> u64 {
     }
 }
 
+/// Both Set Field steps apply local Date rules immediately. Only the
+/// direct step can request ordered GetField entry and related creation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Assignment {
+    SetField,
+    SetFieldByName,
+    Other,
+}
+
 impl WorkerHost<'_> {
     pub(super) fn assign_script_field(
         &mut self,
         field: FieldRef,
         value: &Value,
-        direct_set_field: bool,
+        assignment: Assignment,
     ) -> HostResult {
-        self.write_field(field, value, direct_set_field)?;
+        self.write_field(field, value, assignment)?;
         // A step's value is no longer being typed (6.3 O2).
         if let Ok(name) = self.field_name(field) {
             let state = &mut self.s.file.window.state;
@@ -85,9 +94,9 @@ impl WorkerHost<'_> {
         &mut self,
         field: FieldRef,
         value: &Value,
-        direct_set_field: bool,
+        assignment: Assignment,
     ) -> HostResult {
-        self.write_field_to(field, value, direct_set_field, None)
+        self.write_field_to(field, value, assignment, None)
     }
 
     /// Insert [Select] can replace text in a resolved related row. The
@@ -97,16 +106,17 @@ impl WorkerHost<'_> {
         if matches!(target, Target::Create) {
             return Err(HostError::Unsupported);
         }
-        self.write_field_to(field, value, false, Some(target))
+        self.write_field_to(field, value, Assignment::Other, Some(target))
     }
 
     fn write_field_to(
         &mut self,
         field: FieldRef,
         value: &Value,
-        direct_set_field: bool,
+        assignment: Assignment,
         target: Option<Target>,
     ) -> HostResult {
+        let direct_set_field = assignment == Assignment::SetField;
         let Some(mut schema) = self.schema().cloned() else {
             // Without a calculation schema only the layout's own fields
             // are known, by name.
@@ -197,7 +207,10 @@ impl WorkerHost<'_> {
         }
         let cell = cell_of(def.id, repetition);
         if !cfg!(any(target_os = "ios", target_os = "android"))
-            && direct_set_field
+            && matches!(
+                assignment,
+                Assignment::SetField | Assignment::SetFieldByName
+            )
             && Some(field.occurrence) == self.s.file.occurrence
             && def.value_type == om_data::calc::ValueType::Date
             && !schema.locale_unreadable
@@ -211,6 +224,13 @@ impl WorkerHost<'_> {
                     .map_err(data_error)?
             {
                 text = clamped;
+            }
+        }
+        if def.value_type == om_data::calc::ValueType::Timestamp {
+            if let Some(dated) =
+                om_data::rules::scripted_timestamp(&schema, table, &text).map_err(data_error)?
+            {
+                text = dated;
             }
         }
         if !text.is_empty() {
@@ -231,12 +251,14 @@ impl WorkerHost<'_> {
         if related {
             return self.set_related(field.occurrence, table, cell, text, direct_set_field);
         }
-        let (ordered, force_edit) =
-            if direct_set_field && Some(field.occurrence) == self.s.file.occurrence {
-                self.p().ordered_script_entry(table, cell)
-            } else {
-                (false, false)
-            };
+        let (ordered, force_edit) = if assignment != Assignment::Other
+            && Some(field.occurrence) == self.s.file.occurrence
+        {
+            self.p()
+                .ordered_script_entry(table, cell, assignment == Assignment::SetFieldByName)
+        } else {
+            (false, false)
+        };
         let state = &self.s.file.window.state;
         // A typed or self-related draft value could be read by Set Field
         // before a later script step overwrites it in the current row.
@@ -259,10 +281,52 @@ impl WorkerHost<'_> {
                 })
             });
         let name = (repetition == 1).then_some(def.name.as_str());
+        // A styled history can replace itself during Set Field and again
+        // at Commit. Keep the first result with this record's draft.
+        let scope = self
+            .commit_scope
+            .as_ref()
+            .filter(|scope| {
+                scope.file == self.s.file.id
+                    && direct_set_field
+                    && Some(field.occurrence) == self.s.file.occurrence
+                    && def.auto_enter.is_some()
+                    && matches!(value, Value::Text(t) if !t.is_plain())
+                    && !state.uncommitted.new
+                    && state.uncommitted.related.is_empty()
+                    && self.s.file.transaction.is_none()
+            })
+            .map(|scope| scope.locals.clone());
         let (window, provider) = self.wp();
+        let assigned = match (scope, window.state.record) {
+            (Some(locals), Some(record)) => provider
+                .assign_history(
+                    table,
+                    record,
+                    cell,
+                    &window.state.uncommitted.cells,
+                    value,
+                    &locals,
+                )
+                .map_err(data_error)?,
+            _ => None,
+        };
+        if let Some(assignment) = &assigned {
+            text = assignment.text().to_owned();
+        }
         window
-            .set_cell(provider, name, cell, text, (ordered, force_edit && ordered))
-            .map_err(data_error)
+            .set_cell(
+                provider,
+                name,
+                cell,
+                text,
+                (ordered, force_edit && ordered || assigned.is_some()),
+            )
+            .map_err(data_error)?;
+        if assigned.is_some() {
+            window.state.uncommitted.assigned_history = assigned;
+        }
+        Ok(())
     }
 
     /// Write `text` into field `name` of the layout's table (the insert,
@@ -275,7 +339,7 @@ impl WorkerHost<'_> {
         let Some(field) = self.own_field(name) else {
             return self.set_named(name, text);
         };
-        self.write_field(field, &Value::text(text), false)
+        self.write_field(field, &Value::text(text), Assignment::Other)
     }
 
     /// The layout's field named `name` as a step's target.

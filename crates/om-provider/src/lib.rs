@@ -2186,14 +2186,25 @@ impl NativeProvider {
             .table(table)
             .and_then(|table| table.field(field))
             .and_then(om_hbam::Field::decoded_options);
-        let value = om_data::rules::global_text_assignment(
-            definition,
-            options.as_ref(),
-            &schema.locale,
-            local,
+        let date = om_data::rules::global_date_assignment(
+            &schema,
+            table,
+            field,
+            local && options.as_ref().is_some_and(|o| o.max_repetitions == 1),
             text,
-        )?
-        .unwrap_or_else(|| text.to_owned());
+            || om_data::host::session::today(local_utc_offset()),
+        )?;
+        let value = match date {
+            Some(date) => date,
+            None => om_data::rules::global_text_assignment(
+                definition,
+                options.as_ref(),
+                &schema.locale,
+                local,
+                text,
+            )?
+            .unwrap_or_else(|| text.to_owned()),
+        };
         let mut changes = om_data::GlobalChanges::new();
         if repetition == 1 {
             let outputs = self
@@ -2317,6 +2328,19 @@ impl NativeProvider {
         let cell = om_data::rules::cell_of(field, repetition)
             .ok_or_else(|| DataError::with_code(201, "The repetition is out of range."))?;
         let text = self.check_typed_entry(table, cell, text)?;
+        let text = if text.is_empty() && self.plans_local_record_positions() {
+            om_data::rules::global_date_assignment(
+                &schema,
+                table,
+                field,
+                options.as_ref().is_some_and(|o| o.max_repetitions == 1),
+                &text,
+                || om_data::host::session::today(local_utc_offset()),
+            )?
+            .unwrap_or(text)
+        } else {
+            text
+        };
         let required = options
             .filter(|options| options.validation_not_empty())
             .map(|options| options.max_repetitions.max(1));
@@ -4368,7 +4392,9 @@ impl DataProvider for NativeProvider {
                     prepared: None,
                     creation: om_data::RecordCreation::Other,
                     single_field_step: false,
+                    commit_locals: None,
                     assignments: None,
+                    assigned_history: None,
                 },
             )?;
             if let Ok(record) = u64::try_from(id) {
@@ -4448,6 +4474,15 @@ impl DataProvider for NativeProvider {
         &mut self,
         write: &om_data::ScriptWrite,
         creation: om_data::RecordCreation,
+    ) -> Result<Record, DataError> {
+        self.write_record_in_scope(write, creation, None)
+    }
+
+    fn write_record_in_scope(
+        &mut self,
+        write: &om_data::ScriptWrite,
+        creation: om_data::RecordCreation,
+        locals: Option<om_data::rules::WriteFileVariables>,
     ) -> Result<Record, DataError> {
         self.refuse_while_unsettled()?;
         self.require_writable()?;
@@ -4549,7 +4584,9 @@ impl DataProvider for NativeProvider {
                         prepared,
                         creation: om_data::RecordCreation::Other,
                         single_field_step: false,
+                        commit_locals: None,
                         assignments: None,
+                        assigned_history: None,
                     },
                 )?;
                 owner.script_table_record(
@@ -4591,6 +4628,20 @@ impl DataProvider for NativeProvider {
                     om_data::RecordCreation::Other
                 },
                 single_field_step: write.single_field_step && write.table.is_none(),
+                commit_locals: locals.filter(|_| {
+                    write.table.is_none()
+                        && (write.record.is_some()
+                            || creation == om_data::RecordCreation::NewRecord)
+                        && self.plans_local_record_positions()
+                        && self.transaction_kind() != Some(transaction::TransactionKind::Script)
+                }),
+                assigned_history: write.assigned_history.clone().filter(|a| {
+                    write.table.is_none()
+                        && write.typed.is_empty()
+                        && write.record.is_some_and(|id| a.belongs_to(table, id))
+                        && self.plans_local_record_positions()
+                        && self.transaction_kind() != Some(transaction::TransactionKind::Script)
+                }),
                 assignments: write
                     .assignments
                     .clone()
@@ -4632,21 +4683,54 @@ impl DataProvider for NativeProvider {
         self.check_script_entry(table, cell, text)
     }
 
-    fn ordered_script_entry(&mut self, table: u64, cell: u64) -> (bool, bool) {
+    fn assign_history(
+        &mut self,
+        table: u64,
+        record: i64,
+        field: u64,
+        changes: &BTreeMap<u64, Option<String>>,
+        value: &om_data::calc::Value,
+        locals: &om_data::rules::WriteFileVariables,
+    ) -> Result<Option<om_data::rules::HistoryAssignment>, DataError> {
+        if !self.plans_local_record_positions()
+            || self.external.route(table).is_some()
+            || self.transaction_kind() == Some(transaction::TransactionKind::Script)
+        {
+            return Ok(None);
+        }
+        let plan = self.entry_plan(table)?;
+        if !plan.is_history_field(field) {
+            return Ok(None);
+        }
+        let id = u64::try_from(record)
+            .map_err(|_| DataError::with_code(101, "Invalid history record."))?;
+        let node = self
+            .read_record(table, id)?
+            .ok_or_else(|| DataError::with_code(101, "Missing history record."))?;
+        let stored = records::text_values(&records::stored_record(id, &node));
+        let mut context = self.write_context(&plan, None, records::CurrentSet::Account)?;
+        context.commit_locals = Some(locals.clone());
+        let environment = self.rule_environment(table, &plan, context)?;
+        plan.assign_history(record, field, &stored, changes, value, &environment)
+    }
+
+    fn ordered_script_entry(&mut self, table: u64, cell: u64, by_name: bool) -> (bool, bool) {
         if !self.plans_local_record_positions()
             || self.transaction_kind() == Some(transaction::TransactionKind::Script)
             || !self.catalog.table(table).is_some_and(|table| {
                 table.fields.iter().any(|field| {
-                    field
-                        .decoded_options()
-                        .is_some_and(|options| matches!(options.options, 0x0000_0028 | 0x0000_00a8))
+                    field.decoded_options().is_some_and(|options| {
+                        matches!(options.options, 0x0000_0028 | 0x0000_00a8)
+                            || field.data_type == om_hbam::DataType::Date && options.options == 0x88
+                    })
                 })
             })
         {
             return (false, false);
         }
-        self.entry_plan(table)
-            .map_or((false, false), |plan| plan.ordered_script_entry(cell))
+        self.entry_plan(table).map_or((false, false), |plan| {
+            plan.ordered_script_entry(cell, by_name)
+        })
     }
 
     fn check_related_entry(&mut self, table: u64, cell: u64) -> Result<(), DataError> {
@@ -5949,44 +6033,7 @@ impl DataProvider for NativeProvider {
 
     fn layouts(&mut self) -> Result<Vec<LayoutInfo>, DataError> {
         self.require_open()?;
-        // In the catalog's display order `[4, 1, 03]`, as FileMaker lists
-        // them (Get ( LayoutNumber ), the layout menu).
-        let order = download_tree(&self.layout_downloads)
-            .ok()
-            .and_then(|tree| om_data::meta::display_order(&tree, &[om_data::meta::LAYOUTS]))
-            .unwrap_or_default();
-        let mut layouts: Vec<&om_hbam::Layout> = self.catalog.layouts.iter().collect();
-        layouts.sort_by_key(|l| {
-            (
-                order.iter().position(|o| *o == l.id).unwrap_or(usize::MAX),
-                l.id,
-            )
-        });
-        layouts
-            .into_iter()
-            .filter_map(|raw| {
-                let decoded = match om_layout::Layout::decode(raw) {
-                    Ok(layout) => layout,
-                    Err(e) => return Some(Err(failure("decode server layout", e))),
-                };
-                // Catalog folders and separators have no table context.
-                if decoded.def.as_ref().map_or(0, |d| d.table_alias_key) == 0 {
-                    return None;
-                }
-                Some(
-                    u32::try_from(raw.id)
-                        .map(|id| LayoutInfo {
-                            id,
-                            name: raw.name.clone(),
-                        })
-                        .map_err(|_| {
-                            DataError::new(
-                                "The server returned a layout id outside the supported range.",
-                            )
-                        }),
-                )
-            })
-            .collect()
+        numbered_layouts(&download_tree(&self.layout_downloads)?, &self.catalog)
     }
 
     /// The layout menu, without the layouts the account may not see.
@@ -6905,23 +6952,55 @@ fn part_kind(kind: om_layout::PartKind) -> &'static str {
     }
 }
 
+fn ordered_layouts<'a>(tree: &KeyTree<'_>, catalog: &'a Catalog) -> Vec<&'a om_hbam::Layout> {
+    let order = om_data::meta::display_order(tree, &[om_data::meta::LAYOUTS]).unwrap_or_default();
+    let mut layouts: Vec<&om_hbam::Layout> = catalog.layouts.iter().collect();
+    layouts.sort_by_key(|l| {
+        (
+            order.iter().position(|o| *o == l.id).unwrap_or(usize::MAX),
+            l.id,
+        )
+    });
+    layouts
+}
+
+/// Script positions follow catalog display order (file-metadata.md 1.1).
+fn numbered_layouts(tree: &KeyTree<'_>, catalog: &Catalog) -> Result<Vec<LayoutInfo>, DataError> {
+    ordered_layouts(tree, catalog)
+        .into_iter()
+        // Folder delimiters can have table occurrences too. Hidden
+        // layouts and separators still take positions in the list.
+        .filter(|raw| om_data::meta::layout_flags(tree, raw.id) & (1 | 2) == 0)
+        .filter_map(|raw| {
+            let decoded = match om_layout::Layout::decode(raw) {
+                Ok(layout) => layout,
+                Err(e) => return Some(Err(failure("decode server layout", e))),
+            };
+            if decoded.def.as_ref().map_or(0, |d| d.table_alias_key) == 0 {
+                return None;
+            }
+            Some(
+                u32::try_from(raw.id)
+                    .map(|id| LayoutInfo {
+                        id,
+                        name: raw.name.clone(),
+                    })
+                    .map_err(|_| {
+                        DataError::new(
+                            "The server returned a layout id outside the supported range.",
+                        )
+                    }),
+            )
+        })
+        .collect()
+}
+
 /// Preserve every display-order member; only the GUI interprets menu visibility.
 fn layout_menu_from_tree(
     tree: &om_hbam::KeyTree<'_>,
     catalog: &om_hbam::Catalog,
 ) -> Result<Vec<om_data::LayoutMenuEntry>, DataError> {
-    let order = om_data::meta::display_order(tree, &[om_data::meta::LAYOUTS]).unwrap_or_default();
-    let mut layouts: Vec<_> = catalog.layouts.iter().collect();
-    layouts.sort_by_key(|l| {
-        (
-            order
-                .iter()
-                .position(|id| *id == l.id)
-                .unwrap_or(usize::MAX),
-            l.id,
-        )
-    });
-    layouts
+    ordered_layouts(tree, catalog)
         .into_iter()
         .map(|l| {
             Ok(om_data::LayoutMenuEntry {
@@ -7452,7 +7531,11 @@ mod layout_menu_tests {
             .zip(flags)
             .enumerate()
             .map(|(i, (name, flags))| {
-                let mut leaves = vec![OwnedNode::leaf([0x10], om_scsu::encode_scsu(name))];
+                // Even a folder or end marker can carry a table occurrence.
+                let mut leaves = vec![
+                    OwnedNode::leaf([2], vec![0x10, 1]),
+                    OwnedNode::leaf([0x10], om_scsu::encode_scsu(name)),
+                ];
                 if i != 4 {
                     leaves.push(OwnedNode::leaf([0xf0], flags.to_be_bytes().to_vec()));
                 }
@@ -7499,6 +7582,14 @@ mod layout_menu_tests {
             [(3, 0x0d), (1, 0), (5, 0x10), (2, 0x1_0000_0008), (4, 2)]
         );
         assert_eq!(menu[0].name, "Folder");
+        assert_eq!(
+            numbered_layouts(&tree, &catalog)
+                .unwrap()
+                .iter()
+                .map(|l| l.id)
+                .collect::<Vec<_>>(),
+            [1, 5, 2]
+        );
         let schema = om_data::rules::schema::calc_schema(&tree, &catalog, "Synthetic");
         // LayoutNames includes hidden layouts and separators, excluding only
         // folder delimiters; menu presentation must not alter this list.

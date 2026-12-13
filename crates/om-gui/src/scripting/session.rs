@@ -1662,6 +1662,13 @@ fn start_in(runtime: &mut Runtime, host: &mut WorkerHost<'_>, start: Start) -> R
         Start::Script { id } => runtime
             .perform_script(host, ScriptCall::new(file, id))
             .map_err(|code| code.to_string()),
+        Start::NewRecord { portal } => {
+            if let Some(row) = portal {
+                host.enter_clicked_row(row)?;
+            }
+            runtime.perform_new_record(host);
+            Ok(())
+        }
         Start::Button {
             step,
             formula,
