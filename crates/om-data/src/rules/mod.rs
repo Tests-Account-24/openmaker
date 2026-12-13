@@ -1496,6 +1496,38 @@ fn lookup_matches(
              value list of field values) are unsupported.",
         );
     }
+    // Pro distinguished 05, 5 and 5.0 against an indexed Text calculation
+    // (auto-entry.md, Lookups). The scan already compares NumberText by
+    // its original spelling against Text, as the value index does.
+    if let [predicate] = hop.predicates.as_slice() {
+        if local
+            && !hop.sorted()
+            && field.data_type == DataType::Text
+            && field.options.field_kind == 1
+            && field.options.options == LOOKUP
+            && field.options.validation_options == 0
+            && field.options.max_repetitions == 1
+            && !lookup.copy_empty
+            && lookup.fallback.is_none()
+            && copied.is_some_and(|def| def.class == FieldClass::Data && stored_text(def))
+            && fields.get(&predicate.left).is_some_and(|key| {
+                key.data_type == DataType::Number
+                    && key.options.field_kind == 1
+                    && key.options.options == 0x8
+                    && key.options.validation_options == 0
+                    && key.options.max_repetitions == 1
+                    && key.expression.is_some()
+            })
+            && to_table.fields.get(&predicate.right).is_some_and(|key| {
+                stored_text(key)
+                    && key.class == FieldClass::Calculation
+                    && key.options == 0x8000_0000
+                    && key.validation_options == 0
+            })
+        {
+            return Ok((vec![predicate.left], false));
+        }
+    }
     let mut matches = Vec::new();
     for predicate in &hop.predicates {
         // Plain Text and calculated Text stored in the row. An auto-entry
@@ -4201,8 +4233,8 @@ impl RecordPlan {
             .ok_or_else(crate::host::relationship_missing)?
             .id;
         let cx = Ctx::new(&self.schema.locale, crate::host::session::today(0));
-        // Each key as its field's type, so a number matches by its value
-        // (`5`, `5.0`), as a number index keys it (query-program.md 7.3).
+        // NumberText compares by value against Number (query-program.md
+        // 7.3) and keeps its spelling against Text (auto-entry.md, Lookups).
         let own = self.schema.table(self.table);
         let mut record = RecordValues::default();
         for (field, key) in matches.iter().zip(keys) {
@@ -12521,12 +12553,8 @@ mod tests {
         assert_eq!(imported.get(&2), Some(&Some("555".to_string())));
     }
 
-    /// A lookup through a sorted relationship copies the first related
-    /// record in the relationship's sort order (auto-entry.md, Lookups,
-    /// battery s42): sorted by `d` descending, the record made last;
-    /// ascending, the one made first. Sorted by an unstored calculation,
-    /// which `host::sort` orders as empty, or by text in Japanese, which it
-    /// orders otherwise than FileMaker in places, the table stays read-only.
+    /// A lookup follows the final auto-entered key, including the original
+    /// spelling of a Number compared to Text (auto-entry.md, Lookups).
     #[test]
     fn a_lookup_uses_the_auto_entered_key_when_it_changes() {
         use crate::host::{FieldDef, JoinOp, JoinPredicate, RelationshipDef};
@@ -12550,7 +12578,13 @@ mod tests {
             }],
         ));
         let mut directory = MemorySource::new();
-        for (id, key, label) in [(1, "A", "First"), (2, "B", "Second")] {
+        for (id, key, label) in [
+            (1, "A", "First"),
+            (2, "B", "Second"),
+            (3, "05", "Zero"),
+            (4, "5.0", "Dot"),
+            (5, "5", "Exact"),
+        ] {
             let mut values = RecordValues::default();
             values.set(1, 1, Value::text(key));
             values.set(2, 1, Value::text(label));
@@ -12562,13 +12596,13 @@ mod tests {
         names.add_field(0x8006, 1, "Field1");
         let mut compiler = om_formula::Context::new(&names);
         compiler.occurrence = Some(FROM);
-        let plan_for = |formula, options| {
+        let make_plan = |formula, options, key_type, local| {
             let table = Table {
                 id: 0x8006,
                 name: "Requests".into(),
                 fields: vec![
                     field(1, FieldKind::Normal, DataType::Text, 0, 0, 0),
-                    field(2, FieldKind::Normal, DataType::Text, 0, options, 0),
+                    field(2, FieldKind::Normal, key_type, 0, options, 0),
                     field(3, FieldKind::Normal, DataType::Text, 0, LOOKUP, 0),
                 ],
             };
@@ -12579,7 +12613,7 @@ mod tests {
                 from: FROM,
                 to: TO,
                 copied: 2,
-                copy_empty: true,
+                copy_empty: key_type == DataType::Text,
                 no_match: crate::field_options::NoMatch::DoNotCopy,
             }
             .encode()
@@ -12605,17 +12639,25 @@ mod tests {
                 tree.insert(&path, om_hbam::slot::ChunkKind::Leaf, Some(value))
                     .unwrap();
             }
-            RecordPlan::from_file_schema(&table, &tree, &file).unwrap()
+            if key_type == DataType::Number {
+                let mut mixed = file.clone();
+                let mut key = FieldDef::data(1, "Key", ValueType::Text);
+                key.class = crate::host::FieldClass::Calculation;
+                key.options = 0x8000_0000;
+                mixed.add_field(0x8007, key);
+                RecordPlan::from_desktop_file_schema(&table, &tree, &mixed, local)
+            } else {
+                RecordPlan::from_file_schema(&table, &tree, &file)
+            }
         };
+        let plan_for =
+            |formula, options| make_plan(formula, options, DataType::Text, false).unwrap();
 
-        let write = |plan: &RecordPlan, mode, existing: &[(u64, &str)], input: Option<&str>| {
-            let existing = existing
-                .iter()
-                .map(|(id, text)| (*id, (*text).into()))
-                .collect();
-            let changes = input
+        let write = |plan: &RecordPlan, mode, old: &[(u64, &str)], set: Option<(u64, &str)>| {
+            let existing = old.iter().map(|(id, text)| (*id, (*text).into())).collect();
+            let changes = set
                 .into_iter()
-                .map(|text| (1, Some(text.into())))
+                .map(|(id, text)| (id, Some(text.into())))
                 .collect();
             let mut environment = environment();
             let needs = Arc::new(RelatedNeeds::default());
@@ -12651,16 +12693,16 @@ mod tests {
 
         let replace = plan_for("Field1", 0x88);
         assert!(write(&replace, WriteMode::Create, &[], None).is_empty());
-        let entered = write(&replace, WriteMode::Update, &[], Some("A"));
+        let entered = write(&replace, WriteMode::Update, &[], Some((1, "A")));
         assert_eq!(entered.get(&2), Some(&Some("A".into())));
         assert_eq!(entered.get(&3), Some(&Some("First".into())));
 
         let existing = [(1, "A"), (2, "A"), (3, "Prior")];
-        let replaced = write(&replace, WriteMode::Update, &existing, Some("B"));
+        let replaced = write(&replace, WriteMode::Update, &existing, Some((1, "B")));
         assert_eq!(replaced.get(&2), Some(&Some("B".into())));
         assert_eq!(replaced.get(&3), Some(&Some("Second".into())));
         let keep = plan_for("Field1", 0x8);
-        let kept = write(&keep, WriteMode::Update, &existing, Some("B"));
+        let kept = write(&keep, WriteMode::Update, &existing, Some((1, "B")));
         assert_eq!(kept, BTreeMap::from([(1, Some("B".into()))]));
         for plan in [&replace, &keep] {
             assert_eq!(
@@ -12668,8 +12710,29 @@ mod tests {
                 Some(error::UNAVAILABLE)
             );
         }
+
+        // The Number's spelling selects the related Text calculation even
+        // when a scan sees all three numerically equal keys (#1424).
+        let mixed = |local| make_plan("5", 0x8, DataType::Number, local);
+        assert!(mixed(false)
+            .err()
+            .is_some_and(|e| e.message.contains("stored Text match fields")));
+        let plan = mixed(true).unwrap();
+        let created = write(&plan, WriteMode::Create, &[], None);
+        assert_eq!(created.get(&3), Some(&Some("Exact".into())));
+        let existing = [(2, "5"), (3, "Exact")];
+        for (key, label) in [("05", Some("Zero")), ("5.0", Some("Dot")), ("5.00", None)] {
+            let result = write(&plan, WriteMode::Update, &existing, Some((2, key)));
+            assert_eq!(result.get(&3).map(|v| v.as_deref()), label.map(Some));
+        }
     }
 
+    /// A lookup through a sorted relationship copies the first related
+    /// record in the relationship's sort order (auto-entry.md, Lookups,
+    /// battery s42): sorted by `d` descending, the record made last;
+    /// ascending, the one made first. Sorted by an unstored calculation,
+    /// which `host::sort` orders as empty, or by text in Japanese, which it
+    /// orders otherwise than FileMaker in places, the table stays read-only.
     #[test]
     fn sorted_lookups_copy_the_first_record_in_the_sort() {
         use crate::host::{FieldClass, FieldDef, JoinOp, JoinPredicate, RelationshipDef};
