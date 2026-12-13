@@ -2617,6 +2617,20 @@ impl RecordPlan {
                 // `0x80` (auto-entry.md, Index bits), cannot change a
                 // write and are not. A stored calculation's all are.
                 FieldKind::Calculation if options.options & UNSTORED != 0 => !LOOKUP,
+                // FileMaker keeps these results, including repetitions, in
+                // global storage (auto-entry.md, Record writes with global
+                // calculation fields). They never enter the record's row.
+                FieldKind::Calculation
+                    if global
+                        && options.validation_options == 0
+                        && (1..=255).contains(&options.max_repetitions)
+                        && matches!(
+                            field.data_type,
+                            DataType::Text | DataType::Number | DataType::Date
+                        ) =>
+                {
+                    GLOBAL | BOOKKEEPING_OPTIONS | ALWAYS_EVALUATE
+                }
                 // The measured local Number and Text conversions kept
                 // the replacement bit and followed the ordinary stored
                 // calculation rules (#1133).
@@ -14604,6 +14618,8 @@ mod tests {
         let mut table = table();
         let mut repeating = field(27, FieldKind::Normal, DataType::Text, 0, 0, 0);
         repeating.options[24..26].copy_from_slice(&3u16.to_be_bytes());
+        let mut dates = field(30, FieldKind::Calculation, DataType::Date, 0, 0xd_0000, 0);
+        dates.options[24..26].copy_from_slice(&42u16.to_be_bytes());
         table.fields.extend([
             // An unstored calculation is computed when read, never written,
             // whatever else its options carry: a stray `0x80`, as on one
@@ -14613,8 +14629,18 @@ mod tests {
             field(25, FieldKind::Normal, DataType::Text, 0, GLOBAL, 0),
             field(26, FieldKind::Summary, DataType::Number, 0, 0, 0),
             repeating,
+            dates,
+            field(31, FieldKind::Calculation, DataType::Number, 0, 0x1_0020, 0),
         ]);
-        let plan = plan_of(&table, &base_formulas(), &[]).unwrap();
+        let mut formulas = base_formulas();
+        formulas.push((
+            30,
+            5,
+            "Date ( 1 ; Get ( CalculationRepetitionNumber ) ; 2026 )",
+        ));
+        formulas.push((31, 5, "Length ( Field2 )"));
+        let plan = plan_of(&table, &formulas, &[]).unwrap();
+        plan_with(&table, &formulas, &[], Vec::new(), false).unwrap();
         // The repeating field takes entry, each repetition in its own cell
         // (#185); the global, summary and calculations don't.
         assert_eq!(
@@ -14643,7 +14669,7 @@ mod tests {
             .is_err());
         // A stored calculation is computed and written, and a lookup
         // writes its field: their bits are checked.
-        for options in [0x80, UNSTORED | LOOKUP] {
+        for options in [0x80, UNSTORED | LOOKUP, GLOBAL | LOOKUP] {
             let mut table = table.clone();
             table.fields.push(field(
                 29,
@@ -14653,7 +14679,7 @@ mod tests {
                 options,
                 0,
             ));
-            let Err(refused) = plan_of(&table, &base_formulas(), &[]) else {
+            let Err(refused) = plan_of(&table, &formulas, &[]) else {
                 panic!("a calculation with options {options:#x} planned");
             };
             assert!(
@@ -14661,6 +14687,11 @@ mod tests {
                 "{refused}"
             );
         }
+        // A stored calculation still cannot rely on a shared result.
+        formulas[0].2 = "GetAsText ( Field31 )";
+        assert!(plan_of(&table, &formulas, &[]).err().is_some_and(|e| e
+            .message
+            .contains("depends on unsupported non-text storage")));
     }
 
     #[test]

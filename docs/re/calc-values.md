@@ -1501,11 +1501,13 @@ templates).
   Repetitions above 255 and fields with multi-byte ids follow the same
   rule [I].
 - **Global values [O].** A table's global fields are stored once at
-  `[T, 08, F]` (repetitions as above [I]). Styled text, there and in
-  records, is a chunked value (`0` header, `1..n` pieces) beside a style
-  subtree `ff`; the client reads the pieces and drops the styles. A global
-  from another table in the same file is available without a matching
-  related record or a relationship. The value belongs to the session.
+  `[T, 08, F]`. The [global calculation trials](auto-entry.md#record-writes-with-global-calculation-fields)
+  confirmed the repetition keys above for Date and Text results through
+  repetition 42. Other global repetitions are inferred. Styled text in
+  globals and records is a chunked value (`0` header, `1..n` pieces) beside
+  a style subtree `ff`. The client reads the pieces and drops the styles.
+  A global from another table in the same file is available without a
+  matching related record or a relationship. The value belongs to the session.
   [Claris global-field documentation](https://help.claris.com/en/pro-help/content/global-fields.html).
 - **Summary definitions [O, I].** Field key `09`: byte 0 the kind (1 Total
   and 3 Count, the only kinds in the corpus), at offset 8 the summarized
