@@ -986,9 +986,9 @@ three replacing auto-entries reading the stamp as text, as a number and
 as text after `GetAsTimestamp` ([#1448](https://github.com/OpenMaker-Dev/openmaker/issues/1448)).
 On all eight, the initial text was the time alone and the explicit
 conversion included 1/1/0001. The script read the values before and
-after Set Field and after Commit Records. The closed cells agreed.
+after Set Field by Name and after Commit Records. The closed cells agreed.
 
-| Set Field before the first commit | Stamp and dependent text after commit | Number | After GetAsTimestamp |
+| Set Field by Name before the first commit | Stamp and dependent text after commit | Number | After GetAsTimestamp |
 |---|---|---|---|
 | Change unrelated text | 7:46:58 AM | 28018 | 1/1/0001 7:46:58 AM |
 | Clear SourceTime | 7:47:04 AM | 28024 | 1/1/0001 7:47:04 AM |
@@ -1020,8 +1020,9 @@ the action, after commit and in the closed file.
 [O] On the last record both the Text and Number clock fields kept
 63932760276324 after the clear and commit. SourceTime was absent on disk.
 
-[O] In a sixth file a script committed one new record, duplicated it
-and then duplicated the copy. All three records gave the same values
+[O] A sixth file had the same stamp, dependents and clock fields as
+the fifth. A script committed one new record, duplicated it and then
+duplicated the copy. All three records gave the same values
 before commit, after commit and on disk. The stamp and its Text
 dependent held `3:44:33 AM`, the numeric dependent held 13473 and the
 explicit conversion and replacing Timestamp held `1/1/0001 3:44:33 AM`.
