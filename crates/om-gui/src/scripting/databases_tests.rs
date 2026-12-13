@@ -217,7 +217,21 @@ impl Provider {
             );
         }
         if self.server.lock().unwrap().report_groups {
+            use om_data::host::{JoinOp, JoinPredicate, RelationshipDef};
             schema.add_field(5, FieldDef::data(10, "Region", ValueType::Text));
+            schema.add_table(7, "Offices");
+            schema.add_occurrence(7, "Offices", 7);
+            schema.add_field(7, FieldDef::data(10, "District", ValueType::Text));
+            schema.add_relationship(RelationshipDef::new(
+                7,
+                5,
+                7,
+                vec![JoinPredicate {
+                    op: JoinOp::Equal,
+                    left: 10,
+                    right: 10,
+                }],
+            ));
         }
         if self.server.lock().unwrap().report_slides {
             for (id, name) in [(11, "Street"), (12, "Suite"), (13, "Notes")] {
@@ -412,6 +426,9 @@ impl DataProvider for Provider {
     }
     fn calc_schema(&mut self) -> Result<Option<Arc<CalcSchema>>, DataError> {
         Ok(Some(self.schema()))
+    }
+    fn standard_menu_default(&mut self) -> Result<bool, DataError> {
+        Ok(self.file == "Root.fmp12")
     }
     /// A page setup saved in the file (`[2, 87]`), as an event with its
     /// bytes in hex; the file then stores it. Refused, as the provider
@@ -2330,6 +2347,26 @@ fn opening_a_peer_evaluates_its_trigger_parameter_in_the_peer_namespace() {
 }
 
 #[test]
+fn install_menu_set_resolves_the_file_default_without_accepting_custom_menus() {
+    let mut install = ScriptStep::new(142);
+    install.set_member_key(om_data::scripts::StoredKey::from_id(0));
+    let mut client = Client::new(vec![install.clone(), exit("Get ( LastError )")], vec![]);
+    client.run();
+    assert_eq!(client.result(), "0");
+
+    // A malformed member reference used to reach the host as though
+    // the step had no reference at all (standard menus).
+    for (key, change_default) in [([2, 1, 4], false), ([2, 2, 0], false), ([2, 1, 1], true)] {
+        install.reserved[..3].copy_from_slice(&key);
+        install.set_flag(om_data::scripts::flag::OPTION2, change_default);
+        let mut client = Client::new(vec![install.clone(), exit("1")], vec![]);
+        client.run();
+        assert_eq!(client.session.runtime.last_error().0, 3);
+        assert!(client.result().is_empty());
+    }
+}
+
+#[test]
 fn set_zoom_level_sets_and_clears_the_windows_zoom_lock() {
     for locked in [true, false] {
         let mut zoom = ScriptStep::new(97);
@@ -3029,10 +3066,10 @@ fn targeted_refresh_dispatch_resolves_names_active_fallback_and_repetition_defau
         vec![
             capture,
             refresh(167, Some("Named"), None),
-            refresh(167, Some("Named"), Some("1")),
+            refresh(167, Some("nAMED"), Some("1")),
             refresh(180, Some("Badge"), None),
             refresh(180, None, None),
-            refresh(167, Some("named"), None),
+            refresh(167, Some("Missing"), None),
             exit("Get ( LastError )"),
         ],
         vec![],
@@ -3073,14 +3110,15 @@ fn targeted_refresh_dispatch_resolves_names_active_fallback_and_repetition_defau
         },
         field_bindings: [(10, "Text".into())].into(),
     });
-    c.run_in(WindowState {
+    let window = WindowState {
         layout: Some(1),
         record: Some(1),
         object: Some(10),
         focus: Some("Text".into()),
         drafts: [("Text".into(), Some(String::new()))].into(),
         ..Default::default()
-    });
+    };
+    c.run_in(window.clone());
     assert_eq!(c.result(), "116");
     let updates: Vec<_> = c
         .events()
@@ -3120,6 +3158,45 @@ fn targeted_refresh_dispatch_resolves_names_active_fallback_and_repetition_defau
         .events
         .iter()
         .all(|e| e == "Root.fmp12:refresh:false:false"));
+    // A loop can test LastError after exhausting a list of object names.
+    // Even with capture off these misses neither prompt nor refresh the
+    // active field (which Refresh Portal without a name did above).
+    let mut missing = Client::new(
+        vec![
+            ScriptStep::new(86),
+            refresh(167, Some("Missing"), None),
+            var("$unknown", "Get ( LastError )"),
+            refresh(167, Some(""), Some("1")),
+            var("$empty", "Get ( LastError )"),
+            refresh(167, None, None),
+            exit(r#"$unknown & "/" & $empty & "/" & Get ( LastError )"#),
+        ],
+        vec![],
+    );
+    missing.server.lock().unwrap().refresh_render = c.server.lock().unwrap().refresh_render.clone();
+    let alerts = collect_alerts(&mut missing);
+    missing.run_in(window);
+    assert_eq!(missing.result(), "116/116/116");
+    assert!(alerts.join().unwrap().is_empty());
+    assert_eq!(missing.session.s.file.window.state.object, Some(10));
+    assert!(missing.server.lock().unwrap().events.is_empty());
+
+    // A missing layout also returns 116, but still needs an alert.
+    let mut unavailable = Client::new(
+        vec![
+            ScriptStep::new(86),
+            refresh(167, Some("Named"), None),
+            exit("Get ( LastError )"),
+        ],
+        vec![],
+    );
+    let alerts = collect_alerts(&mut unavailable);
+    unavailable.run_in(WindowState::default());
+    assert_eq!(unavailable.result(), "116");
+    let alerts = alerts.join().unwrap();
+    assert_eq!(alerts.len(), 1);
+    assert!(alerts[0].1.contains("current layout"));
+
     // A later script calculation must not read the worker's pre-refresh row,
     // even though the GUI retains its page and the user's cleared draft.
     use om_data::runtime::{ScriptHost, Windows};
