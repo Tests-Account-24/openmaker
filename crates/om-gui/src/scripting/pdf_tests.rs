@@ -1193,6 +1193,53 @@ pub(super) fn text_origins(pdf: &str, pages: usize, expected: &str) -> Vec<(usiz
 }
 
 #[test]
+fn report_cells_keep_the_starting_repetition_and_blank_slots() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("cells.pdf");
+    let mut report = document();
+    let mut row = field(3, 14, rect(12.0, 86.0, 490.0, 26.0));
+    row.flags |= om_layout::sliding::UP;
+    let across = row.field_obj.as_mut().unwrap();
+    across.num_of_reps = -7;
+    across.field_spec.as_mut().unwrap().repetition = 2;
+    report.layout.objects.objects[2] = row;
+    let mut column = field(4, 14, rect(12.0, 112.0, 100.0, 36.0));
+    column.field_obj.as_mut().unwrap().num_of_reps = 2;
+    report.layout.objects.objects[3] = column;
+    let mut follower = field(5, 1, rect(160.0, 112.0, 200.0, 26.0));
+    follower.flags |= om_layout::sliding::UP;
+    report.layout.objects.objects[4] = follower;
+    let mut print = ScriptStep::new(43);
+    print.value = 1;
+    print.flags = flag::NO_INTERACT;
+    let mut c = client(vec![
+        pdf(&crate::scripting::files::file_line(&path), false),
+        var("$saved", "Get ( LastError )"),
+        print,
+        exit(r#"$saved & "|" & Get ( LastError )"#),
+    ]);
+    c.server.lock().unwrap().refresh_render = Some(report);
+    let fake = Arc::new(crate::printing::tests::Fake::default());
+    c.session.set_print_dispatcher(fake.clone());
+    c.run();
+    assert_eq!(c.result(), "0|0");
+    let saved = std::fs::read(&path).unwrap();
+    assert!(fake.jobs.lock().unwrap()[0].bytes == saved);
+    let pdf = String::from_utf8_lossy(&saved);
+    let positions = |label| text_origins(&pdf, 3, label);
+    let oak = positions("Oak");
+    assert_eq!(oak.len(), 18);
+    let (_, x, y) = oak[0];
+    assert_eq!(positions("Elm")[0], (0, x + 140.0, y));
+    assert_eq!(positions("Ash")[0], (0, x + 420.0, y));
+    let (_, left, top) = positions("Skip")[0];
+    assert_eq!(oak[1], (0, left, top - 18.0));
+    // Only the sliding follower rises into the space the row gave up.
+    let after = positions("Row 07 - café")[0].2;
+    assert!(top < after && after < y);
+}
+
+#[test]
 fn sliding_address_blocks_close_up_and_resize_parts_in_pdf_print_and_preview_pages() {
     let temporary = tempfile::tempdir().unwrap();
     let output = std::env::var_os("OM_PDF_ARTIFACT_DIR")

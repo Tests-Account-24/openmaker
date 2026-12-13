@@ -152,8 +152,9 @@ file is staged or job spooled. Preview shows the reason instead of a page.
 - An object that would be cut off by its resized part. For example, a fixed
   object near the bottom of a part whose higher objects resize it. Set it to
   slide up and resize the part too.
-- The [ordinary report limits](portable-pdf.md) still apply, including
-  the refusal of fields showing several repetitions. A fixed field's
+- The [ordinary report limits](portable-pdf.md) still apply. A field
+  showing multiple repetitions cannot slide left. Only a horizontal
+  row can slide up. A fixed field's
   overflowing text and a left-sliding field's vertical overflow print cut. Groups
   and portals print only when they do not slide.
 
@@ -191,14 +192,19 @@ file is staged or job spooled. Preview shows the reason instead of a page.
   (`SlideDeltaCalculator::GetSlideDV`) compares edges with 4-point margins
   whose role is not decoded, so objects within 4 points of each other may
   slide differently natively.
-- Repeating-field repetitions, portal row omission, panel controls,
+- Portal row omission, panel controls,
   merge-field line collapse and part page breaks are not implemented.
 
 Native observations cover the caption and stationary summary above.
 FileMaker PDF trials showed that enabling a different font size in a
 conditional format can move the next object
 ([layout-model.md 6.7](re/layout-model.md#67-cascade-how-local-overrides-combine-with-theme-styles)).
-Exact heights and the evaluation order in Pro remain unverified. The
+Exact heights and the evaluation order in Pro remain unverified.
+FileMaker Pro printed a horizontal row of repetitions at a common height
+and recovered the space above it ([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)).
+OpenMaker infers that the tallest cell sets the height, with a wholly
+empty row collapsing. Unequal line counts and exact heights in OpenMaker
+have not been compared with FileMaker. The
 "nearest objects" reading of *All objects above* and *Only objects directly
 above*, the clamp, the shrinking of borders and fill, and the refusals are
 OpenMaker's interpretation of the evidence above.
