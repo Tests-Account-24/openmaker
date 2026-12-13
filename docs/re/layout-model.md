@@ -1473,8 +1473,20 @@ Evidence:
   enclosing part. No field in that part slid. The hidden text disappeared
   from the second PDF. At 900 by 1,164 pixels page one was identical
   and all differences on page two lay in the two affected
-  rows. The labels and lines below stayed in place. How hiding affects
-  a part with sliding fields or part resizing is unmeasured.
+  rows. The labels and lines below stayed in place.
+- **The same options in a body [O].** Two more local PDF exports in
+  FileMaker Pro 26.1.1 on macOS each printed one record on one Letter
+  page. Changing a rate from 1% to zero hid two fixed labels and two
+  fixed fields in a 731 pt body. Only two labels and two horizontal
+  lines were set to slide, up based on all objects above without
+  resizing the body. In both PDF streams the label frames began at
+  (23, 718) and (343, 718) and the lines at (77, 727) and (365, 727),
+  in points from the top left of the page. At four pixels per point
+  all pixels below y 648 pt matched, including both labels and lines
+  ([#1413](https://github.com/OpenMaker-Dev/openmaker/issues/1413)).
+  [I] With no shrinking field, hiding a fixed object leaves these
+  labels and lines in place. [U] Other part kinds, sliding fields,
+  sliding left and part resizing in combination with hide conditions.
 - **Unknown tolerances [U].** `GetSlideDV` compares edges with ±4-point
   margins whose role is not decoded.
 

@@ -2233,16 +2233,18 @@ fn walk_report_objects<'a>(
     // is no sliding field to shrink and start a movement. The signature
     // area stays put with either visibility result (layout-model.md 5.8).
     conditional.retain(|&part| {
-        layout.parts[part].kind() != PartKind::TrailingGrandSummary
-            || objects.iter().any(|(o, _, p)| {
-                *p == part
-                    && (o.flags & sliding::LEFT != 0
-                        || o.slide_up().is_some_and(|slide| {
-                            slide.resize_part
-                                || o.calcs.hide.is_some()
-                                || !matches!(o.kind(), ObjectKind::Text | ObjectKind::Line)
-                        }))
-            })
+        !matches!(
+            layout.parts[part].kind(),
+            PartKind::Body | PartKind::TrailingGrandSummary
+        ) || objects.iter().any(|(o, _, p)| {
+            *p == part
+                && (o.flags & sliding::LEFT != 0
+                    || o.slide_up().is_some_and(|slide| {
+                        slide.resize_part
+                            || o.calcs.hide.is_some()
+                            || !matches!(o.kind(), ObjectKind::Text | ObjectKind::Line)
+                    }))
+        })
     });
     for (parts, what) in [
         (&beyond, "objects beyond the printable width"),

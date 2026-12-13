@@ -765,8 +765,9 @@ the report (error 3 for PDF and Print). As a precaution, a mismatch
 between flag `0x4` and the stored formula also refuses output, even
 though FileMaker shows an object with the flag alone. Hide conditions
 inside portal rows or on other kinds of object are unsupported.
-A trailing grand summary can combine fixed objects with hide conditions
-and [stationary labels and lines](report-sliding.md) marked Slide up.
+A body or trailing grand summary can combine fixed objects with hide
+conditions and [stationary labels and lines](report-sliding.md) marked
+Slide up without resizing the part.
 Other combinations of hide conditions and sliding remain unmeasured
 and refuse output.
 

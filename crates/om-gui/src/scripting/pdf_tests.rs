@@ -1869,6 +1869,20 @@ pub(super) fn conditional_document() -> RenderLayout {
             kind: None,
         });
     }
+    // The signature label and line stay put when the fixed objects
+    // above them hide on the first record (layout-model.md 5.8).
+    let objects = &mut document.layout.objects;
+    objects.objects[7].flags |= om_layout::sliding::UP;
+    let mut signature = label(
+        11,
+        "Signature",
+        rect(360.0, 180.0, 140.0, 22.0),
+        12.0,
+        false,
+    );
+    signature.flags |= om_layout::sliding::UP;
+    objects.root.push(signature.id);
+    objects.objects.push(signature);
     document
 }
 const CONDITION_FILL: Color = Color {
@@ -1960,6 +1974,9 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
     assert_eq!(pages("Label / calculated row context"), [1, 2]);
     assert_eq!(pages("Repeated footer"), [0, 2]);
     let layout = &conditional_document().layout;
+    let signatures = text_origins(&pdf, 3, "Signature");
+    assert_eq!(signatures.len(), 9);
+    assert_eq!(signatures[0].2 - signatures[1].2, layout.parts[1].height);
     let paper = om_layout::pagination::PageSize::for_layout(layout).unwrap();
     let plan = om_layout::pagination::paginate(layout, 9, paper, &[]).unwrap();
     let samples = conditional_samples(&plan);
