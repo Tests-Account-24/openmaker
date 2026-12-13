@@ -832,7 +832,14 @@ pub trait ScriptHost:
     /// Locals for a step that can create or commit a record, including
     /// implicitly. Only a script's New Record or the user's idle command
     /// supplies a creation scope. Cleared when the step returns.
-    fn record_step_scope(&mut self, _frame: Option<(FileId, &Variables)>, _creation_scope: bool) {}
+    /// Set Field can need locals even before the first edit to a record.
+    fn record_step_scope(
+        &mut self,
+        _frame: Option<(FileId, &Variables)>,
+        _creation_scope: bool,
+        _setting_field: bool,
+    ) {
+    }
 
     /// The owning file's globals after a step, before its delayed actions
     /// and triggers read a data source.

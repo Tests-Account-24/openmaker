@@ -4357,7 +4357,7 @@ impl NativeProvider {
                 ),
             )?;
             // Script repetitions and nested styled values need cell readback.
-            let check_cells = held.script || !ready.history_prefixes.is_empty();
+            let check_cells = held.script || !ready.history_styles.is_empty();
             let expected = match check_cells {
                 true => None,
                 false => Some(expected_values(&table_def, &ready.values)?),

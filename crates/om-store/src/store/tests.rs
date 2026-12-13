@@ -70,11 +70,12 @@ fn seeds(default: u64) -> Vec<u64> {
 /// open of the store succeeds: a sector gone bad, which the simulator's
 /// read faults (one read each) do not make. Directed tests can also have
 /// the folder's lock lost after so many more checks of it, and every write
-/// fail under a path.
+/// fail under a path. The cluster simulator gives a member one for a start
+/// (`consensus::tests`).
 #[derive(Clone)]
-struct Flaky {
+pub(crate) struct Flaky {
     inner: sim::SimFs,
-    bad: Arc<std::sync::Mutex<Option<(String, u64)>>>,
+    pub(crate) bad: Arc<std::sync::Mutex<Option<(String, u64)>>>,
     lock_checks_left: Arc<std::sync::Mutex<Option<u64>>>,
     /// Writes under a path fail, with this kind, once so many more of them
     /// succeeded.
@@ -182,7 +183,7 @@ impl sys::Fs for Flaky {
 }
 
 impl Flaky {
-    fn new(sim: &Sim) -> Flaky {
+    pub(crate) fn new(sim: &Sim) -> Flaky {
         Flaky {
             inner: sim.fs(),
             bad: Arc::new(std::sync::Mutex::new(None)),
@@ -2302,6 +2303,29 @@ impl Run {
     }
 }
 
+/// Damage the newest copy of `state` on `sim`'s device (by its number,
+/// format section 1.1): the next open passes it over. Says which slot.
+pub(crate) fn damage_newest_state(sim: &Sim) -> usize {
+    let state = sim
+        .image()
+        .into_iter()
+        .find(|(p, _)| p == crate::state::FILE)
+        .and_then(|(_, b)| b)
+        .unwrap();
+    let number = |slot: usize| {
+        let at = slot * crate::state::SLOT + 16;
+        u64::from_le_bytes(state[at..at + 8].try_into().unwrap())
+    };
+    let newest = usize::from(number(1) > number(0));
+    sim.damage(
+        crate::state::FILE,
+        (newest * crate::state::SLOT + 40) as u64,
+        4,
+    )
+    .unwrap();
+    newest
+}
+
 fn add(into: &mut Reached, from: Reached) {
     macro_rules! sum {
         ($($f:ident),*) => { $( into.$f += from.$f; )* };
@@ -4352,19 +4376,7 @@ impl Shaped {
 
     /// Damage the newest copy of `state`: the next open passes it over.
     fn damage_newest_state(&self) {
-        let state = self.bytes(crate::state::FILE).unwrap();
-        let number = |slot: usize| {
-            let at = slot * crate::state::SLOT + 16;
-            u64::from_le_bytes(state[at..at + 8].try_into().unwrap())
-        };
-        let newest = usize::from(number(1) > number(0));
-        self.sim
-            .damage(
-                crate::state::FILE,
-                (newest * crate::state::SLOT + 40) as u64,
-                4,
-            )
-            .unwrap();
+        damage_newest_state(&self.sim);
     }
 
     fn remove(&self, at: usize) {

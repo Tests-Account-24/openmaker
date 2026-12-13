@@ -203,6 +203,7 @@ struct Operation {
     record_number: Option<RecordNumber>,
     single_field_step: bool,
     assignments: Option<om_data::ScriptAssignments>,
+    assigned_history: Option<om_data::rules::HistoryAssignment>,
 }
 
 /// The fields of the window's unsaved records whose values may not be what
@@ -313,6 +314,7 @@ impl NativeProvider {
                         record_number: None,
                         single_field_step: false,
                         assignments: None,
+                        assigned_history: None,
                     };
                     // Held records of the opened file's tables the owner
                     // reads are read too.
@@ -373,6 +375,7 @@ impl NativeProvider {
                             record_number: None,
                             single_field_step: false,
                             assignments: None,
+                            assigned_history: None,
                         };
                         let none = BTreeSet::new();
                         owner.pending_overlay((Some(wire), &none), &rows, operation, unknown)?
@@ -417,6 +420,7 @@ impl NativeProvider {
                     record_number: None,
                     single_field_step: false,
                     assignments: None,
+                    assigned_history: None,
                 };
                 let (none, unknown) = (BTreeSet::new(), Unknown::new());
                 self.pending_overlay((Some(table), &none), &all, operation, unknown)?
@@ -600,6 +604,7 @@ impl NativeProvider {
             record_number: None,
             single_field_step: false,
             assignments: None,
+            assigned_history: None,
         };
         let computed = self.pending_overlay((None, &reading), &[], operation, elsewhere)?;
         let owner_of = |root: u64| {
@@ -697,6 +702,7 @@ impl NativeProvider {
             set: CurrentSet::Step(write.privilege_set.clone()),
             record_number: write.record_number,
             single_field_step: write.single_field_step && write.table.is_none(),
+            assigned_history: write.assigned_history.clone(),
             assignments: write
                 .assignments
                 .clone()
@@ -772,6 +778,7 @@ impl NativeProvider {
                 prepared: None,
                 creation: om_data::RecordCreation::Other,
                 single_field_step: is_own && operation.single_field_step,
+                assigned_history: is_own.then(|| operation.assigned_history.clone()).flatten(),
                 assignments: is_own.then(|| operation.assignments.clone()).flatten(),
             };
             provider.origin_context(&plan, origin)
@@ -973,6 +980,7 @@ impl NativeProvider {
             creation: om_data::RecordCreation::Other,
             single_field_step: false,
             assignments: None,
+            assigned_history: None,
         };
         let context = self.origin_context(&plan, origin)?;
         plan.check_creation_context(&context, entry)?;

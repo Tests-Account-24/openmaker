@@ -1361,12 +1361,13 @@ implicit save. Both cases, other implicit saves, scope across triggers
 or scripts, the order among auto-entered inputs and interactive typing
 are inferred.
 
-The history may stay unchanged or gain a single uniformly colored prefix,
-plain or italic. For a changed history OpenMaker shifts the previous
+Without a direct assignment, the history may stay unchanged or gain a
+uniformly colored prefix, plain or italic. OpenMaker shifts the previous
 character runs by the prefix's UTF-16 length and checks the saved cell
 against the submitted bytes. The helper can search the old text and
-extract a previous value between positions. It cannot copy the entire
-styled history directly into the new prefix.
+extract a previous value between positions. A bare reference to the
+previous value in the prefix is refused. Text extracted with `Middle`
+takes the prefix's style.
 
 For an absent cell OpenMaker supplies a default style. FileMaker Pro
 reopened and extended that history in one trial. Adding entries to an
@@ -1381,10 +1382,37 @@ OpenMaker combined adjacent text with equal formatting in the trial.
 FileMaker Pro used several runs with different masks for the same visible
 gray italic text.
 
-Error 3 stops unsupported edits, including a direct change to the history
-or timestamp, a script commit without the local scope, imports,
-sorted creation, Duplicate Record and creation from a preview or
-with supplied values. The exception does not cover related writes,
+On a saved record, a same-file script can use Set Field once to replace
+the history with a styled snapshot, even as the first edit. The rule
+runs at [both Set Field and Commit](re/auto-entry.md#direct-assignment-to-the-history)
+with the local variable as it stood at the start of each step. At
+assignment the helper sees the supplied text, the preceding draft values
+and the stored modification timestamp. The timing of the variable read
+within the step and the choice of timestamp are inferred. Script
+reads see the resulting text immediately. At Commit the helper sees
+that draft and the modification timestamp for the edit. It can add a
+missing entry. The file's formula decides whether to do so.
+
+The snapshot and any added entries must share one color and style.
+OpenMaker checks the old cell's format before replacing it, even if
+only the formatting changed. The supplied and draft text must each fit
+65,535 UTF-8 bytes. The saved value also has the usual encoded size
+limit. The trials used italic text. Plain colored text and replacement
+of an absent cell are inferred. So is applying the rule to a one-step
+Set Field button with level-zero variables or a paused script's locals.
+
+A styled Set Field returns error 3 if the draft already contains any
+history field or its timestamp, or if the style is unsupported. The
+earlier draft stays in place. Commit refuses a plain text replacement,
+a different tracked Number, mixed typing and scripted replacement or
+a new entry with a different style. Earlier records the script already
+committed remain saved
+([#1492](https://github.com/OpenMaker-Dev/openmaker/issues/1492)).
+
+Error 3 also stops a direct change to the timestamp, a script commit
+without the local scope, imports, sorted creation, Duplicate Record
+and creation from a preview or with supplied values. The exception
+does not cover related writes,
 explicit script transactions, hosted or routed writes, or OpenMaker Go.
 In FileMaker Pro a timestamp can trigger a helper both at New Record
 and at Commit after an edit ([native timing](re/auto-entry.md#a-modification-timestamp-and-a-recursive-getfield-helper)).

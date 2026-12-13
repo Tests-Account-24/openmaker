@@ -207,6 +207,8 @@ pub struct ScriptWrite {
     /// Ordered assignments for GetField or dependent Date auto-entry.
     /// Only Date rules accept Set Field by Name as well as Set Field.
     pub assignments: Option<ScriptAssignments>,
+    /// The styled draft returned by Set Field for this record's history.
+    pub assigned_history: Option<rules::HistoryAssignment>,
 }
 
 /// A record of the window's that the host does not have as the window
@@ -1559,6 +1561,21 @@ pub trait DataProvider: Send {
         _locals: Option<rules::WriteFileVariables>,
     ) -> Result<Record, DataError> {
         self.write_record_with_creation(write, creation)
+    }
+
+    /// Evaluate a direct, styled Set Field into a local history field,
+    /// over the record's preceding draft cells. None leaves the usual
+    /// entry rules in force, including refusals at commit.
+    fn assign_history(
+        &mut self,
+        _table: u64,
+        _record: i64,
+        _field: u64,
+        _changes: &std::collections::BTreeMap<u64, Option<String>>,
+        _value: &calc::Value,
+        _locals: &rules::WriteFileVariables,
+    ) -> Result<Option<rules::HistoryAssignment>, DataError> {
+        Ok(None)
     }
 
     /// Set Field's own checks of `text` (the value as the step gives it)

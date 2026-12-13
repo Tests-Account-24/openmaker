@@ -222,6 +222,10 @@ conditional format can move the next object
 Exact heights and the evaluation order in Pro remain unverified.
 FileMaker Pro printed a horizontal row of repetitions at a common height
 and recovered the space above it ([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)).
+Increasing one repetition's point size with a conditional format moved
+the following row down. OpenMaker measures each cell in its active
+style. Unequal line counts have not been compared with FileMaker.
+
 With a 1 pt overlap, touching edges and a 1 pt gap, a sliding row
 followed a 12 pt high row at distances of 11, 12 and 13 pt. The empty
 upper row collapsed and the lower row stopped at the upper row's top.

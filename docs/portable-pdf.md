@@ -186,8 +186,9 @@ effect on whole parts in other files is inferred. None enables splitting.
 An edit box can show several repetitions across or down. The magnitude
 of `numOfReps` gives the count and a negative sign means horizontal
 ([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)). Zero and
-`-1` still print one cell. Each cell takes its value and display format
-from the field, starting at the layout's first visible repetition.
+`-1` still print one cell. Each cell takes its value from the field
+and its display format from the layout object. The first cell shows
+the first repetition the layout specifies.
 Empty values leave their cells in place. As in Browse, OpenMaker divides
 the frame equally and draws each cell with the field's style. FileMaker
 Pro's printed order and blank cells were checked on macOS. Its clips
@@ -197,9 +198,8 @@ and text insets are approximations and can change wrapping.
 For multiple cells, Preview, PDF and Print support repetitions 1 through
 255 within the field's declared count, with at most 4,096 repeated cells
 per part. They refuse containers, summaries, other control styles, portal
-rows, hide conditions, conditional formats, sliding left and vertical
-stacks that slide up. A horizontal
-row can [shrink as a unit](report-sliding.md) and keep a 1 pt overlap
+rows, hide conditions, sliding left and vertical stacks that slide up.
+A horizontal row can [shrink as a unit](report-sliding.md) and keep a 1 pt overlap
 with another aligned row under the conditions described there.
 An unsupported combination makes Preview unavailable and returns error 3
 from Save Records as PDF or Print.
@@ -226,9 +226,15 @@ variables listed above, mixed rich text outside the cases below,
 unsupported character faces in the runs described below, italic text in a
 family other than Arial, Helvetica or Optima,
 colors outside 0-1, unsupported glyphs/shaping, text overflow outside the
-[field text](#field-text) cases, and objects crossing part boundaries
-except for [fixed body labels](#fixed-body-labels) and the header labels
-in [Vertical labels](#vertical-labels). Ordinary
+[field text](#field-text) cases, and objects crossing part boundaries.
+Three kinds of label are the exceptions: a plain header caption that
+extends into the first printed body row ([Page background](#page-background)),
+a fixed label up to 2 pt below the body of a body-only layout
+([Fixed body labels](#fixed-body-labels)), and a fixed caption with one
+merge field up to 2 pt below a trailing grand summary
+([Supported layout and output contract](#supported-layout-and-output-contract)).
+A portal's objects can also extend past the portal's part; each prints
+only inside its row ([Portals](#portals)). Ordinary
 flat character and paragraph styles, including uniform paragraph leading, can
 be used. A text object's or button's character runs that differ in nothing but
 their color print each in its own: a run's color, else the object's text color,
@@ -426,7 +432,12 @@ Preview are inferred.
 The label must be upright, at the top level, without merges, symbols,
 conditional formatting or a hide condition. The next part must be the
 body and the label must fit through the first printed row on that page,
-even after sliding. Other objects crossing a part boundary still refuse.
+even after sliding. A portal's object that extends below the header is
+not such a caption: its row clips it inside the header
+([Portals](#portals)). Apart from these captions, portal objects,
+[fixed body labels](#fixed-body-labels) and the trailing grand-summary
+caption in the [output contract](#supported-layout-and-output-contract),
+an object crossing a part boundary refuses.
 
 A part edge whose border style is unset draws no line, in Preview, PDF, Print
 and Browse. The starter lists' headers and sub-summaries store a width and
@@ -933,9 +944,10 @@ scrolling prints), laid out as Browse lays them out:
   offset from the row's top left inside the frame borders. They clip the
   drawing to the visible portion of that row, including a partial last
   row. This keeps a field's wrapping and alignment even when its edges
-  cross a row boundary. Fields, container fields, merge fields,
-  conditional formatting and `LayoutObjectUUID` read the row's record
-  (`Context::with_portal`, row number from 1), as a Browse portal row does.
+  cross a row boundary or the edge of the portal's part. Fields,
+  container fields, merge fields, conditional formatting and
+  `LayoutObjectUUID` read the row's record (`Context::with_portal`,
+  row number from 1), as a Browse portal row does.
 - A label or field saved at or below the first row's bottom is left out
   of every row, including PDF text selection. This applies to a box with
   positive width and height that overlaps the first row horizontally,
@@ -1077,6 +1089,16 @@ shows them, record by record:
   part its group's first or last record), with the report's page number.
   `Self` is the field's value for a field, otherwise the object's printed
   text, and `LayoutObjectUUID` is the object's, as in Browse.
+- Each field cell evaluates its own conditions. `Self` is that cell's
+  value. `Get ( CalculationRepetitionNumber )` gives 1 for an ordinary
+  field and the bound repetition for a repeating field, even when only
+  one cell is visible. If the visible range starts at 2, the third
+  cell reads 4. An unindexed repeating field reads that repetition.
+  A non-repeating field keeps its value in every cell without `Extend`.
+  FileMaker Pro showed this for horizontal rows and single cells in
+  saved PDFs ([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)).
+  Vertical stacks, references to other repeating fields and single cells
+  bound to a later repetition in a portal row are inferred.
 - Matching formats apply in stored order. A rule can keep a text color,
   fill or point size even when that option is off. Only enabled options
   replace those values from the object, a character style or an earlier
@@ -1091,8 +1113,9 @@ shows them, record by record:
   = 0` shows in Browse only.
 - A [sliding field](report-sliding.md) uses its active formats when
   measuring the text as well as when drawing it. If the field resizes
-  its part, its conditions can change the page breaks. A shrinking field's
-  formats use the same snapshot and read checks as hide conditions.
+  its part, its conditions can change the page breaks. Shrinking fields
+  and fields showing several repetitions, even at a fixed height, use
+  the same snapshot and read checks as hide conditions.
   A failed read or an unknown answer, including an unavailable script
   selector, stops output with error 3 even if the formula returns a value.
 

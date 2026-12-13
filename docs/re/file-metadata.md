@@ -119,6 +119,22 @@ key, not its big-endian reading (docs/scripting.md open item).
   members, keeps the rest]. A script folder keeps an empty step list (key
   `4`), so the flags, not the step list, tell it from a script. A layout
   separator has a table occurrence like a layout.
+- [O] A folder or end marker can have a layout definition with a nonzero
+  table occurrence. In a local copy in FileMaker Pro 26.1.1
+  ([#1495](https://github.com/OpenMaker-Dev/openmaker/issues/1495)),
+  37 folders (25 with flags `0x01`, 12 with `0x05`) and 36 of their 37
+  end markers (`0x02`) had such a definition. Counting every nonzero
+  occurrence gave 354 members. Excluding folders and their ends gave
+  281 layouts, including eight marked `0x08`. The scripts read
+  `Get ( LayoutCount )` and `ValueCount ( LayoutNames ( Get ( FileName ) ) )`
+  before and after Go to Related Record. Both counts were 281 in all
+  eight readings of each function. The two layouts numbered 84 and
+  106 by `Get ( LayoutNumber )` occupied positions 102 and 128 when
+  counting the folder entries with table occurrences. There were no
+  separators in this trial.
+  [I] Layout numbers follow the display order after dropping the two
+  kinds of folder member. [U] Numeric navigation, the position of a
+  separator and hosted files were not tested in this comparison.
 - A base table's comment is `[3, 16, 5, T, 03]` (text, `BaseTableComment`).
 - An auto-enter serial field's next value is `[T, 3, 5, F, 0c]` (text,
   `GetNextSerialValue`; schema-path.md 5.5).

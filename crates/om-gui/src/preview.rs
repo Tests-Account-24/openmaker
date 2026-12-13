@@ -389,7 +389,7 @@ impl report::ReportContent for Content<'_, '_, '_> {
             .map(Some)
     }
 
-    fn shrinking_conditions(
+    fn checked_conditions(
         &mut self,
         object: &om_layout::LayoutObject,
         context: report::ContentContext,

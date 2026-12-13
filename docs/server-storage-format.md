@@ -21,7 +21,7 @@ cover only the copy, and what follows a copy's hash is not read.
 | Offset | Size | Field |
 |---:|---:|---|
 | 0 | 8 | `OMSTATE` followed by a zero byte |
-| 8 | 2 | format version, 3 (versions 1 and 2 are read too, 1.2) |
+| 8 | 2 | format version, 4 (versions 1 to 3 are read too, 1.2) |
 | 10 | 2 | zero (reserved) |
 | 12 | 4 | body length `L` |
 | 16 | 8 | copy number |
@@ -38,13 +38,21 @@ hash matches and whose version is newer than the server reads makes the
 open fail ("newer format"): the server does not pass over it as damaged
 and fall back to an older copy.
 
-### 1.2 The body, version 3
+### 1.2 The body, version 4
 
-`L` is 139. Version 2 is the same body without its last two fields, the
-mark (`L` is 130); it is read with no mark. Version 1 is version 2's body
-without the cut count (`L` is 122); it is read with a cut count of 0 and
-no mark. The next copies an open writes are of version 3 (1.3, "A format
-change").
+`L` is 139. Version 3 is the same body, with the repair flag 0 or 1
+only: version 4 adds the flag's value 2, in repair with a required end
+not yet known (server-storage.md 7.5), and takes a new number so that
+code that reads only version 3 refuses such a copy as newer, rather than
+passing it over as malformed and falling back to the other slot, which
+can hold the copy before the repair was recorded (1.1). Version 2 is
+version 3's body without its last two fields, the mark (`L` is 130); it
+is read with no mark. Version 1 is version 2's body without the cut count
+(`L` is 122); it is read with a cut count of 0 and no mark. The next
+copies an open writes are of version 4 (1.3, "A format change"), in
+repair or not, so code that reads only version 3 cannot open a store this
+code has opened once, fenced or not: it refuses it as newer. No store of
+this engine is in use yet.
 
 | Offset | Size | Field |
 |---:|---:|---|
@@ -58,15 +66,19 @@ change").
 | 65 | 8 | marker: the index of the last entry of the last flushed batch (section 6.3) |
 | 73 | 32 | marker: that entry's hash |
 | 105 | 8 | marker: the committed position: the last entry of this server's log known to be committed, never past the marker's index (3.8) |
-| 113 | 1 | 1 while the server is in repair (section 7.5), otherwise 0 |
-| 114 | 8 | the repair's required end, or zero |
+| 113 | 1 | 0 when the server is not in repair; 1 while it is in repair with a required end; 2 while it is in repair with its required end not yet known (server-storage.md 7.5; version 4 only) |
+| 114 | 8 | with 1, the repair's required end; otherwise zero |
 | 122 | 8 | the cut count: how many times the log was cut back over entries the marker covered (section 3.9); it never goes down |
 | 130 | 1 | the mark: 1 from an open that passed over a copy until the update that settles it, otherwise 0 (1.3) |
 | 131 | 8 | with the mark, the marker's index in the copy that open read; otherwise zero |
 
-A flag byte other than 0 or 1, an id, required end or marked index that
-is not zero where its flag is 0, a reserved field that is not zero, or a
-segment number and count whose sum overflows, makes the copy malformed.
+A flag byte other than 0 or 1 (the repair flag: 0 to 2 in version 4,
+0 or 1 before), an id or marked index that is not zero where its flag is
+0, a required end that is not zero where the repair flag is not 1, a
+reserved field that is not zero, or a segment number and count whose sum
+overflows, makes the copy malformed. "Not yet known" is a state of its
+own, not an index: a required end of zero is a known one, the marker's
+index of a server whose log was empty.
 
 **The segments in use** are a contiguous run of numbered files: the log
 retires segments from its front and cuts them from its back
@@ -121,7 +133,8 @@ log.
     mark; an update that sets or changes one is refused. Who settles it is
     the log (the marker moved over a whole batch after it, 3.6) or the
     store, once it has recorded that the last batch confirmed may be lost
-    (section 7; server-storage.md 6.12).
+    (section 7; server-storage.md 6.12), or, on a cluster member, that
+    the member is in repair (server-storage.md 7.5).
   - The folder flush makes `state`'s own name durable, in case an earlier
     creation stopped between its rename and its folder flush.
   - The write back is there because an earlier process may have stopped
@@ -134,7 +147,7 @@ log.
     the copy as it was, of whatever version; the new form reaches the
     disk only as new copies, through the two writes that follow (next
     number into the other slot, flushed, then the first slot, flushed).
-    Version 1 and 2 copies become version 3 this way at the first open by
+    Version 1 to 3 copies become version 4 this way at the first open by
     this code. Every later version keeps this rule.
   - A slot the device fails to read is read again, up to three times in
     all; one that fails every time is passed over like an invalid one,
@@ -156,7 +169,7 @@ log.
 
 ### 1.4 Cost and bounds
 
-- A copy is at most one slot, 4096 bytes; version 3 uses 195 of them.
+- A copy is at most one slot, 4096 bytes; version 4 uses 195 of them.
 - A marker advance is one 195-byte write in place and one flush of the
   file. Any other update is two such writes and two flushes. An open is
   three writes, three file flushes and one folder flush. Before it, the
@@ -207,7 +220,8 @@ What is not covered:
   checkpoint's entry; before it settles the mark it records, in the
   incident journal, that the last batch confirmed may be lost (section
   7, `LastBatch`), and every open that succeeds reports that until it is
-  acknowledged. An open that cannot get that far (the log does not reach
+  acknowledged. A cluster member records instead that it is in repair,
+  its required end not yet known, and is fenced (server-storage.md 7.5). An open that cannot get that far (the log does not reach
   the marker read, for one) records nothing and fails.
   What the batch held is not known. This is a double fault; a single one
   of them is found.
@@ -225,14 +239,12 @@ The seeded tests (`crates/om-store/src/state/tests.rs`) check each of
 these: every open against the copies each slot can hold, and every
 confirmed value against what the open returns.
 
-The design asks for one thing more that the format does not have yet
-(server-storage.md 7.5): a repair record whose required end is not yet
-known, for a cluster member whose start passed over a copy and found no
-whole batch after the marker. Repair is not built
-([issue #673](https://github.com/OpenMaker-Dev/openmaker/issues/673)): on
-one server, and for now on a cluster member too (server-storage.md 7.1,
-"As built"), the mark is settled by the store's record of the possible
-loss instead (section 7).
+A cluster member that may have lost what it acknowledged (server-storage.md
+7.5) settles the mark by recording itself in repair with its required end
+not yet known (flag 2), in an update written to both slots before the one
+that clears the mark; a single server settles it by the store's record of
+the possible loss (section 7). Nothing clears a repair record yet:
+leaving repair is not built (server-storage.md 7.1, "Repair, as built").
 
 ## 2. Pages and trees
 

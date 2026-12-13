@@ -3186,7 +3186,6 @@ fn report_object<'a>(
             || object.flags & sliding::LEFT != 0
             || (field.num_of_reps > 0 && object.slide_up().is_some())
             || object.calcs.hide.is_some()
-            || !object.calcs.conditions.is_empty()
         {
             return Err(ReportError::unsupported(format!(
                 "Unsupported placement, control or calculation for repeating report field {}",
@@ -4537,6 +4536,44 @@ fn stacked_rows(upper: &LayoutObject, a: &Rect, lower: &LayoutObject, b: &Rect) 
         && lower.slide_up().is_none_or(resizes)
 }
 
+/// Even a single displayed cell formats at its bound repetition.
+/// Ordinary fields keep their values in every cell (layout-model.md 5.4).
+pub(crate) fn format_context(
+    object: &LayoutObject,
+    mut context: om_data::calc::eval::Context,
+) -> om_data::calc::eval::Context {
+    if let Some(spec) = object
+        .field_spec()
+        .filter(|_| object.kind() == ObjectKind::Field)
+    {
+        context.repetition = spec.repetition.max(1) as u32;
+        context.extend_fields = true;
+    }
+    context
+}
+
+fn active_formats(
+    content: &mut impl ReportContent,
+    object: &LayoutObject,
+    context: ContentContext,
+    checked: bool,
+) -> Result<Vec<usize>, ReportError> {
+    if object.calcs.conditions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let active = if checked {
+        content.checked_conditions(object, context)?
+    } else {
+        content.conditions(object, context)?
+    };
+    active.ok_or_else(|| {
+        ReportError::unsupported(format!(
+            "Report object {}'s conditional formatting was not evaluated",
+            object.id
+        ))
+    })
+}
+
 /// Split the saved frame as in Browse. The outer edges stay fixed, and
 /// blank repetitions keep their slots (layout-model.md 5.4).
 fn cell_rect(rect: &Rect, across: bool, index: u32, count: u32) -> Rect {
@@ -4607,7 +4644,7 @@ fn layout_part(
             let mut binding = object.clone();
             let first = field.field_spec.as_ref().map_or(1, |s| s.repetition.max(1));
             let rect = &part.rects[i];
-            let style = text_box_style(layout, &binding, &[])?;
+            let base = text_box_style(layout, &binding, &[])?;
             // Slide the complete row by the space every cell can give up.
             if shrinks {
                 shrink[i] = rect.height();
@@ -4621,12 +4658,18 @@ fn layout_part(
                     .ok_or_else(|| ReportError::unsupported("A report field has no binding"))?;
                 // report_object checked the range before layout.
                 spec.repetition = first + index as i32;
+                let conditions = active_formats(content, &binding, context, true)?;
+                let style = if conditions.is_empty() {
+                    base.clone()
+                } else {
+                    text_box_style(layout, &binding, &conditions)?
+                };
                 let value = content.text_with_fields(&binding, context)?;
                 if shrinks {
                     let needed = prepare_text_in(&value.value, &cell, &style, part.overflow[i])?.1;
                     shrink[i] = shrink[i].min((cell.height() - needed).max(0.0));
                 }
-                let shown = text.then(|| (value, style.clone(), Vec::new()));
+                let shown = text.then_some((value, style, conditions));
                 values.push((i, Some(cell), shown, None));
             }
             continue;
@@ -4639,21 +4682,7 @@ fn layout_part(
         {
             // When measuring a shrinking field, use the same font and
             // insets as when drawing it. Either can change the page break.
-            let conditions = if object.calcs.conditions.is_empty() {
-                Vec::new()
-            } else {
-                let active = if shrinks {
-                    content.shrinking_conditions(object, context)?
-                } else {
-                    content.conditions(object, context)?
-                };
-                active.ok_or_else(|| {
-                    ReportError::unsupported(format!(
-                        "Report object {}'s conditional formatting was not evaluated",
-                        object.id
-                    ))
-                })?
-            };
+            let conditions = active_formats(content, object, context, shrinks)?;
             let style = text_box_style(layout, object, &conditions)?;
             // An "Image only" button prints its icon alone, centered
             // (layout-model.md 5.6.1): its stored label is not read.
@@ -5451,7 +5480,10 @@ pub(crate) fn prepare_page(
                 icon,
                 line,
             };
+            // A portal child that extends past the header is not a caption:
+            // its row clip, inside the header, cuts it.
             if part.kind() == PartKind::Header
+                && item.row_clip.is_none()
                 && item.bounds.bottom > prepared.bounds.bottom + SLIDE_EPSILON
             {
                 if !placements.get(position + 1).is_some_and(|row| {

@@ -381,6 +381,16 @@ impl<'a> WorkerHost<'a> {
         self.s.file.schema.as_ref().and_then(Option::as_ref)
     }
 
+    /// Only reads from the current parent see the window's active row.
+    /// The empty creation row still selects a path, with no record on it.
+    fn calculation_row(&self, occurrence: u64, record: u64) -> Option<(u64, Option<u64>)> {
+        let window = &self.s.file.window;
+        let row = window.row_record?;
+        (self.s.file.occurrence == Some(occurrence)
+            && u64::try_from(window.state.record?).ok() == Some(record))
+        .then_some(row)
+    }
+
     /// The schema this host's reads go through: its own, or, while that one
     /// has occurrences waiting for their related files, the provider's,
     /// which grows as they open (#983) so that a read after an open sees
@@ -2620,6 +2630,7 @@ impl<'a> WorkerHost<'a> {
             prepared: None,
             single_field_step,
             assignments: open.assignments.clone(),
+            assigned_history: open.assigned_history.clone(),
         };
         let others: Vec<om_data::PendingRecord> = open
             .related
@@ -3866,6 +3877,27 @@ impl CalcHost for WorkerHost<'_> {
         self.related_records(occurrence, record, related)
     }
 
+    fn referenced_record(
+        &self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+    ) -> Result<Option<u64>, CalcError> {
+        // A direct reference follows the active line to its item. Keep
+        // GetNthRecord and aggregates on their own paths (script-runtime.md 13.24).
+        if let Some((portal, row)) = self.calculation_row(occurrence, record) {
+            if portal != related
+                && self
+                    .current_schema()
+                    .is_some_and(|schema| schema.path_through_portal(occurrence, portal, related))
+            {
+                let Some(id) = row else { return Ok(None) };
+                return self.related_record(portal, id, related, 0);
+            }
+        }
+        self.related_record(occurrence, record, related, 0)
+    }
+
     fn related_record(
         &self,
         occurrence: u64,
@@ -3877,19 +3909,8 @@ impl CalcHost for WorkerHost<'_> {
             return Ok(None);
         }
         // In the active portal row a related field is that row's record.
-        if let Some((row_occurrence, row_record)) = self.s.file.window.row_record {
-            let current = self
-                .s
-                .file
-                .window
-                .state
-                .record
-                .and_then(|r| u64::try_from(r).ok());
-            if index == 0
-                && related == row_occurrence
-                && Some(occurrence) == self.s.file.occurrence
-                && Some(record) == current
-            {
+        if let Some((row_occurrence, row_record)) = self.calculation_row(occurrence, record) {
+            if index == 0 && related == row_occurrence {
                 return Ok(row_record);
             }
         }
@@ -4384,11 +4405,16 @@ impl ScriptHost for WorkerHost<'_> {
         lost || self.s.abort.swap(false, Ordering::SeqCst) || self.s.interrupted || self.s.halt
     }
 
-    fn record_step_scope(&mut self, frame: Option<(FileId, &Variables)>, creation_scope: bool) {
+    fn record_step_scope(
+        &mut self,
+        frame: Option<(FileId, &Variables)>,
+        creation_scope: bool,
+        setting_field: bool,
+    ) {
         self.commit_scope = frame.and_then(|(file, locals)| {
             if file != self.s.file.id
                 || self.s.file.context.local.is_none()
-                || (!creation_scope && !self.s.file.window.is_modified())
+                || (!creation_scope && !setting_field && !self.s.file.window.is_modified())
             {
                 self.last_locals = None;
                 return None;
@@ -5001,6 +5027,17 @@ impl Records for WorkerHost<'_> {
         }
         // A new record reverts even unchanged: it goes (6.3 O3).
         if !self.s.file.window.is_modified() && !self.s.file.window.is_new() {
+            // Revert still exits an active portal row. Otherwise Go to
+            // Field re-enters that row instead of the first (13.24).
+            let state = &self.s.file.window.state;
+            // A script can start with a remembered row while the user
+            // is already in a field of the layout's own record.
+            if state.mode == Mode::Browse
+                && state.focus.is_none()
+                && state.portal.is_some_and(|row| row.row > 0)
+            {
+                return self.leave_objects();
+            }
             return Ok(());
         }
         if with_dialog {

@@ -1377,6 +1377,30 @@ row limit on this found set are unmeasured in FileMaker. Only a sort or
 filter that does not decode leaves the rows' order unknown, and steps
 reaching the active row's record are refused (3).
 
+When the path to an item goes through the active portal, a direct script
+field reference reads the first item related to that line. Set Field
+targets that same item, subject to the usual write checks. Go to Related
+Record matching the current record selects that item. With "Show only
+related records" the found set includes the other lines' items too.
+On the blank creation row the field reads empty. With no saved line
+or matching item, navigation returns 101 without leaving the parent.
+Set Field also returns 101 if the last relationship disallows creation.
+If it allows creation, OpenMaker refuses the write (3) because creating
+an item through the active line is unverified
+([#41](https://github.com/OpenMaker-Dev/openmaker/issues/41)).
+The client refuses to write an item that has left the parent's related
+set (3). If a portal's order is unknown and the row cannot be identified,
+the read gives empty and both steps refuse (3).
+
+[FileMaker Pro trials](re/script-runtime.md#a-related-item-beyond-the-portal-row)
+covered one item per line, two relationships in a local file and "Show
+only related records" on. The Set Field trials reverted the assignments.
+Committing them, other field steps including container inserts, longer
+paths, multiple or missing matches, sorted or filtered portals, pending
+edits, unstored calculations on the parent, other window and layout
+options, hosted files and OpenMaker Go are inferred. Matching the whole
+found set ignores the active line.
+
 Hidden objects, undecidable stand-ins, objects whose hide condition is still
 being calculated and the creation row's template take no clicks, as before.
 A click that waits first (the focused field's exit triggers, the save of the
@@ -1388,6 +1412,16 @@ gone, hidden or replaced, when the layout, record, mode or window changes, or
 when the user does anything else first. The worker then refuses, before
 anything runs, a row whose record is no longer one of the portal's related
 records, a portal no longer on the layout, and a click outside Browse mode.
+
+In Browse, Revert Record leaves the [active portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1499)
+and its field even when there is no edit to undo. Go to Field then
+enters the first displayed row. A failed move past the end keeps that
+row. OpenMaker runs the entered field's OnObjectExit. That trigger
+behavior, other initial rows, hosted files and Revert with a dialog
+are inferred. An unchanged record keeps focus on a field outside a
+portal or a portal object with no active row. FileMaker's behavior in
+those cases is unmeasured. A [later script](https://github.com/OpenMaker-Dev/openmaker/issues/1508)
+can still start on a row the previous script left before its last move.
 
 Limits:
 

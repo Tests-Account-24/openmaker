@@ -1594,7 +1594,7 @@ impl crate::report::ReportContent for Measure<'_, '_> {
         }
     }
 
-    fn shrinking_conditions(
+    fn checked_conditions(
         &mut self,
         object: &LayoutObject,
         context: crate::report::ContentContext,
@@ -2962,7 +2962,7 @@ impl<'a> Evaluator<'a> {
         object: &LayoutObject,
         record: u64,
         at: crate::report::ContentContext,
-        shrinks: bool,
+        checked: bool,
     ) -> Result<Vec<usize>, crate::report::ReportError> {
         if object.calcs.conditions.is_empty() {
             return Ok(Vec::new());
@@ -2971,6 +2971,7 @@ impl<'a> Evaluator<'a> {
         let (text, own) = report_eval.report_shown(object, record, at.group, at.portal)?;
         let context = crate::report::in_row(Context::record(self.occurrence, record), at.portal)
             .with_self(own.unwrap_or_else(|| Value::text(text.value)));
+        let context = crate::report::format_context(object, context);
         // `LayoutObjectUUID` is the object's, as in Browse.
         let uuid = (object.uuid.as_ref()).map(om_data::host::layout_objects::uuid_text);
         let (conditions, reads) = report_eval
@@ -2982,11 +2983,10 @@ impl<'a> Evaluator<'a> {
                 code: -1,
                 message: "Loading report values…".into(),
             })?;
-        // A fallback answer can change the field height and every
-        // following page. Only a complete read can determine the size.
-        if shrinks && reads.unknown {
+        // A fallback can select the wrong cells or change the page breaks.
+        if checked && reads.unknown {
             return Err(crate::report::ReportError::unsupported(
-                "A sliding object's conditional format could not be evaluated",
+                "A report field's conditional format could not be evaluated",
             ));
         }
         Ok(conditions)
