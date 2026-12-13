@@ -5298,6 +5298,7 @@ impl RecordPlan {
         let readers = self.reads_unknown(unknown, &environment.lookups);
         // Set Field and Browse field exit already show a clamped Date.
         // Keep it readable while the pending evaluation agrees with it.
+        // A minimum checked again after midnight can advance at commit.
         let changes_with_clock = |id: &u64| {
             sources.contains(id)
                 && (!matches!(
@@ -10399,6 +10400,12 @@ mod tests {
             "Case ( IsEmpty ( Self ) ; Get ( CurrentDate ) ; Self < Get ( CurrentDate ) ; Get ( CurrentDate ) ; Self )",
         )];
         let plan = plan_of(&table, &minimum, &[]).unwrap();
+        let date = &plan.schema.table(table.id).unwrap().fields[&20];
+        let today = env.session().info.now.unwrap().date();
+        assert_eq!(
+            typed_date_self_clamp(date, "", &plan.schema.locale, today).as_deref(),
+            Some("10/28/2026")
+        );
         env.context.record_number = Some(RecordNumber::LocalNewRecord(2));
         let note = BTreeMap::from([(21, Some("Note".into()))]);
         let created = plan

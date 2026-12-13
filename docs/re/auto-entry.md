@@ -102,8 +102,8 @@ The measurement does not locate the reorder within that interval.
 [O] A Set Field by Name control for [#1467](https://github.com/OpenMaker-Dev/openmaker/issues/1467)
 used this same If in an unsorted local file. New Record and clear left
 the Date empty. Yesterday stayed yesterday. Tomorrow became today before
-Commit and stayed today on disk when assigned two days ahead on a new
-record. All 23 readings returned last error 0.
+Commit. On a new record, a date two days ahead also became today and
+stayed today on disk. All 23 readings returned last error 0.
 
 ### Date Self with today as a minimum
 

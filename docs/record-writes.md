@@ -844,10 +844,15 @@ and leaving the Browse field replace an empty or earlier date with
 today. Later dates use the file's date format. A change to another
 field alone leaves an older date in place. The local desktop client
 accepts only the measured formula with a readable English MDY locale,
-slash separators and unpadded month and day. Related and portal writes
-to this field refuse with error 3. Sorted windows are inferred.
-Commit checks the date again, so an edit held across midnight can
-advance to the next day. FileMaker's timing there is unmeasured.
+slash separators and unpadded month and day. Both Set Field steps
+return error 3 for invalid dates, including spaces alone. Browse
+treats spaces alone as empty and leaves other invalid input for Date
+validation. Duplicate Record, imported creation with auto-entry,
+hosted creation and related or portal writes to this field refuse
+with error 3. Sorted windows are inferred. Commit checks the date
+again, so an edit held across midnight can advance to the next day.
+[FileMaker's timing across midnight](https://github.com/OpenMaker-Dev/openmaker/issues/1470)
+is unmeasured.
 
 A local table accepts ordinary record writes to its other fields when a
 Container awaits transfer to embedded storage. This covers a
