@@ -2154,6 +2154,7 @@ impl WorkerHost<'_> {
             prepared: draft.prepared.as_ref().map(|prepared| prepared.id),
             single_field_step: false,
             assignments: None,
+            assigned_history: None,
         };
         let preview_over = |host: &mut Self, write: &om_data::ScriptWrite| match &context {
             Some(pending) => host.p().preview_new_record_over(write, pending),

@@ -4394,6 +4394,7 @@ impl DataProvider for NativeProvider {
                     single_field_step: false,
                     commit_locals: None,
                     assignments: None,
+                    assigned_history: None,
                 },
             )?;
             if let Ok(record) = u64::try_from(id) {
@@ -4585,6 +4586,7 @@ impl DataProvider for NativeProvider {
                         single_field_step: false,
                         commit_locals: None,
                         assignments: None,
+                        assigned_history: None,
                     },
                 )?;
                 owner.script_table_record(
@@ -4633,6 +4635,13 @@ impl DataProvider for NativeProvider {
                         && self.plans_local_record_positions()
                         && self.transaction_kind() != Some(transaction::TransactionKind::Script)
                 }),
+                assigned_history: write.assigned_history.clone().filter(|a| {
+                    write.table.is_none()
+                        && write.typed.is_empty()
+                        && write.record.is_some_and(|id| a.belongs_to(table, id))
+                        && self.plans_local_record_positions()
+                        && self.transaction_kind() != Some(transaction::TransactionKind::Script)
+                }),
                 assignments: write
                     .assignments
                     .clone()
@@ -4672,6 +4681,37 @@ impl DataProvider for NativeProvider {
             });
         }
         self.check_script_entry(table, cell, text)
+    }
+
+    fn assign_history(
+        &mut self,
+        table: u64,
+        record: i64,
+        field: u64,
+        changes: &BTreeMap<u64, Option<String>>,
+        value: &om_data::calc::Value,
+        locals: &om_data::rules::WriteFileVariables,
+    ) -> Result<Option<om_data::rules::HistoryAssignment>, DataError> {
+        if !self.plans_local_record_positions()
+            || self.external.route(table).is_some()
+            || self.transaction_kind() == Some(transaction::TransactionKind::Script)
+        {
+            return Ok(None);
+        }
+        let plan = self.entry_plan(table)?;
+        if !plan.is_history_field(field) {
+            return Ok(None);
+        }
+        let id = u64::try_from(record)
+            .map_err(|_| DataError::with_code(101, "Invalid history record."))?;
+        let node = self
+            .read_record(table, id)?
+            .ok_or_else(|| DataError::with_code(101, "Missing history record."))?;
+        let stored = records::text_values(&records::stored_record(id, &node));
+        let mut context = self.write_context(&plan, None, records::CurrentSet::Account)?;
+        context.commit_locals = Some(locals.clone());
+        let environment = self.rule_environment(table, &plan, context)?;
+        plan.assign_history(record, field, &stored, changes, value, &environment)
     }
 
     fn ordered_script_entry(&mut self, table: u64, cell: u64, by_name: bool) -> (bool, bool) {

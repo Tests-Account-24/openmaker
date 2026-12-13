@@ -1,9 +1,12 @@
-//! Prepending styled text to the measured local history cell
-//! (auto-entry.md, A styled previous value). Retain each prior style
-//! payload and shift the original run boundaries by UTF-16 units.
+//! Write the measured local history cell (auto-entry.md, A styled
+//! previous value). Validate the old stream before replacing it or
+//! shifting its run boundaries by the prepended UTF-16 length.
 
 use super::{apply_values, error, key_bytes, rule_text, Cell, DataError, OwnedNode};
-use om_data::{calc::CharStyle, rules::PreparedRecord, scripts::bytes_node};
+use om_data::{
+    rules::{HistoryStyle, PreparedRecord},
+    scripts::bytes_node,
+};
 
 /// Return the styled cells separately for exact readback after submission.
 pub(crate) fn apply(
@@ -11,12 +14,12 @@ pub(crate) fn apply(
     ready: &mut PreparedRecord,
 ) -> Result<Vec<OwnedNode>, DataError> {
     let mut styled = Vec::new();
-    for (&field, style) in &ready.history_prefixes {
+    for (&field, style) in &ready.history_styles {
         let key = key_bytes(field);
         let value = ready.values.remove(&field).flatten();
         let cell = value
             .as_deref()
-            .and_then(|bytes| prepend(&key, node.child(&key), bytes, style))
+            .and_then(|bytes| styled_cell(&key, node.child(&key), bytes, style))
             .ok_or_else(|| {
                 DataError::with_code(
                     error::UNAVAILABLE,
@@ -35,11 +38,11 @@ pub(crate) fn apply(
 type Style = [u8; 13];
 const DEFAULT: Style = [0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 255, 0];
 
-fn prepend(
+fn styled_cell(
     key: &[u8],
     previous: Option<&OwnedNode>,
     bytes: &[u8],
-    style: &CharStyle,
+    change: &HistoryStyle,
 ) -> Option<OwnedNode> {
     let text = om_scsu::decode_scsu(bytes).ok()?;
     let units = u32::try_from(text.encode_utf16().count()).ok()?;
@@ -48,8 +51,15 @@ fn prepend(
     if let Some(old) = previous {
         let cell = Cell::from_owned(old);
         let suffix = rule_text(&cell)?;
-        let prefix = text.strip_suffix(&suffix)?;
-        let mut offset = u32::try_from(prefix.encode_utf16().count()).ok()?;
+        let old_units = u32::try_from(suffix.encode_utf16().count()).ok()?;
+        let shift = match change {
+            HistoryStyle::Prepend(_) => {
+                text.strip_suffix(&suffix)?;
+                units.checked_sub(old_units)?
+            }
+            HistoryStyle::Replace(_) => 0,
+        };
+        let mut offset = shift;
         let format = old.child(&[0xff])?;
         let [stream] = format.children.as_slice() else {
             return None;
@@ -61,7 +71,7 @@ fn prepend(
             || !stream.children.is_empty()
             || raw.len() > 1000
             || old.child(&[0])?.value.as_deref()
-                != Some(&header(om_scsu::encode_scsu(&suffix).len(), units - offset))
+                != Some(&header(om_scsu::encode_scsu(&suffix).len(), old_units))
         {
             return None;
         }
@@ -77,11 +87,22 @@ fn prepend(
         }
         // Byte equality also checks the terminal run, use counts, style
         // order, and that decoding did not discard any unknown data.
-        let shift = prefix.encode_utf16().count() as u32;
-        if runs.is_empty() || offset != units || encode(&runs, default, units, shift)? != raw {
+        if runs.is_empty()
+            || offset != old_units + shift
+            || encode(&runs, default, offset, shift)? != raw
+        {
             return None;
         }
     }
+    // Validate the old stream even for an explicit replacement. Unknown
+    // stored formatting must still refuse the edit.
+    let style = match change {
+        HistoryStyle::Prepend(style) => style,
+        HistoryStyle::Replace(style) => {
+            runs.clear();
+            style
+        }
+    };
     let mut added = default;
     let (mask, faces): (u16, u16) = match style.flags {
         0xffff0000 => (0x3fb4, 0),

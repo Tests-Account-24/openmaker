@@ -147,6 +147,8 @@ pub(crate) struct Uncommitted {
     pub single_field_step: bool,
     /// Assignment order for local GetField and Date entry rules.
     pub assignments: Option<om_data::ScriptAssignments>,
+    /// Set Field's calculated history, including its style.
+    pub assigned_history: Option<om_data::rules::HistoryAssignment>,
     /// Related records changed, created or deleted through the record.
     pub related: Vec<RelatedDraft>,
     /// New Record made the record: Revert Record removes it. The fields
@@ -659,6 +661,13 @@ impl Window {
         } else {
             open.assignments = None;
         }
+        if open
+            .assigned_history
+            .as_ref()
+            .is_some_and(|h| h.field() == cell)
+        {
+            open.assigned_history = None;
+        }
         open.cells.insert(cell, value);
         if let Some(table) = self.table {
             self.forget_typed_cell(table, cell);
@@ -977,6 +986,7 @@ impl Window {
                     prepared: None,
                     single_field_step,
                     assignments: open.assignments.clone(),
+                    assigned_history: open.assigned_history.clone(),
                 },
                 RecordCreation::Other,
                 // A new record's first edit can write history at Commit.
@@ -1057,6 +1067,7 @@ impl Window {
                     .map(|prepared| prepared.id),
                 single_field_step: false,
                 assignments: None,
+                assigned_history: None,
             };
             let mut written = provider.write_record(&write);
             if write.prepared.is_some()
@@ -1588,6 +1599,7 @@ impl Window {
             prepared: None,
             single_field_step: false,
             assignments: None,
+            assigned_history: None,
         };
         let (record, saved) = match provider.write_record_in_scope(&write, creation, locals) {
             Ok(record) => (record, !session && !provider.transaction_open()),

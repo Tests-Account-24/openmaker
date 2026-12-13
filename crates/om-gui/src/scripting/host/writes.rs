@@ -281,10 +281,52 @@ impl WorkerHost<'_> {
                 })
             });
         let name = (repetition == 1).then_some(def.name.as_str());
+        // A styled history can replace itself during Set Field and again
+        // at Commit. Keep the first result with this record's draft.
+        let scope = self
+            .commit_scope
+            .as_ref()
+            .filter(|scope| {
+                scope.file == self.s.file.id
+                    && direct_set_field
+                    && Some(field.occurrence) == self.s.file.occurrence
+                    && def.auto_enter.is_some()
+                    && matches!(value, Value::Text(t) if !t.is_plain())
+                    && !state.uncommitted.new
+                    && state.uncommitted.related.is_empty()
+                    && self.s.file.transaction.is_none()
+            })
+            .map(|scope| scope.locals.clone());
         let (window, provider) = self.wp();
+        let assigned = match (scope, window.state.record) {
+            (Some(locals), Some(record)) => provider
+                .assign_history(
+                    table,
+                    record,
+                    cell,
+                    &window.state.uncommitted.cells,
+                    value,
+                    &locals,
+                )
+                .map_err(data_error)?,
+            _ => None,
+        };
+        if let Some(assignment) = &assigned {
+            text = assignment.text().to_owned();
+        }
         window
-            .set_cell(provider, name, cell, text, (ordered, force_edit && ordered))
-            .map_err(data_error)
+            .set_cell(
+                provider,
+                name,
+                cell,
+                text,
+                (ordered, force_edit && ordered || assigned.is_some()),
+            )
+            .map_err(data_error)?;
+        if assigned.is_some() {
+            window.state.uncommitted.assigned_history = assigned;
+        }
+        Ok(())
     }
 
     /// Write `text` into field `name` of the layout's table (the insert,

@@ -889,6 +889,91 @@ fn a_commit_reads_the_script_local_and_keeps_the_previous_history_runs() {
     assert_eq!(&history.text[kept.range.clone()], "📎Units=5\r📎Rate=8\r");
     assert_eq!(kept.style.faces, Some(512));
 
+    // A direct Set Field evaluates with the scope at assignment. Commit
+    // may add a missing entry, but must not append the old history again.
+    let direct = HELPER
+        .replace(
+            "TextStyleAdd (",
+            r#"If ( Position ( oldText ; keyName & "=" ; 1 ; 1 ) ; "" ; TextStyleAdd ("#,
+        )
+        .replace("Italic ; 0 ) )", "Italic ; 0 ) ) )");
+    let path = folder.file("Assigned.fmp12", PASSWORD, |root| configure(root, &direct));
+    let mut provider = opened(&path);
+    save(&mut provider, "5", Some(0));
+    let scope = |skip| {
+        let mut vars = Variables::new();
+        vars.set("$skip", 1, Value::number(skip));
+        WriteFileVariables::new(Arc::new(vars))
+    };
+    let style = om_data::calc::CharStyle {
+        color: Some(11776947),
+        flags: 0x200,
+        ..Default::default()
+    };
+    let snapshot = "📎Rate=8\r";
+    let proposed = Value::Text(om_data::calc::Text::styled(snapshot, style));
+    for (units, at_set, at_commit) in [("6", 0, 1), ("7", 1, 1), ("8", 0, 0), ("9", 1, 0)] {
+        let mut edit = write(units);
+        let replacement = provider
+            .assign_history(TABLE, 1, 40, &edit.cells, &proposed, &scope(at_set))
+            .unwrap()
+            .unwrap();
+        let both = format!("📎Units={units}\r{snapshot}");
+        assert_eq!(
+            replacement.text(),
+            if at_set == 0 { &both } else { snapshot }
+        );
+        edit.cells.insert(40, Some(replacement.text().into()));
+        edit.assigned_history = Some(replacement);
+        // A refused second Set Field leaves the first draft available.
+        let second = provider
+            .assign_history(TABLE, 1, 40, &edit.cells, &proposed, &scope(at_set))
+            .unwrap_err();
+        assert_eq!(second.code, Some(3));
+        provider.begin_record_commit().unwrap();
+        provider
+            .write_record_in_scope(&edit, RecordCreation::Other, Some(scope(at_commit)))
+            .unwrap();
+        provider.commit_record_session(false).unwrap();
+        let page = provider.record_by_id(layout, 1).unwrap();
+        assert_eq!(
+            text(&page, 1, "History"),
+            Some(if at_set == 1 && at_commit == 1 {
+                snapshot
+            } else {
+                both.as_str()
+            })
+        );
+    }
+    // A later change to a tracked input would leave a stale entry in
+    // the assigned snapshot. Refuse the entire edit, including Units.
+    let mut edit = write("10");
+    let assignment = provider
+        .assign_history(TABLE, 1, 40, &edit.cells, &proposed, &scope(0))
+        .unwrap()
+        .unwrap();
+    edit.cells.insert(40, Some(assignment.text().into()));
+    edit.assigned_history = Some(assignment);
+    edit.cells.insert(42, Some("11".into()));
+    provider.begin_record_commit().unwrap();
+    let result = provider.write_record_in_scope(&edit, RecordCreation::Other, Some(scope(1)));
+    let failure = match result {
+        Err(e) => e,
+        Ok(_) => provider.commit_record_session(false).unwrap_err(),
+    };
+    assert_eq!(failure.code, Some(3));
+    assert!(failure.message.contains("history"), "{failure:?}");
+    provider.revert_record_session().unwrap();
+    provider.close();
+    let file = om_hbam::HbamFile::open(path).unwrap();
+    let tree = file.key_tree().unwrap();
+    let rows = om_hbam::record::records(&tree, TABLE);
+    assert_eq!(rows[0].text(42).unwrap().unwrap(), "9");
+    let result = om_layout::StyledText::from_cell(&rows[0].cells[&40]).unwrap();
+    assert_eq!(result.text, "📎Units=9\r📎Rate=8\r");
+    assert_eq!(result.character_runs.len(), 1);
+    assert_eq!(result.character_runs[0].style.faces, Some(512));
+
     // Cross the 1000-byte boundary, then extend that two-piece cell.
     // The styled header retains word 5 and the first edit stays italic.
     let pad = "x".repeat(250);

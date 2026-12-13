@@ -1,12 +1,18 @@
 //! A local replacing calculation that walks a literal list of Number
-//! fields at Commit Records (auto-entry.md, A styled previous value).
+//! fields at Set Field and Commit Records (auto-entry.md, A styled previous value).
 //! Prove the targets and the decreasing recursion before allowing the
 //! ordinary evaluator to run the file's own custom function.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use om_calc::{CharStyle, Value};
 use om_formula::{Expr, Formula, Opcode};
 use om_hbam::{DataType, EntryVariable, Field, FieldKind, Table};
 
+use super::{error, Entry, RecordEnvironment, RecordPlan, RunError};
 use crate::host::{session::selector, CalcSchema};
+use crate::DataError;
 
 pub(super) struct History {
     pub inputs: Vec<u64>,
@@ -254,12 +260,8 @@ fn check_body(body: &Expr, id: u64) -> Option<String> {
 
 /// The evaluator sees the prior text without its formatting. Only an
 /// intact, unstyled suffix can take the original runs back unchanged.
-pub(super) fn prefix(
-    value: &om_calc::Value,
-    result: &str,
-    prior: &str,
-) -> Option<om_calc::CharStyle> {
-    let om_calc::Value::Text(text) = value else {
+pub(super) fn prefix(value: &Value, result: &str, prior: &str) -> Option<CharStyle> {
+    let Value::Text(text) = value else {
         return None;
     };
     let prefix = result.strip_suffix(prior)?;
@@ -283,4 +285,142 @@ pub(super) fn prefix(
         }
     }
     runs.next().is_none().then_some(style)
+}
+
+/// The format to apply when writing a measured history cell.
+pub enum HistoryStyle {
+    /// Keep the old runs after a new, uniformly styled entry.
+    Prepend(CharStyle),
+    /// Set Field explicitly supplied a whole new styled value.
+    Replace(CharStyle),
+}
+
+/// A single direct assignment to the history of a stored record. The
+/// snapshot belongs to this edit, even if a different step commits it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryAssignment {
+    table: u64,
+    record: i64,
+    pub(super) field: u64,
+    text: Arc<str>,
+    style: CharStyle,
+    inputs: Arc<[(u64, String)]>,
+}
+
+impl HistoryAssignment {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn belongs_to(&self, table: u64, record: i64) -> bool {
+        (self.table, self.record) == (table, record)
+    }
+
+    pub fn field(&self) -> u64 {
+        self.field
+    }
+
+    pub(super) fn matches(&self, table: u64, field: u64, row: &BTreeMap<u64, String>) -> bool {
+        self.table == table
+            && self.field == field
+            && row.get(&field).map(String::as_str) == Some(self.text())
+            && self
+                .inputs
+                .iter()
+                .all(|(id, text)| row.get(id).map_or("", String::as_str) == text)
+    }
+
+    pub(super) fn style_with(&self, added: Option<CharStyle>) -> Result<HistoryStyle, DataError> {
+        if added.is_some_and(|style| style != self.style) {
+            return Err(unsupported());
+        }
+        Ok(HistoryStyle::Replace(self.style.clone()))
+    }
+}
+
+pub(super) fn unsupported() -> DataError {
+    DataError::with_code(
+        error::UNAVAILABLE,
+        "History requires a single styled assignment with final Number inputs.",
+    )
+}
+
+pub(super) fn added_style(
+    value: &Value,
+    text: &str,
+    prior: &str,
+) -> Result<Option<CharStyle>, DataError> {
+    if text == prior {
+        return Ok(None);
+    }
+    prefix(value, text, prior).map(Some).ok_or_else(|| {
+        DataError::with_code(
+            error::UNAVAILABLE,
+            "History must prepend uniformly styled text and keep the previous value.",
+        )
+    })
+}
+
+impl RecordPlan {
+    /// Avoid reading the stored row for styled assignments to other fields.
+    pub fn is_history_field(&self, field: u64) -> bool {
+        self.fields
+            .get(&field)
+            .is_some_and(|rule| rule.history.is_some())
+    }
+
+    /// Apply the rule while Set Field still has the assigning frame's
+    /// variables. The helper sees the supplied text, not the stored cell
+    /// (auto-entry.md, Direct assignment to the history).
+    pub fn assign_history(
+        &self,
+        record: i64,
+        field: u64,
+        existing: &BTreeMap<u64, String>,
+        changes: &BTreeMap<u64, Option<String>>,
+        proposed: &Value,
+        environment: &RecordEnvironment,
+    ) -> Result<Option<HistoryAssignment>, DataError> {
+        let Some(rule) = self.fields.get(&field) else {
+            return Ok(None);
+        };
+        let Some(history) = &rule.history else {
+            return Ok(None);
+        };
+        let Value::Text(text) = proposed else {
+            return Err(unsupported());
+        };
+        let prior = text.as_str();
+        if prior.len() > 65_535
+            || changes.contains_key(&field)
+            || changes.contains_key(&history.stamp)
+        {
+            return Err(unsupported());
+        }
+        let style = prefix(proposed, prior, "").ok_or_else(unsupported)?;
+        let (mut row, _) = self.written(existing, changes, Entry::script(false, false))?;
+        row.insert(field, prior.to_owned());
+        let expression = rule.expression.as_ref().ok_or_else(unsupported)?;
+        let session = environment.session();
+        let mut remaining = session.calculation_budget();
+        let (typed, result) = self
+            .evaluate_repetition_value(field, 1, expression, &row, &session, &mut remaining)
+            .map_err(RunError::into_error)?;
+        if result.len() > 65_535 || added_style(&typed, &result, prior)?.is_some_and(|s| s != style)
+        {
+            return Err(unsupported());
+        }
+        Ok(Some(HistoryAssignment {
+            table: self.table,
+            record,
+            field,
+            text: result.into(),
+            style,
+            inputs: history
+                .inputs
+                .iter()
+                .map(|id| (*id, row.get(id).cloned().unwrap_or_default()))
+                .collect(),
+        }))
+    }
 }

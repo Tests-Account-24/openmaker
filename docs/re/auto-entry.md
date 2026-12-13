@@ -590,6 +590,60 @@ trigger times, more than three text pieces, a split inside a multibyte
 character, and which scope supplies the variable on a paused script's
 interactive save or if a different script commits the edit.
 
+#### Direct assignment to the history
+
+[O] In two more local copies in FileMaker Pro 26.1.1 on macOS,
+Set Field assigned a styled snapshot directly to the replacing Text
+field ([#1492](https://github.com/OpenMaker-Dev/openmaker/issues/1492)).
+The helper above logs changes with its script variable at 0 and
+suppresses them at 1. Each copy started with three entries.
+
+In the first copy a script changed a tracked Number from empty to
+`-1`. The history still had its three entries. With the variable at 0,
+Set Field calculated and assigned a fresh snapshot. A read immediately
+after that step found five entries, including one for the changed Number.
+The script set the variable to 1 and committed. The text stayed identical.
+After a second edit brought the Number to 0, a third script assigned
+the snapshot without editing the Number first. The record went from
+closed to open (state 0 to 2) at Set Field. The text changed but kept
+five entries, then stayed identical at Commit (state 0). A fourth script
+changed the Number without assigning the snapshot. With logging suppressed
+at Commit, the history stayed unchanged.
+
+In the second copy each of four scripts changed the same Number and
+calculated a snapshot into a separate variable with logging on. Each
+snapshot had four entries and omitted that Number. The script then set
+the logging variable as below, assigned the snapshot with Set Field,
+read the history, set the variable again and ran Commit Records.
+The last three columns count entries.
+
+| Number | Variable at Set Field | At Commit | Before Set Field | After Set Field | After Commit |
+| --- | --- | --- | --- | --- | --- |
+| -1 | 0 | 1 | 3 | 5 | 5 |
+| 0 | 1 | 1 | 5 | 4 | 4 |
+| -1 | 0 | 0 | 4 | 5 | 5 |
+| 0 | 1 | 0 | 5 | 4 | 5 |
+
+The four supplied entries were an exact suffix of every assigned and
+committed result. The extra entry, when present, came first and recorded
+the new Number. Each Set Field left the record open (state 2). Each
+commit closed it (state 0). Both steps returned 0 throughout. Both
+closed copies ended with five entries in one italic run (mask `0x0024`).
+
+[O] FileMaker Pro reopened a copy saved by OpenMaker and read all five
+entries with their account and timestamp text intact. Another scripted
+edit changed the Number and left five entries in one italic run after
+close.
+
+[I] The replacing calculation sees the assigned text and the script
+variable at Set Field. The modification timestamp can trigger it again
+at Commit using the latest history and the variable then in scope.
+The helper itself decides whether to log a change. [U] Other ways of
+assigning the history, a snapshot with several styles, which timestamp
+the helper gets at assignment, a variable changed within Set Field's
+own calculation, a later edit to a tracked input and a different script
+committing the change.
+
 ### Number history on a new record
 
 [O] In two local copies in FileMaker Pro 26.1.1 on macOS the

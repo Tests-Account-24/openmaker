@@ -79,6 +79,7 @@ pub(crate) mod id {
     pub const LOOP: u16 = 71;
     pub const EXIT_LOOP_IF: u16 = 72;
     pub const END_LOOP: u16 = 73;
+    pub const SET_FIELD: u16 = 76;
     pub const ALLOW_USER_ABORT: u16 = 85;
     pub const SET_ERROR_CAPTURE: u16 = 86;
     pub const COMMENT: u16 = 89;
@@ -1409,9 +1410,9 @@ impl Runtime {
                 }) => *manual_creation && self.level0.is_empty(),
                 None => false,
             };
-        host.record_step_scope(Some((owner, locals)), creation);
+        host.record_step_scope(Some((owner, locals)), creation, step.id() == id::SET_FIELD);
         let exec = self.execute(host, step);
-        host.record_step_scope(None, false);
+        host.record_step_scope(None, false, false);
         if let Some(variables) = self.globals.get(&file) {
             host.file_variables_changed(file, variables);
         }
@@ -2158,7 +2159,12 @@ mod host_error_tests {
         fn script(&mut self, _file: FileId, id: u64) -> Option<Arc<Script>> {
             self.scripts.iter().find(|s| s.id == id).cloned()
         }
-        fn record_step_scope(&mut self, frame: Option<(FileId, &Variables)>, creation: bool) {
+        fn record_step_scope(
+            &mut self,
+            frame: Option<(FileId, &Variables)>,
+            creation: bool,
+            _setting_field: bool,
+        ) {
             if let Some((_, locals)) = frame {
                 self.scopes.push((creation, locals.is_empty()));
             }

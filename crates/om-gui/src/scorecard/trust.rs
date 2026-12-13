@@ -471,6 +471,7 @@ fn create(
                     prepared: None,
                     single_field_step: false,
                     assignments: None,
+                    assigned_history: None,
                 })
                 .map_err(|e| format!("typing into the creation row: {}", e.message))?;
             Ok(record.id)
@@ -501,6 +502,7 @@ fn edit(
             prepared: None,
             single_field_step: false,
             assignments: None,
+            assigned_history: None,
         })
     } else {
         provider.update_record(

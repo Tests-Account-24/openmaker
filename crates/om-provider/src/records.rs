@@ -971,6 +971,7 @@ impl NativeProvider {
         let mut context = self.write_context(plan, origin.layout, origin.set)?;
         context.record_number = origin.record_number;
         context.assignments = origin.assignments;
+        context.assigned_history = origin.assigned_history;
         if origin.creation == RecordCreation::NewRecord {
             if let Some(scope) = &origin.commit_locals {
                 context.creation_defaults = plan.creation_defaults(scope)?;
@@ -1954,7 +1955,7 @@ impl NativeProvider {
                 crate::related_lists::Holding::none(),
             ),
         )?;
-        let expected = (!checks_cells(entry) && prepared.history_prefixes.is_empty())
+        let expected = (!checks_cells(entry) && prepared.history_styles.is_empty())
             .then(|| expected_values(table, &prepared.values))
             .transpose()?;
         let written = prepared.values.clone();
@@ -2726,6 +2727,7 @@ pub(crate) struct Origin {
     pub single_field_step: bool,
     /// Ordered Set Field assignments from an ordinary local record draft.
     pub assignments: Option<om_data::ScriptAssignments>,
+    pub assigned_history: Option<om_data::rules::HistoryAssignment>,
     /// The local script step creating or committing this record.
     pub commit_locals: Option<om_data::rules::WriteFileVariables>,
 }
