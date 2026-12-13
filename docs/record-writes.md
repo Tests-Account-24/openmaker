@@ -1913,12 +1913,13 @@ change as usual. Before, the option made the whole table read-only, as an
 unsupported field option. Whether FileMaker Pro fills the reading for a
 change by a script, an import or auto-entry is unmeasured.
 
-A local desktop file can use a [unique Number serial](re/auto-entry.md#serial-numbers)
+A local desktop file can use a [unique Number serial](re/auto-entry.md#unique-number-serials)
 generated on creation. The field must have one repetition, a positive
 increment, options `0x80000002` or `0x80000102` and validation `0x41c`
-or `0x1c` (required and unique, no override). The file must use a decimal
-point and a comma for thousands. The index, a scan and other records held
-in the same transaction use the Number key. For example, a stored
+or `0x1c` (required and unique, no override). OpenMaker must be able to
+read the file's locale, which must use a decimal point and a comma for
+thousands. The index, a scan and other records held in the same
+transaction use the Number key. For example, a stored
 `ABC01` keeps its spelling and blocks `1.0` with error 504. A nonempty
 value without a usable Number key stops the check with error 3.
 The local FileMaker trials covered scripted creation with increment 1,

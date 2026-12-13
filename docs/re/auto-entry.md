@@ -1106,11 +1106,18 @@ and the next value is the field member's `0c`, text (schema-path.md 5.5,
 - Revert Transaction does not take back a serial number's increment [doc:
   `revert-transaction.html`].
 
-**Unique Number serials.** [O] In three disposable local files made by
-OpenMaker's schema writer, FileMaker Pro 26.1.1 on macOS ran a script
-with error capture on. Each field was an indexed Number serial generated
-on creation, increment 1, required and unique with no override. The
-script read the serial after each New Record. On attempts 2 through 7
+For serials generated on commit, it remains unknown whether a later
+edit fills an empty serial or a value set before generation survives.
+Text without digits and increments below 1 are also unmeasured.
+
+### Unique Number serials
+
+[O] For [#39](https://github.com/OpenMaker-Dev/openmaker/issues/39),
+FileMaker Pro 26.1.1 on macOS ran a script with error capture on in
+three disposable local files made by OpenMaker's schema writer.
+Each file had an indexed Number serial generated on creation with
+increment 1, required and unique with no override. The script read
+the serial after each New Record. On attempts 2 through 7
 it set the field from a text literal. It recorded the error and field
 value after Set Field and after Commit Records, then ran Revert Record.
 
@@ -1138,10 +1145,6 @@ letter prefix.
 [U] Other number formats, edits of committed records, imports, explicit
 transactions, skipped validation, hosted files and reverting a new
 record before any commit attempt.
-
-For serials generated on commit, it remains unknown whether a later
-edit fills an empty serial or a value set before generation survives.
-Text without digits and increments below 1 are also unmeasured.
 
 ## Auto-entry into global storage
 
