@@ -1349,6 +1349,14 @@ The Number must have one repetition, no auto-entry and an explicit
 value in the draft. Transactions, mobile and hosted files keep their
 existing behavior.
 
+With no portal row selected, a [direct reference](https://github.com/OpenMaker-Dev/openmaker/issues/1530)
+to the Number also sees the first match created by Set Field before
+commit. Revert removes it. This applies under the same conditions as
+Count and Sum. The field must be visible to the account and the user
+must not have typed in that cell. Other script assignments and reads
+after leaving the row are inferred. GetNthRecord and Lookup can still
+miss the new row with no selection. That case is unmeasured.
+
 Average, Min and Max also read the first Number draft. With one related
 field as its argument, [List](https://github.com/OpenMaker-Dev/openmaker/issues/1529)
 includes each matching draft after any saved rows, in creation order.
@@ -1359,15 +1367,14 @@ typing are inferred.
 
 Other functions that expand a related field use the same rows as the
 numeric aggregates (inferred). Deleting the only saved match can let
-the first draft count before commit. FileMaker's behavior in that case
-is unmeasured. Field save timing for typing,
-unindexed fields, Set Field by Name and sorted or filtered portals
-are inferred.
+the first draft supply a direct read or an aggregate before commit.
+FileMaker's behavior in that case is unmeasured. Field save timing for
+typing, unindexed fields, Set Field by Name and sorted or filtered
+portals are inferred.
 
 After [typing in the same new field](https://github.com/OpenMaker-Dev/openmaker/issues/1535),
 a Set Field assignment can still be missing from the total or list.
-A [direct read](https://github.com/OpenMaker-Dev/openmaker/issues/1530)
-without a portal row can still miss the new value. [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1533)
+[Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1533)
 refuses creation with error 3.
 
 ## Aggregates on a saved related row

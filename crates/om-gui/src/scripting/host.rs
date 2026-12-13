@@ -3915,6 +3915,25 @@ impl CalcHost for WorkerHost<'_> {
         Some(file.field_value(field.occurrence, record, field.field, 1))
     }
 
+    fn pending_reference(&self, occurrence: u64, record: u64, field: FieldId) -> Option<u64> {
+        // A selected creation row has its own identity, even when empty.
+        // Never substitute another row for it (script-runtime.md 13.24).
+        let state = &self.s.file.window.state;
+        if state.portal.is_some_and(|row| row.row > 0) {
+            return None;
+        }
+        let (index, draft) =
+            self.aggregate_draft(occurrence, record, field.occurrence, field.field, None)?;
+        let access = self.schema()?.authenticated_account.set_access.as_ref();
+        if !draft.matched
+            || draft.typed.contains(&field.field)
+            || access.is_some_and(|set| set.hides_field_id(draft.table, field.field))
+        {
+            return None;
+        }
+        BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)
+    }
+
     fn referenced_record(
         &self,
         occurrence: u64,

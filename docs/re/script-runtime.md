@@ -2257,7 +2257,9 @@ on the second creation row gave 101 and 707 on separate lines, again
 both before and after commit.
 
 [O] With [no row selected](https://github.com/OpenMaker-Dev/openmaker/issues/1530),
-the first Set Field also gave 10 directly and in Sum, and Count 1.
+the first Set Field returned error 0. ActivePortalRowNumber stayed at
+0. Two direct reads before commit gave 10, and a read after Revert was
+empty. Before Revert, Sum gave 10 and Count gave 1.
 Reading the aggregates before the assignment or omitting those initial
 reads gave the same Count and Sum on the selected rows.
 
