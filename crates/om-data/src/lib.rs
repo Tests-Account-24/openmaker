@@ -1536,6 +1536,17 @@ pub trait DataProvider: Send {
         self.write_record(write)
     }
 
+    /// Write with the local variables of the step committing the record.
+    /// Only a write to the script's own file may use this snapshot.
+    fn write_record_in_scope(
+        &mut self,
+        write: &ScriptWrite,
+        creation: RecordCreation,
+        _locals: Option<rules::WriteFileVariables>,
+    ) -> Result<Record, DataError> {
+        self.write_record_with_creation(write, creation)
+    }
+
     /// Set Field's own checks of `text` (the value as the step gives it)
     /// entered into `cell` of `table` (a field's id, or `F * 256 + n`):
     /// the rules FileMaker checks as a value is entered (maximum

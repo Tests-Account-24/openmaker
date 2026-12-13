@@ -4357,6 +4357,7 @@ impl DataProvider for NativeProvider {
                     prepared: None,
                     creation: om_data::RecordCreation::Other,
                     single_field_step: false,
+                    commit_locals: None,
                     assignments: None,
                 },
             )?;
@@ -4437,6 +4438,15 @@ impl DataProvider for NativeProvider {
         &mut self,
         write: &om_data::ScriptWrite,
         creation: om_data::RecordCreation,
+    ) -> Result<Record, DataError> {
+        self.write_record_in_scope(write, creation, None)
+    }
+
+    fn write_record_in_scope(
+        &mut self,
+        write: &om_data::ScriptWrite,
+        creation: om_data::RecordCreation,
+        locals: Option<om_data::rules::WriteFileVariables>,
     ) -> Result<Record, DataError> {
         self.refuse_while_unsettled()?;
         self.require_writable()?;
@@ -4538,6 +4548,7 @@ impl DataProvider for NativeProvider {
                         prepared,
                         creation: om_data::RecordCreation::Other,
                         single_field_step: false,
+                        commit_locals: None,
                         assignments: None,
                     },
                 )?;
@@ -4580,6 +4591,12 @@ impl DataProvider for NativeProvider {
                     om_data::RecordCreation::Other
                 },
                 single_field_step: write.single_field_step && write.table.is_none(),
+                commit_locals: locals.filter(|_| {
+                    write.table.is_none()
+                        && write.record.is_some()
+                        && self.plans_local_record_positions()
+                        && self.transaction_kind() != Some(transaction::TransactionKind::Script)
+                }),
                 assignments: write
                     .assignments
                     .clone()

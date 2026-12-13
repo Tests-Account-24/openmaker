@@ -1,0 +1,255 @@
+//! A local replacing calculation that walks a literal list of Number
+//! fields at Commit Records (auto-entry.md, A styled previous value).
+//! Prove the targets and the decreasing recursion before allowing the
+//! ordinary evaluator to run the file's own custom function.
+
+use om_formula::{Expr, Formula, Opcode};
+use om_hbam::{DataType, EntryVariable, Field, FieldKind, Table};
+
+use crate::host::{session::selector, CalcSchema};
+
+pub(super) struct History {
+    pub inputs: Vec<u64>,
+    pub stamp: u64,
+    pub variable: String,
+}
+
+pub(super) fn classify(
+    schema: &CalcSchema,
+    table: &Table,
+    output: &Field,
+    formula: &Formula,
+) -> Option<History> {
+    let Expr::CustomCall { function, args, .. } = &formula.polish else {
+        return None;
+    };
+    let [Expr::Field(previous), Expr::Field(timestamp), Expr::Text(list)] = args.as_slice() else {
+        return None;
+    };
+    let occurrence = formula.occurrence()?;
+    let stamp = timestamp.field.id()?;
+    let trigger = table.field(stamp)?;
+    let options = trigger.decoded_options()?;
+    if previous.field.id()? != output.id
+        || schema.occurrence(occurrence)?.table != table.id
+        || [previous, timestamp]
+            .iter()
+            .any(|f| f.occurrence.id() != Some(occurrence) || f.repetition != 1 || f.flags != 0)
+        || trigger.kind != FieldKind::Normal
+        || trigger.data_type != DataType::Timestamp
+        || options.auto_entry_variable() != Some(EntryVariable::ModificationTimestamp)
+        || options.max_repetitions != 1
+        || options.options & super::GLOBAL != 0
+        || list.style.is_some()
+        || list.value.len() > 4096
+    {
+        return None;
+    }
+    let id = function.id()?;
+    let helper = schema.custom_function(id)?;
+    if helper.parameters.len() != 3 {
+        return None;
+    }
+    let variable = check_body(&helper.body, id)?;
+    let mut inputs = Vec::new();
+    let mut context = om_formula::Context::new(schema.names());
+    context.occurrence = Some(occurrence);
+    for name in list
+        .value
+        .split_terminator(om_calc::text::is_value_separator)
+    {
+        if inputs.len() >= 32 || name.is_empty() {
+            return None;
+        }
+        let field = table.fields.iter().find(|f| f.name == name)?;
+        let options = field.decoded_options()?;
+        if field.kind != FieldKind::Normal
+            || field.data_type != DataType::Number
+            || options.max_repetitions != 1
+            || options.options & (super::GLOBAL | super::UNSTORED) != 0
+            || options.validation_options != 0
+        {
+            return None;
+        }
+        // GetField compiles its argument. A name match alone cannot rule
+        // out a qualified or subscripted reference or a different binding.
+        let resolved = om_formula::compile(name, &context).ok()?;
+        let Expr::Field(binding) = resolved.expr else {
+            return None;
+        };
+        if binding.occurrence.id() != Some(occurrence)
+            || binding.field.id() != Some(field.id)
+            || binding.repetition != 1
+            || binding.flags != 0
+        {
+            return None;
+        }
+        inputs.push(field.id);
+    }
+    (!inputs.is_empty()).then_some(History {
+        inputs,
+        stamp,
+        variable,
+    })
+}
+
+fn one(expr: &Expr) -> bool {
+    let Expr::Number(om_formula::Number::Decimal(n)) = expr else {
+        return false;
+    };
+    !n.negative && n.whole == [1] && n.fraction.iter().all(|v| *v == 0)
+}
+
+fn count(expr: &Expr) -> bool {
+    matches!(expr, Expr::Call { op, args } if op.name() == Some("ValueCount")
+        && matches!(args.as_slice(), [Expr::Local(2)]))
+}
+
+fn rest(expr: &Expr) -> bool {
+    // RightValues ( names ; ValueCount ( names ) - 1 )
+    let Expr::Call { op, args } = expr else {
+        return false;
+    };
+    let [Expr::Local(2), Expr::Call {
+        op: Opcode::SUBTRACT,
+        args,
+    }] = args.as_slice()
+    else {
+        return false;
+    };
+    op.name() == Some("RightValues") && matches!(args.as_slice(), [n, k] if count(n) && one(k))
+}
+
+fn check_body(body: &Expr, id: u64) -> Option<String> {
+    let Expr::Case(cases) = body else { return None };
+    let [(
+        Expr::Call {
+            op: Opcode::AND,
+            args: condition,
+        },
+        Expr::Let { bindings, body },
+    ), (fallback, Expr::Local(0))] = cases.as_slice()
+    else {
+        return None;
+    };
+    let [n, Expr::Call {
+        op: Opcode::NOT,
+        args,
+    }] = condition.as_slice()
+    else {
+        return None;
+    };
+    let [Expr::Variable(name)] = args.as_slice() else {
+        return None;
+    };
+    if !count(n) || !one(fallback) || !name.starts_with('$') || name.starts_with("$$") {
+        return None;
+    }
+    // Slot 3 is the first Let binding after the three arguments. No
+    // assignments or inner scopes may change which field it names.
+    let Expr::Call { op, args } = bindings.first()? else {
+        return None;
+    };
+    if op.name() != Some("GetValue") || !matches!(args.as_slice(), [Expr::Local(2), k] if one(k)) {
+        return None;
+    }
+    let Expr::Call {
+        op: Opcode::CONCAT,
+        args,
+    } = body.as_ref()
+    else {
+        return None;
+    };
+    let [prefix, Expr::CustomCall { function, args, .. }] = args.as_slice() else {
+        return None;
+    };
+    if function.id()? != id
+        || !matches!(args.as_slice(), [Expr::Local(0), Expr::Local(1), tail] if rest(tail))
+    {
+        return None;
+    }
+    let mut reads = 0;
+    let mut valid = true;
+    for part in bindings.iter().chain([prefix]) {
+        super::walk(part, &mut |expr| {
+            valid &= match expr {
+                Expr::GetField {
+                    arg,
+                    need_field_ref: 0,
+                } if matches!(arg.as_ref(), Expr::Local(3)) => {
+                    reads += 1;
+                    true
+                }
+                Expr::Variable(v) => v == name,
+                Expr::Empty | Expr::Number(_) | Expr::Local(_) => true,
+                Expr::Text(t) => t.style.is_none(),
+                Expr::Get(selector::ACCOUNT_NAME | selector::CURRENT_HOST_TIMESTAMP) => true,
+                Expr::Call { op, .. } => {
+                    matches!(
+                        *op,
+                        Opcode::IF
+                            | Opcode::AND
+                            | Opcode::NOT
+                            | Opcode::CONCAT
+                            | Opcode::ADD
+                            | Opcode::SUBTRACT
+                            | Opcode::MULTIPLY
+                            | Opcode::EQUAL
+                            | Opcode::PARAGRAPH
+                            | Opcode::SUBSTITUTE
+                    ) || matches!(
+                        op.name(),
+                        Some(
+                            "GetValue"
+                                | "Length"
+                                | "Position"
+                                | "Middle"
+                                | "IsEmpty"
+                                | "Exact"
+                                | "TextStyleAdd"
+                                | "TextColor"
+                                | "Italic"
+                                | "GetAsDate"
+                                | "GetAsTime"
+                        )
+                    )
+                }
+                _ => false,
+            };
+        });
+    }
+    (valid && reads == 1).then(|| name.clone())
+}
+
+/// The evaluator sees the prior text without its formatting. Only an
+/// intact, unstyled suffix can take the original runs back unchanged.
+pub(super) fn prefix(
+    value: &om_calc::Value,
+    result: &str,
+    prior: &str,
+) -> Option<om_calc::CharStyle> {
+    let om_calc::Value::Text(text) = value else {
+        return None;
+    };
+    let prefix = result.strip_suffix(prior)?;
+    if text.as_str() != result || prefix.is_empty() {
+        return None;
+    }
+    let mut runs = text.runs().into_iter();
+    let (range, style) = runs.next()?;
+    if range != (0..prefix.len())
+        || style.font.is_some()
+        || style.size.is_some()
+        || style.color.is_none()
+        || !matches!(style.flags, 0xffff0000 | 0x200)
+    {
+        return None;
+    }
+    if !prior.is_empty() {
+        let (range, old) = runs.next()?;
+        if range != (prefix.len()..result.len()) || !old.is_plain() {
+            return None;
+        }
+    }
+    runs.next().is_none().then_some(style)
+}

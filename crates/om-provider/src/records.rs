@@ -2,6 +2,8 @@
 //! Record, editing and Delete Record. The server's commit reply carries no
 //! status, so every write is checked by reading the record back.
 
+pub(super) mod history;
+
 use super::*;
 use om_data::rules::{
     error, Entry, RecordEnvironment, RecordNumber, RecordPlan, Serial, WriteContext, WriteLayout,
@@ -953,6 +955,7 @@ impl NativeProvider {
         let mut context = self.write_context(plan, origin.layout, origin.set)?;
         context.record_number = origin.record_number;
         context.assignments = origin.assignments;
+        context.commit_locals = origin.commit_locals;
         if origin.single_field_step && context.sequence == WriteSequence::Local {
             context.sequence = WriteSequence::SingleLocalFieldStep;
         }
@@ -1792,7 +1795,7 @@ impl NativeProvider {
             }
             match &expected {
                 Some(expected) => self.verify_record(table, record, expected, 0),
-                None => self.verify_cells(table, record, &values, 0),
+                None => self.verify_cells(table, record, &values, 0, &[]),
             }
         })()
         .map_err(|error| {
@@ -1813,7 +1816,13 @@ impl NativeProvider {
         self.require_open()?;
         let (table, plan) = self.record_plan(layout_id)?;
         let changes = Self::writable_values(&table, &plan, &values)?;
-        let context = self.write_context(&plan, Some(layout_id), CurrentSet::Account)?;
+        let mut context = self.write_context(&plan, Some(layout_id), CurrentSet::Account)?;
+        // A direct edit outside a script has no script variables. An
+        // implicit script commit cannot make that assumption.
+        if plan.has_commit_history() {
+            context.commit_locals =
+                Some(om_data::rules::WriteFileVariables::new(Default::default()));
+        }
         self.edit_table_record(&table, &plan, record_id, &changes, context)
     }
 
@@ -1876,7 +1885,7 @@ impl NativeProvider {
         // As the host served it just now: a record its view formula is not
         // true on arrived without its values (#670).
         self.require_viewable(table.id, &text_values(&stored))?;
-        let prepared = self.prepare_record(
+        let mut prepared = self.prepare_record(
             plan,
             (WriteMode::Update, entry, Written::Stored(record)),
             &text_values(&stored),
@@ -1926,7 +1935,7 @@ impl NativeProvider {
                 crate::related_lists::Holding::none(),
             ),
         )?;
-        let expected = (!checks_cells(entry))
+        let expected = (!checks_cells(entry) && prepared.history_prefixes.is_empty())
             .then(|| expected_values(table, &prepared.values))
             .transpose()?;
         let written = prepared.values.clone();
@@ -1942,7 +1951,7 @@ impl NativeProvider {
         );
         // The whole record with its new values and modification count; the
         // commit names the fields that changed (write-path.md 3.3, 3.4).
-        apply_values(&mut node, prepared.values);
+        let styled = history::apply(&mut node, &mut prepared)?;
         node.set_child(OwnedNode::leaf(key_bytes(MOD_COUNT), mod_count_value(next)));
         let changed = changed_fields(table, &prepared.changed_fields)
             .into_iter()
@@ -1957,7 +1966,7 @@ impl NativeProvider {
         self.commit_record(table.id, node, commit, txn)?;
         let verified = match &expected {
             Some(expected) => self.verify_record(table, record, expected, next),
-            None => self.verify_cells(table, record, &written, next),
+            None => self.verify_cells(table, record, &written, next, &styled),
         }?;
         self.release_members(table.id, replaced);
         Ok(verified)
@@ -2254,12 +2263,21 @@ impl NativeProvider {
         record: u64,
         values: &EncodedChanges,
         mod_count: u64,
+        styled: &[OwnedNode],
     ) -> Result<Record, DataError> {
         let node = self.read_record(table.id, record)?.ok_or_else(|| {
             DataError::new("The server did not keep the record. The write could not be verified.")
         })?;
         let stored = stored_record(record, &node);
         for (cell, value) in values {
+            if let Some(expected) = styled.iter().find(|n| n.segment == key_bytes(*cell)) {
+                if node.child(&expected.segment) != Some(expected) {
+                    return Err(DataError::new(
+                        "The stored history differs from the submitted styled value. Refresh before editing again.",
+                    ));
+                }
+                continue;
+            }
             let kept = stored.cells.get(cell).and_then(|c| c.text()?.ok());
             let sent = value
                 .as_ref()
@@ -2284,7 +2302,7 @@ impl NativeProvider {
         Ok(Record {
             id: i64::try_from(record)
                 .map_err(|_| DataError::new("Record ID exceeds the supported range."))?,
-            values: stored.values_for(table),
+            values: super::page_values(&stored, table),
         })
     }
 
@@ -2689,6 +2707,7 @@ pub(crate) struct Origin {
     pub single_field_step: bool,
     /// Ordered Set Field assignments from an ordinary local record draft.
     pub assignments: Option<om_data::ScriptAssignments>,
+    pub commit_locals: Option<om_data::rules::WriteFileVariables>,
 }
 
 /// Whose privilege set a write's formulas read as current

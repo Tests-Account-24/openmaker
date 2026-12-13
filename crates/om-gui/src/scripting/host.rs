@@ -152,6 +152,8 @@ mod writes;
 #[derive(Clone, Debug)]
 pub(crate) struct Held {
     act: Act,
+    /// Keep the initiating scope across pre-commit triggers.
+    commit_scope: Option<(FileId, om_data::rules::WriteFileVariables)>,
     stage: usize,
     /// The event whose trigger holds it: the stages after it in FileMaker's
     /// order run when it lets the action go on ([`stage_rank`]).
@@ -214,6 +216,8 @@ pub(crate) struct WorkerHost<'a> {
     /// host performs a step itself ([`Self::lend`]): the rows of the report
     /// it prints read them (#596).
     lent: Option<(Variables, Variables)>,
+    /// The step which may commit this window's open record.
+    commit_scope: Option<(FileId, om_data::rules::WriteFileVariables)>,
 }
 
 impl<'a> WorkerHost<'a> {
@@ -238,6 +242,7 @@ impl<'a> WorkerHost<'a> {
             report_session: None,
             report_object: None,
             lent: None,
+            commit_scope: None,
         }
     }
 
@@ -1288,6 +1293,7 @@ impl<'a> WorkerHost<'a> {
                         token,
                         Held {
                             act,
+                            commit_scope: self.commit_scope.clone(),
                             stage: i + 1,
                             fired: *event,
                             window: self.s.file.window.id(),
@@ -1512,6 +1518,10 @@ impl<'a> WorkerHost<'a> {
     /// validation". The records written go to OnWindowTransaction, at
     /// Commit Transaction when a transaction is open.
     fn commit_window_with(&mut self, skip_validation: bool) -> HostResult {
+        let locals = self
+            .commit_scope
+            .as_ref()
+            .and_then(|(file, vars)| (*file == self.s.file.id).then(|| vars.clone()));
         // What the commit sends its hosts from here on, through any file
         // (#152).
         let mark = self.p().submission_mark();
@@ -1563,7 +1573,7 @@ impl<'a> WorkerHost<'a> {
             file.window.commit(
                 self.provider.get_mut().as_mut(),
                 &|name| ids.get(name).copied(),
-                skip_validation,
+                (skip_validation, locals),
                 set,
                 &numbers,
                 file.transaction.as_mut(),
@@ -1834,7 +1844,14 @@ impl<'a> WorkerHost<'a> {
             .state
             .layout
             .zip(self.s.file.window.state.record);
-        match self.commit_window() {
+        // A user save outside a script has an empty local scope.
+        self.commit_scope = Some((
+            self.s.file.id,
+            om_data::rules::WriteFileVariables::new(Default::default()),
+        ));
+        let saved = self.commit_window();
+        self.commit_scope = None;
+        match saved {
             Ok(()) => Ok(()),
             Err(error) => {
                 let code = match &error {
@@ -4281,6 +4298,17 @@ impl ScriptHost for WorkerHost<'_> {
         lost || self.s.abort.swap(false, Ordering::SeqCst) || self.s.interrupted || self.s.halt
     }
 
+    fn record_step_scope(&mut self, frame: Option<(FileId, &Variables)>) {
+        self.commit_scope = frame.and_then(|(file, locals)| {
+            (file == self.s.file.id && self.s.file.window.is_modified()).then(|| {
+                (
+                    file,
+                    om_data::rules::WriteFileVariables::new(Arc::new(locals.clone())),
+                )
+            })
+        });
+    }
+
     fn file_variables_changed(&mut self, file: FileId, variables: &Variables) {
         if file == self.s.file.id {
             self.p().set_file_variables(variables);
@@ -4338,7 +4366,10 @@ impl ScriptHost for WorkerHost<'_> {
         // The held step runs again: words the trigger's steps or the
         // window's selection left are not its failure's (#818).
         begin_step();
-        self.run_act_from(held.act, held.stage, Some(held.fired))
+        let outer = std::mem::replace(&mut self.commit_scope, held.commit_scope);
+        let result = self.run_act_from(held.act, held.stage, Some(held.fired));
+        self.commit_scope = outer;
+        result
     }
 
     fn error_alert(&mut self, alert: &ErrorAlert) -> AlertChoice {

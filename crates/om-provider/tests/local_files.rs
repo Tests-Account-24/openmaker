@@ -714,6 +714,157 @@ fn file_options_sign_in_opens_without_asking() {
     provider.close();
 }
 
+/// Commit uses the script variable even when it suppresses logging.
+/// The edit still saves the numbers. A later commit must
+/// keep the old italic text even when the new prefix contains a surrogate pair.
+#[test]
+fn a_commit_reads_the_script_local_and_keeps_the_previous_history_runs() {
+    use fixture::{LAYOUT, OCCURRENCE};
+    use om_data::{
+        calc::{eval::Variables, Value},
+        rules::WriteFileVariables,
+        RecordCreation, ScriptWrite,
+    };
+    use om_hbam::OwnedNode;
+    use std::sync::Arc;
+
+    let folder = Folder::new("commit-history");
+    const HELPER: &str = r#"Case ( ValueCount ( remaining ) and not $skip ;
+            Let ( [ keyName = GetValue ( remaining ; 1 ) ; amount = GetField ( keyName ) ] ;
+                TextStyleAdd ( TextColor ( "📎" & keyName & "=" & amount & ¶ ;
+                    If ( Exact ( $skip ; "0" ) ; 11776947 ; 0 ) ) ;
+                    If ( Exact ( $skip ; "0" ) ; Italic ; 0 ) )
+                & LogNumbers ( oldText ; stamp ; RightValues ( remaining ; ValueCount ( remaining ) - 1 ) )
+            ) ; oldText )"#;
+    let configure = |root: &mut OwnedNode| {
+        let mut names = fixture::names();
+        for (id, name, ty, variable, options) in [
+            (40, "History", 1, 0, 0x88),
+            (41, "ModifiedAt", 5, 7, 1),
+            (42, "Units", 2, 0, 0),
+            (43, "Rate", 2, 0, 0),
+        ] {
+            fixture::add_field(root, TABLE, id, name, 1, ty, variable, options, 0);
+            names.add_field(TABLE, id, name);
+        }
+        names.add_custom_function(1, "LogNumbers", 3);
+        let parameters = ["oldText".into(), "stamp".into(), "remaining".into()];
+        let mut cx = om_formula::Context::new(&names);
+        cx.parameters = &parameters;
+        let helper = om_formula::compile(HELPER, &cx).unwrap();
+        for (k, t) in [(16, "LogNumbers"), (33, "oldText;stamp;remaining")] {
+            root.put(&[&[16], &[5], &[1], &[k]], om_scripts::text_node(&[], t));
+        }
+        root.put(
+            &[&[16], &[5], &[1], &[35], &[6]],
+            OwnedNode::leaf(Vec::new(), om_formula::polish::encode(&helper.expr)),
+        );
+        fixture::add_formula(
+            root,
+            &names,
+            (TABLE, OCCURRENCE),
+            40,
+            5,
+            "LogNumbers ( History ; ModifiedAt ; \"Units¶Rate\" )",
+        );
+    };
+    let path = folder.file(FILE, PASSWORD, configure);
+    let mut provider = opened(&path);
+    let layout = LAYOUT as u32;
+    let write = |units: &str| ScriptWrite {
+        layout,
+        record: Some(1),
+        cells: [(42, Some(units.into())), (43, Some("8".into()))].into(),
+        ..Default::default()
+    };
+    let save = |provider: &mut NativeProvider, units: &str, flag: Option<i64>| {
+        let mut vars = Variables::new();
+        if let Some(n) = flag {
+            vars.set("$skip", 1, Value::number(n));
+        }
+        provider.begin_record_commit().unwrap();
+        provider
+            .write_record_in_scope(
+                &write(units),
+                RecordCreation::Other,
+                Some(WriteFileVariables::new(Arc::new(vars))),
+            )
+            .unwrap();
+        provider.commit_record_session(false).unwrap();
+    };
+    save(&mut provider, "5", Some(0));
+    save(&mut provider, "6", Some(1));
+    let page = provider.record_by_id(layout, 1).unwrap();
+    assert_eq!(text(&page, 1, "Units"), Some("6"));
+    assert_eq!(text(&page, 1, "History"), Some("📎Units=5\r📎Rate=8\r"));
+    save(&mut provider, "7", None);
+    // An ordinary local edit has no script variables. Its new log is
+    // visible in the returned record as well as in the closed file.
+    let edited = provider
+        .update_record(layout, 2, [("Units".into(), Some("4".into()))].into())
+        .unwrap();
+    let ordinary = "📎Units=4\r📎Rate=\r";
+    assert!(edited.values.iter().any(|v| v.as_deref() == Some(ordinary)));
+    // An absent script scope is different from an unset variable.
+    provider.begin_record_commit().unwrap();
+    provider.write_record(&write("9")).unwrap();
+    let failure = provider.commit_record_session(false).unwrap_err();
+    assert_eq!(failure.code, Some(3));
+    assert!(failure.message.contains("local variables"), "{failure:?}");
+    provider.revert_record_session().unwrap();
+    provider.close();
+    let file = om_hbam::HbamFile::open(path).unwrap();
+    let tree = file.key_tree().unwrap();
+    let rows = om_hbam::record::records(&tree, TABLE);
+    assert_eq!(
+        om_layout::StyledText::from_cell(&rows[1].cells[&40])
+            .unwrap()
+            .text,
+        ordinary
+    );
+    assert_eq!(rows[0].text(42).unwrap().unwrap(), "7");
+    let history = om_layout::StyledText::from_cell(&rows[0].cells[&40]).unwrap();
+    assert_eq!(history.text, "📎Units=7\r📎Rate=8\r📎Units=5\r📎Rate=8\r");
+    assert_eq!(history.character_runs.len(), 2);
+    let kept = &history.character_runs[1];
+    assert_eq!(&history.text[kept.range.clone()], "📎Units=5\r📎Rate=8\r");
+    assert_eq!(kept.style.faces, Some(512));
+
+    // An unreadable character stream must not be replaced with plain
+    // text, even if the previous text itself can be read.
+    let header = [1u32, 1, 5]
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .collect::<Vec<_>>();
+    let old = OwnedNode::list(
+        [40],
+        vec![
+            OwnedNode::leaf([0], header),
+            OwnedNode::leaf([1], om_scsu::encode_scsu("x")),
+            OwnedNode::list([0xff], vec![OwnedNode::leaf([1], [0, 1])]),
+        ],
+    );
+    let path = folder.file("Broken.fmp12", PASSWORD, |root| {
+        configure(root);
+        root.put(
+            &[&om_hbam::slot::uint_segment(TABLE), &[5], &[1], &[40]],
+            old.clone(),
+        );
+    });
+    let mut provider = opened(&path);
+    let error = provider
+        .update_record(layout, 1, [("Units".into(), Some("9".into()))].into())
+        .unwrap_err();
+    assert_eq!(error.code, Some(3));
+    assert!(error.message.contains("formatting"), "{error:?}");
+    provider.close();
+    let file = om_hbam::HbamFile::open(path).unwrap();
+    let tree = file.key_tree().unwrap();
+    let rows = om_hbam::record::records(&tree, TABLE);
+    assert_eq!(rows[0].cells[&40], om_hbam::Cell::from_owned(&old));
+    assert!(!rows[0].cells.contains_key(&42));
+}
+
 #[test]
 fn a_replacing_auto_entry_reads_its_styled_previous_value() {
     use fixture::{LAYOUT, OCCURRENCE};

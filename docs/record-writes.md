@@ -953,14 +953,11 @@ auto-enter a direct `$$` variable read. A Text value comes from the
 owning file's current script variables, and an unset variable gives an
 empty field. OpenMaker keeps the New Record snapshot through its preview
 and commit. That timing is inferred when the variable changes between
-those two steps. Planning refuses with error 3 when a calculated
-auto-entry formula reads a script variable outside this form, including
-a bare read in a hosted file. A non-Text value in the supported form
-returns error 3 at evaluation. The plan check follows calls from the
-auto-entry formula through nested custom functions. The record evaluator
-has no script-local variables and only supplies the file variable for
-the supported direct read. Validation and stored calculations remain
-separate.
+those two steps. A non-Text value returns error 3 at evaluation.
+The planner checks nested custom functions too. Apart from the
+[local history rule](#local-history-on-an-edit), it refuses other
+script variable reads with error 3, including a bare read in a hosted
+file. Validation and stored calculations remain separate.
 [FileMaker Pro measurement](https://github.com/OpenMaker-Dev/openmaker/issues/1037#issuecomment-7185794811).
 
 A local stored Text calculation can use a literal `Evaluate` with
@@ -1053,8 +1050,9 @@ text chunks sit beside character formatting
 ([#1427](https://github.com/OpenMaker-Dev/openmaker/issues/1427)).
 If the rule keeps the previous text, the original cell retains its
 formatting. FileMaker Pro changed two masked-out slots in the measured
-case. OpenMaker evaluates these inputs as plain text and writes changed
-values as plain text. A change to formatting alone cannot be expressed
+case. OpenMaker evaluates these inputs as plain text. Apart from the
+[local history rule](#local-history-on-an-edit), it writes changed values
+as plain text. A change to formatting alone cannot be expressed
 by this comparison ([#1429](https://github.com/OpenMaker-Dev/openmaker/issues/1429)).
 For a styled Text global from another table, the client has no stored
 record cell to keep. That separate rule still requires plain session text.
@@ -1071,18 +1069,51 @@ Set Field. A scripted read of the current record sees that result before
 Commit, and a later assignment to just the indirect input keeps it.
 This covers option words `0x00000028` and
 `0x000000a8` without validation. Qualified, repeating and computed
-targets, other helper forms, and other creation contexts remain unsupported.
-An unsupported custom function in an auto-enter formula stops planning
-with error 3. This includes recursive GetField helpers that update
-styled history using a [script-local variable at Commit](re/auto-entry.md#a-styled-previous-value).
-Helpers triggered by a modification timestamp can append both
-at New Record and at Commit after an edit, even within the same second
-([native timing](re/auto-entry.md#a-modification-timestamp-and-a-recursive-getfield-helper)).
+targets and other creation contexts remain unsupported for this rule.
 A save that would evaluate the rule without a complete local Set Field
 sequence returns error 3. Interactive entry and explicit transactions are
 outside the measured scope.
 [Native comparison](https://github.com/OpenMaker-Dev/openmaker/issues/39#issuecomment-7205073084)
 [Set Field ordering](https://github.com/OpenMaker-Dev/openmaker/issues/39#issuecomment-7209664301)
+
+<a id="local-history-on-an-edit"></a>
+**Local history on an edit.** On the desktop, a replacing Text rule
+(`0x88`, one repetition, no validation) can call a recursive helper with
+its previous text, a modification timestamp and a literal list of Number
+field names. OpenMaker checks that each name resolves to a stored,
+single-repetition Number field of the same occurrence. The helper reads
+the first name with `GetField` and calls itself on the remaining names.
+The list is limited to 32 names and 4096 bytes. The file's formula
+decides which entries to add and how to style them.
+
+An ordinary local edit has an empty script scope. A script can save an
+open edit explicitly with Commit Records or implicitly with a step such
+as Sort Records. OpenMaker takes the initiating frame's local variables
+at the start of that step, before commit triggers run. Only the helper's
+one variable (Text, Number or unset) is available to this calculation.
+It reads the final inputs even if the timestamp has the same second as
+before. [Native trials](re/auto-entry.md#a-styled-previous-value) changed
+the variable before Commit Records and on both sides of Sort Records.
+Other implicit saves, the scope across triggers or scripts, the order
+among auto-entered inputs and interactive typing are inferred.
+
+The history may stay unchanged or gain a single uniformly colored prefix,
+plain or italic. For a changed history OpenMaker shifts the previous
+character runs by the prefix's UTF-16 length and checks the saved cell
+against the submitted bytes. It accepts an empty cell or the measured
+12-byte header and 13-byte character styles, without paragraph styles.
+The character stream must fit 1000 bytes. OpenMaker combined adjacent
+text with equal formatting in the trial. FileMaker Pro used several runs
+with different masks for the same visible gray italic text.
+
+Error 3 stops unsupported edits, including a direct change to the history
+or timestamp, a script commit without the local scope, imports and
+creation. The exception does not cover related writes, explicit script
+transactions, hosted or routed writes, or OpenMaker Go. In FileMaker Pro
+a timestamp can trigger a helper both at New Record and at Commit after
+an edit ([native timing](re/auto-entry.md#a-modification-timestamp-and-a-recursive-getfield-helper)).
+Other unsupported custom functions in an auto-enter formula still stop
+planning with error 3.
 
 **A field validated against a related-values list** (one field's values,
 "Include only related values starting from", file-metadata.md 6.4) is

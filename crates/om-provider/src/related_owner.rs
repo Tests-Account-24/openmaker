@@ -1993,6 +1993,7 @@ fn routed_write(
         prepared: write.prepared,
         creation: om_data::RecordCreation::Other,
         single_field_step: false,
+        commit_locals: None,
         assignments: None,
     };
     match plan {
