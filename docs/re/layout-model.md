@@ -1454,6 +1454,35 @@ overlap, other overlaps, unequal line counts, different row widths,
 vertical sliding and the dependence of divider widths and insets on
 the style.
 
+[O] In a second Save Records as PDF trial on the same version, two
+horizontal rows of seven cells began at repetitions 1 and 2. Only
+repetition 5 held the test word. Testing `Self` for that word filled
+cell 5 in the first row and cell 4 in the second. Testing
+`Get ( CalculationRepetitionNumber ) = 5` filled the same cells.
+With slide up and part resizing enabled, increasing the matching cells'
+font size from 9 to 14 pt increased the distance between the row tops
+from 11 to 17 pt ([comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1371)).
+
+[O] Further PDF trials on copies of the same two rows counted colored
+fills in the page content stream.
+
+- Naming the repeating field without a subscript and testing for the
+  same word filled only cells 5 and 4, as with `Self`.
+- Testing a non-repeating global Number for 1 filled all 14 cells,
+  including the blank cells, both directly and with `Extend`. Testing
+  a non-repeating stored Number for a nonempty value also filled all
+  14. Testing the global for 2 or the stored field for empty filled none.
+- With just repetition 5 displayed, the repetition number tested equal
+  to 5 and unequal to 0. A direct reference to the repeating field
+  matched its fifth value and did not match its first. With just the
+  first repetition or an ordinary Number field displayed, the repetition
+  number tested equal to 1 and unequal to 0.
+
+[I] A field condition reads the bound repetition even for a single
+cell. Non-repeating references keep their value across the row.
+[U] Vertical stacks, references to a different repeating field and
+the evaluation order.
+
 #### 5.4.1 `FieldLayoutObject.flags` bits
 
 Claris documents the bits of a field object's flags in the Database

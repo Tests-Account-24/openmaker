@@ -1268,6 +1268,7 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
     let after = positions("Row 07 - café")[0].2;
     assert!(top < after && after < y);
 
+    let original = report.clone();
     // With the same upper row, a lower row overlapping it by one
     // point should end up one point above the touching follower.
     let objects = &mut report.layout.objects;
@@ -1343,6 +1344,71 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
         assert_eq!(std::fs::read(&path).unwrap(), previous);
         assert_eq!(fake.jobs.lock().unwrap().len(), 4);
     }
+
+    // Repetition 4 occupies the third cell. Its larger text sets the
+    // whole row's height, but only that cell takes the yellow fill.
+    // Leave room below the row for the part to shrink too.
+    let mut report = original;
+    let objects = &mut report.layout.objects;
+    objects.objects.retain(|o| ![6, 7, 8].contains(&o.id));
+    objects.root.retain(|o| ![6, 7, 8].contains(o));
+    let row = &mut objects.objects[2];
+    row.flags |= om_layout::sliding::RESIZE_PART;
+    row.calcs.conditions.push(om_layout::ConditionalFormat {
+        formula: Some(conditional_formula(
+            r#"Self = "Elm" and Get ( CalculationRepetitionNumber ) = 4
+                and Rows::Cells = "Elm" and not IsEmpty ( Rows::Text )"#,
+        )),
+        condition: om_layout::CfCondition {
+            flags: 0x15,
+            style: Some(style(16.0, false, Some(CONDITION_FILL))),
+            ..Default::default()
+        },
+        kind: None,
+    });
+    // A fixed field displaying just repetition 4 sees the same inputs.
+    let mut single = field(30, 14, rect(380.0, 112.0, 100.0, 26.0));
+    single
+        .field_obj
+        .as_mut()
+        .unwrap()
+        .field_spec
+        .as_mut()
+        .unwrap()
+        .repetition = 4;
+    single.calcs.conditions.clone_from(&row.calcs.conditions);
+    objects.root.push(single.id);
+    objects.objects.push(single);
+    c.server.lock().unwrap().refresh_render = Some(report.clone());
+    c.session.s.file.rendered.clear();
+    c.run();
+    assert_eq!(c.result(), "0|0");
+    let formatted = std::fs::read(&path).unwrap();
+    assert!(fake.jobs.lock().unwrap()[4].bytes == formatted);
+    let output = String::from_utf8_lossy(&formatted);
+    assert!(text_origins(&output, 3, "Row 07 - café")[0].2 < after);
+    // The vertical column also prints Oak between the two rows.
+    let rows = text_origins(&output, 1, "Oak");
+    assert!(rows[0].2 - rows[2].2 < 140.0);
+    let page = raster(&formatted, 0);
+    let (_, single_x, single_y) = text_origins(&output, 1, "Elm")[1];
+    assert!(single_x > x + 350.0);
+    assert!(page.get_pixel(single_x as u32 + 80, page.height() - single_y as u32 - 4)[2] < 100);
+    for cell in 0..7 {
+        let pixel = page.get_pixel(x as u32 + cell * 70 + 60, page.height() - y as u32 - 4);
+        assert_eq!(pixel[2] < 100, cell == 2);
+    }
+
+    // Even a fixed row must not silently use a fallback format.
+    let row = &mut report.layout.objects.objects[2];
+    row.flags &= !(om_layout::sliding::UP | om_layout::sliding::RESIZE_PART);
+    row.calcs.conditions[0].formula = Some(conditional_formula("Get ( ScriptName )"));
+    c.server.lock().unwrap().refresh_render = Some(report);
+    c.session.s.file.rendered.clear();
+    c.run();
+    assert_eq!(c.result(), "3|3");
+    assert_eq!(std::fs::read(&path).unwrap(), formatted);
+    assert_eq!(fake.jobs.lock().unwrap().len(), 5);
 }
 
 #[test]
@@ -2125,6 +2191,10 @@ fn conditional_formula(source: &str) -> om_data::formula::Formula {
     schema.add_table(5, "Rows");
     schema.add_occurrence(5, "Rows", 5);
     schema.add_field(5, FieldDef::data(1, "Text", ValueType::Text));
+    schema.add_field(
+        5,
+        FieldDef::data(14, "Cells", ValueType::Text).with_repetitions(8),
+    );
     let mut cx = om_data::formula::Context::new(schema.names());
     cx.support_self = true;
     let compiled = om_data::formula::compile(source, &cx).unwrap();

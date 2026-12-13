@@ -82,6 +82,7 @@ remain unavailable.
 objects per record. Preview waits for data the condition needs and refuses
 the page if it cannot determine visibility.
 Conditional formatting on text, fields and buttons shows record by record
+and, for a repeating field, cell by cell
 ([conditional formatting](portable-pdf.md#conditional-formatting)). Static PNG/JPEG/GIF/BMP/TIFF/WebP/SVG layout pictures and container fields are shown from the same decoded scene
 as PDF and Print ([static layout pictures](portable-pdf.md#static-layout-pictures),
 [container fields](portable-pdf.md#container-fields)), including the clockwise turn of a centered, proportionally fitted container picture.
