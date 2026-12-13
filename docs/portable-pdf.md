@@ -66,6 +66,17 @@ Browse reads them. Refused with 3:
   Bodies and summary parts remain whole and move to the next page when needed.
   Objects that slide up and parts they resize print at their measured heights
   ([report sliding](report-sliding.md)).
+- A fixed caption followed by one merge field may extend up to 2 pt below
+  a trailing grand summary. Preview, PDF and Print keep the label in place
+  and clip it to the part. The label must be upright and at the top level,
+  with no hide condition, conditional formatting or symbols. If sliding
+  shortens the summary, the label must fit the new height. The same text
+  style limits apply as for labels inside the part.
+  [FileMaker Pro's PDF](re/layout-model.md#43-parts) included the label
+  at 2 pt even when the footer began at the summary edge. At 9 pt it
+  sometimes omitted the label. OpenMaker refuses larger overhangs than
+  2 pt. The limit, other label sizes, Preview and physical printing are
+  inferred.
 - Objects set to Hide when printing (bit `0x200` of their flags,
   [report sliding](report-sliding.md)) do not print, nor does anything they
   hold; like an object beyond the printable width they are not read or

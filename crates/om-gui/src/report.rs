@@ -2735,13 +2735,33 @@ fn report_object<'a>(
         || rect.left < 0.0
         || rect.width() < 0.0
         || rect.height() < 0.0
-        || rect.bottom > layout.parts[part].bottom() + 0.01
+        || (rect.bottom > layout.parts[part].bottom() + SLIDE_EPSILON
+            && !summary_edge_label(layout, object, part, &rect))
     {
         return Err(ReportError::unsupported(
             "A report object crosses its part or page bounds",
         ));
     }
     Ok(Some((object, rect, part)))
+}
+
+/// Pro kept the complete total at a 2 pt overhang, even against a footer.
+/// Farther down it could omit the label altogether (layout-model.md 4.3).
+fn summary_edge_label(layout: &Layout, object: &LayoutObject, part: usize, rect: &Rect) -> bool {
+    use om_layout::TextRun;
+    let summary = &layout.parts[part];
+    summary.kind() == PartKind::TrailingGrandSummary
+        && rect.bottom <= summary.bottom() + 2.0
+        && object.kind() == ObjectKind::Text
+        && object.parent.is_none()
+        && sliding_way(layout, object, part).is_none()
+        && layout
+            .object_property(object, 1, 1, 613)
+            .is_none_or(|p| p.int == Some(0))
+        && object.calcs.hide.is_none()
+        && object.calcs.conditions.is_empty()
+        && matches!(object.text_runs.as_slice(),
+            [TextRun::Literal(s), TextRun::MergeField(_)] if !s.is_empty() && !merges(s))
 }
 
 /// The slide-up bits a report object may carry ([`sliding`]).
@@ -3842,7 +3862,9 @@ fn layout_part(
         }
         let rect = &part.rects[i];
         let (top, bottom) = (rect.top - rise[i], rect.bottom - rise[i] - shrink[i]);
-        if bottom > printed + SLIDE_EPSILON {
+        // report_object already checked the saved edge. Both painters
+        // clip at that edge. A shorter part must still fit every object.
+        if printed < height && bottom > printed + SLIDE_EPSILON {
             return Err(ReportError::unsupported(format!(
                 "Report object {} would print below its resized part; \
                  set it to slide up and resize the part as well",
