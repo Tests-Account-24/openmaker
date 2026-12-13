@@ -102,6 +102,11 @@ pub struct Transaction<'a> {
     /// The path of the subtree lent out ([`Self::lend`]), for as long as
     /// the loan lasts.
     lent: Option<Vec<Vec<u8>>>,
+    /// Whether the change was past its first write when the innermost
+    /// savepoint began ([`Self::savepoint`]): the journal in use is the
+    /// savepoint's own, and the change's writes before it are in the
+    /// journals it nests in.
+    written_before_savepoint: bool,
     /// The check of its writes, in tests (`super::checking`).
     #[cfg(debug_assertions)]
     pub(super) check: Option<Box<super::checking::Check>>,
@@ -171,6 +176,7 @@ impl<'a> Transaction<'a> {
             written: Vec::new(),
             upkeep: false,
             lent: None,
+            written_before_savepoint: false,
             #[cfg(debug_assertions)]
             check: None,
         }
@@ -442,6 +448,8 @@ impl<'a> Transaction<'a> {
         &mut self,
         work: impl FnOnce(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
+        let past = self.past_first_write();
+        let before = std::mem::replace(&mut self.written_before_savepoint, past);
         let inner = self.store.begin_commit();
         let outer = std::mem::replace(&mut self.journal, inner);
         #[cfg(debug_assertions)]
@@ -450,6 +458,7 @@ impl<'a> Transaction<'a> {
         }
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(self)));
         let inner = std::mem::replace(&mut self.journal, outer);
+        self.written_before_savepoint = before;
         match done {
             Ok(Ok(value)) => {
                 self.journal.absorb(inner);
@@ -602,7 +611,7 @@ impl<'a> Transaction<'a> {
     /// read fails, every upload given back (`writes::commit`,
     /// `writes::commit_records`).
     pub fn past_first_write(&self) -> bool {
-        self.journal.wrote_tree() || self.journal.is_refused()
+        self.written_before_savepoint || self.journal.wrote_tree() || self.journal.is_refused()
     }
 
     /// The commit begun ([`Self::begin_commit`]) is refused before its
