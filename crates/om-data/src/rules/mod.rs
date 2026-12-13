@@ -440,6 +440,40 @@ pub enum RelatedNumberSelf {
     Replace,
 }
 
+/// The empty-input guard does not suppress this default even when the
+/// named input is blank (auto-entry.md, "A Number default testing its own
+/// field by name"). Keep the reference for change triggers.
+fn named_number_default(field: &FieldDef) -> bool {
+    if field.class != FieldClass::Data
+        || field.value_type != ValueType::Number
+        || field.global
+        || field.repetitions != 1
+        || field.validation_options != 0
+        || !matches!(field.options, 0x8 | 0x8000_0008 | 0x8000_0028)
+    {
+        return false;
+    }
+    let Some(formula) = &field.auto_enter else {
+        return false;
+    };
+    let Expr::Call {
+        op: Opcode::IF,
+        args,
+    } = &formula.polish
+    else {
+        return false;
+    };
+    let [Expr::Call { op, args: test }, Expr::Number(om_formula::Number::Decimal(_)), Expr::Empty] =
+        args.as_slice()
+    else {
+        return false;
+    };
+    op.name() == Some("IsEmpty")
+        && matches!(test.as_slice(), [Expr::Field(input)]
+            if input.field.id() == Some(field.id) && input.repetition == 1
+                && formula.occurrence().is_some_and(|id| input.occurrence.id() == Some(id)))
+}
+
 /// Recognize the exact definitions from the related Number Self trials.
 pub fn related_number_self(field: &FieldDef) -> Option<RelatedNumberSelf> {
     if field.class != FieldClass::Data
@@ -1214,6 +1248,7 @@ pub struct RecordPlan {
 enum AutoEntrySelf {
     Unused,
     ProposedNumber,
+    NamedNumberDefault,
     ProposedText,
     ProposedDate,
     Unsupported,
@@ -1222,7 +1257,7 @@ enum AutoEntrySelf {
 impl AutoEntrySelf {
     fn proposed_type(self) -> Option<ValueType> {
         match self {
-            Self::ProposedNumber => Some(ValueType::Number),
+            Self::ProposedNumber | Self::NamedNumberDefault => Some(ValueType::Number),
             Self::ProposedText => Some(ValueType::Text),
             Self::ProposedDate => Some(ValueType::Date),
             Self::Unused | Self::Unsupported => None,
@@ -2740,7 +2775,9 @@ impl RecordPlan {
                     _ => {}
                 });
                 let options = options.options & !(INDEX_OPTIONS | BOOKKEEPING_OPTIONS);
-                if uses_self {
+                if local && named_number_default(&def) {
+                    auto_enter_self = AutoEntrySelf::NamedNumberDefault;
+                } else if uses_self {
                     let measured = local
                         && kind == FieldKind::Normal
                         && field.data_type == DataType::Number
@@ -4658,7 +4695,8 @@ impl RecordPlan {
         if let Some((_, field)) = self.fields.iter().find(|(id, field)| {
             (!entry.skip_auto_enter || field.stored_calculation())
                 && match field.auto_enter_self {
-                    AutoEntrySelf::Unused => false,
+                    // A named read needs no Self binding from the creation host.
+                    AutoEntrySelf::Unused | AutoEntrySelf::NamedNumberDefault => false,
                     AutoEntrySelf::ProposedNumber => {
                         // The replacing option with the empty-input guard
                         // off was measured in unsorted New Record only.
@@ -6076,6 +6114,8 @@ impl RecordPlan {
                 }
                 if field.options.options & ALWAYS_EVALUATE == 0
                     && !field.empty_text_fallback
+                    && (field.auto_enter_self != AutoEntrySelf::NamedNumberDefault
+                        || entry.imported)
                     && self.all_inputs_empty(
                         expression,
                         &row,
@@ -10774,6 +10814,61 @@ mod tests {
                 .code,
             Some(error::REQUIRED)
         );
+    }
+
+    #[test]
+    fn a_number_default_tests_its_own_named_field_on_create_and_clear() {
+        let mut table = table();
+        table.fields.retain(|f| f.id == 1);
+        let formulas = [(20, 5, "If ( IsEmpty ( Field20 ) ; 1 )")];
+        let env = RecordEnvironment {
+            context: WriteContext {
+                record_number: Some(RecordNumber::LocalNewRecord(1)),
+                ..WriteContext::default()
+            },
+            ..environment()
+        };
+        let entry = Entry {
+            keep_written: true,
+            ..Entry::script(false, false)
+        };
+        let blank = BTreeMap::new();
+        let default = BTreeMap::from([(20, Some("1".into()))]);
+        let clear = BTreeMap::from([(20, None)]);
+        let set = BTreeMap::from([(20, Some("7".into()))]);
+        for flags in [0x8, 0x8000_0008, 0x8000_0028] {
+            table.fields.truncate(1);
+            table
+                .fields
+                .push(field(20, FieldKind::Normal, DataType::Number, 0, flags, 0));
+            let plan = plan_of(&table, &formulas, &[]).unwrap();
+            for (changes, expected) in [
+                (&BTreeMap::new(), &default),
+                (&clear, &default),
+                (&set, &set),
+            ] {
+                assert_eq!(
+                    &plan
+                        .compute(WriteMode::Create, &blank, changes, &env, entry)
+                        .unwrap(),
+                    expected
+                );
+            }
+            assert_eq!(
+                plan.compute(
+                    WriteMode::Update,
+                    &BTreeMap::from([(20, "25".into())]),
+                    &clear,
+                    &env,
+                    Entry::script(false, false),
+                )
+                .unwrap(),
+                default
+            );
+            assert!(plan.auto_enters_proposed_self(20));
+            let hosted = plan_with(&table, &formulas, &[], Vec::new(), false).unwrap();
+            assert!(!hosted.auto_enters_proposed_self(20));
+        }
     }
 
     #[test]
