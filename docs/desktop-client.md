@@ -1333,10 +1333,14 @@ FileMaker Pro does within a session (layout-model.md 4.2).
   reading the code, not by a test.
 
 Menu filtering does not change script targets by key, name or number
-(script-steps.md 3.2: a calculated number is step value 4),
-`Get ( LayoutNumber )` (position among listed layouts, calc-functions.md) or
-the Design functions. `LayoutNames` omits folders and end markers and keeps
-hidden layouts and separators (file-metadata.md 1.1).
+(script-steps.md 3.2) or the Design functions. The client uses catalog
+display order for `Get ( LayoutNumber )`, `Get ( LayoutCount )` and
+Go to Layout by number. As with `LayoutNames`, hidden layouts and
+separators count. Folders and their end markers do not count, even when
+they have a table occurrence ([file-metadata.md 1.1](re/file-metadata.md#11-display-order-member-flags-comments-data-sources-o-2026-10-29)).
+Applying the observed order to numeric navigation, separators in script
+positions and hosted files is inferred. The client skips definitions
+with no table occurrence in the numbered list.
 
 ### Find mode
 

@@ -5949,44 +5949,7 @@ impl DataProvider for NativeProvider {
 
     fn layouts(&mut self) -> Result<Vec<LayoutInfo>, DataError> {
         self.require_open()?;
-        // In the catalog's display order `[4, 1, 03]`, as FileMaker lists
-        // them (Get ( LayoutNumber ), the layout menu).
-        let order = download_tree(&self.layout_downloads)
-            .ok()
-            .and_then(|tree| om_data::meta::display_order(&tree, &[om_data::meta::LAYOUTS]))
-            .unwrap_or_default();
-        let mut layouts: Vec<&om_hbam::Layout> = self.catalog.layouts.iter().collect();
-        layouts.sort_by_key(|l| {
-            (
-                order.iter().position(|o| *o == l.id).unwrap_or(usize::MAX),
-                l.id,
-            )
-        });
-        layouts
-            .into_iter()
-            .filter_map(|raw| {
-                let decoded = match om_layout::Layout::decode(raw) {
-                    Ok(layout) => layout,
-                    Err(e) => return Some(Err(failure("decode server layout", e))),
-                };
-                // Catalog folders and separators have no table context.
-                if decoded.def.as_ref().map_or(0, |d| d.table_alias_key) == 0 {
-                    return None;
-                }
-                Some(
-                    u32::try_from(raw.id)
-                        .map(|id| LayoutInfo {
-                            id,
-                            name: raw.name.clone(),
-                        })
-                        .map_err(|_| {
-                            DataError::new(
-                                "The server returned a layout id outside the supported range.",
-                            )
-                        }),
-                )
-            })
-            .collect()
+        numbered_layouts(&download_tree(&self.layout_downloads)?, &self.catalog)
     }
 
     /// The layout menu, without the layouts the account may not see.
@@ -6905,23 +6868,55 @@ fn part_kind(kind: om_layout::PartKind) -> &'static str {
     }
 }
 
+fn ordered_layouts<'a>(tree: &KeyTree<'_>, catalog: &'a Catalog) -> Vec<&'a om_hbam::Layout> {
+    let order = om_data::meta::display_order(tree, &[om_data::meta::LAYOUTS]).unwrap_or_default();
+    let mut layouts: Vec<&om_hbam::Layout> = catalog.layouts.iter().collect();
+    layouts.sort_by_key(|l| {
+        (
+            order.iter().position(|o| *o == l.id).unwrap_or(usize::MAX),
+            l.id,
+        )
+    });
+    layouts
+}
+
+/// Script positions follow catalog display order (file-metadata.md 1.1).
+fn numbered_layouts(tree: &KeyTree<'_>, catalog: &Catalog) -> Result<Vec<LayoutInfo>, DataError> {
+    ordered_layouts(tree, catalog)
+        .into_iter()
+        // Folder delimiters can have table occurrences too. Hidden
+        // layouts and separators still take positions in the list.
+        .filter(|raw| om_data::meta::layout_flags(tree, raw.id) & (1 | 2) == 0)
+        .filter_map(|raw| {
+            let decoded = match om_layout::Layout::decode(raw) {
+                Ok(layout) => layout,
+                Err(e) => return Some(Err(failure("decode server layout", e))),
+            };
+            if decoded.def.as_ref().map_or(0, |d| d.table_alias_key) == 0 {
+                return None;
+            }
+            Some(
+                u32::try_from(raw.id)
+                    .map(|id| LayoutInfo {
+                        id,
+                        name: raw.name.clone(),
+                    })
+                    .map_err(|_| {
+                        DataError::new(
+                            "The server returned a layout id outside the supported range.",
+                        )
+                    }),
+            )
+        })
+        .collect()
+}
+
 /// Preserve every display-order member; only the GUI interprets menu visibility.
 fn layout_menu_from_tree(
     tree: &om_hbam::KeyTree<'_>,
     catalog: &om_hbam::Catalog,
 ) -> Result<Vec<om_data::LayoutMenuEntry>, DataError> {
-    let order = om_data::meta::display_order(tree, &[om_data::meta::LAYOUTS]).unwrap_or_default();
-    let mut layouts: Vec<_> = catalog.layouts.iter().collect();
-    layouts.sort_by_key(|l| {
-        (
-            order
-                .iter()
-                .position(|id| *id == l.id)
-                .unwrap_or(usize::MAX),
-            l.id,
-        )
-    });
-    layouts
+    ordered_layouts(tree, catalog)
         .into_iter()
         .map(|l| {
             Ok(om_data::LayoutMenuEntry {
@@ -7452,7 +7447,11 @@ mod layout_menu_tests {
             .zip(flags)
             .enumerate()
             .map(|(i, (name, flags))| {
-                let mut leaves = vec![OwnedNode::leaf([0x10], om_scsu::encode_scsu(name))];
+                // Even a folder or end marker can carry a table occurrence.
+                let mut leaves = vec![
+                    OwnedNode::leaf([2], vec![0x10, 1]),
+                    OwnedNode::leaf([0x10], om_scsu::encode_scsu(name)),
+                ];
                 if i != 4 {
                     leaves.push(OwnedNode::leaf([0xf0], flags.to_be_bytes().to_vec()));
                 }
@@ -7499,6 +7498,14 @@ mod layout_menu_tests {
             [(3, 0x0d), (1, 0), (5, 0x10), (2, 0x1_0000_0008), (4, 2)]
         );
         assert_eq!(menu[0].name, "Folder");
+        assert_eq!(
+            numbered_layouts(&tree, &catalog)
+                .unwrap()
+                .iter()
+                .map(|l| l.id)
+                .collect::<Vec<_>>(),
+            [1, 5, 2]
+        );
         let schema = om_data::rules::schema::calc_schema(&tree, &catalog, "Synthetic");
         // LayoutNames includes hidden layouts and separators, excluding only
         // folder delimiters; menu presentation must not alter this list.
