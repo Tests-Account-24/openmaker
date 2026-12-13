@@ -1352,6 +1352,20 @@ can put the old row back in the window's state, where a later script
 may see it once the outside field loses focus. Behavior with intervening
 clicks, triggers, other windows and hosted files is inferred.
 
+## Last in a desktop portal
+
+For a non-repeating Text or Number data field in the active portal's
+table occurrence, [Last](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
+reads the same value as a direct reference. Selecting the row is enough.
+The creation row gives empty until the field has a value. After leaving
+the portal, Last searches the related set for the last nonempty value.
+Globals, calculated fields, other types and repeating fields keep their
+usual evaluation. See the [portal trials](re/script-runtime.md#1324-portal-rows-s35-portals).
+
+Other relationships, sorted and filtered portals, transactions, hosted
+files and mobile use are inferred. [GetNthRecord](https://github.com/OpenMaker-Dev/openmaker/issues/1498)
+can still read the selected row when it should read the first related record.
+
 ## Desktop buttons in portal rows
 
 A button in a portal row runs as a button outside portals does: its single

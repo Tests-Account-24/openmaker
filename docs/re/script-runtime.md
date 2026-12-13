@@ -2156,6 +2156,21 @@ creating Attachments; its option word is 257.
   are 101 and keep the row; By calculation truncates (1.5 is 1, `"2"` is
   2), and 0, -1, past the last row, `abc` and empty are 101 and change
   nothing. Exit after last leaves the loop with 101 as LastError.
+- [O] In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
+  in FileMaker Pro 26.1.1 on macOS, four scripts per copy read
+  `Last ( Related::Value )` through an unsorted Text equality allowing
+  creation. One copy used a stored Number (10, 7), the other stored Text
+  ("101", "707"). Each field had one repetition. Selecting the empty
+  second row gave empty. After Set Field and before commit, Last gave
+  the new second value. With both records saved, selecting row 1 gave
+  the first value and selecting the blank row 3 gave empty. Entering
+  a field on either row kept that result. Revert cleared the selection
+  and Last gave the second value again. In both copies,
+  `GetNthRecord ( Related::Value ; 1 )` kept giving the first value
+  once it was saved, even on row 3.
+  [I] Last reads the active row for that portal's occurrence.
+  [U] Repeating and calculated fields, other types, other relationships,
+  sorted or filtered portals, transactions, hosted files and mobile clients.
 - [O] Revert Record without a dialog, with no record open, cleared the
   row and the active field. In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1499)
   in FileMaker Pro 26.1.1 on macOS the portal had two records and a

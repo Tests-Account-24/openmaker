@@ -209,6 +209,15 @@ impl CalcHost for ScriptCalc<'_> {
         self.host.relationship_origin(context, related)
     }
 
+    fn last_uses_active_row(
+        &self,
+        context: &om_calc::eval::Context,
+        related: u64,
+        field: u64,
+    ) -> bool {
+        self.host.last_uses_active_row(context, related, field)
+    }
+
     fn related_records(
         &self,
         occurrence: u64,

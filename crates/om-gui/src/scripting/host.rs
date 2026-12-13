@@ -3798,6 +3798,23 @@ impl CalcHost for WorkerHost<'_> {
         )
     }
 
+    fn last_uses_active_row(&self, context: &Context, related: u64, field: u64) -> bool {
+        let Some((parent, record)) = context.occurrence.zip(context.record) else {
+            return false;
+        };
+        // Selection matters even before the row has a record (script-runtime.md 13.24).
+        self.calculation_row(parent, record)
+            .is_some_and(|(portal, _)| portal == related)
+            && self.current_schema().is_some_and(|schema| {
+                schema.field(related, field).is_some_and(|def| {
+                    def.class == FieldClass::Data
+                        && !def.global
+                        && def.repetitions == 1
+                        && matches!(def.value_type, ValueType::Number | ValueType::Text)
+                })
+            })
+    }
+
     fn related_records(
         &self,
         occurrence: u64,
