@@ -1969,9 +1969,12 @@ stored line, empty keys, accents, case and significant whitespace
 (`om-query::keys::record_value_keys`, also used by PR65's find fallback).
 It keeps a unique field's index lock throughout this check until the
 transaction ends; pending transaction duplicates are still checked among
-the held records before upload, by the same keys: a held value is checked
-by its key against the other held values' keys and against the keys the
-other held records' values put in the index, one per stored line, so
+the held records before upload, by the same keys. Text value indexes
+split at CR, LF, U+2028 and U+2029
+([measured keys](re/query-program.md#71-where-indexes-live-high)).
+Applying the Unicode separators to uniqueness checks is inferred.
+The check compares each held value's key with the other held records'
+keys, one per stored line. For example,
 `green` and `green` CR `purple`, or the same multiline value, in two held
 records are 504. A write's changed repetitions of a unique field take its
 index lock once and ask their distinct keys together, up to 64 in one
@@ -2160,6 +2163,17 @@ case remains inference (auto-entry.md, Calculations over related fields).
 This does not establish arbitrary calculated joins or a complete
 application creation plan.
 
+- **Multiline Text keys.** A relationship equality between Text values
+  can match any nonempty line on either side. CR, LF, U+2028 and
+  U+2029 separate the lines. The write scans candidates in record
+  order if a single index lookup cannot cover the source lines.
+  The calculation sees each matching record once, in relationship
+  order. In the [local trials](re/auto-entry.md#calculations-over-related-fields)
+  the saved Number matched FileMaker Pro even when the first line
+  matched the later record. The same comparison for lookups, sorted
+  relationships, repetitions, other index languages and hosted files
+  is inferred. Other operators and mixed types keep their whole-value
+  comparison. Restrictions on unequal self-joins still apply.
 - **A second equality to a global on the related side.** On the local
   desktop, a single, unvalidated Number field with auto-entry
   `0x00000008` can directly read another table's stored Number data
@@ -2172,9 +2186,7 @@ application creation plan.
   (`0x00010004`). These three option words must match exactly. A plain
   global or extra index or bookkeeping bits on those fields still
   prevent planning the write. All fields have one repetition.
-  A carriage return or line feed in the first key stops this read
-  with error 3, even at the start or end. FileMaker matched individual
-  lines. Multiline values on the related side have not been compared.
+  A line of the first key can match a line of the related field.
   The second key can be empty or span lines. It does not trigger
   auto-entry on its own. That trigger choice, edits, imports, other
   calculations producing the second key and the first match among
@@ -2182,9 +2194,7 @@ application creation plan.
   Hosted and routed writes, Server and Go still refuse this rule.
   An ordinary relationship scan still compares both keys and can miss
   the record that supplied the saved Number
-  ([#1438](https://github.com/OpenMaker-Dev/openmaker/issues/1438)). The indexed
-  control still misses matches within a multiline key
-  ([#1437](https://github.com/OpenMaker-Dev/openmaker/issues/1437)).
+  ([#1438](https://github.com/OpenMaker-Dev/openmaker/issues/1438)).
 - **In a related file** (#1139). For a table of the opened file, the
   related files read by its stored calculations, auto-entered and
   validation calculations, looked-up values and validation value lists

@@ -816,6 +816,49 @@ pub fn join_compare_op(op: JoinOp) -> Option<CompareOp> {
     })
 }
 
+/// Compare one pair of repetitions. Only equality between Text keys
+/// matches by line (file-metadata.md 4.3). Keep the calculation's
+/// collation and leave the other operators and types to the evaluator.
+pub fn join_matches(a: &Value, op: CompareOp, b: &Value, cx: &Ctx) -> bool {
+    use om_calc::text::{text_eq, text_eq_key};
+    use om_query::keys::VALUE_SEPARATORS;
+
+    let (CompareOp::Eq, Value::Text(a), Value::Text(b)) = (op, a, b) else {
+        return op.holds(ops::compare(a, b, cx));
+    };
+    let (a, b) = (a.as_str(), b.as_str());
+    let language = cx.locale.language;
+    fn lines(s: &str) -> impl Iterator<Item = &str> {
+        s.split(VALUE_SEPARATORS).filter(|line| !line.is_empty())
+    }
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let contains = |list: &str, single: &str| {
+        let key = text_eq_key(single, language);
+        lines(list).any(|line| text_eq_key(line, language) == key)
+    };
+    match (a.contains(VALUE_SEPARATORS), b.contains(VALUE_SEPARATORS)) {
+        (false, false) => return text_eq(a, b, language),
+        (true, false) => return contains(a, b),
+        (false, true) => return contains(b, a),
+        (true, true) => {}
+    }
+    // Avoid comparing every pair of lines. Bound the number of keys
+    // kept at once even when both cells contain large lists.
+    let (small, large) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    let mut keys = lines(small)
+        .map(|line| text_eq_key(line, language))
+        .peekable();
+    while keys.peek().is_some() {
+        let batch: BTreeSet<_> = keys.by_ref().take(4096).collect();
+        if lines(large).any(|line| batch.contains(&text_eq_key(line, language))) {
+            return true;
+        }
+    }
+    false
+}
+
 fn scan_hop<S: CalcSource + ?Sized>(
     source: &S,
     schema: &CalcSchema,
@@ -918,11 +961,9 @@ fn scan_hop<S: CalcSource + ?Sized>(
                     return true;
                 };
                 let theirs = global[i].as_deref().unwrap_or(&theirs[i]);
-                ours[i].iter().any(|a| {
-                    theirs
-                        .iter()
-                        .any(|b| ops::compare_op(a, op, b, cx).is_true(cx))
-                })
+                ours[i]
+                    .iter()
+                    .any(|a| theirs.iter().any(|b| join_matches(a, op, b, cx)))
             })
         })
     };

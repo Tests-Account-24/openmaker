@@ -5,11 +5,11 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use om_data::calc::ops::{self, CompareOp};
+use om_data::calc::ops::CompareOp;
 use om_data::calc::{CalcError, Ctx, Locale, Number, Value, ValueType};
 use om_data::host::{
-    join_compare_op, CalcSchema, CalcSource, FieldClass, FieldDef, Hop, JoinOp, RecordValues,
-    TableDef,
+    join_compare_op, join_matches, CalcSchema, CalcSource, FieldClass, FieldDef, Hop, JoinOp,
+    RecordValues, TableDef,
 };
 
 use super::NativeSource;
@@ -145,7 +145,7 @@ impl NativeSource<'_> {
             for id in creation_order(self, to_table, &union)? {
                 candidates.push((id, self.record(to_table, id)?));
             }
-            let shelves = Shelves::of(&candidates, index, &target);
+            let shelves = Shelves::of(&candidates, index);
             for (record, keys, own) in joined {
                 let mut related: Vec<u64> = shelves
                     .positions(&own)
@@ -154,7 +154,7 @@ impl NativeSource<'_> {
                     .filter(|(_, row)| {
                         let theirs = values(index, row.as_deref(), None);
                         own.iter()
-                            .any(|key| theirs.iter().any(|value| key.selects(value, &target)))
+                            .any(|key| theirs.iter().any(|value| key.selects(value)))
                             && relates(&plan, &keys, row.as_deref(), right_globals.as_deref(), cx)
                     })
                     .map(|(id, _)| *id)
@@ -477,7 +477,7 @@ fn relates(
             keys[index].iter().any(|ours| {
                 theirs
                     .iter()
-                    .any(|theirs| ops::compare_op(ours, *op, theirs, cx).is_true(cx))
+                    .any(|theirs| join_matches(ours, *op, theirs, cx))
             })
         })
 }
@@ -614,8 +614,8 @@ fn values(
 /// looked up by its value-index key, not read as a find, so characters a
 /// find reads as operators (`#`, `.`, `=`, quotes) are its own (#1068). An
 /// empty text, edge spaces, and line breaks or other control characters
-/// keep the scan: the scan compares a whole repetition, while a value
-/// index holds each line.
+/// keep the scan. A multiline source needs the union of its lines'
+/// candidates, which one lookup cannot supply.
 fn lookup_text(value: &Value, kind: ValueType, cx: &Ctx) -> Option<String> {
     match (kind, value) {
         (ValueType::Text, Value::Text(_)) => {
@@ -668,11 +668,12 @@ impl JoinKey {
     /// Whether this key's own find would list a record holding `value`:
     /// the same text key, or a number within the neighborhood. A record
     /// another record's key brought along is kept only so.
-    fn selects(&self, value: &Value, cx: &Ctx) -> bool {
+    fn selects(&self, value: &Value) -> bool {
         match self {
             JoinKey::Text(key) => {
-                matches!(value, Value::Text(_))
-                    && om_collate::text_key(value.to_text(cx).into_string().trim()) == *key
+                matches!(value, Value::Text(text) if text.as_str()
+                    .split(om_query::keys::VALUE_SEPARATORS)
+                    .any(|line| !line.is_empty() && om_collate::text_key(line.trim()) == *key))
             }
             JoinKey::Number(n) => match value {
                 Value::Number(number) | Value::NumberText(number, _) => {
@@ -694,17 +695,25 @@ impl JoinKey {
 #[derive(Default)]
 struct Shelves {
     text: std::collections::HashMap<Vec<u8>, Vec<usize>>,
+    // Keep one position per multiline repetition instead of building
+    // an unbounded second index. Each record checks its lines in selects.
+    multiline: Vec<usize>,
     number: std::collections::HashMap<i64, Vec<usize>>,
 }
 
 impl Shelves {
-    fn of(candidates: &[(u64, Option<Arc<RecordValues>>)], index: &FieldDef, cx: &Ctx) -> Self {
+    fn of(candidates: &[(u64, Option<Arc<RecordValues>>)], index: &FieldDef) -> Self {
         let mut shelves = Shelves::default();
         for (at, (_, row)) in candidates.iter().enumerate() {
             for value in values(index, row.as_deref(), None) {
                 match &value {
-                    Value::Text(_) => {
-                        let key = om_collate::text_key(value.to_text(cx).into_string().trim());
+                    Value::Text(text)
+                        if text.as_str().contains(om_query::keys::VALUE_SEPARATORS) =>
+                    {
+                        shelves.multiline.push(at);
+                    }
+                    Value::Text(text) => {
+                        let key = om_collate::text_key(text.as_str().trim());
                         shelves.text.entry(key).or_default().push(at);
                     }
                     Value::Number(number) | Value::NumberText(number, _) => {
@@ -721,7 +730,7 @@ impl Shelves {
 
     /// The positions `keys` could select, ascending (creation order).
     fn positions(&self, keys: &[JoinKey]) -> Vec<usize> {
-        let mut at: Vec<usize> = Vec::new();
+        let mut at = self.multiline.clone();
         for key in keys {
             match key {
                 JoinKey::Text(key) => at.extend(self.text.get(key).into_iter().flatten()),
@@ -1010,7 +1019,7 @@ mod tests {
         };
         let roomy = keeping(1 << 20);
         let scan = |source: &Keeping| related_by_scan(source, &schema, FROM, 1, TO, &cx).unwrap();
-        assert_eq!(&*scan(&roomy), &[30, 10]);
+        assert_eq!(&*scan(&roomy), &[30, 10, 20]);
         let (rows, bytes) = roomy.kept.borrow().clone().expect("the scan was kept");
         assert_eq!(
             rows.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
@@ -1023,22 +1032,30 @@ mod tests {
                 .map(|(_, values)| om_data::host::scan_values_bytes(values))
                 .sum::<usize>()
         );
-        assert_eq!(&*scan(&roomy), &[30, 10]);
+        assert_eq!(&*scan(&roomy), &[30, 10, 20]);
         assert_eq!(roomy.listed.get(), 1, "the second scan reads no records");
         // One byte short of what they hold: nothing is kept.
         let tight = keeping(bytes - 1);
-        assert_eq!(&*scan(&tight), &[30, 10]);
+        assert_eq!(&*scan(&tight), &[30, 10, 20]);
         assert!(tight.kept.borrow().is_none());
     }
 
     #[test]
     fn indexed_repetitions_filter_supersets_and_preserve_creation_order() {
-        let (schema, source) = fixture();
+        let (schema, mut source) = fixture();
+        // 20 matches both lines but occurs only once. 40 is a false
+        // positive from the index and must still fail the comparison.
+        let mut other = RecordValues::default();
+        other.set(1, 1, Value::text("AB"));
+        source.data.put_record(CHILD, 40, other);
+        source
+            .candidates
+            .insert("A".into(), Some(Arc::from([40, 20, 30])));
         let cx = Ctx::new(&schema.locale, today());
         let result = indexed_related(&source, &schema, FROM, 1, TO, &cx)
             .unwrap()
             .unwrap();
-        assert_eq!(&*result, &[30, 10]);
+        assert_eq!(&*result, &[30, 10, 20]);
         assert_eq!(
             result,
             related_by_scan(&source.data, &schema, FROM, 1, TO, &cx).unwrap()
@@ -1082,7 +1099,7 @@ mod tests {
         let result = indexed_related(&source, &schema, FROM, 1, TO, &cx)
             .unwrap()
             .unwrap();
-        assert_eq!(&*result, &[30, 10]);
+        assert_eq!(&*result, &[30, 10, 20]);
         assert_eq!(
             result,
             related_by_scan(&source.data, &schema, FROM, 1, TO, &cx).unwrap()
@@ -1194,7 +1211,7 @@ mod tests {
         let result = indexed_related(&source, &schema, FROM, 1, TO, &cx)
             .unwrap()
             .unwrap();
-        assert_eq!(&*result, &[30, 10]);
+        assert_eq!(&*result, &[30, 10, 20]);
         assert_eq!(
             &*source.reads.borrow(),
             &[(PARENT, 1), (CHILD, 30), (CHILD, 10), (CHILD, 20)]
@@ -1312,7 +1329,7 @@ mod tests {
         let actual = indexed_related(&source, &schema, FROM, 1, TO, &cx)
             .unwrap()
             .unwrap();
-        assert_eq!(&*actual, &[10, 30]);
+        assert_eq!(&*actual, &[10, 20, 30]);
         assert_eq!(
             actual,
             related_by_scan(&source.data, &schema, FROM, 1, TO, &cx).unwrap()
@@ -1440,7 +1457,9 @@ mod tests {
                 related_by_scan(&source.data, &schema, FROM, 1, FAR, &cx).unwrap(),
                 "{sorts:?}"
             );
-            assert_eq!(&*source.lookups.borrow(), &["A", "B", "L2", "L1"]);
+            // Both 20 and 30 lead to L1. Each is visited once and
+            // their common destinations appear only once in the set.
+            assert_eq!(&*source.lookups.borrow(), &["A", "B", "L2", "L1", "L1"]);
             assert!(
                 source
                     .reads

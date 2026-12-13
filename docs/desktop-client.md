@@ -673,6 +673,14 @@ Browse shows no authoring part tabs or object kind captions.
   layout changes invalidate them. Each layout's default and disabled views
   come from the member's private flags at `4/5/<id>/0xf1`, not the protobuf
   field, which these files leave out.
+- For a Text equality between two Text fields, one nonempty line
+  on each side must match. CR, LF, U+2028 and U+2029 separate lines.
+  Each related record appears once even if several lines match.
+  The same test applies to scans and index candidates. The
+  [FileMaker Pro trials](re/auto-entry.md#calculations-over-related-fields)
+  used local unsorted relationships. Applying the rule to repetitions,
+  sorted relationships and hosted files is inferred. Other comparisons
+  still use the whole value of each repetition.
 - Related sets (related fields, portal rows, calculations over related
   records) of a hosted file come from the host's value index when every
   hop of the relationship path can use it: `×` alone, or a hop with an `=`
@@ -702,8 +710,9 @@ Browse shows no authoring part tabs or object kind captions.
   own index key (query-program.md 7.2), on its own and in a join, not read
   as find text: characters a find reads as operators (`#`, `.`, `=`,
   quotes, as in a paper's `50#` weight or a decimal width) are its own
-  (#1068). A text key of several lines, with edge spaces or other control
-  characters still scans. What a scan read of a table's
+  (#1068). A source key with several lines, edge spaces or other control
+  characters still scans. A multiline target can be found by any of
+  its value-index keys. What a scan read of a table's
   match fields is kept for the window across records and List view rows,
   so a session reads that table about once rather than once per record
   (#804; OpenMaker's choice, FileMaker's own behavior is unmeasured). The
@@ -1370,6 +1379,11 @@ international by primary weights, System and Unicode standard padded,
 Unicode raw by its code units with case kept, and language 0 in the file's
 own language. A field in another language is keyed in English, which keys
 most text as those languages do.
+
+Text value indexes split stored text at CR, LF, U+2028 and U+2029
+([measured keys](re/query-program.md#71-where-indexes-live-high)).
+OpenMaker uses the same separators for whole-value and empty-line
+find criteria. That extension to finds is inferred.
 
 Without the host's index, the client keys each record itself. That works
 in the forms above and, for finds that read the value index (`==`, `=`,

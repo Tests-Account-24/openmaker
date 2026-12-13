@@ -636,10 +636,13 @@ From a record of occurrence X to occurrence Y over relationship R:
    right occurrence the predicates read `Y.left op X.right`. The stored
    left field always belongs to the left occurrence.
    [O] In a separate [two-key trial](auto-entry.md#calculations-over-related-fields)
-   a second equality to a related global Text field did not restrict
-   the results, even with its local key empty. With an indexed Text
-   target the second equality did restrict them. A line of either
-   local Text key could match an indexed value.
+   a second equality to a related global Text field with a constant
+   (`0x00010004`) did not restrict the results, even with its local key
+   empty. With an indexed Text target the second equality did restrict
+   them. On either side a single line of a Text field could match.
+   [I] For Text equality compare nonempty lines separated by CR, LF,
+   U+2028 or U+2029. A shared line suffices. The related record keeps
+   its place in the order below even when several lines match.
 2. Applied comparisons use the field types (calc-values.md 6.2).
    [O] In the probe an empty match value never matched, even for ≠
    and the inequalities. A record with an empty N was in no inequality

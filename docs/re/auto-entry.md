@@ -707,10 +707,44 @@ Here `¶` denotes a carriage return.
 second target is global. Either local Text key can match by a line
 when its equality applies. The first related record in creation order
 wins even if its key comes later in the list.
-[U] Other separators, multiline targets, duplicate first keys on the
-related side, other predicate orders and types, a global as the only
-target, an edit to the second key alone, replacement, other formulas,
-sorted relationships and hosted files.
+[U] Duplicate first keys on the related side with a global second
+target, other predicate orders and types, a global as the only target,
+an edit to the second key alone, replacement, other formulas, sorted
+relationships and hosted files.
+
+**Lines on the related side
+([#1437](https://github.com/OpenMaker-Dev/openmaker/issues/1437)).**
+[O] FileMaker Pro 26.1.1 on macOS, two more disposable local files
+with the two indexed Text targets of the control above. In the first,
+the related records in creation order held `A¶K1¶Z` and `B¶K2¶Z`,
+with Numbers 316 and 752. Both second targets held `Third¶Match`.
+The local calculation returned Match. The script created seven records
+with these first keys. Each separator in angle brackets is one character.
+
+| First key | Related and auto-entered Number |
+| --- | --- |
+| `K1` | 316 |
+| `B` | 752 |
+| `Z` | 316 |
+| `K2¶A` | 316 |
+| `K3<LF>K2` | 752 |
+| `K3<U+2028>K1` | 316 |
+| `K3<U+2029>K2` | 752 |
+
+[O] In the second file the script first created a third related
+record with Number 864, second key Match and first key
+`LF1<LF>LF2<U+2028>LS3<U+2029>PS4¶Tail¶<LF>End`. Each of LF1, LF2,
+LS3, PS4, Tail and End alone returned 864. The literal word `None`
+returned empty. The [value index](query-program.md#71-where-indexes-live-high)
+held all six keys for that record. In both files each related read
+and auto-entry agreed immediately after Set Field and after Commit,
+with error 0 at both steps. Closed-file reads confirmed the amounts
+and the stored separators.
+
+[I] A Text equality holds when the two fields share a nonempty line.
+The order of lines does not reorder the related records.
+[U] Other separators, other operators, whitespace, repetitions, mixed
+field types, other index languages and hosted files.
 
 **Stored calculated match fields (#1204).** Claris's
 [relationship help](https://help.claris.com/en/pro-help/content/relationships.html)
