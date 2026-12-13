@@ -1313,12 +1313,17 @@ Limits:
 ## Portal focus between desktop scripts
 
 When a script enters a portal field, a [second script](https://github.com/OpenMaker-Dev/openmaker/issues/1508)
-in the same window takes that row even before its editor has drawn.
-The row belongs to the same layout and parent record. A field outside
-the portal overrides a remembered row once the new editor takes focus.
-This last rule and the behavior with triggers and hosted files are
-inferred. Layout calculations can read the pending row number but
-cannot read the new editor's text until it is available.
+starting before the next redraw takes that row on the same layout and
+parent record. Layout calculations can read the pending row number but
+cannot read the new editor's text until it is available. If the field is
+[offscreen](https://github.com/OpenMaker-Dev/openmaker/issues/1515), the
+first redraw can drop the request while the old editor still has focus.
+
+Entering a field outside the portal supersedes the row. An
+[exit trigger](https://github.com/OpenMaker-Dev/openmaker/issues/1516)
+can put the old row back in the window's state, where a later script
+may see it once the outside field loses focus. Behavior with intervening
+clicks, triggers and hosted files is inferred.
 
 ## Desktop buttons in portal rows
 
@@ -1398,8 +1403,8 @@ Limits:
 - What FileMaker reports in a portal button's script for `Get (
   ActiveLayoutObjectName )`, `Get ( RecordNumber )` in the parameter, and
   whether the row stays active after the script, has not been measured;
-  the window keeps the row active until a commit, as script-entered rows
-  are kept.
+  a commit clears the row, and entering another field follows the
+  [portal focus rules](#portal-focus-between-desktop-scripts).
 - Native FileMaker acceptance is unmeasured. The Claris pages of `Get (
   ActivePortalRowNumber )`, Delete Portal Row and Go to Related Record
   describe the active row but not a button click in a row. Verification
