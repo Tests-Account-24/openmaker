@@ -78,8 +78,8 @@ const SERIAL_ON_COMMIT: u32 = 0x200;
 /// Auto-entry sources (schema-path.md 5.9, E40). The planner rejects
 /// multiple sources except for Creation Date with a calculated value.
 const AUTO_ENTRY_MODES: u32 = 0x20f;
-/// Auto-enter options measured on global Text fields (#987): a constant,
-/// a calculation or a serial generated on creation.
+/// Global Text fields support a constant, a calculation or a creation
+/// serial. For global Numbers only a local constant has been measured.
 const GLOBAL_AUTO_ENTRY_MODES: u32 = 0x00e;
 /// "Do not evaluate if all referenced fields are empty" is off.
 const ALWAYS_EVALUATE: u32 = 0x20;
@@ -1952,7 +1952,7 @@ impl PlannedField {
         if let Some(limit) = self.exceeded_limit(value) {
             return Some((error::TOO_LONG, format!("at most {limit} characters")));
         }
-        if rules & VALIDATE_NUMERIC != 0 && !numeric(value, cx) {
+        if rules & VALIDATE_NUMERIC != 0 && !numeric(value, cx.locale) {
             return Some((error::NUMBER, "a number".into()));
         }
         if rules & VALIDATE_FOUR_DIGIT_YEAR != 0 && !four_digit_year(value, cx) {
@@ -2397,11 +2397,16 @@ impl RecordPlan {
             let auto_enters_global = global
                 && options.options & AUTO_ENTRY_OPTIONS & !0x100 != 0
                 && !inactive_global_replacement;
+            let global_number_constant = local
+                && kind == FieldKind::Normal
+                && field.data_type == DataType::Number
+                && options.options == 0x0001_0004
+                && options.validation_options == 0;
             if auto_enters_global
                 && (!global_defaults
                     || options.options & AUTO_ENTRY_MODES & !GLOBAL_AUTO_ENTRY_MODES != 0
                     || options.options & GLOBAL_AUTO_ENTRY_MODES == 0
-                    || field.data_type != DataType::Text
+                    || (field.data_type != DataType::Text && !global_number_constant)
                     || options.max_repetitions != 1
                     || options.validation_options & !VALIDATE_ALWAYS != 0)
             {
@@ -2504,6 +2509,16 @@ impl RecordPlan {
             } else {
                 None
             };
+            // A session Number normally accepts embedded text. Don't
+            // silently extract digits from an unmeasured default.
+            if global_number_constant
+                && (schema.locale_unreadable
+                    || !constant
+                        .as_deref()
+                        .is_some_and(|s| numeric(s, &schema.locale)))
+            {
+                return Err(error("unsupported global Number constant."));
+            }
             let mut global_evaluate_input = None;
             let mut formula_at = |key: u64, usage: FormulaUse| -> Result<Expression, DataError> {
                 let formula = field_node.and_then(|node| node.get(key));
@@ -3303,14 +3318,14 @@ impl RecordPlan {
 
     /// Prepare the constant and calculated defaults, and the serial fields
     /// for which New Record must take a value. A calculated default with
-    /// replacement off keeps a nonempty global. Without `allow_nonempty`,
-    /// a nonempty global refuses the creation before any serial is reserved.
+    /// replacement off keeps a nonempty global. Only local New Record
+    /// may replace a nonempty value or apply a global Number constant.
     pub fn new_record_globals(
         &self,
         entry: Entry,
         globals: &RecordValues,
         environment: &RecordEnvironment,
-        allow_nonempty: bool,
+        new_record: bool,
     ) -> Result<(crate::GlobalChanges, Vec<Serial>), DataError> {
         let mut values = crate::GlobalChanges::new();
         let mut serials = Vec::new();
@@ -3326,7 +3341,7 @@ impl RecordPlan {
             }
             let existing = globals.get(id, 1);
             let nonempty = existing.is_some_and(|value| !value.is_empty());
-            if nonempty && !allow_nonempty {
+            if nonempty && !new_record {
                 return Err(DataError::with_code(
                     error::UNAVAILABLE,
                     format!(
@@ -3336,7 +3351,7 @@ impl RecordPlan {
                 ));
             }
             if let Some(input) = field.global_evaluate_input {
-                if !allow_nonempty {
+                if !new_record {
                     return Err(DataError::with_code(
                         error::UNAVAILABLE,
                         "Global Evaluate auto-entry requires local New Record.",
@@ -3352,7 +3367,7 @@ impl RecordPlan {
                     values.insert((id, 1), String::new());
                 }
             } else if let Some(input) = field.global_text_input {
-                if !allow_nonempty {
+                if !new_record {
                     return Err(DataError::with_code(
                         error::UNAVAILABLE,
                         format!(
@@ -3368,13 +3383,21 @@ impl RecordPlan {
             } else if let Some(serial) = field.serial {
                 serials.push(serial);
             } else if let Some(value) = &field.constant {
+                // Only ordinary local New Record has been measured for
+                // Numbers, even when the session value starts empty.
+                if field.data_type == DataType::Number && !new_record {
+                    return Err(DataError::with_code(
+                        error::UNAVAILABLE,
+                        "A global Number constant requires local New Record.",
+                    ));
+                }
                 values.insert((id, 1), value.clone());
             } else if let Some(expression) = &field.expression {
                 if nonempty && !field.options.calculation_replaces_existing() {
                     continue;
                 }
                 let value = match field.global_text_self {
-                    GlobalTextSelf::Supported if allow_nonempty => self
+                    GlobalTextSelf::Supported if new_record => self
                         .run(
                             id,
                             expression,
@@ -7008,8 +7031,7 @@ fn row_values(
 /// "Numeric only": the text is a number in the pure form of
 /// `Number::parse_text` (`1.5`, `-3`, `1e3`; not `12abc`, script oracle
 /// s18).
-fn numeric(text: &str, cx: &Ctx) -> bool {
-    let locale = cx.locale;
+fn numeric(text: &str, locale: &Locale) -> bool {
     Number::parse_pure_text(text, locale.decimal_separator, locale.thousands_separator)
         .is_some_and(|n| !n.is_nan())
 }

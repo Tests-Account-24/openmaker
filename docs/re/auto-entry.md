@@ -1152,6 +1152,20 @@ persisted at close. The timing of the counter write before close and
 the result of reverting a newly created record were not measured.
 [O, closed-file readback](https://github.com/OpenMaker-Dev/openmaker/issues/987#issuecomment-7185027447).
 
+[O] In FileMaker Pro 26.1.1 on macOS, a disposable local copy had a
+single-repetition global Number field with options `0x00010004`, no
+validation and a one-digit positive integer in member `0d`. AppleScript
+cleared the field and confirmed it was empty. Creating a record at the
+end of the table entered the constant. Setting the field to 73 on the
+original record also showed 73 on the new record. Creating another
+record restored the constant on both the newest and original records.
+After close, none of the three records contained a cell for the global.
+
+[I] A local New Record applies the constant to the session even if the
+Number already has a value. [U] Other numeric forms, Duplicate Record,
+portal creation, Revert Record, the value after reopening and hosted
+behavior for this Number case.
+
 ### A global calculation discarding an Evaluate result
 
 FileMaker Pro 26.1.1 tested a local global Text field with the rule
