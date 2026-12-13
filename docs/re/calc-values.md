@@ -1563,7 +1563,21 @@ templates).
   or its nested field/function definitions are conservatively refused
   with 1225, even in untaken branches. Let/While local slots and custom
   function parameters are supported. Synthetic client and loopback server
-  regressions cover these rules; this is not a new native semantics probe.
+  regressions cover these rules. They add no new native measurements.
+- **A repeating date key in a local aggregate.** [O] On macOS, a local
+  FileMaker Pro 26.1.1 script set two global dates and an update flag,
+  then saved a PDF with seven consecutive dates. Two columns held the
+  corresponding entries from six new records. Without those assignments
+  the same layout showed neither dates nor entries. The global Text
+  calculation uses `List` through a relationship matching a repeating
+  global Date calculation to a stored Date. The date calculation uses
+  variables, the layout name, a panel test and `Evaluate ( Quote ( … ) ;
+  trigger )`. [Comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1373).
+  [I] Use the window's values of the date repetitions as the match keys.
+  A panel test uses the panel selected in the window when known.
+  [U] The effect of switching panels on an aggregate, the order of
+  evaluation, whether assignments in a key escape to
+  the caller, cache lifetime, edits in progress and hosted behavior.
 - **Indexed related sets [implementation].** The desktop provider narrows
   each hop of a relationship path with the destination field's value index
   (a whole-value find, query-program.md 6.4) and compares only the

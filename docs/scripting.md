@@ -289,7 +289,13 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   left as they are (unmeasured in Pro). Go to Object on a portal leaves no
   visible focus, where Pro focuses the portal as a whole ([#259](https://github.com/OpenMaker-Dev/openmaker/issues/259)).
 - Set Field fails on the rules checked at entry, only for fields validated
-  Always; typing into a global and Set Field By Name into one work.
+  Always. Typing into a global and Set Field By Name into one work.
+  Set Field By Name returns 102 without writing if its calculated target
+  flag is clear, even with a saved field-name formula
+  ([script-steps.md 5.1](re/script-steps.md#51-selected-schemas-in-prose)).
+  OpenMaker skips both formulas and applies the same refusal if an inline
+  field is present. These two details are unverified. Editing the target
+  formula sets or clears the flag. Editing only the value leaves it alone.
 - New Window opens an OS window with its own layout, found set, mode and
   record; Select Window and Close Window work by name.
 - New Window's Card style opens a card over its parent window's layout
@@ -418,6 +424,17 @@ engine does (calc-functions.md 5.8 and 6, batteries `s30`-`s32`). The
 desktop and server-script hosts both replay:
 - 4,199 Design-function answers over seven files;
 - 324 `GetLayoutObjectAttribute` answers.
+
+On the desktop and in OpenMaker Go, `GetLayoutObjectAttribute` for
+`isFrontTabPanel` and `isFrontPanel` uses the window's selection for
+that control on the current layout. This applies to scripts, field
+calculations and hide conditions. Before the first paint or without
+a valid selection, it uses the default panel, then the saved current
+panel, then the first panel in child order, as Browse does. The
+window keeps explicit choices by layout when navigating away and
+back. Changing the selection expires cached session results. These
+client rules are inferred. Server calculations still check the saved
+current panel first.
 
 All 140 Get selectors were measured on the server across 19 script
 states and in file context, where every Design function but
@@ -665,6 +682,36 @@ sort, every summary kind, file triggers and layout/object trigger records,
 and answers the Design functions it can from the schema; script ids are
 FileMaker's serial ids.
 
+A local desktop window can evaluate a repeating global Date key for a
+whole-field aggregate such as `List ( Related::Label )`. This lets a
+calculated date range follow a change of week. See the
+[FileMaker comparison](re/calc-values.md#implementation-notes-client-calculations).
+The way OpenMaker obtains the related rows is inferred.
+
+- The window evaluates the key's repetitions in order on private copies
+  of both variable scopes. Each repetition sees the previous one's
+  assignments. The caller keeps its own values. The window requests a
+  pending layout before answering a panel test. The lookup does not
+  reuse a related set computed under another date, panel or script.
+- This applies to one equality relationship in the same file. One source
+  field is a global Date calculation with 2 to 255 repetitions in its own
+  occurrence. It must use a variable. OpenMaker accepts a limited set of
+  calendar and logic operations, ordinary globals, the current date,
+  layout name, repetition number, a literal `isFrontTabPanel` query and
+  `Evaluate` of a `Quote` result. The other keys have a single value.
+  The destination keys and sort fields must be stored, non-global
+  fields. There is no summary or value-list sort.
+- The window requires access to every record and the fields it uses.
+  Missing data waits for the provider. Unavailable rows, failed key
+  evaluations and scans over 4,096 target records fail the lookup.
+  OpenMaker also limits this path to 16 predicates, 16 sort fields and
+  512 visited expression nodes. These are local limits.
+- Ordinary field references, portal membership, writes, server and
+  mobile calculations, and hosted files still use their existing
+  relationship reads. The window does not apply this rule over draft
+  overlays or in a script transaction. FileMaker's handling of drafts,
+  variable side effects, and the exact order of evaluation are unmeasured.
+
 Open items:
 
 - Value core: `Sin(1529)` follows a glibc near-tie (glibc's code is not
@@ -796,6 +843,23 @@ Open items:
   Shared globals still address the session's value. The related insertion
   limits are OpenMaker's. FileMaker Pro 26.1.1 has not been compared for
   these cases ([#531](https://github.com/OpenMaker-Dev/openmaker/issues/531)).
+- In Browse on a local file, Set Field can store calculated binary data
+  such as a named Base64Decode result in the first repetition of an
+  embedded container one relationship away in another table of that file.
+  The active portal row or first related record takes the value, even if
+  the layout omits the field. Commit and Revert include this change.
+  A missing match gives 101 when creation is disabled and 3 when enabled.
+  The step gives 200 if the layout disallows record changes or the account
+  cannot view and edit every record of the target table. A view-only field
+  gives 201 and a read-only file gives 6. The step gives 3 for external
+  storage, later repetitions within the field's range, unsaved new records,
+  self-joins, stored source references, text, hosted targets and script
+  transactions. These limits are OpenMaker's. The combination of related
+  record selection and container storage is inferred from
+  [separate script probes](re/containers.md) and remains unverified in
+  FileMaker Pro. Deleting the edited portal row from the Records menu
+  before reverting can leave an unused library member
+  ([#1308](https://github.com/OpenMaker-Dev/openmaker/issues/1308)).
 - On the desktop Replace Field Contents and Replace Field Contents by Name
   refuse with error 3 a field reached through a relationship from the
   layout's occurrence, a self-join's too, whose related records Set Field
@@ -875,7 +939,9 @@ Open items:
   - At creation, OpenMaker reads an unstored equality key in the source
     record's occurrence with the relationship evaluator. It copies a
     single nonempty, single-line text value into an ordinary text match
-    field. Unsupported key shapes and failed reads refuse creation.
+    field. CR, LF, U+2028 and U+2029 count as line breaks, as for
+    [relationship matches](re/auto-entry.md#calculations-over-related-fields).
+    Unsupported key shapes and failed reads refuse creation.
     Browse shows already-staged rows in a multi-hop portal, as script
     navigation does. A blank creation row still requires a direct
     relationship. FileMaker parity for these cases is unmeasured.
@@ -985,6 +1051,36 @@ Open items:
   ORDER BY with FETCH or OFFSET is inferred (execute-sql.md implementation
   notes). The memory budget makes a huge unfiltered product fail with
   error 2 where FileMaker would finish it.
+
+## Install Menu Set on the desktop
+
+Install Menu Set (142) can select standard menus. They are already
+displayed, with the account's menu restrictions still in effect. When
+the step selects File Default, the provider reads the file's menu set
+index at `[40, 1, 18]` (hex). Only the exact standard menu key `01 01`
+allows the step to continue. The interpretation of this key and the
+zero reference is inferred from the catalog and the Database Design
+Report ([script-steps.md 4.1](re/script-steps.md#41-inline-references-in-mreserved)).
+
+Custom sets, malformed references, an unreadable or missing default
+when needed, and Use as file default still stop the script with error 3.
+The step writes nothing to disk. OpenMaker Go shares this host decision.
+Native Go and hosted behavior are unmeasured. Applying custom menus to
+a file or layout remains open ([#57](https://github.com/OpenMaker-Dev/openmaker/issues/57)).
+
+Script Workspace displays the two built-in choices as `[File Default]`
+and `[Standard FileMaker Menus]`. Pasting either label as step text
+writes its explicit menu key (0 or 1). For a new step or a pasted
+step with no options, OpenMaker chooses key 1 with zero padding.
+FileMaker's insertion default and padding are unmeasured. An older
+step with no key displays as standard and carries its original form
+in Stored options. Pasting from another file clears unused reference
+bytes, as for other steps. The labels are inferred
+from the Database Design Report and OpenMaker's existing spelling for
+the standard set. The native editor wording remains unverified.
+Custom menu names are not yet read and display as `<unknown>`.
+[XML paste](https://github.com/OpenMaker-Dev/openmaker/issues/1316)
+handles menu references separately.
 
 ## Script Debugger
 
@@ -1112,11 +1208,18 @@ FileMaker acceptance has not been measured for this slice.
 
 ## Desktop targeted refresh (C38)
 
-Refresh Object (167) resolves the exact object name on the current layout using
-Go to Object's lookup order. It expires that object's contents, conditional
-formatting, hide condition, and other calculated display attributes. A target
-inside a portal is invalidated in every displayed row, rather than only the
-active row. Container targets include their decoded descendant objects.
+In Browse Form or List view, Refresh Object (167) looks for an exact
+object name on the current layout, then tries again ignoring ASCII letter
+case. An empty or omitted name and a name with no match return 116 in
+`Get ( LastError )`. The script continues without an alert, even with
+error capture off. Focus stays where it was.
+The step never falls back to the active object. A failure to load the
+layout or refresh data still follows the usual error alert rules.
+
+A match expires the object's contents, conditional formatting, hide
+condition and other calculated display attributes. A target inside a portal
+is invalidated in every displayed row. Container targets include their
+decoded descendant objects.
 
 The runtime retains the stored repetition expression: an explicit 1 selects
 repetition 1, while zero or an absent expression selects all repetitions. The
@@ -1145,14 +1248,20 @@ refresh clears their unknown row position instead of using an obsolete index.
 Limits are explicit: targeted refresh uses Browse Form/List layout painting.
 Table view and non-Browse screens report unsupported because their column,
 request or authoring displays do not use the layout object evaluation path.
-External/unknown object contents, undecodable target calculations, and
-multi-repetition grids (the renderer currently displays one
-FieldSpec repetition per object) report unsupported. Separate objects displaying
-individual repetitions are supported. A missing named/active object returns 116;
-an empty Refresh Object name returns 5, without changing focus. A repetition past
-the field definition returns 102. Native FileMaker acceptance is unmeasured;
-verification uses synthetic fixtures only. These changes do not establish full
-C38/native UI parity.
+External or unknown object contents, undecodable target calculations and
+fields showing several repetitions across or down report unsupported.
+Separate objects displaying individual repetitions are supported.
+Refresh Portal still requires an exact name when supplied and returns
+116 for a missing named or active object.
+A repetition past the field definition returns 102.
+
+[FileMaker Pro trials](re/script-runtime.md#refresh-object-on-the-desktop)
+covered Refresh Object errors, focus and an ASCII case variant in local
+Browse scripts. Preferring an exact match and otherwise the first match in
+layout order is OpenMaker's choice. Other scripts and buttons, hosted files,
+non-ASCII case differences, cache invalidation and Refresh Portal remain
+unverified against FileMaker Pro. OpenMaker Go shares the scripting code.
+These cases have not been checked against FileMaker Go.
 
 References: [Refresh Object](https://help.claris.com/en/pro-help/content/refresh-object.html)
 and [Refresh Portal](https://help.claris.com/en/pro-help/content/refresh-portal.html).
@@ -1239,7 +1348,10 @@ are the record the window painted there: a stored record, a record begun in
 the creation row, or the creation row itself. The triggers of the field the
 user is in read it (#1027). Rows a script moves to (Go to Portal Row, Go to
 Record) are numbered as Browse shows them, by the portal's sort and filter,
-and keep their record from then on (#192). Go to Related Record with
+and keep their record from then on (#192). In an unfiltered portal with
+a [disconnected Date or Number sort key](portable-pdf.md#portals), Browse
+and script row navigation keep relationship order. This is inferred from
+FileMaker Pro PDF exports. Go to Related Record with
 "Show only related records" and "Match current record only" keeps the
 active row's record current in the destination found set when the set
 contains it. A scrolling filtered portal contributes all saved filter

@@ -448,8 +448,9 @@ mod tests {
     /// Object 1, styled by `shade` in several components and states, with
     /// two conditional formats; parts, background and images to match.
     fn styled(id: u64, shade: f32) -> Layout {
-        let format = |properties| ConditionalFormat {
+        let format = |flags, properties| ConditionalFormat {
             condition: CfCondition {
+                flags,
                 style: Some(local(vec![(1, 1, properties)])),
                 ..Default::default()
             },
@@ -473,8 +474,8 @@ mod tests {
             (4, 1, vec![property(514, red(0.3))]),
         ]));
         object.calcs.conditions = vec![
-            format(vec![property(7, red(0.6)), property(70, red(0.7))]),
-            format(vec![property(7, red(0.8))]),
+            format(0x07, vec![property(7, red(0.6)), property(70, red(0.7))]),
+            format(0x05, vec![property(7, red(0.8)), property(70, red(0.9))]),
         ];
         let mut layout = layout(id, vec![object]);
         let def = layout.def.as_mut().unwrap();
@@ -622,6 +623,11 @@ mod tests {
         let layout = styled(4, 0.9);
         let object = &layout.objects.objects[0];
         let cache = LayoutCache::default();
+        // The second format changes the fill but leaves its own text color off.
+        let first = cache.formatted_style(&layout, object, &[0], 1, 1);
+        let both = cache.formatted_style(&layout, object, &[0, 1], 1, 1);
+        assert_eq!(both.color, first.color);
+        assert_ne!(both.background, first.background);
         // Records alternate between holding the first format and none.
         for conditions in [&[0][..], &[], &[0], &[], &[0, 1]] {
             assert_eq!(

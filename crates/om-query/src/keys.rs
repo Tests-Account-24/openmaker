@@ -15,6 +15,10 @@ use std::collections::BTreeSet;
 use om_collate::{DateOrder, NumberFormat};
 use om_hbam::DataType;
 
+/// Each nonempty line of a Text value has its own value-index entry
+/// (query-program.md 7.1). CRLF leaves an empty line between its halves.
+pub const VALUE_SEPARATORS: [char; 4] = ['\r', '\n', '\u{2028}', '\u{2029}'];
+
 /// The value-index key of an empty value, text or typed (7.2, 7.3:
 /// `DBMetaTree::KNullEntry`).
 pub const EMPTY_TEXT_KEY: &[u8] = &[0x01];
@@ -213,7 +217,7 @@ fn whole_value_keys(
         DataType::Text if !text.keys(value) => Vec::new(),
         DataType::Text => {
             let mut keys: Vec<Vec<u8>> = value
-                .split(['\r', '\n'])
+                .split(VALUE_SEPARATORS)
                 .filter(|line| !line.is_empty())
                 .filter_map(|line| text.whole_key(line))
                 .collect();
@@ -381,6 +385,16 @@ mod tests {
         assert_eq!(
             value_keys(DataType::Number, "", order, TextKeys::Collated),
             [EMPTY_TEXT_KEY]
+        );
+        // The six keys carrying the same record ID in Pro (7.1).
+        assert_eq!(
+            value_keys(
+                DataType::Text,
+                "LF1\nLF2\u{2028}LS3\u{2029}PS4\rTail\r\nEnd",
+                order,
+                TextKeys::Collated
+            ),
+            ["LF1", "LF2", "LS3", "PS4", "Tail", "End"].map(om_collate::text_key)
         );
         // query-program.md 7.1: a key's first 219 bytes, and `ff 80`.
         let english = TextKeys::Collated;
