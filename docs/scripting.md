@@ -1363,11 +1363,14 @@ the portal, Last searches the related set for the last nonempty value.
 Globals, calculated fields, other types and repeating fields keep their
 usual evaluation. See the [portal trials](re/script-runtime.md#1324-portal-rows-s35-portals).
 
-With several items per line this reads the first match (inferred).
-Longer paths, unstored calculations on the parent, sorted and filtered
-portals, transactions, hosted files and mobile use are also inferred.
+With several items per line Last reads the line's first related item
+(inferred). Other relationships, longer paths, unstored calculations on
+the parent, sorted and filtered portals, transactions, hosted files and
+mobile use are also inferred.
 [GetNthRecord](https://github.com/OpenMaker-Dev/openmaker/issues/1498)
-can still read the selected row when it should read the first related record.
+can still read the selected line for position 1 when it should read the
+first line. On an item field it can read the parent's whole set of items
+when it should use only those related to the active line.
 
 ## Desktop buttons in portal rows
 

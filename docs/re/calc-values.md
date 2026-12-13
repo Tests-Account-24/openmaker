@@ -890,9 +890,10 @@ related records and a relationship with none:
 - `Last(Rel::f)` gave the last nonempty related value in record context.
   With a [portal row active](script-runtime.md#1324-portal-rows-s35-portals),
   a Text or Number field with one repetition gave that row's value,
-  even when empty. `GetNthRecord(Rel::f;n)`
-  reads record n. Outside 1..count it gives error 14. `Rel::f[2]` of a
-  non-repeating field is error 14.
+  even when empty. Last of an [item key](script-runtime.md#a-related-item-beyond-the-portal-row)
+  also followed the active line. `GetNthRecord(Rel::f;n)` reads record n.
+  Outside 1..count it gives error 14. `Rel::f[2]` of a non-repeating
+  field is error 14.
 - With no related records: `Rel::f` is empty (`Rel::n + 1` = 1), `Count` is
   0, `Sum`, `Average`, `Max`, `List`, `Last` are empty (not 0;
   `Sum(Rel::n) + 1` = 1), `GetNthRecord(Rel::f;1)` is error 14.

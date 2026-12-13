@@ -2289,7 +2289,10 @@ the item key it gave A and `?` on row 1, B and `?` on row 2 and two
 `?` results on the blank row.
 
 [I] The active line selects the current item. The parent determines the
-set of items. [U] Creation of an item through an active line when allowed,
+found set for Go to Related Record. GetNthRecord on an item field uses
+the items related to the active line.
+
+[U] Creation of an item through an active line when allowed,
 several items per line, a saved line without an item,
 pending key edits, longer paths, sorted or filtered portals, hosted files,
 unstored calculations on the parent, other navigation options, committed
