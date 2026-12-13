@@ -713,10 +713,10 @@ fields, and FileMaker Pro's own data entry.
 [O] FileMaker Pro 26.1.1 on macOS edited an existing record and created
 another in seven disposable local files for [#1246](https://github.com/OpenMaker-Dev/openmaker/issues/1246).
 OpenMaker's schema writer made ordinary Date and Text inputs and four
-unstored calculations. Each trial made the Date input global before
-opening the file in Pro. Six also changed the calculations to global
-storage. Four of those updated the dependency listings to match
-(schema-path.md 5.10).
+unstored calculations. A test program rebuilt the closed files with
+the Date input set to global. It also changed the calculations to
+global storage in six files and updated the dependency listings in four
+of those (schema-path.md 5.10). Pro evaluated these definitions.
 
 | Storage and dependency listing | Files | Results after closing |
 |---|---|---|
@@ -742,10 +742,18 @@ to its extended input. The closed global values ran from 1/1/2026 to
 on the record containing `beta` and stored in the global cell
 ([#1452](https://github.com/OpenMaker-Dev/openmaker/issues/1452)).
 
-[I] Global calculations keep a shared result across record changes.
-Their presence alone does not prevent a record write.
-[U] Other result types and repetition counts, validation, reverting an
-edit, other sessions, hosted writes and FileMaker Go.
+[O] In a copy with the uppercase result `BETA`, OpenMaker changed the
+two input records to `delta` and `omega` and left global storage intact.
+On reopening the copy in Pro, the script read `omega` and `BETA` on
+record 2. Changing the unrelated Date still gave `BETA`. Setting the
+Text to `alpha` gave `ALPHA` before and after commit.
+
+[I] The global result is shared across records. Reopening a local file
+can reuse that result even if the input changed outside Pro.
+[U] The option words and dependency listings Pro writes when choosing
+global storage in Manage Database, other result types and repetition
+counts, validation, reverting an edit, other sessions, hosted writes
+and FileMaker Go.
 
 ## Formulas over an unstored calculation or a summary field
 
