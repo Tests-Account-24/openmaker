@@ -3036,7 +3036,22 @@ fn report_object<'a>(
         || rect.width() < 0.0
         || rect.height() < 0.0
         || (in_portal.is_none()
-            && (rect.left < 0.0 || rect.bottom > layout.parts[part].bottom() + 0.01))
+            && (rect.left < 0.0
+                || (rect.bottom > layout.parts[part].bottom() + SLIDE_EPSILON
+                    && !(via.is_none()
+                        && layout.parts[part].kind() == PartKind::Header
+                        && object.kind() == ObjectKind::Text
+                        && !hide
+                        && object.calcs.conditions.is_empty()
+                        && object
+                            .text_runs
+                            .iter()
+                            .all(|r| matches!(r, om_layout::TextRun::Literal(_)))
+                        && !symbol_texts(object).any(|s| merges(s))
+                        && matches!(LabelTurn::read(object), Some(LabelTurn::Upright))
+                        && layout.parts.get(part + 1).is_some_and(|body| {
+                            body.kind() == PartKind::Body && rect.bottom <= body.bottom()
+                        })))))
     {
         return Err(ReportError::unsupported(
             "A report object crosses its part or page bounds",
@@ -4169,7 +4184,11 @@ fn layout_part(
         }
         let rect = &part.rects[i];
         let (top, bottom) = (rect.top - rise[i], rect.bottom - rise[i] - shrink[i]);
-        if bottom > printed + SLIDE_EPSILON {
+        // Only a plain header label can pass report_object across a part
+        // boundary. Its printed limit depends on the following placement.
+        if bottom > printed + SLIDE_EPSILON
+            && layout.parts[part.objects[i].2].kind() != PartKind::Header
+        {
             return Err(ReportError::unsupported(format!(
                 "Report object {} would print below its resized part; \
                  set it to slide up and resize the part as well",
@@ -4590,7 +4609,8 @@ pub(crate) fn prepare_page(
     parts.extend(fill_part(area.clone(), layout.background_style(1, 1)));
     // Each part's slide geometry once per page, not per placement.
     let mut part_cache: BTreeMap<usize, PartObjects<'_, '_>> = BTreeMap::new();
-    for placement in placements {
+    let mut first_caption = None;
+    for (position, placement) in placements.iter().enumerate() {
         let part = &layout.parts[placement.part];
         let in_part = part_cache
             .entry(placement.part)
@@ -4633,6 +4653,15 @@ pub(crate) fn prepare_page(
             style: layout.part_style(part, 1, 1),
             objects: Vec::new(),
         };
+        // A caption crossing into this row remains visible over the row's
+        // background, but a field can cover it. Move only the fill behind
+        // the first such caption, once, even with several captions.
+        if let Some(index) = first_caption.take() {
+            if let Some(fill) = fill_part(prepared.bounds.clone(), prepared.style.clone()) {
+                parts.insert(index, fill);
+                prepared.style.background = None;
+            }
+        }
         for laid in laid.objects {
             let LaidOutObject {
                 index,
@@ -4794,7 +4823,7 @@ pub(crate) fn prepare_page(
                 style.border_width = [None; 4];
                 style.background = None;
             }
-            prepared.objects.push(ReportObject {
+            let item = ReportObject {
                 kind: object.kind(),
                 turn: LabelTurn::read(object).unwrap_or_default(),
                 bounds,
@@ -4808,7 +4837,40 @@ pub(crate) fn prepare_page(
                 radius,
                 icon,
                 line,
-            });
+            };
+            if part.kind() == PartKind::Header
+                && item.bounds.bottom > prepared.bounds.bottom + SLIDE_EPSILON
+            {
+                if !placements.get(position + 1).is_some_and(|row| {
+                    layout.parts[row.part].kind() == PartKind::Body
+                        && item.bounds.bottom <= row.top + row.height
+                }) {
+                    return Err(ReportError::unsupported(
+                        "A header label extends past the first printed body row",
+                    ));
+                }
+                // Pro paints the caption before the first body field (layout-model.md
+                // 4.3). Give it its own clip without extending the header's fill,
+                // borders or any other object's clip. Resume in stacking order.
+                let bounds = prepared.bounds.clone();
+                parts.push(prepared);
+                first_caption.get_or_insert(parts.len());
+                parts.push(ReportPart {
+                    bounds: Rect {
+                        bottom: item.bounds.bottom,
+                        ..bounds.clone()
+                    },
+                    style: ResolvedStyle::default(),
+                    objects: vec![item],
+                });
+                prepared = ReportPart {
+                    bounds,
+                    style: ResolvedStyle::default(),
+                    objects: Vec::new(),
+                };
+            } else {
+                prepared.objects.push(item);
+            }
             prepared.objects.extend(caption);
         }
         parts.push(prepared);
