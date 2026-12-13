@@ -2156,6 +2156,24 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   numbers into a date field keep the table read-only. Text into Date
   also keeps it read-only outside the local cases below ([#235](https://github.com/OpenMaker-Dev/openmaker/issues/235),
   [#236](https://github.com/OpenMaker-Dev/openmaker/issues/236));
+- on the local desktop, a Text lookup (`0x00000400`) through one
+  unsorted equality from a Number with a non-replacing auto-enter
+  calculation (`0x00000008`) to an indexed stored Text calculation
+  (`0x80000000`). Both keys and the destination have one repetition
+  and no validation. The lookup copies a stored Text data field of
+  one repetition. It skips empty values and has no fallback.
+  The Number's spelling matters. In the
+  [FileMaker Pro trials](re/auto-entry.md#lookups), `5`, `05` and
+  `5.0` selected different records. A miss or a cleared key left
+  the destination alone. Pro returned the label before Commit.
+  The lookup stays in one file. The Number calculation may read the
+  same row or directly reference a related Number in that file.
+  Other option words, including other index settings, still refuse.
+  Only OpenMaker's saved values were compared. Other supported
+  formulas, numeric spellings, locales and imports are inferred.
+  Relookup through this auto-entered key returns error 3. Hosted
+  and routed writes, Server and Go still refuse this lookup.
+  [Manage Database cannot create it yet](https://github.com/OpenMaker-Dev/openmaker/issues/1435);
 - a local English MDY, value-indexed Date field (`0x80000400`, no
   validation, one repetition) copying plain Text through one unsorted
   equality on ordinary Text keys. Mode 0 keeps the prior date for an

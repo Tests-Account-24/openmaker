@@ -641,6 +641,59 @@ says that, when the matching value is calculated, a relookup targets an
 editable input of that calculation. See the [stored Number-key trial](#text-to-date-lookup-over-stored-number-calculations)
 for New Record and scripted Relookup using a literal calculation key.
 
+**Number key against a stored Text calculation
+([#1424](https://github.com/OpenMaker-Dev/openmaker/issues/1424)).**
+[O] FileMaker Pro 26.1.1 on macOS, three new local files built with
+OpenMaker's schema writer with its Text-only lookup check relaxed for
+the trial. One unsorted equality joined an ordinary Number with a
+non-replacing auto-enter calculation `5` (`0x00000008`) to an indexed
+Text calculation (`0x80000000`) returning its row's code. Both had
+one repetition and no validation. An ordinary Text field (`0x00000400`)
+looked up a stored Text label, skipping empty values and keeping the
+old value on a miss (definition prefix `00 00`).
+
+The related records in creation order were:
+
+| File | Code and label |
+| --- | --- |
+| A | `05` Zero, `5.0` Dot, `5` Exact, empty Blank |
+| B | `5.0` Dot, `05` First, `05` Second, empty Blank |
+| C | `5` Exact, `5.00` Double, `6` Six, empty Blank |
+
+Each script made a record, then assigned text literals to its Number
+field in the order below. After each New Record or Set Field the script
+read the key and label into a variable, committed and read them again.
+Both reads agreed, including the spelling of the Number. Each step and
+commit returned 0. The closed files held the last key and label.
+
+| Action | A | B | C |
+| --- | --- | --- | --- |
+| New Record (key `5`) | Exact | empty | Exact |
+| Set `5` | Exact | empty | Exact |
+| Set `05` | Zero | First | Exact |
+| Set `5.0` | Dot | Dot | Exact |
+| Set `5.00` | Dot | Dot | Double |
+| Set `6` | Dot | Dot | Six |
+| Clear | Dot | Dot | Six |
+| Set `5` | Exact | Dot | Exact |
+
+[O] A fourth disposable file used a related Number as the auto-enter
+formula instead of `5`. The fixture generator also allowed rebuilding
+the new table's dependency index. The script made seven records,
+setting an ordinary Text key to select a Number through one unsorted
+equality. The lookup then matched that Number against the third
+table's Text calculation. Its codes in creation order were `0316`,
+`316` and `752`. All four reads of 316 copied the second label, both
+reads of 752 copied the third and the missing related record left both
+fields empty. The script read the same results immediately after
+setting the key and after Commit. The closed records agreed.
+
+[I] This lookup compares the Number's text with the related Text key.
+The first matching record supplies the label. An empty key matches
+nothing. [U] Other formulas and numeric spellings, other locales,
+sorted or compound relationships, other lookup settings, Relookup,
+imports, other files and hosted writes.
+
 **Relookup from the Records menu (documented, unmeasured).** Claris's
 [lookups help](https://help.claris.com/en/pro-help/content/lookups.html):
 "In Browse mode in the current table, select the match field, then choose
