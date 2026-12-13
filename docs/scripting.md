@@ -1319,14 +1319,19 @@ cannot read the new editor's text until it is available. If the field is
 [offscreen](https://github.com/OpenMaker-Dev/openmaker/issues/1515), the
 first redraw can drop the request while the old editor still has focus.
 
-When a script leaves the portal, a [queued script](https://github.com/OpenMaker-Dev/openmaker/issues/1522)
-and layout calculations see row 0 before the next redraw. If the script
-selects a portal row without entering a field, they see that row with
-no active field. The old editor still supplies its field and row to its
-exit trigger. This timing is inferred from the [portal observations](re/script-runtime.md#1324-portal-rows-s35-portals).
-A queued script can see no active field while a request to enter a
-field outside the portal waits for the redraw. After the redraw the
-editor with focus determines the active row.
+When a script leaves a portal field and its old editor still has focus,
+a [queued script](https://github.com/OpenMaker-Dev/openmaker/issues/1522)
+and layout calculations see the script's last selection before the
+next redraw. Leaving the portal gives row 0. Selecting just a row
+keeps that row with no active field. If the user has already moved
+to another row, the old field's exit trigger sees the old row and a
+queued enter trigger sees the new one. This timing is inferred from
+the [portal observations](re/script-runtime.md#1324-portal-rows-s35-portals).
+
+A focus change [between a portal and a field outside it](https://github.com/OpenMaker-Dev/openmaker/issues/1527)
+can still leave a queued script with no active field or with the old
+outside field. After the redraw the editor with focus determines the
+active row.
 
 Entering a field outside the portal supersedes the row. An
 [exit trigger](https://github.com/OpenMaker-Dev/openmaker/issues/1516)

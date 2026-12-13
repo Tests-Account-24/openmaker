@@ -207,6 +207,9 @@ pub(crate) struct DocumentState {
     /// A field of a portal row a script put the focus in: its editor takes
     /// the keyboard when the row paints.
     pub portal_focus: Option<PortalFocus>,
+    /// The portal editor at dispatch. An exit trigger borrows the old
+    /// editor even when the user has already entered a different row.
+    pub script_portal_editor: Option<RelatedFocus>,
     /// The worker left a portal field, possibly keeping the row selected.
     /// Until the next frame only the exit trigger needs the old editor.
     pub portal_field_exit_pending: bool,

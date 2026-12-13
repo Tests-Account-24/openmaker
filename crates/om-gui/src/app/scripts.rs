@@ -1083,6 +1083,11 @@ impl OpenMakerApp {
         self.retain_drafts(ctx);
         self.sync_related_edits();
         let mut window = self.window_state();
+        self.w.document.script_portal_editor = self
+            .w
+            .document
+            .active_related
+            .filter(|f| f.portal.is_some());
         if matches!(&start, Start::Revert) {
             if let Some((layout, record, open)) =
                 self.w.uncommitted.as_ref().filter(|(layout, record, _)| {
@@ -2064,6 +2069,7 @@ impl OpenMakerApp {
                 }
                 self.w.globals = *globals;
                 self.apply_window(ctx, *window);
+                self.w.document.script_portal_editor = None;
                 self.w.document.release_related_focus();
                 // The menus' New Record: while the focus is the step's own
                 // first field (no trigger moved it), the desktop's first
@@ -2639,15 +2645,15 @@ impl OpenMakerApp {
             Some((_, _, row)) if row.field.is_some() => {}
             _ => self.w.document.portal_focus = None,
         }
-        self.w.document.portal_field_exit_pending = mode == Mode::Browse
+        // The user may already be in a different row. Its queued enter
+        // trigger needs that editor even if the old row's exit script committed.
+        let document = &mut self.w.document;
+        document.portal_field_exit_pending = mode == Mode::Browse
             && state.portal.is_none_or(|row| row.field.is_none())
-            && self
-                .w
-                .document
-                .active_related
-                .is_some_and(|f| f.portal.is_some());
-        self.w.document.active_object = state.object;
-        self.w.document.script_focus(state.focus.as_deref());
+            && document.script_portal_editor.is_some()
+            && document.script_portal_editor == document.active_related;
+        document.active_object = state.object;
+        document.script_focus(state.focus.as_deref());
         // A step moved the selection in the field it focuses: Set
         // Selection, or an Insert step, which puts the insertion point after
         // what it inserted (`None`: after the field's text). A selection
@@ -3784,6 +3790,7 @@ mod queued_window_tests {
         assert_eq!(app.window_state().portal.unwrap().row, 3);
 
         // The worker leaves the field while row 3 still has the keyboard.
+        app.start_script_now(&ctx, Start::Script { id: 1 });
         let mut left = update.clone();
         let selected = PortalRow {
             field: None,
@@ -3801,7 +3808,17 @@ mod queued_window_tests {
 
         // Leaving the portal itself clears the row too.
         left.state.portal = None;
-        app.apply_window(&ctx, left);
+        let finish = |app: &mut OpenMakerApp| {
+            app.on_script_event(
+                &ctx,
+                ScriptEvent::Finished {
+                    window: Box::new(left.clone()),
+                    globals: Box::default(),
+                    message: None,
+                },
+            );
+        };
+        finish(&mut app);
         let queued = app.window_state();
         assert_eq!(queued.portal, None);
         assert_eq!(queued.numeric_focus, None);
@@ -3837,6 +3854,26 @@ mod queued_window_tests {
         );
         app.w.document.active = None;
         assert_eq!(app.window_state().portal, None);
+
+        // Row 3's exit script commits while the user has already entered
+        // row 5. Its queued enter trigger needs the new editor.
+        let mut entered = editor.unwrap();
+        entered.row = Some(5);
+        entered.field.row = RelatedRow::Record(12);
+        app.w.document.active = Some("Body".into());
+        app.w.document.active_related = Some(entered);
+        app.as_active(editor, "Body", |app| {
+            app.start_script_now(&ctx, Start::Script { id: 2 });
+        });
+        app.w.document.hold_related_focus();
+        finish(&mut app);
+        let next = app.window_state();
+        assert_eq!(next.portal.map(|p| p.row), Some(5));
+        assert_eq!(
+            next.portal.unwrap().identity,
+            Some(PortalIdentity::Record(12))
+        );
+        assert_eq!(next.numeric_focus, Some((4, 1)));
     }
 
     #[test]
