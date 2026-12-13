@@ -406,6 +406,13 @@ pub(crate) type SessionGlobals = BTreeMap<(u64, u64, u32), String>;
 /// does not have.
 type RecordCache = HashMap<(u64, u64), Option<Arc<RecordValues>>>;
 type RelatedCache = HashMap<(u64, u64, u64), Arc<[u64]>>;
+type RelatedQueryKey = (
+    u64,
+    Vec<om_query::find::FieldIndex>,
+    Vec<om_query::find::RelatedClause>,
+    bool,
+);
+type RelatedQueryCache = HashMap<RelatedQueryKey, (om_hbam::RidList, om_hbam::RidList)>;
 
 /// A source over the hosted file. Downloads are cached for its lifetime
 /// (one provider call). A table whose download failed, or that the schema
@@ -426,20 +433,9 @@ pub(crate) struct NativeSource<'a> {
     globals: RefCell<HashMap<u64, Arc<RecordValues>>>,
     related: RefCell<RelatedCache>,
     related_first: RefCell<HashMap<(u64, u64, u64), Option<u64>>>,
-    /// Cached multi-clause value-index query results within one provider call
-    /// (keyed by `(table, checks, clauses, all_exact)`), bounded to avoid
-    /// repeating identical op86 queries across rows in a batch.
-    pub(super) related_queries: RefCell<
-        HashMap<
-            (
-                u64,
-                Vec<om_query::find::FieldIndex>,
-                Vec<om_query::find::RelatedClause>,
-                bool,
-            ),
-            (om_hbam::RidList, om_hbam::RidList),
-        >,
-    >,
+    /// Cached multi-clause value-index query results within one provider call,
+    /// bounded to avoid repeating identical op86 queries across rows in a batch.
+    pub(super) related_queries: RefCell<RelatedQueryCache>,
     /// The IDs retained by related reads and indexed lookups during a sort.
     related_held: std::cell::Cell<usize>,
     /// The shared ID limit for a related sort ([`Self::with_related_limit`]).

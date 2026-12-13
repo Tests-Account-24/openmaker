@@ -691,8 +691,8 @@ fn main() {
         "=== Issue #1299 loopback probe ({TARGET_ROWS} target rows, one-way delay {one_way_ms} ms) ==="
     );
     println!(
-        "{:<42} {:>9} {:>7} {:>7} {:>6} {:>6}  {}",
-        "Scenario", "ms", "op92", "rows", "op86", "op90", "result"
+        "{:<42} {:>9} {:>7} {:>7} {:>6} {:>6}  result",
+        "Scenario", "ms", "op92", "rows", "op86", "op90"
     );
 
     // 1..9: first-related-value scenarios (each on a fresh provider so caches are cold).

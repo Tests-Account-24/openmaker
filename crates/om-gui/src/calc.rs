@@ -7450,13 +7450,13 @@ mod tests {
 
     #[test]
     fn pending_related_sets_wait_before_skipping_unstored_targets_or_running_fallbacks() {
-        for call in [
-            "Items::Inner",
-            "Lookup ( Items::Inner ; Let ( $n = 1 ; 0 ) )",
-            "LookupNext ( Items::Inner ; Higher )",
-            "Sum ( Items::Inner )",
-            "Last ( Items::Inner )",
-            "GetNthRecord ( Items::Inner ; 1 )",
+        for (call, first_only) in [
+            ("Items::Inner", true),
+            ("Lookup ( Items::Inner ; Let ( $n = 1 ; 0 ) )", true),
+            ("LookupNext ( Items::Inner ; Higher )", true),
+            ("Sum ( Items::Inner )", false),
+            ("Last ( Items::Inner )", false),
+            ("GetNthRecord ( Items::Inner ; 1 )", true),
         ] {
             let (mut schema, mut calcs) = pending_container_fixture();
             schema.add_relationship(om_data::host::RelationshipDef::new(
@@ -7475,15 +7475,20 @@ mod tests {
                 .named_field_value("Outer", 1)
                 .is_none());
             let needs = calcs.take_wanted();
-            assert_eq!(
-                needs,
-                [CalcNeed::RelatedFirst {
+            let expected = if first_only {
+                CalcNeed::RelatedFirst {
                     from: OCCURRENCE,
                     record: 1,
-                    to: ROW_OCCURRENCE
-                }],
-                "{call}"
-            );
+                    to: ROW_OCCURRENCE,
+                }
+            } else {
+                CalcNeed::RelatedIds {
+                    from: OCCURRENCE,
+                    record: 1,
+                    to: ROW_OCCURRENCE,
+                }
+            };
+            assert_eq!(needs, [expected], "{call}");
             let mut data = CalcData::default();
             data.related
                 .insert((OCCURRENCE, 1, ROW_OCCURRENCE), Arc::from([10]));
