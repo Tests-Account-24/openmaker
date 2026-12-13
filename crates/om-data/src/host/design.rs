@@ -782,10 +782,7 @@ impl<'a> FileCalc<'a> {
         let cx = Ctx::new(locale, self.today);
         let (primary, secondary, start) = match &list.source {
             ValueSource::Custom(values) => {
-                let items: Vec<ValueListEntry> = values
-                    .iter()
-                    .flat_map(|v| v.split(super::VALUE_SEPARATORS))
-                    .filter(|v| !v.is_empty())
+                let items: Vec<ValueListEntry> = ValueListEntry::custom_values(values)
                     .map(ValueListEntry::same)
                     .collect();
                 return Ok((items.len() <= limit).then_some(items));
@@ -1046,6 +1043,15 @@ pub struct ValueListEntry {
 }
 
 impl ValueListEntry {
+    /// A custom list stores its labels as the values themselves. Borrow
+    /// them so callers can bound the list before allocating label text.
+    pub fn custom_values(values: &[String]) -> impl Iterator<Item = &str> {
+        values
+            .iter()
+            .flat_map(|v| v.split(super::VALUE_SEPARATORS))
+            .filter(|v| !v.is_empty())
+    }
+
     fn same(value: &str) -> Self {
         Self {
             value: value.to_owned(),

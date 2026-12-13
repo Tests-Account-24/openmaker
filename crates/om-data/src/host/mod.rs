@@ -71,7 +71,7 @@ pub use data::{
     UNRESOLVED_SORT_FIELD,
 };
 pub use design::{layout_object_names, ValueListEntry};
-pub use match_keys::source_match_values;
+pub use match_keys::{source_match_values, WindowMatch};
 pub use om_query::keys::VALUE_SEPARATORS;
 pub use schema::{
     CalcSchema, ExternalOccurrence, FieldClass, FieldDef, FileSchemaContext, Hop, ImportedFileMap,
@@ -869,6 +869,8 @@ pub struct FileHost<'a> {
     /// How many `ExecuteSQL` calls this evaluation is nested in (a
     /// calculation field a query reads may query again).
     pub sql_depth: u8,
+    /// The local desktop window can supply variables for aggregate keys.
+    pub window_match_keys: bool,
     /// The UUID of the layout object whose calculation this is
     /// (`LayoutObjectUUID`), in FileMaker's form.
     pub layout_object: Option<String>,
@@ -927,6 +929,7 @@ impl<'a> FileHost<'a> {
             session,
             vars,
             sql_depth: 0,
+            window_match_keys: false,
             layout_object: None,
             reads: HostReads::default(),
             self_reads: HostReads::default(),
@@ -1061,6 +1064,28 @@ impl CalcHost for FileHost<'_> {
         related: u64,
     ) -> Result<Vec<u64>, CalcError> {
         self.file.related_records(occurrence, record, related)
+    }
+
+    fn aggregate_records(
+        &mut self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+        variables: Option<(&Variables, &Variables)>,
+    ) -> Result<Vec<u64>, CalcError> {
+        if self.window_match_keys && record != NO_RECORD {
+            if let Some(key) =
+                WindowMatch::for_aggregate(self.file.schema, occurrence, related, field)
+            {
+                self.reads.session = true;
+                let vars = variables.unwrap_or_else(|| self.vars.maps());
+                let result = key.records(&self.file, record, self.session, vars);
+                self.reads.unknown |= result.is_err();
+                return result;
+            }
+        }
+        self.related_records(occurrence, record, related)
     }
 
     fn related_record(

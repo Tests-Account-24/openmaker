@@ -6,7 +6,6 @@
 use super::{
     calculation_text, field_text, quoted, Form, LineKind, OptionSpan, StepNames, COMMENT, UNKNOWN,
 };
-use crate::key::StoredKey;
 use crate::params::ParamValue;
 use crate::runtime::WindowOptions;
 use crate::schema::{Location, ParamKind, SlotKind};
@@ -908,9 +907,12 @@ fn options(l: &mut Line<'_>) -> bool {
             }
         }
         142 => {
-            let name = match s.member_key() {
-                Some(key) => menu_set(l, key),
-                None => "[Standard FileMaker Menus]".into(),
+            let name = match s.menu_set_id() {
+                Some(0) => "[File Default]".into(),
+                Some(1) => "[Standard FileMaker Menus]".into(),
+                id => id
+                    .and_then(|id| l.names.menu_set_name(id))
+                    .map_or_else(|| UNKNOWN.into(), quoted),
             };
             l.push("Menu set", name);
             let default = l.has(flag::OPTION2);
@@ -992,12 +994,6 @@ fn options(l: &mut Line<'_>) -> bool {
         _ => return generic(l),
     }
     true
-}
-
-fn menu_set(l: &Line<'_>, key: StoredKey) -> String {
-    key.id()
-        .and_then(|id| l.names.menu_set_name(id))
-        .map_or_else(|| UNKNOWN.into(), quoted)
 }
 
 /// Perform Script: `Specified: From list ; “Script” ; Parameter: calc` or
