@@ -2845,15 +2845,6 @@ fn report_object<'a>(
                 object.id
             )));
         }
-        // Pages are planned without conditions, so one that resized a
-        // sliding object's text would not be measured.
-        if !object.calcs.conditions.is_empty() {
-            return Err(ReportError::unsupported(format!(
-                "Report object {} slides {way} and has conditional formatting; \
-                 sliding formatted objects are unsupported",
-                object.id
-            )));
-        }
     }
     if !(matches!(
         object.kind(),
@@ -4156,15 +4147,22 @@ fn layout_part(
             && part.in_portal[i].is_none()
             && !checkbox::is_set(object)
         {
-            // Conditions only format printed text; sliding objects have none.
-            let conditions = match text && !object.calcs.conditions.is_empty() {
-                false => Vec::new(),
-                true => content.conditions(object, context)?.ok_or_else(|| {
+            // When measuring a shrinking field, use the same font and
+            // insets as when drawing it. Either can change the page break.
+            let conditions = if object.calcs.conditions.is_empty() {
+                Vec::new()
+            } else {
+                let active = if shrinks {
+                    content.shrinking_conditions(object, context)?
+                } else {
+                    content.conditions(object, context)?
+                };
+                active.ok_or_else(|| {
                     ReportError::unsupported(format!(
                         "Report object {}'s conditional formatting was not evaluated",
                         object.id
                     ))
-                })?,
+                })?
             };
             let style = text_box_style(layout, object, &conditions)?;
             // An "Image only" button prints its icon alone, centered

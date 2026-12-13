@@ -688,6 +688,35 @@ pub(super) struct HostContent<'h, 'a, 'r> {
     pub schema: &'r om_data::host::CalcSchema,
 }
 
+impl HostContent<'_, '_, '_> {
+    /// Visibility and the height of a shrinking field must not depend
+    /// on a fallback answer from an incomplete read.
+    fn checked_calculation<T>(
+        &self,
+        unresolved: fn() -> ReportError,
+        evaluate: impl Fn(&mut om_data::host::FileHost<'_>) -> Result<T, ReportError>,
+    ) -> Result<T, ReportError> {
+        let session = self.host.report_session.as_ref().ok_or_else(unresolved)?;
+        self.host
+            .file_with_source(|file, source| {
+                // A schema fetch may cause this evaluation to be repeated.
+                // Read the script's variables without changing them on retry.
+                let (mut locals, mut globals) = self.host.lent.clone().unwrap_or_else(|| {
+                    let vars = &self.host.s.file.variables;
+                    (vars.clone(), vars.clone())
+                });
+                let mut host =
+                    om_data::host::FileHost::new(*file, session, &mut locals, &mut globals);
+                let result = evaluate(&mut host);
+                if source.has_missing() || host.read_provenance().unknown {
+                    return Err(unresolved());
+                }
+                result
+            })
+            .ok_or_else(unresolved)?
+    }
+}
+
 impl report::ReportContent for HostContent<'_, '_, '_> {
     fn text(
         &mut self,
@@ -735,29 +764,9 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
     ) -> Result<bool, ReportError> {
         use report::visibility;
         let record = self.host.report_at(self.found, self.selected, context);
-        let session = self
-            .host
-            .report_session
-            .as_ref()
-            .ok_or_else(visibility::unresolved)?;
-        self.host
-            .file_with_source(|file, source| {
-                // A schema fetch may cause this evaluation to be repeated.
-                // Read the script's variables without changing them on retry.
-                let (mut locals, mut globals) = self.host.lent.clone().unwrap_or_else(|| {
-                    let vars = &self.host.s.file.variables;
-                    (vars.clone(), vars.clone())
-                });
-                let mut host =
-                    om_data::host::FileHost::new(*file, session, &mut locals, &mut globals);
-                let result =
-                    visibility::hidden(&mut host, object, self.occurrence, record, context.group);
-                if source.has_missing() {
-                    return Err(visibility::unresolved());
-                }
-                result
-            })
-            .ok_or_else(visibility::unresolved)?
+        self.checked_calculation(visibility::unresolved, |host| {
+            visibility::hidden(host, object, self.occurrence, record, context.group)
+        })
     }
 
     fn conditions(
@@ -775,6 +784,36 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
                 context,
             )
             .map(Some)
+    }
+
+    fn shrinking_conditions(
+        &mut self,
+        object: &LayoutObject,
+        context: report::ContentContext,
+    ) -> Result<Option<Vec<usize>>, ReportError> {
+        let record = self.host.report_at(self.found, self.selected, context);
+        let (text, own) =
+            self.host
+                .pdf_text(object, self.occurrence, record, context, self.schema)?;
+        let at = report::in_row(Context::record(self.occurrence, record), context.portal)
+            .with_self(own.unwrap_or_else(|| Value::text(text.value)));
+        let uuid = || {
+            object
+                .uuid
+                .as_ref()
+                .map(om_data::host::layout_objects::uuid_text)
+        };
+        self.checked_calculation(
+            || {
+                ReportError::unsupported(
+                    "A sliding object's conditional format could not be evaluated",
+                )
+            },
+            |host| {
+                host.layout_object = uuid();
+                Ok(Some(om_data::host::layout::conditions(host, object, &at)))
+            },
+        )
     }
 
     fn checkbox_values(&self, object: &LayoutObject) -> Result<Vec<&str>, ReportError> {

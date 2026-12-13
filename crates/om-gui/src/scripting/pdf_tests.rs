@@ -1101,6 +1101,18 @@ pub(super) fn sliding_document() -> RenderLayout {
             false,
         ),
     ];
+    // A smaller font in Notes changes this row's height and shifts
+    // every following record on the same page.
+    let notes = objects.iter_mut().find(|o| o.id == 55).unwrap();
+    notes.calcs.conditions.push(om_layout::ConditionalFormat {
+        formula: Some(conditional_formula("Get ( RecordID ) = 9")),
+        condition: om_layout::CfCondition {
+            flags: 0x11,
+            style: Some(style(10.0, false, None)),
+            ..Default::default()
+        },
+        kind: None,
+    });
     for object in &mut objects {
         object.flags |= 0x3000_0000;
     }
@@ -1123,12 +1135,17 @@ const BLUE: Color = Color {
 /// height: the sliding fixture's fields are 18 high (Notes 48), with
 /// 2-point gaps between them.
 pub(super) fn sliding_metrics() -> (f64, f64) {
+    let metrics = sliding_metrics_at(12.0);
+    assert!(metrics.1 > 14.4 && metrics.1 < 18.0);
+    metrics
+}
+
+fn sliding_metrics_at(size: f64) -> (f64, f64) {
     let font =
         ttf_parser::Face::parse(include_bytes!("../../assets/fonts/Inter-Regular.ttf"), 0).unwrap();
-    let unit = 12.0 / f64::from(font.units_per_em());
+    let unit = size / f64::from(font.units_per_em());
     let ascent = f64::from(font.ascender()) * unit;
     let line = ascent - f64::from(font.descender()) * unit;
-    assert!(line > 14.4 && line < 18.0);
     (ascent.round(), line)
 }
 
@@ -1142,7 +1159,12 @@ pub(super) fn sliding_lift(id: i64) -> f64 {
     } else {
         3.0 * shrink
     };
-    suite + 48.0 - (id % 4) as f64 * line
+    let note_line = if id == 9 {
+        sliding_metrics_at(10.0).1
+    } else {
+        line
+    };
+    suite + 48.0 - (id % 4) as f64 * note_line
 }
 
 /// Where each line showing `expected` starts, (x, y) in PDF user space, by
@@ -1294,12 +1316,15 @@ fn sliding_address_blocks_close_up_and_resize_parts_in_pdf_print_and_preview_pag
             );
             top + 6.0 + 3.0 * line + 6.0
         };
+        let (note_ascent, note_line) = if id == 9 {
+            sliding_metrics_at(10.0)
+        } else {
+            (ascent, line)
+        };
         for n in 1..=id % 4 {
             let note = text_origins(&text, 2, &format!("Note {n} of {id}"))[0];
-            assert!(
-                near(note.2, y(notes_top + (n - 1) as f64 * line)),
-                "{id} note {n}: {note:?}"
-            );
+            let baseline = notes_top + (n - 1) as f64 * note_line + note_ascent;
+            assert!(near(note.2, 792.0 - baseline), "{id} note {n}: {note:?}");
         }
     }
     // Headers keep the physical page; a group opens only where it starts.
@@ -1338,6 +1363,27 @@ fn sliding_address_blocks_close_up_and_resize_parts_in_pdf_print_and_preview_pag
             assert!(clear[0] > 200, "page {} above rule of {id}", page + 1);
         }
     }
+
+    // A shrinking field cannot rely on a selector the measurement host
+    // cannot answer. Keep the PDF and the one recorded job intact.
+    let mut unknown = sliding_document();
+    let notes = unknown
+        .layout
+        .objects
+        .objects
+        .iter_mut()
+        .find(|o| o.id == 55)
+        .unwrap();
+    notes.calcs.conditions[0].formula = Some(conditional_formula("Get ( ScriptName )"));
+    c.server.lock().unwrap().refresh_render = Some(unknown);
+    c.session.s.file.rendered.clear();
+    c.run_in(state.clone());
+    assert!(c.result().starts_with("3|3|3|"), "{}", c.result());
+    assert!(crate::scripting::host::last_failure()
+        .as_deref()
+        .is_some_and(|f| f.contains("conditional format could not be evaluated")));
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    assert_eq!(fake.jobs.lock().unwrap().len(), 1);
 
     // Unsupported sliding refuses atomically: the PDF stays, nothing spools.
     let mut left = sliding_document();
@@ -1564,7 +1610,11 @@ fn sliding_refuses_unsupported_options_overlaps_and_cut_off_objects() {
         .message
     };
     let mut ungrouped = sliding_document().layout;
-    ungrouped.parts[1].part_type = 12; // A navigation part does not print.
+    // A navigation part does not print.
+    ungrouped.parts[1].part_type = 12;
+    // The plain text source cannot tell which formats apply.
+    assert!(refuse(&ungrouped).contains("conditional formatting was not evaluated"));
+    find(&mut ungrouped, 55).calcs.conditions.clear();
     let with = |change: &dyn Fn(&mut Layout)| {
         let mut layout = ungrouped.clone();
         change(&mut layout);

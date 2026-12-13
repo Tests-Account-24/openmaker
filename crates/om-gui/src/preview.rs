@@ -385,14 +385,18 @@ impl report::ReportContent for Content<'_, '_, '_> {
         context: report::ContentContext,
     ) -> Result<Option<Vec<usize>>, report::ReportError> {
         let (record, calc) = self.record(context)?;
-        calc.report_conditions(
-            object,
-            record,
-            context.page as u64,
-            context.group,
-            context.portal,
-        )
-        .map(Some)
+        calc.report_conditions(object, record, context, false)
+            .map(Some)
+    }
+
+    fn shrinking_conditions(
+        &mut self,
+        object: &om_layout::LayoutObject,
+        context: report::ContentContext,
+    ) -> Result<Option<Vec<usize>>, report::ReportError> {
+        let (record, calc) = self.record(context)?;
+        calc.report_conditions(object, record, context, true)
+            .map(Some)
     }
 
     fn checkbox_values(

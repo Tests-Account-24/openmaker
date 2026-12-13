@@ -116,8 +116,9 @@ Browse reads them. Refused with 3:
   script runtime lends copies to the desktop's script worker for the step
   (`ScriptHost::other_step_with`, `trigger_action_with`) and takes back what
   they hold after it, so a step that unwinds loses no variable. Report
-  grouping and summaries read snapshots of the lent variables
-  ([report sections](report-sections.md)). Print preflight calculations,
+  grouping, summaries, hide conditions and formats on shrinking fields
+  read snapshots of the lent variables ([report sections](report-sections.md)).
+  Print preflight calculations,
   such as Browse portal filters, use the worker's scratch store. A related
   file's formula does not yet read that file's `$$` variables
   ([#613](https://github.com/OpenMaker-Dev/openmaker/issues/613)). Claris says
@@ -925,12 +926,17 @@ shows them, record by record:
   while printing is in progress; that a PDF counts as printing is
   inferred), so a format such as the starter solutions' `Get ( WindowMode )
   = 0` shows in Browse only.
+- A [sliding field](report-sliding.md) uses its active formats when
+  measuring the text as well as when drawing it. If the field resizes
+  its part, its conditions can change the page breaks. A shrinking field's
+  formats use the same snapshot and read checks as hide conditions.
+  A failed read or an unknown answer, including an unavailable script
+  selector, stops output with error 3 even if the formula returns a value.
 
 Refused (error 3, before any output file or print job):
 
 - conditional formatting on any other object (a rectangle, line, oval,
   picture or group);
-- on an object set to slide up: pages are planned without conditions;
 - a condition whose style sets corner radii;
 - what a condition makes unsupported elsewhere, such as italic text in a
   family other than Arial, Helvetica or Optima.

@@ -2,10 +2,12 @@
 
 Preview, Save Records as PDF and desktop Print close up blank space the way
 FileMaker's "Sliding & Visibility" options describe, for objects that slide
-**up** or **left**. All three outputs use one plan and one page scene
-(`report::plan_report`, `report::prepare_page`), so their page breaks, part
-heights and object positions are the same. Browse is unchanged: sliding
-applies to printed pages only.
+**up** or **left**. All three use the same planning and drawing code
+(`report::plan_report`, `report::prepare_page`). A calculation can give
+different results in different modes. For example, a format that depends
+on `Get ( WindowMode )` can change the font size and page breaks between
+Preview (2) and PDF or Print (3). Using 3 for saved PDFs is inferred.
+Sliding applies to printed pages only.
 
 ## Decoded options
 
@@ -153,9 +155,8 @@ file is staged or job spooled. Preview shows the reason instead of a page.
 - Everything the ordinary report contract still refuses
   ([portable PDF](portable-pdf.md)): rotation, unsupported hide and label
   calculations, repeating fields and so on. A fixed field's overflowing
-  text and a left-sliding field's vertical overflow print cut. Groups,
-  portals and conditionally formatted objects print only when they do
-  not slide.
+  text and a left-sliding field's vertical overflow print cut. Groups
+  and portals print only when they do not slide.
 
 ## Costs and limits
 
@@ -165,13 +166,24 @@ file is staged or job spooled. Preview shows the reason instead of a page.
 - If a part resizes, its height depends on each record. The report is then
   measured over the whole selected found set, and is limited to 10,000 records
   (`MAX_GROUPED_RECORDS`, shared with grouped reports).
-  - Measuring reads only the shrinking fields' values. Those values are read
-    again when each page is drawn, so they are calculated twice.
+  - Measurement reads the shrinking fields' values and active conditional
+    formats for the record and page. Drawing reads both again. This lets a
+    font change affect line breaks, field height and pagination. If the
+    part's height differs from the plan when drawn, output stops with
+    error 3. A page move or a look ahead to the next group can evaluate
+    a condition again. Time-dependent formulas can give different
+    results on each pass. A shrinking field's conditions read a snapshot
+    of the report variables and discard changes made during evaluation.
   - Preview reads the found set's record ids once, through the window's
     calculation cache, as it does for grouped reports. It requests every
     record's data at once, and measures while values are pending so that one
     pass requests everything. It shows "Loading report…" until the plan is
     complete.
+  - When a shrinking field's condition depends on an unanswered request,
+    such as a failed related read or an unavailable `Get` selector,
+    Preview, PDF, Print and script page movement refuse it with error 3.
+    This also applies when the field can move other objects within a
+    fixed-height part. Slide flags in headers and footers have no effect.
   - The plan is kept until the found set, data generation or paper changes.
     Measuring does not depend on Browse's record pages.
   - Script page movement in Preview, PDF and Print measure synchronously
@@ -183,7 +195,11 @@ file is staged or job spooled. Preview shows the reason instead of a page.
 - Repeating-field repetitions, portal row omission, panel controls,
   merge-field line collapse and part page breaks are not implemented.
 
-Native observations cover the caption and stationary summary above. The
+Native observations cover the caption and stationary summary above.
+FileMaker PDF trials showed that enabling a different font size in a
+conditional format can move the next object
+([layout-model.md 6.7](re/layout-model.md#67-cascade-how-local-overrides-combine-with-theme-styles)).
+Exact heights and the evaluation order in Pro remain unverified. The
 "nearest objects" reading of *All objects above* and *Only objects directly
 above*, the clamp, the shrinking of borders and fill, and the refusals are
 OpenMaker's interpretation of the evidence above.
@@ -195,7 +211,8 @@ Region:
 
 - Name, Street, Suite and Notes fields slide up based on the objects directly
   above them, and resize the body. Suite is empty for even ids; Notes has
-  0-3 lines.
+  0-3 lines. A condition sets Notes to 10 pt on record 9 and leaves
+  the other records at 12 pt.
 - A fixed label holds the blue patch below it.
 - A separator line slides based on all objects above it and resizes the body.
 
