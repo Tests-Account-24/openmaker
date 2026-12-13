@@ -2323,11 +2323,24 @@ before Set Field, the entered value (10 or 101) before commit and the same
 value after commit. With that row saved, selecting a second creation row
 and setting its field left position 1 on the first value.
 
+[O] On a separate local copy the same four row requests gave the
+following results for [Count and List](https://github.com/OpenMaker-Dev/openmaker/issues/1545)
+and [Lookup](https://github.com/OpenMaker-Dev/openmaker/issues/1546) on
+the stored Text keys.
+Lookup had a fallback of `"none"`. A slash separates List entries.
+
+| Active row | Line Count | Line List | Line Lookup | Item Count | Item List | Item Lookup |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 2 | A/B | none | 1 | A | A |
+| 2 | 2 | A/B | none | 1 | B | B |
+| 3, also after requesting 4 | 2 | A/B | none | 0 | empty | none |
+
 [I] The active line selects the current item. The parent determines the
 found set for Go to Related Record. GetNthRecord numbers lines from the
 parent and items from the active line.
 
-[U] Numbering multiple unsaved lines, an unselected first draft,
+[U] Why Lookup on the line key used its fallback, other aggregate functions
+on the item, numbering multiple unsaved lines, an unselected first draft,
 creation of an item through an active line when allowed,
 several items per line, a saved line without an item,
 pending key edits, longer paths, sorted or filtered portals, hosted files,
