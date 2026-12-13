@@ -1000,6 +1000,24 @@ after Set Field and after Commit Records. The closed cells agreed.
 all three dependent values from New Record. `GetAsDate` of each initial
 stamp returned 1/1/0001.
 
+[O] A fifth disposable file added a replacing Timestamp auto-entry
+whose entire formula was the stamp field. It also used the same Case
+with non-replacing Text and Number destinations (option 8). A script
+created four records and read the fields at New Record, after Set Field
+by Name and after Commit Records. The replacing Timestamp always had
+the stamp's time with the date 1/1/0001. The original kept just its
+time. These values were also present in the closed file.
+
+| Action before commit | Original stamp | Second Timestamp set by script |
+|---|---|---|
+| Copy the stamp | 4:45:18 AM | 1/1/0001 4:45:18 AM |
+| Copy GetAsText of the stamp | 4:45:23 AM | 1/1/0001 4:45:23 AM |
+| Assign Get ( CurrentTime ) | 4:45:23 AM | 1/1/0001 6:04:36 AM |
+| Clear SourceTime | 4:45:24 AM | No assignment |
+
+[O] On the last record both the Text and Number clock fields kept
+63932760276324 after the clear and commit. SourceTime was absent on disk.
+
 [I] The Timestamp destination treats the number as seconds. At current
 UTC millisecond magnitudes the date is out of range and the time alone
 survives, with seconds since midnight equal to the number modulo 86400.

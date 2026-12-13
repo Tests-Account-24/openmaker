@@ -508,15 +508,23 @@ impl PartialEq for CreationUtcClock {
 impl Eq for CreationUtcClock {}
 
 impl CreationUtcClock {
-    /// The supported Timestamp formula draws exactly once when its
-    /// condition holds. An initially empty condition has no sample.
-    fn drawn_stamp(&self, field: u64, locale: &Locale) -> Result<Option<String>, DataError> {
+    /// The single-pair Case draws once when its condition holds.
+    /// An initially empty condition has no sample.
+    fn drawn_stamp(
+        &self,
+        field: u64,
+        ty: DataType,
+        locale: &Locale,
+    ) -> Result<Option<String>, DataError> {
         let samples = self.0.lock().map_err(|_| {
             DataError::with_code(error::UNAVAILABLE, "Cannot read the creation clock.")
         })?;
         let Some(sample) = samples.get(&field).and_then(|values| values.first()) else {
             return Ok(None);
         };
+        if let (DataType::Text | DataType::Number, Value::Number(n)) = (ty, sample) {
+            return Ok(Some(n.to_text_with(locale.decimal_separator)));
+        }
         utc_stamp_value(sample.clone(), locale)
             .map(|(_, text)| Some(text))
             .ok_or_else(|| {
@@ -2273,28 +2281,29 @@ fn utc_stamp_source(formula: &Formula) -> Option<u64> {
         .then_some(input.field.id()?)
 }
 
-fn supports_utc_stamp(
+/// The three non-replacing destinations measured with a creation Timestamp.
+fn creation_clock_source(
     field: &PlannedField,
     formula: &Formula,
     fields: &BTreeMap<u64, PlannedField>,
     schema: &CalcSchema,
-) -> bool {
-    field.data_type == DataType::Timestamp
-        && field.options.options == 8
+) -> Option<u64> {
+    let id = utc_stamp_source(formula)?;
+    let source = fields.get(&id)?;
+    (matches!(
+        field.data_type,
+        DataType::Timestamp | DataType::Text | DataType::Number
+    ) && field.options.options == 8
         && field.options.max_repetitions == 1
         && field.options.validation_options == 0
         && !schema.locale_unreadable
         && supports_creation_time_text(&schema.locale)
-        && utc_stamp_source(formula)
-            .and_then(|id| fields.get(&id))
-            .is_some_and(|source| {
-                source.data_type == DataType::Timestamp
-                    && source.options.options == 1
-                    && source.options.auto_entry_variable()
-                        == Some(EntryVariable::CreationTimestamp)
-                    && source.options.max_repetitions == 1
-                    && source.options.validation_options == 0
-            })
+        && source.data_type == DataType::Timestamp
+        && source.options.options == 1
+        && source.options.auto_entry_variable() == Some(EntryVariable::CreationTimestamp)
+        && source.options.max_repetitions == 1
+        && source.options.validation_options == 0)
+        .then_some(id)
 }
 
 /// The samples in auto-entry.md suggest a count of seconds. At current
@@ -3195,7 +3204,8 @@ impl RecordPlan {
                         && !calculation
                         && !field.auto_enters_global()
                         && (matches!(field.data_type, DataType::Text | DataType::Number)
-                            || supports_utc_stamp(field, &expression.formula, &fields, &schema)))
+                            || creation_clock_source(field, &expression.formula, &fields, &schema)
+                                .is_some()))
                 {
                     return Err(DataError::with_code(
                         error::UNAVAILABLE,
@@ -4858,6 +4868,32 @@ impl RecordPlan {
         }
     }
 
+    /// The dated value of a bare clock assigned by Set Field, if any.
+    /// A held edit shows this same value before Commit. Already dated
+    /// cells and the time-only result of a UTC auto-entry are left alone.
+    pub fn script_timestamp(&self, cell: u64, text: &str) -> Result<Option<String>, DataError> {
+        if self
+            .cell_field(cell)
+            .is_none_or(|(id, _)| self.fields[&id].data_type != DataType::Timestamp)
+        {
+            return Ok(None);
+        }
+        let locale = &self.schema.locale;
+        let Some(stamp) = Timestamp::assigned_clock(text, locale) else {
+            return Ok(None);
+        };
+        let dated = stamp.format(locale);
+        if self.schema.locale_unreadable
+            || Timestamp::parse(&dated, locale, stamp.date()) != Ok(Some(stamp))
+        {
+            return Err(DataError::with_code(
+                error::UNAVAILABLE,
+                "Cannot store a bare time as a Timestamp in this file's locale.",
+            ));
+        }
+        Ok(Some(dated))
+    }
+
     /// What Set Field checks before it stores `text` in `cell` (a field or
     /// one of its repetitions), when `entry` checks the field's entry
     /// rules (a script: only for a field validated Always): maximum
@@ -5208,10 +5244,13 @@ impl RecordPlan {
                 ));
             }
             let text = value.as_deref().unwrap_or_default();
-            let text = if entry.script {
-                text.to_owned()
-            } else {
+            let text = if !entry.script {
                 self.typed(field, text, entry)?
+            } else if !entry.imported && field.data_type == DataType::Timestamp {
+                self.script_timestamp(*id, text)?
+                    .unwrap_or_else(|| text.to_owned())
+            } else {
+                text.to_owned()
             };
             assign(&mut row, &mut dirty, *id, text);
             if repetition > 1 && dirty.contains(id) {
@@ -6005,12 +6044,14 @@ impl RecordPlan {
             // A held creation rebuilds the row from its inputs. The stamp
             // does not replace an existing value, even when the user clears
             // its source before Commit. Only replay a sample already drawn.
-            if field.data_type == DataType::Timestamp
-                && utc_stamp_source(&expression.formula)
+            if entry.keep_written
+                && creation_clock_source(field, &expression.formula, &self.fields, &self.schema)
                     .is_some_and(|source| entry.keeps(changes, source))
             {
                 if let Some(clock) = &session.creation_utc_clock {
-                    if let Some(text) = clock.drawn_stamp(*id, &self.schema.locale)? {
+                    if let Some(text) =
+                        clock.drawn_stamp(*id, field.data_type, &self.schema.locale)?
+                    {
                         evaluated.insert(*id);
                         assign(&mut row, &mut dirty, *id, text);
                         continue;
@@ -8873,12 +8914,14 @@ mod tests {
                 field(2, FieldKind::Normal, DataType::Timestamp, 0, 8, 0),
                 field(3, FieldKind::Normal, DataType::Text, 0, 0x88, 0),
                 field(4, FieldKind::Normal, DataType::Text, 0, 0x88, 0),
+                field(5, FieldKind::Normal, DataType::Number, 0, 8, 0),
             ],
         };
         let formulas = [
             (2, 5, "Case ( Field1 ; Get ( CurrentTimeUTCMilliseconds ) )"),
             (3, 5, "GetAsText ( Field2 )"),
             (4, 5, "GetAsText ( GetAsTimestamp ( Field2 ) )"),
+            (5, 5, "Case ( Field1 ; Get ( CurrentTimeUTCMilliseconds ) )"),
         ];
         assert!(plan_with(&table, &formulas, &[], Vec::new(), false).is_err());
         let plan = plan_of(&table, &formulas, &[]).unwrap();
@@ -8890,7 +8933,7 @@ mod tests {
                 env,
                 Entry {
                     keep_written: true,
-                    ..Entry::default()
+                    ..Entry::script(false, false)
                 },
             )
             .unwrap()
@@ -8898,6 +8941,25 @@ mod tests {
         let mut blank = environment();
         blank.context.creation_utc_clock = Some(CreationUtcClock::default());
         assert_eq!(decoded(&clear_source(&blank), 2), None);
+        // Set Field of a bare time supplies the date before dependents run.
+        let assigned = plan
+            .prepare_entry(
+                WriteMode::Create,
+                &BTreeMap::new(),
+                &BTreeMap::from([(2, Some("09:41:43".into()))]),
+                &blank,
+                Entry {
+                    keep_written: true,
+                    ..Entry::script(false, false)
+                },
+            )
+            .unwrap();
+        for id in [2, 3, 4] {
+            assert_eq!(
+                decoded(&assigned, id).as_deref(),
+                Some("1/1/0001 9:41:43 AM")
+            );
+        }
         // Replay the midnight controls from auto-entry.md as clock samples.
         for (sample, expected) in [
             (63_932_758_185, "12/13/2026 11:29:45 AM"),
@@ -8912,6 +8974,11 @@ mod tests {
                 .lock()
                 .unwrap()
                 .insert(2, vec![Value::number(sample)]);
+            clock
+                .0
+                .lock()
+                .unwrap()
+                .insert(5, vec![Value::number(sample + 1)]);
             env.context.creation_utc_clock = Some(clock);
             let stored = plan
                 .prepare(WriteMode::Create, &BTreeMap::new(), &BTreeMap::new(), &env)
@@ -8928,6 +8995,7 @@ mod tests {
             let cleared = clear_source(&env);
             assert_eq!(decoded(&cleared, 2).as_deref(), Some(expected));
             assert_eq!(decoded(&cleared, 3).as_deref(), Some(expected));
+            assert_eq!(decoded(&cleared, 5), Some((sample + 1).to_string()));
         }
     }
 

@@ -324,8 +324,21 @@ impl Timestamp {
         Ok(Self::parse_stored(text, locale, today)?.map(Self::with_date))
     }
 
-    /// A Timestamp cell can hold just the clock part. Preserve that form
-    /// for text reads (auto-entry.md, UTC millisecond trials).
+    /// A script assigning a bare clock to a Timestamp supplies 1/1/0001.
+    /// Leave date tokens and the next-day rollover to their existing paths.
+    pub fn assigned_clock(text: &str, locale: &Locale) -> Option<Timestamp> {
+        let s = text.trim();
+        if date_fields(split_first_word(s).0).is_some() {
+            return None;
+        }
+        let (time, false) = clock(s, locale)? else {
+            return None;
+        };
+        Timestamp::from_micros(time, TimeStyle::TimeOfDay)
+    }
+
+    /// A Timestamp cell can hold just the clock part. Text reads render it
+    /// in the locale without a date (auto-entry.md, UTC millisecond trials).
     pub fn parse_stored(
         text: &str,
         locale: &Locale,

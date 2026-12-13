@@ -938,6 +938,8 @@ must have one repetition and no validation. The source must use option
 readable, unpadded 12-hour clock with a colon and a trailing AM or PM.
 A blank source at the first evaluation leaves the destination empty.
 Clearing the source after New Record keeps the stamp already drawn.
+The same non-replacing Case with a Text or Number destination keeps
+its own original millisecond count.
 For a current sample OpenMaker treats the millisecond count as seconds
 and keeps just the time within the day, as in the
 [local Timestamp trials](re/auto-entry.md#get--currenttimeutcmilliseconds-).
@@ -946,12 +948,17 @@ and portal-row creation are inferred. OpenMaker refuses to resample
 the clock when editing an existing record. Other Timestamp formulas
 using this clock remain unsupported.
 
-When a Timestamp cell holds a time alone, reading it as text keeps
-the time alone. Its number counts seconds since midnight. Explicit
-`GetAsTimestamp` supplies the date 1/1/0001. This matches the
-[dependent auto-entries](https://github.com/OpenMaker-Dev/openmaker/issues/1448)
-on the measured 12-hour clock. Other stored clock formats are inferred.
-A stored date, including an explicit 1/1/0001, remains visible.
+A Timestamp cell holding a time alone reads as a time in the file's
+clock format. Its number counts seconds since midnight. A stored date,
+including 1/1/0001, remains visible. Explicit `GetAsTimestamp`, a
+Timestamp auto-entry copying that field and a script assigning a bare
+time to a Timestamp field supply the date 1/1/0001. The script's
+dependents read that dated value. OpenMaker refuses the conversion if
+the file's locale is unreadable or the resulting Timestamp cannot be
+read back as the same instant. See the
+[local comparisons](https://github.com/OpenMaker-Dev/openmaker/issues/1448).
+Other clock formats, stored calculations, repetitions and hosted script
+writes are inferred. Import keeps its existing text handling.
 
 A local Text auto-enter calculation can read a single-repetition plain
 Text global from another table in the same file, through an unrelated
