@@ -3803,7 +3803,7 @@ fn a_new_record_keeps_the_creating_scripts_locals() {
             1,
             Value::DateText(
                 Date::from_ymd(2024, month, 2).unwrap(),
-                Text::plain(format!("{month}/2/2024")),
+                Text::plain(format!("{month:02}/02/2024")),
             ),
         );
         Some(WriteFileVariables::new(locals.into()))
