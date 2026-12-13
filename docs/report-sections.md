@@ -109,9 +109,13 @@ unknown part options, columns
 and responsive forms remain refused. Existing unsupported objects, typography, page ranges and opaque output
 options remain bounded by [portable PDF](portable-pdf.md) and [Print](printing.md).
 
-Body bit `0x400` prints alone. Bit `0x80` alone prints on a header, body
-or trailing grand summary. For the latter two the stored height must fit
-between the header and footer on first and ordinary pages before sliding.
+Body bits `0x400` and `0x8` each print alone. Bit `0x80` alone prints on
+a header, body, leading sub-summary or trailing grand summary. A body or
+summary with `0x8` or `0x80` must fit between the header and footer on
+first and ordinary pages before sliding. The same breaks were observed
+with and without the leading sub-summary and body bits in one report
+with four groups and again with the headings omitted (layout-model.md
+4.3). Matching breaks on other layouts are inferred.
 
 Parts remain whole: when the next part will not fit, it moves to a fresh page.
 A leading sub-summary moves to the next page with its group's first record when
