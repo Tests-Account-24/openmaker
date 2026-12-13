@@ -97,12 +97,13 @@ Browse reads them. Refused with 3:
   [static layout pictures](#static-layout-pictures), and
   [buttons, their icons, and groups](#buttons-and-groups). Geometry is in layout points.
   Solid colors/borders, font size, regular, bold and italic faces (italic in
-  Arial and Helvetica only), horizontal/vertical alignment,
+  Arial, Helvetica and Optima only), horizontal/vertical alignment,
   padding and measured line wrapping are supported. Header/footer/body backgrounds
-  use the layout style cascade. A body prints in its own style on every record:
-  where a body keeps "Use alternate row state" is not decoded (layout-model.md
-  4.3), so alternate row fills do not print. The two starter bodies read in
-  FileMaker, Task Details and Task List, have the option off. Fonts are
+  use the layout style cascade. A body prints in its normal style on
+  every record. FileMaker Pro uses the alternate fill on even rows when
+  body style property 616 is on (layout-model.md 4.3). OpenMaker still
+  omits it ([#1358](https://github.com/OpenMaker-Dev/openmaker/issues/1358)).
+  Fonts are
   covered in [report fonts](#report-fonts).
 - Calculations the report evaluates when a script prints it, with Save Records
   as PDF or Print (unstored calculation fields, hide conditions, conditional
@@ -115,8 +116,9 @@ Browse reads them. Refused with 3:
   script runtime lends copies to the desktop's script worker for the step
   (`ScriptHost::other_step_with`, `trigger_action_with`) and takes back what
   they hold after it, so a step that unwinds loses no variable. Report
-  grouping and summaries read snapshots of the lent variables
-  ([report sections](report-sections.md)). Print preflight calculations,
+  grouping, summaries, hide conditions and formats on shrinking fields
+  read snapshots of the lent variables ([report sections](report-sections.md)).
+  Print preflight calculations,
   such as Browse portal filters, use the worker's scratch store. A related
   file's formula does not yet read that file's `$$` variables
   ([#613](https://github.com/OpenMaker-Dev/openmaker/issues/613)). Claris says
@@ -143,6 +145,25 @@ Browse reads them. Refused with 3:
   their codes. Normal script alerts include the reason; error capture suppresses
   the alert as for other script steps.
 
+Three nonzero part flags print when set alone (layout-model.md 4.3).
+Body bit `0x400` occurs in the starter solutions' Details layouts.
+Bit `0x80` prints on a header, body, leading sub-summary or trailing
+grand summary. Bit `0x8` prints on a body. A body or summary with
+`0x80` or `0x8` normally has to fit at its stored height between the
+header and footer on both first and ordinary pages. For a single
+record with a `0x80` body and no other parts except an optional ordinary
+header and footer, OpenMaker checks the height after sliding. The whole
+body must still fit. FileMaker Pro printed all 42 dates and six entries
+of one such report on a single page ([layout model 4.3](re/layout-model.md#43-parts)).
+A combined desktop build printed the same text at 90% on landscape
+Letter paper. The last row started about 5.4 pt higher in OpenMaker
+after normalizing the pages to the same width. Support for other layouts,
+including ones with a header, is inferred.
+
+In a grouped report, clearing the leading sub-summary's `0x80` or the
+body's `0x8` left the pages unchanged. Treating the flags as having no
+effect on whole parts in other files is inferred. None enables splitting.
+
 A field can show one repetition of a repeating field. The magnitude of
 `numOfReps` gives the count and a negative sign means horizontal
 (layout-model.md 5.4). OpenMaker treats zero as one cell. A count of
@@ -155,25 +176,24 @@ The supported slice refuses bodyless reports, responsive layouts, layouts set
 to print in columns (Layout Setup's "Print in 2 columns", bit `0x400` of the
 layout's flags; the column count and width FileMaker Pro keeps with it off
 print in one column, #925),
-nonzero part flags (except body bit `0x400`, which the starter solutions'
-Details layouts set and FileMaker prints without visible effect,
-layout-model.md 4.3),
+other part flags and combinations,
 malformed or unsupported sub-summary breaks and sorts, break
 keys on other parts, unknown part options or explicit part breaks,
 split/oversize parts, objects inside any container but a group, a portal or
 a tab control's front panel, the tab controls [Tab controls](#tab-controls) lists,
 the portals [Portals](#portals) lists, dynamic pictures, the button icons
-[Buttons and groups](#buttons-and-groups) lists, option controls, fields
-showing several repetitions across or down, rotated objects, the rounded frames
+[Buttons and groups](#buttons-and-groups) lists, radio button sets, checkbox sets outside the limits in
+[Checkbox sets](#checkbox-sets), fields showing several repetitions across or down, rotations outside the scope of
+[Vertical labels](#vertical-labels) and [Container fields](#container-fields), the rounded frames
 [Rounded frames](#rounded-frames) lists,
 label calculations, the hide conditions outside the scope of
 [Hide object when](#hide-object-when), the conditional formatting
 [Conditional formatting](#conditional-formatting) lists, the layout symbols and merge
-variables listed above, mixed rich text other than runs that differ only in color,
+variables listed above, mixed rich text outside the cases below,
 unsupported character faces in the runs described below, italic text in a
-family other than Arial or Helvetica,
-colors outside 0-1, unsupported glyphs/shaping, text overflow in anything but a
-field that does not slide ([field text](#field-text)), and object/page overflow. Ordinary
+family other than Arial, Helvetica or Optima,
+colors outside 0-1, unsupported glyphs/shaping, text overflow outside the
+[field text](#field-text) cases, and object/page overflow. Ordinary
 flat character and paragraph styles, including uniform paragraph leading, can
 be used. A text object's or button's character runs that differ in nothing but
 their color print each in its own: a run's color, else the object's text color,
@@ -186,17 +206,28 @@ rather than colored at the wrong characters
 runs that are not their text's partition in order on character boundaries (the
 layout decoder always gives one), a field's layout runs (its record value
 carries its own styles), and a merged or calculated value, a `{{PageNumber}}` or
-a case transform in several colors. Runs in several fonts, sizes or faces, and
-several paragraph styles, are refused.
+a case transform in several colors.
 
-When a text object consists of one merge field, its whole replacement
-takes the opening delimiter's character style. This follows FileMaker
-Pro's observed Browse color choice (layout-model.md 8.2). Extending
-that choice to point size and other character attributes and to printed
-output is inferred. Runs on the rest of the reference do not style any
-visible text. Mixed paragraph styles still refuse, as do mixed fonts,
-sizes, faces or colors across multiple references or surrounding
-literal text.
+A text object can change between regular and bold at paragraph breaks.
+Each weight can use one font ID in the same family. Font IDs must
+stay the same within a displayed paragraph. Size, color,
+other faces and paragraph style must stay the same. A run without a bold
+override inherits the object's weight. A conditional weight overrides all
+runs. Preview, Print and PDF measure and wrap each paragraph in its own
+face. A change within a displayed paragraph or a case transform with
+mixed weights returns error 3.
+
+A merge field takes the opening delimiter's character style. For a
+single field filling the object this also allows different sizes or
+colors inside the reference. For several fields or surrounding literal
+text, the renderer uses the byte ranges recorded during substitution
+to place the weight changes. Empty and multiline values keep the next
+run on its own text. Missing ranges or changed literal text refuse
+mixed weights. The scorecard measures with empty values, so it can miss
+an inline weight change that appears only when a field has a value.
+FileMaker Pro's Browse color choice was observed
+([layout-model.md 8.2](re/layout-model.md#82-styled-merge-values)).
+Extending it to weight, size and printed output is inferred.
 
 A text object's, button's or field's underlined (face `0x0400`) and
 struck-through (`0x0001`) runs, the faces their
@@ -286,6 +317,20 @@ and Meeting List were compared, each with one record
 multi-page reports, native paper/printer acceptance and advanced typography
 remain unmeasured.
 
+## Vertical labels
+
+A fixed Text object outside a portal can store a quarter turn in its
+local style (property 613, layout-model.md 6.5). Browse, Preview, PDF
+and Print lay out the label with the width and height exchanged, then
+turn the text and its clip about the center. The frame stays in place.
+FileMaker Pro 26.1.1 showed 900 counterclockwise in Browse and
+Preview. The clockwise turn at 2700 and keeping the fill and borders
+in their original orientation are inferred. Only Text and the
+[container pictures](#container-fields) below support turns in reports.
+Reports refuse turns on sliding labels and portal children, other angles
+and a separate nonzero object rotation. Browse leaves unsupported turns
+upright.
+
 ## Page background
 
 Each page is painted as FileMaker Pro 26's PDFs paint it (layout-model.md 4.3):
@@ -296,6 +341,19 @@ Each page is painted as FileMaker Pro 26's PDFs paint it (layout-model.md 4.3):
 
 So a starter Details page is gray down to its bottom margin, as in Pro, and a
 list page is white below its last row.
+
+A plain text label starting in an ordinary header can extend into the
+first body row. The header keeps its height. The label paints in order
+with the other header objects, above the first row's background but
+below its fields. In a FileMaker Pro PDF a filled field covered part of
+two captions ([layout-model.md 4.3](re/layout-model.md#43-parts)).
+The background order, painting the body's borders after the label,
+applying the same rule to labels with frames, repeated headers and
+Preview are inferred.
+The label must be upright, at the top level, without merges, symbols,
+conditional formatting or a hide condition. The next part must be the
+body and the label must fit through the first printed row on that page,
+even after sliding. Other objects crossing a part boundary still refuse.
 
 A part edge whose border style is unset draws no line, in Preview, PDF, Print
 and Browse. The starter lists' headers and sub-summaries store a width and
@@ -333,6 +391,28 @@ which set the option:
 Claris also documents that fields in header, footer, summary and navigation
 parts never show borders and fill. OpenMaker does not apply that rule yet. No
 starter layout depends on it, since all of them delineate.
+
+## Checkbox sets
+
+A fixed-size checkbox set on a text or number field prints the choices of
+a custom value list in the file, in list order. The field and list must
+both be readable. Each portal row uses its own related record. As in
+Browse, a cross marks each choice equal to a whole line of the value,
+before applying any layout number format. An empty value leaves the boxes
+clear. Lines absent from the list add no item. Whether FileMaker Pro
+prints such values is unverified.
+
+Preview and PDF share the positions, marker styles and labels. They use
+Browse's column layout and omit a label that does not fit beside its box.
+Reports measure the labels in the embedded fonts, so column breaks can
+differ from Browse. The appearance in FileMaker Pro's printed output is
+unmeasured (layout-model.md 5.4).
+
+Reports refuse sliding sets, repeated fields, fields from another file,
+tables with restricted record visibility, the single unlabelled option,
+Other or Edit commands, lists with dividers, empty lists and lists supplied
+by fields, calculations or other files. OpenMaker limits a printed set to
+256 choices and 16 KiB of label text to bound the work of measuring a set.
 
 ## Field text
 
@@ -391,8 +471,11 @@ With Liberation Sans ([report fonts](#report-fonts)) OpenMaker breaks the first
 line where Pro does, after "…review for". Lines Pro keeps in its text below the
 second are unmeasured.
 Text objects and button labels are cut the same way
-([where text sits](#where-text-sits)). A sliding field's text, and every other
-overflow, still refuse (error 3). A container's picture and file name keep
+([where text sits](#where-text-sits)). A field beside its
+[sliding caption](report-sliding.md#portable-model) also clips at its box.
+FileMaker kept a hidden fourth line in the measured PDF's text. OpenMaker
+omits lines starting below the box. Other fields that slide up still
+refuse overflow with error 3. A container's picture and file name keep
 their earlier insets: text margins do not move them.
 
 ## Where text sits
@@ -431,20 +514,29 @@ Measured against Pro's PDFs of five starter layouts, 13- and 16-point Arial:
 - labels that are centered or right-aligned;
 - button labels that are centered, bottom-aligned or beside an icon.
 
-**Vertical alignment flags.** As an exception to the general object flag
-check, reports accept `kVertCenter` or `kVertBottom` on Text and Field
-objects when the normal text style and every conditional format agree
-with the flag (property 611, layout-model.md 5.2.1). The style positions
-the text once. Missing or conflicting alignment, including both flags
-together, returns error 3. This rule is inferred. FileMaker Pro's handling
-of conflicts is unmeasured. Container images still use graphic alignment.
-The effect of these flags on containers is unmeasured.
+**Vertical alignment flags.** In Preview, PDF and Print, a Text label
+or edit box with `kVertCenter` or `kVertBottom` uses its text style
+(property 611) and defaults to top. A conflicting flag does not move
+the text. In saved PDFs, FileMaker Pro showed this behavior for a
+single line in each kind of object
+([layout model 5.2.1](re/layout-model.md#521-layoutobjectflags-bits)).
+Applying the rule in Preview, to wrapped text and to other fonts is
+inferred. OpenMaker's font metrics can place the baseline differently
+from FileMaker Pro's.
 
-**A label that overflows its text box** is cut there, as a field's text is,
-instead of refusing the report. Pro clips every label's text to its text box,
-so overflowing text is cut there; no overflowing label was printed, so that is
-inferred from the clip. A label whose text only just fit its frame's width
-now wraps inside the narrower text box and is cut, as Pro's would be.
+Other field controls still need the style to agree with the flag.
+OpenMaker refuses both flags together and a conditional format that
+changes vertical alignment on a flagged object. A container displayed
+as an edit box also accepts a single flag even when the style is absent
+or disagrees. Its picture uses graphic alignment. The effect of these
+flags on containers in FileMaker Pro is unmeasured.
+
+**A label that overflows its text box** wraps within its insets and
+is clipped to the box. FileMaker Pro kept one overflowing Text caption
+on a single line and clipped the right edge, even with room for a
+second line. OpenMaker moved two words to a second line. In a short
+box this can hide a word that Pro shows
+([#1343](https://github.com/OpenMaker-Dev/openmaker/issues/1343)).
 
 ## Report fonts
 
@@ -458,23 +550,39 @@ file in the PDF:
   That other lines wrap and cut where Pro's do is inferred from those
   measurements. The starters' text is "arial,sans-serif" or "Arial" (405
   objects, 11 of them bold).
-- All other text, including text with no stored family (24 starter objects),
+- For upright Optima, OpenMaker uses **Liberation Sans** Regular or Bold.
+  At 9 pt, the caption measured in [layout-model.md 6.5](re/layout-model.md#65-properties)
+  takes 48.519 pt in Optima, 49.531 pt in Liberation Sans and 54.053 pt
+  in Inter. The first two fit the inferred 50 pt width. This substitution is
+  OpenMaker's choice. Other strings and bold widths can still differ from
+  Pro's, so a line may break earlier or later. If Liberation Sans lacks
+  a glyph, the whole value stays in Inter. Rows in a column can therefore
+  use different faces.
+- Other upright text, including text with no stored family (24 starter objects),
   prints in **Inter**, Regular or SemiBold, as before.
 
 Bold is weight 2, or 600 and up. Italic is a font-style of italic or oblique
 (property 67, 2 or 3), or a character run's italic face (`0x0200` under mask
 `0x0020`, layout-model.md 8.1), which a run can also turn off. A run's own
-font, as Browse reads it, chooses the family. Italic Arial or
-Helvetica text prints in Liberation Sans Italic or Bold Italic, metric-compatible
-with Arial Italic and Arial Bold Italic, and the PDF's font descriptor carries
-its italic flag and -12 degree angle. That FileMaker Pro prints these faces
-with Arial Italic's widths is inferred from Arial's; no FileMaker PDF with
-italic text has been compared, and no starter text is italic. Italic text in
-any other family still refuses (error 3): no italic Inter is bundled, and
-printing it upright would misrepresent the layout. A line whose glyph
-outlines reach past its text box's sides, as an italic overhang can though
-the advances fit, is cut at those sides (for a label, its frame less the
-1-point inset), as Pro clips text to its box (layout-model.md 6.5); only a
+font, as Browse reads it, chooses the family. Italic Arial, Helvetica and
+Optima print in Liberation Sans Italic or Bold Italic. The PDF's font
+descriptor carries its italic flag and -12 degree angle. The substitutes
+are metric-compatible with Arial Italic and Arial Bold Italic. FileMaker
+Pro's italic Arial widths remain inferred and no starter text is italic.
+
+On macOS, Pro printed three portal fields in 9 pt Optima Bold Italic
+([layout-model.md 6.5](re/layout-model.md#65-properties)). Liberation
+Sans is OpenMaker's approximation for Optima, including regular-weight
+italic. In first-page crops at four pixels per point, the ink in two
+59 pt fields was 46.5 pt wide against 42.75 pt in Pro. In the third it
+was 14 pt against 12.5 pt. All three values fit. Other values can wrap
+or clip differently. An unavailable glyph
+in italic text or an unsupported italic family still refuses the report
+with error 3. There is no italic Inter fallback.
+
+A line whose glyph outlines extend beyond the text box, as an italic
+overhang can even when the advances fit, is cut at the sides. For a label,
+the box is its frame less the 1-point inset (layout-model.md 6.5). Only a
 line that overflows the box is also cut at its top and bottom, so an accent
 above the box is not cut for a bearing at its side. Liberation
 Sans stands in for Helvetica as well, though Helvetica's widths differ from
@@ -590,13 +698,23 @@ for pictures is unmeasured.
 
 ## Container fields
 
-A container field object prints what Browse shows for it
-([desktop client](desktop-client.md#browse-mode)): its picture placed by the
-object's graphic format (crop, reduce, enlarge, proportions, alignment;
-[data-format.md](re/data-format.md#graphic-format)) and clipped to the field's
-content box (inside each side's border width, drawn or not, and its
-padding), any other file as a document icon above its name in the field's
-text style, and data that does not decode as an empty field.
+The object's [graphic format](re/data-format.md#graphic-format) places
+its picture inside the field's content box. In an upright field a file
+without a picture prints as a document icon above its name. A picture
+that does not decode leaves the field empty.
+
+For a centered proportional fit with reduction and enlargement (format
+7), a uniform solid border, uniform inner padding and no frame padding,
+reports use the inner border's padding instead of the text padding. A
+positive border narrower than a point contributes one point. This
+matches the PDF clip of a PNG in FileMaker Pro 26.1.1 on macOS. Other
+image formats and Preview are inferred. Inner padding must resolve on
+all four sides, including when a theme supplies zero. For missing values,
+other styles and file icons the content box still uses
+[Browse's rule](desktop-client.md#browse-mode),
+the border width and text padding. This can differ from FileMaker when
+the outer frame also has padding. Other picture alignments, file icons
+and filenames have not been compared with FileMaker's PDF.
 
 - The data is read for the printed record: Save Records as PDF and Print read
   the library member through the script host, waiting for it; Preview reads it
@@ -607,12 +725,23 @@ text style, and data that does not decode as an empty field.
   beside a PDF or HEIC picture, containers.md 6.2) are decoded with Browse's
   limits (16,384 pixels a side, 256 MiB), turned by their EXIF orientation,
   and kept at most at 300 pixels an inch of their printed size and 8,192
-  pixels a side, once per data, frame and format in a document or Preview
+  pixels a side, once per data, frame, format and turn in a document or Preview
   session. One picture pixel is one point before scaling, as in Browse.
 - A container field keeps its frame when it slides: it does not shrink.
 
-FileMaker's own printed containers were not compared; a GIF prints its first
-frame; PDFs without a stored preview, movies and sounds print as files.
+For a fixed field outside a portal, Preview, PDF and Print also turn a
+picture clockwise when local property 613 is 2700, graphic format 7
+centers and fits it proportionally, and the content box has equal insets.
+Fit uses the exchanged dimensions. The turn follows EXIF correction
+and resampling. An empty field stays empty. A turned field containing
+a file without a picture or an undecodable picture refuses output.
+
+FileMaker Pro 26.1.1 printed a PNG in this direction (layout-model.md
+6.5). Centering can still differ by a fraction of a point.
+Other image formats, EXIF with a turn and the orientation of the frame
+decorations are inferred. Browse and Layout still draw fields upright.
+A GIF prints its first frame in either orientation. In upright fields,
+PDFs without a stored preview, movies and sounds print as files.
 
 ## Buttons and groups
 
@@ -682,11 +811,13 @@ scrolling prints), laid out as Browse lays them out:
   alternate row also in its alternate style (component 13) when property
   610 is set, and its borders in that style are drawn after every row and
   its objects; a row with no related record prints its fill and borders
-  only. A row only partly inside the frame prints none of the objects that
-  would cross the frame's bottom (Browse cuts them there).
-- The portal's objects, which must lie in its first row inside the frame,
-  print in each row with a related record, moved by the frame's left and
-  top borders and the row; their fields, container fields, merge fields,
+  only.
+- Objects that overlap the first row repeat in each row with a related
+  record. Preview, PDF and Print place each object at its saved size and
+  offset from the row's top left inside the frame borders. They clip the
+  drawing to the visible portion of that row, including a partial last
+  row. This keeps a field's wrapping and alignment even when its edges
+  cross a row boundary. Fields, container fields, merge fields,
   conditional formatting and `LayoutObjectUUID` read the row's record
   (`Context::with_portal`, row number from 1), as a Browse portal row does.
 - Related rows follow the relationship's order unless the portal has
@@ -708,11 +839,12 @@ Refused (error 3, before any output file or print job):
   containers, global fields, calculations, custom orders and summary fields.
 - a portal of the layout's own table, which shows the found set;
 - a portal or a portal's object set to slide up, a group or portal inside
-  a portal, an object outside the first row, and portal options this
+  a portal, an object wholly outside the first row, and portal options this
   version does not decode.
 
-That FileMaker Pro prints portal rows this way is inferred from Claris's
-help and Browse; its printed output has not been compared.
+Row clipping is inferred from Claris Help, saved child positions and
+Browse ([layout-model.md](re/layout-model.md#532-portal-options-portalflags)).
+FileMaker Pro's printed portal output has not been compared.
 
 ## Tab controls
 
@@ -756,8 +888,9 @@ out of the page entirely, including its frame, text and container data.
 Its space remains. Hide when printing still takes precedence.
 
 The flag and mode checks follow [layout-model.md](re/layout-model.md)
-5.5.2. Apply in Find mode has no effect here. The record context and
-spacing are inferred. Printed results have not been compared with Pro.
+5.5.2. Apply in Find mode has no effect here. The record context is
+inferred. Spacing was compared with FileMaker Pro in one trailing grand
+summary (layout-model.md 5.8) and is inferred elsewhere.
 
 Each hide condition reads a snapshot of the report's variables.
 Assignments within that evaluation stay local to it. This lets a
@@ -772,9 +905,12 @@ reported by the calculation host or an unreadable condition refuses
 the report (error 3 for PDF and Print). As a precaution, a mismatch
 between flag `0x4` and the stored formula also refuses output, even
 though FileMaker shows an object with the flag alone. Hide conditions
-inside portal rows or on other kinds of object are unsupported. A part
-with a hide condition and sliding is refused because how a hidden
-object affects its neighbors' positions is unmeasured.
+inside portal rows or on other kinds of object are unsupported.
+A body or trailing grand summary can combine fixed objects with hide
+conditions and [stationary labels and lines](report-sliding.md) marked
+Slide up without resizing the part.
+Other combinations of hide conditions and sliding remain unmeasured
+and refuse output.
 
 ## Conditional formatting
 
@@ -786,28 +922,39 @@ shows them, record by record:
   part its group's first or last record), with the report's page number.
   `Self` is the field's value for a field, otherwise the object's printed
   text, and `LayoutObjectUUID` is the object's, as in Browse.
-- The formats whose condition holds lay their styles over the object's, in
-  stored order: fill, borders, and the text's font, size, color and weight,
-  which also replace a stored character style's, as Browse lays them. A
-  condition that gives an error or `?` holds, as in Browse.
+- Matching formats apply in stored order. A rule can keep a text color,
+  fill or point size even when that option is off. Only enabled options
+  replace those values from the object, a character style or an earlier
+  rule. Other properties, including borders, font family and weight, still
+  apply as stored. A condition that gives an error or `?` holds, as in
+  Browse.
 - Preview evaluates them with the window's calculations, PDF and Print with
   the script host's: the same formulas on the same records. `Get (
   WindowMode )` is 2 in Preview and 3 in PDF and Print output (Claris: 3
   while printing is in progress; that a PDF counts as printing is
   inferred), so a format such as the starter solutions' `Get ( WindowMode )
   = 0` shows in Browse only.
+- A [sliding field](report-sliding.md) uses its active formats when
+  measuring the text as well as when drawing it. If the field resizes
+  its part, its conditions can change the page breaks. A shrinking field's
+  formats use the same snapshot and read checks as hide conditions.
+  A failed read or an unknown answer, including an unavailable script
+  selector, stops output with error 3 even if the formula returns a value.
 
 Refused (error 3, before any output file or print job):
 
 - conditional formatting on any other object (a rectangle, line, oval,
   picture or group);
-- on an object set to slide up: pages are planned without conditions;
 - a condition whose style sets corner radii;
 - what a condition makes unsupported elsewhere, such as italic text in a
-  family other than Arial or Helvetica.
+  family other than Arial, Helvetica or Optima.
 
-That FileMaker Pro prints conditional formatting this way is inferred from
-the model and Browse; its printed output has not been compared.
+FileMaker Pro's saved PDFs showed which flags enable text color, fill
+and point size for a field with a formula condition
+([layout-model.md 6.7](re/layout-model.md#67-cascade-how-local-overrides-combine-with-theme-styles)).
+A predefined equality condition gave the same color and fill behavior.
+Size on predefined conditions, other conditions and properties, other
+object types and the behavior in Preview and Print are inferred.
 
 ## Web viewers
 
