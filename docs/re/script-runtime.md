@@ -2394,20 +2394,21 @@ value after commit. With that row saved, selecting a second creation row
 and setting its field left position 1 on the first value.
 
 [O] On a separate local copy the same four row requests gave the
-following results for [Count and List](https://github.com/OpenMaker-Dev/openmaker/issues/1545)
-and [Lookup](https://github.com/OpenMaker-Dev/openmaker/issues/1546) on
-the stored Text keys.
-Lookup had a fallback of `"none"`. A slash separates List entries.
+following results for [Lookup](https://github.com/OpenMaker-Dev/openmaker/issues/1546)
+on the stored Text keys, with a fallback of `"none"`. The same scripts'
+[Count and List readings](calc-values.md#portal-rows-on-an-intermediate-relationship-hop)
+are in the calculation spec.
 
-| Active row | Line Count | Line List | Line Lookup | Item Count | Item List | Item Lookup |
-| --- | --- | --- | --- | --- | --- | --- |
-| 1 | 2 | A/B | none | 1 | A | A |
-| 2 | 2 | A/B | none | 1 | B | B |
-| 3, also after requesting 4 | 2 | A/B | none | 0 | empty | none |
+| Active row | Line Lookup | Item Lookup |
+| --- | --- | --- |
+| 1 | none | A |
+| 2 | none | B |
+| 3, also after requesting 4 | none | none |
 
 [I] The active line selects the current item. The parent determines the
 found set for Go to Related Record. GetNthRecord numbers lines from the
-parent and items from the active line.
+parent and items from the active line. [Count and List](calc-values.md#portal-rows-on-an-intermediate-relationship-hop)
+of item keys use only the active line's items.
 
 [U] Why Lookup on the line key used its fallback, other aggregate functions
 on the item, numbering multiple unsaved lines, an unselected first draft,

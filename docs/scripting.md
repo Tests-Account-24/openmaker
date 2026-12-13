@@ -1484,7 +1484,17 @@ field reference reads the first item related to that line. Set Field
 targets that same item, subject to the usual write checks. Go to Related
 Record matching the current record selects that item. With "Show only
 related records" the found set includes the other lines' items too.
-On the blank creation row the field reads empty. With no saved line
+
+In desktop scripts, [Count and List](https://github.com/OpenMaker-Dev/openmaker/issues/1545)
+of a line field use the parent's related lines. On an item field they
+use only the active line's items. A blank line gives zero and an empty
+list. A draft line or a line whose record cannot be identified also
+has no items. The [comparison](re/calc-values.md#portal-rows-on-an-intermediate-relationship-hop)
+covered stored Text keys on saved lines and the blank creation row.
+Other fields, draft lines, pending deletions and other functions that
+expand a single related field are inferred.
+
+On the blank creation row a direct read gives empty. With no saved line
 or matching item, navigation returns 101 without leaving the parent.
 Set Field also returns 101 if the last relationship disallows creation.
 If it allows creation, OpenMaker refuses the write (3) because creating
@@ -1507,9 +1517,6 @@ Only positions 1 and 2 on stored Text keys were compared for
 the two-hop path. Other fields, more items per line and pending edits are
 inferred.
 
-[Count and List](https://github.com/OpenMaker-Dev/openmaker/issues/1545)
-on item fields can still include other lines' items. In the local trial
-FileMaker used only the selected line's items.
 [Lookup](https://github.com/OpenMaker-Dev/openmaker/issues/1546) still
 reads the selected line or the parent's first match for other occurrences.
 FileMaker used the fallback on the line key and followed the selected
