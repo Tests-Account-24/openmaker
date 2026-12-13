@@ -1,7 +1,8 @@
 //! The store's `state` file (`docs/server-storage.md` section 6.1): this
 //! server's id, its start count, its term and vote, its log segments, the
 //! marker and the cut count (section 6.3) and the repair record (section
-//! 7.5). The byte format is section 1 of `docs/server-storage-format.md`.
+//! 7.5), whose required end can be not yet known. The byte format is
+//! section 1 of `docs/server-storage-format.md`.
 //!
 //! The file holds two copies in fixed slots, each with a number and a
 //! SHA-256 hash. The valid copy with the highest number counts.
@@ -9,7 +10,7 @@
 //! - **A marker advance** (only the marker changes, and neither its index
 //!   nor its committed position goes down) writes the next number into the
 //!   slot that does not hold the current copy, in place, and flushes: one
-//!   write of the copy's 186 bytes and one flush, since the marker moves
+//!   write of the copy's 195 bytes and one flush, since the marker moves
 //!   once per commit batch.
 //! - **Every other update** (the term, the vote, the segments, the cut
 //!   count, the repair record, a marker that goes back) and the start count
@@ -34,7 +35,8 @@
 //! the update that settles it, which clears it in both slots. Only an open
 //! sets a mark; the log settles it (the marker moved over the whole batch
 //! that followed it) or the store does, once it has recorded that the last
-//! batch confirmed may be lost.
+//! batch confirmed may be lost (a single server) or that the member is in
+//! repair (a cluster member, section 7.5).
 //!
 //! The file is made once, by [`State::create`], under another name and
 //! renamed into place, so that `state` exists only complete.
@@ -70,15 +72,16 @@ pub const NEW_FILE: &str = "state.new";
 
 /// The format version this code writes, and the newest it reads. Version
 /// 1, without the cut count, is read as a cut count of 0; versions 1 and 2,
-/// without the mark, as no mark.
-pub const VERSION: u16 = 3;
+/// without the mark, as no mark; versions 1 to 3 have no repair whose
+/// required end is not yet known (format section 1.2).
+pub const VERSION: u16 = 4;
 
 /// The size of each copy's slot. A copy never exceeds it.
 pub const SLOT: usize = 4096;
 
 /// The bytes of a copy this code writes that its hash covers, with the
 /// hash: the rest of the slot is padding.
-pub const COPY: usize = HEADER + BODY_V3 + HASH;
+pub const COPY: usize = HEADER + BODY_V4 + HASH;
 
 const MAGIC: [u8; 8] = *b"OMSTATE\0";
 const HEADER: usize = 24;
@@ -89,6 +92,9 @@ const BODY_V1: usize = 122;
 const BODY_V2: usize = BODY_V1 + 8;
 /// The body of a version 3 copy: version 2's, then the mark.
 const BODY_V3: usize = BODY_V2 + 9;
+/// The body of a version 4 copy: version 3's, its repair flag taking 2 as
+/// well (a required end not yet known).
+const BODY_V4: usize = BODY_V3;
 
 /// A server's id: 16 random bytes drawn when its store is created.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -118,9 +124,11 @@ pub struct Marker {
 /// The repair record (section 7.5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Repair {
-    /// The marker's index when the server entered repair. It does not
-    /// change until the server leaves repair.
-    pub required_end: u64,
+    /// The marker's index when the server entered repair, or `None` while
+    /// it is not yet known: a state of its own, not an index (a server that
+    /// may have lost what it acknowledged without its marker showing it).
+    /// It does not change until the server leaves repair.
+    pub required_end: Option<u64>,
 }
 
 /// The mark an open leaves when it passed over a copy (module docs): the
@@ -686,7 +694,7 @@ fn encode(number: u64, values: &Values) -> Vec<u8> {
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&VERSION.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&(BODY_V3 as u32).to_le_bytes());
+    out.extend_from_slice(&(BODY_V4 as u32).to_le_bytes());
     out.extend_from_slice(&number.to_le_bytes());
     out.extend_from_slice(&values.server_id.0);
     out.extend_from_slice(&values.start_count.to_le_bytes());
@@ -698,12 +706,19 @@ fn encode(number: u64, values: &Values) -> Vec<u8> {
     out.extend_from_slice(&values.marker.index.to_le_bytes());
     out.extend_from_slice(&values.marker.hash);
     out.extend_from_slice(&values.marker.committed.to_le_bytes());
-    out.push(u8::from(values.repair.is_some()));
-    out.extend_from_slice(&values.repair.map_or(0, |r| r.required_end).to_le_bytes());
+    let (flag, required_end) = match values.repair {
+        None => (0u8, 0),
+        Some(Repair {
+            required_end: Some(end),
+        }) => (1, end),
+        Some(Repair { required_end: None }) => (2, 0),
+    };
+    out.push(flag);
+    out.extend_from_slice(&required_end.to_le_bytes());
     out.extend_from_slice(&values.cut_count.to_le_bytes());
     out.push(u8::from(values.mark.is_some()));
     out.extend_from_slice(&values.mark.map_or(0, |m| m.marker).to_le_bytes());
-    debug_assert_eq!(out.len(), HEADER + BODY_V3);
+    debug_assert_eq!(out.len(), HEADER + BODY_V4);
     let hash = digest::digest(&digest::SHA256, &out);
     out.extend_from_slice(hash.as_ref());
     out
@@ -744,6 +759,7 @@ fn decode(slot: &[u8]) -> Result<Decoded, Invalid> {
         1 => BODY_V1,
         2 => BODY_V2,
         3 => BODY_V3,
+        4 => BODY_V4,
         _ => return Err(Invalid::Malformed),
     };
     if slot[10..12] != [0, 0] || length != body_len {
@@ -761,8 +777,10 @@ fn decode(slot: &[u8]) -> Result<Decoded, Invalid> {
     let repair = match body[113] {
         0 if u64_at(114) == 0 => None,
         1 => Some(Repair {
-            required_end: u64_at(114),
+            required_end: Some(u64_at(114)),
         }),
+        // Not yet known: version 4 only (format section 1.2).
+        2 if version >= 4 && u64_at(114) == 0 => Some(Repair { required_end: None }),
         _ => return Err(Invalid::Malformed),
     };
     let mark = match version {
@@ -802,6 +820,22 @@ fn decode(slot: &[u8]) -> Result<Decoded, Invalid> {
         return Err(Invalid::Malformed);
     }
     Ok(Decoded::Valid(number, values, end + HASH))
+}
+
+/// What each slot of a `state` file's bytes holds: its copy's number and
+/// values, when it holds a valid copy this code reads (for the cluster
+/// simulator, which damages copies on a member's disk).
+#[cfg(test)]
+pub(crate) fn copies_in(bytes: &[u8]) -> [Option<(u64, Values)>; 2] {
+    let slot = |i: usize| {
+        let from = (i * SLOT).min(bytes.len());
+        let to = ((i + 1) * SLOT).min(bytes.len());
+        match decode(&bytes[from..to]) {
+            Ok(Decoded::Valid(number, values, _)) => Some((number, values)),
+            _ => None,
+        }
+    };
+    [slot(0), slot(1)]
 }
 
 #[cfg(test)]
