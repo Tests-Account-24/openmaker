@@ -4054,19 +4054,22 @@ fn a_local_new_record_resets_a_global_number_without_storing_a_cell() {
 
     const SETTING: u64 = 40;
     let folder = Folder::new("global-number");
-    let path = folder.file(FILE, PASSWORD, |root| {
-        fixture::add_field(root, TABLE, SETTING, "Setting", 1, 2, 0, 0x1_0004, 0);
-        root.put(
-            &[
-                &uint_segment(TABLE),
-                &[3],
-                &[5],
-                &uint_segment(SETTING),
-                &[0x0d],
-            ],
-            om_scripts::text_node(&[], "5"),
-        );
-    });
+    let make = |name, constant| {
+        folder.file(name, PASSWORD, |root| {
+            fixture::add_field(root, TABLE, SETTING, "Setting", 1, 2, 0, 0x1_0004, 0);
+            root.put(
+                &[
+                    &uint_segment(TABLE),
+                    &[3],
+                    &[5],
+                    &uint_segment(SETTING),
+                    &[0x0d],
+                ],
+                om_scripts::text_node(&[], constant),
+            );
+        })
+    };
+    let path = make(FILE, "5");
     let mut provider = opened(&path);
     let setting = |provider: &mut NativeProvider| {
         let data = provider
@@ -4105,6 +4108,15 @@ fn a_local_new_record_resets_a_global_number_without_storing_a_cell() {
     for id in created {
         assert!(saved.cell(TABLE, id, SETTING).unwrap().is_none());
     }
+
+    // Never turn an unreadable default into a different value by
+    // extracting the digits as an ordinary Number field would.
+    let mut invalid = opened(&make("Invalid.fmp12", "5x"));
+    let error = invalid
+        .write_record_with_creation(&new, om_data::RecordCreation::NewRecord)
+        .unwrap_err();
+    assert!(error.message.contains("unsupported global Number constant"));
+    invalid.close();
 }
 
 #[test]
