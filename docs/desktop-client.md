@@ -2657,9 +2657,9 @@ its order, and, for a drop-down list, pop-up menu, checkbox set or radio
 button set, Values from: the file's value lists (re/client-ui.md,
 "Inspector: a field's Data settings"). A new field drawn with the Field
 tool offers the same two in its section. Drop-down Calendar is offered for
-a date field only, and Concealed Edit Box not at all. A container, a field
-showing several repetitions or a control OpenMaker does not change shows
-its control with the pop-up disabled. A changed object shows outlined
+a date field only, and Concealed Edit Box not at all. The pop-up is disabled
+for containers, fields showing several repetitions across or down, and
+controls OpenMaker cannot change. A changed object shows outlined
 until Save Layout, which sends each changed object's control with the
 operation `om-author`'s `set_field_control` uses
 (`DataProvider::set_field_control`; [authoring](authoring.md), "Field

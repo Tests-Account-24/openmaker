@@ -164,6 +164,14 @@ In a grouped report, clearing the leading sub-summary's `0x80` or the
 body's `0x8` left the pages unchanged. Treating the flags as having no
 effect on whole parts in other files is inferred. None enables splitting.
 
+A field can show one repetition of a repeating field. The magnitude of
+`numOfReps` gives the count and a negative sign means horizontal
+(layout-model.md 5.4). OpenMaker treats zero as one cell. A count of
+`-1` also prints one cell. For two or more cells across or down, Preview
+shows "Preview unavailable" and Save Records as PDF and Print return
+error 3. OpenMaker cannot yet draw all the cells in a report.
+FileMaker Pro's printed placement of multiple repetitions is unmeasured.
+
 The supported slice refuses bodyless reports, responsive layouts, layouts set
 to print in columns (Layout Setup's "Print in 2 columns", bit `0x400` of the
 layout's flags; the column count and width FileMaker Pro keeps with it off
@@ -175,7 +183,7 @@ split/oversize parts, objects inside any container but a group, a portal or
 a tab control's front panel, the tab controls [Tab controls](#tab-controls) lists,
 the portals [Portals](#portals) lists, dynamic pictures, the button icons
 [Buttons and groups](#buttons-and-groups) lists, radio button sets, checkbox sets outside the limits in
-[Checkbox sets](#checkbox-sets), repeating fields, rotations outside the scope of
+[Checkbox sets](#checkbox-sets), fields showing several repetitions across or down, rotations outside the scope of
 [Vertical labels](#vertical-labels) and [Container fields](#container-fields), the rounded frames
 [Rounded frames](#rounded-frames) lists,
 label calculations, the hide conditions outside the scope of

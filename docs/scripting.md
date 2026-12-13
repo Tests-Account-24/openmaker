@@ -1247,9 +1247,7 @@ Limits are explicit: targeted refresh uses Browse Form/List layout painting.
 Table view and non-Browse screens report unsupported because their column,
 request or authoring displays do not use the layout object evaluation path.
 External or unknown object contents, undecodable target calculations and
-fields showing several repetitions down a column report unsupported.
-The check misses horizontal rows because their repetition counts are
-negative (layout-model.md 5.4).
+fields showing several repetitions across or down report unsupported.
 Separate objects displaying individual repetitions are supported.
 Refresh Portal still requires an exact name when supplied and returns
 116 for a missing named or active object.

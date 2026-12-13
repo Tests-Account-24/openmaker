@@ -822,7 +822,10 @@ fn field_card(
             "container"
         } else if def.global {
             "global"
-        } else if def.repetitions > 1 || spec.repetition > 1 || field_obj.num_of_reps.abs() > 1 {
+        } else if def.repetitions > 1
+            || spec.repetition > 1
+            || field_obj.shows_multiple_repetitions()
+        {
             "repetition"
         } else if matches!(
             def.value_type,
