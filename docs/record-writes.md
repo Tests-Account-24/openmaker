@@ -1000,6 +1000,18 @@ Hosted files and other dynamic record-rule expressions remain outside
 this support.
 [FileMaker Pro measurement](https://github.com/OpenMaker-Dev/openmaker/issues/1072)
 
+**An empty Text input can select a stored fallback.** In a local desktop
+file, a single stored Text result of `If ( IsEmpty ( Input ) ; "Default" ;
+other )` runs even with the empty-input guard on. The test must read a
+single, ordinary Text field directly in the calculation's own occurrence.
+The true branch must be a text literal. This uses the usual evaluator,
+dependency order and index updates. FileMaker Pro saved the literal on
+[creation](re/auto-entry.md#stored-text-fallback-on-an-empty-input).
+Clearing the input on edit, other index settings and other false branches
+are inferred. Hosted writes, auto-entry and schema recalculation keep
+their existing empty-input rules. This does not cover an inspection
+inside another branch.
+
 **An auto-entered or validation formula may read an unstored
 calculation** of its own table ([#39](https://github.com/OpenMaker-Dev/openmaker/issues/39); auto-entry.md, "Formulas over
 an unstored calculation or a summary field"). The calculation is
