@@ -3024,10 +3024,10 @@ fn targeted_refresh_dispatch_resolves_names_active_fallback_and_repetition_defau
         vec![
             capture,
             refresh(167, Some("Named"), None),
-            refresh(167, Some("Named"), Some("1")),
+            refresh(167, Some("nAMED"), Some("1")),
             refresh(180, Some("Badge"), None),
             refresh(180, None, None),
-            refresh(167, Some("named"), None),
+            refresh(167, Some("Missing"), None),
             exit("Get ( LastError )"),
         ],
         vec![],
@@ -3068,14 +3068,15 @@ fn targeted_refresh_dispatch_resolves_names_active_fallback_and_repetition_defau
         },
         field_bindings: [(10, "Text".into())].into(),
     });
-    c.run_in(WindowState {
+    let window = WindowState {
         layout: Some(1),
         record: Some(1),
         object: Some(10),
         focus: Some("Text".into()),
         drafts: [("Text".into(), Some(String::new()))].into(),
         ..Default::default()
-    });
+    };
+    c.run_in(window.clone());
     assert_eq!(c.result(), "116");
     let updates: Vec<_> = c
         .events()
@@ -3115,6 +3116,45 @@ fn targeted_refresh_dispatch_resolves_names_active_fallback_and_repetition_defau
         .events
         .iter()
         .all(|e| e == "Root.fmp12:refresh:false:false"));
+    // A loop can test LastError after exhausting a list of object names.
+    // Even with capture off these misses neither prompt nor refresh the
+    // active field (which Refresh Portal without a name did above).
+    let mut missing = Client::new(
+        vec![
+            ScriptStep::new(86),
+            refresh(167, Some("Missing"), None),
+            var("$unknown", "Get ( LastError )"),
+            refresh(167, Some(""), Some("1")),
+            var("$empty", "Get ( LastError )"),
+            refresh(167, None, None),
+            exit(r#"$unknown & "/" & $empty & "/" & Get ( LastError )"#),
+        ],
+        vec![],
+    );
+    missing.server.lock().unwrap().refresh_render = c.server.lock().unwrap().refresh_render.clone();
+    let alerts = collect_alerts(&mut missing);
+    missing.run_in(window);
+    assert_eq!(missing.result(), "116/116/116");
+    assert!(alerts.join().unwrap().is_empty());
+    assert_eq!(missing.session.s.file.window.state.object, Some(10));
+    assert!(missing.server.lock().unwrap().events.is_empty());
+
+    // A missing layout also returns 116, but still needs an alert.
+    let mut unavailable = Client::new(
+        vec![
+            ScriptStep::new(86),
+            refresh(167, Some("Named"), None),
+            exit("Get ( LastError )"),
+        ],
+        vec![],
+    );
+    let alerts = collect_alerts(&mut unavailable);
+    unavailable.run_in(WindowState::default());
+    assert_eq!(unavailable.result(), "116");
+    let alerts = alerts.join().unwrap();
+    assert_eq!(alerts.len(), 1);
+    assert!(alerts[0].1.contains("current layout"));
+
     // A later script calculation must not read the worker's pre-refresh row,
     // even though the GUI retains its page and the user's cleared draft.
     use om_data::runtime::{ScriptHost, Windows};
