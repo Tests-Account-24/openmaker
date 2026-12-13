@@ -802,8 +802,9 @@ Refused (error 3, before any output file or print job):
 FileMaker Pro's saved PDFs showed which flags enable text color, fill
 and point size for a field with a formula condition
 ([layout-model.md 6.7](re/layout-model.md#67-cascade-how-local-overrides-combine-with-theme-styles)).
-Other properties, predefined conditions, other object types and the
-behavior in Preview and Print are inferred.
+A predefined equality condition gave the same color and fill behavior.
+Size on predefined conditions, other conditions and properties, other
+object types and the behavior in Preview and Print are inferred.
 
 ## Web viewers
 
