@@ -420,8 +420,12 @@ fn o1_session_window_and_machine() {
     let schema = schema();
     let source = source(&schema);
     let eval = |e: &str| eval_in(&schema, &source, &session(), &on_record(), e);
+    // The live en-US clock has a marker and no date (calc-functions.md 6.1.4).
     let clock = eval("GetAsText ( Get ( CurrentTime ) )");
-    assert!(clock.ends_with(" AM") || clock.ends_with(" PM"), "{clock}");
+    assert!(
+        matches!(clock.split_once(' '), Some((time, "AM" | "PM")) if time.contains(':')),
+        "{clock}"
+    );
     let nic = eval("Get ( SystemNICAddress )");
     assert!(nic
         .split('\r')

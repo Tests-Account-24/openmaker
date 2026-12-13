@@ -256,10 +256,13 @@ screen points at every zoom and toolbar state. Battery `s33` settled the
 server's focus, `ModifiedFields`, `RequestCount` and extended privilege
 answers.
 
-`Get ( CurrentTime )` uses the file's clock format for text and script
-assignments. In a local en-US file the afternoon clock includes PM.
-Other locales and hosted and mobile use are inferred. Arithmetic still
-produces elapsed time even when CurrentTime is the left operand
+The desktop client uses the file's clock format for `Get ( CurrentTime )`
+in text and script assignments. The local comparison used en-US for
+both file and system. Afternoon times included PM and omitted zero
+seconds. Other formats, client scripts on hosted files and mobile use
+are inferred. Scripts running on OpenMaker Server still use elapsed
+time ([#1517](https://github.com/OpenMaker-Dev/openmaker/issues/1517)).
+Arithmetic still produces elapsed time even with CurrentTime on the left
 ([#1514](https://github.com/OpenMaker-Dev/openmaker/issues/1514),
 [FileMaker comparison](re/calc-functions.md#614-currenttime-as-text)).
 

@@ -1176,11 +1176,15 @@ for CurrentTime. The second copy gave these readings
 | `Time ( 13 ; 5 ; 7 )` | 47107 | 13:05:07 | 13:05:07 | 13:05:08 | 13:05:07 | 13:05:00 |
 | `Time ( 13 ; 5 ; 0 )` | 47100 | 13:05:00 | 13:05:00 | 13:05:01 | 13:05:00 | 13:05:00 |
 
+[O] In a third copy the first script ran on the minute. CurrentTime
+gave 49080 and `1:38 PM`, also `1:38 PM` after adding zero. The file
+and system both used en-US in all three trials on 2026-12-13.
+
 [I] CurrentTime uses the file's time-of-day format. Its numeric value
 counts seconds since midnight.
 
-[U] Other locales, a direct read at zero seconds, arithmetic across
-midnight, hosted execution and mobile clients.
+[U] Which format wins when the file and system differ, other locales,
+arithmetic across midnight, hosted execution and mobile clients.
 
 ### 6.2 Open on FileMaker Pro
 
