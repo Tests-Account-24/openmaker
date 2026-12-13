@@ -5067,11 +5067,29 @@ pub(crate) fn prepare_page(
     content: &mut impl ReportContent,
 ) -> Result<ReportPage, ReportError> {
     let fronts = chosen_panels(layout, content);
-    let objects = report_objects(layout, &plan.paper, &fronts)?;
+    let mut objects = report_objects(layout, &plan.paper, &fronts)?;
     let placements = plan
         .pages
         .get(page)
         .ok_or_else(|| ReportError::unsupported("The report page is unavailable"))?;
+    // Select whole objects before reading their values. A portal child
+    // belongs to its frame's page even when its own saved bounds extend
+    // outside the frame. The walk always visits the parent first.
+    if let [placement] = placements.as_slice() {
+        if let Some(offset) = placement.body_offset {
+            let mut portals = BTreeSet::new();
+            objects.retain(|(object, bounds, _)| {
+                if let Some(parent) = object.parent {
+                    return portals.contains(&parent);
+                }
+                let here = bounds.top >= offset && bounds.top < offset + placement.height;
+                if here && object.kind() == ObjectKind::Portal {
+                    portals.insert(object.id);
+                }
+                here
+            });
+        }
+    }
     // The printable area, as the parts span it.
     let area = Rect {
         left: plan.paper.margins.left,
@@ -5103,14 +5121,22 @@ pub(crate) fn prepare_page(
             layout,
             in_part,
             part.height,
-            (plan.paper.margins.left, placement.top),
+            (
+                plan.paper.margins.left,
+                placement.top - placement.body_offset.unwrap_or(0.0),
+            ),
             context,
             true,
             content,
         )?;
         // The plan placed this part at the height it measured then; content
         // that now lays out otherwise would overlap or open gaps.
-        if (laid.height - placement.height).abs() > 0.001 {
+        let planned = if placement.body_offset.is_some() {
+            part.height
+        } else {
+            placement.height
+        };
+        if (laid.height - planned).abs() > 0.001 {
             return Err(ReportError::unsupported(
                 "The report content changed after its pages were planned",
             ));
@@ -5131,6 +5157,11 @@ pub(crate) fn prepare_page(
             style: layout.part_style(part, 1, 1),
             objects: Vec::new(),
         };
+        if let Some(offset) = placement.body_offset {
+            // The page break is not a border of the body.
+            let inner_edge = if offset == 0.0 { 2 } else { 0 };
+            prepared.style.border_width[inner_edge] = Some(0.0);
+        }
         // A caption crossing into this row remains visible over the row's
         // background, but a field can cover it. Move only the fill behind
         // the first such caption, once, even with several captions.

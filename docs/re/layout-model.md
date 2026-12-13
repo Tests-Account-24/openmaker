@@ -430,8 +430,38 @@ bit means is [U]:
   experiment. Portals keep these two options in style properties 610
   and 620 (5.3.2). For printed bodies see property 616 below.
 - [O] Preview of Task Details with two records shows the same body fill on
-  both pages ([#107](https://github.com/OpenMaker-Dev/openmaker/issues/107); compared by eye, not sampled). OpenMaker prints these
-  bodies as it prints bodies without the bit.
+  both pages ([#107](https://github.com/OpenMaker-Dev/openmaker/issues/107),
+  compared by eye). [U] This leaves the bit's effect on page breaks open.
+
+**One fixed body across two pages.** [O] Six FileMaker Pro 26.1.1
+PDF exports on macOS used disposable copies with one selected record
+and one 1,467 pt body with flags `0x400`. No object slid. The 612 by
+792 pt sheet had 18 pt above the printable area and 40 pt below it,
+leaving 734 pt. Only the position and width of a 15 pt label varied.
+The table gives PDFKit selection tops in points from the page top.
+The second label stayed 764 pt down the body and printed on page two.
+
+| Moved label top in body | Bottom | Pages | Label page | Selection top | Second label top |
+|---|---|---|---|---|---|
+| 688 | 703 | 2 | 1 | 706.711 | 48.711 |
+| 719 | 734 | 2 | 1 | 737.711 | 48.711 |
+| 725 | 740 | 3 | 2 | 18.711 | 57.711 |
+| 732 | 747 | 3 | 2 | 18.711 | 50.711 |
+| 734 | 749 | 2 | 2 | 19.711 | 49.711 |
+| 740 | 755 | 2 | 2 | 24.711 | 48.711 |
+
+[O] Three further exports repeated the 725, 734 and 740 pt placements
+with Hide when printing set on the moved label (object flag `0x200`).
+All three gave two pages. The moved label was absent from the PDF text
+and the second label's selection began 48.711 pt down page two in each.
+
+[I] With a clear break, the second page resumes 734 pt down the body.
+A label ending at the break stays on the first page. A label straddling
+the break moved the break up to its top unless hidden for printing.
+[U] Whether other hidden objects affect the break, why a label
+starting exactly at the break moved both selections down 1 pt, how a
+crossing field, line or portal affects the break, the role of `0x400`,
+other paper sizes, margins and scales, multiple records and native Preview.
 
 **Part flag `0x80`.** [O] In FileMaker Pro 26.1.1 on macOS, a trailing
 grand summary with this bit alone had all five pagination boxes off.

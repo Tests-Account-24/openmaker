@@ -227,6 +227,7 @@ before a capture session (`defaults export com.filemaker.client.pro12
 | F127 | With body style property 616 enabled, the alternate fill prints on even rows across groups and pages. Body flag `0x8` made no difference. | observation | FileMaker Pro 26.1.1, eight local PDFs, [layout-model.md 4.3](layout-model.md#43-parts) |
 | F128 | After Print Setup, two named macOS Print settings followed its paper size, even when the step stored a different sheet. Only one followed landscape orientation. | observation (FileMaker Pro 26.1.1, Print sheet PDF output and swapped page formats, [#1361](https://github.com/OpenMaker-Dev/openmaker/issues/1361)) | [script-steps.md](script-steps.md) 11.6 |
 | F129 | A true conditional format can store a point size, text color or fill without applying it. The condition flags select which properties print. A change in the printed size also changes how far a separator slides. | observation (FileMaker Pro 26.1.1, local PDF comparisons, [#1362](https://github.com/OpenMaker-Dev/openmaker/issues/1362)) | [layout-model.md](layout-model.md#67-cascade-how-local-overrides-combine-with-theme-styles) |
+| F130 | A single fixed body continued on a second sheet at the printable height. Moving a label across the break shifted the next page and added a third sheet. With Hide when printing set, the same label left the break unchanged. | observation (FileMaker Pro 26.1.1 macOS, nine local PDF exports, [#107](https://github.com/OpenMaker-Dev/openmaker/issues/107)) | [layout-model.md](layout-model.md#43-parts) |
 
 ## Tooling notes
 

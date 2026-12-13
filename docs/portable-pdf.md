@@ -63,7 +63,9 @@ Browse reads them. Refused with 3:
   summaries and leading/trailing sub-summaries of sorted break-field groups,
   including nested breaks. See [report sections](report-sections.md) for
   anchors, group summaries, costs and limits.
-  Bodies and summary parts remain whole and move to the next page when needed.
+  Summary parts and ordinary bodies move to a fresh page when needed.
+  One [fixed body](report-sections.md#fixed-body-continuation) can span
+  two pages when the break falls between objects.
   Objects that slide up and parts they resize print at their measured heights
   ([report sliding](report-sliding.md)).
 - A fixed caption followed by one merge field may extend up to 2 pt below
@@ -209,8 +211,9 @@ print in one column, #925),
 other part flags and combinations,
 malformed or unsupported sub-summary breaks and sorts, break
 keys on other parts, unknown part options or explicit part breaks,
-split/oversize parts, objects inside any container but a group, a portal or
-a tab control's front panel, the tab controls [Tab controls](#tab-controls) lists,
+oversized parts outside the fixed-body case, objects inside any
+container but a group, a portal or a tab control's front panel,
+the tab controls [Tab controls](#tab-controls) lists,
 the portals [Portals](#portals) lists, dynamic pictures, the button icons
 [Buttons and groups](#buttons-and-groups) lists, radio button sets, checkbox sets outside the limits in
 [Checkbox sets](#checkbox-sets), rotations outside the scope of

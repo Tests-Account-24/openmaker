@@ -2388,8 +2388,51 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
 }
 
 #[test]
-fn desktop_pdf_refuses_layout_overflow_before_replacing_a_file() {
+fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow() {
     let mut layout = document().layout;
+    // A single fixed body can continue on the next sheet. Each label
+    // must be read only on its own page, with the same record context.
+    let mut tall = layout.clone();
+    tall.parts = vec![Part {
+        part_type: 4,
+        flags: om_layout::pagination::DETAILS_BODY_FLAG,
+        height: 1439.0,
+        ..Default::default()
+    }];
+    tall.objects = ObjectStore {
+        root: vec![1, 2],
+        objects: vec![
+            label(1, "First", rect(12.0, 20.0, 100.0, 20.0), 11.0, false),
+            label(2, "Second", rect(12.0, 740.0, 100.0, 20.0), 11.0, false),
+        ],
+        ..Default::default()
+    };
+    let paper = om_layout::pagination::PageSize::default();
+    let report = crate::report::render_pdf(&tall, 1, paper.clone(), &[], |object, context| {
+        assert_eq!((context.record, context.page), (0, object.id as usize - 1));
+        Ok(object.text.clone().unwrap())
+    })
+    .unwrap();
+    let text = String::from_utf8_lossy(&report.bytes);
+    let [(0, x, y)] = text_origins(&text, 2, "First")[..] else {
+        panic!("first page only")
+    };
+    assert_eq!(text_origins(&text, 2, "Second"), [(1, x, y)]);
+    // A label can end at the break. Crossing it or even starting on
+    // it changed the origin on page two in FileMaker Pro.
+    for top in [700.0, 710.0, 720.0] {
+        tall.objects.objects[0].bounds = Some(rect(12.0, top, 100.0, 20.0));
+        let plan = om_layout::pagination::paginate(&tall, 1, paper.clone(), &[]);
+        assert_eq!(plan.is_ok(), top == 700.0);
+        // With Hide when printing set, the very same label left
+        // the second page in place, even across the break.
+        tall.objects.objects[0].flags |= om_layout::sliding::NON_PRINTING;
+        let hidden = om_layout::pagination::paginate(&tall, 1, paper.clone(), &[]).unwrap();
+        assert_eq!(hidden.pages.len(), 2);
+        assert_eq!(hidden.pages[1][0].body_offset, Some(720.0));
+        tall.objects.objects[0].flags &= !om_layout::sliding::NON_PRINTING;
+    }
+
     let long = "A long title that cannot fit inside the deliberately tiny text box";
     layout.objects.objects[0].text = Some(long.into());
     layout.objects.objects[0].bounds = Some(rect(12.0, 6.0, 30.0, 20.0));
