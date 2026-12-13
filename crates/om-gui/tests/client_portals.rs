@@ -828,6 +828,11 @@ fn scripts() -> Vec<Script> {
                 note("$past", STATE),
                 go_to_portal_row_number("9"),
                 note("$nine", STATE),
+                without_dialog(51),
+                note("$reverted", STATE),
+                go_to_field(NOTES_OCCURRENCE, BODY),
+                go_to_portal_row_number("4"),
+                note("$after", STATE),
                 go_to_portal_row_number("1"),
                 note("$one", STATE),
                 go_to_object("\"no such\""),
@@ -852,6 +857,7 @@ fn scripts() -> Vec<Script> {
                 show(
                     "\"none \" & $none & \", first \" & $first & \", next \" & $next & \
                      \", creation \" & $creation & \", past \" & $past & \", nine \" & $nine & \
+                     \", revert \" & $reverted & \", past again \" & $after & \
                      \", one \" & $one & \", missing \" & $missing & \", portal \" & $portal & \
                      \", set \" & $set & \", commit \" & $commit & \", rep \" & $rep & \
                      \", object \" & $object",
@@ -1880,6 +1886,7 @@ fn portal_rows_move_and_write_their_records() {
         "Rows",
         "none 0, first 0:1:Body:Notes:first, next 0:2:Body:Notes:second, \
          creation 0:3:Body:Notes:, past 101:3:Body:Notes:, nine 101:3:Body:Notes:, \
+         revert 0:0:::first, past again 101:1:Body:Notes:first, \
          one 0:1:Body:Notes:first, missing 116:0:::first, portal 0:0:::first, \
          set 0:changed, commit 0:0:first/changed, rep 1/0, \
          object Note body=first/Notes portal=",

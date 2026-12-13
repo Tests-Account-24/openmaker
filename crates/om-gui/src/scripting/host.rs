@@ -5021,6 +5021,17 @@ impl Records for WorkerHost<'_> {
         }
         // A new record reverts even unchanged: it goes (6.3 O3).
         if !self.s.file.window.is_modified() && !self.s.file.window.is_new() {
+            // Revert still exits an active portal row. Otherwise Go to
+            // Field re-enters that row instead of the first (13.24).
+            let state = &self.s.file.window.state;
+            // A script can start with a remembered row while the user
+            // is already in a field of the layout's own record.
+            if state.mode == Mode::Browse
+                && state.focus.is_none()
+                && state.portal.is_some_and(|row| row.row > 0)
+            {
+                return self.leave_objects();
+            }
             return Ok(());
         }
         if with_dialog {

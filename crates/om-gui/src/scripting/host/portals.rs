@@ -960,8 +960,8 @@ impl WorkerHost<'_> {
         }
     }
 
-    /// No object is active any more (a failed Go to Object or Go to Field).
-    fn leave_objects(&mut self) -> HostResult {
+    /// Leave the active object and portal row through the field exit triggers.
+    pub(super) fn leave_objects(&mut self) -> HostResult {
         self.run_act(
             Act::Portal {
                 row: None,

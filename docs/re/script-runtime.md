@@ -2156,6 +2156,19 @@ creating Attachments; its option word is 257.
   are 101 and keep the row; By calculation truncates (1.5 is 1, `"2"` is
   2), and 0, -1, past the last row, `abc` and empty are 101 and change
   nothing. Exit after last leaves the loop with 101 as LastError.
+- [O] Revert Record without a dialog, with no record open, cleared the
+  row and the active field. In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1499)
+  in FileMaker Pro 26.1.1 on macOS the portal had two records and a
+  creation row. Four scripts per copy chose row 2 or 3. One copy had
+  just the row selected, the other had a field entered on it. Revert
+  on either row returned 0, as did Commit Records on row 2. In all
+  three cases ActivePortalRowNumber became 0 and ActiveFieldName was
+  empty. Go to Field then entered row 1. Without either step it stayed
+  on row 2. Asking for row 4 returned 101 and kept the entered field
+  and row in all eight runs. RecordOpenState stayed 0. The next
+  script began on the row the previous one left active. [U] Exit
+  triggers, other initial rows, a field outside a portal, a portal
+  object at row 0, hosted files and Revert with a dialog.
 - Go to Object: a portal becomes the active object (row 0, or the row it
   had); a field in a portal is entered in the active row, else row 1; a
   field in a portal without rows is 101 (the portal active); no such
