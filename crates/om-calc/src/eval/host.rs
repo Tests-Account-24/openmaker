@@ -307,6 +307,20 @@ pub trait CalcHost {
         Err(CalcError::from_code(103).expect("nonzero"))
     }
 
+    /// Related rows for a whole-field aggregate. A script frame supplies
+    /// the variables it owns so a window can evaluate a source key in
+    /// that context. Other reads keep the ordinary relationship lookup.
+    fn aggregate_records(
+        &mut self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        _field: u64,
+        _variables: Option<(&Variables, &Variables)>,
+    ) -> Result<Vec<u64>, CalcError> {
+        self.related_records(occurrence, record, related)
+    }
+
     /// The related record a direct reference `Related::Field` reads from
     /// record `record` of `occurrence`: the first related record
     /// ([`Self::related_record`] 0). A host whose window has an active
