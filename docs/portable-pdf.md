@@ -505,11 +505,12 @@ as an edit box also accepts a single flag even when the style is absent
 or disagrees. Its picture uses graphic alignment. The effect of these
 flags on containers in FileMaker Pro is unmeasured.
 
-**A label that overflows its text box** is cut there, as a field's text is,
-instead of refusing the report. Pro clips every label's text to its text box,
-so overflowing text is cut there; no overflowing label was printed, so that is
-inferred from the clip. A label whose text only just fit its frame's width
-now wraps inside the narrower text box and is cut, as Pro's would be.
+**A label that overflows its text box** wraps within its insets and
+is clipped to the box. FileMaker Pro kept one overflowing Text caption
+on a single line and clipped the right edge, even with room for a
+second line. OpenMaker moved two words to a second line. In a short
+box this can hide a word that Pro shows
+([#1343](https://github.com/OpenMaker-Dev/openmaker/issues/1343)).
 
 ## Report fonts
 
@@ -523,6 +524,14 @@ file in the PDF:
   That other lines wrap and cut where Pro's do is inferred from those
   measurements. The starters' text is "arial,sans-serif" or "Arial" (405
   objects, 11 of them bold).
+- For upright Optima, OpenMaker uses **Liberation Sans** Regular or Bold.
+  At 9 pt, the caption measured in [layout-model.md 6.5](re/layout-model.md#65-properties)
+  takes 48.519 pt in Optima, 49.531 pt in Liberation Sans and 54.053 pt
+  in Inter. The first two fit the inferred 50 pt width. This substitution is
+  OpenMaker's choice. Other strings and bold widths can still differ from
+  Pro's, so a line may break earlier or later. If Liberation Sans lacks
+  a glyph, the whole value stays in Inter. Rows in a column can therefore
+  use different faces.
 - All other text, including text with no stored family (24 starter objects),
   prints in **Inter**, Regular or SemiBold, as before.
 

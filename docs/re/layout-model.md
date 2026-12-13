@@ -2044,9 +2044,22 @@ walkthrough's Task Details, Assignee Details, Content Details and Content List
   left-aligned, on those five layouts. Each is clipped to its frame less 1
   point on every side, though the objects store no border width, padding or
   margin. Example: Task Details' "TASK" label, frame (50, 904)-(309, 925) in
-  Pro's flipped page space, has its text box at (51, 905)-(308, 924). That
-  a label's overflowing text is cut at this clip, as a field's is, is [I]:
-  no overflowing label was printed.
+  Pro's flipped page space, has its text box at (51, 905)-(308, 924).
+  None of these 26 labels overflowed.
+  - [O] In a separate third-party layout, FileMaker Pro 26.1.1 on macOS
+    printed a 52 by 13 pt caption ("Accepted by") on one line. PDFKit
+    identified Optima-Regular at 9 pt in the saved PDF. The sum of the
+    glyph advances for that string in the installed face at 9 pt was
+    48.519 pt (Core Text). [I] The 1 pt inset above would leave 50 pt
+    for text. [U] This caption's exact clip, the embedded subset's widths
+    and Pro's substitution on a system without Optima.
+  - [O] Replacing just the 11 characters of that caption in a closed
+    copy with "WWWW XX Ada" kept the style runs. Save Records as PDF
+    placed all words on one baseline (PDFKit) in both the original box
+    and one enlarged to 52 by 36 pt. Only "WWWW XX" was visible.
+    At 48 by 13 pt the right edge cut through the second X. [U] Whether
+    typing the same text in Layout mode changes how lines break.
+    [Three local trials](https://github.com/OpenMaker-Dev/openmaker/issues/1343).
 - **Button labels.** [O] Three header buttons were measured: Task Details'
   `<<Task>>`, and Assignee Details' `<<First Name>>` and `<<Last Name>>`. Each is
   13-point and top-aligned (611 = 0), with no border width stored.

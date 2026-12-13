@@ -24,9 +24,8 @@ use pdf_writer::{Content, Filter, Finish, Name, Pdf, Ref, Str};
 
 const REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
 const BOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
-/// Liberation Sans 2.1.5 (SIL OFL 1.1), metric-compatible with Arial: reports
-/// set layout text whose font is Arial or Helvetica in it, so lines wrap and
-/// cut where FileMaker's do.
+/// Liberation Sans 2.1.5 (SIL OFL 1.1), metric-compatible with Arial.
+/// Reports also use it for Helvetica and as an approximation for Optima.
 pub(crate) const SANS: &[u8] = include_bytes!("../assets/fonts/LiberationSans-Regular.ttf");
 pub(crate) const SANS_BOLD: &[u8] = include_bytes!("../assets/fonts/LiberationSans-Bold.ttf");
 /// Liberation Sans Italic and Bold Italic 2.1.5, metric-compatible with
@@ -40,7 +39,7 @@ pub(crate) const SANS_BOLD_ITALIC: &[u8] =
 pub(crate) enum ReportFace {
     Inter,
     InterBold,
-    /// Liberation Sans, for Arial and Helvetica.
+    /// Liberation Sans for Arial, Helvetica and upright Optima.
     Sans,
     SansBold,
     SansItalic,
@@ -61,12 +60,10 @@ impl ReportFace {
         ReportFace::SansBoldItalic,
     ];
 
-    /// The face for text in `style`: Liberation Sans when the style's first
-    /// font family is Arial or Helvetica, else Inter; bold from weight 2 or
-    /// 600 and up; italic from font-style italic or oblique (2, 3). No
-    /// italic Inter is bundled, so italic text in another family refuses
-    /// rather than print upright.
-    fn of(style: &ResolvedStyle) -> Result<Self, ReportError> {
+    /// Choose the bundled face from the first family and the requested
+    /// weight and slant. Check glyph coverage on the case-transformed text.
+    /// Only Arial and Helvetica have italic substitutes.
+    fn of(style: &ResolvedStyle, text: &str) -> Result<Self, ReportError> {
         let bold = bold(style.font_weight);
         let italic = matches!(style.font_style, Some(2 | 3));
         let family = style
@@ -79,6 +76,19 @@ impl ReportFace {
                     .trim_matches(|c| c == '"' || c == '\'')
                     .to_ascii_lowercase()
             });
+        // Liberation Sans comes closer to the measured Optima caption
+        // width (layout-model.md 6.5). Keep Inter for the whole text if
+        // switching would lose a glyph.
+        if family.as_deref() == Some("optima") && !italic {
+            let substitute = if bold { Self::SansBold } else { Self::Sans };
+            let face = substitute.face();
+            if text
+                .chars()
+                .all(|ch| ch.is_ascii() || face.glyph_index(ch).is_some())
+            {
+                return Ok(substitute);
+            }
+        }
         let sans = matches!(family.as_deref(), Some("arial" | "helvetica"));
         Ok(match (sans, bold, italic) {
             (false, false, false) => ReportFace::Inter,
@@ -713,7 +723,7 @@ fn paragraph_faces(
     let mut paragraph_font = None;
     for run in runs {
         current.font_weight = condition.or_else(|| run_weight(&run.style)).or(base);
-        let face = ReportFace::of(&current)?;
+        let face = ReportFace::of(&current, shown)?;
         for ch in shown[run.range.clone()].chars() {
             if ch == '\n' && previous == Some('\r') {
                 previous = Some(ch);
@@ -732,7 +742,7 @@ fn paragraph_faces(
         }
     }
     if at_start {
-        faces.push(ReportFace::of(style)?);
+        faces.push(ReportFace::of(style, shown)?);
     }
     Ok(Some(faces))
 }
@@ -1050,7 +1060,17 @@ fn prepare_styled_text_in(
     if !size.is_finite() || !(1.0..=512.0).contains(&size) {
         return Err(ReportError::unsupported("Invalid report font size"));
     }
-    let report_face = ReportFace::of(style)?;
+    let transformed = match style.text_transform {
+        None | Some(0 | 1) => value.to_owned(),
+        Some(3) => value.to_uppercase(),
+        Some(4) => value.to_lowercase(),
+        _ => {
+            return Err(ReportError::unsupported(
+                "Unsupported report text transform",
+            ))
+        }
+    };
+    let report_face = ReportFace::of(style, &transformed)?;
     let face = report_face.face();
     let unit = size / f64::from(face.units_per_em());
     let ascent = f64::from(face.ascender()) * unit;
@@ -1066,16 +1086,6 @@ fn prepare_styled_text_in(
     }
     let width = r.width() - pad[1] - pad[3];
     let available = r.height() - pad[0] - pad[2];
-    let transformed = match style.text_transform {
-        None | Some(0 | 1) => value.to_owned(),
-        Some(3) => value.to_uppercase(),
-        Some(4) => value.to_lowercase(),
-        _ => {
-            return Err(ReportError::unsupported(
-                "Unsupported report text transform",
-            ))
-        }
-    };
     // Normalize FileMaker paragraphs. Prefer whitespace breaks, falling back
     // to character breaks for long tokens. Preserve all characters.
     let normalized = transformed.replace("\r\n", "\n").replace('\r', "\n");

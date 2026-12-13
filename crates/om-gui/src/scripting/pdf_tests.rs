@@ -3476,13 +3476,14 @@ fn field_and_text_borders_follow_the_layout_and_line_styles() {
 
 /// Text whose font is Arial or Helvetica prints in the bundled Liberation
 /// Sans, which is metric-compatible with Arial, so it wraps where FileMaker
-/// Pro's does (#265); any other font, or none, stays on Inter. A face is
+/// Pro's does (#265). Upright Optima uses the same substitute when it
+/// covers the text. Other families stay on Inter. A face is
 /// embedded only when the document uses it. Italic Arial or Helvetica, from
 /// the style's font-style or a character run's italic face, prints in
 /// Liberation Sans Italic or Bold Italic; italic in another family refuses
 /// with 3 (no italic Inter is bundled).
 #[test]
-fn arial_text_prints_in_liberation_sans_and_other_text_in_inter() {
+fn report_text_face_follows_font_family() {
     let text = |family: Option<&str>, bold: bool, value: &str| {
         let mut text = label(1, value, rect(10.0, 10.0, 300.0, 40.0), 12.0, bold);
         if let Some(family) = family {
@@ -3538,6 +3539,24 @@ fn arial_text_prints_in_liberation_sans_and_other_text_in_inter() {
         assert!(pdf.contains("/BaseFont /LiberationSans"), "{family}");
         assert!(pdf.contains("/F3 "), "{family}");
     }
+    // Pro prints this short Optima caption on one line. Inter wraps it,
+    // placing the last word below the clip (layout-model.md 6.5).
+    let lines = |value| {
+        let mut caption = text(Some("Optima"), false, value);
+        caption.bounds = Some(rect(10.0, 10.0, 52.0, 13.0));
+        caption.rich_text.as_mut().unwrap().character_runs[0]
+            .style
+            .font_size = Some(9.0);
+        let pdf = render(caption).unwrap();
+        let content = pdf.split("endstream").next().unwrap();
+        assert!(content.contains("/F3 9 Tf"));
+        content.matches(" Tj").count()
+    };
+    assert_eq!(lines("Accepted by"), 1);
+    assert_eq!(lines("Accepted by Ada"), 2);
+    // Only Inter covers the check mark.
+    let checked = labelled_value(Some("Optima"), "Accepted ✓");
+    assert!(checked.contains("/F1 ") && !checked.contains("LiberationSans"));
     let bold = labelled(Some("arial,sans-serif"), true);
     assert!(bold.contains("/BaseFont /LiberationSans-Bold"));
     // A blank line sets no font, so a page whose Arial text is only blank

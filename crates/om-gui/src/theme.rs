@@ -232,9 +232,9 @@ fn fonts() -> FontDefinitions {
     let mut semibold = vec!["Inter-SemiBold".to_owned()];
     semibold.extend(fallbacks.iter().cloned());
     fonts.families.insert(self::semibold(), semibold);
-    // Liberation Sans for reports (Preview): the same bytes the PDF embeds
-    // for Arial and Helvetica text. Browse also draws Arial with it where
-    // macOS's Arial is not installed (below).
+    // Preview uses the same Liberation Sans faces as PDF for Arial,
+    // Helvetica and upright Optima. Browse also uses it for Arial where
+    // the system Arial is unavailable (below).
     for (name, bytes) in [
         ("report-liberation-sans", crate::report::SANS),
         ("report-liberation-sans-bold", crate::report::SANS_BOLD),
