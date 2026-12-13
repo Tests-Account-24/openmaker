@@ -1128,7 +1128,7 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
         print,
         exit(r#"$saved & "|" & Get ( LastError )"#),
     ]);
-    c.server.lock().unwrap().refresh_render = Some(report);
+    c.server.lock().unwrap().refresh_render = Some(report.clone());
     let fake = Arc::new(crate::printing::tests::Fake::default());
     c.session.set_print_dispatcher(fake.clone());
     c.run();
@@ -1147,6 +1147,58 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
     // Only the sliding follower rises into the space the row gave up.
     let after = positions("Row 07 - café")[0].2;
     assert!(top < after && after < y);
+
+    // With the same upper row, a lower row overlapping it by one
+    // point should end up one point above the touching follower.
+    let objects = &mut report.layout.objects;
+    objects.objects.retain(|o| !(5..=8).contains(&o.id));
+    objects.root.retain(|id| !(5..=8).contains(id));
+    objects.objects[2].flags |= om_layout::sliding::RESIZE_PART;
+    let mut lower = field(4, 14, rect(12.0, 111.0, 490.0, 26.0));
+    lower.flags |= om_layout::sliding::UP | om_layout::sliding::RESIZE_PART;
+    lower.field_obj.as_mut().unwrap().num_of_reps = -7;
+    objects.objects[3] = lower;
+    c.server.lock().unwrap().refresh_render = Some(report.clone());
+    c.session.s.file.rendered.clear();
+    c.run();
+    assert_eq!(c.result(), "0|0");
+    let pair = std::fs::read(&path).unwrap();
+    assert!(fake.jobs.lock().unwrap()[1].bytes == pair);
+    let lower_y = |bytes: &[u8]| text_origins(&String::from_utf8_lossy(bytes), 1, "Skip")[0].2;
+    assert!((lower_y(&pair) - after - 1.0).abs() < 0.01);
+
+    // Repetitions 5 and 6 are empty. The lower row may reach the
+    // original top of the upper row, but cannot pass it.
+    for object in &mut report.layout.objects.objects[2..4] {
+        object.field_obj.as_mut().unwrap().num_of_reps = -2;
+    }
+    report.layout.objects.objects[2]
+        .field_obj
+        .as_mut()
+        .unwrap()
+        .field_spec
+        .as_mut()
+        .unwrap()
+        .repetition = 5;
+    c.server.lock().unwrap().refresh_render = Some(report.clone());
+    c.session.s.file.rendered.clear();
+    c.run();
+    assert_eq!(c.result(), "0|0");
+    let previous = std::fs::read(&path).unwrap();
+    assert_eq!(lower_y(&previous), y);
+
+    // An overlap beyond the measured case still refuses both outputs.
+    report.layout.objects.objects[3]
+        .bounds
+        .as_mut()
+        .unwrap()
+        .top -= 1.0;
+    c.server.lock().unwrap().refresh_render = Some(report);
+    c.session.s.file.rendered.clear();
+    c.run();
+    assert_eq!(c.result(), "3|3");
+    assert_eq!(std::fs::read(&path).unwrap(), previous);
+    assert_eq!(fake.jobs.lock().unwrap().len(), 3);
 }
 
 #[test]

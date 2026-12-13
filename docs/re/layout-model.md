@@ -1100,9 +1100,19 @@ bounds. The 500 by 190 pt frame at (42, 182) had 0.25 pt borders.
   consecutive dates and text in the corresponding columns after their
   date inputs and update flag were set.
 
-[I] A horizontal row shrinks as one object to its tallest cell. [U] Unequal
-line counts when sliding, empty rows, vertical sliding and the dependence
-of divider widths and insets on the style.
+[O] Two aligned seven-cell rows printed with their labels 11, 12 and
+13 pt apart when the upper frame overlapped the lower by 1 pt, touched
+it or left a 1 pt gap, respectively. The upper frame was 46 pt high
+and both fields slid up based on all objects above and resized the part.
+With the overlap and the lower field fixed, the distance stayed at the
+saved 45 pt. With the upper field empty and both fields sliding, the
+lower field started at the upper field's original top. The trials used
+the same version and PDF measurement method as above.
+
+[I] A horizontal row shrinks as one object to its tallest cell. A saved
+1 pt overlap survives up to the remaining height of the upper row.
+[U] Other overlaps, unequal line counts, different row widths, vertical
+sliding and the dependence of divider widths and insets on the style.
 
 #### 5.4.1 `FieldLayoutObject.flags` bits
 

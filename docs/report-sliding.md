@@ -51,9 +51,13 @@ summary) is laid out on its own:
   - with nothing above it, an object does not move;
   - *All objects above* keeps rows level across columns, while *Only
     objects directly above* lets each column close up on its own.
-- **No new overlaps.** An object never rises over an object above it that
-  overlaps it horizontally. This clamp only matters when a neighbour is held
-  by objects in another column.
+- **No new overlaps.** An object stops at the printed edge of a neighbour
+  above it that overlaps it horizontally. Two aligned horizontal rows of
+  repetitions can keep a saved 1 pt overlap. They must have the same left
+  and right edges and cell count. The upper row must slide up based on
+  all objects above and resize its part. The lower one can do the same
+  or stay fixed. If the upper row collapses, a sliding lower row stops
+  at its top. The overlap never grows.
 - **Parts shrink.** A body, sub-summary or grand-summary part shrinks by the
   least that its lowest *resize enclosing part* objects rose. The gap below
   them stays.
@@ -116,9 +120,9 @@ file is staged or job spooled. Preview shows the reason instead of a page.
 - An object that slides (up or left) in a part that holds an object hidden
   when printing or one beyond the printable width: whether FileMaker lets it
   slide into the space of what is left out is unmeasured.
-- An object that slides (up or left) and overlaps another object in its
-  part. Whether it would natively move over, under or out of the other
-  object is unmeasured.
+- An object that slides and overlaps another object in its part, except
+  for the aligned rows of repetitions above. Other overlaps are
+  unmeasured.
 - An object that would be cut off by its resized part. For example, a fixed
   object near the bottom of a part whose higher objects resize it. Set it to
   slide up and resize the part too.
@@ -157,9 +161,12 @@ file is staged or job spooled. Preview shows the reason instead of a page.
 
 FileMaker Pro printed a horizontal row of repetitions at a common height
 and recovered the space above it ([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)).
-OpenMaker infers that the tallest cell sets the height, with a wholly
-empty row collapsing. Unequal line counts and exact heights in OpenMaker
-have not been compared with FileMaker. The
+With a 1 pt overlap, touching edges and a 1 pt gap, a sliding row
+followed a 12 pt high row at distances of 11, 12 and 13 pt. The empty
+upper row collapsed. OpenMaker infers that the tallest cell sets the
+height. Other cell counts and longer stacks are inferred. Unequal line
+counts and exact heights in OpenMaker have not been compared with
+FileMaker. The
 "nearest objects" reading of *All objects above* and *Only objects directly
 above*, the clamp, the shrinking of borders and fill, and the refusals are
 OpenMaker's interpretation of the evidence above.
