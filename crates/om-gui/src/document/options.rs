@@ -28,7 +28,7 @@ const CHECKED: i32 = 7;
 const FOCUS: i32 = 4;
 const CHECKED_FOCUS: i32 = 16;
 
-pub(super) struct Styles {
+pub(crate) struct Styles {
     frame: ResolvedStyle,
     text: ResolvedStyle,
     item: ResolvedStyle,
@@ -78,13 +78,26 @@ pub(super) fn styles(
     conditions: &[usize],
     focused: bool,
 ) -> Styles {
-    let style =
-        |component, state| cache.formatted_style(layout, object, conditions, component, state);
+    resolve(
+        layout,
+        object,
+        cache.text_style(layout, object, conditions, NORMAL),
+        focused,
+        |component, state| cache.formatted_style(layout, object, conditions, component, state),
+    )
+}
+
+pub(crate) fn resolve(
+    layout: &Layout,
+    object: &LayoutObject,
+    mut text: ResolvedStyle,
+    focused: bool,
+    style: impl Fn(i32, i32) -> ResolvedStyle,
+) -> Styles {
     let (normal, checked) = match focused {
         true => (FOCUS, CHECKED_FOCUS),
         false => (NORMAL, CHECKED),
     };
-    let mut text = cache.text_style(layout, object, conditions, NORMAL);
     text.text_align = Some(1);
     // Text components place labels with left + margin-left (properties
     // 120/108). Resolve em against the label's effective font, including
@@ -116,11 +129,11 @@ pub(super) fn styles(
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Placement {
-    mark: Rect,
-    label: Pos2,
-    label_fits: bool,
-    bounds: Rect,
+pub(crate) struct Placement {
+    pub mark: Rect,
+    pub label: Pos2,
+    pub label_fits: bool,
+    pub bounds: Rect,
 }
 
 /// Items run down the field, then continue in a new column as wide as the
@@ -195,7 +208,10 @@ fn placements(
 
 /// The marker's fill style, border and mark ink. The ink is the icon
 /// color, which defaults to a border color (layout-model.md 6.7, rule 4).
-fn marker_style(styles: &Styles, checked: bool) -> (ResolvedStyle, Stroke, Color32) {
+pub(crate) fn marker(
+    styles: &Styles,
+    checked: bool,
+) -> (ResolvedStyle, f64, om_layout::Color, om_layout::Color) {
     let mut item = styles.item.clone();
     let mut icon = styles.icon.clone();
     if checked {
@@ -214,8 +230,10 @@ fn marker_style(styles: &Styles, checked: bool) -> (ResolvedStyle, Stroke, Color
         .copied()
         .or_else(|| styles.frame.border_color.iter().flatten().next().copied())
         .or(styles.text.color)
-        .map(super::color)
-        .unwrap_or(Color32::BLACK);
+        .unwrap_or(om_layout::Color {
+            alpha: 1.0,
+            ..Default::default()
+        });
     let width = item
         .border_width
         .iter()
@@ -224,18 +242,55 @@ fn marker_style(styles: &Styles, checked: bool) -> (ResolvedStyle, Stroke, Color
         .copied()
         .or_else(|| styles.frame.border_width.iter().flatten().next().copied())
         .filter(|w| w.is_finite() && *w > 0.0)
-        .unwrap_or(1.0) as f32;
-    let ink = icon
-        .icon_color
-        .or(icon.color)
-        .map(super::color)
-        .unwrap_or(border);
-    (item, Stroke::new(width, border), ink)
+        .unwrap_or(1.0);
+    let ink = icon.icon_color.or(icon.color).unwrap_or(border);
+    (item, width, border, ink)
+}
+
+fn marker_style(styles: &Styles, checked: bool) -> (ResolvedStyle, Stroke, Color32) {
+    let (item, width, border, ink) = marker(styles, checked);
+    (
+        item,
+        Stroke::new(width as f32, super::color(border)),
+        super::color(ink),
+    )
+}
+
+impl Styles {
+    pub(crate) fn place(&self, rect: Rect, sizes: &[Vec2], size: Option<f32>) -> Vec<Placement> {
+        placements(
+            rect,
+            sizes,
+            &self.text,
+            size.and_then(|size| self.label_left?.at(size)),
+        )
+    }
+}
+
+/// The same square and cross in Browse and on a scaled Preview page.
+pub(crate) fn draw_checkbox(
+    painter: &egui::Painter,
+    mark: Rect,
+    fill: Option<om_layout::Color>,
+    border: Stroke,
+    ink: Option<Color32>,
+    scale: f32,
+) {
+    if let Some(fill) = fill {
+        painter.rect_filled(mark, 0, super::color(fill));
+    }
+    painter.rect_stroke(mark, 0, border, egui::StrokeKind::Inside);
+    if let Some(ink) = ink {
+        let inner = mark.shrink(scale);
+        let stroke = Stroke::new(0.8 * scale, ink);
+        painter.line_segment([inner.left_top(), inner.right_bottom()], stroke);
+        painter.line_segment([inner.left_bottom(), inner.right_top()], stroke);
+    }
 }
 
 /// Whether `item` is checked: one of the lines of the field's `value`.
 /// Lines that are not items are not drawn.
-fn checked(value: &str, item: &str) -> bool {
+pub(crate) fn checked(value: &str, item: &str) -> bool {
     // An item of several lines (a list with a second field) checks by
     // itself.
     value == item || value.split(['\r', '\n']).any(|line| line == item)
@@ -470,10 +525,10 @@ pub(super) fn show(
     let sizes: Vec<_> = labels.iter().map(|label| label.size()).collect();
     // Use the shaper's effective font size, including its fallback/clamp;
     // the marker's inferred dimensions do not define a CSS em.
-    let label_left = labels
+    let size = labels
         .iter()
         .find_map(|label| label.job.sections.first())
-        .and_then(|section| styles.label_left?.at(section.format.font_id.size));
+        .map(|section| section.format.font_id.size);
     let text_color = styles
         .text
         .color
@@ -484,7 +539,7 @@ pub(super) fn show(
     for (index, ((item, galley), placement)) in items
         .iter()
         .zip(labels)
-        .zip(placements(rect, &sizes, &styles.text, label_left))
+        .zip(styles.place(rect, &sizes, size))
         .enumerate()
     {
         if !placement.bounds.is_positive() {
@@ -503,16 +558,14 @@ pub(super) fn show(
                 painter.circle_filled(mark.center(), (mark.width() / 2.0 - 2.0).max(0.5), ink);
             }
         } else {
-            if let Some(fill) = item_style.background.map(super::color) {
-                painter.rect_filled(mark, 0, fill);
-            }
-            painter.rect_stroke(mark, 0, border, egui::StrokeKind::Inside);
-            if selected {
-                let inner = mark.shrink(1.0);
-                let stroke = Stroke::new(0.8, ink);
-                painter.line_segment([inner.left_top(), inner.right_bottom()], stroke);
-                painter.line_segment([inner.left_bottom(), inner.right_top()], stroke);
-            }
+            draw_checkbox(
+                painter,
+                mark,
+                item_style.background,
+                border,
+                selected.then_some(ink),
+                1.0,
+            );
         }
         if placement.label_fits {
             painter.galley(placement.label, galley, text_color);

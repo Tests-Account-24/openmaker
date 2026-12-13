@@ -307,6 +307,20 @@ pub struct ObjectStyle {
     pub other: Vec<RawField>,
 }
 impl ObjectStyle {
+    /// Rotation stored in the normal state of the object itself, in
+    /// inferred tenths of a degree (layout-model.md 6.5). An absent
+    /// property leaves the object upright. A malformed one has no angle.
+    pub fn local_rotation(&self) -> Option<i32> {
+        match self
+            .local_styles
+            .as_ref()
+            .and_then(|s| s.property(1, 1, ROTATION))
+        {
+            None => Some(0),
+            Some(p) => p.int,
+        }
+    }
+
     /// Whether the object stores a local styling property. FileMaker also
     /// stores rotation here for objects that use the theme's style.
     pub fn has_local_overrides(&self) -> bool {
