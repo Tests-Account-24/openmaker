@@ -2422,13 +2422,22 @@ fn go_to_related_record_starts_from_the_active_row() {
 /// found set. A blank third row must never lead a script to the first task.
 #[test]
 fn follow_the_active_portal_row_to_its_related_item() {
-    let field = om_formula::Expr::Field(om_formula::Field::new(BARE_NOTE_TASKS, NAME, true));
+    let mut names = fixture::calculated_names();
+    names.add_occurrence(BARE_NOTE_TASKS, "Bare note tasks", TABLE);
+    let mut context = om_formula::Context::new(&names);
+    context.occurrence = Some(OCCURRENCE);
+    let item = om_formula::compile(
+        r#"Bare note tasks::Name & "/" & Count ( Notes::Body ) & "/" &
+           Count ( Bare note tasks::Name ) & "/" & List ( Bare note tasks::Name )"#,
+        &context,
+    )
+    .unwrap();
     let mut read = note("$item", "1");
     read.set_calculation(
         1,
         Some(&om_data::Calculation::new(
             None,
-            om_formula::polish::encode(&field),
+            om_formula::polish::encode(&item.expr),
         )),
     );
     let mut steps = vec![fixture::on(86, true)];
@@ -2472,7 +2481,7 @@ fn follow_the_active_portal_row_to_its_related_item() {
     expect(
         &mut app,
         "Follow",
-        "items :101:101:Portals:1:2|Ship:0:0:Tasks:2:2|",
+        "items /2/0/:101:101:Portals:1:2|Ship/2/1/Ship:0:0:Tasks:2:2|",
     );
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Create item");

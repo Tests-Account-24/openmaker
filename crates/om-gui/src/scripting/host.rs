@@ -3848,6 +3848,23 @@ impl CalcHost for WorkerHost<'_> {
         field: u64,
         variables: Option<(&Variables, &Variables)>,
     ) -> Result<Vec<u64>, CalcError> {
+        // The parent supplies the lines. An aggregate beyond the portal
+        // starts at the active line (calc-values.md, intermediate hop).
+        if let Some((portal, row)) = self.calculation_row(occurrence, record) {
+            if let Some(schema) = self
+                .current_schema()
+                .filter(|s| s.path_through_portal(occurrence, portal, related))
+            {
+                let Some(id) = row else { return Ok(Vec::new()) };
+                let mut items = self.related_records(portal, id, related)?;
+                // Starting at the line bypasses the parent's deletion filter.
+                if let Some(table) = schema.table_of(related) {
+                    let open = &self.s.file.window.state.uncommitted;
+                    items.retain(|r| !open.deletes(table.id, *r));
+                }
+                return Ok(items);
+            }
+        }
         if self.s.file.context.local.is_some()
             && record != NO_RECORD
             && !is_begun(record)

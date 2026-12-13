@@ -2358,7 +2358,10 @@ and both Numbers stayed empty. Both items were unchanged on disk after
 the reverts.
 
 [I] The active line selects the current item. The parent determines the
-set of items. [U] Creation of an item through an active line when allowed,
+found set for Go to Related Record. [Count and List](calc-values.md#portal-rows-on-an-intermediate-relationship-hop)
+of item keys use only the active line's items.
+
+[U] Creation of an item through an active line when allowed,
 several items per line, a saved line without an item,
 pending key edits, longer paths, sorted or filtered portals, hosted files,
 unstored calculations on the parent, other navigation options, committed
