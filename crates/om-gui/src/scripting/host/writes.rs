@@ -42,7 +42,7 @@ pub(crate) fn cell_of(field: u64, repetition: u32) -> u64 {
 }
 
 /// Both Set Field steps apply local Date rules immediately. Only the
-/// direct step can request ordered entry and related creation rules.
+/// direct step can request ordered GetField entry and related creation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Assignment {
     SetField,
@@ -251,12 +251,14 @@ impl WorkerHost<'_> {
         if related {
             return self.set_related(field.occurrence, table, cell, text, direct_set_field);
         }
-        let (ordered, force_edit) =
-            if direct_set_field && Some(field.occurrence) == self.s.file.occurrence {
-                self.p().ordered_script_entry(table, cell)
-            } else {
-                (false, false)
-            };
+        let (ordered, force_edit) = if assignment != Assignment::Other
+            && Some(field.occurrence) == self.s.file.occurrence
+        {
+            self.p()
+                .ordered_script_entry(table, cell, assignment == Assignment::SetFieldByName)
+        } else {
+            (false, false)
+        };
         let state = &self.s.file.window.state;
         // A typed or self-related draft value could be read by Set Field
         // before a later script step overwrites it in the current row.
