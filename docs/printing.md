@@ -7,22 +7,26 @@ installed and have an available PDF-capable print queue/filter chain. No native
 hardware dialog, screenshot or CSV conversion is used.
 
 The portable dialog offers the CUPS system/user default destination, destinations
-reported by `lpstat -e`, 1-999 copies, records being browsed or the current record,
-All pages or a contiguous inclusive From/To range, and Cancel. Choices apply to
-this job only: selecting a printer does not change
+reported by `lpstat -e`, 1-999 copies, paper size, orientation, scale,
+records being browsed or the current record, All pages or a contiguous
+inclusive From/To range, and Cancel. Choices apply to this job only.
+Selecting a printer does not change
 CUPS defaults or establish an OpenMaker printer preference for subsequent jobs.
 The default choice lets CUPS resolve its usual `LPDEST`/`PRINTER`/user/system
 default. An explicit selected destination is passed literally with `-d`; if it
 is unavailable the request fails, without falling back to another printer.
 
-Paper/orientation, fixed layout margins, 100% scale, pagination, ordinary report
-refusals and nested calculation page context use the existing shared
-[Page Setup](page-setup.md), [Preview](preview.md) and [vector PDF](portable-pdf.md)
-foundation. Print reuses PDF's report builder; found-set order and the current
-Browse record are retained. [Title and grand-summary sections](report-sections.md)
-use that same plan, including grand-only pages. Print submits the complete PDF
+Print offers the same sheets, unrotated custom dimensions in points,
+orientation and 1% to 1000% scale as [Page Setup](page-setup.md).
+Changing them leaves the file's paper settings, [Preview](preview.md)
+and the stored script unchanged. Print applies the scale once when
+building the [vector PDF](portable-pdf.md), before counting physical
+pages. Layout margins and the usual report checks still apply. Print
+keeps the found-set order and current Browse record.
+[Title and grand-summary sections](report-sections.md) use that same
+plan, including grand-only pages. Print submits the complete PDF
 with an explicit physical-page selection, one page per sheet, explicit
-media/orientation and no scaling. It requests strict IPP attribute
+media/orientation and no further scaling. It requests strict IPP attribute
 fidelity so unsupported job attributes can fail rather than be substituted. Standard paper sizes use CUPS media
 names; other dimensions use CUPS's point-based `Custom.WIDTHxLENGTH` notation and
 require a queue that supports that custom paper. Queue defaults govern finishing
@@ -52,8 +56,9 @@ Discontiguous selections, odd/even pages and numbering offsets remain unsupporte
 
 ## Scripts and ownership
 
-With dialog On opens the portable dialog; Off submits directly with the current
-file's paper settings, default printer, one copy and the step's record choice.
+With dialog On opens the portable dialog. Off submits directly only when
+no native settings need confirmation. The defaults are the current file's
+paper settings, the default printer, one copy and the records being browsed.
 Restore Off ignores stale keys 87/88 and the stored record choice: Print takes
 the records being browsed, as FileMaker Pro 26 opens its Print dialog on them
 for such a step even when it stores Current record (#843; that Pro then prints
@@ -68,23 +73,47 @@ all-pages byte 1, copies 1-999 and a final word of 1. With a macOS ticket
 in this key the final word may also be 0, as observed in stored steps
 ([script-steps.md 11.6](re/script-steps.md)). Its meaning is
 unknown. Restored ranges and other option values return 3. If key 87
-coexists, Page Setup decodes its common page format for this job only.
-It never changes the file's session paper preference.
+coexists, its common page format normally supplies the starting sheet
+for this job.
 
 Either common chunk can stand alone or be followed by one macOS `M_PM`
 ticket and matching `MMod` copies of the common payload (up to two in
 87 and one in 88). OpenMaker checks the ticket's XML declaration prefix
 and closing plist tag only. It never interprets the driver data or sends
-it to a printer. With such a ticket, Print requires the dialog and
-explicit agreement to use the selected printer's defaults for settings
-OpenMaker cannot restore. The portable choices still apply. Until the
-user agrees, both the Print button and Return are disabled. Return on
-the checkbox changes the choice without submitting the job. With dialog
-Off the step returns 3. This fallback is an OpenMaker choice. Native
-handling of these tickets remains unmeasured.
+it to a printer.
 
-Saved printer names (`PrNm`), `M_PD`, conflicting mirrors, unknown or
-extra chunks, truncated streams and records over 1 MiB return 3.
+Key 88 also accepts `Comm`, `PrNm`, `M_PM`, `M_PD` in that order, with
+at most one matching `MMod`. The name must have one of the two header
+prefixes in [11.6](re/script-steps.md), an exact character count and
+nonblank UTF-32BE text without control characters. The descriptor must
+match the observed 56-byte PostScript descriptor exactly. OpenMaker
+neither displays the saved name nor uses it to select a destination.
+
+When replacing a named printer, Print starts with the last Page Setup
+or Print Setup accepted in this session. Before either, it uses the
+file's stored setup if readable, otherwise the script's paper. If the script restores
+different paper settings, **Page Setup** and **Script paper** let the
+user return to either set of values before printing. The sheet size
+follows two named settings observed in FileMaker Pro 26.1.1 for macOS
+([script-steps.md 11.6](re/script-steps.md#116-print-setup-42-print-43-87-88-o-4646-re-encode)).
+Using the file's stored setup before an explicit choice, and starting
+with the setup's orientation and scale, are OpenMaker's choices.
+One of the two settings printed portrait in Pro after a landscape
+setup ([#1361](https://github.com/OpenMaker-Dev/openmaker/issues/1361)).
+
+All these macOS tickets require the dialog and explicit agreement to
+use printer defaults for unsupported settings. With a saved name, the
+checkbox also asks to replace the saved printer with the destination
+shown for this job. The user must then activate Print. The portable
+paper, copies, page and record choices still apply. Return on a focused
+control operates that control alone. With no control focused, Return
+activates the default button except when replacing a printer. This
+fallback is an OpenMaker choice. Native printer selection and finishing
+remain unmeasured.
+
+With dialog Off, macOS tickets return 3 before printer discovery or
+record commit. Other name or descriptor forms, conflicting mirrors,
+unknown or extra chunks, truncated streams and records over 1 MiB return 3.
 Print preserves the script bytes. Only Script Workspace edits the
 records choice in `M_PM`'s `printStyleSetting` (script-steps.md,
 Implementation notes). Print Setup (42) controls the shared portable
@@ -121,8 +150,9 @@ one range override; finishing defaults remain in effect.
 Success means CUPS accepted submission, not that hardware printed the pages.
 Cancel in this dialog stops before submission; manage already queued jobs in the
 OS print queue. This slice does not track hardware completion or cancel a job
-already accepted by the spooler. Native dialogs, driver output, printable-area
-acceptance and physical/native FileMaker parity remain unmeasured. No real
+already accepted by the spooler. The macOS comparison used PDF > Save
+as PDF in the Print sheet. Driver output, printable-area acceptance
+and physical printing remain unmeasured. No real
 printer job or hardware dialog is used in automated validation: the dispatcher
 is injected in the Print regressions, and unit-test builds also default to a
 recording fake.
