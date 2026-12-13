@@ -2005,6 +2005,28 @@ The exact pivot, rotation of the frame's decorations, the effect of
 2700 on Text and precedence over a nonzero object rotation remain
 unmeasured.
 
+**Font stretch (66).** [O] In four disposable local copies, FileMaker Pro
+26.1.1 on macOS saved PDFs of an upright Optima label (50 pt in a 241 by
+63 pt frame) and edit box (24 pt in 295 by 63 pt). The copies differed
+only in the stored weight (65) and stretch (66) properties edited offline
+on component 1, state 1. Both objects gave the same scale and paint
+operators. The text origins stayed at (119, 65) pt for the label and
+(120, 97) pt for the field, measured from the page's upper left to the
+start of each baseline
+([measurements](https://github.com/OpenMaker-Dev/openmaker/issues/1391)).
+
+| 66 | 65 | Face | Horizontal scale | Paint |
+|---|---|---|---|---|
+| absent | 1 | Optima-Regular | 100% | fill |
+| absent | 2 | Optima-Bold | 100% | fill |
+| 6 | 1 | Optima-Regular | 90% | fill |
+| 6 | 2 | Optima-Regular | 90% | fill and stroke, 0.5 pt |
+
+At four pixels per point, setting 66 to 6 moved the field's rightmost
+ink from x 397.5 to 369.5 pt at weight 1 and from 401 to 370 pt at weight
+2. [I] Preview and Print use the same scale. [U] Other stretch values,
+weights, faces, italic text, mixed runs and the effect on line breaks.
+
 **Text margins, insets and a placed field's height.** An edit box's text
 component (61, component 3) can space its text with margins (105-108) or
 with insets (117-120, with position 121 absolute).

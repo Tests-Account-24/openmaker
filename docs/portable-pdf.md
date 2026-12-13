@@ -229,8 +229,9 @@ stay the same within a displayed paragraph. Size, color,
 other faces and paragraph style must stay the same. A run without a bold
 override inherits the object's weight. A conditional weight overrides all
 runs. Preview, Print and PDF measure and wrap each paragraph in its own
-face. A change within a displayed paragraph or a case transform with
-mixed weights returns error 3.
+face. A change within a displayed paragraph, a case transform with
+mixed weights or mixed weights in condensed Optima (one stroke applies
+to the whole object) returns error 3.
 
 A merge field takes the opening delimiter's character style. For a
 single field filling the object this also allows different sizes or
@@ -581,7 +582,7 @@ file in the PDF:
   That other lines wrap and cut where Pro's do is inferred from those
   measurements. The starters' text is "arial,sans-serif" or "Arial" (405
   objects, 11 of them bold).
-- For upright Optima, OpenMaker uses **Liberation Sans** Regular or Bold.
+- For upright Optima at its normal width, OpenMaker uses **Liberation Sans** Regular or Bold.
   At 9 pt, the caption measured in [layout-model.md 6.5](re/layout-model.md#65-properties)
   takes 48.519 pt in Optima, 49.531 pt in Liberation Sans and 54.053 pt
   in Inter. The first two fit the inferred 50 pt width. This substitution is
@@ -589,6 +590,21 @@ file in the PDF:
   Pro's, so a line may break earlier or later. If Liberation Sans lacks
   a glyph, the whole value stays in Inter. Rows in a column can therefore
   use different faces.
+- For upright text with Optima as the first family and font stretch 6
+  (property 66), OpenMaker chooses **Liberation Sans Regular** at 90% of
+  its normal width. If it lacks a glyph, the whole text uses Inter
+  Regular at the same scale. Bold adds a 0.5 pt stroke. Wrapping,
+  alignment, clipping and sliding use the narrower widths. Only the
+  horizontal measurements scale. The chosen font sets the ascent and
+  line pitch, so switching from Inter can move the baseline and
+  change the space between lines even at the same point size.
+  [FileMaker Pro's PDFs](re/layout-model.md#65-properties) used that
+  scale and stroke with Optima-Regular in one label and one edit box.
+  Pro kept both baselines fixed when the stretch changed.
+  Substitute glyph widths can still make a line break earlier or later.
+  Other weights than 1 and 2, style overrides, Preview and physical
+  printing are inferred. [Other stretch values and families](https://github.com/OpenMaker-Dev/openmaker/issues/1395)
+  retain their ordinary width, as does [Browse and Layout text](https://github.com/OpenMaker-Dev/openmaker/issues/1396).
 - Other upright text, including text with no stored family (24 starter objects),
   prints in **Inter**, Regular or SemiBold, as before.
 

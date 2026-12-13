@@ -9,11 +9,15 @@ field placeholders do not print. Layout orientation, the printer's margins
 (see [list pages](#starter-list-pages-compared-with-filemaker)), root stacking,
 text wrapping, field calculations, merge fields and display formatting use the
 shared report preparation contract. Preview uses the same
-[report fonts](portable-pdf.md#report-fonts) as Print. Arial, Helvetica and
+[report fonts](portable-pdf.md#report-fonts) and advances as the PDF.
+Arial, Helvetica and
 Optima use Liberation Sans, including italic and bold italic. Upright
 Optima text missing a glyph in Liberation Sans and other upright families
-use Inter. Unsupported italic text refuses Preview. A dotted outline marks the
-printable margins.
+use Inter. Unsupported italic text refuses Preview.
+For upright Optima with stretch 6, it narrows each glyph to 90% and
+approximates the bold stroke with offset copies. It omits the stroke
+on translucent text to preserve its opacity. A dotted outline marks
+the printable margins.
 
 The toolbar's page number, slider and Previous/Next buttons, Records > Go to
 Record > First/Previous/Next/Last, keyboard navigation, and script Go to
