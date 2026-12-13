@@ -1382,7 +1382,7 @@ behavior, other initial rows, hosted files and Revert with a dialog
 are inferred. An unchanged record keeps focus on a field outside a
 portal or a portal object with no active row. FileMaker's behavior in
 those cases is unmeasured. A [later script](https://github.com/OpenMaker-Dev/openmaker/issues/1508)
-can still start on an earlier row.
+can still start on a row the previous script left before its last move.
 
 Limits:
 

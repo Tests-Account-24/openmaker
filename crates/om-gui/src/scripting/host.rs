@@ -5004,7 +5004,12 @@ impl Records for WorkerHost<'_> {
             // Revert still exits an active portal row. Otherwise Go to
             // Field re-enters that row instead of the first (13.24).
             let state = &self.s.file.window.state;
-            if state.mode == Mode::Browse && state.portal.is_some_and(|row| row.row > 0) {
+            // A script can start with a remembered row while the user
+            // is already in a field of the layout's own record.
+            if state.mode == Mode::Browse
+                && state.focus.is_none()
+                && state.portal.is_some_and(|row| row.row > 0)
+            {
                 return self.leave_objects();
             }
             return Ok(());
