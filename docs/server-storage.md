@@ -369,11 +369,12 @@ changes and why, which file on disk it last read or saved) it offers
 itself ("The engine's state of a file", below). `export` is built
 ("Exports", below): it copies the file on disk where that holds the
 version and walks a view otherwise, and backup schedules and the
-desktop's Save a Copy as make their copies with it. The operations read
-and write through their transaction ("The operations' transaction",
-below), but for op73's field work and the deferred work a file is opened
-with, which still hold the store; "Moving the other readers" below lists
-them and what they need. The server runs one engine for all
+desktop's Save a Copy as make their copies with it. Every operation
+reads and writes through its transaction alone ("The operations'
+transaction", below); op73's field work and the deferred work a file is
+opened with were the last to move
+([#808](https://github.com/OpenMaker-Dev/openmaker/issues/808); "Moving
+the other readers", item 5). The server runs one engine for all
 its files, chosen when it starts (`--engine`, section 11): the file
 engine, or the store engine, which hosts each file read-only from a tree
 in its store folder, imported from the `.fmp12` when the server starts
@@ -1391,8 +1392,9 @@ are carried to the next version with it, and the derived state the
 journal keeps from before the change's first change of it
 (`Journal::schema_from`) puts them back on a roll-back. They are
 forgotten by what can make them wrong: every mark by a write the derived
-state reads and by op73's field work (where the store's generation used
-to empty them); a table's, a field's or an index's by a write at, above
+state reads and by op73's field work that changed the file
+(`Transaction::forget_marks`, with the generation, as the store's own
+work always forgot them); a table's, a field's or an index's by a write at, above
 or below its records, its record list or its index postings
 (`Store::forget_verified`; "The operations' transaction", below); an
 index's when a save that failed took the index out
@@ -1469,12 +1471,13 @@ tree holds the new definitions and the stored values the old ones gave,
 and only the basis says what those were: the deferred list `[T, 03, 01,
 fd]` names a formula change (`0x40`) but not the old formula, kind or type
 that op73 compares with (`recalc::changed_fields`,
-`recalc::retyped_to_container`, and `Store::deferred_work`'s check of a
+`recalc::retyped_to_container`, and `engine::field_work`'s check of a
 value removal against the old storage), and a new stored calculation is
 named by nothing. So the bases are kept by version as state of their own
 (`Store::bases`), changed only by writes of them, as the tree is by its
 writes: op73 and the deferred work set a table's when they finish its
-work (`Store::set_basis_in`, still on the store), Create Field adds a
+work (`Transaction::set_basis`, after the values they drop and before
+the calculations they recompute), Create Field adds a
 new field's (op240, `Transaction::add_field_basis` through
 `Transaction::set_basis`), and a write of a table's own node `[T]`, its
 delete or an upload that replaces it whole, forgets the table's basis
@@ -1489,7 +1492,7 @@ keeps the bases from before the change's first write of them, so a
 roll-back puts them back; a write that sets a basis to what it is
 changes nothing. They are taken from the file when it is loaded, except
 for a table with deferred field work, which gets none and has every
-stored calculation recomputed (`Store::recover`).
+stored calculation recomputed (`engine::field_work::recover`).
 So an `UpdateTable` replays to the same result from the same bases, and
 the file engine, which keeps them in memory only, loses them when it
 stops between op13 and op73: deferred work names a formula change, which
@@ -2079,6 +2082,58 @@ state, the bases of stored calculations (`Transaction::set_basis`; "The
 basis of stored calculations", above), which the store engine's entry has
 to carry as well.
 
+Three more things the transaction offers, for op73's field work and the
+deferred work a file is opened with (`engine::field_work`), each what the
+store's own work did beside its writes:
+
+- **A loan** (`Transaction::lend`): a subtree lent, whole and read-only,
+  to what cannot borrow the transaction (the calculations' container
+  reader, which the evaluator holds as `'static`) for a stretch in which
+  the operation writes elsewhere, and taken back when the stretch ends or
+  unwinds. op73's recalculation reads its table's library this way while
+  it rewrites the table's records: every calculation of the
+  recalculation reads the library as it stood before any of the
+  recalculation's own stores, which come after every record was
+  recomputed. The file engine moves the node out of its tree, uncopied,
+  and puts it back where it was, as the store's work always lent its
+  library; nothing of it is a change or goes into the journal. The
+  checking transaction takes the same node out of its tree for the loan.
+  While it lasts nothing writes or reads at or beneath the lent path
+  through the transaction (a debug build panics if anything does). The
+  store engine will give an owned, read-only view of the subtree as the
+  transaction holds it at the loan: the version's pages with the
+  transaction's earlier writes beneath the path laid over (op73 releases
+  container data before its recalculation lends the library), frozen for
+  the loan. A read of it that fails there is noted by the loan and
+  answered as a member the library does not hold, and the operation then
+  counts it as a read that failed, which takes its change back ("Moving
+  the other readers", item 5). A loan ends with the closure that holds
+  it, so it cannot outlive the operation, and loans do not nest.
+- **A savepoint** (`Transaction::savepoint`): writes that a refusal takes
+  back to where they began while the rest of the change stands. op73
+  stores each record's recomputed container data from one, so that a
+  refusal of the library's leaves that record's container values as they
+  were and the work goes on. It is the store's nesting of journals, which
+  its work always used for it: the writes go into a journal begun at the
+  savepoint, which `Store::roll_back` takes back or the change's journal
+  takes in (`Journal::absorb`), a node written before the savepoint and
+  again after it kept by both. `Transaction::past_first_write` counts the
+  writes made before the savepoint. The checking transaction checks a
+  change taken back to a savepoint as it checks a roll-back: the tree and
+  the bases must be those at the savepoint. In the store engine's entry
+  the writes taken back are not there.
+- **The file counted as changed** (`Transaction::count_as_changed`), and
+  **every mark and kept count forgotten** (`Transaction::forget_marks`):
+  op73 that changed the file always counted it as changed since its save,
+  whether or not a write changed the tree (an index it could not build in
+  its language, values it found nothing to remove from), so its save
+  writes the file and a save that fails answers that it was not stored;
+  and it forgot every verified-index mark and kept count of the file and
+  advanced the generation, so the accounts are decoded again. Both are
+  kept in the journal; the store engine has no unsaved count (its change
+  is the entry, empty or not) and keeps the marks as each server's own
+  cache.
+
 What the transaction answers about its own writes is the contract every
 engine's transaction keeps: every read gives the tree as written so far;
 a write that leaves the tree as it was (the same node put where it is, a
@@ -2086,10 +2141,9 @@ missing node removed) is no change, with nothing to store or take back;
 `Transaction::derived` is the state of the tree as written, its catalog
 and its accounts both; `changed_since` is true for a path at, above or
 below one the transaction changed, a parent a put created or turned into
-a list included (so for that parent's other children too), and for every
-path once a store helper ran (it may be true where nothing changed, never
-false where something did); and the transaction's version stays the one
-the operation started on.
+a list included (so for that parent's other children too) (it may be
+true where nothing changed, never false where something did); and the
+transaction's version stays the one the operation started on.
 
 In the file engine each write is applied to the store's tree at once,
 under the commit's journal (`Store::write_in`), so a failed operation or
@@ -2110,14 +2164,16 @@ node where it is: beneath a value, or a node the writer cannot write) is
 refused and changes nothing; an operation logs it as before, or, where its
 own checks leave no refusal to expect (op87, op88, op240), fails its
 commit with it (`Transaction::refuse`). Two kinds of write are not
-checked so, each made as the commit always made it, in place, its
-questions asked before: a commit's upkeep of its records, record lists,
-index entries and counts (`Transaction::upkeep`), whose questions are
-asked of the tree as it stands before each record is written; and a
-server script's commit's change to a container library, beneath whatever
-the library holds, asking only the library's own rules
-(`Transaction::replace_unchecked`; both in "Moving the other readers",
-item 5). Whether a write reaches the
+checked so, each made as the operation always made it, in place, its
+questions asked before: the writes of the upkeep scope
+(`Transaction::upkeep`), which a commit's upkeep of its records, record
+lists, index entries and counts opens, its questions asked of the tree as
+it stands before each record is written, and op73's field work and the
+deferred work at opening, every write of theirs, their questions asked
+where the store's own work asked them; and a server script's commit's
+change to a container library, beneath whatever the library holds,
+asking only the library's own rules (`Transaction::replace_unchecked`;
+all in "Moving the other readers", item 5). Whether a write reaches the
 derived state is decided by its path (`store::feeds_derived`): everything
 outside the tables and the file's container library `[1f]` does, and in a
 table its root and its field catalog `[T, 03]` do, but for a field's next
@@ -2139,16 +2195,20 @@ F, 00]` or word `[T, 01, F, 01]`, that index's. The agreement check reads
 the postings and the records alone, so a field's counts `[T, 01, F, 10]`
 and `[T, 01, F, 11]` touch no mark, nor does a serial value, a library
 member or the rest of a table; the kept counts ("The kept counts",
-above) are forgotten with the marks. A commit's own upkeep of its
-records, their record list and their indexes writes in a scope of its
-own (`Transaction::upkeep`, `engine::records`), whose writes forget no
-mark and no count: inside it the upkeep answers for them, keeping the
-mark of an index it kept current entry by entry and saying the others
-itself (`Transaction::mark_index`: a value the rules key to nothing marks
-its index as disagreeing, and an index marked so stays so, swept rather
-than kept), and keeping the counts it knows (`Transaction::keep_counts`).
-Only a commit's record writes open it; an upload into an index or a
-record does not keep them. Every write that changed the tree counts it
+above) are forgotten with the marks. Two kinds of operation write in a
+scope of their own (`Transaction::upkeep`), whose writes forget no mark
+and no count by their paths: inside it the operation answers for them. A
+commit's upkeep of its records, their record list and their indexes
+(`engine::records`) keeps the mark of an index it kept current entry by
+entry and says the others itself (`Transaction::mark_index`: a value the
+rules key to nothing marks its index as disagreeing, and an index marked
+so stays so, swept rather than kept), and keeps the counts it knows
+(`Transaction::keep_counts`). op73's field work and the deferred work at
+opening (`engine::field_work`) keep none: when they changed anything they
+forget every mark and count of the file at their end
+(`Transaction::forget_marks`), as the store's own work always did, and
+nothing they do in between reads a mark or a count. An upload into an
+index or a record does not open the scope. Every write that changed the tree counts it
 as changed since its save, and a record a commit writes counts as a
 change even when it is the record there (`Transaction::replace_counted`):
 the commit is saved, and a save that fails answers that it was not
@@ -2242,16 +2302,11 @@ bases must be those the operation started with, and the marks and the
 counts exactly those it started with, less those of the indexes the
 failed save took out, which the store lists for it
 (`Store::dropped_indexes`, debug builds; `Settled::after_roll_back`). The server's,
-`om-author`'s and `om-gui`'s tests run with it. An operation not moved at
-all (op73, the deferred work) has its tree writes
-left unchecked, since it changes the tree through the store's helpers
-alone, and only its bases and marks checked. In one that moved and calls
-a store helper (none does now), the helper changes the tree without
-saying what; the check does not see the helper's own run, and nothing
-else: when the helper starts, the tree must be what the writes made of
-it, since the start or since the last helper returned
-(`Check::before_store`), and when it returns the check takes the tree as
-it left it (`Check::after_store`). It found
+`om-author`'s and `om-gui`'s tests run with it, every operation's writes
+checked: no operation changes the tree through the store's helpers any
+more. A loan (`Transaction::lend`) takes the lent node out of the check's
+tree too, and a savepoint taken back must leave the tree and the bases
+as they were there (`Check::taken_back`). It found
 one write that bypassed the derived state while the operations moved:
 op13's upload to `[T, 03, 01, fd]` created the missing `[T, 03, 01]`,
 which the calculation catalogs read, without reading the schema again.
@@ -2264,12 +2319,12 @@ without harm; a mark between writes (one a commit consumed while wrong
 and forgot before the end, or one wrong in the middle of an operation and
 true again by its end), since it checks marks at the end, after the save
 and after a roll-back only; the derived state between writes, which it compares only at the end, and not at all when the
-catalog does not decode; what a store helper changed; and whatever the
+catalog does not decode; and whatever the
 test suite does not run.
 
-**Moving the other readers.** The readers below, but those marked moved,
-still hold the store (`Hosted::read_store`, or the transaction's
-delegates to the store's helpers inside `run`). Each is listed
+**Moving the other readers.** The readers below are all moved: none holds
+the store (`Hosted::read_store`) or reaches the store's helpers from inside
+`run` any more. Each is listed
 with the `Store` helpers it reads through, what it reads (one node, a
 list a node's children make, or a subtree whole), and what it needs that
 views and derived state do not give yet. No connection handler is among
@@ -2372,24 +2427,95 @@ first, each with the test view's runs of its tests:
    and answers with, as it does without the read.
    That is OpenMaker's own rule: FileMaker has no such failure to compare
    (`engine::tests::a_read_that_fails_refuses_the_commit_and_changes_nothing`
-   fails each read of a commit in turn). Still on the store, through the
-   transaction's delegates to the store's helpers
-   (`Transaction::update_table`, `Transaction::recover`), whose tree
-   writes the checking transaction does not check:
-   - op73's field work and the deferred work a file is opened with
-     (`Store::update_table`, `Store::recover`): every record of a table,
-     listed with each record whole, the bases of stored calculations (by
-     version now, "The basis of stored calculations", above), and the
-     indexes it drops and builds whole (writes the transaction can say,
-     as `StoreIndexes` shows; container data it stores and releases goes
-     through the library's rules). Needs: its recalculation over a
-     listing of the records with each changed record written through the
-     transaction, and the container data it reads through a view rather
-     than the library node whole
-     ([#808](https://github.com/OpenMaker-Dev/openmaker/issues/808)). The
-     read-only hold for work it cannot do is its outcome now, decided from
-     the version before anything changes, which the engine applies ("The
-     engine's state of a file", above).
+   fails each read of a commit in turn).
+
+   op73's field work and the deferred work a file is opened with
+   (`engine::field_work`, [#808](https://github.com/OpenMaker-Dev/openmaker/issues/808))
+   moved last. They read the work list `[T, 03, 01, fd]` whole (it holds
+   one entry per field the change named, as op13 uploaded it), the bases
+   (`Transaction::basis`) and each field's formula for the basis the work
+   leaves (`recalc::field_basis`), the table's global values `[T, 08]`
+   whole, the catalogs a calculation reads (`[3]`, `[16]`, `[T, 03]`,
+   `derived::with_calc_inputs`), the heads of the field definitions and of
+   their indexes, and the records in pages of 512 of a listing of `[T, 05]`
+   (`View::subtrees_page`; FileMaker Server's own walk commits every 512
+   records, schema-path.md 7.2), each record whole and each that changes
+   written whole, in passes as the store's work made them (values of a
+   deleted or retyped field dropped, values converted to dates or
+   timestamps, stored calculations recomputed), each pass seeing what the
+   passes before it wrote. A container library is read by member, by key:
+   its reference counts for a release (`library::reference_count_at`), a
+   member a recomputed value names, of any table's library, by its key and
+   its MD5, and the library's own rules over it (`library::refusal`,
+   `plan`, `store_changes`, `adjust_changes`). An index is built from the
+   records (`derived::index_entries`, as a find's on demand), whole in
+   memory, and written whole with its counts. Every write is made in the
+   upkeep scope, in place as the store's work made it, asking only the
+   questions it asked, where it asked them, of the tree as it stood then:
+   none before the work list's removal, a global's or a record's values
+   dropped or converted, an index dropped, or a recomputed value (but
+   whether the record holds a value of its own, which is passed over);
+   the library's own question before each release, each store of a
+   recomputed value's data and each count it adjusts (a release refused is
+   logged and not made; a store or count refused takes that record's
+   stores back to their savepoint and the record keeps its container
+   values, logged); and before an index is written, with the field's old
+   index removed, whether its counts leaf and then its node can go beneath
+   the field's node (`put_refusals`, read through the transaction), a
+   refusal logged and nothing written. A record whose modification count
+   is the largest a serial key holds keeps its values, as before. The
+   calculations read their table's library lent to them for the whole of
+   the recomputation (`Transaction::lend`), as it stands before any of the
+   recomputation's stores: a calculation reads a member by its key,
+   whatever text named it (a container cell, a global, a text value in a
+   reference's form, text a formula built), and the results are stored
+   after every record was recomputed, record by record in record order,
+   each from a savepoint, so that what a later record's calculation reads
+   does not depend on an earlier record's results. The environment is
+   drawn as the store's work drew it: one record environment for a
+   conversion, one for a recomputation (none for a table without its
+   records node) or one per record for `Get ( UUID )`, and the unique ids
+   of new members in record order; the log lines that say what changed are
+   written once the change is stored, in the same order. When the work
+   changed the file, it counts the file as changed and forgets every mark
+   and kept count of the file (`Transaction::count_as_changed`,
+   `Transaction::forget_marks`). Compared with the store's helpers: the
+   seeded field-work oracle (`engine::tests::field_work_oracle`) over
+   20,000 seeds on `main` and on the change, and every op73 and deferred
+   work of the suites of `om-server`, `om-author` and `om-gui` run again
+   with the store's helpers on a copy and compared at the end of the
+   operation (docs/performance/field-work-on-the-transaction.md).
+
+   A read that fails (the store engine's; the file engine's never fail)
+   ends the work. Before its first write (`Transaction::past_first_write`,
+   which counts the writes before a savepoint the read failed in), nothing
+   changed: op73 answers the client with its refusal (the reply's error
+   text says a read failed, and that nothing changed and the work stays
+   pending), logged as a warning, and the deferred work at opening is kept
+   and the file held read-only, as work that cannot be done is, logged.
+   After it, the change is refused (`Transaction::refuse`), and the save
+   step takes back a refused field work whatever its reply
+   (`FileEngine::submit`): op73 answers with the save's "not stored" (the
+   storage error a failed save answers, its text naming the read), and the
+   deferred work leaves the file held read-only, as when its save fails,
+   the failure logged and alerted. A change refused part way is never
+   kept. A read of the library lent to the calculations that fails (the
+   store engine's) counts as such a read, after the first write. That is
+   OpenMaker's own rule (`engine::tests::a_read_that_fails_ends_field_work_and_changes_nothing`
+   fails each read of an op73 and of the deferred work in turn).
+
+   What the store engine will need of this: no step holds a table's
+   records or its library whole, but three things are held in memory
+   whole, as they were before: an index built for the work (about 730 MB
+   at 1,000,000 records of distinct keys), the container results of every
+   record until the walk ends (within the 256 MB budget of
+   `recalc::CONTAINER_BUDGET`; bounding them otherwise would change which
+   references a release sees), and the count of each member named, for the
+   releases ([#1525](https://github.com/OpenMaker-Dev/openmaker/issues/1525)).
+   An op73 that recomputes a calculation on every record of a table writes
+   every record, so its entry is as large as the table; FileMaker Server's
+   own walk commits every 512 records. The store engine will need entries
+   that large or the walk split into groups.
 
 For finds, what `om-query` still asks whole (see "Views") moves with the
 store engine: a measure of a subtree for UploadMultiple's work without
@@ -2503,7 +2629,7 @@ save's outcome ("Failed saves", below):
   that is left as it was. A failed save takes the work back: the file is
   served as its disk holds it, the work list there and the stored values
   as stored, read-only, as when the work cannot be done
-  (`Store::recover`), and the failure is logged and alerted. Hosting the
+  (`engine::field_work::recover`), and the failure is logged and alerted. Hosting the
   file again tries again. Where the work stands is one state, under a
   mutex of its own: due, begun, or ended with an outcome (saved, nothing
   to do, taken back, or unknown). Checking it and doing the work are one
@@ -2737,12 +2863,14 @@ change of the tree sets it, and a save that renamed its new copy over the
 file clears it, its folder flush confirmed or not. A roll-back of a change
 whose save was not written puts back what it was before the change: the
 change is taken back exactly, each node and record as it was kept, and
-every change of the operation is in its journal (deferred work's journal
-of each record it recomputes is taken back with it when the work is left
-by a panic, `Store::guarded`, and absorbed into it otherwise). A run left
+every change of the operation is in its journal (the journal of each
+record's container stores that op73 begins at a savepoint is taken back
+with it when the work is left by a panic, and absorbed into it
+otherwise, `Transaction::savepoint`). A run left
 by an unwind is taken back the same way but leaves the record set,
 whatever it was (`Store::roll_back_unwound`, in every unwind handler: the
-engine's, `Transaction::guarded`, `Store::guarded`): a panic can leave
+engine's, `Transaction::guarded`, `Transaction::savepoint`,
+`Store::guarded`): a panic can leave
 what no journal holds, so memory is no longer known to equal the disk;
 the next save writes the tree, and an export walks it. A member-key draft
 whose keys a write already passed changes nothing and sets nothing.
@@ -3625,7 +3753,7 @@ use a group, and what is marked *not built* below, are not.
 FileMaker Server commits such a walk every 512 records under an exclusive
 lock (schema-path.md 7.2), so a crash can leave a table partly converted
 with its deferred list still present. OpenMaker shows the change at once.
-The file engine already does, since `Store::update_table` runs under the
+The file engine already does, since op73 runs under the
 write lock, and an export or backup taken from a view then never holds a
 half-converted table.
 
@@ -5839,7 +5967,7 @@ for the file engine.
   with the old records and the deferred list, as the protocol leaves the
   file then. SQL refuses such a table (section 10). An export taken then
   holds the deferred list; OpenMaker finishes that work when it hosts the
-  file (`Store::recover`), and what FileMaker does on opening such a file
+  file (`engine::field_work::recover`), and what FileMaker does on opening such a file
   is unmeasured.
 - **Identity of catalog members.** Deploys match objects by kind and id
   against a base (section 9). Whether a member carries an id of its own
