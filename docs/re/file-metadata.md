@@ -636,10 +636,16 @@ From a record of occurrence X to occurrence Y over relationship R:
    right occurrence the predicates read `Y.left op X.right`. The stored
    left field always belongs to the left occurrence.
    [O] In a separate [two-key trial](auto-entry.md#calculations-over-related-fields)
-   a second equality to a related global Text field with a constant
-   (`0x00010004`) did not restrict the results, even with its local key
-   empty. With an indexed Text target the second equality did restrict
-   them. On either side a single line of a Text field could match.
+   the first equality joined ordinary Text fields. The second joined
+   an indexed stored Text calculation to a global Text field with a
+   constant (`0x00010004`). Reading the related Number gave the same
+   result for all three initial globals, even when the calculation
+   returned empty. With an indexed Text target the second equality
+   did restrict the results. On either side a single line could match.
+   [I] The first equality alone selects records for the global case
+   ([#1438](https://github.com/OpenMaker-Dev/openmaker/issues/1438)).
+   [U] The reverse direction, a global alone, other global options,
+   changing the global in an open file, sorted and indirect joins.
    [I] For Text equality compare nonempty lines separated by CR, LF,
    U+2028 or U+2029. A shared line suffices. The related record keeps
    its place in the order below even when several lines match.

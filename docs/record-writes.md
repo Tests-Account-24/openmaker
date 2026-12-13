@@ -2353,9 +2353,9 @@ application creation plan.
   calculations producing the second key and the first match among
   duplicates are inferred. Only saved values were compared.
   Hosted and routed writes, Server and Go still refuse this rule.
-  An ordinary relationship scan still compares both keys and can miss
-  the record that supplied the saved Number
-  ([#1438](https://github.com/OpenMaker-Dev/openmaker/issues/1438)).
+  [Ordinary client reads](desktop-client.md#browse-mode) also use the first
+  equality alone for the measured relationship. The write planner
+  still checks both stored predicates for each calculation.
 - **In a related file** (#1139). For a table of the opened file, the
   related files read by its stored calculations, auto-entered and
   validation calculations, looked-up values and validation value lists
