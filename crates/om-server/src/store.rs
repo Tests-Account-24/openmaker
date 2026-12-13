@@ -38,7 +38,7 @@ use crate::anchored::{FileAt, FileId, Folder};
 use crate::derived::{self, cell_text, Counts, Derived, Marks};
 use crate::engine::{OnDisk, Source, TreeView, Version, Waiting};
 use crate::filelock::FileLock;
-use crate::library::{self, BinaryData, Stored, LIBRARY};
+use crate::library::{self, LIBRARY};
 use crate::modcount;
 use crate::recalc::{self, TableBasis};
 
@@ -2247,20 +2247,6 @@ impl Store {
             .expect("the file engine's tree never fails a read")
     }
 
-    /// The cells holding repetitions 2 to 255 of `field`, in a record of
-    /// `table` or among its global values: `field` followed by the byte n
-    /// (calc-values.md, "Repetitions in records"), but none that is
-    /// another field's own key, in the catalog or in `others` (fields the
-    /// same work names, which may be gone from the catalog).
-    pub(crate) fn repetition_cells(
-        &self,
-        table: &[u8],
-        field: &[u8],
-        others: &BTreeSet<Vec<u8>>,
-    ) -> BTreeSet<Vec<u8>> {
-        self.derived.repetition_cells(table, field, others)
-    }
-
     /// Note the device and inode of the file on disk the store was read
     /// from ([`anchored::file_identity`](crate::anchored::file_identity)).
     pub fn set_file(&mut self, file: Option<FileId>) {
@@ -2504,6 +2490,7 @@ impl Store {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::library::{BinaryData, Stored};
 
     /// The #137 fixture's `limited` set (FileMaker Pro 26.0.3, out of git):
     /// Contacts' edit limited by `First Name = "Allowed"`, stored at
@@ -2868,11 +2855,14 @@ pub(crate) mod tests {
     fn repetitions_leave_other_fields_cells() {
         let store = store_of(OwnedNode::default());
         let others: BTreeSet<Vec<u8>> = [vec![1], vec![1, 2]].into();
-        let cells = store.repetition_cells(&[0x80, 0x02], &[1], &others);
+        let cells = store
+            .derived()
+            .repetition_cells(&[0x80, 0x02], &[1], &others);
         assert_eq!(cells.len(), 253);
         assert!(cells.contains(&vec![1, 3]) && !cells.contains(&vec![1, 2]));
         assert_eq!(
             store
+                .derived()
                 .repetition_cells(&[0x80, 0x02], &[1], &BTreeSet::new())
                 .len(),
             254

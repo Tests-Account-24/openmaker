@@ -257,6 +257,7 @@ impl Reads for At<'_> {
 /// parents, as `OwnedNode::put`), or, with `None`, the node there removed.
 pub(crate) type Change = (Vec<Vec<u8>>, Option<OwnedNode>);
 
+#[cfg(test)]
 /// `changes` made to `library` in place.
 fn apply(library: &mut OwnedNode, changes: Vec<Change>) {
     for (path, node) in changes {
@@ -270,6 +271,7 @@ fn apply(library: &mut OwnedNode, changes: Vec<Change>) {
     }
 }
 
+#[cfg(test)]
 /// A library in memory never fails a read.
 fn read<T>(read: Result<T, ReadError>) -> T {
     read.expect("a library in memory never fails a read")
@@ -295,6 +297,7 @@ pub enum StorePlan {
     New,
 }
 
+#[cfg(test)]
 /// What a [`store`] of data with `md5` into `library` (`None`: there is no
 /// library yet) does. Members are named by serial keys (containers.md), and
 /// op88's reply names the one it reuses in a key of at most 255 bytes: a
@@ -314,6 +317,7 @@ pub(crate) fn plan(library: &dyn Reads, md5: &[u8; 16]) -> Result<StorePlan, Rea
 }
 
 impl StorePlan {
+    #[cfg(test)]
     /// The keys under `library` the store changes, for a caller that may
     /// have to put them back: the counts of the member it reuses, else the
     /// header and the new member. `None` when there is no library yet: all
@@ -346,6 +350,7 @@ pub fn store(
     store_as(library, data, &plan, unique_id)
 }
 
+#[cfg(test)]
 /// [`store`] as `plan` decided it ([`store_plan`], for this library and
 /// this data).
 pub fn store_as(
@@ -621,6 +626,7 @@ pub fn member<'a>(library: &'a OwnedNode, member: &[u8]) -> Option<&'a OwnedNode
     library.at(&[&[keys::MEMBERS], member])
 }
 
+#[cfg(test)]
 /// The keys under a library that an [`adjust`] of `member` changes while
 /// its count stays above 0 (its count and its modification count).
 fn count_keys(member: &[u8]) -> [Vec<Vec<u8>>; 2] {
@@ -653,6 +659,7 @@ fn deletes(count: u32, delta: i32) -> bool {
     delta != 0 && adjusted(count, delta) == 0
 }
 
+#[cfg(test)]
 /// A member's reference count (`12`, missing = 0).
 pub fn reference_count(member: &OwnedNode) -> u32 {
     member
@@ -679,6 +686,7 @@ fn adjusted(count: u32, delta: i32) -> u32 {
     (i64::from(count) + i64::from(delta)).clamp(0, i64::from(u32::MAX - 1)) as u32
 }
 
+#[cfg(test)]
 /// Add `delta` to `member`'s reference count, clamped at 0, and delete the
 /// member when it reaches 0 (5.3). Returns the new count, or `None` when
 /// the library has no such member, or, changing nothing, when a

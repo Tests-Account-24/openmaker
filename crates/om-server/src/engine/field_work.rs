@@ -62,6 +62,22 @@ const PAGE: usize = 512;
 /// keys every field the work names keeps as its own.
 type Work<'a> = (&'a [(Vec<u8>, u32)], &'a BTreeSet<Vec<u8>>);
 
+/// A table's work list: each field it names and its bits.
+type WorkList = Vec<(Vec<u8>, u32)>;
+
+/// What op73 is to do for a table: its work list, the basis the work
+/// leaves, and the fields whose stored values a container calculation
+/// replaces.
+type Planned = (WorkList, TableBasis, BTreeSet<u64>);
+
+/// A member a recomputed container value is stored as, and whether the
+/// store counted its reference: or why the library refused it.
+type Member = Result<(Vec<u8>, bool), String>;
+
+/// A member a recomputed container value names or is stored as, as
+/// [`Member`]; `None` when the value holds no data to store.
+type NamedMember = Result<Option<(Vec<u8>, bool)>, String>;
+
 /// What a recalculation draws: each record's environment, and the unique ids
 /// of the container data it stores.
 type Draws<'a> = (
@@ -135,13 +151,12 @@ pub(crate) fn recover(
 /// from the version alone: the deferred work list, the basis the work
 /// leaves, and the fields whose stored values a container calculation
 /// replaces; or why the work cannot be done.
-#[allow(clippy::type_complexity)]
 fn planned_work(
     tx: &Transaction<'_>,
     derived: &Derived,
     table: &[u8],
     definition: &om_hbam::catalog::Table,
-) -> Read<Result<(Vec<(Vec<u8>, u32)>, TableBasis, BTreeSet<u64>), &'static str>> {
+) -> Read<Result<Planned, &'static str>> {
     let work = match deferred_work(tx, derived, table)? {
         Ok(work) => work,
         Err(reason) => return Ok(Err(reason)),
@@ -162,7 +177,7 @@ fn deferred_work(
     tx: &Transaction<'_>,
     derived: &Derived,
     table: &[u8],
-) -> Read<Result<Vec<(Vec<u8>, u32)>, &'static str>> {
+) -> Read<Result<WorkList, &'static str>> {
     let Some(list) = tx.subtree(&segments(&deferred_path(table)), NO_LIMIT)? else {
         return Ok(Ok(Vec::new()));
     };
@@ -443,7 +458,7 @@ fn each_record(
         )?;
         let mut writes = Vec::new();
         for record in &page {
-            if let Some(new) = change(&**record)? {
+            if let Some(new) = change(record)? {
                 writes.push(new);
             }
         }
@@ -1191,7 +1206,7 @@ fn recomputed_member(
     table: &[u8],
     value: &om_calc::Container,
     unique_id: &mut dyn FnMut() -> [u8; 16],
-) -> Read<Result<Option<(Vec<u8>, bool)>, String>> {
+) -> Read<NamedMember> {
     let mut data = None;
     if let Some(r) = &value.library {
         let other = uint_segment(r.table);
@@ -1231,7 +1246,7 @@ fn store_container(
     table: &[u8],
     data: BinaryData,
     unique_id: &mut dyn FnMut() -> [u8; 16],
-) -> Read<Result<(Vec<u8>, bool), String>> {
+) -> Read<Member> {
     let path: [&[u8]; 2] = [table, &[LIBRARY]];
     let decided = {
         let view: &dyn View = tx;
