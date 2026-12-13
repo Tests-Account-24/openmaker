@@ -814,7 +814,12 @@ impl NativeProvider {
                         }) => {
                             let replaced = changed && !previewed;
                             let context = match replaced {
-                                true => window(self)?,
+                                // As in hold(), the edit supplies the current
+                                // context but cannot change the creating frame.
+                                true => WriteContext {
+                                    creation_defaults: context.creation_defaults,
+                                    ..window(self)?
+                                },
                                 false => context,
                             };
                             let entry = match changed {

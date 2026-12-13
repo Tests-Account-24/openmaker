@@ -974,11 +974,12 @@ The [local comparison](re/auto-entry.md#script-locals-at-new-record)
 used plain Text and Date values in an unsorted window. OpenMaker refuses
 other nonempty input types, styled Text and dates without a readable
 file locale. It limits the combined defaults to 1 MiB per record.
-Indexing, sorted windows and other date formats are inferred. Without
-the creating frame, including Duplicate Record, a new row from a
-preview or a portal, and creation in an explicit script transaction,
-this auto-entry stops with error 3. Hosted, routed and mobile writes
-to such tables remain unsupported.
+Indexing, sorted windows and other date formats are inferred. New Record
+from a menu, toolbar, shortcut or single-step button refuses with error 3
+even when a script is paused. Duplicate Record, creation from a preview
+or a portal, creation in an explicit script transaction and import with
+auto-entry also refuse. Import without auto-entry skips the default.
+Hosted, routed and mobile writes to such tables remain unsupported.
 
 A local stored Text calculation can use a literal `Evaluate` with
 an explicit dependency list. OpenMaker compiles a concatenation of

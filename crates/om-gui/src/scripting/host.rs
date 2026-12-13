@@ -148,12 +148,21 @@ mod web_viewers;
 mod windows;
 mod writes;
 
+/// The step's scope can survive a pre-commit trigger. A menu or button
+/// step can commit a pending edit without supplying creation defaults.
+#[derive(Clone, Debug)]
+struct RecordScope {
+    file: FileId,
+    locals: om_data::rules::WriteFileVariables,
+    scripted_creation: bool,
+}
+
 /// A held action and the stage its next trigger is at.
 #[derive(Clone, Debug)]
 pub(crate) struct Held {
     act: Act,
     /// Keep the initiating scope across pre-commit triggers.
-    commit_scope: Option<(FileId, om_data::rules::WriteFileVariables)>,
+    commit_scope: Option<RecordScope>,
     stage: usize,
     /// The event whose trigger holds it: the stages after it in FileMaker's
     /// order run when it lets the action go on ([`stage_rank`]).
@@ -217,7 +226,7 @@ pub(crate) struct WorkerHost<'a> {
     /// it prints read them (#596).
     lent: Option<(Variables, Variables)>,
     /// The step which may create or commit a record in this window.
-    commit_scope: Option<(FileId, om_data::rules::WriteFileVariables)>,
+    commit_scope: Option<RecordScope>,
     /// Reuse a snapshot while a script runs steps without assigning locals.
     /// Only commit_scope makes it available to the current step.
     last_locals: Option<Arc<Variables>>,
@@ -1469,7 +1478,8 @@ impl<'a> WorkerHost<'a> {
                     let locals = self
                         .commit_scope
                         .as_ref()
-                        .and_then(|(file, vars)| (*file == self.s.file.id).then(|| vars.clone()));
+                        .filter(|scope| scope.scripted_creation && scope.file == self.s.file.id)
+                        .map(|scope| scope.locals.clone());
                     let (window, provider) = self.wp();
                     window
                         .new_record(
@@ -1535,7 +1545,8 @@ impl<'a> WorkerHost<'a> {
         let locals = self
             .commit_scope
             .as_ref()
-            .and_then(|(file, vars)| (*file == self.s.file.id).then(|| vars.clone()));
+            .filter(|scope| scope.file == self.s.file.id)
+            .map(|scope| scope.locals.clone());
         // What the commit sends its hosts from here on, through any file
         // (#152).
         let mark = self.p().submission_mark();
@@ -1859,10 +1870,11 @@ impl<'a> WorkerHost<'a> {
             .layout
             .zip(self.s.file.window.state.record);
         // A user save outside a script has an empty local scope.
-        self.commit_scope = Some((
-            self.s.file.id,
-            om_data::rules::WriteFileVariables::new(Default::default()),
-        ));
+        self.commit_scope = Some(RecordScope {
+            file: self.s.file.id,
+            locals: om_data::rules::WriteFileVariables::new(Default::default()),
+            scripted_creation: false,
+        });
         let saved = self.commit_window();
         self.commit_scope = None;
         match saved {
@@ -4313,11 +4325,11 @@ impl ScriptHost for WorkerHost<'_> {
         lost || self.s.abort.swap(false, Ordering::SeqCst) || self.s.interrupted || self.s.halt
     }
 
-    fn record_step_scope(&mut self, frame: Option<(FileId, &Variables)>, new_record: bool) {
+    fn record_step_scope(&mut self, frame: Option<(FileId, &Variables)>, scripted_creation: bool) {
         self.commit_scope = frame.and_then(|(file, locals)| {
             if file != self.s.file.id
                 || self.s.file.context.local.is_none()
-                || (!new_record && !self.s.file.window.is_modified())
+                || (!scripted_creation && !self.s.file.window.is_modified())
             {
                 self.last_locals = None;
                 return None;
@@ -4326,7 +4338,11 @@ impl ScriptHost for WorkerHost<'_> {
                 Some(last) if last.revision() == locals.revision() => last.clone(),
                 _ => self.last_locals.insert(Arc::new(locals.clone())).clone(),
             };
-            Some((file, om_data::rules::WriteFileVariables::new(snapshot)))
+            Some(RecordScope {
+                file,
+                locals: om_data::rules::WriteFileVariables::new(snapshot),
+                scripted_creation,
+            })
         });
     }
 

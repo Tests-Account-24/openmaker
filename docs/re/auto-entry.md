@@ -488,8 +488,9 @@ timestamps, execute formulas, or interpret the formatted source stream.
 A test program built three local files with single-repetition Text and
 Date fields, replacing calculated auto-entry (`0x88`) and no validation.
 In two copies it replaced the formatted and compiled constants with
-`$mark` and `$day`, retaining the creation triggers. The control kept the
-constants. Scripts recorded both values, record open state and last error
+`$mark` and `$day`, keeping both the calculation bit (`0x08`) and the
+replacement bit (`0x80`). The control kept the constants. Scripts
+recorded both values, record open state and last error
 after each step. All 54 readings returned error zero.
 
 In the first file the script created four records in order. Each pair

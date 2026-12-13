@@ -3780,6 +3780,15 @@ fn a_new_record_keeps_the_creating_scripts_locals() {
                 formula,
             );
         }
+        fixture::add_field(root, TABLE, 42, "Display", 2, 1, 0, 0x80000, 0);
+        fixture::add_formula(
+            root,
+            &fixture::names(),
+            (TABLE, OCCURRENCE),
+            42,
+            5,
+            "Upper ( Name )",
+        );
     });
     let mut provider = opened(&path);
     let new = ScriptWrite {
@@ -3809,16 +3818,16 @@ fn a_new_record_keeps_the_creating_scripts_locals() {
     let first = provider
         .write_record_in_scope(&new, RecordCreation::NewRecord, scope("initial", 2))
         .unwrap();
+    let edit = ScriptWrite {
+        record: Some(first.id),
+        cells: [(NAME, Some("Unrelated".into()))].into(),
+        ..new.clone()
+    };
+    let pending = provider.compute_pending(&edit, &[]).unwrap().unwrap();
+    assert_eq!(pending.values[&40].as_deref(), Some("initial"));
+    assert_eq!(pending.values[&42].as_deref(), Some("UNRELATED"));
     provider
-        .write_record_in_scope(
-            &ScriptWrite {
-                record: Some(first.id),
-                cells: [(NAME, Some("Unrelated".into()))].into(),
-                ..new.clone()
-            },
-            RecordCreation::Other,
-            scope("later", 3),
-        )
+        .write_record_in_scope(&edit, RecordCreation::Other, scope("later", 3))
         .unwrap();
     provider.commit_record_session(false).unwrap();
     provider.close();

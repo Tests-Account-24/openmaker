@@ -1937,7 +1937,7 @@ impl PlannedField {
     }
 
     /// A bare local variable in a replacing auto-entry (auto-entry.md,
-    /// "Script locals at New Record"). Indexing doesn't affect the read.
+    /// "Script locals at New Record"). We infer the same read for indexed fields.
     fn creation_variable(&self) -> Option<&str> {
         if self.options.field_kind != 1
             || self.options.max_repetitions != 1
