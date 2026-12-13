@@ -1265,6 +1265,8 @@ struct PlannedField {
     serial: Option<Serial>,
     /// An auto-enter lookup (`08`).
     lookup: Option<Lookup>,
+    /// A local Text key with the replacement bit but no formula to run.
+    inactive_replacement: bool,
     /// The index language of a stored text field the host keeps an index
     /// of, when OpenMaker does not build that language's keys
     /// ([`written_text_keys`]): a write that changes its text is refused.
@@ -1555,6 +1557,9 @@ fn lookup_matches(
                 && (f.stored_calculation() && f.expression.is_some()
                     || f.options.field_kind == 1
                         && (f.options.options & !(INDEX_OPTIONS | BOOKKEEPING_OPTIONS) == 0
+                            || f.inactive_replacement
+                                && hop.predicates.len() == 1
+                                && !hop.sorted()
                             || f.fresh_key()
                             || f.options.auto_entry_calculation()
                                 && f.expression.as_ref().is_some_and(|expression| {
@@ -2946,6 +2951,15 @@ impl RecordPlan {
                     .and_then(Result::ok)
                     .map(CustomMessage::Text)
             };
+            // FileMaker Pro used this ordinary key for both lookups even
+            // with 0x80 set (auto-entry.md, Lookups). A disabled formula
+            // can still be stored on the field, outside that observation.
+            let inactive_replacement = local
+                && kind == FieldKind::Normal
+                && field.data_type == DataType::Text
+                && options.options == 0x8000_0080
+                && options.validation_options == 0
+                && field_node.is_none_or(|node| node.get(FIELD_FORMULA).is_none());
             let planned = PlannedField {
                 name: field.name.clone(),
                 options,
@@ -2966,6 +2980,7 @@ impl RecordPlan {
                 list,
                 serial,
                 lookup,
+                inactive_replacement,
                 unkeyed_index,
                 furigana,
             };
@@ -12234,7 +12249,7 @@ mod tests {
                 right: 1,
             }],
         ));
-        let plan_with_fallback = |off: &[u8], fallback: Option<&str>| {
+        let make_plan = |table: &Table, off: &[u8], fallback: Option<&str>, local: bool| {
             let mut on = OFF.to_vec();
             on[1] = 0;
             let mut leaves = vec![(2, 8, off)];
@@ -12258,8 +12273,14 @@ mod tests {
                 tree.insert(&path, om_hbam::slot::ChunkKind::Leaf, Some(bytes))
                     .unwrap();
             }
-            RecordPlan::from_file_schema(&table, &tree, &file)
+            if local {
+                RecordPlan::from_desktop_file_schema(table, &tree, &file, true)
+            } else {
+                RecordPlan::from_file_schema(table, &tree, &file)
+            }
         };
+        let plan_with_fallback =
+            |off: &[u8], fallback: Option<&str>| make_plan(&table, off, fallback, false);
         let plan_for = |off: &[u8]| plan_with_fallback(off, None);
         // Assets' form, with this test's keys: FileMaker Pro's dialog shows
         // its settings as ON's (#549), and it reads as the same lookup.
@@ -12383,6 +12404,23 @@ mod tests {
             (computed.get(&2).cloned(), computed.get(&3).cloned())
         };
         let copied = Some(Some("COPIED_VALUE".to_string()));
+        // The local key can retain the replacement bit without a formula.
+        // A match replaces both values and a miss leaves them alone.
+        let mut retained = table.clone();
+        retained.fields[0] = field(1, FieldKind::Normal, DataType::Text, 0, 0x8000_0080, 0);
+        assert!(make_plan(&retained, OFF, None, false)
+            .err()
+            .is_some_and(|e| e.message.contains("stored Text match fields")));
+        let local = make_plan(&retained, OFF, None, true).unwrap();
+        let previous = [(1, "K_OTHER"), (2, "OLD"), (3, "OLD")];
+        assert_eq!(
+            write(&local, WriteMode::Update, &previous, Some("K_MATCH")),
+            (copied.clone(), copied.clone())
+        );
+        assert_eq!(
+            write(&local, WriteMode::Update, &previous, Some("K_NO_MATCH")),
+            (None, None)
+        );
         assert_eq!(
             write(&plan, WriteMode::Create, &[], Some("K_MATCH")),
             (copied.clone(), copied)

@@ -493,6 +493,41 @@ field member's `08` (schema-path.md 5.5): the occurrence the lookup
 starts from, the occurrence it looks up from and the field it copies,
 and "don't copy contents if empty".
 
+**A replacement bit without a calculation
+([#1423](https://github.com/OpenMaker-Dev/openmaker/issues/1423)).**
+[O] FileMaker Pro 26.1.1 on macOS, two disposable local copies. The same
+two lookups used one unsorted equality between stored Text keys. The
+local key was an ordinary field with one repetition, no validation and
+no calculation member (`05`). The original file already held
+`0x80000080`. Both copies were rebuilt from the same prepared file.
+One kept that word and the other had just bit `0x80` cleared in the
+field definition before opening in Pro. One lookup copied a stored
+Number into a Number field and the other copied a stored Text
+calculation result into a Text field. Both definitions began
+with `00 00` (no fallback, skip empty source values). Each related key
+was unique and the two records had distinct values for both fields.
+
+Three scripts edited the same existing record in order. Each set the
+key, recorded the results in a variable, committed, then recorded them
+again. Both copies gave these results before and after Commit. Set Field
+and Commit each returned 0 in all six runs.
+
+| Key set by the script | Number | Text calculation result |
+| --- | ---: | --- |
+| First match | 316 | First record's text |
+| Second match | 752 | Second record's text |
+| No match | 752 | Second record's text |
+
+The closed files kept their respective option words, the unmatched key
+and both values from the second match. The related keys and copied
+source cells were unchanged.
+
+[I] With no calculation to replace a value, bit `0x80` leaves the key
+usable as ordinary Text. [U] A retained inactive formula, other index
+settings, sorted or compound matches, other source and destination
+types, fallback and copy-empty settings, creation, relookup and
+hosted writes with this bit.
+
 **Calculated match fields (#1194).** Claris's primary
 [relationship help](https://help.claris.com/en/pro-help/content/relationships.html)
 allows calculation results as match fields and requires the related-side
