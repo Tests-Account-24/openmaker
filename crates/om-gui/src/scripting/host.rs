@@ -2630,6 +2630,7 @@ impl<'a> WorkerHost<'a> {
             prepared: None,
             single_field_step,
             assignments: open.assignments.clone(),
+            assigned_history: open.assigned_history.clone(),
         };
         let others: Vec<om_data::PendingRecord> = open
             .related
@@ -4404,11 +4405,16 @@ impl ScriptHost for WorkerHost<'_> {
         lost || self.s.abort.swap(false, Ordering::SeqCst) || self.s.interrupted || self.s.halt
     }
 
-    fn record_step_scope(&mut self, frame: Option<(FileId, &Variables)>, creation_scope: bool) {
+    fn record_step_scope(
+        &mut self,
+        frame: Option<(FileId, &Variables)>,
+        creation_scope: bool,
+        setting_field: bool,
+    ) {
         self.commit_scope = frame.and_then(|(file, locals)| {
             if file != self.s.file.id
                 || self.s.file.context.local.is_none()
-                || (!creation_scope && !self.s.file.window.is_modified())
+                || (!creation_scope && !setting_field && !self.s.file.window.is_modified())
             {
                 self.last_locals = None;
                 return None;

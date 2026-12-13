@@ -24,6 +24,7 @@ mod global_evaluate;
 mod global_text_input;
 mod global_text_self;
 mod history;
+pub use history::{HistoryAssignment, HistoryStyle};
 mod named_auto_entry;
 pub use date_self::{
     check_related_date_self, global_date_assignment, scripted_date_self_clamp,
@@ -668,6 +669,8 @@ pub struct WriteContext {
     pub sequence: WriteSequence,
     /// The local record draft's ordered field assignments.
     pub assignments: Option<crate::ScriptAssignments>,
+    /// A direct history assignment already evaluated by the window.
+    pub assigned_history: Option<HistoryAssignment>,
     /// Local New Record or Commit Records, or an empty scope for a user edit.
     /// A missing snapshot cannot answer a script-local read.
     pub commit_locals: Option<WriteFileVariables>,
@@ -1291,9 +1294,9 @@ pub struct PreparedRecord {
     /// and engine bookkeeping that this evaluator does not own.
     pub values: BTreeMap<u64, Option<Vec<u8>>>,
     pub changed_fields: Vec<u64>,
-    /// Formatting of text prepended by a commit-time helper. The writer
-    /// must splice these prefixes into the stored character streams.
-    pub history_prefixes: BTreeMap<u64, om_calc::CharStyle>,
+    /// For each changed history, prepend to the stored character stream
+    /// or replace it with the single style supplied by Set Field.
+    pub history_styles: BTreeMap<u64, HistoryStyle>,
 }
 
 pub struct RecordPlan {
@@ -2407,7 +2410,7 @@ pub type UnknownValue<'a> = &'a dyn Fn(u64, Option<u64>, u64) -> bool;
 /// write leaves them, the cells it changed, and the fields a preview left
 /// out.
 struct Computed {
-    history_prefixes: BTreeMap<u64, om_calc::CharStyle>,
+    history_styles: BTreeMap<u64, HistoryStyle>,
     row: BTreeMap<u64, String>,
     dirty: BTreeSet<u64>,
     deferred: BTreeSet<u64>,
@@ -5553,8 +5556,10 @@ impl RecordPlan {
         mut computed: Computed,
         existing: &BTreeMap<u64, String>,
     ) -> Result<PreparedRecord, DataError> {
-        let history_prefixes = std::mem::take(&mut computed.history_prefixes);
-        let computed = Self::changed_values(computed, existing, |_, _| false);
+        let history_styles = std::mem::take(&mut computed.history_styles);
+        // A direct assignment can replace the style alone.
+        let computed =
+            Self::changed_values(computed, existing, |id, _| history_styles.contains_key(&id));
         self.refuse_unwritable_changes(&computed)?;
         let values = computed
             .into_iter()
@@ -5571,7 +5576,7 @@ impl RecordPlan {
             .collect::<Result<BTreeMap<_, _>, DataError>>()?;
         let changed_fields = values.keys().copied().collect();
         Ok(PreparedRecord {
-            history_prefixes,
+            history_styles,
             values,
             changed_fields,
         })
@@ -6281,14 +6286,19 @@ impl RecordPlan {
                 .and_then(|d| d.history)
                 == Some(HistoryAtCreation::Check);
         let history_edit = initial_history || !changes.is_empty() && self.has_commit_history();
+        let assigned = environment.context.assigned_history.as_ref();
         if history_edit
             && (entry.skip_auto_enter
                 || entry.imported
                 || environment.context.sequence == WriteSequence::Unmeasured
                 || self.fields.iter().any(|(id, f)| {
-                    f.history
-                        .as_ref()
-                        .is_some_and(|h| changes.contains_key(id) || changes.contains_key(&h.stamp))
+                    f.history.as_ref().is_some_and(|h| {
+                        changes.contains_key(&h.stamp)
+                            || changes.contains_key(id)
+                                && !(entry.script
+                                    && mode == WriteMode::Update
+                                    && assigned.is_some_and(|a| a.matches(self.table, *id, &row)))
+                    })
                 }))
         {
             return Err(DataError::with_code(
@@ -6317,7 +6327,7 @@ impl RecordPlan {
             && ordered_entries.is_empty()
         {
             return Ok(Computed {
-                history_prefixes: BTreeMap::new(),
+                history_styles: BTreeMap::new(),
                 row,
                 dirty,
                 deferred,
@@ -6417,7 +6427,7 @@ impl RecordPlan {
         };
         // Each field's turn passes before the next: its value is final then,
         // unless it was left out, or a preview passed over it uncomputed.
-        let mut history_prefixes = BTreeMap::new();
+        let mut history_styles = BTreeMap::new();
         let mut previous: Option<u64> = None;
         let mut passed_over = BTreeSet::new();
         for id in &self.evaluation_order {
@@ -6496,9 +6506,10 @@ impl RecordPlan {
                 if !history_edit {
                     continue;
                 }
+                let replacement = assigned.filter(|a| a.field == *id && changes.contains_key(id));
                 if !validate && !initial_history {
                     // On a new record the history stays empty until Commit.
-                    if mode == WriteMode::Update {
+                    if mode == WriteMode::Update && replacement.is_none() {
                         deferred.insert(*id);
                     }
                     continue;
@@ -6517,7 +6528,6 @@ impl RecordPlan {
                 let (typed, value) = self
                     .evaluate_repetition_value(*id, 1, expression, &row, &session, &mut remaining)
                     .map_err(RunError::into_error)?;
-                let prior = existing.get(id).map_or("", String::as_str);
                 if initial_history
                     && (!value.is_empty()
                         || history
@@ -6530,16 +6540,20 @@ impl RecordPlan {
                         "New Record requires empty history and blank Number inputs.",
                     ));
                 }
-                if value != prior {
-                    let style = history::prefix(&typed, &value, prior).ok_or_else(|| {
-                        DataError::with_code(
-                            error::UNAVAILABLE,
-                            "History must prepend uniformly styled text and keep the previous value.",
-                        )
-                    })?;
-                    history_prefixes.insert(*id, style);
-                    assign(&mut row, &mut dirty, *id, value);
+                // At commit the prior value is the draft that Set Field
+                // left, including any entry added at the assignment.
+                let prior = row.get(id).map_or("", String::as_str);
+                let prefix = history::added_style(&typed, &value, prior)?;
+                if let Some(assignment) = replacement {
+                    if !assignment.matches(self.table, *id, &row) {
+                        return Err(history::unsupported());
+                    }
+                    history_styles.insert(*id, assignment.style_with(prefix)?);
+                    dirty.insert(*id);
+                } else if let Some(style) = prefix {
+                    history_styles.insert(*id, HistoryStyle::Prepend(style));
                 }
+                assign(&mut row, &mut dirty, *id, value);
                 evaluated.insert(*id);
                 continue;
             }
@@ -6909,7 +6923,7 @@ impl RecordPlan {
             }
         }
         Ok(Computed {
-            history_prefixes,
+            history_styles,
             row,
             dirty,
             deferred,
@@ -11113,6 +11127,7 @@ mod tests {
             creation_utc_clock: None,
             sequence: WriteSequence::Unmeasured,
             assignments: None,
+            assigned_history: None,
             commit_locals: None,
             creation_defaults: None,
             file_variables: None,

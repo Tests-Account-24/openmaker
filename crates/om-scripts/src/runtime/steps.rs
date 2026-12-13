@@ -1295,7 +1295,7 @@ impl Runtime {
             }
             154 => host.sort_by_field(field, step.value),
             // Fields
-            76 => {
+            id::SET_FIELD => {
                 let Some(value) = self.eval_slot(host, step, 0).map(|e| e.value) else {
                     return Exec::error(ErrorCode::INVALID);
                 };

@@ -1995,6 +1995,7 @@ fn routed_write(
         single_field_step: false,
         commit_locals: None,
         assignments: None,
+        assigned_history: None,
     };
     match plan {
         Some(plan) => {

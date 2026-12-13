@@ -103,6 +103,7 @@ fn script(
         prepared: None,
         single_field_step: false,
         assignments: None,
+        assigned_history: None,
     })
 }
 #[test]

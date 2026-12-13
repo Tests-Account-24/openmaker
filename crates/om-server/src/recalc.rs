@@ -387,6 +387,7 @@ fn clock_environment(account: &str, uuid: String, now: &jiff::Zoned) -> RecordEn
             creation_utc_clock: None,
             sequence: om_data::rules::WriteSequence::Unmeasured,
             assignments: None,
+            assigned_history: None,
             commit_locals: None,
             creation_defaults: None,
             file_variables: None,
