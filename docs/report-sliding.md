@@ -57,9 +57,9 @@ summary) is laid out on its own:
   and right edges and cell count. The upper row must slide up based on
   all objects above and resize its part. The lower one can do the same
   or stay fixed if it still fits in the shortened part. No other object
-  in the part may have its top or bottom in the shared strip, even in
-  another column. If the upper row collapses, a sliding lower row stops
-  at its top. The overlap never grows.
+  in the part may have its top or bottom on or within the shared strip,
+  even in another column. If the upper row collapses, a sliding lower
+  row stops at its top. The overlap never grows.
 - **Parts shrink.** A body, sub-summary or grand-summary part shrinks by the
   least that its lowest *resize enclosing part* objects rose. The gap below
   them stays.
@@ -123,8 +123,9 @@ file is staged or job spooled. Preview shows the reason instead of a page.
   when printing or one beyond the printable width: whether FileMaker lets it
   slide into the space of what is left out is unmeasured.
 - An object that slides and overlaps another object in its part, except
-  for the aligned rows of repetitions above. Other overlaps are
-  unmeasured.
+  for the aligned rows of repetitions above. A third object with an
+  edge at the join as described above also rules out that exception.
+  Other overlaps are unmeasured.
 - An object that would be cut off by its resized part. For example, a fixed
   object near the bottom of a part whose higher objects resize it. Set it to
   slide up and resize the part too.
@@ -172,8 +173,9 @@ and that only the lower of two resizing rows determines how much space
 the pair gives up at the bottom of the part.
 
 Other cell counts, longer stacks, the "nearest objects" reading of
-*All objects above* and *Only objects directly above*, the shrinking of
-borders and fill, and the refusals are inferred. Unequal line counts
+*All objects above* and *Only objects directly above*, the general
+rule that an object stops at its neighbour's printed edge, the shrinking
+of borders and fill, and the refusals are inferred. Unequal line counts
 and exact heights in OpenMaker have not been compared with FileMaker.
 
 ## Acceptance
