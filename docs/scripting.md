@@ -1112,10 +1112,11 @@ FileMaker acceptance has not been measured for this slice.
 
 ## Desktop targeted refresh (C38)
 
-Refresh Object (167) looks for an exact object name on the current layout,
-then tries again ignoring ASCII letter case. An empty or omitted name and
-a name with no match return 116 in `Get ( LastError )`. The script continues
-without an alert, even with error capture off. Focus stays where it was.
+In Browse Form or List view, Refresh Object (167) looks for an exact
+object name on the current layout, then tries again ignoring ASCII letter
+case. An empty or omitted name and a name with no match return 116 in
+`Get ( LastError )`. The script continues without an alert, even with
+error capture off. Focus stays where it was.
 The step never falls back to the active object. A failure to load the
 layout or refresh data still follows the usual error alert rules.
 
@@ -1152,9 +1153,12 @@ Limits are explicit: targeted refresh uses Browse Form/List layout painting.
 Table view and non-Browse screens report unsupported because their column,
 request or authoring displays do not use the layout object evaluation path.
 External or unknown object contents, undecodable target calculations and
-vertical multi-repetition grids report unsupported. Separate objects displaying
-individual repetitions are supported. Refresh Portal still requires an exact
-name when supplied and returns 116 for a missing named or active object.
+fields showing several repetitions down a column report unsupported.
+The check misses horizontal rows because their repetition counts are
+negative (layout-model.md 5.4).
+Separate objects displaying individual repetitions are supported.
+Refresh Portal still requires an exact name when supplied and returns
+116 for a missing named or active object.
 A repetition past the field definition returns 102.
 
 [FileMaker Pro trials](re/script-runtime.md#refresh-object-on-the-desktop)
@@ -1162,7 +1166,8 @@ covered Refresh Object errors, focus and an ASCII case variant in local
 Browse scripts. Preferring an exact match and otherwise the first match in
 layout order is OpenMaker's choice. Other scripts and buttons, hosted files,
 non-ASCII case differences, cache invalidation and Refresh Portal remain
-unverified against FileMaker Pro.
+unverified against FileMaker Pro. OpenMaker Go shares the scripting code.
+These cases have not been checked against FileMaker Go.
 
 References: [Refresh Object](https://help.claris.com/en/pro-help/content/refresh-object.html)
 and [Refresh Portal](https://help.claris.com/en/pro-help/content/refresh-portal.html).

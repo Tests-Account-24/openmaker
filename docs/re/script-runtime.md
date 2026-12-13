@@ -659,19 +659,21 @@ matched. No script needed an answer to an alert.
 | Name of the active field object | 0 |
 | Same name with ASCII letter case reversed | 0 |
 
-The first two batches used the first four cases with Set Error Capture
-On and with no capture step. On a second layout, the other two batches
-used Go to Object to enter a named field before each refresh. The
-layout's entry trigger was replaced with an immediate successful exit
+The first two batches used the first four cases. One ran with Set Error
+Capture On, the other with no capture step. On a second layout, the
+other two batches used Go to Object to enter a named field before each
+refresh. The layout's entry trigger was replaced with a successful exit
 on the disposable copy. The first of these batches used rows 1, 2, 3 and
 5 with no capture step. The second used rows 4, 2, 3 and 6 with capture
 explicitly Off. Go to Object returned 0 each time.
 `Get ( ActiveLayoutObjectName )` matched the field's exact name before
-and after all eight refreshes.
+and after all eight refreshes. The only case-reversed name tested was
+that of the focused field.
 
 [I] Refresh Object leaves a missing target for the script to handle
-through error 116, even when a field has focus. The step accepts an
-ASCII case variant. [U] Non-ASCII case differences, duplicate names,
+through error 116, even when a field has focus. Matching ASCII letters
+without regard to case on other objects is inferred.
+[U] Non-ASCII case differences, duplicate names,
 other modes, buttons and Refresh Portal. These trials did not measure
 which cached values a successful refresh invalidates.
 
