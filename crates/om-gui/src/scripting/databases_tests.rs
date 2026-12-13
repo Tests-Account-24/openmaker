@@ -141,6 +141,10 @@ impl Provider {
         }
         if !self.server.lock().unwrap().pdf_rows.is_empty() {
             schema.add_field(5, FieldDef::data(3, "Amount", ValueType::Number));
+            schema.add_field(
+                5,
+                FieldDef::data(14, "Cells", ValueType::Text).with_repetitions(8),
+            );
             let mut cx = om_data::formula::Context::new(schema.names());
             cx.occurrence = Some(5);
             let compiled =
@@ -460,6 +464,9 @@ impl DataProvider for Provider {
                 let mut row = RecordValues::default();
                 row.set(1, 1, Value::text(format!("Row {id:02} - café")));
                 row.set(3, 1, Value::number(id * 125));
+                for (rep, value) in [(1, "Skip"), (2, "Oak"), (4, "Elm"), (8, "Ash")] {
+                    row.set(14, rep, Value::text(value));
+                }
                 row.set(10, 1, Value::text(pdf_tests::region(id)));
                 let (street, suite, notes) = pdf_tests::address(id);
                 row.set(11, 1, Value::text(street));

@@ -1152,6 +1152,9 @@ fn a_found_sets_related_sets_are_read_in_few_requests() {
         put(&mut root, NOTES, id, BODY, &format!("Task {id}"));
         notes.insert(id);
     }
+    // Both parents see the same candidate. The repeated line gives
+    // Task 2 one copy, ahead of its own single-line record.
+    put(&mut root, NOTES, 1, BODY, "Task 2\rTask 1\u{2028}Task 2");
     root.put(&[&uint_segment(NOTES), &[0x0d]], notes.to_node(Vec::new()));
     root.put(
         &[&uint_segment(NOTES), &[0]],
@@ -1208,7 +1211,9 @@ fn a_found_sets_related_sets_are_read_in_few_requests() {
         *by.entry(t[0]).or_default() += 1;
     }
     println!("FOUND-RELATED by op {by:?}");
-    for record in 1..=RECORDS {
+    assert_eq!(ids(&data, 1, NOTES_OCCURRENCE), [1]);
+    assert_eq!(ids(&data, 2, NOTES_OCCURRENCE), [1, 2]);
+    for record in 3..=RECORDS {
         assert_eq!(ids(&data, record, NOTES_OCCURRENCE), [record]);
     }
     // A join and a download per 256 records, and the record list: each
@@ -1577,6 +1582,7 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
     const T_CALC_GUARD: u64 = 0x25;
     const T_LONG_NUM: u64 = 0x26;
     const T_REP_NUM: u64 = 0x27;
+    const T_MULTI_TEXT: u64 = 0x28;
 
     const N_NUM: u64 = 0x30;
     const N_DATE: u64 = 0x31;
@@ -1585,6 +1591,7 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
     const N_UNIDX_CALC: u64 = 0x34;
     const N_LONG_NUM: u64 = 0x35;
     const N_REP_NUM: u64 = 0x36;
+    const N_MULTI_TEXT: u64 = 0x37;
 
     // Extra occurrences.
     const OCC_NE_NUM: u64 = 0xd0_0101;
@@ -1603,6 +1610,9 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
     const OCC_LONG_NE: u64 = 0xd0_010e;
     const OCC_REP_NE: u64 = 0xd0_010f;
     const OCC_REP_LT: u64 = 0xd0_0110;
+    const OCC_MULTI_TGT_EQ: u64 = 0xd0_0111;
+    const OCC_MULTI_SRC_AND_RANGE: u64 = 0xd0_0112;
+    const OCC_MULTI_SRC_ONLY: u64 = 0xd0_0113;
 
     let mut root = fixture::tree(&[], true);
     let names = fixture::names();
@@ -1647,6 +1657,17 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
         0,
     );
     fixture::set_field_repetitions(&mut root, TABLE, T_REP_NUM, 2);
+    fixture::add_field(
+        &mut root,
+        TABLE,
+        T_MULTI_TEXT,
+        "SrcMultiText",
+        1,
+        1,
+        0,
+        IDX_ALL,
+        0,
+    );
     fixture::add_formula(
         &mut root,
         &names,
@@ -1703,6 +1724,17 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
         0,
     );
     fixture::set_field_repetitions(&mut root, NOTES, N_REP_NUM, 2);
+    fixture::add_field(
+        &mut root,
+        NOTES,
+        N_MULTI_TEXT,
+        "TgtMultiText",
+        1,
+        1,
+        0,
+        IDX_ALL,
+        0,
+    );
     fixture::add_formula(
         &mut root,
         &names,
@@ -1726,6 +1758,13 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
     put(&mut root, TABLE, 1, T_LONG_NUM, &long_x);
     put(&mut root, TABLE, 1, T_REP_NUM, "10");
     put(&mut root, TABLE, 1, T_REP_NUM * 256 + 2, "20");
+    put(
+        &mut root,
+        TABLE,
+        1,
+        T_MULTI_TEXT,
+        "Miss\rMatchText\u{2028}Also",
+    );
 
     // Populate 1,200 target rows in Notes, including edge cases on rows 1..=12.
     let mut rids = om_hbam::RidList::new();
@@ -1792,6 +1831,12 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
         if !rep2.is_empty() {
             put(&mut root, NOTES, id, N_REP_NUM * 256 + 2, rep2);
         }
+        let multi = match id {
+            3 | 5 => "Other\rMatchText\u{2028}Tail",
+            8 => "OnlyTail\rAlso",
+            _ => "Unrelated",
+        };
+        put(&mut root, NOTES, id, N_MULTI_TEXT, multi);
     }
     root.put(&[&uint_segment(NOTES), &[0x0d]], rids.to_node(vec![0x0d]));
 
@@ -1813,6 +1858,9 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
         (OCC_LONG_NE, "LongNe", NOTES),
         (OCC_REP_NE, "RepNe", NOTES),
         (OCC_REP_LT, "RepLt", NOTES),
+        (OCC_MULTI_TGT_EQ, "MultiTgtEq", NOTES),
+        (OCC_MULTI_SRC_AND_RANGE, "MultiSrcRange", NOTES),
+        (OCC_MULTI_SRC_ONLY, "MultiSrcOnly", NOTES),
     ] {
         fixture::add_occurrence(&mut root, occ, name, table);
     }
@@ -1946,6 +1994,30 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
         &[(2, T_REP_NUM, N_REP_NUM)],
         None,
     );
+    add_rel_predicates(
+        &mut root,
+        36,
+        OCCURRENCE,
+        OCC_MULTI_TGT_EQ,
+        &[(0, NAME, N_MULTI_TEXT)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        37,
+        OCCURRENCE,
+        OCC_MULTI_SRC_AND_RANGE,
+        &[(0, T_MULTI_TEXT, N_MULTI_TEXT), (2, T_NUM, N_NUM)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        38,
+        OCCURRENCE,
+        OCC_MULTI_SRC_ONLY,
+        &[(0, T_MULTI_TEXT, N_MULTI_TEXT)],
+        None,
+    );
 
     let host = Host::new("range-bounds-parity", vec![(FILE, root)]);
     // Warm all target value indexes on Notes with one initial pass on a throwaway
@@ -1960,6 +2032,7 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
             OCC_TEXT_NE,
             OCC_LONG_EQ,
             OCC_REP_NE,
+            OCC_MULTI_TGT_EQ,
         ] {
             let _ = warm.calc_data(&[need(1, occ)]).unwrap();
         }
@@ -1989,6 +2062,8 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
         ("long num (>200 digits) !=", OCC_LONG_NE),
         ("repeating src/tgt num !=", OCC_REP_NE),
         ("repeating src/tgt num <", OCC_REP_LT),
+        ("multiline target text =", OCC_MULTI_TGT_EQ),
+        ("multiline src text = with num <", OCC_MULTI_SRC_AND_RANGE),
     ];
     let mut actual_ids = std::collections::BTreeMap::new();
     for (label, occ) in indexed_occs {
@@ -2040,6 +2115,7 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
     for (label, occ) in [
         ("text !=", OCC_TEXT_NE),
         ("unindexed calc target", OCC_UNIDX_TARGET),
+        ("multiline src text = alone", OCC_MULTI_SRC_ONLY),
     ] {
         // Fresh provider so earlier borderline row downloads do not mask a full scan.
         let mut fresh = host.open(FILE);
@@ -2058,6 +2134,12 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
         );
         actual_first.insert(occ, data.related_first[&(OCCURRENCE, 1, occ)]);
     }
+
+    let multi_src_ids = provider.calc_data(&[need(1, OCC_MULTI_SRC_ONLY)]).unwrap();
+    actual_ids.insert(
+        OCC_MULTI_SRC_ONLY,
+        ids(&multi_src_ids, 1, OCC_MULTI_SRC_ONLY),
+    );
 
     // 4. Differential parity check: download the entire dataset into a MemorySource
     //    and verify EVERY indexed and bounded-first answer equals `related_by_scan`.
@@ -2094,11 +2176,10 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
     }
     let cx = Ctx::new(&schema.locale, Date::from_ymd(2026, 1, 15).unwrap());
 
-    for (label, occ) in indexed_occs
-        .iter()
-        .copied()
-        .chain([("2-hop hybrid", OCC_HOP2_SCAN)])
-    {
+    for (label, occ) in indexed_occs.iter().copied().chain([
+        ("2-hop hybrid", OCC_HOP2_SCAN),
+        ("multiline src text = alone", OCC_MULTI_SRC_ONLY),
+    ]) {
         let expected = related_by_scan(&mem, &schema, OCCURRENCE, 1, occ, &cx)
             .unwrap()
             .to_vec();
@@ -2111,6 +2192,7 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
         ("2-hop hybrid", OCC_HOP2_SCAN),
         ("text !=", OCC_TEXT_NE),
         ("unindexed calc target", OCC_UNIDX_TARGET),
+        ("multiline src text = alone", OCC_MULTI_SRC_ONLY),
     ]) {
         let expected = related_by_scan(&mem, &schema, OCCURRENCE, 1, occ, &cx)
             .unwrap()
@@ -2125,7 +2207,7 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
 
 /// During a running script (`calc_data_without_scans`), bulk reads from a
 /// sorted `x` relationship or an eager `CalcNeed::Related` over `x` defer
-/// without downloading target rows, while a small multi-hop read (<= 32
+/// without downloading target rows, while a small multi-hop read (<= 8
 /// uncached intermediate records) proceeds without deferring.
 #[test]
 fn without_scans_defers_sorted_and_eager_cartesian_and_allows_small_hops() {

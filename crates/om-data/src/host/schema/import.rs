@@ -444,6 +444,7 @@ impl CalcSchema {
             function.name = prefixed(&function.name);
             self.add_custom_function(id, function);
         }
+        self.relationships_unreadable |= source.relationships_unreadable;
         for relationship in &source.relationships {
             let mut relationship = relationship.clone();
             relationship.id = *import

@@ -295,7 +295,7 @@ pub fn plan_control(
     if facts.container || current == Some(67) {
         return Err(unsupported("A container field keeps its control.".into()));
     }
-    if field.num_of_reps > 1 {
+    if field.shows_multiple_repetitions() {
         return Err(unsupported(
             "A field showing several repetitions keeps its control in this version.".into(),
         ));
@@ -524,7 +524,10 @@ fn simple<'a>(
         ));
     }
     if found.kind() == ObjectKind::Field
-        && found.field_obj.as_ref().is_some_and(|f| f.num_of_reps > 1)
+        && found
+            .field_obj
+            .as_ref()
+            .is_some_and(|f| f.shows_multiple_repetitions())
     {
         return unsupported(format!(
             "Object {object} shows several repetitions; this version {verb} fields showing one \

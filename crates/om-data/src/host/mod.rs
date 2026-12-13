@@ -62,15 +62,17 @@ use om_calc::eval::{
 use om_calc::{CalcError, Ctx, Date, Locale, Value};
 use om_formula::{Expr, Names};
 
+pub(crate) use data::scan_path;
 pub use data::{
-    join_compare_op, library_data, library_value, may_read_hop_records, related_by_scan,
-    relationship_missing, scan_hop, scan_hop_first, scan_values_bytes, stored_text, stored_value,
-    styled_value, CachedSource, CalcCancel, CalcData, CalcNeed, CalcSource, Fetch, LookupKey,
-    MemberKey, MemorySource, RecordValues, Recorder, ScanRows, ScannedSets, MEMBER_DATA_BUDGET,
-    UNRESOLVED_SORT_FIELD,
+    join_compare_op, join_matches, library_data, library_value, may_read_hop_records,
+    related_by_scan, relationship_missing, scan_hop, scan_hop_first, scan_values_bytes,
+    stored_text, stored_value, styled_value, CachedSource, CalcCancel, CalcData, CalcNeed,
+    CalcSource, Fetch, LookupKey, MemberKey, MemorySource, RecordValues, Recorder, ScanRows,
+    ScannedSets, MEMBER_DATA_BUDGET, UNRESOLVED_SORT_FIELD,
 };
 pub use design::{layout_object_names, ValueListEntry};
 pub use match_keys::{source_match_values, WindowMatch};
+pub use om_query::keys::VALUE_SEPARATORS;
 pub use schema::{
     CalcSchema, ExternalOccurrence, FieldClass, FieldDef, FileSchemaContext, Hop, ImportedFileMap,
     JoinOp, JoinPredicate, LayoutEntry, LayoutField, LayoutKind, OccurrenceDef, RelationshipDef,

@@ -266,11 +266,42 @@ are at 2x, in a window of 1060 x 982 points:
   and a border style of none (1), with no padding. The picture fits
   the frame less 1 point all round, so the width counts though no border
   is drawn, as with an edit box's text box (layout-model.md 6.5).
-- That a wider stored border or padding insets the picture by its own width
-  is [I].
+- Wider borders and padding in Browse remain unmeasured.
 - The table bears out format 7 (shrink, grow, proportions) and format 5
   (shrink and proportions: a smaller picture keeps its size). It also bears
   out centering on both axes without an alignment bit.
+
+[O] FileMaker Pro 26.1.1 for macOS, Save Records as PDF, format 7.
+Two objects showed a 64 by 32 pixel PNG upright or turned clockwise
+([layout-model.md 6.5](layout-model.md#65-properties)). On disposable
+copies, changing all four sides together gave these distances in points
+from the frame to the PDF clip. Each row uses the same padding on all
+sides of component 2 (inner border), with no frame padding.
+
+| Stored solid border width | Inner padding | Inset |
+| --- | --- | --- |
+| 0 | 3 | 3 |
+| 0.25 | 0, 3, 6 | 1, 4, 7 |
+| 0.5 | 3 | 4 |
+| 0.75 | 0.25 | 1.25 |
+| 1 | 1.5 | 2.5 |
+| 1.5 | 3 | 4.5 |
+| 2 | 3 | 5 |
+
+[O] At 0.25 and 3, adding 6 or 10 pt of text padding (component 3)
+did not move or scale either picture. Adding frame padding (component 1)
+of 5 or 8 pt then reduced the clip by 10 or 16 pt on both axes without
+changing the PDF transform at the clip. In page coordinates its local
+origin stayed 4 pt from the top and left of the upright field, or 4 pt
+from the top and right of the clockwise field.
+
+[O] Removing the local inner padding but keeping the text padding
+exposed a theme value of zero and gave 1 pt insets in both fields.
+[U] Placement without any resolved inner padding value is unmeasured.
+
+[I] Add the inner padding to the border width, counting a positive
+border narrower than a point as one point. [U] Unequal sides, other
+border styles, file icons and other fits were not compared in these runs.
 
 What the other settings do is inferred [I] from the Inspector's names, not
 measured against FileMaker Pro:

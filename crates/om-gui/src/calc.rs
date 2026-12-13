@@ -236,6 +236,63 @@ fn calculated_list(schema: &CalcSchema, list: &om_data::meta::ValueList) -> bool
         .any(|def| def.is_unstored_calculation())
 }
 
+/// In Pro's exported portal a sort on a disconnected occurrence left
+/// the rows in relationship order (layout-model.md 5.3.2). Keep Browse
+/// and script row numbers in step with the report. Do not ask the
+/// provider to follow a nonexistent relationship for each row.
+pub(crate) fn disconnected_portal_sort(
+    schema: &CalcSchema,
+    parent: u64,
+    occurrence: u64,
+    sort: &om_data::specs::SortSpec,
+) -> bool {
+    let [key] = sort.fields.as_slice() else {
+        return false;
+    };
+    let Some(target) = key.field.occurrence else {
+        return false;
+    };
+    if target == occurrence
+        || schema.relationships_unreadable
+        || key.field.repetition != 1
+        || key.summary.is_some()
+        || key.value_list.is_some()
+        || key.locale != 0
+    {
+        return false;
+    }
+    let (Some(rows), Some(table)) = (schema.table_of(occurrence), schema.table_of(target)) else {
+        return false;
+    };
+    let Some(field) = table.fields.get(&key.field.field) else {
+        return false;
+    };
+    if table.id == rows.id
+        || field.global
+        || field.class != om_data::host::FieldClass::Data
+        || !matches!(
+            field.value_type,
+            om_data::calc::ValueType::Date | om_data::calc::ValueType::Number
+        )
+        || [parent, occurrence, target].into_iter().any(|id| {
+            schema.is_pending(id)
+                || schema.external_occurrence(id).is_some()
+                || schema.occurrence_table_file(id).is_some()
+        })
+    {
+        return false;
+    }
+    let Some(path) = schema.path(parent, occurrence) else {
+        return false;
+    };
+    let [hop] = path.as_slice() else { return false };
+    // The observed order also fits equal keys tied by record ID.
+    // A relationship with its own sort could distinguish the two.
+    !hop.sorted()
+        && matches!(hop.predicates.as_slice(), [p] if p.op == om_data::host::JoinOp::Equal)
+        && schema.path(occurrence, target).is_none()
+}
+
 /// The record id a portal row of a begun record (`RelatedRow::New` id
 /// `id`) reads through: calculations see its uncommitted values there
 /// (`Evaluator`'s overlays). No stored record has it: it is at or above
@@ -1486,8 +1543,8 @@ impl Calculations {
     }
 }
 
-/// Preview's measurement of a report plan: each object's text and
-/// container data on the found set's records, through the window's cache.
+/// Preview measures text, conditional formats and containers on the
+/// found set's records through the window's cache.
 /// What is still being read leaves the plan pending.
 struct Measure<'e, 'a> {
     calc: &'e Evaluator<'a>,
@@ -1536,6 +1593,21 @@ impl crate::report::ReportContent for Measure<'_, '_> {
                 Ok(String::new())
             }
             other => other,
+        }
+    }
+
+    fn shrinking_conditions(
+        &mut self,
+        object: &LayoutObject,
+        context: crate::report::ContentContext,
+    ) -> Result<Option<Vec<usize>>, crate::report::ReportError> {
+        let record = self.record(context)?;
+        match self.calc.report_conditions(object, record, context, true) {
+            Err(error) if error.code == -1 => {
+                self.pending = true;
+                Ok(Some(Vec::new()))
+            }
+            result => result.map(Some),
         }
     }
 
@@ -2241,7 +2313,7 @@ impl<'a> Evaluator<'a> {
                     .file
                     .related_records(self.occurrence, parent, occurrence)
                     .map_err(|_| failed())?;
-                report::sorted_portal_rows(&host.file, occurrence, &records, &sort)
+                report::sorted_portal_rows(&host.file, self.occurrence, occurrence, &records, &sort)
             })
             .ok_or_else(pending)?;
         if reads.unknown {
@@ -2306,7 +2378,11 @@ impl<'a> Evaluator<'a> {
             .as_ref()
             .filter(|portal| portal.flags & 0x8 != 0)
             .and(object.calcs.portal_sort.as_deref())
-            .and_then(om_data::specs::SortSpec::decode);
+            .and_then(om_data::specs::SortSpec::decode)
+            .filter(|sort| {
+                object.calcs.portal_filter.is_some()
+                    || !disconnected_portal_sort(self.schema, self.occurrence, occurrence, sort)
+            });
         let records = if let Some(sort) = sort {
             // sort_records lists every missing sort row together. A row the
             // provider failed to supply has no key; the rows keep the
@@ -2867,7 +2943,7 @@ impl<'a> Evaluator<'a> {
         let (result, reads) = self
             .report_eval(context.page as u64)
             .with_host_reads(|host| {
-                visibility::hidden(host, object, self.occurrence, record, context.group)
+                visibility::hidden(host, object, self.occurrence, record, context)
             })
             .ok_or_else(|| ReportError {
                 code: -1,
@@ -2887,28 +2963,35 @@ impl<'a> Evaluator<'a> {
         &self,
         object: &LayoutObject,
         record: u64,
-        page: u64,
-        group: Option<om_layout::BreakField>,
-        row: Option<crate::report::PortalRowContext>,
+        at: crate::report::ContentContext,
+        shrinks: bool,
     ) -> Result<Vec<usize>, crate::report::ReportError> {
         if object.calcs.conditions.is_empty() {
             return Ok(Vec::new());
         }
-        let report_eval = self.report_eval(page);
-        let (text, own) = report_eval.report_shown(object, record, group, row)?;
-        let context = crate::report::in_row(Context::record(self.occurrence, record), row)
+        let report_eval = self.report_eval(at.page as u64);
+        let (text, own) = report_eval.report_shown(object, record, at.group, at.portal)?;
+        let context = crate::report::in_row(Context::record(self.occurrence, record), at.portal)
             .with_self(own.unwrap_or_else(|| Value::text(text.value)));
         // `LayoutObjectUUID` is the object's, as in Browse.
         let uuid = (object.uuid.as_ref()).map(om_data::host::layout_objects::uuid_text);
-        report_eval
-            .with_host(|host| {
+        let (conditions, reads) = report_eval
+            .with_host_reads(|host| {
                 host.layout_object = uuid;
                 layout::conditions(host, object, &context)
             })
             .ok_or_else(|| crate::report::ReportError {
                 code: -1,
                 message: "Loading report values…".into(),
-            })
+            })?;
+        // A fallback answer can change the field height and every
+        // following page. Only a complete read can determine the size.
+        if shrinks && reads.unknown {
+            return Err(crate::report::ReportError::unsupported(
+                "A sliding object's conditional format could not be evaluated",
+            ));
+        }
+        Ok(conditions)
     }
 
     /// This evaluator for report page `page`: its page number, and caches
@@ -2963,19 +3046,12 @@ impl<'a> Evaluator<'a> {
                         });
                 }
             };
-            let def = self
-                .schema
-                .field(field.occurrence, field.field)
-                .ok_or_else(|| ReportError::unsupported("A report field is missing"))?;
-            // A container field object prints its data
-            // ([`Self::report_container`]); a merge field has no text for it.
+            // Check the binding even when the value is empty. Preview
+            // reports a missing field as an unsupported report.
+            let def = report::field_def(self.schema, field, object)
+                .map_err(|error| ReportError::unsupported(error.message))?;
             if def.value_type == ValueType::Container {
-                return match object.kind() {
-                    om_layout::ObjectKind::Field => Ok(String::new()),
-                    _ => Err(ReportError::unsupported(
-                        "Container merge fields in reports are unsupported",
-                    )),
-                };
+                return Ok(String::new());
             }
             let expr = om_data::formula::Expr::Field(om_data::formula::Field::new(
                 field.occurrence,
@@ -5116,7 +5192,22 @@ mod tests {
 
     #[test]
     fn portal_sort_order_overrides_relationship_order_before_filtering() {
-        let schema = portal_schema();
+        let mut schema = portal_schema();
+        let other = 0xd00003;
+        schema.add_field(TABLE, FieldDef::data(2, "Total", ValueType::Number));
+        schema.add_table(0x8003, "Other");
+        schema.add_occurrence(other, "Other", 0x8003);
+        schema.add_field(0x8003, FieldDef::data(2, "Amount", ValueType::Number));
+        schema.add_relationship(om_data::host::RelationshipDef::new(
+            1,
+            OCCURRENCE,
+            ROW_OCCURRENCE,
+            vec![om_data::host::JoinPredicate {
+                left: 1,
+                right: 1,
+                op: om_data::host::JoinOp::Equal,
+            }],
+        ));
         let mut calcs = Calculations::default();
         portal_data(&mut calcs);
         let evaluator = evaluator(&calcs, &schema);
@@ -5141,6 +5232,43 @@ mod tests {
             evaluator.report_portal_records(&portal, 1).unwrap(),
             [10, 20, 30]
         );
+        // A disconnected key must not sort on the local field of the
+        // same number. The related parent and a missing key still refuse.
+        let mut sort = om_data::specs::SortSpec::decode(&label_sort()).unwrap();
+        sort.fields[0].field.occurrence = Some(other);
+        sort.fields[0].field.field = 2;
+        portal.calcs.portal_sort = Some(sort.encode());
+        calcs.forget_results();
+        assert_eq!(
+            &*evaluator.portal_records(&portal, 1).unwrap(),
+            &[30, 10, 20]
+        );
+        assert!(calcs.wanted.borrow().is_empty());
+        assert_eq!(
+            evaluator.report_portal_records(&portal, 1).unwrap(),
+            [30, 10, 20]
+        );
+        let mut incomplete = schema.clone();
+        incomplete.relationships_unreadable = true;
+        assert!(!super::disconnected_portal_sort(
+            &incomplete,
+            OCCURRENCE,
+            ROW_OCCURRENCE,
+            &sort
+        ));
+        for (key, field) in [(other, 1), (OCCURRENCE, 2)] {
+            sort.fields[0].field.occurrence = Some(key);
+            sort.fields[0].field.field = field;
+            portal.calcs.portal_sort = Some(sort.encode());
+            assert_eq!(
+                evaluator
+                    .report_portal_records(&portal, 1)
+                    .unwrap_err()
+                    .code,
+                3
+            );
+        }
+        portal.calcs.portal_sort = Some(label_sort());
         calcs.forget_results();
         portal.calcs.portal_filter = Some(formula(&schema, "Items::Amount > 0"));
         assert_eq!(&*evaluator.portal_records(&portal, 1).unwrap(), &[10, 30]);
@@ -5576,6 +5704,51 @@ mod tests {
         let reverted = evaluator(&calcs, &schema);
         assert_eq!(&*reverted.portal_records(&portal, 1).unwrap(), &[30, 10]);
         assert!(calcs.wanted.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_sliding_field_waits_for_its_format_and_refuses_a_failed_read() {
+        let schema = portal_schema();
+        let mut calcs = Calculations::default();
+        portal_data(&mut calcs);
+        // The field itself is loaded. Only the format needs the related row.
+        let mut field = LayoutObject {
+            object_type: 1,
+            flags: om_layout::sliding::UP | om_layout::sliding::RESIZE_PART,
+            field_obj: Some(om_layout::FieldObject {
+                field_spec: Some(FieldSpec {
+                    table_key: LAYOUT_OCCURRENCE,
+                    field_key: 1,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        field.calcs.conditions.push(om_layout::ConditionalFormat {
+            formula: Some(formula(&schema, "Items::Amount > 0")),
+            ..Default::default()
+        });
+        let at = crate::report::ContentContext {
+            record: 0,
+            page: 0,
+            group: None,
+            portal: None,
+        };
+        let formats =
+            |calcs: &Calculations| evaluator(calcs, &schema).report_conditions(&field, 1, at, true);
+        assert_eq!(formats(&calcs).unwrap(), [0]);
+        calcs.cache.get_mut().records.remove(&(ROW_TABLE, 30));
+        assert_eq!(formats(&calcs).unwrap_err().code, -1);
+        calcs.failed.insert(CalcNeed::Record {
+            table: ROW_TABLE,
+            record: 30,
+        });
+        assert_eq!(formats(&calcs).unwrap_err().code, 3);
+        // The same flags in a header have no effect on the height.
+        assert!(evaluator(&calcs, &schema)
+            .report_conditions(&field, 1, at, false)
+            .is_ok());
     }
 
     #[test]

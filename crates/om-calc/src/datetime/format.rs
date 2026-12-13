@@ -126,6 +126,9 @@ impl Timestamp {
     /// (or the elapsed form for a time a declared result converted,
     /// `1/1/0001 1:00:00`).
     pub fn format(self, locale: &Locale) -> String {
+        if self.time_only {
+            return self.time_of_day().format(locale);
+        }
         let date = self.date().format(locale);
         let time = self.time_of_day().micros();
         let time = match self.style {
