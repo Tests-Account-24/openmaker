@@ -1177,6 +1177,45 @@ portal's left and top borders where the portal's style draws them
 (`FieldBounds`: `+0, +1` for the templates' portals, whose left and right
 borders are `none`; `+1, +1` for the FMS sample's, all four solid).
 
+[O] In Browse, FileMaker Pro 26.1.1 on macOS showed two horizontal
+seven-cell fields bound to the same repeating global Text field on
+disposable local copies. The first row began at repetition 1 and the
+second at 2. Only repetition 5 contained the test word.
+
+- Testing `Self` for the word filled cell 5 of the first row. Testing
+  `Get ( CalculationRepetitionNumber ) = 5` filled cell 4 of the second.
+  Naming the repeating field without a subscript and testing for the
+  word filled those same two cells.
+- A non-repeating global Number held 1. Testing it for 1 filled all
+  seven cells of the first row, including a blank cell. Testing it for
+  2 filled none of the second.
+- With just repetition 5 visible in both rows, testing the repetition
+  number for 5 filled the first field and testing for 0 left the second
+  unfilled. In another copy, naming the field without a subscript matched
+  the word in repetition 5 and did not match the first stored word.
+  For a non-repeating global Number, testing the repetition number for
+  1 filled the field and testing for 0 left it unfilled.
+- In a separate pair of copies, a constant true hide condition hid
+  the whole first field. Testing `Self` for the word in repetition 5
+  left all seven cells visible. On the row starting at 2, testing
+  `Self` for the first stored value left the row visible and testing
+  for the second hid the whole row.
+- With both rows starting at 2, hide conditions comparing
+  `Get ( CalculationRepetitionNumber )` with 0 and 2 respectively left
+  the first row visible and hid the second. The same happened when an
+  unsubscripted field reference was compared with the first and second
+  words respectively, and when the ordinary global Number holding 1
+  was compared with 2 and 1 respectively. Save Records as PDF on
+  those three copies also showed only the first row. The six populated
+  words had the same positions in all three PDFs.
+
+[I] A hide condition uses the first displayed repetition for the
+whole field. Browse evaluates a field's conditional formats in each visible
+repetition. A non-repeating reference keeps its value throughout the
+row. [U] Vertical stacks, portal rows, references to other repeating
+fields, hiding a single cell, repetition numbers and field references in
+tooltips and placeholders, and the timing of reevaluation during edits.
+
 #### 5.4.1 `FieldLayoutObject.flags` bits
 
 Claris documents the bits of a field object's flags in the Database
