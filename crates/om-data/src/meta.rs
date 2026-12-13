@@ -656,12 +656,19 @@ impl Relationship {
 
 /// Every relationship of the file that decodes.
 pub fn relationships(tree: &KeyTree<'_>) -> Vec<Relationship> {
+    relationship_entries(tree).flatten().collect()
+}
+
+/// Keep failed decodes visible to callers that need to prove there is
+/// no path between two occurrences. Skip entry zero as before.
+pub(crate) fn relationship_entries<'a>(
+    tree: &'a KeyTree<'a>,
+) -> impl Iterator<Item = Option<Relationship>> + 'a {
     tree.at(&RELATIONSHIPS)
         .into_iter()
         .flat_map(|n| n.children.iter())
-        .filter(|n| n.id().is_some_and(|id| id != 0))
-        .filter_map(Relationship::from_node)
-        .collect()
+        .filter(|n| n.id() != Some(0))
+        .map(Relationship::from_node)
 }
 
 // ----- summary fields (file-metadata.md 5) ----------------------------------

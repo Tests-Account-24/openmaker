@@ -110,15 +110,9 @@ impl Settings {
     }
 }
 
-pub(crate) fn dialog(
-    ui: &mut egui::Ui,
-    settings: &mut Settings,
-) -> Option<crate::scripting::Answer> {
-    use crate::{scripting::Answer, widgets};
-    let paper = &mut settings.paper;
-    ui.heading("Page Setup");
-    ui.label("Paper settings apply to every layout in this file for this open session.");
-    ui.add_space(8.0);
+/// The same unrotated sheet, orientation and scale editor works on a
+/// file preference in Page Setup and on a private copy in Print.
+pub(crate) fn paper_controls(ui: &mut egui::Ui, paper: &mut PaperSettings) {
     let sizes = [
         ("US Letter", 612.0, 792.0),
         ("US Legal", 612.0, 1008.0),
@@ -188,6 +182,18 @@ pub(crate) fn dialog(
             paper.scale = percent / 100.0;
         }
     });
+}
+
+pub(crate) fn dialog(
+    ui: &mut egui::Ui,
+    settings: &mut Settings,
+) -> Option<crate::scripting::Answer> {
+    use crate::{scripting::Answer, widgets};
+    let paper = &mut settings.paper;
+    ui.heading("Page Setup");
+    ui.label("Paper settings apply to every layout in this file for this open session.");
+    ui.add_space(8.0);
+    paper_controls(ui, paper);
     ui.label("Layout margins are preserved.");
     let valid = paper.validate();
     if let Err(message) = &valid {

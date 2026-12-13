@@ -335,19 +335,24 @@ pub(super) fn field_cells<'v>(
         .collect()
 }
 
-/// How the value index of `table`'s `field`, validated as unique or as an
-/// existing value, keys the text checked in it: its index language's form
-/// (query-program.md 7.2), which the record rules require to be one
-/// OpenMaker builds exactly.
+/// Index keys for unique or existing-value validation. The planner
+/// accepts Number only for the local serial case in auto-entry.md.
 pub(super) fn checked_keys(
     table: &Table,
     field: u64,
     file_language: Option<u32>,
-) -> Result<TextKeys, DataError> {
+) -> Result<IndexKeys, DataError> {
     table
         .field(field)
-        .and_then(|f| f.decoded_options())
-        .and_then(|o| om_data::rules::value_text_keys(o.index_language(), file_language))
+        .and_then(|f| match f.data_type {
+            om_hbam::DataType::Number => Some(IndexKeys::Typed(f.data_type, Default::default())),
+            om_hbam::DataType::Text => om_data::rules::value_text_keys(
+                f.decoded_options()?.index_language(),
+                file_language,
+            )
+            .map(IndexKeys::Text),
+            _ => None,
+        })
         .ok_or_else(|| {
             DataError::with_code(
                 om_data::found::code::UNSUPPORTED,
@@ -370,7 +375,7 @@ pub(super) enum IndexKeys {
 impl IndexKeys {
     /// The key `text` is looked up under, as the index holds it; for a
     /// typed source `None` when it is not one of the type's values
-    /// OpenMaker keys (empty, no digit, digits among other characters).
+    /// OpenMaker keys (for example, a Number without digits).
     fn key(self, text: &str) -> Option<Vec<u8>> {
         match self {
             IndexKeys::Text(keys) => keys.key(text),
@@ -384,8 +389,19 @@ impl IndexKeys {
         }
     }
 
+    /// A uniqueness check needs a real key even before a held row
+    /// reaches the index. Never treat an unreadable number as absent.
+    pub(super) fn unique_key(self, text: &str) -> Result<Vec<u8>, DataError> {
+        self.key(text).ok_or_else(|| {
+            DataError::with_code(
+                om_data::rules::error::UNAVAILABLE,
+                "The unique value has no supported index key.",
+            )
+        })
+    }
+
     /// The keys a stored value's repetitions `texts` have in the index.
-    fn stored(self, texts: &[String]) -> std::collections::BTreeSet<Vec<u8>> {
+    pub(super) fn stored(self, texts: &[String]) -> std::collections::BTreeSet<Vec<u8>> {
         match self {
             // Text keys do not depend on the file's date order.
             IndexKeys::Text(keys) => record_value_keys(
@@ -1023,9 +1039,13 @@ impl NativeProvider {
                 "The table's global values could not be read.",
             )
         })?;
-        let allow_nonempty = creation == RecordCreation::NewRecord && self.local_path().is_some();
+        let local_creation = if self.local_path().is_some() {
+            creation
+        } else {
+            RecordCreation::Other
+        };
         let (values, serials) =
-            plan.new_record_globals(entry, globals, environment, allow_nonempty)?;
+            plan.new_record_globals(entry, globals, environment, local_creation)?;
         Ok(NewGlobals { values, serials })
     }
 
@@ -1272,7 +1292,7 @@ impl NativeProvider {
                     field,
                     &text,
                     record,
-                    IndexKeys::Text(checked_keys(table, field, file_language)?),
+                    checked_keys(table, field, file_language)?,
                 )?
             {
                 return Err(plan.refusal(field, error::NOT_EXISTING));
@@ -1396,15 +1416,14 @@ impl NativeProvider {
         field: u64,
         texts: &[String],
         ignore: u64,
-        keys: TextKeys,
+        keys: IndexKeys,
     ) -> Result<bool, DataError> {
         // The keys as the index holds them (query-program.md 7.1, 7.2):
         // texts that differ only in case, or share a cut key, ask once.
         let asked = texts
             .iter()
-            .map(|text| keys.key(text))
-            .collect::<Option<BTreeSet<Vec<u8>>>>()
-            .ok_or_else(|| DataError::new("A validated field's index holds no keys."))?;
+            .map(|text| keys.unique_key(text))
+            .collect::<Result<BTreeSet<Vec<u8>>, _>>()?;
         let asked: Vec<Vec<u8>> = asked.into_iter().collect();
         let mut unanswered = Vec::new();
         for chunk in asked.chunks(EXISTS_KEYS) {
@@ -1417,14 +1436,7 @@ impl NativeProvider {
         if unanswered.is_empty() {
             return Ok(false);
         }
-        self.scan_index_keys(
-            table,
-            field,
-            &unanswered,
-            ignore,
-            IndexKeys::Text(keys),
-            None,
-        )
+        self.scan_index_keys(table, field, &unanswered, ignore, keys, None)
     }
 
     /// The host's op86 ExistsInIndex answer for `asked` in `field`'s value
