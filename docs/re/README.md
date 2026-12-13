@@ -225,6 +225,7 @@ before a capture session (`defaults export com.filemaker.client.pro12
 | F125 | Saving Autosizing edits updates the edited layout object's anchor flags, including individually selected group and portal children. Parent anchors stay fixed. FileMaker separately moves its selection bit and reverses the serialized object definitions in these saves | observation (FileMaker Pro 26.1.1, four edited copies and one unchanged control, [#888](https://github.com/OpenMaker-Dev/openmaker/issues/888#issuecomment-7214357808)) | [layout-model.md](layout-model.md#57-anchoring-autosizing) |
 | F126 | Part flag `0x80` survives a toggle of Break across pages. Clearing it changed a tall body's PDF from one page to five, but left the tested whole parts unchanged. | observation | FileMaker Pro 26.1.1 Part Definition and paired PDFs, [layout-model.md 4.3](layout-model.md) |
 | F127 | With body style property 616 enabled, the alternate fill prints on even rows across groups and pages. Body flag `0x8` made no difference. | observation | FileMaker Pro 26.1.1, eight local PDFs, [layout-model.md 4.3](layout-model.md#43-parts) |
+| F144 | A direct read and Go to Related Record followed the active line to its item. Both items stayed in the found set. The blank creation row read empty and navigation returned 101. | observation | FileMaker Pro 26, two local copies, [#1494](https://github.com/OpenMaker-Dev/openmaker/issues/1494), [script-runtime.md 13.24](script-runtime.md#a-related-item-beyond-the-portal-row) |
 
 ## Tooling notes
 

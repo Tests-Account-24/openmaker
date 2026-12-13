@@ -684,15 +684,19 @@ fn go_to_portal_row_number(text: &str) -> ScriptStep {
 /// Go to Related Record [From table: Notes; Using layout: Notes], Show
 /// only related records on or off (script-steps.md 11.8).
 fn go_to_related_notes(only_related: bool) -> ScriptStep {
+    go_to_related(NOTES_OCCURRENCE, fixture::NOTES_LAYOUT, only_related)
+}
+
+fn go_to_related(occurrence: u64, layout: u64, only_related: bool) -> ScriptStep {
     let mut step = ScriptStep::new(74);
     step.value = 5;
-    step.set_member_key(StoredKey::from_id(fixture::NOTES_LAYOUT));
+    step.set_member_key(StoredKey::from_id(layout));
     step.set_slot_child(
         0,
         0x11,
         Some(OwnedNode::leaf(
             [0x11],
-            StoredKey::from_id(NOTES_OCCURRENCE).unwrap().0.to_vec(),
+            StoredKey::from_id(occurrence).unwrap().0.to_vec(),
         )),
     );
     step.set_flag(flag::RESTORE, only_related);
@@ -2405,6 +2409,43 @@ fn go_to_related_record_starts_from_the_active_row() {
     // the row's record is current; with it the found set is the related
     // records, the row's record current (script-runtime.md 13.24).
     expect(&mut app, "Related", "off 0:2:2:first, on 0:2:2:second");
+}
+
+/// The active note picks the task beyond it, but both tasks stay in the
+/// found set. A blank third row must never lead a script to the first task.
+#[test]
+fn follow_the_active_portal_row_to_its_related_item() {
+    let field = om_formula::Expr::Field(om_formula::Field::new(NOTE_TASKS, NAME, true));
+    let mut read = note("$item", "1");
+    read.set_calculation(
+        1,
+        Some(&om_data::Calculation::new(
+            None,
+            om_formula::polish::encode(&field),
+        )),
+    );
+    let mut steps = vec![fixture::on(86, true)];
+    for row in ["3", "2"] {
+        steps.extend([
+            fixture::go_to_layout(PORTALS),
+            fixture::go_to_record(1),
+            go_to_portal_row_number(row),
+            read.clone(),
+            go_to_related(NOTE_TASKS, fixture::LAYOUT, true),
+            note(
+                "$log",
+                r#"$log & $item & ":" & Get ( LastError ) & ":" & Get ( RecordID ) & ":" & Get ( FoundCount ) & "|""#,
+            ),
+        ]);
+    }
+    steps.push(show(r#""items " & $log"#));
+    let script = fixture::script(1, "Follow", steps);
+    let hosted = host_note_tasks("follow", &[script], |root| {
+        add_portal_layout(root);
+        allow_creation(root);
+        append_notes(root, &[(2, "Write tests"), (3, "Ship")]);
+    });
+    expect(&mut open(&hosted), "Follow", "items :101:1:2|Ship:0:2:2|");
 }
 
 /// Wait until the window's record has nothing unsaved and no save runs.

@@ -73,6 +73,12 @@ impl WorkerHost<'_> {
         Ok((schema, typed.map(|sign_in| (file, sign_in))))
     }
 
+    fn navigation_records(&self, from: u64, record: u64, related: u64) -> HostResult<Vec<u64>> {
+        self.file(|f| f.related_records(from, record, related))
+            .ok_or(HostError::Unsupported)?
+            .map_err(|_| HostError::Error(ErrorCode(103)))
+    }
+
     pub(super) fn go_to_related(&mut self, request: &RelatedRecords<'_>) -> HostResult {
         let related = request.occurrence.ok_or(ErrorCode::INVALID)?;
         let (schema, typed) = self.related_schema(related)?;
@@ -90,8 +96,23 @@ impl WorkerHost<'_> {
                     .collect()
             }
         };
+        // A portal between the parent and destination selects the current
+        // item. The parent still supplies the found set (script-runtime.md
+        // 13.24). Never substitute another line's item for an empty row.
+        let intermediate = self.s.file.window.state.portal.filter(|row| {
+            !request.match_found_set
+                && row.row > 0
+                && schema.path_through_portal(occurrence, row.occurrence, related)
+        });
         let row_record = if request.match_found_set {
             None
+        } else if let Some(row) = intermediate {
+            self.check_row_order(row.occurrence)?;
+            let id = self
+                .active_row_record(row.occurrence)
+                .ok_or(ErrorCode::RECORD_MISSING)?;
+            let items = self.navigation_records(row.occurrence, id, related)?;
+            Some(*items.first().ok_or(ErrorCode::RECORD_MISSING)?)
         } else {
             self.check_row_order(related)?;
             self.active_row_record(related)
@@ -101,11 +122,7 @@ impl WorkerHost<'_> {
             let Ok(record) = u64::try_from(record) else {
                 continue;
             };
-            let found = self
-                .file(|f| f.related_records(occurrence, record, related))
-                .ok_or(HostError::Unsupported)?
-                .map_err(|_| HostError::Error(ErrorCode(103)))?;
-            for id in found {
+            for id in self.navigation_records(occurrence, record, related)? {
                 let id = i64::try_from(id).map_err(|_| ErrorCode::RECORD_MISSING)?;
                 if !ids.contains(&id) {
                     ids.push(id);
@@ -122,10 +139,13 @@ impl WorkerHost<'_> {
         if ids.is_empty() {
             return Err(ErrorCode::RECORD_MISSING.into());
         }
-        let first = row_record
+        let selected = row_record
             .and_then(|r| i64::try_from(r).ok())
-            .filter(|r| ids.contains(r))
-            .unwrap_or(ids[0]);
+            .filter(|r| ids.contains(r));
+        if intermediate.is_some() && selected.is_none() {
+            return Err(HostError::Unsupported);
+        }
+        let first = selected.unwrap_or(ids[0]);
 
         // Evaluate geometry in the source's locale, before switching files.
         let name = request.window[0].as_ref().map(|v| self.text(v));

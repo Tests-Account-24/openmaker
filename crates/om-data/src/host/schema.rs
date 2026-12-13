@@ -873,15 +873,21 @@ impl CalcSchema {
     pub fn relationship_origin(&self, context: &Context, related: u64) -> Option<(u64, u64)> {
         let parent = context.occurrence.zip(context.record)?;
         if let Some(portal) = context.portal {
-            if portal.0 != related
-                && self
-                    .path(parent.0, related)
-                    .is_some_and(|path| path.iter().any(|hop| hop.to == portal.0))
-            {
+            if self.path_through_portal(parent.0, portal.0, related) {
                 return Some(portal);
             }
         }
         Some(parent)
+    }
+
+    /// Is the portal occurrence an intermediate stop on the path from
+    /// the parent to the requested occurrence? A portal on another branch
+    /// of the graph cannot select a record on this path.
+    pub fn path_through_portal(&self, parent: u64, portal: u64, related: u64) -> bool {
+        portal != related
+            && self
+                .path(parent, related)
+                .is_some_and(|path| path.iter().any(|hop| hop.to == portal))
     }
 
     /// The relationship path from `from` to `to`, shortest first. `None`

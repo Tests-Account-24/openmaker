@@ -1359,6 +1359,23 @@ row limit on this found set are unmeasured in FileMaker. Only a sort or
 filter that does not decode leaves the rows' order unknown, and steps
 reaching the active row's record are refused (3).
 
+When the path to an item goes through the active portal, a direct script
+field reference reads the first item related to that line. Go to Related
+Record matching the current record selects that item. With "Show only
+related records" the found set includes the other lines' items too.
+On the blank creation row the field reads empty and the step returns
+101 without leaving the parent. A line without a saved record or without
+a matching item also gives 101. If the item's record is missing from a
+nonempty parent set the client refuses navigation (3).
+
+[FileMaker Pro trials](re/script-runtime.md#a-related-item-beyond-the-portal-row)
+covered one item per line, two relationships in a local file and "Show
+only related records" on. Longer paths, multiple or missing matches,
+sorted or filtered portals, pending edits, other window and layout
+options, hosted files and OpenMaker Go are inferred. Matching the whole
+found set ignores the active line. This rule applies to direct reads and
+navigation. It does not select a target for Set Field through the portal.
+
 Hidden objects, undecidable stand-ins, objects whose hide condition is still
 being calculated and the creation row's template take no clicks, as before.
 A click that waits first (the focused field's exit triggers, the save of the
