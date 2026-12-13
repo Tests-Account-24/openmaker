@@ -2054,7 +2054,7 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   text reads as text in calculations where FileMaker reads an invalid
   date (`+ 1` gives 1/1/0001). Lookups of times and timestamps and of
   numbers into a date field keep the table read-only. Text into Date
-  also keeps it read-only outside the local case below ([#235](https://github.com/OpenMaker-Dev/openmaker/issues/235),
+  also keeps it read-only outside the local cases below ([#235](https://github.com/OpenMaker-Dev/openmaker/issues/235),
   [#236](https://github.com/OpenMaker-Dev/openmaker/issues/236));
 - a local English MDY, value-indexed Date field (`0x80000400`, no
   validation, one repetition) copying plain Text through one unsorted
@@ -2063,15 +2063,27 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   for month and day, followed by a two- or four-digit year, with slash
   separators. OpenMaker uses its Date parser to expand short years.
   The native pivot is unmeasured. Invalid digit-free printable ASCII
-  text is kept and indexed under the invalid-date key. If a stored
+  text is kept and, when indexed, uses the invalid-date key. If a stored
   calculation, auto-entry or calculation validation reads the target,
   an invalid copy returns error 3 before saving the record. Other
   input forms return error 3. The result is available at Commit.
   [Native comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1207#issuecomment-7214621999),
   [field-exit and Set Field timing](https://github.com/OpenMaker-Dev/openmaker/issues/1212);
-- a field of another table of the same file, through one relationship
-  whose predicates are all `=` on stored text match fields, unsorted or
-  sorted only by the related table's own data fields and stored
+- the same local Text-to-Date conversion through one unsorted equality
+  between stored, value-indexed Number calculations of one repetition.
+  Both formulas must be the literal `1`, with options `0x80080000` on
+  the new record and `0x80080020` on the related record. New Record
+  computes the key before reading the first match. Unrelated edits
+  keep the copy. [FileMaker Pro](re/auto-entry.md#text-to-date-lookup-over-stored-number-calculations)
+  used an indexed Date (`0x80000400`). OpenMaker infers the same copy
+  for a Date without the index bit (`0x400`) with these keys. The local
+  host maintains the indexes the file holds, including any built on
+  demand. Relookup Field Contents still refuses a calculation
+  target with 201, even though FileMaker Pro refreshed these copies
+  ([#1315](https://github.com/OpenMaker-Dev/openmaker/issues/1315));
+- for other lookups, a field of another table of the same file through
+  one relationship with only `=` predicates on stored Text match fields,
+  unsorted or sorted only by the related table's own data fields and stored
   calculations, each in its own or a custom value list's order, text not
   in Japanese.
   The record's match fields may be supported stored Text calculations
@@ -2129,8 +2141,8 @@ How OpenMaker performs it:
 - OpenMaker Server's scripts give the rules a Set Field of a match field
   as a change even when the value stays, so the lookup is performed, as
   s41 measured.
-- Which of several matching records FileMaker copies from through an
-  unsorted relationship is unmeasured.
+- FileMaker Pro copied the first of two matches in insertion order in
+  the literal Number trial. Other unsorted tie cases are unmeasured.
 
 Any other lookup keeps its table read-only:
 - the next lower or higher value (#146), or a fallback into another field type;
