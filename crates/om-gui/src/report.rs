@@ -4061,8 +4061,8 @@ struct PartObjects<'s, 'a> {
     /// For each sliding object, every object above it that horizontally
     /// overlaps it: it never rises over one of them.
     colliders: Vec<Vec<usize>>,
-    /// The lowest objects that resize the part: no other resizing object is
-    /// below them.
+    /// The lowest objects that resize the part, represented by the
+    /// lower row for a pair of overlapping repetition rows.
     resizers: Vec<usize>,
     /// For each object in a portal's rows, the portal's index.
     in_portal: Vec<Option<usize>>,
@@ -4164,6 +4164,20 @@ fn part_objects<'s, 'a>(
         .iter()
         .copied()
         .filter(|&r| !resizing.iter().any(|&b| b != r && above(r, b)))
+        .map(|r| {
+            // With a fixed lower row, FileMaker kept the full body
+            // height even with spare room below the pair (layout-model.md
+            // 5.4). Its zero rise and shrink count only for part height.
+            if repeated_field(objects[r].0).is_none() {
+                return r;
+            }
+            (0..rects.len())
+                .find(|&b| {
+                    slides[b].is_none()
+                        && stacked_rows(objects[r].0, &rects[r], objects[b].0, &rects[b])
+                })
+                .unwrap_or(r)
+        })
         .collect();
     let in_portal = (objects.iter())
         .map(|(object, _, _)| {

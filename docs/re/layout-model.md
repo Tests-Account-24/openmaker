@@ -1392,9 +1392,35 @@ saved 45 pt. With the upper field empty and both fields sliding, the
 lower field started at the upper field's original top. The trials used
 the same version and PDF measurement method as above.
 
+[O] Nine more single-record PDF exports in FileMaker Pro 26.1.1 on
+macOS showed how the body height changed. Measurements are in layout
+points. The PDF clip paths gave the body edges, and PDFKit gave text
+selection tops from the top of the page. Each pair had seven horizontal
+repetitions per field and a 1 pt overlap. The upper field slid up based
+on all objects above and resized the part. The body had flag `0x80`
+and began 18 pt down the page.
+
+- In a 553 pt body the upper frame ran from 58 to 70 and the fixed
+  lower frame from 69 to 552, relative to the body. The body clip
+  ended at 571 and the lower text began at 87.981 with the upper row
+  partly filled or empty. With the upper row empty, moving the lower
+  frame's bottom to 532 or 553 or clearing its resize bit without
+  turning on sliding gave the same results.
+- With the upper row empty and the lower one set to slide up, the
+  lower text began at 76.981. The clip still ended at 571 without
+  resizing on the lower row. With resizing on, it ended at 89,
+  leaving a 71 pt body.
+- In a 552 pt body with six pairs 81 pt apart, the fixed lower frames
+  were 69 pt high. With the upper rows partly filled or all empty,
+  the clip ended at 570 and the lower text began at 87.981, 168.981,
+  249.981, 330.981, 411.981 and 492.981.
+
 [I] A horizontal row shrinks as one object to its tallest cell. A saved
 1 pt overlap survives up to the remaining height of the upper row.
-[U] The resulting part height, the effect of a third object beside the
+The lower row controls how much height the pair gives up at the bottom
+of the body. A fixed lower row gives up none, even with space below it.
+[U] Part height with unrelated resizers, other body flags or summary
+parts, the effect of a third object beside the
 overlap, other overlaps, unequal line counts, different row widths,
 vertical sliding and the dependence of divider widths and insets on
 the style.

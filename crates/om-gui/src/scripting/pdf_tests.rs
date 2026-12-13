@@ -1287,7 +1287,8 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
     let lower_y = |bytes: &[u8]| text_origins(&String::from_utf8_lossy(bytes), 1, "Skip")[0].2;
     assert!((lower_y(&pair) - after - 1.0).abs() < 0.01);
 
-    // The part has room for a fixed lower row at its saved position.
+    // A fixed lower row keeps both its position and the full body
+    // height, even when there is room below it for the body to shrink.
     let mut fixed = report.clone();
     fixed.layout.objects.objects[3].flags &=
         !(om_layout::sliding::UP | om_layout::sliding::RESIZE_PART);
@@ -1295,7 +1296,11 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
     c.session.s.file.rendered.clear();
     c.run();
     assert_eq!(c.result(), "0|0");
-    assert_eq!(lower_y(&std::fs::read(&path).unwrap()), y - 25.0);
+    let fixed_pdf = std::fs::read(&path).unwrap();
+    assert!(fake.jobs.lock().unwrap()[2].bytes == fixed_pdf);
+    let rows = text_origins(&String::from_utf8_lossy(&fixed_pdf), 1, "Skip");
+    assert_eq!(rows[0].2, y - 25.0);
+    assert_eq!(rows[0].2 - rows[1].2, report.layout.parts[1].height);
 
     // Repetitions 5 and 6 are empty. The lower row may reach the
     // original top of the upper row, but cannot pass it.
