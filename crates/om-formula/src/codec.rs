@@ -26,6 +26,10 @@ impl<'a> Reader<'a> {
         }
     }
 
+    pub fn remaining(&self) -> &'a [u8] {
+        &self.bytes[self.pos..]
+    }
+
     pub fn at_end(&self) -> bool {
         self.pos == self.bytes.len()
     }

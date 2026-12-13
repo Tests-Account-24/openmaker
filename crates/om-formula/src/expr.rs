@@ -36,6 +36,8 @@ pub enum Expr {
     /// form: fixed arity (including If, SetPrecision, SetRecursion,
     /// EvaluationError, IsValid, IsValidExpression and the internal
     /// SetVariable `e3` and GetVarRep `e4`), no arguments, or counted.
+    /// A long stored `&` chain can have more than two arguments. Fold them
+    /// from the left, one binary join at a time.
     Call { op: Opcode, args: Vec<Expr> },
     /// `4c`: (test, result) pairs; a default result is a final pair whose
     /// test is the number 1.
