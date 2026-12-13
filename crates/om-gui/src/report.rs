@@ -2173,9 +2173,8 @@ fn walk_report_objects<'a>(
                         stack.extend(contents(object).map(|child| (child, Some(group))));
                     }
                 }
-                // A navigation part never prints, nor what its objects hold;
-                // nor does what lies beyond the printable width. A refused
-                // object's contents are not checked.
+                // Omitted objects (including children below the first
+                // portal row) and refused objects contribute no descendants.
                 None => {
                     let mut skipped: Vec<_> = contents(object).collect();
                     while let Some(child) = skipped.pop() {
@@ -2446,9 +2445,9 @@ fn beyond_page(object: &LayoutObject, rect: &Rect, paper: &PageSize) -> bool {
 /// One object's place in the report: its absolute bounds and part, after
 /// the checks every report object passes. `via` is the index in `objects`
 /// of the group the object was reached through, `None` for a top-level
-/// object. `None` for an object hidden when printing, in a navigation part
-/// or wholly beyond the printable width, which never prints (and neither
-/// do its contents).
+/// object. `None` omits the object and its contents when hidden for
+/// printing, in a navigation part, wholly beyond the printable width
+/// or a label or field below its portal's first row.
 fn report_object<'a>(
     layout: &'a Layout,
     paper: &PageSize,

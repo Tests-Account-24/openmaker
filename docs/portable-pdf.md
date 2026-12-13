@@ -684,9 +684,10 @@ scrolling prints), laid out as Browse lays them out:
   (`Context::with_portal`, row number from 1), as a Browse portal row does.
 - A label or field saved at or below the first row's bottom is left out
   of every row, including PDF text selection. This applies to a box with
-  positive width and height that overlaps the portal horizontally, ends
-  within its height and has no children. The first row's bottom uses
-  the same border inset as the clip. Other object checks still apply.
+  positive width and height that overlaps the first row horizontally,
+  ends within the portal's height and has no children. The first row's
+  bottom uses the same border inset as the clip. Other object checks
+  still apply.
 - Related rows follow the relationship's order unless the portal has
   Sort portal records on (flag `0x8`, layout-model.md 5.3.2). A stored
   order alone has no effect. Preview, PDF and Print sort the full set of

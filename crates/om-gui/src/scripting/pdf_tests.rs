@@ -2717,6 +2717,8 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
     let border = pixel(300.0, 20.5);
     assert!(border[0] < 100, "{border:?}");
 
+    let original = report.bytes;
+
     // The saved field starts one border width above the first row and
     // crosses its right edge. Keep the same text origin and pitch, even
     // in the half row where it also crosses the bottom of the portal.
@@ -2761,18 +2763,18 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
     render(&low, vec![101]).unwrap();
     low.objects.objects[1].bounds = Some(rect(10.0, 30.0, 200.0, 20.0));
     render(&low, vec![101]).unwrap();
-    low.objects.objects[1].bounds = Some(rect(10.0, 40.0, 200.0, 20.0));
-    // A field starting at the next row and a label farther down do
-    // not repeat. Removing both must leave exactly the same PDF.
+    // Keep the visible field. A second field starting at the next row
+    // and a label farther down must leave the original PDF unchanged.
+    let mut extra = layout.clone();
+    let mut second = extra.objects.objects[1].clone();
+    second.id = 43;
+    second.bounds = Some(rect(10.0, 40.0, 200.0, 20.0));
     let mut below = label(42, "Below", rect(120.0, 85.0, 220.0, 15.0), 12.0, false);
     below.parent = Some(40);
-    low.objects.objects[0].children.push(42);
-    low.objects.objects.push(below);
-    let omitted = render(&low, vec![101, 102]).unwrap();
-    low.objects.objects.truncate(1);
-    low.objects.objects[0].children.clear();
-    assert_eq!(omitted.bytes, render(&low, vec![101, 102]).unwrap().bytes);
-    let mut low = layout.clone();
+    extra.objects.objects[0].children.extend([43, 42]);
+    extra.objects.objects.extend([second, below]);
+    let omitted = render(&extra, vec![101, 102]).unwrap();
+    assert_eq!(omitted.bytes, original);
     low.objects.objects[1].bounds = Some(rect(300.0, 2.0, 100.0, 20.0));
     assert_eq!(
         refuse(&low),
