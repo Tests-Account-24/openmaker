@@ -1285,14 +1285,35 @@ outside the measured scope.
 [Set Field ordering](https://github.com/OpenMaker-Dev/openmaker/issues/39#issuecomment-7209664301)
 
 <a id="local-history-on-an-edit"></a>
-**Local history on an edit.** On the desktop, a replacing Text rule
-(`0x88`, one repetition, no validation) can call a recursive helper with
-its previous text, a modification timestamp and a literal list of Number
-field names. OpenMaker checks that each name resolves to a stored,
+**Local history at New Record and on an edit.** On the desktop,
+a replacing Text rule (`0x88`, one repetition, no validation) can call
+a recursive helper with its previous text, a modification timestamp
+and a literal list of Number field names. OpenMaker checks that each
+name resolves to a stored,
 single-repetition Number field of the same occurrence. The helper reads
 the first name with `GetField` and calls itself on the remaining names.
 The list is limited to 32 names and 4096 bytes. The file's formula
 decides which entries to add and how to style them.
+
+In an unsorted local window, a script's New Record checks the helper before
+showing the record. The Number inputs and initial history must all be
+blank. The history stays empty while the user edits the new record.
+On the first save after an edit, the helper reads the final inputs
+and the committing step's variable. Revert discards the new record.
+In [two scripted trials](re/auto-entry.md#number-history-on-a-new-record)
+the variable at Commit determined whether the new entries were
+tagged, untagged or suppressed. The helper gets the modification
+timestamp from New Record. That timing and applying the same rule to
+typed edits are inferred.
+
+OpenMaker needs the creating script's local variables even when the
+variable the helper reads is unset. A menu command, a single-step button
+(even over a paused script) or another file's script cannot supply that
+scope and gets error 3. FileMaker's behavior there is unmeasured.
+Validation against a related file's value list can also refuse the
+creation during its preliminary check. A nonempty initial history or
+Number input stops creation after record IDs and serials may already
+have been reserved.
 
 An ordinary local edit has an empty script scope. A script can save an
 open edit explicitly with Commit Records or implicitly with a step such
@@ -1329,11 +1350,12 @@ FileMaker Pro used several runs with different masks for the same visible
 gray italic text.
 
 Error 3 stops unsupported edits, including a direct change to the history
-or timestamp, a script commit without the local scope, imports and
-creation. The exception does not cover related writes, explicit script
-transactions, hosted or routed writes, or OpenMaker Go. In FileMaker Pro
-a timestamp can trigger a helper both at New Record and at Commit after
-an edit ([native timing](re/auto-entry.md#a-modification-timestamp-and-a-recursive-getfield-helper)).
+or timestamp, a script commit without the local scope, imports,
+sorted creation, Duplicate Record and creation from a preview or
+with supplied values. The exception does not cover related writes,
+explicit script transactions, hosted or routed writes, or OpenMaker Go.
+In FileMaker Pro a timestamp can trigger a helper both at New Record
+and at Commit after an edit ([native timing](re/auto-entry.md#a-modification-timestamp-and-a-recursive-getfield-helper)).
 Other unsupported custom functions in an auto-enter formula still stop
 planning with error 3.
 

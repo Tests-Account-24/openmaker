@@ -818,6 +818,9 @@ impl NativeProvider {
                                 // context but cannot change the creating frame.
                                 true => WriteContext {
                                     creation_defaults: context.creation_defaults,
+                                    record_number: operation
+                                        .record_number
+                                        .or(context.record_number),
                                     ..window(self)?
                                 },
                                 false => context,

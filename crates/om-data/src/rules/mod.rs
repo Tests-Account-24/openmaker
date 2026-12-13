@@ -603,9 +603,20 @@ impl std::fmt::Debug for OtherGlobalValues {
     }
 }
 
-/// Only the defaults the creating script supplied to this row.
-#[derive(Clone, PartialEq, Eq)]
-pub struct CreationDefaults(Arc<BTreeMap<u64, String>>);
+/// The defaults that stay with the open record across subsequent edits.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct CreationDefaults {
+    variables: Arc<BTreeMap<u64, String>>,
+    pub history: Option<HistoryAtCreation>,
+}
+
+/// A local New Record can carry an empty history through to its first
+/// commit. An entry already present at creation would need its own styles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HistoryAtCreation {
+    Check,
+    Empty,
+}
 
 impl std::fmt::Debug for CreationDefaults {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -623,10 +634,10 @@ pub struct WriteContext {
     pub sequence: WriteSequence,
     /// The local record draft's ordered field assignments.
     pub assignments: Option<crate::ScriptAssignments>,
-    /// Local Commit Records, or an empty scope for a direct desktop edit.
+    /// Local New Record or Commit Records, or an empty scope for a user edit.
     /// A missing snapshot cannot answer a script-local read.
     pub commit_locals: Option<WriteFileVariables>,
-    /// Only the values read at New Record, keyed by the destination field.
+    /// Only the defaults recorded at New Record.
     /// Later steps may run in another script, including the one that commits.
     pub creation_defaults: Option<CreationDefaults>,
     /// `Get ( LayoutNumber )`.
@@ -4975,20 +4986,33 @@ impl RecordPlan {
             })?;
             defaults.insert(id, value);
         }
-        Ok((!defaults.is_empty()).then(|| CreationDefaults(Arc::new(defaults))))
+        Ok((!defaults.is_empty()).then(|| CreationDefaults {
+            variables: Arc::new(defaults),
+            history: None,
+        }))
     }
 
-    /// Reject record rules outside their measured creation contexts
-    /// before a create or preview reserves record IDs or serials.
+    /// Check the creation context before reserving record IDs or serials.
+    /// Checks on computed defaults, including initial history, run afterwards.
     pub fn check_creation_context(
         &self,
         context: &WriteContext,
         entry: Entry,
     ) -> Result<(), DataError> {
-        if self.has_commit_history() {
+        let unsorted = matches!(context.record_number, Some(RecordNumber::LocalNewRecord(_)));
+        if self.has_commit_history()
+            && (!unsorted
+                || entry.skip_auto_enter
+                || entry.imported
+                || context
+                    .creation_defaults
+                    .as_ref()
+                    .and_then(|d| d.history)
+                    .is_none())
+        {
             return Err(DataError::with_code(
                 error::UNAVAILABLE,
-                "Creating a record with a commit-time history calculation is unsupported.",
+                "History requires New Record in an unsorted local record session.",
             ));
         }
         if !entry.skip_auto_enter
@@ -4997,7 +5021,7 @@ impl RecordPlan {
                     && context
                         .creation_defaults
                         .as_ref()
-                        .is_none_or(|values| !values.0.contains_key(id))
+                        .is_none_or(|values| !values.variables.contains_key(id))
             })
         {
             return Err(DataError::with_code(
@@ -5005,7 +5029,6 @@ impl RecordPlan {
                 "This auto-entry requires a local script's New Record step.",
             ));
         }
-        let unsorted = matches!(context.record_number, Some(RecordNumber::LocalNewRecord(_)));
         let sorted = matches!(
             context.record_number,
             Some(RecordNumber::LocalSortedNewRecord { .. })
@@ -6197,7 +6220,14 @@ impl RecordPlan {
         // Assigning the same value can still fire the modification
         // timestamp and its history helper, or a lookup on a match field
         // (auto-entry.md, A styled previous value and Lookups, battery s41).
-        let history_edit = !changes.is_empty() && self.has_commit_history();
+        let initial_history = mode == WriteMode::Create
+            && environment
+                .context
+                .creation_defaults
+                .as_ref()
+                .and_then(|d| d.history)
+                == Some(HistoryAtCreation::Check);
+        let history_edit = initial_history || !changes.is_empty() && self.has_commit_history();
         if history_edit
             && (entry.skip_auto_enter
                 || entry.imported
@@ -6343,6 +6373,12 @@ impl RecordPlan {
                 }
             }
             if preview.is_some_and(|needed| !needed.contains(id)) {
+                if initial_history && self.fields[id].history.is_some() {
+                    return Err(DataError::with_code(
+                        error::UNAVAILABLE,
+                        "Cannot check the history at New Record.",
+                    ));
+                }
                 passed_over.insert(*id);
                 continue;
             }
@@ -6406,8 +6442,11 @@ impl RecordPlan {
                 if !history_edit {
                     continue;
                 }
-                if !validate {
-                    deferred.insert(*id);
+                if !validate && !initial_history {
+                    // On a new record the history stays empty until Commit.
+                    if mode == WriteMode::Update {
+                        deferred.insert(*id);
+                    }
                     continue;
                 }
                 if !session.settled.contains(&history.stamp)
@@ -6415,7 +6454,7 @@ impl RecordPlan {
                 {
                     return Err(DataError::with_code(
                         error::UNAVAILABLE,
-                        "History requires a committed record and final inputs.",
+                        "History requires a timestamp and final inputs.",
                     ));
                 }
                 // A modification can have the same second as the last one.
@@ -6425,6 +6464,18 @@ impl RecordPlan {
                     .evaluate_repetition_value(*id, 1, expression, &row, &session, &mut remaining)
                     .map_err(RunError::into_error)?;
                 let prior = existing.get(id).map_or("", String::as_str);
+                if initial_history
+                    && (!value.is_empty()
+                        || history
+                            .inputs
+                            .iter()
+                            .any(|i| row.get(i).is_some_and(|v| !v.is_empty())))
+                {
+                    return Err(DataError::with_code(
+                        error::UNAVAILABLE,
+                        "New Record requires empty history and blank Number inputs.",
+                    ));
+                }
                 if value != prior {
                     let style = history::prefix(&typed, &value, prior).ok_or_else(|| {
                         DataError::with_code(
@@ -6498,7 +6549,7 @@ impl RecordPlan {
                         .context
                         .creation_defaults
                         .as_ref()
-                        .and_then(|values| values.0.get(id))
+                        .and_then(|values| values.variables.get(id))
                         .ok_or_else(|| {
                             DataError::with_code(
                                 error::UNAVAILABLE,

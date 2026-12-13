@@ -57,7 +57,8 @@ use super::records::{
 use super::*;
 use om_data::found::code;
 use om_data::rules::{
-    error, Entry, HeldRecords, RecordEnvironment, WriteContext, WriteMode, Written,
+    error, Entry, HeldRecords, HistoryAtCreation, RecordEnvironment, WriteContext, WriteMode,
+    Written,
 };
 use om_data::runtime::TransactionOptions;
 use om_data::FieldChanges;
@@ -1434,8 +1435,24 @@ impl NativeProvider {
         entry: Entry,
         mut cells: Cells,
         creation: om_data::RecordCreation,
-        (context, prepared, layout): (WriteContext, Option<om_data::PreparedId>, Option<u32>),
+        (mut context, prepared, layout): (WriteContext, Option<om_data::PreparedId>, Option<u32>),
     ) -> Result<Record, DataError> {
+        if plan.has_commit_history()
+            && creation == om_data::RecordCreation::NewRecord
+            && self.transaction_kind() == Some(TransactionKind::Record)
+            && prepared.is_none()
+            && cells.is_empty()
+        {
+            // Missing locals can mean a different file's script. Only the
+            // creating script's own snapshot can establish an unset variable.
+            if context.commit_locals.is_none() {
+                return Err(unavailable(
+                    "New Record requires the creating script's local variables for history.",
+                ));
+            }
+            context.creation_defaults.get_or_insert_default().history =
+                Some(HistoryAtCreation::Check);
+        }
         plan.check_creation_context(&context, entry)?;
         let mut globals = if plan.has_global_auto_entry(entry) {
             if self.transaction_kind() != Some(TransactionKind::Record) || prepared.is_some() {
@@ -1514,6 +1531,11 @@ impl NativeProvider {
             context.clone(),
             reuse.as_ref().map(|(_, reuse)| &reuse.stamp),
         )?;
+        if plan.has_commit_history() {
+            context.creation_defaults.get_or_insert_default().history =
+                Some(HistoryAtCreation::Empty);
+            context.commit_locals = None;
+        }
         if let Some(transaction) = &mut self.transaction {
             transaction.serials.insert((table.id, record), serials);
         }

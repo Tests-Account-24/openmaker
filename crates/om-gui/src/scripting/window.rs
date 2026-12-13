@@ -979,7 +979,9 @@ impl Window {
                     assignments: open.assignments.clone(),
                 },
                 RecordCreation::Other,
-                locals.filter(|_| !open.new && transaction.is_none()),
+                // A new record's first edit can write history at Commit.
+                // Its creation defaults already belong to the held row.
+                locals.filter(|_| transaction.is_none()),
             );
             if let Some((table, _)) = pinned {
                 provider.release_related_record(table, id);
