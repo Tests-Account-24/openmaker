@@ -150,9 +150,16 @@ impl Solver<'_> {
             Place::Context(r) | Place::Portal(r) => r,
             Place::Related { occurrence, record } => {
                 let before = self.dependency_mark();
+                let field = FieldId {
+                    occurrence: t.occurrence,
+                    field: t.field,
+                };
                 let found = self
                     .host
-                    .referenced_record(occurrence, record, t.occurrence);
+                    .referenced_record(occurrence, record, t.occurrence)
+                    .map(|row| {
+                        row.or_else(|| self.host.pending_reference(occurrence, record, field))
+                    });
                 self.wait_for_field_target(&info, before)?;
                 match found {
                     Ok(Some(r)) => r,

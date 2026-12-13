@@ -2357,7 +2357,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     let total = om_formula::compile(
         r#"Get ( LastError ) & "|" & Count ( Notes::Amount ) & "|"
            & Sum ( Notes::Amount ) & "|"
-           & Substitute ( List ( Notes::Amount ) ; Char ( 13 ) ; "/" )"#,
+           & Substitute ( List ( Notes::Amount ) ; Char ( 13 ) ; "/" ) & "|" & Notes::Amount"#,
         &context,
     )
     .unwrap();
@@ -2451,14 +2451,14 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     for expected in [
         "list 101",
         "list 101/707",
-        "0|1|10|10/7",
-        "0|1|10|10",
-        "0|0||",
-        "0|0||",
-        "0|1|10|20",
-        "0|1|20|20",
-        "0|1|20|",
-        "0|1|20|20",
+        "0|1|10|10/7|7",
+        "0|1|10|10|10",
+        "0|0|||",
+        "0|0|||",
+        "0|1|10|20|20",
+        "0|1|20|20|20",
+        "0|1|20||",
+        "0|1|20|20|20",
     ] {
         common::wait_for_label(&mut app, expected);
         common::click(&mut app, "OK");

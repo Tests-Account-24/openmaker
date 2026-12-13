@@ -274,6 +274,10 @@ impl CalcHost for ScriptCalc<'_> {
         self.host.related_record(occurrence, record, related, index)
     }
 
+    fn pending_reference(&self, occurrence: u64, record: u64, field: FieldId) -> Option<u64> {
+        self.host.pending_reference(occurrence, record, field)
+    }
+
     fn referenced_record(
         &self,
         occurrence: u64,

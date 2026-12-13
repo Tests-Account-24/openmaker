@@ -339,6 +339,11 @@ pub trait CalcHost {
     ) {
     }
 
+    /// A new related row seen by a direct field reference when no saved row matched.
+    fn pending_reference(&self, _occurrence: u64, _record: u64, _field: FieldId) -> Option<u64> {
+        None
+    }
+
     /// A saved Number for Count, Sum, Average, Min or Max over a related
     /// field (script-runtime.md 13.24). A window can have a newer draft
     /// that a direct reference or List already sees. Return `None` to
