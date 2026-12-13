@@ -111,9 +111,31 @@ cost is linear in the found set per placed summary value. Grouped reports are
 bounded to 10,000 found records (`report::MAX_GROUPED_RECORDS`) and refuse above
 that, as do reports whose parts resize by sliding.
 
+## Fixed body continuation
+
+A single selected record can print on two pages when the layout has only
+a fixed body starting at zero with flags `0x400`. It must fit within twice
+the printable height. Preview, PDF and Print read each object on its own
+page, with the same record and that page's number. A portal and all its
+rows stay together. The page break adds no border.
+
+OpenMaker refuses a visible object that crosses the break or starts
+exactly there. An object ending there can print on page one. Sliding
+and nested objects other than portal children are unsupported for this
+case. These checks are conservative and include objects outside the
+printable width. The break ignores objects marked Hide when printing.
+
+[FileMaker Pro's PDF exports](re/layout-model.md#43-parts) showed a
+1,467 pt body continuing after 734 pt. Moving a label across the break
+changed where the next page began. Hiding that label for printing
+kept the break at 734 pt. Ignoring other hidden objects, continuing at
+other clear breaks, border treatment, Preview and physical printing are
+inferred. Whether the flag is necessary is unknown.
+
 ## Bounds and acceptance
 
-One body is required. Bodyless (summary-only) reports, splitting,
+One body is required. Bodyless (summary-only) reports, splitting outside
+the [fixed body case](#fixed-body-continuation),
 explicit page breaks/restarts ("page break before/after each occurrence"),
 unknown part options, columns
 and responsive forms remain refused. Existing unsupported objects, typography, page ranges and opaque output
@@ -132,7 +154,7 @@ with and without the leading sub-summary and body bits in one report
 with four groups and again with the headings omitted (layout-model.md
 4.3). Matching breaks on other layouts are inferred.
 
-Parts remain whole: when the next part will not fit, it moves to a fresh page.
+In reports with several parts, each part moves intact to a fresh page if needed.
 A leading sub-summary moves to the next page with its group's first record when
 it would fit at the foot of a page but the record would not. The move happens
 only if the two fit together on a fresh page, measured as they print there; a

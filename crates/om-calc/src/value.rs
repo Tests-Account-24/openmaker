@@ -540,7 +540,7 @@ impl Value {
                 .to_timestamp(TimeStyle::TimeOfDay)
                 .map(Some)
                 .ok_or(CalcError::INVALID_DATE),
-            Value::Timestamp(t) => Ok(Some(*t)),
+            Value::Timestamp(t) => Ok(Some(t.with_date())),
             Value::Empty(_) => Ok(None),
         }
     }

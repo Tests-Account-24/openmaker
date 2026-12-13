@@ -1862,7 +1862,7 @@ fn control_view<'a>(
         Some("The window does not know which version of the layout is shown.")
     } else if value_type == Some(om_data::calc::ValueType::Container) {
         Some("A container field shows no other control style.")
-    } else if field.num_of_reps > 1 {
+    } else if field.shows_multiple_repetitions() {
         Some("OpenMaker does not change the control of a field showing several repetitions yet.")
     } else if !known {
         Some("OpenMaker does not change this control style yet.")

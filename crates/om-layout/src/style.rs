@@ -307,6 +307,20 @@ pub struct ObjectStyle {
     pub other: Vec<RawField>,
 }
 impl ObjectStyle {
+    /// Rotation stored in the normal state of the object itself, in
+    /// inferred tenths of a degree (layout-model.md 6.5). An absent
+    /// property leaves the object upright. A malformed one has no angle.
+    pub fn local_rotation(&self) -> Option<i32> {
+        match self
+            .local_styles
+            .as_ref()
+            .and_then(|s| s.property(1, 1, ROTATION))
+        {
+            None => Some(0),
+            Some(p) => p.int,
+        }
+    }
+
     /// Whether the object stores a local styling property. FileMaker also
     /// stores rotation here for objects that use the theme's style.
     pub fn has_local_overrides(&self) -> bool {
@@ -408,6 +422,8 @@ pub struct ResolvedStyle {
     /// Retain units rather than treating relative line heights as points.
     pub line_height: Option<Length>,
     pub font_weight: Option<i32>,
+    /// Property 66, the stored font-stretch keyword.
+    pub font_stretch: Option<i32>,
     pub font_style: Option<i32>,
     /// 1 left, 2 center, 3 right (4 justify is inferred).
     pub text_align: Option<i32>,
@@ -445,6 +461,7 @@ impl ResolvedStyle {
             font_size,
             line_height,
             font_weight,
+            font_stretch,
             font_style,
             text_align,
             text_transform,
@@ -619,6 +636,7 @@ pub fn resolve_style(
         font_size: length(69),
         line_height: p(72).and_then(|p| p.length.clone()),
         font_weight: p(65).and_then(|p| p.int),
+        font_stretch: p(66).and_then(|p| p.int),
         font_style: p(67).and_then(|p| p.int),
         text_align: p(74).and_then(|p| p.int),
         text_transform: p(75).and_then(|p| p.int),

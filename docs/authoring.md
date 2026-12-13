@@ -945,8 +945,8 @@ stored):
   from the file's own theme.
 
 Refused (status 3 or invalid):
-- containers, fields showing several repetitions, and controls other than
-  these six (a concealed edit box);
+- containers, fields showing several repetitions across or down, and
+  controls other than these six (a concealed edit box);
 - a calendar on a field that is not a date;
 - a list control without a value list, and a value list the file lacks:
   the one named, or for a list control the one the object kept;

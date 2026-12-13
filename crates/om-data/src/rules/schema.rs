@@ -271,8 +271,11 @@ pub fn calc_schema(tree: &KeyTree<'_>, catalog: &Catalog, file_name: &str) -> Ca
             });
         }
     }
-    for relationship in meta::relationships(tree) {
-        schema.add_relationship(RelationshipDef::from(&relationship));
+    for relationship in meta::relationship_entries(tree) {
+        match relationship {
+            Some(r) => schema.add_relationship(RelationshipDef::from(&r)),
+            None => schema.relationships_unreadable = true,
+        }
     }
     for list in meta::value_lists(tree) {
         schema.add_value_list(list);
@@ -762,7 +765,13 @@ mod tests {
                     [3],
                     vec![OwnedNode::list(
                         [0xfb],
-                        vec![OwnedNode::list([5], vec![relationship])],
+                        vec![OwnedNode::list(
+                            [5],
+                            vec![
+                                relationship,
+                                OwnedNode::list([2], vec![OwnedNode::leaf([2], vec![0])]),
+                            ],
+                        )],
                     )],
                 ),
                 OwnedNode::list([0x21], vec![OwnedNode::list([5], vec![list])]),
@@ -773,6 +782,8 @@ mod tests {
         let tree = KeyTree::from_slots(SlotReader::new(&wire)).unwrap();
         let schema = calc_schema(&tree, &Catalog::default(), "f");
         assert_eq!(schema.locale, Locale::de_de());
+        // A truncated neighbour leaves the known relationship usable.
+        assert!(schema.relationships_unreadable);
         let r = &schema.relationships()[0];
         assert_eq!((r.left, r.right), (0xd0_0002, 0xd0_0003));
         assert_eq!(r.predicates[0].op, meta::JoinOp::GreaterEqual);

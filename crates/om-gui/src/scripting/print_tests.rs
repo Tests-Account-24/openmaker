@@ -36,7 +36,10 @@ fn dirty() -> WindowState {
         ..Default::default()
     }
 }
-fn answer(c: &mut Client, accepted: Option<Options>) -> std::thread::JoinHandle<()> {
+fn answer(
+    c: &mut Client,
+    accepted: Option<Options>,
+) -> std::thread::JoinHandle<om_layout::paper::PaperSettings> {
     let events = std::mem::replace(&mut c.events, mpsc::channel().1);
     let jobs = c._keep_jobs.clone();
     std::thread::spawn(move || {
@@ -53,13 +56,15 @@ fn answer(c: &mut Client, accepted: Option<Options>) -> std::thread::JoinHandle<
                     ctx: Default::default(),
                     request: Request::Answer {
                         prompt: id,
-                        answer: Answer::Print(
-                            accepted.map(|options| (options, crate::printing::Consent::None)),
-                        ),
+                        answer: Answer::Print(accepted.map(|options| crate::printing::Selection {
+                            options,
+                            paper: dialog.paper.clone(),
+                            consent: crate::printing::Consent::None,
+                        })),
                     },
                 })
                 .unwrap();
-                return;
+                return dialog.paper;
             }
         }
         panic!("Print dialog was not shown");
@@ -204,9 +209,13 @@ fn desktop_print_cancel_restore_refusal_and_spool_error_cleanup() {
         ],
         vec![],
     );
+    // The file's stored Letter applies before any explicit Page Setup,
+    // even though this named ticket carries A4.
+    named.server.lock().unwrap().page_format =
+        Some(crate::page_setup::tests::STORED_LETTER.to_vec());
     let respond = answer(&mut named, Some(Options::default()));
     named.run_in(dirty());
-    respond.join().unwrap();
+    assert_eq!(respond.join().unwrap().width, 612.0);
     assert_eq!(named.result(), "1");
     assert!(fake.jobs.lock().unwrap().is_empty());
     assert_eq!(

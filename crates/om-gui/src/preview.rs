@@ -385,14 +385,18 @@ impl report::ReportContent for Content<'_, '_, '_> {
         context: report::ContentContext,
     ) -> Result<Option<Vec<usize>>, report::ReportError> {
         let (record, calc) = self.record(context)?;
-        calc.report_conditions(
-            object,
-            record,
-            context.page as u64,
-            context.group,
-            context.portal,
-        )
-        .map(Some)
+        calc.report_conditions(object, record, context, false)
+            .map(Some)
+    }
+
+    fn shrinking_conditions(
+        &mut self,
+        object: &om_layout::LayoutObject,
+        context: report::ContentContext,
+    ) -> Result<Option<Vec<usize>>, report::ReportError> {
+        let (record, calc) = self.record(context)?;
+        calc.report_conditions(object, record, context, true)
+            .map(Some)
     }
 
     fn checkbox_values(
@@ -436,6 +440,45 @@ fn picture_texture<'a>(
             egui::TextureOptions::default(),
         )
     })
+}
+
+/// Condense one glyph's quad without changing the cached font atlas, its
+/// texture coordinates or the baseline. Preview approximates a bold outline
+/// with offset copies only for opaque ink, to preserve translucent colors.
+fn condense_glyph(galley: &mut std::sync::Arc<egui::Galley>, stretch: report::Stretch, scale: f32) {
+    use std::sync::Arc;
+    let galley = Arc::make_mut(galley);
+    let width = stretch.scale() as f32;
+    let radius = stretch.stroke() as f32 * scale / 2.0;
+    galley.rect.max.x *= width;
+    galley.mesh_bounds = Rect::NOTHING;
+    for row in &mut galley.rows {
+        let visuals = &mut Arc::make_mut(&mut row.row).visuals;
+        let mesh = &mut visuals.mesh;
+        for vertex in &mut mesh.vertices {
+            vertex.pos.x *= width;
+        }
+        if radius > 0.0 && !mesh.is_empty() && mesh.vertices.iter().all(|v| v.color.a() == 255) {
+            let glyph = mesh.clone();
+            for delta in [
+                vec2(-radius, 0.0),
+                vec2(radius, 0.0),
+                vec2(0.0, -radius),
+                vec2(0.0, radius),
+            ] {
+                let mut copy = glyph.clone();
+                copy.translate(delta);
+                mesh.append(copy);
+                galley.num_vertices += glyph.vertices.len();
+                galley.num_indices += glyph.indices.len();
+            }
+            visuals.glyph_vertex_range.end = mesh.vertices.len();
+        }
+        visuals.mesh_bounds = mesh.calc_bounds();
+        galley.mesh_bounds = galley
+            .mesh_bounds
+            .union(visuals.mesh_bounds.translate(row.pos.to_vec2()));
+    }
 }
 
 pub(crate) fn paint(
@@ -551,12 +594,14 @@ pub(crate) fn paint(
                             Color32::WHITE,
                         );
                     }
+                    let turn = object.turn;
+                    let center = r.center();
                     for line in &object.text {
                         // Overflowing field text is cut at its box.
                         let painter = match &line.clip {
-                            Some(clip) => {
-                                painter.with_clip_rect(rect(clip).intersect(painter.clip_rect()))
-                            }
+                            Some(clip) => painter.with_clip_rect(
+                                turn.rect(center, rect(clip)).intersect(painter.clip_rect()),
+                            ),
                             None => painter.clone(),
                         };
                         let font = egui::FontId::new(
@@ -569,20 +614,28 @@ pub(crate) fn paint(
                         for (glyphs, part_color, start) in line.parts() {
                             let mut x = start as f32 * scale + gutter;
                             for (_, advance, ch) in glyphs {
-                                let galley = painter.layout_no_wrap(
+                                let mut galley = painter.layout_no_wrap(
                                     ch.to_string(),
                                     font.clone(),
                                     color(part_color),
                                 );
+                                if line.stretch != report::Stretch::Normal {
+                                    condense_glyph(&mut galley, line.stretch, scale);
+                                }
                                 let baseline = galley
                                     .rows
                                     .first()
                                     .and_then(|r| r.glyphs.first().map(|g| r.pos.y + g.pos.y))
                                     .unwrap_or(0.0);
-                                painter.galley(
-                                    pos2(x, line.baseline as f32 * scale + gutter - baseline),
-                                    galley,
-                                    color(part_color),
+                                let origin =
+                                    pos2(x, line.baseline as f32 * scale + gutter - baseline);
+                                painter.add(
+                                    egui::epaint::TextShape::new(
+                                        turn.point(center, origin),
+                                        galley,
+                                        color(part_color),
+                                    )
+                                    .with_angle(turn.angle()),
                                 );
                                 x += *advance as f32 * scale;
                             }
@@ -590,7 +643,7 @@ pub(crate) fn paint(
                         // Underlines and strikethroughs, in the line's clip.
                         for (decoration, decoration_color) in line.decorations() {
                             painter.rect_filled(
-                                rect(&decoration),
+                                turn.rect(center, rect(&decoration)),
                                 CornerRadius::ZERO,
                                 color(decoration_color),
                             );

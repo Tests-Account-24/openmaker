@@ -983,7 +983,9 @@ fn projected_keys(
                 let value = indexes
                     .stored_text(work, table, cell, id)?
                     .unwrap_or_default();
-                let lines = value.split(['\r', '\n']).filter(|line| !line.is_empty());
+                let lines = value
+                    .split(crate::keys::VALUE_SEPARATORS)
+                    .filter(|line| !line.is_empty());
                 for line in lines {
                     if !same_type {
                         return Err(QueryError::Unimplemented("projection to another data type"));
@@ -1154,7 +1156,7 @@ fn create_value_list(
             .stored_text(work, &table, &field, *id)?
             .unwrap_or_default();
         let text = value
-            .split(['\r', '\n'])
+            .split(crate::keys::VALUE_SEPARATORS)
             .find(|line| om_collate::text_index_key(line) == *key)
             .unwrap_or(&value);
         let text: Vec<u8> = om_scsu::encode_scsu(text)

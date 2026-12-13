@@ -1,9 +1,9 @@
 //! Report pagination in layout points, independent of a screen or PDF backend.
 //!
-//! One column with indivisible body records, repeated headers/footers,
-//! first-page title replacements, once-only grand summaries and sorted
-//! sub-summary groups. Navigation parts never print. Advanced part rules
-//! are refused rather than approximated. Placements retain source part and
+//! One column with repeated headers and footers, first-page title
+//! replacements, once-only grand summaries and sorted sub-summary groups.
+//! Only a single fixed body can continue on a second page. Navigation
+//! parts never print. Placements retain source part and
 //! record indexes so Preview and printing can reuse exactly the same plan.
 //! A part whose sliding objects resize it ([`paginate_with`]) is measured
 //! for each record, on the physical page it is placed on.
@@ -66,7 +66,8 @@ impl PageSize {
 /// layouts set and their list layouts do not. Its meaning is not decoded:
 /// FileMaker Pro 26 shows the same Part Setup row-state options for both
 /// kinds of body, and prints a Details body the same on every page
-/// (layout-model.md 4.3). It changes no page plan and no part style.
+/// (layout-model.md 4.3). The fixed body observed across two pages also
+/// had this bit. Whether it controls that break is unknown.
 pub const DETAILS_BODY_FLAG: u64 = 0x400;
 
 // Its meaning is unknown. The paired PDFs in layout-model.md 4.3 agree
@@ -88,7 +89,10 @@ pub struct Placement {
     pub record: usize,
     /// Top edge on the physical page, including the top margin.
     pub top: f64,
-    /// Printed height: the part's own unless sliding resized it.
+    /// Source offset for either piece of a body spanning two pages.
+    /// A whole part, even one shortened by sliding, has no offset.
+    pub body_offset: Option<f64>,
+    /// Printed height of this placement on the page.
     pub height: f64,
 }
 
@@ -217,10 +221,12 @@ pub fn paginate_with<E: From<String>>(
         Ok(measured)
     };
     let too_tall = || -> E {
-        String::from("A report part is taller than the page; splitting parts is unsupported").into()
+        String::from("A report part is taller than the page. OpenMaker cannot split it here.")
+            .into()
     };
     // The flowing content is independent of the source part order/offsets.
-    // Each item is placed whole, or moved once to a fresh ordinary page.
+    // Only a fixed body at a clear break can span two pages. Other
+    // items move at most once to a fresh ordinary page.
     // This also permits a title-only cover and a trailing-grand-only last page.
     let mut pages = Vec::new();
     let mut flow_parts: Vec<Placement> = Vec::new();
@@ -236,6 +242,7 @@ pub fn paginate_with<E: From<String>>(
                 part,
                 record: first_record,
                 top: paper.margins.top,
+                body_offset: None,
                 height: layout.parts[part].height,
             });
         }
@@ -251,6 +258,7 @@ pub fn paginate_with<E: From<String>>(
                     last_record
                 },
                 top: paper.height - paper.margins.bottom - layout.parts[part].height,
+                body_offset: None,
                 height: layout.parts[part].height,
             });
         }
@@ -259,6 +267,27 @@ pub fn paginate_with<E: From<String>>(
     let leading_sub = |part: usize| layout.parts[part].kind() == PartKind::LeadingSubSummary;
     for (index, &(part, record)) in flow.items.iter().enumerate() {
         let mut part_height = measure(part, record, pages.len())?;
+        let cut = paper.printable_height();
+        if records == 1
+            && part_height > cut + 0.001
+            && part_height == layout.parts[part].height
+            && can_continue_body(layout, cut)
+        {
+            if measure(part, record, 1)? != part_height {
+                return Err(too_tall());
+            }
+            let piece = |offset, height| {
+                vec![Placement {
+                    part,
+                    record,
+                    top: paper.margins.top,
+                    body_offset: Some(offset),
+                    height,
+                }]
+            };
+            let pages = vec![piece(0.0, cut), piece(cut, part_height - cut)];
+            return Ok(ReportPlan { paper, pages });
+        }
         // A leading sub-summary prints on the page of the first record it
         // heads: with any leading sub-summaries after it, it moves to the next
         // page together with that record's body when the body does not fit
@@ -307,12 +336,49 @@ pub fn paginate_with<E: From<String>>(
             part,
             record,
             top: paper.margins.top + stored(header) + used,
+            body_offset: None,
             height: part_height,
         });
         used += part_height;
     }
     finish_page(&mut pages, &mut flow_parts);
     Ok(ReportPlan { paper, pages })
+}
+
+/// FileMaker continued a fixed body at the printable height when the
+/// break was clear. Even a label starting exactly on the break changed
+/// the second page's origin (layout-model.md 4.3). Keep portals whole.
+fn can_continue_body(layout: &Layout, cut: f64) -> bool {
+    let [body] = layout.parts.as_slice() else {
+        return false;
+    };
+    if body.flags != DETAILS_BODY_FLAG || body.top != 0.0 || body.height > 2.0 * cut {
+        return false;
+    }
+    // Index portal ids once. A linear parent lookup for each child
+    // would make planning a large portal quadratic.
+    let portals: std::collections::BTreeSet<_> = layout
+        .objects
+        .objects
+        .iter()
+        .filter(|o| o.parent.is_none() && o.kind() == crate::ObjectKind::Portal)
+        .map(|o| o.id)
+        .collect();
+    layout.objects.objects.iter().all(|object| {
+        if object.flags & crate::sliding::NON_PRINTING != 0 {
+            return true;
+        }
+        if object.flags & (crate::sliding::LEFT | crate::sliding::UP) != 0 {
+            return false;
+        }
+        if let Some(parent) = object.parent {
+            return portals.contains(&parent);
+        }
+        object
+            .bounds
+            .as_ref()
+            .is_some_and(|r| (r.top < cut && r.bottom <= cut) || r.top > cut)
+    })
 }
 
 /// A report's printing parts and its flowing (part, record) items, in order.
@@ -376,8 +442,10 @@ fn report_flow(
             return Err("Overlapping layout parts are unsupported".into());
         }
         ranges.push((p.top, p.bottom()));
-        // Only the observed single-bit cases. The height check for
-        // flowing parts needs the header and footer, known in paginate_with.
+        // Only the observed single-bit cases. Only can_continue_body
+        // requires a body's 0x400, since that is the case measured in
+        // FileMaker Pro. The height check for flowing parts needs the
+        // header and footer, known in paginate_with.
         let supported_flags = matches!(
             (p.kind(), p.flags),
             (_, 0)
@@ -1011,6 +1079,7 @@ mod tests {
                 part: 0,
                 record: 0,
                 top: 36.0,
+                body_offset: None,
                 height: 720.0,
             }]
         );
@@ -1026,7 +1095,7 @@ mod tests {
         layout.parts[4].flags = 0;
         assert!(paginate(&layout, 1, paper, &[])
             .unwrap_err()
-            .contains("splitting parts"));
+            .contains("taller than the page"));
     }
 
     #[test]
