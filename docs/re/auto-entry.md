@@ -437,9 +437,12 @@ and "don't copy contents if empty".
 [O] FileMaker Pro 26.1.1 on macOS, two disposable local copies. The same
 two lookups used one unsorted equality between stored Text keys. The
 local key was an ordinary field with one repetition, no validation and
-no calculation member. The copies differed only in its option word,
-`0x80000080` or `0x80000000`. One lookup copied a stored Number and the
-other the result of a stored Text calculation. Both definitions began
+no calculation member (`05`). The original file already held
+`0x80000080`. Both copies were rebuilt from the same prepared file.
+One kept that word and the other had just bit `0x80` cleared in the
+field definition before opening in Pro. One lookup copied a stored
+Number into a Number field and the other copied a stored Text
+calculation result into a Text field. Both definitions began
 with `00 00` (no fallback, skip empty source values). Each related key
 was unique and the two records had distinct values for both fields.
 
@@ -460,8 +463,9 @@ source cells were unchanged.
 
 [I] With no calculation to replace a value, bit `0x80` leaves the key
 usable as ordinary Text. [U] A retained inactive formula, other index
-settings, sorted or compound matches, creation, relookup and hosted
-writes with this bit.
+settings, sorted or compound matches, other source and destination
+types, fallback and copy-empty settings, creation, relookup and
+hosted writes with this bit.
 
 **Calculated match fields (#1194).** Claris's primary
 [relationship help](https://help.claris.com/en/pro-help/content/relationships.html)

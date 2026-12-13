@@ -12285,7 +12285,9 @@ mod tests {
         // A match replaces both values and a miss leaves them alone.
         let mut retained = table.clone();
         retained.fields[0] = field(1, FieldKind::Normal, DataType::Text, 0, 0x8000_0080, 0);
-        assert!(make_plan(&retained, OFF, None, false).is_err());
+        assert!(make_plan(&retained, OFF, None, false)
+            .err()
+            .is_some_and(|e| e.message.contains("stored Text match fields")));
         let local = make_plan(&retained, OFF, None, true).unwrap();
         let previous = [(1, "K_OTHER"), (2, "OLD"), (3, "OLD")];
         assert_eq!(
