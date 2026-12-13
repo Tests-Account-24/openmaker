@@ -782,10 +782,7 @@ impl<'a> FileCalc<'a> {
         let cx = Ctx::new(locale, self.today);
         let (primary, secondary, start) = match &list.source {
             ValueSource::Custom(values) => {
-                let items: Vec<ValueListEntry> = values
-                    .iter()
-                    .flat_map(|v| v.split(is_value_break))
-                    .filter(|v| !v.is_empty())
+                let items: Vec<ValueListEntry> = ValueListEntry::custom_values(values)
                     .map(ValueListEntry::same)
                     .collect();
                 return Ok((items.len() <= limit).then_some(items));
@@ -871,7 +868,7 @@ impl<'a> FileCalc<'a> {
             let values: Vec<Value> = match (&value, secondary) {
                 (Value::Text(text), None) => text
                     .as_str()
-                    .split(is_value_break)
+                    .split(super::VALUE_SEPARATORS)
                     .filter(|v| !v.is_empty())
                     .map(Value::text)
                     .collect(),
@@ -1046,19 +1043,21 @@ pub struct ValueListEntry {
 }
 
 impl ValueListEntry {
+    /// A custom list stores its labels as the values themselves. Borrow
+    /// them so callers can bound the list before allocating label text.
+    pub fn custom_values(values: &[String]) -> impl Iterator<Item = &str> {
+        values
+            .iter()
+            .flat_map(|v| v.split(super::VALUE_SEPARATORS))
+            .filter(|v| !v.is_empty())
+    }
+
     fn same(value: &str) -> Self {
         Self {
             value: value.to_owned(),
             label: value.to_owned(),
         }
     }
-}
-
-/// A character that ends a value in a list (calc-functions.md 3.4): CR,
-/// LF, U+2028 and U+2029. FileMaker's XML importer writes custom values
-/// with LF between them.
-fn is_value_break(c: char) -> bool {
-    matches!(c, '\r' | '\n' | '\u{2028}' | '\u{2029}')
 }
 
 /// The comparison operator as `RelationInfo` writes it.

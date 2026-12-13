@@ -17,7 +17,7 @@ use crate::theme;
 /// Keep stored runs on literal text. A replacement uses the style at its
 /// opening delimiter, so boundaries inside it move to the end of the
 /// displayed value (layout-model.md 8.2).
-pub(super) fn substitute(
+pub(crate) fn substitute(
     rich: &StyledText,
     shown: &str,
     substitutions: &[TextSubstitution],
