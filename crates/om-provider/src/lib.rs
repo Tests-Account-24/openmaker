@@ -4845,6 +4845,15 @@ impl DataProvider for NativeProvider {
     }
 
     fn commit_record_session(&mut self, skip_validation: bool) -> Result<(), DataError> {
+        self.commit_record_session_for(skip_validation, None)
+            .map(drop)
+    }
+
+    fn commit_record_session_for(
+        &mut self,
+        skip_validation: bool,
+        current: Option<(u64, u64)>,
+    ) -> Result<Option<u64>, DataError> {
         self.refuse_while_unsettled()?;
         self.require_writable()?;
         self.validate_asset_change()?;
@@ -4852,10 +4861,13 @@ impl DataProvider for NativeProvider {
         // that opened a related file's transaction commits as Commit
         // Transaction does (related_owner.rs).
         let mark = self.submission_mark();
+        let mut version = None;
         let committed = if self.transaction_kind() == Some(transaction::TransactionKind::Record)
             && self.owner_transaction.alone()
         {
-            let committed = self.commit_keeping(skip_validation);
+            let committed = self
+                .commit_keeping(skip_validation, current)
+                .map(|saved| version = saved);
             if committed.is_ok() || self.transaction.is_none() {
                 self.owner_transaction = Default::default();
             }
@@ -4874,7 +4886,7 @@ impl DataProvider for NativeProvider {
             self.asset_settlement = None;
         }
         self.invalidate_calc_data();
-        committed
+        committed.map(|()| version)
     }
 
     fn unsettled_save(&mut self) -> Option<Vec<om_data::FileCommit>> {

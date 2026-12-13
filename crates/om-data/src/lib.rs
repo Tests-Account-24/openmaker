@@ -1148,6 +1148,17 @@ pub trait DataProvider: Send {
         self.commit_transaction(skip_validation)
     }
 
+    /// Commit as above and return the verified modification count for
+    /// `current` (base table, record id) if this commit wrote that row.
+    /// Never substitute a later read, which could include a peer's edit.
+    fn commit_record_session_for(
+        &mut self,
+        skip_validation: bool,
+        _current: Option<(u64, u64)>,
+    ) -> Result<Option<u64>, DataError> {
+        self.commit_record_session(skip_validation).map(|()| None)
+    }
+
     /// Whether the current window's record session is open
     /// ([`Self::begin_record_commit`]).
     fn record_session_open(&self) -> bool {
