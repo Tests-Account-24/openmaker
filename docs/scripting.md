@@ -1346,12 +1346,7 @@ asked of the host (#1014). In a portal
 that sorts or filters its rows, a clicked row and the row the user is in
 are the record the window painted there: a stored record, a record begun in
 the creation row, or the creation row itself. The triggers of the field the
-user is in read it (#1027). In Browse, Revert Record leaves the
-[active portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1499)
-and its field even when there is no edit to undo. Go to Field then
-enters the first row. A failed move past the end keeps that row.
-The same behavior with a dialog, exit triggers or a hosted file is
-inferred. Rows a script moves to (Go to Portal Row, Go to
+user is in read it (#1027). Rows a script moves to (Go to Portal Row, Go to
 Record) are numbered as Browse shows them, by the portal's sort and filter,
 and keep their record from then on (#192). In an unfiltered portal with
 a [disconnected Date or Number sort key](portable-pdf.md#portals), Browse
@@ -1378,6 +1373,16 @@ gone, hidden or replaced, when the layout, record, mode or window changes, or
 when the user does anything else first. The worker then refuses, before
 anything runs, a row whose record is no longer one of the portal's related
 records, a portal no longer on the layout, and a click outside Browse mode.
+
+In Browse, Revert Record leaves the [active portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1499)
+and its field even when there is no edit to undo. Go to Field then
+enters the first displayed row. A failed move past the end keeps that
+row. OpenMaker runs the entered field's OnObjectExit. That trigger
+behavior, other initial rows, hosted files and Revert with a dialog
+are inferred. An unchanged record keeps focus on a field outside a
+portal or a portal object with no active row. FileMaker's behavior in
+those cases is unmeasured. A [later script](https://github.com/OpenMaker-Dev/openmaker/issues/1508)
+can still start on an earlier row.
 
 Limits:
 

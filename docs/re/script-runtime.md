@@ -2165,8 +2165,10 @@ creating Attachments; its option word is 257.
   three cases ActivePortalRowNumber became 0 and ActiveFieldName was
   empty. Go to Field then entered row 1. Without either step it stayed
   on row 2. Asking for row 4 returned 101 and kept the entered field
-  and row in all eight runs. RecordOpenState stayed 0. [U] Exit
-  triggers, hosted files and Revert with a dialog.
+  and row in all eight runs. RecordOpenState stayed 0. The next
+  script began on the row the previous one left active. [U] Exit
+  triggers, other initial rows, a field outside a portal, a portal
+  object at row 0, hosted files and Revert with a dialog.
 - Go to Object: a portal becomes the active object (row 0, or the row it
   had); a field in a portal is entered in the active row, else row 1; a
   field in a portal without rows is 101 (the portal active); no such
