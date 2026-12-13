@@ -2309,6 +2309,25 @@ walkthrough's Task Details, Assignee Details, Content Details and Content List
     At 48 by 13 pt the right edge cut through the second X. [U] Whether
     typing the same text in Layout mode changes how lines break.
     [Three local trials](https://github.com/OpenMaker-Dev/openmaker/issues/1343).
+- **Two sizes in a literal label.** [O] In a FileMaker Pro 26.1.1 PDF
+  on macOS, two right-aligned labels, 76 and 73 pt wide and 15 pt
+  tall, used Optima-Bold at 10 pt. The first character run overrode
+  only size (mask 2) to 9 pt. A final colon had no overrides (mask 0).
+  Both runs shared a baseline 9 pt below the text box top. The PDF text
+  matrices placed them at x 8.202 and 71.220 in the 74 pt text box,
+  and 9.189 and 68.220 in the 71 pt text box. Coordinates are in points
+  from each box's left edge ([#1408](https://github.com/OpenMaker-Dev/openmaker/issues/1408)).
+  - [O] Four further exports used disposable copies with short
+    substitute text of the same character counts, ending in a colon
+    and an exclamation mark respectively. Only the first run's size
+    varied between copies. At 7, 9 and 10 pt both baselines stayed
+    9 pt down. At 11 pt both moved to 10 pt down. In all four exports
+    the colon was at x 71.220 and the exclamation mark at x 67.670.
+    Core Text's `CTFontGetAscent` for the installed Optima-Bold at
+    7, 9, 10 and 11 pt gave 6.447, 8.289, 9.210 and 10.131 pt.
+  - [I] Align the whole line at the right inset and use the greater
+    rounded ascent for both runs. [U] Other fonts, alignment, wrapping,
+    more than two runs and a longer suffix.
 - **Button labels.** [O] Three header buttons were measured: Task Details'
   `<<Task>>`, and Assignee Details' `<<First Name>>` and `<<Last Name>>`. Each is
   13-point and top-aligned (611 = 0), with no border width stored.
@@ -2709,9 +2728,13 @@ page two. The literal's advance was 70.312988 pt and the value's was
 30.029297 pt using the installed fonts. Together they end at the right
 inset, 508 pt across the text box. [PDF comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1393).
 
-[I] The first run's rounded ascent sets the baseline. The value inherits
-the object's size and uses Helvetica when the family is absent. [U] Other
-sizes, empty or wrapped values, additional runs and native Preview.
+[O] On the same Mac, Core Text's `CTFontGetAscent` gave 9.958 pt for
+11 pt ArialMT and 9.240 pt for 12 pt Helvetica. [I] The greater rounded
+ascent gives the observed 10 pt baseline here and also fits the
+[two-size literal labels](#65-properties). The value inherits the
+object's size and uses Helvetica when the family is absent. [U] A merge
+whose value has the greater ascent, empty or wrapped values, additional
+runs and native Preview.
 
 ## 9. Rendering stack
 

@@ -272,18 +272,35 @@ size on a literal caption. The second covers exactly one stored field
 reference without overrides. Its value uses the object's font and size,
 with Helvetica as the fallback family when none is set. The caption
 ends where the value starts. An empty value leaves only the caption,
-with normal label clipping. Otherwise both runs share the text box
-clip. The pair must fit on one line, and the value's ink must fit
-vertically on the caption's baseline.
+which must still fit. Otherwise both runs share the text box clip.
+The pair must fit on one line, and the value's ink must fit vertically
+on the caption's baseline.
 Conditional formatting, case transforms, symbols in the caption and
-other mixtures of fonts, sizes or faces outside the cases above still
-refuse output. The usual part boundary check still applies.
+other mixtures of fonts, sizes or faces across the caption and value
+still refuse output. The usual part boundary check still applies.
 
 [FileMaker Pro's PDF](re/layout-model.md#82-styled-merge-values) showed
 an 11 pt Arial caption and a 12 pt Helvetica value in a trailing grand
-summary. Using the caption's rounded ascent for the baseline, substituting
-the bundled fonts and applying the rule to other sizes, empty values,
-Preview and physical printing are inferred.
+summary. Their ascents round to 10 and 9 pt respectively. With the
+bundled Liberation Sans they round to 10 and 11 pt. OpenMaker uses
+the caption's rounded ascent for a merge to keep the measured baseline
+10 pt below the text box top. Applying that choice to other sizes,
+empty values, Preview and physical printing is inferred.
+
+**Two sizes in a literal label.** In a fixed, top-aligned,
+right-aligned label, the first run can override just the point size
+and the second can return to the object's style. Preview, PDF and Print
+place the second run against the right inset and end the first where
+the second starts. The greater rounded ascent sets the shared baseline.
+The runs must cover the unchanged literal text, fit on one line and
+leave their ink inside the vertical limits of the text box. A merge,
+symbol, case transform or conditional format falls outside this case.
+
+[FileMaker Pro's PDF text positions](re/layout-model.md#65-properties)
+showed 7, 9, 10 and 11 pt text followed by 10 pt punctuation in
+Optima-Bold. The bundled fonts can place the baseline and the start
+of the line differently. Applying this rule to other sizes and fonts,
+longer suffixes, Preview and physical printing is inferred.
 
 A text object's, button's or field's underlined (face `0x0400`) and
 struck-through (`0x0001`) runs, the faces their

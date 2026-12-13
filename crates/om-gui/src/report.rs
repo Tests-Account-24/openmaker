@@ -526,15 +526,17 @@ fn single_merge_field(object: &LayoutObject, rich: &om_layout::StyledText) -> bo
         && covers_text(rich)
 }
 
-/// A literal with a font and size followed by one unstyled merge field.
-/// Match the stored token, since resolving its name can change its length.
-fn merge_caption(object: &LayoutObject) -> Option<&str> {
+/// Two stored runs, with no overrides on the second. A field's replacement
+/// can change length, so match its stored token before substitution.
+enum TextPair<'a> {
+    Merge(&'a str),
+    Literal { text: &'a str, split: usize },
+}
+
+fn text_pair(object: &LayoutObject) -> Option<TextPair<'_>> {
     use om_layout::TextRun;
-    let [TextRun::Literal(prefix), TextRun::MergeField(_)] = object.text_runs.as_slice() else {
-        return None;
-    };
     let rich = object.rich_text.as_ref()?;
-    let [label, field] = rich.character_runs.as_slice() else {
+    let [first, second] = rich.character_runs.as_slice() else {
         return None;
     };
     // Only the font and size mask bits are understood for this pair.
@@ -547,23 +549,47 @@ fn merge_caption(object: &LayoutObject) -> Option<&str> {
             && s.face_mask.is_none()
             && s.color.is_none()
     };
-    (object.kind() == ObjectKind::Text
-        && object.slide_up().is_none()
-        && object.flags & sliding::LEFT == 0
-        && object.calcs.conditions.is_empty()
-        && object.merge_source.as_deref() == Some(&rich.text)
-        && covers_text(rich)
-        && rich.text.get(label.range.clone()) == Some(prefix)
-        && object.stored_merge_field_ranges().eq([field.range.clone()])
-        && !merges(prefix)
-        && simple(&label.style, 3)
-        && label.style.font_family.is_some()
-        && label.style.font_size.is_some()
-        && simple(&field.style, 0)
-        && field.style.font_id.is_none()
-        && field.style.font_family.is_none()
-        && field.style.font_size.is_none())
-    .then_some(prefix)
+    if object.kind() != ObjectKind::Text
+        || object.slide_up().is_some()
+        || object.flags & sliding::LEFT != 0
+        || !object.calcs.conditions.is_empty()
+        || !covers_text(rich)
+        || first.style.font_size.is_none()
+        || !simple(&second.style, 0)
+        || second.style.font_id.is_some()
+        || second.style.font_family.is_some()
+        || second.style.font_size.is_some()
+    {
+        return None;
+    }
+    match object.text_runs.as_slice() {
+        [TextRun::Literal(prefix), TextRun::MergeField(_)]
+            if object.merge_source.as_deref() == Some(&rich.text)
+                && rich.text.get(first.range.clone()) == Some(prefix)
+                && object
+                    .stored_merge_field_ranges()
+                    .eq([second.range.clone()])
+                && !merges(prefix)
+                && simple(&first.style, 3)
+                && first.style.font_family.is_some() =>
+        {
+            Some(TextPair::Merge(prefix))
+        }
+        [TextRun::Literal(text)]
+            if text == &rich.text
+                && !text.contains("<<")
+                && !merges(text)
+                && simple(&first.style, 2)
+                && first.style.font_id.is_none()
+                && first.style.font_family.is_none() =>
+        {
+            Some(TextPair::Literal {
+                text,
+                split: first.range.end,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// `object`'s text style with the conditional formats `conditions` laid
@@ -579,7 +605,7 @@ fn text_style(
     if let Some(rich) = &object.rich_text {
         if let Some(first) = rich.character_runs.first() {
             // Text objects are checked after substitution (paragraph_faces,
-            // or merge_caption for a styled caption and its value).
+            // or text_pair for a supported pair of runs).
             // A button may change color only. A field needs one style.
             if object.kind() != ObjectKind::Text
                 && rich.character_runs.iter().any(|r| {
@@ -931,7 +957,8 @@ const STRIKETHROUGH: u16 = 1;
 
 /// Whether `object`'s text is underlined and struck through: its character
 /// runs' decoration bits, shared across colors and weights, as
-/// Browse draws them (`rich_text::text_format`).
+/// Browse draws them (`rich_text::text_format`). Supported two-size pairs
+/// have no face overrides on either run.
 fn decorations(object: &LayoutObject) -> (bool, bool) {
     let faces = (object.rich_text.as_ref())
         .and_then(|rich| rich.character_runs.first())
@@ -949,33 +976,48 @@ fn decorate(object: &LayoutObject, lines: &mut [TextLine]) {
     }
 }
 
-/// FileMaker put both runs on the caption's baseline, flush with the
-/// right inset (layout-model.md 8.2). Lay each out against that edge,
-/// then move the caption left by the width of the replacement.
-fn prepare_merge_caption(
+/// Right-align both runs separately, then shift the first by the
+/// advance of the second. The greater rounded ascent fits both native
+/// examples (layout-model.md 6.5, 8.2). For merges use the caption's
+/// ascent because substituting Liberation Sans for 12 pt Helvetica
+/// would otherwise lower the measured baseline by 1 pt.
+fn prepare_text_pair(
     layout: &Layout,
     object: &LayoutObject,
-    prefix: &str,
+    pair: TextPair<'_>,
     value: &str,
     r: &Rect,
     style: &ResolvedStyle,
 ) -> Result<(Vec<TextLine>, f64, bool), ReportError> {
+    let literal = matches!(pair, TextPair::Literal { .. });
     let unsupported = |reason: &str| {
+        let what = if literal {
+            "two text sizes"
+        } else {
+            "its merge caption"
+        };
         ReportError::unsupported(format!(
-            "Report object {} cannot print its merge caption because {reason}",
+            "Report object {} cannot print {what} because {reason}",
             object.id
         ))
     };
-    let suffix = value
-        .strip_prefix(prefix)
-        .ok_or_else(|| unsupported("the literal prefix changed"))?;
+    let (prefix, suffix) = match pair {
+        TextPair::Merge(prefix) => (
+            prefix,
+            value
+                .strip_prefix(prefix)
+                .ok_or_else(|| unsupported("the literal prefix changed"))?,
+        ),
+        TextPair::Literal { text, split } if text == value => text.split_at(split),
+        TextPair::Literal { .. } => return Err(unsupported("the literal text changed")),
+    };
     if style.text_align != Some(3) || !matches!(style.vertical_align, None | Some(0)) {
         return Err(unsupported("it needs top and right alignment"));
     }
     if !matches!(style.text_transform, None | Some(0 | 1)) {
         return Err(unsupported("case conversion is unsupported"));
     }
-    let not_one_line = || unsupported("the caption and value must fit on one line");
+    let not_one_line = || unsupported("both runs must fit on one line");
     if value.contains(['\r', '\n']) {
         return Err(not_one_line());
     }
@@ -988,7 +1030,11 @@ fn prepare_merge_caption(
     }
     let base = crate::document::text_style(layout, object, &[], 1);
     let replacement = ResolvedStyle {
-        font_family: base.font_family.or_else(|| Some("Helvetica".into())),
+        font_family: if literal {
+            base.font_family
+        } else {
+            base.font_family.or_else(|| Some("Helvetica".into()))
+        },
         font_size: base.font_size,
         ..style.clone()
     };
@@ -1000,24 +1046,30 @@ fn prepare_merge_caption(
     if caption.x < caption.text_box.left - 0.001 {
         return Err(not_one_line());
     }
-    // The value fit on its own baseline. Moving it to the caption's
-    // baseline must not cut off the top or bottom of a glyph.
-    let face = amount.face.face();
-    let unit = amount.size / f64::from(face.units_per_em());
-    for (glyph, _, _) in &amount.glyphs {
-        if let Some(ink) = face.glyph_bounding_box(ttf_parser::GlyphId(*glyph)) {
-            if caption.baseline - f64::from(ink.y_max) * unit < caption.text_box.top - 0.01
-                || caption.baseline - f64::from(ink.y_min) * unit > caption.text_box.bottom + 0.01
-            {
-                return Err(unsupported(
-                    "the merged value would be clipped on the caption's baseline",
-                ));
+    let baseline = if literal {
+        caption.baseline.max(amount.baseline)
+    } else {
+        caption.baseline
+    };
+    for (run, check_ink) in [(caption, literal), (amount, true)] {
+        // A glyph that fit at its own size can cross the text box
+        // when the other run determines the baseline.
+        if check_ink {
+            let face = run.face.face();
+            let unit = run.size / f64::from(face.units_per_em());
+            for (glyph, _, _) in &run.glyphs {
+                if let Some(ink) = face.glyph_bounding_box(ttf_parser::GlyphId(*glyph)) {
+                    if baseline - f64::from(ink.y_max) * unit < run.text_box.top - 0.01
+                        || baseline - f64::from(ink.y_min) * unit > run.text_box.bottom + 0.01
+                    {
+                        return Err(unsupported("the shared baseline would clip a glyph"));
+                    }
+                }
             }
         }
+        run.baseline = baseline;
+        run.clip = Some(run.text_box.clone());
     }
-    amount.baseline = caption.baseline;
-    caption.clip = Some(caption.text_box.clone());
-    amount.clip = Some(caption.text_box.clone());
     lines.append(&mut values);
     Ok((lines, height.max(value_height), false))
 }
@@ -1051,8 +1103,8 @@ fn prepare_object_text(
         _ => r,
     };
     let value = &text.value;
-    if let Some(prefix) = merge_caption(object) {
-        return prepare_merge_caption(layout, object, prefix, value, r, style);
+    if let Some(pair) = text_pair(object) {
+        return prepare_text_pair(layout, object, pair, value, r, style);
     }
     let faces = paragraph_faces(layout, object, text, style, conditions)?;
     let colors = run_colors(layout, object, value, style, conditions)?;

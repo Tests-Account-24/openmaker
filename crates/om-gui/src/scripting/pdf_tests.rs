@@ -5388,7 +5388,8 @@ fn report_calculations_read_the_running_scripts_variables() {
 /// (#106). Stored styles compare every byte but the color's, so an explicit
 /// size 0 differs from an unset size. A single merge field prints in the
 /// opening run's style. A caption and a following unstyled merge field
-/// can use different sizes on the same baseline. Incomplete partitions,
+/// share the caption's baseline. A size override on the first of two
+/// literal runs uses the greater ascent for both. Incomplete partitions,
 /// other mixed sizes and multicolor merged values still refuse output.
 #[test]
 fn character_runs_print_in_their_own_colors() {
@@ -5621,6 +5622,58 @@ fn character_runs_print_in_their_own_colors() {
     // Each run fits separately but their combined advance exceeds the box.
     summary.objects.objects[0].bounds = Some(rect(12.0, 10.0, 100.0, 17.0));
     assert_eq!(render(&summary, "Daily Balance:$0.00").unwrap_err().0, 3);
+
+    // A literal prefix changes size, the colon keeps the object's size.
+    // The larger run sets the baseline in either order.
+    let mut pair = layout.clone();
+    let mut caption = label(1, "Due:", rect(12.0, 10.0, 76.0, 17.0), 10.0, false);
+    caption.text_runs = vec![om_layout::TextRun::Literal("Due:".into())];
+    let local = caption
+        .style
+        .as_mut()
+        .unwrap()
+        .local_styles
+        .as_mut()
+        .unwrap();
+    local.components[0].properties.push(Property {
+        id: 74,
+        int: Some(3),
+        ..Default::default()
+    });
+    pair.objects.objects[0] = caption;
+    for size in [7u8, 11] {
+        pair.objects.objects[0]
+            .rich_text
+            .as_mut()
+            .unwrap()
+            .character_runs = vec![
+            StyledRun {
+                range: 0..3,
+                style: CharacterStyle {
+                    font_size: Some(f64::from(size)),
+                    raw: vec![0, 2, 0, 1, 0, 0, 0, size, 0, 0, 0, 255, 0],
+                    ..Default::default()
+                },
+            },
+            StyledRun {
+                range: 3..4,
+                style: CharacterStyle {
+                    raw: vec![0, 0, 0, 1, 0, 0, 0, 10, 0, 0, 0, 255, 0],
+                    ..Default::default()
+                },
+            },
+        ];
+        let pdf = render(&pair, "Due:").unwrap();
+        let (_, x, y) = text_origins(&pdf, 1, "Due")[0];
+        let (_, colon, baseline) = text_origins(&pdf, 1, ":")[0];
+        assert_eq!(baseline, y);
+        let ascent =
+            f64::from(font.ascender()) * f64::from(size.max(10)) / f64::from(font.units_per_em());
+        assert_eq!(paper.height - y, paper.margins.top + 11.0 + ascent.round());
+        assert!((colon - x - advance("Due") * f64::from(size) / 12.0).abs() < 0.001);
+        assert!((paper.margins.left + 87.0 - colon - advance(":") * 10.0 / 12.0).abs() < 0.001);
+    }
+    assert_eq!(render(&pair, "Due!").unwrap_err().0, 3);
 
     // An explicit size of 0 is not an unset size, nor are two sizes one.
     let mixed = (3, "Mixed character styles are unsupported".to_owned());
