@@ -3953,10 +3953,20 @@ Globals (2026-10-29; Claris "Global fields")
   values a script set (`DataProvider::set_global`, by table, field and
   repetition, as stored text) and its calculation source reads them over
   the file's `[T, 08, F]` until the file closes; nothing is sent to the
-  host, so neither the file nor another client sees them. Set Field into
-  a global (any repetition) sets it, in Browse and Find mode (where it is
-  no criterion, 13.19); a global container field is still 201. Before,
-  Set Field into a global was 201 in both modes.
+  host, so neither the file nor another client sees them. Set Field can
+  assign any repetition of a writable global data field in Browse and
+  Find mode. In Find mode this sets no criterion (13.19). A global
+  container field returns 201.
+- [O] FileMaker Pro 26.1.1 on macOS refused Set Field by Name on a
+  Text calculation with global storage. In two disposable local files
+  the calculation `Upper ( MemoText )` had option word `0x00010020` or
+  `0x00050020` and dependency entries of kind `0x82` (schema-path.md
+  5.10). After committing `beta` in MemoText, assigning `override` to
+  the calculation returned 201. The script still read `BETA` and the
+  closed file held `BETA` at `[T, 08, F]`. An unstored calculation
+  control also returned 201. [Local trials](https://github.com/OpenMaker-Dev/openmaker/issues/1450)
+  [I] Calculation fields remain read-only with global storage.
+  [U] Other result types, hosted files and assignments through another file.
 - A global field of a related file's table, named through an occurrence of
   the opened file (file-metadata.md 1.1), is that file's global, so a value
   set through it is the client's session value of that file's global, which

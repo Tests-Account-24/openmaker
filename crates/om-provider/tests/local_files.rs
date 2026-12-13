@@ -3710,6 +3710,40 @@ fn a_local_sorted_new_record_keeps_its_insertion_position() {
 }
 
 #[test]
+fn a_script_cannot_override_a_calculation_with_global_storage() {
+    use om_data::host::CalcNeed;
+    use om_hbam::slot::uint_segment;
+
+    const ECHO: u64 = 40;
+    let folder = Folder::new("global-calculation");
+    let path = folder.file(FILE, PASSWORD, |root| {
+        fixture::add_field(root, TABLE, ECHO, "Echo", 2, 1, 0, 0x1_0020, 0);
+        fixture::add_formula(
+            root,
+            &fixture::names(),
+            (TABLE, fixture::OCCURRENCE),
+            ECHO,
+            5,
+            "Upper ( Name )",
+        );
+        root.put(
+            &[&uint_segment(TABLE), &[8], &uint_segment(ECHO)],
+            om_hbam::OwnedNode::leaf(Vec::new(), om_scsu::encode_scsu("BETA")),
+        );
+    });
+    let mut provider = opened(&path);
+    let error = provider.set_global(TABLE, ECHO, 1, "override").unwrap_err();
+    assert_eq!(error.code, Some(201));
+    let data = provider
+        .calc_data(&[CalcNeed::Globals { table: TABLE }])
+        .unwrap();
+    assert!(matches!(
+        data.globals[&TABLE].get(ECHO, 1),
+        Some(om_data::calc::Value::Text(text)) if text.as_str() == "BETA"
+    ));
+}
+
+#[test]
 fn global_text_auto_entry_reads_current_or_assigned_self() {
     use fixture::{LAYOUT, NAME, OCCURRENCE};
     use om_data::calc::Value;
