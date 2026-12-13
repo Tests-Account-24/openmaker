@@ -2329,10 +2329,10 @@ enum RelatedProbe {
     CalculatedMatchKey,
 }
 
-fn related_tree(script: om_scripts::Script) -> om_hbam::OwnedNode {
+fn related_tree(scripts: &[om_scripts::Script]) -> om_hbam::OwnedNode {
     use om_hbam::OwnedNode;
 
-    let mut root = fixture::tree(&[script], true);
+    let mut root = fixture::tree(scripts, true);
     fixture::add_local_accounts(&mut root);
     add_name_field(&mut root);
     fixture::add_calculated(&mut root);
@@ -2389,7 +2389,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         amount,
         fixture::set_field_in(NOTES_OCCURRENCE, fixture::BODY, r#""101""#),
         bodies.clone(),
-        last,
+        last.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
         fixture::set_field_in(NOTES_OCCURRENCE, fixture::BODY, r#""707""#),
         bodies,
@@ -2404,7 +2404,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         report.clone(),
         revert.clone(),
         first,
-        insert,
+        insert.clone(),
         show(r#""editing " & Get ( RecordOpenState ) & "/" & Get ( ActiveFieldName )"#),
         report.clone(),
         commit.clone(),
@@ -2415,9 +2415,15 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, r#""""#),
         report.clone(),
         revert,
-        report,
+        report.clone(),
+        // Leave the next creation row entered for a user save after the script ends.
+        last,
+        insert,
     ];
-    let mut root = related_tree(fixture::script(1, "Related total", steps));
+    let mut root = related_tree(&[
+        fixture::script(1, "Related total", steps),
+        fixture::script(2, "Report on save", vec![report]),
+    ]);
     fixture::add_field(&mut root, NOTES, AMOUNT, "Amount", 1, 2, 0, 0x8000_0000, 0);
     // Scrolling makes the creation row available after each new note.
     use om_layout::encode::{bytes, double, rect, uint, PORTAL};
@@ -2457,6 +2463,12 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         .as_mut()
         .unwrap();
     *store = om_layout::encode::append_to_store(store, &[2], &[portal, editor]);
+    common::add_object_triggers(
+        &mut root,
+        fixture::LAYOUT,
+        3,
+        &[(om_data::runtime::TriggerEvent::ObjectSave, 2)],
+    );
     let folder = Folder::new("first-related-amount");
     fixture::write_tree(&folder.file(), &root);
     let mut app = app();
@@ -2476,6 +2488,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         "0|0|||",
         "editing 2/Amount",
         "0|0|||10",
+        "0|1|10|10|10", // OnObjectSave during Commit Records.
         "0|1|10|20|20",
         "0|1|20|20|20",
         "0|1|20||",
@@ -2488,6 +2501,27 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         !app.state().script_running()
     });
     assert!(app.state().error().is_none());
+    common::save_record(&mut app);
+    common::wait_for_label(&mut app, "0|1|20|20/10|10");
+    common::click(&mut app, "OK");
+    common::wait_until(
+        &mut app,
+        "the user save after Insert Calculated Result",
+        |app| app.state().is_settled() && !app.state().script_running() && !common::unsaved(app),
+    );
+    let rows = om_hbam::HbamFile::open(folder.file())
+        .unwrap()
+        .records(NOTES)
+        .unwrap();
+    assert_eq!(
+        rows.last()
+            .unwrap()
+            .text(AMOUNT)
+            .transpose()
+            .unwrap()
+            .as_deref(),
+        Some("10")
+    );
 }
 
 fn local_first_related(probe: RelatedProbe) {
@@ -2590,7 +2624,7 @@ fn local_first_related(probe: RelatedProbe) {
         steps.push(revert);
     }
     let script = fixture::script(1, "Create first match", steps);
-    let mut root = related_tree(script);
+    let mut root = related_tree(&[script]);
     fixture::set_field_options(&mut root, TABLE, NAME, 0x10000);
     let (kind, options, formula, tag) = match probe {
         RelatedProbe::Position => (2, 0x0008_0000, "Get ( RecordNumber )", "related-position"),

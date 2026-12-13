@@ -1360,8 +1360,12 @@ script moves to another field or commits directly. Revert discards it.
 
 This requires one matching field object in a portal without its own
 sort or filter. OpenMaker checks that the account can create the row
-and change both the Number and the copied key. The access checks and
-validation as typed input are inferred. Select off, an already entered
+and change both the Number and the copied key. A locked field returns
+201. An empty result is refused (3) to avoid creating a row with only
+the key. If the script ends in the field, the editor keeps the amount
+for the user's save. The step does not fire OnObjectEnter or
+OnObjectModify. These choices and validation as typed input are inferred.
+Select off, an already entered
 field and [a saved row in another table](https://github.com/OpenMaker-Dev/openmaker/issues/1555)
 remain unsupported (3).
 

@@ -2283,8 +2283,10 @@ left RecordOpenState at 0 and ran no field save trigger.
 numeric aggregates at field save. Typing and leaving the field should
 give the same result as the insertion.
 
-[U] Typing, trigger reads before OnObjectSave, inserting with Select
-off or with a field already entered, duplicate editors, restricted
+[U] Typing, ending a script in the entered field and saving by hand,
+OnObjectEnter, OnObjectModify, other trigger reads before OnObjectSave,
+empty results, inserting with Select off or with a field already
+entered, duplicate editors, restricted
 accounts, validation failures, larger sets, two unsaved
 Text rows together, changed keys, deletions, List of other field types,
 other aggregates, sorted relationships, filtered portals, transactions,

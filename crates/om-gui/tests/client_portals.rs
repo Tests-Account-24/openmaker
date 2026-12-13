@@ -623,31 +623,7 @@ fn add_object_exit_trigger(root: &mut OwnedNode, object: u64, script: u64) {
 
 /// Layout object `object`'s triggers: each event runs its script.
 fn add_object_triggers(root: &mut OwnedNode, object: u64, triggers: &[(TriggerEvent, u64)]) {
-    let (layout, object) = (uint_segment(PORTALS), serial::encode(object));
-    let cache: [&[u8]; 6] = [&[4], &[5], &layout, &[5], &object, &[0x30]];
-    let mut count = cache.to_vec();
-    count.push(&[4]);
-    root.put(
-        &count,
-        OwnedNode::leaf(Vec::new(), (triggers.len() as u16).to_be_bytes().to_vec()),
-    );
-    for (event, script) in triggers {
-        let event = event.id();
-        let record = om_layout::triggers::encode_record(&om_layout::ScriptTrigger {
-            event,
-            script: Some(*script),
-            file_reference: None,
-            external: false,
-            modes: 1,
-            option: 0,
-            extra: Vec::new(),
-            parameter: None,
-        });
-        let event = uint_segment(u64::from(event));
-        let mut entry = cache.to_vec();
-        entry.extend([&[5][..], &event, &[1]]);
-        root.put(&entry, OwnedNode::leaf(Vec::new(), record));
-    }
+    common::add_object_triggers(root, PORTALS, object, triggers);
 }
 
 fn field_spec(occurrence: u64, field: u64, repetition: i16) -> FieldSpec {
