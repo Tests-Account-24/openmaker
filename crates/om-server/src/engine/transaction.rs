@@ -17,6 +17,11 @@ use crate::locks::{LockTable, LockUser};
 use crate::recalc::TableBasis;
 use crate::store::{IndexId, Journal, Store, Writing, Written};
 
+/// How many paths written beneath one parent a transaction keeps for
+/// [`View::changed_since`] before it keeps the parent instead
+/// (`Transaction::wrote`).
+const SIBLINGS_KEPT: usize = 64;
+
 /// What the engine holds of a file for an operation: what the operation
 /// needs, and no more (`FileEngine::submit`).
 pub enum Hold<'h, 'a> {
@@ -541,10 +546,31 @@ impl<'a> Transaction<'a> {
 
     /// What a write at `path` changed: the derived state to read again, and
     /// for [`View::changed_since`] the shortest prefix of `path` it changed
-    /// (a parent the put created or turned into a list included).
+    /// (a parent the put created or turned into a list included). A path
+    /// at or beneath one kept already adds nothing, and more than
+    /// [`SIBLINGS_KEPT`] paths beneath one parent are kept as that parent:
+    /// `changed_since` may answer true where nothing changed, never false
+    /// where something did, and an operation that writes every record of a
+    /// table (op73's field work, a commit of many records) would otherwise
+    /// keep a path for each.
     fn wrote(&mut self, mut path: Vec<Vec<u8>>, written: Written) {
         self.schema_pending |= written.feeds;
         path.truncate(written.from);
+        if self.written.iter().any(|kept| path.starts_with(kept)) {
+            return;
+        }
+        if let Some((_, parent)) = path.split_last() {
+            let siblings = self
+                .written
+                .iter()
+                .filter(|kept| kept.len() == path.len() && kept.starts_with(parent))
+                .count();
+            if siblings >= SIBLINGS_KEPT {
+                self.written.retain(|kept| !kept.starts_with(parent));
+                self.written.push(parent.to_vec());
+                return;
+            }
+        }
         self.written.push(path);
     }
 
