@@ -321,6 +321,29 @@ impl Timestamp {
     /// or a time alone (on 1/1/0001); `Ok(None)` for blank text, error 500
     /// otherwise.
     pub fn parse(text: &str, locale: &Locale, today: Date) -> Result<Option<Timestamp>, CalcError> {
+        Ok(Self::parse_stored(text, locale, today)?.map(Self::with_date))
+    }
+
+    /// A script assigning a bare clock to a Timestamp supplies 1/1/0001.
+    /// Leave date tokens and the next-day rollover to their existing paths.
+    pub fn assigned_clock(text: &str, locale: &Locale) -> Option<Timestamp> {
+        let s = text.trim();
+        if date_fields(split_first_word(s).0).is_some() {
+            return None;
+        }
+        let (time, false) = clock(s, locale)? else {
+            return None;
+        };
+        Timestamp::from_micros(time, TimeStyle::TimeOfDay)
+    }
+
+    /// A Timestamp cell can hold just the clock part. Text reads render it
+    /// in the locale without a date (auto-entry.md, UTC millisecond trials).
+    pub fn parse_stored(
+        text: &str,
+        locale: &Locale,
+        today: Date,
+    ) -> Result<Option<Timestamp>, CalcError> {
         let s = text.trim();
         if s.is_empty() {
             return Ok(None);
@@ -339,7 +362,9 @@ impl Timestamp {
                 } else {
                     time
                 };
-                Timestamp::from_micros(time, TimeStyle::TimeOfDay)
+                let mut stamp = Timestamp::from_micros(time, TimeStyle::TimeOfDay)?;
+                stamp.time_only = !next_day;
+                Some(stamp)
             })
         };
         ts.map(Some).ok_or(CalcError::INVALID_DATE)

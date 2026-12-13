@@ -138,7 +138,9 @@ pub struct HostMessage {
 pub enum RecordCreation {
     /// The window's ordinary New Record command or script step.
     NewRecord,
-    /// A duplicate, related row, preview, or other write.
+    /// The window's Duplicate Record command or script step.
+    DuplicateRecord,
+    /// A related row, preview, or other write.
     Other,
 }
 
@@ -1148,6 +1150,17 @@ pub trait DataProvider: Send {
         self.commit_transaction(skip_validation)
     }
 
+    /// Commit as above and return the verified modification count for
+    /// `current` (base table, record id) if this commit wrote that row.
+    /// Never substitute a later read, which could include a peer's edit.
+    fn commit_record_session_for(
+        &mut self,
+        skip_validation: bool,
+        _current: Option<(u64, u64)>,
+    ) -> Result<Option<u64>, DataError> {
+        self.commit_record_session(skip_validation).map(|()| None)
+    }
+
     /// Whether the current window's record session is open
     /// ([`Self::begin_record_commit`]).
     fn record_session_open(&self) -> bool {
@@ -1534,6 +1547,17 @@ pub trait DataProvider: Send {
         _creation: RecordCreation,
     ) -> Result<Record, DataError> {
         self.write_record(write)
+    }
+
+    /// Write with the local variables of the step committing the record.
+    /// Only a write to the script's own file may use this snapshot.
+    fn write_record_in_scope(
+        &mut self,
+        write: &ScriptWrite,
+        creation: RecordCreation,
+        _locals: Option<rules::WriteFileVariables>,
+    ) -> Result<Record, DataError> {
+        self.write_record_with_creation(write, creation)
     }
 
     /// Set Field's own checks of `text` (the value as the step gives it)
@@ -2010,6 +2034,12 @@ pub trait DataProvider: Send {
         _expected: Option<&[u8]>,
         _value: &[u8],
     ) -> Result<bool, DataError> {
+        Ok(false)
+    }
+
+    /// Whether the file's saved menu set default is known to be standard
+    /// (script-steps.md 4.1). A missing catalog cannot establish that.
+    fn standard_menu_default(&mut self) -> Result<bool, DataError> {
         Ok(false)
     }
 

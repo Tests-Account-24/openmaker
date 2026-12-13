@@ -408,6 +408,7 @@ struct Prepared {
     /// An imported row's cells and modification count, checked cell by
     /// cell when read back (repetitions too).
     cells: Option<(EncodedChanges, u64)>,
+    styled: Vec<OwnedNode>,
     /// The stored container values the commit replaces or deletes, released
     /// once it succeeded (containers.md 5.1).
     released: Vec<Vec<u8>>,
@@ -1546,7 +1547,11 @@ impl NativeProvider {
         let (table, plan) = self.record_plan(layout_id)?;
         let cells = Self::writable_values(&table, &plan, &values)?;
         let entry = self.held_entry();
-        let context = self.write_context(&plan, Some(layout_id), CurrentSet::Account)?;
+        let mut context = self.write_context(&plan, Some(layout_id), CurrentSet::Account)?;
+        if plan.has_commit_history() && self.transaction_kind() == Some(TransactionKind::Record) {
+            context.commit_locals =
+                Some(om_data::rules::WriteFileVariables::new(Default::default()));
+        }
         self.preflight_held(
             &table,
             &plan,
@@ -2150,6 +2155,7 @@ impl NativeProvider {
             entry: commit,
             expected: None,
             cells: Some((written, next)),
+            styled: Vec::new(),
             released: Vec::new(),
             acquired: Vec::new(),
         })
@@ -3722,7 +3728,11 @@ impl NativeProvider {
     /// the transaction back, its records still held, as FileMaker Pro keeps
     /// a record open whose commit was refused. The serial numbers the
     /// refused attempt reserved stay used.
-    pub(crate) fn commit_keeping(&mut self, skip_validation: bool) -> Result<(), DataError> {
+    pub(crate) fn commit_keeping(
+        &mut self,
+        skip_validation: bool,
+        current: Option<(u64, u64)>,
+    ) -> Result<Option<u64>, DataError> {
         let transaction = self
             .transaction
             .take()
@@ -3735,11 +3745,20 @@ impl NativeProvider {
                 return Err(error);
             }
         };
+        // submit_commit verifies both forms of the expected row, including
+        // the count. A held row with no changed fields may have no upload.
+        let version = current.and_then(|key| {
+            let row = prepared.iter().find(|p| (p.table.id, p.record) == key)?;
+            row.cells
+                .as_ref()
+                .map(|(_, v)| *v)
+                .or_else(|| row.expected.as_ref().map(|(_, v)| *v))
+        });
         match self.submit_commit(PreparedCommit {
             transaction,
             prepared,
         }) {
-            CommitOutcome::Committed => Ok(()),
+            CommitOutcome::Committed => Ok(version),
             CommitOutcome::NotSubmitted(error) | CommitOutcome::Ambiguous(error) => Err(error),
         }
     }
@@ -3801,7 +3820,7 @@ impl NativeProvider {
                 }
                 (None, Some((cells, mod_count)), Some(_)) => {
                     if self
-                        .verify_cells(&p.table, p.record, cells, *mod_count)
+                        .verify_cells(&p.table, p.record, cells, *mod_count, &p.styled)
                         .is_ok()
                     {
                         Some(true)
@@ -4186,6 +4205,7 @@ impl NativeProvider {
                     entry: OwnedNode::leaf(record_key, vec![write::COMMIT_DELETED]),
                     expected: None,
                     cells: None,
+                    styled: Vec::new(),
                     released,
                     acquired: Vec::new(),
                 });
@@ -4277,7 +4297,7 @@ impl NativeProvider {
                 serials,
                 ..environment.clone()
             };
-            let ready = self.prepare_record(
+            let mut ready = self.prepare_record(
                 &plan,
                 (mode, entry, Written::held(mode, record)),
                 &existing,
@@ -4311,8 +4331,9 @@ impl NativeProvider {
                     },
                 ),
             )?;
-            // A script's repetitions are read back cell by cell.
-            let expected = match held.script {
+            // Script repetitions and nested styled values need cell readback.
+            let check_cells = held.script || !ready.history_prefixes.is_empty();
+            let expected = match check_cells {
                 true => None,
                 false => Some(expected_values(&table_def, &ready.values)?),
             };
@@ -4350,7 +4371,7 @@ impl NativeProvider {
                 ),
                 None => Vec::new(),
             };
-            apply_values(&mut node, ready.values);
+            let styled = super::records::history::apply(&mut node, &mut ready)?;
             let acquired = super::containers::references(
                 &table_def,
                 &text_values(&stored_record(record, &node)),
@@ -4365,7 +4386,8 @@ impl NativeProvider {
                 node: Some(node),
                 entry: entry_node,
                 expected: expected.map(|expected| (expected, next)),
-                cells: held.script.then_some((written, next)),
+                cells: check_cells.then_some((written, next)),
+                styled,
                 released,
                 acquired,
             });
@@ -4417,7 +4439,7 @@ impl NativeProvider {
         }
         for p in &prepared {
             if let Some((cells, mod_count)) = &p.cells {
-                self.verify_cells(&p.table, p.record, cells, *mod_count)?;
+                self.verify_cells(&p.table, p.record, cells, *mod_count, &p.styled)?;
                 continue;
             }
             match &p.expected {
@@ -4450,9 +4472,8 @@ type UniqueHeld = BTreeMap<(u64, u64), HeldUnique>;
 
 /// A unique field's values among a transaction's held records, as the
 /// committed records' check sees them: each key the records' values put in
-/// the field's value index, one per line (`record_value_keys`, as the host
-/// keys a stored value and the scan of stored records reads it), and each
-/// key a value is checked by (`TextKeys::key`, what op86 asks), with the
+/// the field's value index (one per line for Text), and each
+/// key a value is checked by (`IndexKeys::unique_key`, what op86 asks), with the
 /// records that hold it.
 #[derive(Default)]
 struct HeldUnique {
@@ -4477,14 +4498,8 @@ fn note_unique(
         let text = om_scsu::decode_scsu(value)
             .map_err(|e| failure("decode a unique value", format!("{e:?}")))?;
         let keys = super::records::checked_keys(table, field, file_language)?;
-        let checked = keys.key(&text).unwrap_or_default();
-        // Text keys do not depend on the file's date order.
-        let stored = om_query::keys::record_value_keys(
-            om_hbam::DataType::Text,
-            std::slice::from_ref(&text),
-            om_collate::DateOrder::MonthDayYear,
-            keys,
-        );
+        let checked = keys.unique_key(&text)?;
+        let stored = keys.stored(std::slice::from_ref(&text));
         let held = unique.entry((table.id, field)).or_default();
         let another = |records: Option<&BTreeSet<u64>>| {
             records.is_some_and(|records| records.iter().any(|r| *r != record))

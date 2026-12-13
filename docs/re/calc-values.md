@@ -369,7 +369,9 @@ truncated (not rounded) to microseconds in the value itself:
 
 Out of range dates and timestamps are `?` with error 500 (dates: `Date(1;1;4001)`,
 `Date(1;1;0)`, `Date(12;31;4000) + 1`, `GetAsDate(0)`, `GetAsTimestamp(-1)`);
-time text that cannot be parsed is error 501.
+time text that cannot be parsed is error 501. For a Timestamp auto-entry
+that stored just the time from an out-of-range UTC clock reading, see
+[the conditional auto-entry trials](auto-entry.md#get--currenttimeutcmilliseconds-).
 
 ### 4.2 Construction [O-run]
 
@@ -645,6 +647,11 @@ with n and m empty number fields, `n = 0` = 1, `n = ""` = 1, `n < 1` = 1,
 branch, `not n` = 1, `Count(n)` = 0, `Sum(n;2)` = 2, `Average(n;2)` = 2.
 
 ### 6.5 Declared result type [O-run, I]
+
+[O-run] In a [conditional Timestamp auto-entry](auto-entry.md#get--currenttimeutcmilliseconds-),
+a UTC millisecond count beyond the timestamp range left a time alone.
+Reading that field as text kept the time alone. Explicit `GetAsTimestamp`
+added 1/1/0001. These observations concern field storage and readback.
 
 A calculation's result type converts the final value with
 `DBData::ConvertData(DBDataType)` (`0xe9b6d0`). The stored-calculation path
@@ -1558,7 +1565,21 @@ templates).
   or its nested field/function definitions are conservatively refused
   with 1225, even in untaken branches. Let/While local slots and custom
   function parameters are supported. Synthetic client and loopback server
-  regressions cover these rules; this is not a new native semantics probe.
+  regressions cover these rules. They add no new native measurements.
+- **A repeating date key in a local aggregate.** [O] On macOS, a local
+  FileMaker Pro 26.1.1 script set two global dates and an update flag,
+  then saved a PDF with seven consecutive dates. Two columns held the
+  corresponding entries from six new records. Without those assignments
+  the same layout showed neither dates nor entries. The global Text
+  calculation uses `List` through a relationship matching a repeating
+  global Date calculation to a stored Date. The date calculation uses
+  variables, the layout name, a panel test and `Evaluate ( Quote ( … ) ;
+  trigger )`. [Comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1373).
+  [I] Use the window's values of the date repetitions as the match keys.
+  A panel test uses the panel selected in the window when known.
+  [U] The effect of switching panels on an aggregate, the order of
+  evaluation, whether assignments in a key escape to
+  the caller, cache lifetime, edits in progress and hosted behavior.
 - **Indexed related sets [implementation].** The desktop provider narrows
   each hop of a relationship path with the destination field's value index
   (a whole-value find, query-program.md 6.4) and compares only the
