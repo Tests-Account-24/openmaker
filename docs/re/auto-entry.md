@@ -47,6 +47,77 @@ The shared REA large-image Ghidra startup timed out, so this investigation has
 no REA Evidence IDs. Those static observations alone establish neither a
 successful native write nor the server's behavior after a raw op70 commit.
 
+## Assigning the stored text again
+
+[O] Two local copies in FileMaker Pro 26.1.1 on macOS had a saved
+record, blank Text fields (one repetition, option and validation words
+zero) and a modification Timestamp. Each script saved the initial
+modification count and timestamp in variables and reported the change
+after Commit Records. Scripts ran more than a second apart. The first
+copy used the same field throughout, starting blank. All assignments
+used Set Field by Name except the last one on the first copy, which
+used Set Field ([#1518](https://github.com/OpenMaker-Dev/openmaker/issues/1518)).
+
+| Copy | Assignments before Commit Records | Count increase |
+| --- | --- | ---: |
+| 1 | Clear the blank field | 1 |
+| 1 | Set six characters | 1 |
+| 1 | Set the same six characters again | 1 |
+| 1 | Set the same six characters again by field reference | 1 |
+| 2 | None | 0 |
+| 2 | Set six characters and clear the field | 1 |
+| 2 | Clear two blank fields | 1 |
+| 2 | Clear, commit, clear again and commit | 2 |
+
+All reported errors were zero. RecordOpenState was 2 after assignment,
+0 before the untouched commit and 0 after each script's final commit.
+The timestamp changed in every script with an assignment and stayed
+put in the untouched control. The closed files both had four more
+modifications (write-path.md 5.4). The second still had blank fields.
+
+[O] In a third copy, four scripts each cleared a blank field twice
+with Set Field by Name, committing after each clear. Each script
+compared the modification Timestamp after the first commit with the
+one after the second. All four pairs matched at one-second resolution. Each
+script reported a count increase of two and the closed record had
+eight more modifications.
+
+[I] A script assignment can make the commit refresh modification fields
+even when the final text matches the stored text.
+
+[U] Styled text, tables without modification fields, other field
+definitions, typing, import, related records, explicit transactions,
+hosted files and mobile clients.
+
+### Assigning a stored Number again
+
+[O] In [two more local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1523)
+in FileMaker Pro 26.1.1 on macOS, Set Field by Name cleared an already
+blank Number in one file and assigned a Number its own two-digit value
+in the other. The Text and Number fields each had one repetition and
+zero option and validation words. Each script ran more than a second
+after the previous one on the same record. Both files gave these
+readings.
+
+| Assignments before Commit Records | RecordOpenState before commit | Count increase | Modification timestamp |
+| --- | ---: | ---: | --- |
+| None | 0 | 0 | Unchanged |
+| Number alone | 2 | 1 | Changed |
+| Clear blank Text, then Number | 2 | 1 | Changed |
+| Number, then clear blank Text | 2 | 1 | Changed |
+
+The last step before commit and the commit itself reported error 0.
+Each commit left RecordOpenState at 0. The Text stayed empty. The
+Number's length stayed at zero and two respectively. Each closed
+record had three more modifications (write-path.md 5.4).
+
+[I] The assignment counts once per commit, including a mix of plain
+Text and Number fields in either order.
+
+[U] Set Field by reference on a Number, other numeric spellings,
+multiple Number fields, two commits within a second on a Number,
+and the unmeasured cases above.
+
 ## Stored Text fallback on an empty input
 
 [O] In FileMaker Pro 26.1.1 on macOS, a startup script in a disposable

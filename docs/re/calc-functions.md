@@ -1159,6 +1159,33 @@ or Other choice is stored (perhaps a bit of `Preferences:AppGenOptions`
 connected changes the name the host lists. OpenMaker's choices are in
 [desktop-client.md](../desktop-client.md#settings).
 
+### 6.1.4 CurrentTime as text
+
+[O] In two local en-US copies on FileMaker Pro 26.1.1 for macOS, four
+scripts each set a local variable to the expression below. Set Field by
+Name wrote its number and text and the text of arithmetic on the variable
+to a global Text field. On the first copy the two clock expressions gave
+48372 and `1:26:12 PM`. Adding zero on the right kept that spelling only
+for CurrentTime. The second copy gave these readings
+([#1512](https://github.com/OpenMaker-Dev/openmaker/issues/1512)).
+
+| Expression for `t` | Number | Text | `t + 0` | `t + 1` | `0 + t` | `t - Seconds ( t )` |
+| --- | ---: | --- | --- | --- | --- | --- |
+| `Get ( CurrentTime )` | 48554 | 1:29:14 PM | 1:29:14 PM | 1:29:15 PM | 13:29:14 | 1:29 PM |
+| `GetAsTime ( Get ( CurrentTimestamp ) )` | 48554 | 1:29:14 PM | 13:29:14 | 13:29:15 | 13:29:14 | 13:29:00 |
+| `Time ( 13 ; 5 ; 7 )` | 47107 | 13:05:07 | 13:05:07 | 13:05:08 | 13:05:07 | 13:05:00 |
+| `Time ( 13 ; 5 ; 0 )` | 47100 | 13:05:00 | 13:05:00 | 13:05:01 | 13:05:00 | 13:05:00 |
+
+[O] In a third copy the first script ran on the minute. CurrentTime
+gave 49080 and `1:38 PM`, also `1:38 PM` after adding zero. The file
+and system both used en-US in all three trials on 2026-12-13.
+
+[I] CurrentTime uses the file's time-of-day format. Its numeric value
+counts seconds since midnight.
+
+[U] Which format wins when the file and system differ, other locales,
+arithmetic across midnight, hosted execution and mobile clients.
+
 ### 6.2 Open on FileMaker Pro
 
 Answered for local files on 2026-10-29: see 6.3. Still open:

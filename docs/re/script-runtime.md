@@ -2166,9 +2166,20 @@ creating Attachments; its option word is 257.
   empty. Go to Field then entered row 1. Without either step it stayed
   on row 2. Asking for row 4 returned 101 and kept the entered field
   and row in all eight runs. RecordOpenState stayed 0. The next
-  script began on the row the previous one left active. [U] Exit
-  triggers, other initial rows, a field outside a portal, a portal
-  object at row 0, hosted files and Revert with a dialog.
+  script began on the row the previous one left active.
+  [I] The row and field left by the last step carry over to a script
+  starting immediately in that window. Leaving the portal gives row 0.
+  Selecting just a row keeps that row with no active field.
+  [U] Starting before the next redraw, exit triggers, other initial
+  rows, Revert from a field outside a portal or a portal object at
+  row 0, hosted files and Revert with a dialog.
+- [O] In two local FileMaker Pro 26.1.1 copies, a script left a
+  field entered on row 1 after a request for row 4 returned 101.
+  With no intervening click, the next script reported row 1 at entry
+  and after Go to Field, even when an earlier step had entered the
+  creation row 3 ([comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1508)).
+  [I] A later click in a field outside the portal supersedes the row.
+  [U] Intervening clicks, triggers, other windows and hosted files.
 - Go to Object: a portal becomes the active object (row 0, or the row it
   had); a field in a portal is entered in the active row, else row 1; a
   field in a portal without rows is 101 (the portal active); no such

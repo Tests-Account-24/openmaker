@@ -256,6 +256,16 @@ screen points at every zoom and toolbar state. Battery `s33` settled the
 server's focus, `ModifiedFields`, `RequestCount` and extended privilege
 answers.
 
+The desktop client uses the file's clock format for `Get ( CurrentTime )`
+in text and script assignments. The local comparison used en-US for
+both file and system. Afternoon times included PM and omitted zero
+seconds. Other formats, client scripts on hosted files and mobile use
+are inferred. Scripts running on OpenMaker Server still use elapsed
+time ([#1517](https://github.com/OpenMaker-Dev/openmaker/issues/1517)).
+Arithmetic still produces elapsed time even with CurrentTime on the left
+([#1514](https://github.com/OpenMaker-Dev/openmaker/issues/1514),
+[FileMaker comparison](re/calc-functions.md#614-currenttime-as-text)).
+
 Go to Related Record's "Table by Calculation" (FileMaker Pro 26.1: step
 flag `0x400` with the occurrence's name in calculation slot 8,
 script-steps.md 12.4) goes to the occurrence that name gives, found as
@@ -1310,6 +1320,38 @@ Limits:
   Object after changing what it reads) is unmeasured: OpenMaker shows the
   result for the current context. Native acceptance is unmeasured.
 
+## Portal focus between desktop scripts
+
+When a script enters a portal field, a [second script](https://github.com/OpenMaker-Dev/openmaker/issues/1508)
+starting before the next redraw takes that row in the same window,
+layout and parent record. Layout calculations can read the row number but
+cannot read the new editor's text until it is available. If the field is
+[offscreen](https://github.com/OpenMaker-Dev/openmaker/issues/1515), the
+first redraw can drop the request while the old editor still has focus.
+
+When a script leaves a portal field and its old editor still has focus,
+a [queued script](https://github.com/OpenMaker-Dev/openmaker/issues/1522)
+and layout calculations see the script's last selection before the
+next redraw. Leaving the portal gives row 0. Selecting just a row
+keeps that row with no active field. An exit trigger on a portal
+field sees the row the user left. If the user entered a portal field
+from another row or a local field, its queued enter trigger sees the
+new editor even if the exit script committed. This also applies if
+that script itself entered and left the same target field before
+the redraw. This timing is inferred from
+the [portal observations](re/script-runtime.md#1324-portal-rows-s35-portals).
+
+A focus change [between a portal and a field outside it](https://github.com/OpenMaker-Dev/openmaker/issues/1527)
+can still leave a queued script with no active field or with the old
+outside field. After the redraw the editor with focus determines the
+active row.
+
+Entering a field outside the portal supersedes the row. An
+[exit trigger](https://github.com/OpenMaker-Dev/openmaker/issues/1516)
+can put the old row back in the window's state, where a later script
+may see it once the outside field loses focus. Behavior with intervening
+clicks, triggers, other windows and hosted files is inferred.
+
 ## Desktop buttons in portal rows
 
 A button in a portal row runs as a button outside portals does: its single
@@ -1405,8 +1447,7 @@ row. OpenMaker runs the entered field's OnObjectExit. That trigger
 behavior, other initial rows, hosted files and Revert with a dialog
 are inferred. An unchanged record keeps focus on a field outside a
 portal or a portal object with no active row. FileMaker's behavior in
-those cases is unmeasured. A [later script](https://github.com/OpenMaker-Dev/openmaker/issues/1508)
-can still start on a row the previous script left before its last move.
+those cases is unmeasured. See [portal focus between desktop scripts](#portal-focus-between-desktop-scripts).
 
 Limits:
 
@@ -1421,9 +1462,10 @@ Limits:
   script.
 - What FileMaker reports in a portal button's script for `Get (
   ActiveLayoutObjectName )`, `Get ( RecordNumber )` in the parameter, and
-  whether the row stays active after the script, has not been measured;
-  the window keeps the row active until a commit, as script-entered rows
-  are kept.
+  whether the row stays active after the script, has not been measured.
+  In OpenMaker the Commit Records step clears the remembered row. A
+  user save alone can leave it active (inferred). See the
+  [portal focus rules](#portal-focus-between-desktop-scripts).
 - Native FileMaker acceptance is unmeasured. The Claris pages of `Get (
   ActivePortalRowNumber )`, Delete Portal Row and Go to Related Record
   describe the active row but not a button click in a row. Verification

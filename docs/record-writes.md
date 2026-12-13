@@ -60,11 +60,30 @@ FileMaker Pro's order:
   advances the current record's version to the count verified on readback
   for that table and record. This lets a second Set Field after Commit
   Records edit the same record. A refresh, a write to a different record,
-  a no-change save and a failed commit cannot advance it. The same rule
+  a save without an edit and a failed commit cannot advance it. The same rule
   has not been implemented for a commit spanning files or a script's
   explicit transaction. This is OpenMaker's conflict handling. The exact
   sequence has not been compared with FileMaker Pro
   ([#1284](https://github.com/OpenMaker-Dev/openmaker/issues/1284)).
+- A local desktop script that assigns the stored [Text](re/auto-entry.md#assigning-the-stored-text-again)
+  or [Number](re/auto-entry.md#assigning-a-stored-number-again) again can
+  advance the count. Set Field and Set Field by Name refresh the
+  modification fields once per commit, including a clear of a blank
+  field or a change undone by another assignment. A commit without an
+  assignment leaves the count alone. When even the modification values
+  match, the client reports the assigned fields to the local store to
+  advance the count. It keeps the original cells and their formatting.
+
+  All assigned fields must be normal Text or Number fields with one
+  repetition and zero option and validation words. OpenMaker runs the
+  usual checks and dependent calculations, so a validation or index
+  limit can still prevent the save. The field list, preserving styles,
+  tables without modification fields and those checks are inferred.
+  So are Set Field by reference on Numbers, other steps sharing the
+  writer, related writes within the file and explicit transactions with
+  auto-entry enabled. Typing, import, skipping auto-entry, other field
+  definitions, routed and hosted files and OpenMaker Go keep their
+  existing rules.
 - op70's reply carries no commit status (3.4); OpenMaker Server fails an
   op70 it could not save instead
   ([below](#a-commit-openmaker-server-cannot-save)). After every write the
