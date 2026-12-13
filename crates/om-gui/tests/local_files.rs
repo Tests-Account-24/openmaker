@@ -2329,9 +2329,81 @@ enum RelatedProbe {
     CalculatedMatchKey,
 }
 
+fn related_tree(script: om_scripts::Script) -> om_hbam::OwnedNode {
+    use om_hbam::OwnedNode;
+
+    let mut root = fixture::tree(&[script], true);
+    fixture::add_local_accounts(&mut root);
+    add_name_field(&mut root);
+    fixture::add_calculated(&mut root);
+    let relationship: &[&[u8]] = &[&[3], &[0xfb], &[5], &[1], &[2]];
+    let mut definition = root.at(relationship).unwrap().value.clone().unwrap();
+    let flags = definition.len() - 4;
+    definition[flags..].copy_from_slice(&0x10u32.to_be_bytes());
+    root.put(relationship, OwnedNode::leaf(Vec::new(), definition));
+    root
+}
+
+#[test]
+fn an_aggregate_reads_the_first_related_amount_before_commit() {
+    use fixture::{NOTES, NOTES_OCCURRENCE, OCCURRENCE};
+    use om_scripts::{flag, Calculation, ScriptStep};
+
+    const AMOUNT: u64 = 3;
+    let mut names = fixture::calculated_names();
+    names.add_field(NOTES, AMOUNT, "Amount");
+    let mut context = om_formula::Context::new(&names);
+    context.occurrence = Some(OCCURRENCE);
+    let total = om_formula::compile(
+        r#"Get ( LastError ) & "|" & Count ( Notes::Amount ) & "|" & Sum ( Notes::Amount )"#,
+        &context,
+    )
+    .unwrap();
+    let mut report = show("\"\"");
+    report.set_calculation(
+        1,
+        Some(&Calculation::new(
+            None,
+            om_formula::polish::encode(&total.expr),
+        )),
+    );
+    let mut revert = ScriptStep::new(51);
+    revert.flags |= flag::NO_INTERACT;
+    let steps = vec![
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "10"),
+        report.clone(),
+        revert.clone(),
+        report.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "10"),
+        fixture::set_field_in(NOTES_OCCURRENCE, fixture::TASK, r#""another key""#),
+        report,
+        revert,
+    ];
+    let mut root = related_tree(fixture::script(1, "Related total", steps));
+    fixture::add_field(&mut root, NOTES, AMOUNT, "Amount", 1, 2, 0, 0x8000_0000, 0);
+    let folder = Folder::new("first-related-amount");
+    fixture::write_tree(&folder.file(), &root);
+    let mut app = app();
+    common::open_menu(&mut app, "File");
+    common::click(&mut app, "Open...");
+    choose(&mut app, &folder.file());
+    sign_in(&mut app, fixture::PASSWORD);
+    wait_open(&mut app);
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Related total");
+    for expected in ["0|1|10", "0|0|", "0|0|"] {
+        common::wait_for_label(&mut app, expected);
+        common::click(&mut app, "OK");
+    }
+    common::wait_until(&mut app, "the final revert", |app| {
+        !app.state().script_running()
+    });
+    assert!(app.state().error().is_none());
+}
+
 fn local_first_related(probe: RelatedProbe) {
     use fixture::{BODY, NAME, NOTES, NOTES_OCCURRENCE, OCCURRENCE, TABLE, TASK};
-    use om_hbam::{HbamFile, OwnedNode};
+    use om_hbam::HbamFile;
     use om_scripts::{flag, Calculation, FieldSpec, ScriptStep, StoredKey};
 
     const RESULT: u64 = 3;
@@ -2429,16 +2501,8 @@ fn local_first_related(probe: RelatedProbe) {
         steps.push(revert);
     }
     let script = fixture::script(1, "Create first match", steps);
-    let mut root = fixture::tree(&[script], true);
-    fixture::add_local_accounts(&mut root);
-    add_name_field(&mut root);
-    fixture::add_calculated(&mut root);
+    let mut root = related_tree(script);
     fixture::set_field_options(&mut root, TABLE, NAME, 0x10000);
-    let relationship: &[&[u8]] = &[&[3], &[0xfb], &[5], &[1], &[2]];
-    let mut definition = root.at(relationship).unwrap().value.clone().unwrap();
-    let flags = definition.len() - 4;
-    definition[flags..].copy_from_slice(&0x10u32.to_be_bytes());
-    root.put(relationship, OwnedNode::leaf(Vec::new(), definition));
     let (kind, options, formula, tag) = match probe {
         RelatedProbe::Position => (2, 0x0008_0000, "Get ( RecordNumber )", "related-position"),
         RelatedProbe::IndexedPosition => (

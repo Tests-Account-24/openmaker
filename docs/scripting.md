@@ -1320,6 +1320,31 @@ Limits:
   Object after changing what it reads) is unmeasured: OpenMaker shows the
   result for the current context. Native acceptance is unmeasured.
 
+## Aggregates on the first new related row
+
+In a local desktop script, Count and Sum of a related Number can read
+the [first new row](https://github.com/OpenMaker-Dev/openmaker/issues/1528)
+before commit when there are no saved matches. Set Field makes its
+value available immediately. A typed amount contributes during its
+OnObjectSave and after field save. Revert removes the draft. Choosing a
+second creation row does not add that amount to Count or Sum. See the
+[FileMaker readings](re/script-runtime.md#aggregates-before-the-first-related-commit).
+
+This applies in Browse to a saved parent and another table in the same
+file, through one unsorted equality between single stored Text keys
+with creation enabled. The parent key must be nonempty, unchanged and
+single-valued. The child key has no auto-entry. The account must be able
+to view all child records. A different child key excludes the draft.
+The Number must have one repetition, no auto-entry and an explicit
+value in the draft. Transactions, mobile and hosted files keep their
+existing behavior.
+
+Typing, unindexed fields, other whole-field aggregates, Set Field by
+Name and sorted or filtered portals are inferred. [List](https://github.com/OpenMaker-Dev/openmaker/issues/1529)
+still omits a second draft. A [direct read](https://github.com/OpenMaker-Dev/openmaker/issues/1530)
+without a portal row can still miss the new value. [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1533)
+refuses creation with error 3.
+
 ## Portal focus between desktop scripts
 
 When a script enters a portal field, a [second script](https://github.com/OpenMaker-Dev/openmaker/issues/1508)

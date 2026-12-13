@@ -1666,6 +1666,117 @@ impl WorkerHost<'_> {
         })
     }
 
+    /// First new match for a Number aggregate when there are no saved
+    /// matches (script-runtime.md 13.24). A later creation row can be
+    /// active without contributing to Count or Sum.
+    pub(super) fn first_aggregate_draft(
+        &self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+    ) -> Option<u64> {
+        use om_data::calc::ValueType;
+        use om_data::runtime::{Mode, TriggerEvent};
+
+        let file = &self.s.file;
+        let state = &file.window.state;
+        if cfg!(any(target_os = "ios", target_os = "android"))
+            || file.context.local.is_none()
+            || file.transaction.is_some()
+            || state.mode != Mode::Browse
+            || state.uncommitted.new
+            || file.occurrence != Some(occurrence)
+            || u64::try_from(state.record?).ok()? != record
+        {
+            return None;
+        }
+        let (index, draft) = state
+            .uncommitted
+            .related
+            .iter()
+            .enumerate()
+            .find(|(_, d)| d.occurrence == related && d.record.is_none() && !d.deleted)?;
+        let value = draft.cells.get(&field)?;
+        let schema = self.schema()?;
+        let parent = schema.table_of(occurrence)?.id;
+        let amount = schema.field(related, field)?;
+        if parent == draft.table
+            || schema.table_file(parent).unwrap_or(0) != 0
+            || schema.table_file(draft.table).unwrap_or(0) != 0
+            || self.limits_viewing(draft.table)
+            || amount.class != FieldClass::Data
+            || amount.value_type != ValueType::Number
+            || amount.global
+            || amount.repetitions != 1
+            || amount.auto_enter.is_some()
+        {
+            return None;
+        }
+        self.check_draft_key(occurrence, record, draft)?;
+        let row = BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)?;
+        if draft.typed.contains(&field) && draft.saved.get(&field) != Some(value) {
+            // OnObjectSave reads the new value before its stage completes.
+            let saving = (file.window.id(), TriggerEvent::ObjectSave.id());
+            if !self.s.firing.values().any(|f| *f == saving)
+                || self.calculation_row(occurrence, record) != Some((related, Some(row)))
+            {
+                return None;
+            }
+        }
+        Some(row)
+    }
+
+    /// Confirm the draft still belongs to this saved parent through a
+    /// single stored Text key. Leave more complex matches to the provider.
+    fn check_draft_key(&self, occurrence: u64, record: u64, draft: &RelatedDraft) -> Option<()> {
+        use om_data::calc::ValueType;
+
+        let schema = self.schema()?;
+        let state = &self.s.file.window.state;
+        let related = draft.occurrence;
+        let path = schema.path(occurrence, related)?;
+        let [hop] = path.as_slice() else { return None };
+        let [join] = hop.predicates.as_slice() else {
+            return None;
+        };
+        if hop.sorted() || join.op != JoinOp::Equal || !creates_through(schema, hop) {
+            return None;
+        }
+        let source = schema.field(occurrence, join.left)?;
+        let target = schema.field(related, join.right)?;
+        if [source, target].iter().any(|key| {
+            key.class != FieldClass::Data
+                || key.global
+                || key.repetitions != 1
+                || key.value_type != ValueType::Text
+        }) || target.auto_enter.is_some()
+            || state.drafts.contains_key(&source.name)
+            || state.uncommitted.cells.contains_key(&source.id)
+        {
+            return None;
+        }
+        let Value::Text(key) = self
+            .file(|f| f.field_value(occurrence, record, source.id, 1))?
+            .ok()?
+        else {
+            return None;
+        };
+        if key.as_str().is_empty() || key.as_str().contains(VALUE_SEPARATORS) {
+            return None;
+        }
+        // Set Field copies the key immediately. Typing in the creation
+        // row leaves it to match_begun_records unless the user supplied it.
+        if draft.matched || draft.cells.contains_key(&target.id) {
+            if draft.cells.get(&target.id)?.as_deref()? != key.as_str() {
+                return None;
+            }
+        } else {
+            draft.begun?;
+        }
+        Some(())
+    }
+
     /// Pending first match for the window's current record. The current
     /// global key still has to match the one copied into the draft.
     pub(super) fn first_related_draft(
