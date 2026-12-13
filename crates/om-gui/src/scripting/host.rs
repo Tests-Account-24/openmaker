@@ -3874,7 +3874,11 @@ impl CalcHost for WorkerHost<'_> {
                     .unwrap_or_else(|| Err(om_data::host::relationship_missing()));
             }
         }
-        self.related_records(occurrence, record, related)
+        let mut records = self.related_records(occurrence, record, related)?;
+        if records.is_empty() {
+            records.extend(self.first_aggregate_draft(occurrence, record, related, field));
+        }
+        Ok(records)
     }
 
     fn referenced_record(
