@@ -4236,6 +4236,10 @@ impl ScriptHost for WorkerHost<'_> {
         Some(u64::from(self.s.file.window.id()))
     }
 
+    fn current_layout_key(&mut self) -> Option<u64> {
+        self.s.file.window.state.layout.map(u64::from)
+    }
+
     fn current_file(&mut self) -> FileId {
         self.s.file.id
     }

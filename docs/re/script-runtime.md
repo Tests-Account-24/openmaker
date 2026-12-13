@@ -1147,6 +1147,26 @@ visible to its caller afterwards (inf). Server scripts start in the FMSE
 session's window for the file on the file's default (or last) layout with
 all records (doc: "don't have the client's context").
 
+[O] **Go to Layout [original layout] in a subscript.** In two synthetic
+local files in FileMaker Pro 26.1.1 on macOS, three layouts A, B and C
+showed the same table. In Browse in one window, Outer went to B and
+called Inner with Perform Script. Inner went to C, then to the original
+layout. Starting Outer on A or C left the window on B in both files.
+The final layout was read from the layout menu after each script
+([trial and controls](https://github.com/OpenMaker-Dev/openmaker/issues/1478)).
+
+In the second file, omitting Inner's last step left the window on C.
+Adding Go to Layout [original layout] in Outer after the original Inner
+returned took the window back to A or C, whichever Outer started on.
+In a single script, going from A to B to C and then to the original
+layout ended on A. Running Inner directly on B ended on B.
+
+[I] Each script frame remembers its own starting layout. Returning
+from a call leaves the window on the layout the subscript reached.
+
+[U] Switching windows, other files, queued or paused scripts, triggers
+and Go to Related Record's original layout option were not compared.
+
 A file a script in it is performed from is opened for it: "There is no
 need to open an external file when using a script in it—FileMaker Pro
 opens it for you" (doc, `perform-script.html`). The page does not say
@@ -3521,8 +3541,8 @@ Execution (2.1, 6)
   the window for layout calculations.
 - Go to Layout keeps the current record when the new layout shows the same
   table, and returns to the record a table showed last otherwise.
-  Go to Layout [original layout] is the layout when the top-level script
-  started, not per frame (unconfirmed for sub-scripts).
+  Go to Layout [original layout] uses the current script's starting
+  layout, including in a subscript (9.2).
 
 Errors and dialogs (4.4, U1)
 

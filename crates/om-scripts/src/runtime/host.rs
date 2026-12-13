@@ -744,6 +744,12 @@ pub trait ScriptHost:
         None
     }
 
+    /// The layout key in the current window. Hosts without a key handle
+    /// Go to Layout [original layout] as `LayoutTarget::Original`.
+    fn current_layout_key(&mut self) -> Option<u64> {
+        None
+    }
+
     /// A script of a file's catalog; `None` when missing (error 104).
     fn script(&mut self, _file: FileId, _id: u64) -> Option<Arc<Script>> {
         None

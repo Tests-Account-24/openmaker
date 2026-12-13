@@ -1328,6 +1328,20 @@ FileMaker Pro does within a session (layout-model.md 4.2).
 - **A script's Go to Layout** uses the window's views. This is covered by
   reading the code, not by a test.
 
+**Go to Layout [original layout]** returns to the layout that was
+showing when that script started in its window. A subscript has its
+own starting layout. The caller sees the layout the subscript left
+on screen and can still return to its own starting layout. The
+[FileMaker trials](re/script-runtime.md#92-window-layout-found-set-and-record)
+used Perform Script in one local Browse window.
+
+OpenMaker records the layout after selecting the script's window,
+before its first step. Applying this to triggers, queued or paused
+scripts and hosted files is inferred. After switching to another
+window, the client uses that window's saved original layout if
+available. Window changes and calls across files are unverified.
+Go to Related Record has a separate layout option.
+
 Menu filtering does not change script targets by key, name or number
 (script-steps.md 3.2: a calculated number is step value 4),
 `Get ( LayoutNumber )` (position among listed layouts, calc-functions.md) or

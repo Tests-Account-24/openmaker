@@ -362,6 +362,8 @@ struct Frame {
     kind: FrameKind,
     file: FileId,
     window: Option<WindowId>,
+    /// Unlike `window`, this pair stays fixed across navigation (script-runtime.md 9.2).
+    original_layout: Option<(WindowId, u64)>,
     /// `Get ( ScriptResult )` while this frame is current.
     result: Option<Arc<Value>>,
     /// Allow User Abort and Error Capture when the frame was created or
@@ -1287,6 +1289,10 @@ impl Runtime {
                     self.exit_frame(host, false);
                     return false;
                 }
+                // A queued script may start after its window has changed layouts.
+                if frame.script().is_some() {
+                    frame.original_layout = host.current_layout_key().map(|key| (window, key));
+                }
             }
         }
         let owner = (
@@ -1593,6 +1599,7 @@ impl Runtime {
             kind,
             file,
             window,
+            original_layout: None,
             result: None,
             saved_allow_abort: self.allow_abort,
             saved_capture: self.capture,
