@@ -1324,8 +1324,8 @@ Limits:
 
 In a local desktop script, Count and Sum of a related Number can read
 the [first new row](https://github.com/OpenMaker-Dev/openmaker/issues/1528)
-before commit when there are no saved matches. Set Field makes its
-value available immediately. A typed amount contributes during its
+before commit when there are no saved matches. Set Field on an untouched
+row makes its value available immediately. A typed amount contributes during its
 OnObjectSave and after field save. Revert removes the draft. Choosing a
 second creation row does not add that amount to Count or Sum. See the
 [FileMaker readings](re/script-runtime.md#aggregates-before-the-first-related-commit).
@@ -1339,8 +1339,17 @@ The Number must have one repetition, no auto-entry and an explicit
 value in the draft. Transactions, mobile and hosted files keep their
 existing behavior.
 
-Typing, unindexed fields, other whole-field aggregates, Set Field by
-Name and sorted or filtered portals are inferred. [List](https://github.com/OpenMaker-Dev/openmaker/issues/1529)
+Min, Max and List also read the first draft. Last and other functions
+that expand a related field use the same rows (inferred). A pending
+deletion of the only saved match can let the first draft count. FileMaker's
+behavior in that case is unmeasured. Field save timing for typing,
+unindexed fields, Set Field by Name and sorted or filtered portals
+are inferred.
+
+After [typing in the same new field](https://github.com/OpenMaker-Dev/openmaker/issues/1535),
+a Set Field assignment can still be missing from the total. For an
+[edit to a saved row](https://github.com/OpenMaker-Dev/openmaker/issues/1534),
+Sum can include the edit before FileMaker does. [List](https://github.com/OpenMaker-Dev/openmaker/issues/1529)
 still omits a second draft. A [direct read](https://github.com/OpenMaker-Dev/openmaker/issues/1530)
 without a portal row can still miss the new value. [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1533)
 refuses creation with error 3.
