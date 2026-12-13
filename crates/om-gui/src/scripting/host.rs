@@ -3881,6 +3881,16 @@ impl CalcHost for WorkerHost<'_> {
         Ok(records)
     }
 
+    fn append_list_drafts(
+        &self,
+        occurrence: u64,
+        record: u64,
+        field: FieldId,
+        records: &mut Vec<u64>,
+    ) {
+        self.list_drafts(occurrence, record, field.occurrence, field.field, records);
+    }
+
     fn saved_aggregate_value(
         &self,
         context: &Context,

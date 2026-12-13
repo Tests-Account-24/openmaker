@@ -2356,7 +2356,8 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     context.occurrence = Some(OCCURRENCE);
     let total = om_formula::compile(
         r#"Get ( LastError ) & "|" & Count ( Notes::Amount ) & "|"
-           & Sum ( Notes::Amount ) & "|" & List ( Notes::Amount )"#,
+           & Sum ( Notes::Amount ) & "|"
+           & Substitute ( List ( Notes::Amount ) ; Char ( 13 ) ; "/" )"#,
         &context,
     )
     .unwrap();
@@ -2372,7 +2373,23 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     revert.flags |= flag::NO_INTERACT;
     let mut commit = ScriptStep::new(75);
     commit.flags |= flag::NO_INTERACT;
+    let mut first = ScriptStep::new(99);
+    first.value = 1;
+    first.flags |= flag::MENU_SELECTION | flag::NO_INTERACT;
+    let mut last = first.clone();
+    last.value = 2;
+    let bodies = show(r#""list " & Substitute ( List ( Notes::Body ) ; Char ( 13 ) ; "/" )"#);
     let steps = vec![
+        first,
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "10"),
+        fixture::set_field_in(NOTES_OCCURRENCE, fixture::BODY, r#""101""#),
+        bodies.clone(),
+        last,
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
+        fixture::set_field_in(NOTES_OCCURRENCE, fixture::BODY, r#""707""#),
+        bodies,
+        report.clone(),
+        revert.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "10"),
         report.clone(),
         revert.clone(),
@@ -2394,6 +2411,33 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     ];
     let mut root = related_tree(fixture::script(1, "Related total", steps));
     fixture::add_field(&mut root, NOTES, AMOUNT, "Amount", 1, 2, 0, 0x8000_0000, 0);
+    // Scrolling makes the creation row available after each new note.
+    use om_layout::encode::{bytes, double, rect, uint, PORTAL};
+    let layout = om_hbam::slot::uint_segment(fixture::LAYOUT);
+    let occurrence = om_hbam::serial::id_of_raw(NOTES_OCCURRENCE).unwrap();
+    let bounds = om_layout::Rect {
+        top: 60.0,
+        left: 10.0,
+        bottom: 140.0,
+        right: 310.0,
+        ..Default::default()
+    };
+    let mut options = Vec::new();
+    uint(2, occurrence, &mut options);
+    uint(3, 1, &mut options);
+    double(6, 3.0, &mut options);
+    let mut portal = Vec::new();
+    uint(1, u64::from(PORTAL), &mut portal);
+    uint(2, 2, &mut portal);
+    bytes(4, &rect(&bounds), &mut portal);
+    bytes(15, &options, &mut portal);
+    let store = root
+        .at_mut(&[&[4], &[5], &layout, &[7]])
+        .unwrap()
+        .value
+        .as_mut()
+        .unwrap();
+    *store = om_layout::encode::append_to_store(store, &[2], &[portal]);
     let folder = Folder::new("first-related-amount");
     fixture::write_tree(&folder.file(), &root);
     let mut app = app();
@@ -2405,6 +2449,9 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Related total");
     for expected in [
+        "list 101",
+        "list 101/707",
+        "0|1|10|10/7",
         "0|1|10|10",
         "0|0||",
         "0|0||",

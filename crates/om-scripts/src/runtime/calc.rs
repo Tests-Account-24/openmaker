@@ -235,6 +235,17 @@ impl CalcHost for ScriptCalc<'_> {
         )
     }
 
+    fn append_list_drafts(
+        &self,
+        occurrence: u64,
+        record: u64,
+        field: FieldId,
+        records: &mut Vec<u64>,
+    ) {
+        self.host
+            .append_list_drafts(occurrence, record, field, records);
+    }
+
     fn saved_aggregate_value(
         &self,
         context: &om_calc::eval::Context,
