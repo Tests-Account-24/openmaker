@@ -604,8 +604,10 @@ fn field_shape(tree: &mut OwnedNode, draws: &mut Draws64) -> &'static str {
     let record = one(&held, draws).cloned();
     match draws.next() % 14 {
         0 => {
-            // Emptied entries need a record to empty them of.
-            let kinds: &[u64] = if held.is_empty() {
+            // Emptied entries need a record to empty them of, one whose key
+            // decodes as a record id.
+            let decoding = held.iter().any(|key| serial::decode(key).is_some());
+            let kinds: &[u64] = if !decoding {
                 &[0, 1, 2, 5, 6]
             } else {
                 &[0, 1, 2, 4, 5, 6]
