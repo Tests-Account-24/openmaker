@@ -5,12 +5,15 @@
 //! XObjects; nothing else is rasterized.
 //! Unsupported content and text overflow fail before any destination is opened.
 
+pub(crate) mod checkbox;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use crate::document::LabelTurn;
 use om_layout::pagination::{paginate, BreakGroups, PageSize, ReportPlan};
 use om_layout::{
     sliding, BreakField, Color, GraphicFormat, Layout, LayoutObject, LibraryImage,
@@ -21,9 +24,8 @@ use pdf_writer::{Content, Filter, Finish, Name, Pdf, Ref, Str};
 
 const REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
 const BOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
-/// Liberation Sans 2.1.5 (SIL OFL 1.1), metric-compatible with Arial: reports
-/// set layout text whose font is Arial or Helvetica in it, so lines wrap and
-/// cut where FileMaker's do.
+/// Liberation Sans 2.1.5 (SIL OFL 1.1), metric-compatible with Arial.
+/// Reports also use it for Helvetica and as an approximation for Optima.
 pub(crate) const SANS: &[u8] = include_bytes!("../assets/fonts/LiberationSans-Regular.ttf");
 pub(crate) const SANS_BOLD: &[u8] = include_bytes!("../assets/fonts/LiberationSans-Bold.ttf");
 /// Liberation Sans Italic and Bold Italic 2.1.5, metric-compatible with
@@ -37,11 +39,15 @@ pub(crate) const SANS_BOLD_ITALIC: &[u8] =
 pub(crate) enum ReportFace {
     Inter,
     InterBold,
-    /// Liberation Sans, for Arial and Helvetica.
+    /// Liberation Sans for Arial, Helvetica and Optima.
     Sans,
     SansBold,
     SansItalic,
     SansBoldItalic,
+}
+
+fn bold(weight: Option<i32>) -> bool {
+    weight.is_some_and(|w| w == 2 || w >= 600)
 }
 
 impl ReportFace {
@@ -54,13 +60,11 @@ impl ReportFace {
         ReportFace::SansBoldItalic,
     ];
 
-    /// The face for text in `style`: Liberation Sans when the style's first
-    /// font family is Arial or Helvetica, else Inter; bold from weight 2 or
-    /// 600 and up; italic from font-style italic or oblique (2, 3). No
-    /// italic Inter is bundled, so italic text in another family refuses
-    /// rather than print upright.
-    fn of(style: &ResolvedStyle) -> Result<Self, ReportError> {
-        let bold = style.font_weight.is_some_and(|w| w == 2 || w >= 600);
+    /// Choose the bundled face from the first family and the requested
+    /// weight and slant. Check glyph coverage on the case-transformed text.
+    /// Only upright Optima can fall back to Inter for missing glyphs.
+    fn of(style: &ResolvedStyle, text: &str) -> Result<Self, ReportError> {
+        let bold = bold(style.font_weight);
         let italic = matches!(style.font_style, Some(2 | 3));
         let family = style
             .font_family
@@ -72,13 +76,27 @@ impl ReportFace {
                     .trim_matches(|c| c == '"' || c == '\'')
                     .to_ascii_lowercase()
             });
-        let sans = matches!(family.as_deref(), Some("arial" | "helvetica"));
+        // Liberation Sans comes closer to the measured Optima caption
+        // width (layout-model.md 6.5). Keep Inter for the whole text if
+        // switching would lose a glyph.
+        if family.as_deref() == Some("optima") && !italic {
+            let substitute = if bold { Self::SansBold } else { Self::Sans };
+            let face = substitute.face();
+            if text
+                .chars()
+                .all(|ch| ch.is_ascii() || face.glyph_index(ch).is_some())
+            {
+                return Ok(substitute);
+            }
+        }
+        let sans = matches!(family.as_deref(), Some("arial" | "helvetica"))
+            || (italic && family.as_deref() == Some("optima"));
         Ok(match (sans, bold, italic) {
             (false, false, false) => ReportFace::Inter,
             (false, true, false) => ReportFace::InterBold,
             (false, _, true) => {
                 return Err(ReportError::unsupported(
-                    "Italic report text is supported only in Arial and Helvetica",
+                    "Italic report text is supported only in Arial, Helvetica and Optima",
                 ))
             }
             (true, false, false) => ReportFace::Sans,
@@ -129,6 +147,7 @@ impl ReportFace {
 // (#104).
 pub use om_report::{
     in_row, ContentContext, PdfReport, PdfView, PortalRowContext, ReportContent, ReportError,
+    ReportText,
 };
 
 /// A color as the PDF paints it: RGB, and its opacity in 255ths when it is
@@ -462,8 +481,8 @@ fn single_merge_field(object: &LayoutObject, rich: &om_layout::StyledText) -> bo
 
 /// `object`'s text style with the conditional formats `conditions` laid
 /// over it as Browse lays them: over the theme and local style, and then
-/// over a stored character style, whose font, size, color and faces a
-/// condition replaces.
+/// over the first stored character style, whose font, size, color and faces
+/// a condition replaces. Later runs can supply colors or paragraph weights.
 fn text_style(
     layout: &Layout,
     object: &LayoutObject,
@@ -472,14 +491,13 @@ fn text_style(
     let mut style = crate::document::text_style(layout, object, conditions, 1);
     if let Some(rich) = &object.rich_text {
         if let Some(first) = rich.character_runs.first() {
-            // A single merge field uses only the opening run. Otherwise
-            // a text object's or button's runs in several colors print each
-            // in its own (`run_colors`); runs in several fonts, sizes or
-            // faces, and a field's in several anything, are refused.
-            let colors = matches!(object.kind(), ObjectKind::Text | ObjectKind::Button);
-            if !single_merge_field(object, rich)
-                && (rich.character_runs.iter()).any(|r| {
-                    r.style != first.style && !(colors && same_but_color(&r.style, &first.style))
+            // Text objects are checked after substitution (paragraph_faces).
+            // A button may change color only. A field needs one style.
+            if object.kind() != ObjectKind::Text
+                && rich.character_runs.iter().any(|r| {
+                    r.style != first.style
+                        && !(object.kind() == ObjectKind::Button
+                            && same_but_color(&r.style, &first.style))
                 })
             {
                 return Err(ReportError::unsupported(
@@ -508,9 +526,7 @@ fn text_style(
                          is supported",
                     ));
                 }
-                if ch.face_mask.unwrap_or(u16::MAX) & 256 != 0 {
-                    style.font_weight = Some(if faces & 256 != 0 { 700 } else { 400 });
-                }
+                style.font_weight = run_weight(ch).or(style.font_weight);
                 // Italic as font-style italic (2), upright as normal (1).
                 if ch.face_mask.unwrap_or(u16::MAX) & 512 != 0 {
                     style.font_style = Some(if faces & 512 != 0 { 2 } else { 1 });
@@ -596,6 +612,151 @@ fn same_but_color(a: &om_layout::CharacterStyle, b: &om_layout::CharacterStyle) 
     }
 }
 
+/// A change of weight may also select a different file-local font ID
+/// for the same resolved family. Keep every other stored attribute,
+/// including the size mask, unused slots and extension, identical (8.1).
+fn same_but_weight(a: &om_layout::CharacterStyle, b: &om_layout::CharacterStyle) -> bool {
+    fn other_faces(s: &om_layout::CharacterStyle) -> (u16, u16) {
+        let mask = s.faces.map_or(0, |_| s.face_mask.unwrap_or(u16::MAX)) & !256;
+        (mask, s.faces.unwrap_or(0) & mask)
+    }
+    if a.font_family != b.font_family
+        || (a.font_id != b.font_id && a.font_family.as_deref().is_none_or(str::is_empty))
+        || a.font_size != b.font_size
+        || a.color != b.color
+        || other_faces(a) != other_faces(b)
+    {
+        return false;
+    }
+    if a.raw.is_empty() && b.raw.is_empty() {
+        return true;
+    }
+    let (x, y) = (&a.raw, &b.raw);
+    matches!(x.len(), 12 | 13)
+        && x.len() == y.len()
+        && x[0] == y[0]
+        && x[1] & !0x10 == y[1] & !0x10
+        && (x[2..4] == y[2..4] || a.font_id != b.font_id)
+        && x[4] & !1 == y[4] & !1
+        && x[5..] == y[5..]
+}
+
+/// A weight change is supported between paragraphs. Field values can
+/// contain their own breaks or be empty. Check all the literal spans
+/// against the stored text before mapping the runs as Browse does (8.2).
+fn paragraph_faces(
+    layout: &Layout,
+    object: &LayoutObject,
+    text: &ReportText,
+    style: &ResolvedStyle,
+    conditions: &[usize],
+) -> Result<Option<Vec<ReportFace>>, ReportError> {
+    let Some(rich) = &object.rich_text else {
+        return Ok(None);
+    };
+    let Some(first) = rich.character_runs.first() else {
+        return Ok(None);
+    };
+    if single_merge_field(object, rich)
+        || rich
+            .character_runs
+            .iter()
+            .all(|r| r.style == first.style || same_but_color(&r.style, &first.style))
+    {
+        return Ok(None);
+    }
+    let mixed = || ReportError::unsupported("Mixed character styles are unsupported");
+    if object.kind() != ObjectKind::Text
+        || !covers_text(rich)
+        || matches!(style.text_transform, Some(3 | 4))
+    {
+        return Err(mixed());
+    }
+    // A family name alone cannot distinguish its typefaces (8). Allow
+    // one font ID per authored weight before applying any conditions.
+    let base = crate::document::text_style(layout, object, &[], 1).font_weight;
+    let mut fonts = [None; 2];
+    for run in &rich.character_runs {
+        let weight = run_weight(&run.style).or(base);
+        let id = fonts[usize::from(bold(weight))].get_or_insert(run.style.font_id);
+        if *id != run.style.font_id || !same_but_weight(&run.style, &first.style) {
+            return Err(mixed());
+        }
+    }
+    let shown = text.value.as_str();
+    let mapped;
+    let runs = if let Some(source) = object.merge_source.as_deref() {
+        if source != rich.text {
+            return Err(mixed());
+        }
+        let mut fields = text.fields.iter();
+        let mut replacements = Vec::new();
+        let (mut from, mut to) = (0, 0);
+        for range in object.stored_merge_field_ranges() {
+            let display = fields.next().ok_or_else(mixed)?;
+            if shown.get(to..display.start) != Some(&source[from..range.start])
+                || shown.get(display.clone()).is_none()
+            {
+                return Err(mixed());
+            }
+            (from, to) = (range.end, display.end);
+            replacements.push(om_data::host::layout::TextSubstitution {
+                source: range,
+                display: display.clone(),
+            });
+        }
+        if fields.next().is_some() || shown[to..] != source[from..] {
+            return Err(mixed());
+        }
+        mapped = crate::document::substitute(rich, shown, &replacements);
+        &mapped.character_runs
+    } else if shown == rich.text && text.fields.is_empty() {
+        &rich.character_runs
+    } else {
+        return Err(mixed());
+    };
+    let condition =
+        crate::document::conditional_text_style(layout, object, conditions, 1).font_weight;
+    let mut current = style.clone();
+    let mut faces = Vec::new();
+    let mut previous = None;
+    let mut at_start = true;
+    let mut paragraph_font = None;
+    for run in runs {
+        current.font_weight = condition.or_else(|| run_weight(&run.style)).or(base);
+        let face = ReportFace::of(&current, shown)?;
+        for ch in shown[run.range.clone()].chars() {
+            if ch == '\n' && previous == Some('\r') {
+                previous = Some(ch);
+                continue;
+            }
+            if at_start {
+                faces.push(face);
+                paragraph_font = run.style.font_id;
+            } else if !matches!(ch, '\r' | '\n')
+                && (faces.last() != Some(&face) || paragraph_font != run.style.font_id)
+            {
+                return Err(mixed());
+            }
+            at_start = matches!(ch, '\r' | '\n');
+            previous = Some(ch);
+        }
+    }
+    if at_start {
+        faces.push(ReportFace::of(style, shown)?);
+    }
+    Ok(Some(faces))
+}
+
+fn run_weight(ch: &om_layout::CharacterStyle) -> Option<i32> {
+    let faces = ch.faces?;
+    (ch.face_mask.unwrap_or(u16::MAX) & 256 != 0).then_some(if faces & 256 != 0 {
+        700
+    } else {
+        400
+    })
+}
+
 /// The color of each character [`prepare_text_in`] lays out of `value` (CR
 /// and LF, which break paragraphs, have none), when `object`'s character
 /// runs give its text more than one, as Browse colors them (a run's color,
@@ -674,7 +835,7 @@ const UNDERLINE: u16 = 1024;
 const STRIKETHROUGH: u16 = 1;
 
 /// Whether `object`'s text is underlined and struck through: its character
-/// runs' faces, which [`text_style`] lets differ in nothing but color, as
+/// runs' decoration bits, shared across colors and weights, as
 /// Browse draws them (`rich_text::text_format`).
 fn decorations(object: &LayoutObject) -> (bool, bool) {
     let faces = (object.rich_text.as_ref())
@@ -693,20 +854,45 @@ fn decorate(object: &LayoutObject, lines: &mut [TextLine]) {
     }
 }
 
-/// [`prepare_text_in`] for `object`'s text `value`, in the colors of its
-/// character runs ([`run_colors`]).
+/// [`prepare_text_in`] for `object`'s displayed text, in the colors of its
+/// character runs ([`run_colors`]) and each paragraph's weight.
 fn prepare_object_text(
     layout: &Layout,
     object: &LayoutObject,
-    value: &str,
+    text: &ReportText,
     r: &Rect,
     style: &ResolvedStyle,
     overflow: Overflow,
     conditions: &[usize],
 ) -> Result<(Vec<TextLine>, f64, bool), ReportError> {
+    // Lay out the label before turning it. The saved bounds already
+    // enclose the rotated text. Keep their center in page coordinates.
+    let frame;
+    let r = match LabelTurn::read(object) {
+        Some(LabelTurn::Clockwise | LabelTurn::Counterclockwise) => {
+            let inset = (r.width() - r.height()) / 2.0;
+            frame = Rect {
+                left: r.left + inset,
+                right: r.right - inset,
+                top: r.top - inset,
+                bottom: r.bottom + inset,
+                ..Default::default()
+            };
+            &frame
+        }
+        _ => r,
+    };
+    let value = &text.value;
+    let faces = paragraph_faces(layout, object, text, style, conditions)?;
     let colors = run_colors(layout, object, value, style, conditions)?;
-    let (mut lines, needed, overflowed) =
-        prepare_colored_text_in(value, r, style, overflow, colors.as_deref())?;
+    let (mut lines, needed, overflowed) = prepare_styled_text_in(
+        value,
+        r,
+        style,
+        overflow,
+        colors.as_deref(),
+        faces.as_deref(),
+    )?;
     decorate(object, &mut lines);
     Ok((lines, needed, overflowed))
 }
@@ -791,6 +977,26 @@ fn label_inset(object: &LayoutObject) -> [f64; 4] {
     }
 }
 
+/// The distance between baselines, also used to space checkbox labels.
+fn line_pitch(style: &ResolvedStyle, size: f64, natural: f64) -> Result<f64, ReportError> {
+    let pitch = match &style.line_height {
+        None => natural.max(size * 1.2),
+        Some(l) if l.unit == 9 => natural * l.value,
+        Some(l) if matches!(l.unit, 0 | 6 | 8) => l.value,
+        _ => {
+            return Err(ReportError::unsupported(
+                "Unsupported report line height units",
+            ))
+        }
+    };
+    if !pitch.is_finite() || pitch < natural {
+        return Err(ReportError::unsupported(
+            "Report leading would overlap lines",
+        ));
+    }
+    Ok(pitch)
+}
+
 /// Wrapped lines of `value` in `r`, and the height of `r` its lines need
 /// (padding included; zero for no text): a shrinking field's printed height.
 /// Text that does not fit `r` refuses the report.
@@ -816,12 +1022,11 @@ enum Overflow {
 /// What `object`'s text does when it does not fit. A field prints only what
 /// fits within its bounds, as FileMaker prints it (Claris: sliding exists to
 /// print more). A text object or button label is cut at its text box too:
-/// Pro clips every label's text to it (layout-model.md 6.5). A field that
-/// slides (`slides`, [`PartObjects::slides`]) keeps its measured height and
-/// refuses as before.
-fn overflow_of(object: &LayoutObject, slides: bool) -> Overflow {
+/// Pro clips every label's text to it (layout-model.md 6.5). A field
+/// beside its sliding caption can shrink but cannot grow (5.8).
+fn overflow_of(object: &LayoutObject, sliding_without_caption: bool) -> Overflow {
     match object.kind() {
-        ObjectKind::Field if !slides => Overflow::Clip,
+        ObjectKind::Field if !sliding_without_caption => Overflow::Clip,
         ObjectKind::Text | ObjectKind::Button => Overflow::Clip,
         _ => Overflow::Refuse,
     }
@@ -835,19 +1040,18 @@ fn prepare_text_in(
     style: &ResolvedStyle,
     overflow: Overflow,
 ) -> Result<(Vec<TextLine>, f64, bool), ReportError> {
-    prepare_colored_text_in(value, r, style, overflow, None)
+    prepare_styled_text_in(value, r, style, overflow, None, None)
 }
 
-/// [`prepare_text_in`], with each character in its own color when
-/// `colors` gives them (one each, CR and LF excepted, [`run_colors`]): a
-/// line prints as one [`TextLine`] for each run of one color, from where
-/// that run starts.
-fn prepare_colored_text_in(
+/// Lay out each paragraph in its face and each glyph in its color.
+/// The two weights of a family share the same vertical metrics.
+fn prepare_styled_text_in(
     value: &str,
     r: &Rect,
     style: &ResolvedStyle,
     overflow: Overflow,
     colors: Option<&[Color]>,
+    faces: Option<&[ReportFace]>,
 ) -> Result<(Vec<TextLine>, f64, bool), ReportError> {
     if value.is_empty() {
         return Ok((Vec::new(), 0.0, false));
@@ -856,36 +1060,6 @@ fn prepare_colored_text_in(
     if !size.is_finite() || !(1.0..=512.0).contains(&size) {
         return Err(ReportError::unsupported("Invalid report font size"));
     }
-    let report_face = ReportFace::of(style)?;
-    let face = report_face.face();
-    let unit = size / f64::from(face.units_per_em());
-    let ascent = f64::from(face.ascender()) * unit;
-    let descent = -f64::from(face.descender()) * unit;
-    // Pro 26 sets a first baseline a whole number of points below the top
-    // of its text box: the ascent, rounded (12 for 13-point Arial, 14 for
-    // 16-point; layout-model.md 6.5).
-    let first_baseline = ascent.round();
-    let pitch = match &style.line_height {
-        None => (ascent + descent).max(size * 1.2),
-        Some(l) if l.unit == 9 => (ascent + descent) * l.value,
-        Some(l) if matches!(l.unit, 0 | 6 | 8) => l.value,
-        _ => {
-            return Err(ReportError::unsupported(
-                "Unsupported report line height units",
-            ))
-        }
-    };
-    if !pitch.is_finite() || pitch < ascent + descent {
-        return Err(ReportError::unsupported(
-            "Report leading would overlap lines",
-        ));
-    }
-    let pad = style.padding.map(|p| p.unwrap_or(0.0));
-    if pad.iter().any(|p| !p.is_finite() || *p < 0.0) {
-        return Err(ReportError::unsupported("Invalid text padding"));
-    }
-    let width = r.width() - pad[1] - pad[3];
-    let available = r.height() - pad[0] - pad[2];
     let transformed = match style.text_transform {
         None | Some(0 | 1) => value.to_owned(),
         Some(3) => value.to_uppercase(),
@@ -896,12 +1070,55 @@ fn prepare_colored_text_in(
             ))
         }
     };
+    let report_face = ReportFace::of(style, &transformed)?;
+    let face = report_face.face();
+    let unit = size / f64::from(face.units_per_em());
+    let ascent = f64::from(face.ascender()) * unit;
+    let descent = -f64::from(face.descender()) * unit;
+    // Pro 26 sets a first baseline a whole number of points below the top
+    // of its text box: the ascent, rounded (12 for 13-point Arial, 14 for
+    // 16-point; layout-model.md 6.5).
+    let first_baseline = ascent.round();
+    let pitch = line_pitch(style, size, ascent + descent)?;
+    let pad = style.padding.map(|p| p.unwrap_or(0.0));
+    if pad.iter().any(|p| !p.is_finite() || *p < 0.0) {
+        return Err(ReportError::unsupported("Invalid text padding"));
+    }
+    let width = r.width() - pad[1] - pad[3];
+    let available = r.height() - pad[0] - pad[2];
     // Normalize FileMaker paragraphs. Prefer whitespace breaks, falling back
     // to character breaks for long tokens. Preserve all characters.
     let normalized = transformed.replace("\r\n", "\n").replace('\r', "\n");
-    type MeasuredLine = (Vec<(u16, f64, char)>, f64);
+    let alternate = faces
+        .and_then(|v| v.iter().find(|&&f| f != report_face))
+        .map(|&id| (id, id.face()));
+    if alternate.as_ref().is_some_and(|(_, other)| {
+        other.units_per_em() != face.units_per_em()
+            || other.ascender() != face.ascender()
+            || other.descender() != face.descender()
+    }) {
+        return Err(ReportError::unsupported(
+            "Mixed report fonts have different line heights",
+        ));
+    }
+    // Only weight can vary, so there are at most two faces.
+    let font = |id| match &alternate {
+        _ if id == report_face => Ok(&face),
+        Some((other, font)) if id == *other => Ok(font),
+        _ => Err(ReportError::unsupported(
+            "Mixed report fonts are unsupported",
+        )),
+    };
+    type MeasuredLine = (Vec<(u16, f64, char)>, f64, ReportFace);
     let mut lines: Vec<MeasuredLine> = Vec::new();
-    for paragraph in normalized.split('\n') {
+    for (index, paragraph) in normalized.split('\n').enumerate() {
+        let report_face = match faces {
+            None => report_face,
+            Some(faces) => *faces.get(index).ok_or_else(|| {
+                ReportError::unsupported("Report weights do not match its paragraphs")
+            })?,
+        };
+        let face = font(report_face)?;
         let mut glyphs = Vec::new();
         for ch in paragraph.chars() {
             // These ranges need shaping/bidi or combining mark positioning.
@@ -928,7 +1145,7 @@ fn prepare_colored_text_in(
             glyphs.push((glyph.0, advance, ch));
         }
         if glyphs.is_empty() {
-            lines.push((Vec::new(), 0.0));
+            lines.push((Vec::new(), 0.0, report_face));
         }
         let mut start = 0;
         while start < glyphs.len() {
@@ -948,7 +1165,7 @@ fn prepare_colored_text_in(
                 end = start + 1;
             }
             let line = &glyphs[start..end];
-            lines.push((line.to_vec(), line.iter().map(|g| g.1).sum()));
+            lines.push((line.to_vec(), line.iter().map(|g| g.1).sum(), report_face));
             start = end;
         }
     }
@@ -979,7 +1196,7 @@ fn prepare_colored_text_in(
         || overflow == Overflow::Clip
             && (dy + first_baseline + descent + (lines.len() - 1) as f64 * pitch
                 > available + 0.01
-                || lines.iter().any(|(_, used)| *used > width + 0.001));
+                || lines.iter().any(|(_, used, _)| *used > width + 0.001));
     let color = style.color.unwrap_or(Color {
         alpha: 1.0,
         ..Default::default()
@@ -1001,7 +1218,8 @@ fn prepare_colored_text_in(
     let mut output = Vec::new();
     // The colors of the characters laid out so far, line by line.
     let mut colored = 0;
-    for (i, (glyphs, used)) in lines.into_iter().enumerate() {
+    for (i, (glyphs, used, report_face)) in lines.into_iter().enumerate() {
+        let face = font(report_face)?;
         // A line that starts below the box shows nothing of itself.
         let top = text_top + i as f64 * pitch;
         if overflowed && top >= r.bottom {
@@ -1233,8 +1451,13 @@ impl TextLine {
 pub(crate) struct ReportObject {
     pub kind: ObjectKind,
     pub bounds: Rect,
+    /// The visible portal row, in page coordinates. Clip the entire object
+    /// after laying it out at its full size, including its frame and icons.
+    pub row_clip: Option<Rect>,
     pub style: ResolvedStyle,
     pub text: Vec<TextLine>,
+    pub turn: LabelTurn,
+    pub checks: Vec<checkbox::Mark>,
     /// A static Graphic's decoded picture. Like Browse (egui's
     /// `Image::paint_at`), both backends stretch it over the whole `bounds`,
     /// above the object's own fill and borders. A container field's picture
@@ -1322,6 +1545,7 @@ fn decode_container_picture(
     format: GraphicFormat,
     size: (f64, f64),
     print_scale: f64,
+    clockwise: bool,
 ) -> ContainerPicture {
     use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
     let decoded = std::panic::catch_unwind(|| {
@@ -1357,7 +1581,8 @@ fn decode_container_picture(
         return None;
     }
     // A picture pixel is a point, as in Browse.
-    let placed = format.place((f64::from(width), f64::from(height)), size);
+    let frame = if clockwise { (size.1, size.0) } else { size };
+    let placed = format.place((f64::from(width), f64::from(height)), frame);
     let wanted = |points: f64, pixels: u32| {
         (points * print_scale * 300.0 / 72.0)
             .ceil()
@@ -1376,7 +1601,15 @@ fn decode_container_picture(
     } else {
         decoded
     };
+    // Rotate only the bounded raster. The placement is in the unturned
+    // frame, so its bottom edge becomes the left edge of the image.
     let rgba = picture.into_rgba8();
+    let (rgba, placed) = if clockwise {
+        let [x, y, w, h] = placed;
+        (image::imageops::rotate90(&rgba), [size.0 - y - h, x, h, w])
+    } else {
+        (rgba, placed)
+    };
     let (width, height) = rgba.dimensions();
     let rgba = rgba.into_raw();
     Some((
@@ -1673,8 +1906,8 @@ fn drawing_pictures() -> ReportError {
 type PictureKey = (u64, Option<[u32; 2]>);
 type DecodedPicture = (LibraryImage, Result<Arc<Picture>, ReportError>);
 /// Container data's MD5, its frame's size in hundredths of a point, its
-/// graphic format and the scale it prints at (its bits).
-type ContainerKey = ([u8; 16], [u64; 2], u16, u64);
+/// graphic format, print scale (its bits) and clockwise turn.
+type ContainerKey = ([u8; 16], [u64; 2], u16, u64, bool);
 /// The picture and where it goes in the frame; `None` for data that does
 /// not decode.
 type ContainerPicture = Option<(Arc<Picture>, [f64; 4])>;
@@ -1848,6 +2081,7 @@ impl Pictures {
         format: GraphicFormat,
         size: (f64, f64),
         print_scale: f64,
+        clockwise: bool,
     ) -> Option<ContainerPicture> {
         let (_, bytes) = om_data::containers::picture_stream(data)?;
         let md5 = match &data.library {
@@ -1860,11 +2094,12 @@ impl Pictures {
             [hundredths(size.0), hundredths(size.1)],
             format.0,
             print_scale.to_bits(),
+            clockwise,
         );
         if let Some(shown) = self.1.borrow().get(&key) {
             return Some(shown.clone());
         }
-        let shown = decode_container_picture(bytes, format, size, print_scale);
+        let shown = decode_container_picture(bytes, format, size, print_scale, clockwise);
         self.1.borrow_mut().insert(key, shown.clone());
         Some(shown)
     }
@@ -1968,32 +2203,62 @@ pub(crate) type FoundSetGroups = (std::sync::Arc<[u64]>, Vec<BreakGroups>);
 /// parts that sliding resizes is linear too and shares the bound.
 pub(crate) const MAX_GROUPED_RECORDS: u64 = 10_000;
 
-/// The layout's sub-summary break fields, checked against the calculation
-/// schema: fields of the table `occurrence` shows that a sort can group by.
-/// Empty without sub-summary parts, when no found-set data is needed.
+/// Keep the layout's occurrence-qualified keys for pagination and the
+/// corresponding found-set sort ids for grouping, in the same order.
+pub(crate) struct ReportBreaks {
+    keys: Vec<BreakField>,
+    pub sort_fields: Vec<u64>,
+}
+
+impl ReportBreaks {
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+}
+
 pub(crate) fn report_breaks(
     layout: &Layout,
     schema: &om_data::host::CalcSchema,
     occurrence: u64,
-) -> Result<Vec<BreakField>, ReportError> {
-    let breaks = om_layout::pagination::report_breaks(layout).map_err(ReportError::unsupported)?;
+) -> Result<ReportBreaks, ReportError> {
+    use om_data::host::{JoinOp, UNRESOLVED_SORT_FIELD};
+    let keys = om_layout::pagination::report_breaks(layout).map_err(ReportError::unsupported)?;
     let table = schema.table_of(occurrence).map(|t| t.id);
-    for field in &breaks {
+    let mut sort_fields = Vec::with_capacity(keys.len());
+    for field in &keys {
         let def = schema
             .field(field.occurrence, field.field)
-            .filter(|_| table.is_some() && schema.table_of(field.occurrence).map(|t| t.id) == table)
-            .ok_or_else(|| {
-                ReportError::unsupported(
-                    "Sub-summary break fields must be fields of the layout's table",
-                )
-            })?;
+            .ok_or_else(|| ReportError::unsupported("The sub-summary break field is missing"))?;
         if def.summary.is_some() || def.value_type == om_data::calc::ValueType::Container {
             return Err(ReportError::unsupported(
                 "Summary and container sub-summary break fields are unsupported",
             ));
         }
+        if schema.table_of(field.occurrence).map(|t| t.id) == table {
+            sort_fields.push(field.field);
+        } else if table.is_some()
+            && !def.global
+            && schema.external_occurrence(field.occurrence).is_none()
+            && schema.external_occurrence(occurrence).is_none()
+            && schema.occurrence_table_file(field.occurrence)
+                == schema.occurrence_table_file(occurrence)
+            && schema.relationships().iter().any(|rel| {
+                let pair = (rel.left, rel.right);
+                (pair == (occurrence, field.occurrence) || pair == (field.occurrence, occurrence))
+                    && matches!(rel.predicates.as_slice(), [p] if p.op == JoinOp::Equal)
+            })
+        {
+            // Field numbers are table-local. A local sort cannot activate
+            // this break. If the sort has any unresolved key, found_groups
+            // will match the marker and refuse before reading group values.
+            sort_fields.push(UNRESOLVED_SORT_FIELD);
+        } else {
+            return Err(ReportError::unsupported(
+                "Unsupported related sub-summary break field",
+            ));
+        }
     }
-    Ok(breaks)
+    Ok(ReportBreaks { keys, sort_fields })
 }
 
 /// A failure of `FileCalc::found_groups` as a report refusal.
@@ -2003,7 +2268,7 @@ pub(crate) fn group_error(error: om_data::host::GroupError) -> ReportError {
         code: 3,
         message: match error {
             GroupError::RelatedSortKey => {
-                "Sub-summary groups after a related-field sort key are unsupported".into()
+                "Sub-summary groups on or after a related-field sort key are unsupported".into()
             }
             GroupError::UnevaluableKey => {
                 "A sub-summary group's sort key could not be calculated on every record".into()
@@ -2023,7 +2288,7 @@ pub(crate) fn group_error(error: om_data::host::GroupError) -> ReportError {
 /// `selected` record ids in output order: the whole found set in its order,
 /// or records of it (the current record keeps its group in the found set).
 pub(crate) fn selected_groups(
-    breaks: &[BreakField],
+    breaks: &ReportBreaks,
     found: &om_data::host::FoundGroups,
     selected: &[u64],
 ) -> Result<Vec<BreakGroups>, ReportError> {
@@ -2040,6 +2305,7 @@ pub(crate) fn selected_groups(
             .collect::<Result<_, _>>()?
     };
     Ok(breaks
+        .keys
         .iter()
         .zip(&found.breaks)
         .filter_map(|(field, sorted)| {
@@ -2224,11 +2490,28 @@ fn walk_report_objects<'a>(
         .filter(|o| o.flags & sliding::NON_PRINTING != 0)
         .filter_map(part_of)
         .collect();
-    let conditional: BTreeSet<usize> = objects
+    let mut conditional: BTreeSet<usize> = objects
         .iter()
         .filter(|(object, _, _)| object.calcs.hide.is_some())
         .map(|(_, _, part)| *part)
         .collect();
+    // With only unconditional labels and lines set to slide up, there
+    // is no sliding field to shrink and start a movement. The signature
+    // area stays put with either visibility result (layout-model.md 5.8).
+    conditional.retain(|&part| {
+        !matches!(
+            layout.parts[part].kind(),
+            PartKind::Body | PartKind::TrailingGrandSummary
+        ) || objects.iter().any(|(o, _, p)| {
+            *p == part
+                && (o.flags & sliding::LEFT != 0
+                    || o.slide_up().is_some_and(|slide| {
+                        slide.resize_part
+                            || o.calcs.hide.is_some()
+                            || !matches!(o.kind(), ObjectKind::Text | ObjectKind::Line)
+                    }))
+        })
+    });
     for (parts, what) in [
         (&beyond, "objects beyond the printable width"),
         (&hidden, "objects hidden when printing"),
@@ -2269,8 +2552,52 @@ fn walk_report_objects<'a>(
             )))?;
         }
     }
-    // Whether a sliding object overlapping another would move over, under or
-    // out of it natively is unmeasured; such layouts are refused.
+    // With "all objects above", even a label in another column can
+    // hold back a row. Only the two rows may meet at the shared edge.
+    // Check once per upper row. A second lower row is itself a neighbour.
+    for (upper, a, part) in &objects {
+        if repeated_field(upper).is_none() || slide_in_part(layout, upper, *part).is_none() {
+            continue;
+        }
+        let Some((lower, b, _)) = objects
+            .iter()
+            .find(|(other, r, p)| p == part && stacked_rows(upper, a, other, r))
+        else {
+            continue;
+        };
+        let band = b.top - SLIDE_EPSILON..=a.bottom + SLIDE_EPSILON;
+        if let Some((other, _, _)) = objects.iter().find(|(o, r, p)| {
+            p == part
+                && o.id != upper.id
+                && o.id != lower.id
+                && (band.contains(&r.top) || band.contains(&r.bottom))
+        }) {
+            refuse(ReportError::unsupported(format!(
+                "Report object {} meets the overlap between repeating rows {} and {}",
+                other.id, upper.id, lower.id
+            )))?;
+        }
+    }
+    // Without shrinking fields or merge text, labels and lines have no space
+    // to close up. A backdrop, caption or fixed field can share their bounds
+    // (layout-model.md 5.8). Sliding left has its own movement rules.
+    let shrinking: BTreeSet<_> = objects
+        .iter()
+        .filter(|(o, _, p)| {
+            slide_in_part(layout, o, *p).is_some()
+                && (o.kind() == ObjectKind::Field
+                    || (o.kind() == ObjectKind::Text && !plain_caption(o)))
+        })
+        .map(|(_, _, p)| *p)
+        .collect();
+    let stationary = |o: &LayoutObject| {
+        matches!(
+            o.kind(),
+            ObjectKind::Line | ObjectKind::Rectangle | ObjectKind::Field
+        ) || plain_caption(o)
+    };
+    // Keep only the measured overlap between aligned rows of repetitions.
+    // Their order in the object store need not be their order on paper.
     for (i, (a, ra, pa)) in objects.iter().enumerate() {
         for (b, rb, pb) in &objects[i + 1..] {
             let way = sliding_way(layout, a, *pa).or(sliding_way(layout, b, *pb));
@@ -2280,7 +2607,15 @@ fn walk_report_objects<'a>(
                 && rb.left < ra.right - SLIDE_EPSILON
                 && ra.top < rb.bottom - SLIDE_EPSILON
                 && rb.top < ra.bottom - SLIDE_EPSILON
+                && !stacked_rows(a, ra, b, rb)
+                && !stacked_rows(b, rb, a, ra)
             {
+                if way == Some("up")
+                    && ((!shrinking.contains(pa) && stationary(a) && stationary(b))
+                        || caption_row(a, ra, b, rb))
+                {
+                    continue;
+                }
                 refuse(ReportError::unsupported(format!(
                     "Report objects {} and {} overlap and one slides {}; \
                      overlapping sliding objects are unsupported",
@@ -2294,29 +2629,15 @@ fn walk_report_objects<'a>(
     Ok(objects)
 }
 
-/// The panel a tab control prints: the one its window shows (`chosen`),
-/// as FileMaker prints the front tab; else its default panel, else its
-/// current one, else its first, as Browse first shows it
-/// (`document::default_panel`).
+/// Print the same panel that Browse shows, even before the first paint.
 fn front_panel(layout: &Layout, control: &LayoutObject, chosen: Option<u64>) -> Option<u64> {
-    let panels: Vec<u64> = (control.children.iter())
-        .filter(|id| {
-            layout
-                .objects
-                .get(**id)
-                .is_some_and(|o| o.kind() == ObjectKind::TabPanel && o.parent == Some(control.id))
-        })
-        .copied()
-        .collect();
-    let tab = control.tab.as_ref();
-    [
-        chosen.unwrap_or(0),
-        tab.map_or(0, |t| t.default_panel_key),
-        tab.map_or(0, |t| t.current_panel_key),
-    ]
-    .into_iter()
-    .find(|key| panels.contains(key))
-    .or_else(|| panels.first().copied())
+    let panels = control.children.iter().copied().filter(|id| {
+        layout
+            .objects
+            .get(*id)
+            .is_some_and(|o| o.kind() == ObjectKind::TabPanel && o.parent == Some(control.id))
+    });
+    om_data::host::layout_objects::window_panel(control, chosen, panels)
 }
 
 /// Tab control `control`'s tabs at `rect` (its page bounds), as Browse
@@ -2362,6 +2683,7 @@ fn tab_headers(
         )?;
         laid.push(LaidOutObject {
             index,
+            row_clip: None,
             text: prepare_text(label, &bounds, &text)?.0,
             bounds,
             conditions: Vec::new(),
@@ -2370,6 +2692,7 @@ fn tab_headers(
                 crate::document::formatted_style(layout, panel, &[], 1, state),
                 radius,
             )),
+            checks: Vec::new(),
             container: None,
         });
         left = x + width;
@@ -2475,13 +2798,18 @@ fn report_object<'a>(
     let rect = layout
         .absolute_bounds(object.id)
         .ok_or_else(|| ReportError::unsupported("A report object has no geometry"))?;
-    let part = layout
-        .parts
-        .iter()
-        .position(|p| rect.top >= p.top && rect.top < p.bottom())
-        .ok_or_else(|| ReportError::unsupported("An object is outside the report parts"))?;
     let group = via.map(|index| &objects[index]);
     let in_portal = group.filter(|(container, _, _)| container.kind() == ObjectKind::Portal);
+    // A child can start above the row by the width of the frame border.
+    // Its portal determines the part even at a part boundary.
+    let part = match in_portal {
+        Some((_, _, part)) => *part,
+        None => layout
+            .parts
+            .iter()
+            .position(|p| rect.top >= p.top && rect.top < p.bottom())
+            .ok_or_else(|| ReportError::unsupported("An object is outside the report parts"))?,
+    };
     match (object.parent, group) {
         (None, None) => {}
         // A group's member prints with its group, in the group's part.
@@ -2522,6 +2850,11 @@ fn report_object<'a>(
         )));
     }
     if let Some(way) = sliding_way(layout, object, part) {
+        if checkbox::is_set(object) {
+            return Err(ReportError::unsupported(
+                "Sliding checkbox sets in reports are unsupported",
+            ));
+        }
         // A portal's rows have its height; how its objects would slide in
         // a row, or a tab control, is unmeasured.
         if in_portal.is_some()
@@ -2539,15 +2872,6 @@ fn report_object<'a>(
         if group.is_some() || object.kind() == ObjectKind::Group {
             return Err(ReportError::unsupported(format!(
                 "Report object {} slides {way} in a group; sliding groups is unsupported",
-                object.id
-            )));
-        }
-        // Pages are planned without conditions, so one that resized a
-        // sliding object's text would not be measured.
-        if !object.calcs.conditions.is_empty() {
-            return Err(ReportError::unsupported(format!(
-                "Report object {} slides {way} and has conditional formatting; \
-                 sliding formatted objects are unsupported",
                 object.id
             )));
         }
@@ -2582,12 +2906,44 @@ fn report_object<'a>(
             object.kind()
         )));
     }
+    if let Some(field) = repeated_field(object) {
+        // The record reader addresses repetitions 1 through 255. Check
+        // the entire range before expanding, including a negative count
+        // whose magnitude cannot be represented as a signed integer.
+        let first = field.field_spec.as_ref().map_or(-1, |s| s.repetition);
+        if first < 0
+            || field.num_of_reps.unsigned_abs() > 256u32.saturating_sub(first.max(1) as u32)
+        {
+            return Err(ReportError::unsupported(
+                "Invalid repeating report field range",
+            ));
+        }
+        // A portal lays out its children separately. It must never receive
+        // an unsplit field and silently print only its first repetition.
+        if in_portal.is_some()
+            || field.display_type != 0
+            || object.flags & sliding::LEFT != 0
+            || (field.num_of_reps > 0 && object.slide_up().is_some())
+            || object.calcs.hide.is_some()
+            || !object.calcs.conditions.is_empty()
+        {
+            return Err(ReportError::unsupported(format!(
+                "Unsupported placement, control or calculation for repeating report field {}",
+                object.id
+            )));
+        }
+    }
     // LayoutObject.flags 0x4 enables Hide object when. Its Find-mode
     // option (0x100) has no effect in Preview or Print (layout-model.md
     // 5.5.2).
     let hide = object.flags & 0x4 != 0;
     let options = object.flags & !printed_flags(object.kind()) & !alignment_flags(layout, object);
-    let unsupported = if object.rotation != 0 {
+    let unsupported_turn = match LabelTurn::read(object) {
+        None if !clockwise_picture(object) => true,
+        Some(LabelTurn::Upright) => false,
+        _ => in_portal.is_some() || sliding_way(layout, object, part).is_some(),
+    };
+    let unsupported = if unsupported_turn {
         Some("rotation".to_owned())
     } else if options != 0 {
         Some(format!("object options {options:#x}"))
@@ -2695,17 +3051,23 @@ fn report_object<'a>(
         },
         _ => {}
     }
-    // A portal's objects repeat in each row: they must lie in its first
-    // row, inside its frame.
+    // Saved children can straddle a row edge (layout-model.md 5.3.2).
+    // An edge contact counts for a line's stroke or an object with
+    // zero extent on that axis, as it did for fully contained objects.
     if let Some((portal, portal_rect, _)) = in_portal {
-        let fits = portal_geometry(layout, portal, portal_rect).is_some_and(|rows| {
-            let (left, top) = rows.offset;
-            rect.left + left >= rows.viewport.left - 0.01
-                && rect.right + left <= rows.viewport.right + 0.01
-                && rect.top + top >= rows.viewport.top - 0.01
-                && rect.bottom + top <= rows.viewport.top + rows.row_height + 0.01
+        let overlaps = portal_geometry(layout, portal, portal_rect).is_some_and(|rows| {
+            // Both the child and the row get the same border inset.
+            let right = portal_rect.left + rows.viewport.width();
+            let bottom = portal_rect.top + rows.row_height.min(rows.viewport.height());
+            let width = rect.right.min(right) - rect.left.max(portal_rect.left);
+            let height = rect.bottom.min(bottom) - rect.top.max(portal_rect.top);
+            let intersects = |overlap: f64, extent: f64| {
+                overlap > 0.0
+                    || (overlap == 0.0 && (extent == 0.0 || object.kind() == ObjectKind::Line))
+            };
+            intersects(width, rect.width()) && intersects(height, rect.height())
         });
-        if !fits {
+        if !overlaps {
             return Err(ReportError::unsupported(format!(
                 "Report object {} is outside its portal's first row",
                 object.id
@@ -2729,14 +3091,38 @@ fn report_object<'a>(
     if matches!(object.kind(), ObjectKind::Text | ObjectKind::Button) {
         merged_refusal(object)?;
     }
-    if [rect.top, rect.left, rect.bottom, rect.right]
-        .iter()
-        .any(|n| !n.is_finite())
-        || rect.left < 0.0
+    // Both painters use f32. A clipped object's full size still has to
+    // be representable, even when only a sliver falls inside the row.
+    if [
+        rect.top,
+        rect.left,
+        rect.bottom,
+        rect.right,
+        rect.width(),
+        rect.height(),
+    ]
+    .iter()
+    .any(|&n| !(n as f32).is_finite())
         || rect.width() < 0.0
         || rect.height() < 0.0
-        || (rect.bottom > layout.parts[part].bottom() + SLIDE_EPSILON
-            && !body_edge_label(layout, object, &rect))
+        || (in_portal.is_none()
+            && (rect.left < 0.0
+                || (rect.bottom > layout.parts[part].bottom() + SLIDE_EPSILON
+                    && !body_edge_label(layout, object, &rect)
+                    && !(via.is_none()
+                        && layout.parts[part].kind() == PartKind::Header
+                        && object.kind() == ObjectKind::Text
+                        && !hide
+                        && object.calcs.conditions.is_empty()
+                        && object
+                            .text_runs
+                            .iter()
+                            .all(|r| matches!(r, om_layout::TextRun::Literal(_)))
+                        && !symbol_texts(object).any(|s| merges(s))
+                        && matches!(LabelTurn::read(object), Some(LabelTurn::Upright))
+                        && layout.parts.get(part + 1).is_some_and(|body| {
+                            body.kind() == PartKind::Body && rect.bottom <= body.bottom()
+                        })))))
     {
         return Err(ReportError::unsupported(
             "A report object crosses its part or page bounds",
@@ -2982,11 +3368,14 @@ fn web_viewer_caption(
     Ok(ReportObject {
         kind: ObjectKind::Rectangle,
         bounds: plate,
+        turn: LabelTurn::Upright,
+        row_clip: None,
         style,
         text,
         picture: None,
         placed: None,
         file_icon: None,
+        checks: Vec::new(),
         radius: 2.0,
         icon: None,
         line: None,
@@ -3010,31 +3399,79 @@ fn printed_flags(kind: ObjectKind) -> u64 {
         | sliding::LEFT
         | specific
 }
-/// Vertical alignment bits backed by the text style.
+
+/// Vertical flags that can leave placement to the text style.
 fn alignment_flags(layout: &Layout, object: &LayoutObject) -> u64 {
-    let kind = object.kind();
-    // layout-model.md 5.2.1: a vertical flag and property 611 can conflict.
-    // Use the existing text placement only when both say the same thing.
     const CENTER: u64 = 0x0100_0000;
     const BOTTOM: u64 = 0x0200_0000;
     let vertical = object.flags & (CENTER | BOTTOM);
-    let agrees = |conditions: &[usize]| {
-        crate::document::text_style(layout, object, conditions, 1).vertical_align
-            == Some((vertical >> 24) as i32)
-    };
-    if matches!(kind, ObjectKind::Text | ObjectKind::Field)
-        && matches!(vertical, CENTER | BOTTOM)
-        && agrees(&[])
-        && (0..object.calcs.conditions.len()).all(|i| agrees(&[i]))
-    {
-        vertical
-    } else {
-        0
+    if !matches!(vertical, CENTER | BOTTOM) {
+        return 0;
     }
+    // In a label or edit box Pro uses property 611, defaulting to top
+    // even with a center or bottom flag (layout-model.md 5.2.1).
+    let alignment = |conditions: &[usize]| {
+        crate::document::text_style(layout, object, conditions, 1).vertical_align
+    };
+    let normal = alignment(&[]);
+    match object.kind() {
+        ObjectKind::Text => {}
+        ObjectKind::Field
+            if object
+                .field_obj
+                .as_ref()
+                .is_some_and(|f| f.display_type == 0) => {}
+        ObjectKind::Field if normal == Some((vertical >> 24) as i32) => {}
+        _ => return 0,
+    }
+    // A malformed property is not a missing style. A conditional
+    // change of alignment has not been measured either.
+    if !matches!(normal, None | Some(0..=2))
+        || (normal.is_none()
+            && [1, 3]
+                .iter()
+                .any(|&c| layout.object_property(object, c, 1, 611).is_some()))
+        || (0..object.calcs.conditions.len()).any(|i| alignment(&[i]) != normal)
+    {
+        return 0;
+    }
+    vertical
 }
 
 /// Tolerance, in points, for touching edges of sliding objects.
 const SLIDE_EPSILON: f64 = 0.01;
+
+/// Empty merge lines might change the height of a sliding label.
+fn plain_caption(object: &LayoutObject) -> bool {
+    // Merge variables can be embedded in a literal run.
+    let plain = |text: &str| !text.contains("<<") && !text.contains("{{");
+    object.kind() == ObjectKind::Text
+        && object.text.as_deref().is_none_or(plain)
+        && object
+            .text_runs
+            .iter()
+            .all(|r| matches!(r, om_layout::TextRun::Literal(text) if plain(text)))
+}
+
+/// A shorter label to the left of a field. Limit the gaps and offsets to
+/// the range probed in layout-model.md 5.8, not a native tolerance.
+fn caption_row(a: &LayoutObject, ra: &Rect, b: &LayoutObject, rb: &Rect) -> bool {
+    let (label, left, field, right) = match (a.kind(), b.kind()) {
+        (ObjectKind::Text, ObjectKind::Field) => (a, ra, b, rb),
+        (ObjectKind::Field, ObjectKind::Text) => (b, rb, a, ra),
+        _ => return false,
+    };
+    (0.0..=5.0).contains(&(left.top - right.top))
+        && left.bottom < right.bottom
+        && left.left < right.left
+        && (-10.0..=9.0).contains(&(left.right - right.left))
+        && left.right < right.right
+        && label
+            .slide_up()
+            .is_some_and(|s| s.resize_part && !s.directly_above)
+        && label.slide_up() == field.slide_up()
+        && plain_caption(label)
+}
 
 /// Parts that can shrink and whose objects can slide. Claris: "Headers,
 /// footers, title headers, title footers, and top navigation and bottom
@@ -3165,7 +3602,7 @@ pub(crate) fn shown_fields(
         if let Some((occurrence, id)) = spec
             .and_then(|spec| Some((om_layout::occurrence_id(spec.table_key)?, spec.field_id()?)))
         {
-            let repetition = if field.num_of_reps > 1 {
+            let repetition = if field.shows_multiple_repetitions() {
                 // Its later repetitions show too.
                 u32::MAX
             } else {
@@ -3299,6 +3736,7 @@ struct LaidOutObject {
     index: usize,
     /// Page bounds.
     bounds: Rect,
+    row_clip: Option<Rect>,
     text: Vec<TextLine>,
     /// The conditional formats that hold for it.
     conditions: Vec<usize>,
@@ -3307,6 +3745,7 @@ struct LaidOutObject {
     /// A portal row's background or a tab: drawn as a rectangle of this
     /// style, with `text`, instead of the object `index` names.
     fill: Option<(ResolvedStyle, f64)>,
+    checks: Vec<checkbox::Mark>,
     /// A container field's data.
     container: Option<Arc<om_data::calc::eval::StoredContainer>>,
 }
@@ -3337,6 +3776,8 @@ struct PartObjects<'s, 'a> {
     /// Each object's slide-up option where it takes effect: none in a part
     /// that never slides ([`slide_in_part`]).
     slides: Vec<Option<om_layout::SlideUp>>,
+    /// Use the same overflow rule while measuring and drawing each field.
+    overflow: Vec<Overflow>,
     /// Whether each object slides left ([`sliding_way`]).
     left: Vec<bool>,
     /// Left to right; ties keep stacking order.
@@ -3360,6 +3801,18 @@ fn part_objects<'s, 'a>(
     let slides: Vec<_> = (objects.iter())
         .map(|(object, _, _)| object.slide_up().filter(|_| slides_in(part.kind())))
         .collect();
+    let overflow = objects
+        .iter()
+        .enumerate()
+        .map(|(i, (o, r, _))| {
+            let captioned = slides[i].is_some()
+                && o.kind() == ObjectKind::Field
+                && objects
+                    .iter()
+                    .any(|(other, bounds, _)| caption_row(o, r, other, bounds));
+            overflow_of(o, slides[i].is_some() && !captioned)
+        })
+        .collect();
     let rects: Vec<Rect> = objects
         .iter()
         .map(|(_, r, _)| Rect {
@@ -3382,9 +3835,13 @@ fn part_objects<'s, 'a>(
     for (position, &i) in order.iter().enumerate() {
         rank[i] = position;
     }
-    // `a` is wholly above `b`, earlier in the order.
-    let above =
-        |a: usize, b: usize| rank[a] < rank[b] && rects[a].bottom <= rects[b].top + SLIDE_EPSILON;
+    // The same order determines which rows move a follower and which
+    // resize the part. The small overlap does not make two rows peers.
+    let above = |a: usize, b: usize| {
+        rank[a] < rank[b]
+            && (rects[a].bottom <= rects[b].top + SLIDE_EPSILON
+                || stacked_rows(objects[a].0, &rects[a], objects[b].0, &rects[b]))
+    };
     let overlaps = |a: usize, b: usize| {
         rects[a].left < rects[b].right - SLIDE_EPSILON
             && rects[b].left < rects[a].right - SLIDE_EPSILON
@@ -3471,6 +3928,7 @@ fn part_objects<'s, 'a>(
         resizers,
         in_portal,
         slides,
+        overflow,
         left,
         left_order,
         left_nearest,
@@ -3730,6 +4188,49 @@ fn one_line_width(
     Ok((needed + SLIDE_EPSILON).min(width))
 }
 
+fn repeated_field(object: &LayoutObject) -> Option<&om_layout::FieldObject> {
+    object
+        .field_obj
+        .as_ref()
+        .filter(|field| object.kind() == ObjectKind::Field && field.shows_multiple_repetitions())
+}
+
+/// A pair of horizontal repeating fields with a shared point of
+/// height (layout-model.md 5.4). The lower row may also be fixed.
+fn stacked_rows(upper: &LayoutObject, a: &Rect, lower: &LayoutObject, b: &Rect) -> bool {
+    if (a.bottom - b.top - 1.0).abs() > SLIDE_EPSILON
+        || a.left != b.left
+        || a.right != b.right
+        || a.top >= b.top
+        || a.bottom >= b.bottom
+    {
+        return false;
+    }
+    let (Some(first), Some(second)) = (repeated_field(upper), repeated_field(lower)) else {
+        return false;
+    };
+    let resizes = |slide: om_layout::SlideUp| slide.resize_part && !slide.directly_above;
+    first.num_of_reps < 0
+        && first.num_of_reps == second.num_of_reps
+        && upper.slide_up().is_some_and(resizes)
+        && lower.slide_up().is_none_or(resizes)
+}
+
+/// Split the saved frame as in Browse. The outer edges stay fixed, and
+/// blank repetitions keep their slots (layout-model.md 5.4).
+fn cell_rect(rect: &Rect, across: bool, index: u32, count: u32) -> Rect {
+    let mut cell = rect.clone();
+    let edge = |i| f64::from(i) / f64::from(count);
+    if across {
+        cell.left = rect.left + rect.width() * edge(index);
+        cell.right = rect.left + rect.width() * edge(index + 1);
+    } else {
+        cell.top = rect.top + rect.height() * edge(index);
+        cell.bottom = rect.top + rect.height() * edge(index + 1);
+    }
+    cell
+}
+
 /// Lay out one part for one record and page, sliding objects up as
 /// FileMaker describes (Claris, "Removing blank spaces in printouts"):
 ///
@@ -3755,6 +4256,7 @@ fn layout_part(
     content: &mut impl ReportContent,
 ) -> Result<LaidOutPart, ReportError> {
     let count = part.objects.len();
+    let mut repeated_cells = 0;
     let mut values = Vec::with_capacity(count);
     let mut shrink = vec![0.0; count];
     let mut narrow = vec![0.0; count];
@@ -3768,66 +4270,136 @@ fn layout_part(
             continue;
         }
         let shrinks = part.slides[i].is_some() && object.kind() == ObjectKind::Field;
+        if let Some(field) = repeated_field(object).filter(|_| text || shrinks) {
+            let count = field.num_of_reps.unsigned_abs();
+            repeated_cells += count;
+            if repeated_cells > 4096 {
+                return Err(ReportError::unsupported(
+                    "Too many repeating cells in a report part",
+                ));
+            }
+            let mut binding = object.clone();
+            let first = field.field_spec.as_ref().map_or(1, |s| s.repetition.max(1));
+            let rect = &part.rects[i];
+            let style = text_box_style(layout, &binding, &[])?;
+            // Slide the complete row by the space every cell can give up.
+            if shrinks {
+                shrink[i] = rect.height();
+            }
+            for index in 0..count {
+                let cell = cell_rect(rect, field.num_of_reps < 0, index, count);
+                let spec = binding
+                    .field_obj
+                    .as_mut()
+                    .and_then(|f| f.field_spec.as_mut())
+                    .ok_or_else(|| ReportError::unsupported("A report field has no binding"))?;
+                // report_object checked the range before layout.
+                spec.repetition = first + index as i32;
+                let value = content.text_with_fields(&binding, context)?;
+                if shrinks {
+                    let needed = prepare_text_in(&value.value, &cell, &style, part.overflow[i])?.1;
+                    shrink[i] = shrink[i].min((cell.height() - needed).max(0.0));
+                }
+                let shown = text.then(|| (value, style.clone(), Vec::new()));
+                values.push((i, Some(cell), shown, None));
+            }
+            continue;
+        }
         let value = if matches!(
             object.kind(),
             ObjectKind::Text | ObjectKind::Field | ObjectKind::Button
         ) && (text || shrinks)
             && part.in_portal[i].is_none()
+            && !checkbox::is_set(object)
         {
-            // Conditions only format printed text; sliding objects have none.
-            let conditions = match text && !object.calcs.conditions.is_empty() {
-                false => Vec::new(),
-                true => content.conditions(object, context)?.ok_or_else(|| {
+            // When measuring a shrinking field, use the same font and
+            // insets as when drawing it. Either can change the page break.
+            let conditions = if object.calcs.conditions.is_empty() {
+                Vec::new()
+            } else {
+                let active = if shrinks {
+                    content.shrinking_conditions(object, context)?
+                } else {
+                    content.conditions(object, context)?
+                };
+                active.ok_or_else(|| {
                     ReportError::unsupported(format!(
                         "Report object {}'s conditional formatting was not evaluated",
                         object.id
                     ))
-                })?,
+                })?
             };
             let style = text_box_style(layout, object, &conditions)?;
             // An "Image only" button prints its icon alone, centered
             // (layout-model.md 5.6.1): its stored label is not read.
-            let value = match object.shows_label() {
-                true => content.text(object, context)?,
-                false => String::new(),
+            let shown = match object.shows_label() {
+                true => content.text_with_fields(object, context)?,
+                false => ReportText::default(),
             };
-            Some((value, style, conditions))
+            Some((shown, style, conditions))
         } else {
             None
         };
         // A container's picture keeps its frame: it does not shrink.
-        let container = match object.kind() == ObjectKind::Field && (text || shrinks) {
+        let container = match object.kind() == ObjectKind::Field
+            && !checkbox::is_set(object)
+            && (text || shrinks)
+        {
             true => content.container(object, context)?,
             false => None,
         };
-        if let (Some((value, style, _)), true, None) = (&value, shrinks, &container) {
+        if let (Some((shown, style, _)), true, None) = (&value, shrinks, &container) {
             let rect = &part.rects[i];
-            shrink[i] = (rect.height() - prepare_text(value, rect, style)?.1).max(0.0);
+            let needed = prepare_text_in(&shown.value, rect, style, part.overflow[i])?.1;
+            shrink[i] = (rect.height() - needed).max(0.0);
         }
         // A field set to slide left narrows to the width its text needs on
         // one line, its padding included; an empty one to nothing (Claris:
         // "the minimum needed for their data"). A container's frame keeps
         // its width.
-        if let (Some((value, style, _)), true, ObjectKind::Field, None) =
+        if let (Some((shown, style, _)), true, ObjectKind::Field, None) =
             (&value, part.left[i], object.kind(), &container)
         {
             let rect = &part.rects[i];
-            narrow[i] = rect.width() - one_line_width(object.id, value, style, rect.width())?;
+            narrow[i] =
+                rect.width() - one_line_width(object.id, &shown.value, style, rect.width())?;
         }
-        values.push((i, value, container));
+        values.push((i, None, value, container));
     }
+    // The label and field rise together. The space a following object
+    // recovers is the change in the row's bottom edge, even though the
+    // shorter label never shrinks. Keep the gap below that edge.
+    let recovered = |above: &[usize], rise: &[f64]| {
+        if let &[a, b] = above {
+            let (oa, ra, _) = part.objects[a];
+            let (ob, rb, _) = part.objects[b];
+            if caption_row(oa, ra, ob, rb) {
+                let bottom = ra.bottom.max(rb.bottom);
+                return Some(
+                    bottom - (ra.bottom - rise[a] - shrink[a]).max(rb.bottom - rise[b] - shrink[b]),
+                );
+            }
+        }
+        above.iter().map(|&a| rise[a] + shrink[a]).reduce(f64::min)
+    };
     let mut rise = vec![0.0; count];
     for &o in &part.order {
-        let Some(least) = part.nearest[o]
-            .iter()
-            .map(|&a| rise[a] + shrink[a])
-            .reduce(f64::min)
-        else {
+        let Some(least) = recovered(&part.nearest[o], &rise) else {
             continue;
         };
         rise[o] = part.colliders[o]
             .iter()
-            .map(|&c| part.rects[o].top - (part.rects[c].bottom - rise[c] - shrink[c]))
+            .map(|&c| {
+                let upper = &part.rects[c];
+                let gap = part.rects[o].top - upper.bottom;
+                // Stacked rows retain the saved overlap. With an empty
+                // upper row the lower one stops at its printed top.
+                if gap < -SLIDE_EPSILON {
+                    rise[c] + shrink[c].min(part.rects[o].top - upper.top)
+                } else {
+                    part.rects[o].top - (upper.bottom - rise[c] - shrink[c])
+                }
+            })
             .fold(least, f64::min)
             .max(0.0);
     }
@@ -3851,25 +4423,22 @@ fn layout_part(
             .fold(least, f64::min)
             .max(0.0);
     }
-    let printed = (height
-        - part
-            .resizers
-            .iter()
-            .map(|&r| rise[r] + shrink[r])
-            .reduce(f64::min)
-            .unwrap_or(0.0))
-    .max(0.0);
+    let printed = (height - recovered(&part.resizers, &rise).unwrap_or(0.0)).max(0.0);
     let mut laid = Vec::with_capacity(count);
-    for (i, value, container) in values {
+    for (i, cell, value, container) in values {
         // A portal's objects print in its rows, with it.
         if part.in_portal[i].is_some() {
             continue;
         }
-        let rect = &part.rects[i];
+        let rect = cell.as_ref().unwrap_or(&part.rects[i]);
         let (top, bottom) = (rect.top - rise[i], rect.bottom - rise[i] - shrink[i]);
         // report_object checked the saved edge. Even a fixed label
-        // allowed there must fit if sliding shortened the part.
-        if printed < height && bottom > printed + SLIDE_EPSILON {
+        // allowed there must fit if sliding shortened the part. A plain
+        // header label's printed limit depends on the following placement.
+        if printed < height
+            && bottom > printed + SLIDE_EPSILON
+            && layout.parts[part.objects[i].2].kind() != PartKind::Header
+        {
             return Err(ReportError::unsupported(format!(
                 "Report object {} would print below its resized part; \
                  set it to slide up and resize the part as well",
@@ -3890,14 +4459,15 @@ fn layout_part(
             right: right + origin.0,
             ..Default::default()
         };
+        let mut checks = Vec::new();
         let (lines, conditions, icon) = match value {
-            Some((value, style, conditions)) if text => {
+            Some((shown, style, conditions)) if text => {
                 let object = part.objects[i].0;
-                let icon = icon_square(object, &bounds, &value);
+                let icon = icon_square(object, &bounds, &shown.value);
                 // A label beside an icon starts its side plus 10 points
                 // from the frame's left edge, as in Browse.
                 let label = match &icon {
-                    Some(icon) if !value.is_empty() => Rect {
+                    Some(icon) if !shown.value.is_empty() => Rect {
                         left: bounds.left + icon.width() + 10.0,
                         ..bounds.clone()
                     },
@@ -3907,10 +4477,10 @@ fn layout_part(
                     prepare_object_text(
                         layout,
                         object,
-                        &value,
+                        &shown,
                         &label,
                         &style,
-                        overflow_of(object, part.slides[i].is_some()),
+                        part.overflow[i],
                         &conditions,
                     )?
                     .0,
@@ -3918,16 +4488,29 @@ fn layout_part(
                     icon,
                 )
             }
+            None if text && checkbox::is_set(part.objects[i].0) => {
+                let (lines, conditions) = checkbox::prepare(
+                    layout,
+                    part.objects[i].0,
+                    context,
+                    content,
+                    &bounds,
+                    &mut checks,
+                )?;
+                (lines, conditions, None)
+            }
             _ => (Vec::new(), Vec::new(), None),
         };
         let placed = part.objects[i].0;
         laid.push(LaidOutObject {
             index: i,
             bounds,
+            row_clip: None,
             text: lines,
             conditions,
             icon,
             fill: None,
+            checks,
             container,
         });
         if placed.kind() == ObjectKind::Portal && text {
@@ -4030,7 +4613,7 @@ fn portal_rows(
         if alternates && at % 2 == 1 {
             style.overlay(&alternate);
         }
-        let bounds = Rect {
+        let row_clip = Rect {
             top,
             bottom: (top + geometry.row_height).min(geometry.viewport.bottom),
             ..geometry.viewport.clone()
@@ -4039,11 +4622,13 @@ fn portal_rows(
         fill.border_width = [None; 4];
         laid.push(LaidOutObject {
             index,
-            bounds: bounds.clone(),
+            row_clip: None,
+            bounds: row_clip.clone(),
             text: Vec::new(),
             conditions: Vec::new(),
             icon: None,
             fill: Some((fill, 0.0)),
+            checks: Vec::new(),
             container: None,
         });
         style.background = None;
@@ -4052,7 +4637,7 @@ fn portal_rows(
             .iter()
             .any(|w| w.is_some_and(|w| w > 0.0))
         {
-            borders.push((bounds, style));
+            borders.push((row_clip.clone(), style));
         }
         let Some(&record) = records.get(at) else {
             continue;
@@ -4081,13 +4666,22 @@ fn portal_rows(
                 bottom: r.bottom + dy,
                 ..Default::default()
             };
-            // A row only partly in the frame: Browse clips what crosses its
-            // bottom; nothing clips a report object to its portal, so such
-            // an object is left out.
-            if bounds.bottom > geometry.viewport.bottom + 0.01 {
+            // A fractional last row can end before this child starts.
+            // Leave a line on the edge for the clip to cut through its stroke.
+            if bounds.top > row_clip.bottom
+                || (bounds.top == row_clip.bottom
+                    && bounds.height() > 0.0
+                    && object.kind() != ObjectKind::Line)
+            {
                 continue;
             }
+            let mut checks = Vec::new();
             let (text, conditions, icon) = match object.kind() {
+                ObjectKind::Field if checkbox::is_set(object) => {
+                    let (lines, conditions) =
+                        checkbox::prepare(layout, object, context, content, &bounds, &mut checks)?;
+                    (lines, conditions, None)
+                }
                 ObjectKind::Text | ObjectKind::Field | ObjectKind::Button => {
                     let conditions = match object.calcs.conditions.is_empty() {
                         true => Vec::new(),
@@ -4099,13 +4693,13 @@ fn portal_rows(
                         })?,
                     };
                     let style = text_box_style(layout, object, &conditions)?;
-                    let value = match object.shows_label() {
-                        true => content.text(object, context)?,
-                        false => String::new(),
+                    let shown = match object.shows_label() {
+                        true => content.text_with_fields(object, context)?,
+                        false => ReportText::default(),
                     };
-                    let icon = icon_square(object, &bounds, &value);
+                    let icon = icon_square(object, &bounds, &shown.value);
                     let label = match &icon {
-                        Some(icon) if !value.is_empty() => Rect {
+                        Some(icon) if !shown.value.is_empty() => Rect {
                             left: bounds.left + icon.width() + 10.0,
                             ..bounds.clone()
                         },
@@ -4115,10 +4709,10 @@ fn portal_rows(
                         prepare_object_text(
                             layout,
                             object,
-                            &value,
+                            &shown,
                             &label,
                             &style,
-                            overflow_of(object, part.slides[j].is_some()),
+                            part.overflow[j],
                             &conditions,
                         )?
                         .0,
@@ -4129,17 +4723,19 @@ fn portal_rows(
                 _ => (Vec::new(), Vec::new(), None),
             };
             // A container field in the row shows the row record's data.
-            let container = match object.kind() == ObjectKind::Field {
+            let container = match object.kind() == ObjectKind::Field && !checkbox::is_set(object) {
                 true => content.container(object, context)?,
                 false => None,
             };
             laid.push(LaidOutObject {
                 index: j,
                 bounds,
+                row_clip: Some(row_clip.clone()),
                 text,
                 conditions,
                 icon,
                 fill: None,
+                checks,
                 container,
             });
         }
@@ -4147,11 +4743,13 @@ fn portal_rows(
     for (bounds, style) in borders {
         laid.push(LaidOutObject {
             index,
+            row_clip: None,
             bounds,
             text: Vec::new(),
             conditions: Vec::new(),
             icon: None,
             fill: Some((style, 0.0)),
+            checks: Vec::new(),
             container: None,
         });
     }
@@ -4261,7 +4859,8 @@ pub(crate) fn prepare_page(
     parts.extend(fill_part(area.clone(), layout.background_style(1, 1)));
     // Each part's slide geometry once per page, not per placement.
     let mut part_cache: BTreeMap<usize, PartObjects<'_, '_>> = BTreeMap::new();
-    for placement in placements {
+    let mut first_caption = None;
+    for (position, placement) in placements.iter().enumerate() {
         let part = &layout.parts[placement.part];
         let in_part = part_cache
             .entry(placement.part)
@@ -4304,26 +4903,40 @@ pub(crate) fn prepare_page(
             style: layout.part_style(part, 1, 1),
             objects: Vec::new(),
         };
+        // A caption crossing into this row remains visible over the row's
+        // background, but a field can cover it. Move only the fill behind
+        // the first such caption, once, even with several captions.
+        if let Some(index) = first_caption.take() {
+            if let Some(fill) = fill_part(prepared.bounds.clone(), prepared.style.clone()) {
+                parts.insert(index, fill);
+                prepared.style.background = None;
+            }
+        }
         for laid in laid.objects {
             let LaidOutObject {
                 index,
                 bounds,
+                row_clip,
                 mut text,
                 conditions,
                 icon,
                 fill,
+                checks,
                 container: data,
             } = laid;
             // A portal row's background, or a tab with its label.
             if let Some((style, radius)) = fill {
                 prepared.objects.push(ReportObject {
                     kind: ObjectKind::Rectangle,
+                    turn: LabelTurn::Upright,
                     bounds,
+                    row_clip: None,
                     style,
                     text,
                     picture: None,
                     placed: None,
                     file_icon: None,
+                    checks,
                     radius,
                     icon: None,
                     line: None,
@@ -4359,9 +4972,22 @@ pub(crate) fn prepare_page(
             } else {
                 None
             };
+            let clockwise = clockwise_picture(object);
+            if clockwise && data.is_none() && !text.is_empty() {
+                return Err(ReportError::unsupported(
+                    "Rotated field text is unsupported",
+                ));
+            }
             let (mut placed, mut file_icon) = (None, None);
             let frame = match &data {
-                Some(_) => Some(content_box(&bounds, &style, layout, object, &conditions)?),
+                Some(data) => Some(content_box(
+                    &bounds,
+                    &style,
+                    layout,
+                    object,
+                    &conditions,
+                    &data.data,
+                )?),
                 None => None,
             };
             // Borders and padding that leave no room print the field empty,
@@ -4371,7 +4997,7 @@ pub(crate) fn prepare_page(
                 let format = object.graphic_format.unwrap_or_default();
                 let size = (frame.width(), frame.height());
                 let sampling = pictures.sampling(plan.paper.scale);
-                match pictures.container(&data.data, format, size, sampling) {
+                match pictures.container(&data.data, format, size, sampling, clockwise) {
                     Some(Some((shown, [x, y, w, h]))) => {
                         picture = Some(shown);
                         let image = Rect {
@@ -4382,6 +5008,11 @@ pub(crate) fn prepare_page(
                             ..Default::default()
                         };
                         placed = Some([frame, image]);
+                    }
+                    _ if clockwise => {
+                        return Err(ReportError::unsupported(
+                            "A rotated container needs a decodable picture",
+                        ))
                     }
                     // Data that does not decode prints the field empty.
                     Some(None) => {}
@@ -4442,18 +5073,54 @@ pub(crate) fn prepare_page(
                 style.border_width = [None; 4];
                 style.background = None;
             }
-            prepared.objects.push(ReportObject {
+            let item = ReportObject {
                 kind: object.kind(),
+                turn: LabelTurn::read(object).unwrap_or_default(),
                 bounds,
+                row_clip,
                 style,
                 text,
                 picture,
                 placed,
                 file_icon,
+                checks,
                 radius,
                 icon,
                 line,
-            });
+            };
+            if part.kind() == PartKind::Header
+                && item.bounds.bottom > prepared.bounds.bottom + SLIDE_EPSILON
+            {
+                if !placements.get(position + 1).is_some_and(|row| {
+                    layout.parts[row.part].kind() == PartKind::Body
+                        && item.bounds.bottom <= row.top + row.height
+                }) {
+                    return Err(ReportError::unsupported(
+                        "A header label extends past the first printed body row",
+                    ));
+                }
+                // Pro paints the caption before the first body field (layout-model.md
+                // 4.3). Give it its own clip without extending the header's fill,
+                // borders or any other object's clip. Resume in stacking order.
+                let bounds = prepared.bounds.clone();
+                parts.push(prepared);
+                first_caption.get_or_insert(parts.len());
+                parts.push(ReportPart {
+                    bounds: Rect {
+                        bottom: item.bounds.bottom,
+                        ..bounds.clone()
+                    },
+                    style: ResolvedStyle::default(),
+                    objects: vec![item],
+                });
+                prepared = ReportPart {
+                    bounds,
+                    style: ResolvedStyle::default(),
+                    objects: Vec::new(),
+                };
+            } else {
+                prepared.objects.push(item);
+            }
             prepared.objects.extend(caption);
         }
         parts.push(prepared);
@@ -4537,20 +5204,58 @@ fn draw_picture(
     }
 }
 
-/// A container field's content box, as Browse places it: inside each
-/// side's border width, drawn or not (`style`, its box), and the padding of
-/// its text style.
+/// FileMaker's PDF clip for a centered proportional fit (data-format.md,
+/// Graphic format). The inner border has its own padding, independent of
+/// the text. Keep the Browse rule for files and unmeasured styles.
+fn fitted_picture_inset(
+    layout: &Layout,
+    object: &LayoutObject,
+    style: &ResolvedStyle,
+    conditions: &[usize],
+    data: &om_data::calc::Container,
+) -> Option<f64> {
+    if object.graphic_format != Some(GraphicFormat(7))
+        || style.padding.iter().flatten().any(|p| *p != 0.0)
+        || style.border_style != [Some(5); 4]
+        || om_data::containers::picture_stream(data).is_none()
+    {
+        return None;
+    }
+    let inner = crate::document::formatted_style(layout, object, conditions, 2, 1);
+    let padding = inner.padding[0]?;
+    let border = crate::document::container_border(style, 0);
+    if !(0.0..=1000.0).contains(&padding)
+        || inner.padding != [Some(padding); 4]
+        || (1..4).any(|i| crate::document::container_border(style, i) != border)
+    {
+        return None;
+    }
+    Some(padding + if border > 0.0 { border.max(1.0) } else { 0.0 })
+}
+
+/// The report clip for a picture or file. Outside the measured fit,
+/// use Browse's border widths and text padding.
 fn content_box(
     bounds: &Rect,
     style: &ResolvedStyle,
     layout: &Layout,
     object: &LayoutObject,
     conditions: &[usize],
+    data: &om_data::calc::Container,
 ) -> Result<Rect, ReportError> {
     let padding = text_style(layout, object, conditions)?.padding;
+    let inset = fitted_picture_inset(layout, object, style, conditions, data);
     let side = |i: usize| {
-        crate::document::container_border(style, i) + padding[i].unwrap_or(0.0).clamp(0.0, 1000.0)
+        inset.unwrap_or_else(|| {
+            crate::document::container_border(style, i)
+                + padding[i].unwrap_or(0.0).clamp(0.0, 1000.0)
+        })
     };
+    if clockwise_picture(object) && (1..4).any(|i| side(i) != side(0)) {
+        return Err(ReportError::unsupported(
+            "Unequal insets on a rotated picture are unsupported",
+        ));
+    }
     Ok(Rect {
         left: bounds.left + side(3),
         top: bounds.top + side(0),
@@ -4650,6 +5355,11 @@ fn encode_page(
         c.clip_nonzero().end_path();
         box_style(&mut c, &part.bounds, h, &part.style, 0.0, alphas)?;
         for object in &part.objects {
+            if let Some(clip) = &object.row_clip {
+                c.save_state();
+                pdf_rect(&mut c, clip, h);
+                c.clip_nonzero().end_path();
+            }
             let r = &object.bounds;
             let style = &object.style;
             match object.kind {
@@ -4741,6 +5451,9 @@ fn encode_page(
                         }
                         c.restore_state();
                     }
+                    if !object.checks.is_empty() {
+                        checkbox::encode(&mut c, h, alphas, r, &object.checks)?;
+                    }
                     if let Some(icon) = &object.file_icon {
                         let color = style.color.unwrap_or(Color {
                             alpha: 1.0,
@@ -4771,6 +5484,21 @@ fn encode_page(
                     }
                     if let Some((icon, square)) = &object.icon {
                         draw_picture(&mut c, square, h, images, icon);
+                    }
+                    // PDF y increases upwards. Turn the entire text layer
+                    // about its frame, including clipping and decorations.
+                    if object.turn != LabelTurn::Upright {
+                        let x = ((r.left + r.right) / 2.0) as f32;
+                        let y = (h - (r.top + r.bottom) / 2.0) as f32;
+                        let sign = object.turn.angle().signum();
+                        c.save_state().transform([
+                            0.0,
+                            -sign,
+                            sign,
+                            0.0,
+                            x - sign * y,
+                            y + sign * x,
+                        ]);
                     }
                     for line in &object.text {
                         // An empty line (a blank paragraph) draws nothing,
@@ -4828,7 +5556,13 @@ fn encode_page(
                             c.restore_state();
                         }
                     }
+                    if object.turn != LabelTurn::Upright {
+                        c.restore_state();
+                    }
                 }
+            }
+            if object.row_clip.is_some() {
+                c.restore_state();
             }
         }
         c.restore_state();
@@ -5149,6 +5883,19 @@ fn replace_file_if(
     }
 }
 
+/// The one field turn observed in a printed picture (layout-model.md
+/// 6.5). The binding and picture stream are checked when reading the row.
+fn clockwise_picture(object: &LayoutObject) -> bool {
+    object.kind() == ObjectKind::Field
+        && object.rotation == 0
+        && object.graphic_format == Some(GraphicFormat(7))
+        && object
+            .style
+            .as_ref()
+            .and_then(om_layout::ObjectStyle::local_rotation)
+            == Some(2700)
+}
+
 /// The definition of a field a report shows, or why the report refuses it
 /// before any value is read.
 pub(crate) fn field_def<'s>(
@@ -5162,6 +5909,11 @@ pub(crate) fn field_def<'s>(
             code: 102,
             message: "A report field is missing".into(),
         })?;
+    if clockwise_picture(object) && def.value_type != om_data::calc::ValueType::Container {
+        return Err(ReportError::unsupported(
+            "Only a container picture can print in a rotated field",
+        ));
+    }
     // A container field object prints its data
     // ([`ReportContent::container`]); a merge field has no text for it.
     if def.value_type == om_data::calc::ValueType::Container && object.kind() != ObjectKind::Field {
@@ -5211,7 +5963,7 @@ pub(crate) fn object_text(
     origin: u64,
     schema: &om_data::host::CalcSchema,
     mut piece_text: impl FnMut(Piece<'_>) -> Result<String, ReportError>,
-) -> Result<String, ReportError> {
+) -> Result<ReportText, ReportError> {
     use om_data::formula::Names;
     use om_data::runtime::FieldRef;
     use om_layout::TextRun;
@@ -5220,9 +5972,9 @@ pub(crate) fn object_text(
             .field_obj
             .as_ref()
             .ok_or_else(|| ReportError::unsupported("A report field has no binding"))?;
-        if field.num_of_reps > 1 || matches!(field.display_type, 3..=5) {
+        if matches!(field.display_type, 4 | 5) {
             return Err(ReportError::unsupported(
-                "Repeating fields, option sets and container controls in reports are unsupported",
+                "Radio sets and container controls in reports are unsupported",
             ));
         }
         let spec = field
@@ -5234,19 +5986,35 @@ pub(crate) fn object_text(
         let id = spec
             .field_id()
             .ok_or_else(|| ReportError::unsupported("A report field key is invalid"))?;
-        return piece_text(Piece::Field(FieldRef {
+        let target = FieldRef {
             occurrence,
             field: id,
             repetition: spec.repetition.max(1) as u32,
-        }));
+        };
+        if field.shows_multiple_repetitions() {
+            let def = field_def(schema, target, object)?;
+            if target.repetition > def.repetitions
+                || def.value_type == om_data::calc::ValueType::Container
+                || def.summary.is_some()
+            {
+                return Err(ReportError::unsupported(
+                    "Unsupported repetition or field type in a repeating report field",
+                ));
+            }
+        }
+        if checkbox::is_set(object) {
+            checkbox::validate(schema, object)?;
+        }
+        return piece_text(Piece::Field(target)).map(Into::into);
     }
     if object.text_runs.is_empty() {
-        return piece_text(Piece::Literal(object.text.as_deref().unwrap_or_default()));
+        return piece_text(Piece::Literal(object.text.as_deref().unwrap_or_default()))
+            .map(Into::into);
     }
-    let mut text = String::new();
+    let mut text = ReportText::default();
     for run in &object.text_runs {
         match run {
-            TextRun::Literal(literal) => text.push_str(&piece_text(Piece::Literal(literal))?),
+            TextRun::Literal(literal) => text.value.push_str(&piece_text(Piece::Literal(literal))?),
             TextRun::MergeField(name) => {
                 let (occurrence, name) = match name.split_once("::") {
                     Some((to, name)) => (
@@ -5261,11 +6029,13 @@ pub(crate) fn object_text(
                     .names()
                     .find_field(occurrence, name)
                     .ok_or_else(|| ReportError::unsupported("A report merge field is missing"))?;
-                text.push_str(&piece_text(Piece::Field(FieldRef {
+                let start = text.value.len();
+                text.value.push_str(&piece_text(Piece::Field(FieldRef {
                     occurrence,
                     field,
                     repetition: 1,
                 }))?);
+                text.fields.push(start..text.value.len());
             }
         }
     }
@@ -5277,6 +6047,110 @@ pub(crate) mod tests {
     //! Anonymous synthetic pictures, generated here, and the pixels both
     //! backends must show for them.
     use super::*;
+
+    /// A field's replacement can add paragraphs. Neither its stored
+    /// length nor a search for the next line break locates the next run.
+    #[test]
+    fn report_weights_follow_merge_fields_across_paragraphs() {
+        use om_data::calc::{Locale, ValueType};
+        use om_data::host::{CalcSchema, FieldDef};
+        use om_layout::{CharacterStyle, StyledRun, StyledText};
+
+        let mut schema = CalcSchema::new("Test", Locale::en_us());
+        schema.add_table(5, "Rows");
+        schema.add_occurrence(5, "Rows", 5);
+        schema.add_field(5, FieldDef::data(1, "Name", ValueType::Text));
+        let token = "<<\x01\x01\x0a0001050101>>";
+        let split = token.len() + 1;
+        let source = format!("{token}\r{token} end");
+        let mut object = LayoutObject {
+            object_type: 2,
+            text: Some(source.clone()),
+            rich_text: Some(StyledText {
+                character_runs: vec![
+                    StyledRun {
+                        range: 0..split,
+                        style: CharacterStyle {
+                            font_id: Some(1),
+                            font_family: Some("Arial".into()),
+                            faces: Some(256),
+                            face_mask: Some(256),
+                            raw: vec![0, 17, 0, 1, 1, 0, 0, 12, 0, 0, 0, 255, 0],
+                            ..Default::default()
+                        },
+                    },
+                    StyledRun {
+                        range: split..source.len(),
+                        style: CharacterStyle {
+                            font_id: Some(2),
+                            font_family: Some("Arial".into()),
+                            raw: vec![0, 1, 0, 2, 0, 0, 0, 12, 0, 0, 0, 255, 0],
+                            ..Default::default()
+                        },
+                    },
+                ],
+                text: source,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        object.resolve_merge_fields(&["Name".into(), "Name".into()]);
+        let mut values = ["Zoë\r\nJr.", ""].into_iter();
+        let text = object_text(&object, 5, &schema, |piece| {
+            Ok(match piece {
+                Piece::Literal(s) => s.to_owned(),
+                Piece::Field(_) => values.next().unwrap().to_owned(),
+            })
+        })
+        .unwrap();
+        let layout = Layout::default();
+        let bounds = at(0.0, 0.0, 200.0, 90.0).unwrap();
+        let render = |object: &LayoutObject, text: &ReportText| {
+            let style = text_box_style(&layout, object, &[])?;
+            prepare_object_text(
+                &layout,
+                object,
+                text,
+                &bounds,
+                &style,
+                Overflow::Refuse,
+                &[],
+            )
+        };
+        let lines = render(&object, &text).unwrap().0;
+        let drawn: Vec<_> = lines
+            .iter()
+            .map(|l| (l.glyphs.iter().map(|g| g.2).collect::<String>(), l.face))
+            .collect();
+        assert_eq!(
+            drawn,
+            [
+                ("Zoë".into(), ReportFace::SansBold),
+                ("Jr.".into(), ReportFace::SansBold),
+                (" end".into(), ReportFace::Sans),
+            ]
+        );
+        // A flattened source has lost the replacement boundaries.
+        assert_eq!(
+            render(&object, &text.value.clone().into())
+                .unwrap_err()
+                .code,
+            3
+        );
+        // A change of font ID alone is ambiguous even at a paragraph break.
+        let mut aliases = object.clone();
+        let other = &mut aliases.rich_text.as_mut().unwrap().character_runs[1].style;
+        other.faces = Some(256);
+        other.face_mask = Some(256);
+        other.raw[1] |= 0x10;
+        other.raw[4] |= 1;
+        assert_eq!(render(&aliases, &text).unwrap_err().code, 3);
+        // A real change of weight within one displayed line still refuses.
+        let rich = object.rich_text.as_mut().unwrap();
+        rich.character_runs[0].range.end = rich.text.len() - 1;
+        rich.character_runs[1].range.start = rich.text.len() - 1;
+        assert_eq!(render(&object, &text).unwrap_err().code, 3);
+    }
 
     /// A conditional save (an append's) puts its file in place only over
     /// the file it read, or where there is none, and otherwise keeps what
@@ -5650,7 +6524,8 @@ pub(crate) mod tests {
         let png = png.into_inner();
         for (scale, side) in [(1.0, 300), (4.0, 1200), (0.5, 150)] {
             let (picture, _) =
-                decode_container_picture(&png, GraphicFormat(7), (72.0, 72.0), scale).unwrap();
+                decode_container_picture(&png, GraphicFormat(7), (72.0, 72.0), scale, false)
+                    .unwrap();
             assert_eq!((picture.width, picture.height), (side, side), "{scale}");
         }
     }
