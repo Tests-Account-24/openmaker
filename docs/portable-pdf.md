@@ -160,7 +160,7 @@ the portals [Portals](#portals) lists, dynamic pictures, the button icons
 label calculations, the hide conditions outside the scope of
 [Hide object when](#hide-object-when), the conditional formatting
 [Conditional formatting](#conditional-formatting) lists, the layout symbols and merge
-variables listed above, mixed rich text other than runs that differ only in color,
+variables listed above, mixed rich text outside the color and merge cases below,
 unsupported character faces in the runs described below, italic text in a
 family other than Arial or Helvetica,
 colors outside 0-1, unsupported glyphs/shaping, text overflow in anything but a
@@ -177,17 +177,33 @@ rather than colored at the wrong characters
 runs that are not their text's partition in order on character boundaries (the
 layout decoder always gives one), a field's layout runs (its record value
 carries its own styles), and a merged or calculated value, a `{{PageNumber}}` or
-a case transform in several colors. Runs in several fonts, sizes or faces, and
-several paragraph styles, are refused.
+a case transform in several colors. Mixed paragraph styles are refused.
 
 When a text object consists of one merge field, its whole replacement
 takes the opening delimiter's character style. This follows FileMaker
 Pro's observed Browse color choice (layout-model.md 8.2). Extending
 that choice to point size and other character attributes and to printed
 output is inferred. Runs on the rest of the reference do not style any
-visible text. Mixed paragraph styles still refuse, as do mixed fonts,
-sizes, faces or colors across multiple references or surrounding
-literal text.
+visible text.
+
+**A caption followed by one merge field.** Preview, PDF and Print can
+place two different sizes on one baseline in a fixed, top-aligned,
+right-aligned text object. The first character run sets only font and
+size on a literal caption. The second covers exactly one stored field
+reference without overrides. Its value uses the object's font and size,
+with Helvetica as the fallback family when none is set. The caption
+ends where the value starts. An empty value leaves the caption alone.
+Both runs share the text box clip. The pair must fit on one line, and
+the value's ink must fit vertically on the caption's baseline.
+Conditional formatting, case transforms, symbols in the caption and
+other mixtures of fonts, sizes or faces across the displayed text still
+refuse output. The usual part boundary check still applies.
+
+[FileMaker Pro's PDF](re/layout-model.md#82-styled-merge-values) showed
+an 11 pt Arial caption and a 12 pt Helvetica value in a trailing grand
+summary. Using the caption's rounded ascent for the baseline, substituting
+the bundled fonts and applying the rule to other sizes, empty values,
+Preview and physical printing are inferred.
 
 A text object's, button's or field's underlined (face `0x0400`) and
 struck-through (`0x0001`) runs, the faces their

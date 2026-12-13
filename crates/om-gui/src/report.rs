@@ -460,6 +460,46 @@ fn single_merge_field(object: &LayoutObject, rich: &om_layout::StyledText) -> bo
         && covers_text(rich)
 }
 
+/// A literal with a font and size followed by one unstyled merge field.
+/// Match the stored token, since resolving its name can change its length.
+fn merge_caption(object: &LayoutObject) -> Option<&str> {
+    use om_layout::TextRun;
+    let [TextRun::Literal(prefix), TextRun::MergeField(_)] = object.text_runs.as_slice() else {
+        return None;
+    };
+    let rich = object.rich_text.as_ref()?;
+    let [label, field] = rich.character_runs.as_slice() else {
+        return None;
+    };
+    // Only the font and size mask bits are understood for this pair.
+    // Leave unknown extensions and other combinations on the refusal path.
+    let simple = |s: &om_layout::CharacterStyle, mask| {
+        matches!(s.raw.len(), 12 | 13)
+            && s.raw.starts_with(&[0, mask])
+            && s.raw.get(12).is_none_or(|&extension| extension == 0)
+            && s.faces.is_none()
+            && s.face_mask.is_none()
+            && s.color.is_none()
+    };
+    (object.kind() == ObjectKind::Text
+        && object.slide_up().is_none()
+        && object.flags & sliding::LEFT == 0
+        && object.calcs.conditions.is_empty()
+        && object.merge_source.as_deref() == Some(&rich.text)
+        && covers_text(rich)
+        && rich.text.get(label.range.clone()) == Some(prefix)
+        && object.stored_merge_field_ranges().eq([field.range.clone()])
+        && !merges(prefix)
+        && simple(&label.style, 3)
+        && label.style.font_family.is_some()
+        && label.style.font_size.is_some()
+        && simple(&field.style, 0)
+        && field.style.font_id.is_none()
+        && field.style.font_family.is_none()
+        && field.style.font_size.is_none())
+    .then_some(prefix)
+}
+
 /// `object`'s text style with the conditional formats `conditions` laid
 /// over it as Browse lays them: over the theme and local style, and then
 /// over a stored character style, whose font, size, color and faces a
@@ -472,12 +512,11 @@ fn text_style(
     let mut style = crate::document::text_style(layout, object, conditions, 1);
     if let Some(rich) = &object.rich_text {
         if let Some(first) = rich.character_runs.first() {
-            // A single merge field uses only the opening run. Otherwise
-            // a text object's or button's runs in several colors print each
-            // in its own (`run_colors`); runs in several fonts, sizes or
-            // faces, and a field's in several anything, are refused.
+            // A single merge field uses only the opening run. A styled
+            // caption and its value are placed separately after substitution.
             let colors = matches!(object.kind(), ObjectKind::Text | ObjectKind::Button);
             if !single_merge_field(object, rich)
+                && merge_caption(object).is_none()
                 && (rich.character_runs.iter()).any(|r| {
                     r.style != first.style && !(colors && same_but_color(&r.style, &first.style))
                 })
@@ -693,6 +732,72 @@ fn decorate(object: &LayoutObject, lines: &mut [TextLine]) {
     }
 }
 
+/// FileMaker put both runs on the caption's baseline, flush with the
+/// right inset (layout-model.md 8.2). Lay each out against that edge,
+/// then move the caption left by the width of the replacement.
+fn prepare_merge_caption(
+    layout: &Layout,
+    object: &LayoutObject,
+    prefix: &str,
+    value: &str,
+    r: &Rect,
+    style: &ResolvedStyle,
+) -> Result<(Vec<TextLine>, f64, bool), ReportError> {
+    let unsupported = || {
+        ReportError::unsupported(format!(
+            "Report object {} needs a right-aligned merge caption that fits on one line",
+            object.id
+        ))
+    };
+    let suffix = value.strip_prefix(prefix).ok_or_else(unsupported)?;
+    if style.text_align != Some(3)
+        || !matches!(style.vertical_align, None | Some(0))
+        || !matches!(style.text_transform, None | Some(0 | 1))
+        || value.contains(['\r', '\n'])
+    {
+        return Err(unsupported());
+    }
+    let (mut lines, height) = prepare_text(prefix, r, style)?;
+    if suffix.is_empty() || lines.is_empty() {
+        if lines.len() > 1 {
+            return Err(unsupported());
+        }
+        return Ok((lines, height, false));
+    }
+    let base = crate::document::text_style(layout, object, &[], 1);
+    let replacement = ResolvedStyle {
+        font_family: base.font_family.or_else(|| Some("Helvetica".into())),
+        font_size: base.font_size,
+        ..style.clone()
+    };
+    let (mut values, value_height) = prepare_text(suffix, r, &replacement)?;
+    let ([caption], [amount]) = (lines.as_mut_slice(), values.as_mut_slice()) else {
+        return Err(unsupported());
+    };
+    caption.x -= amount.text_box.right - amount.x;
+    if caption.x < caption.text_box.left - 0.001 {
+        return Err(unsupported());
+    }
+    // The value fit on its own baseline. Moving it to the caption's
+    // baseline must not cut off the top or bottom of a glyph.
+    let face = amount.face.face();
+    let unit = amount.size / f64::from(face.units_per_em());
+    for (glyph, _, _) in &amount.glyphs {
+        if let Some(ink) = face.glyph_bounding_box(ttf_parser::GlyphId(*glyph)) {
+            if caption.baseline - f64::from(ink.y_max) * unit < caption.text_box.top - 0.01
+                || caption.baseline - f64::from(ink.y_min) * unit > caption.text_box.bottom + 0.01
+            {
+                return Err(unsupported());
+            }
+        }
+    }
+    amount.baseline = caption.baseline;
+    caption.clip = Some(caption.text_box.clone());
+    amount.clip = Some(caption.text_box.clone());
+    lines.append(&mut values);
+    Ok((lines, height.max(value_height), false))
+}
+
 /// [`prepare_text_in`] for `object`'s text `value`, in the colors of its
 /// character runs ([`run_colors`]).
 fn prepare_object_text(
@@ -704,6 +809,9 @@ fn prepare_object_text(
     overflow: Overflow,
     conditions: &[usize],
 ) -> Result<(Vec<TextLine>, f64, bool), ReportError> {
+    if let Some(prefix) = merge_caption(object) {
+        return prepare_merge_caption(layout, object, prefix, value, r, style);
+    }
     let colors = run_colors(layout, object, value, style, conditions)?;
     let (mut lines, needed, overflowed) =
         prepare_colored_text_in(value, r, style, overflow, colors.as_deref())?;
