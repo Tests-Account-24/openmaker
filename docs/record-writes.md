@@ -1094,17 +1094,31 @@ one variable (Text, Number or unset) is available to this calculation.
 It reads the final inputs even if the timestamp has the same second as
 before. [Native trials](re/auto-entry.md#a-styled-previous-value) changed
 the variable before Commit Records and on both sides of Sort Records.
-Other implicit saves, the scope across triggers or scripts, the order
-among auto-entered inputs and interactive typing are inferred.
+A user save during a paused script uses an empty scope. Assignments
+inside step parameters do not change the snapshot for that step's
+implicit save. Both cases, other implicit saves, scope across triggers
+or scripts, the order among auto-entered inputs and interactive typing
+are inferred.
 
 The history may stay unchanged or gain a single uniformly colored prefix,
 plain or italic. For a changed history OpenMaker shifts the previous
 character runs by the prefix's UTF-16 length and checks the saved cell
-against the submitted bytes. It accepts an empty cell or the measured
-12-byte header and 13-byte character styles, without paragraph styles.
-The character stream must fit 1000 bytes. OpenMaker combined adjacent
-text with equal formatting in the trial. FileMaker Pro used several runs
-with different masks for the same visible gray italic text.
+against the submitted bytes. The helper can search the old text and
+extract a previous value between positions. It cannot copy the entire
+styled history directly into the new prefix.
+
+For an absent cell OpenMaker supplies a default style. FileMaker Pro
+reopened and extended that history in one trial. Adding entries to an
+existing value requires the measured 12-byte header and 13-byte character
+styles without paragraph styles. A plain leaf or an incompatible length
+or style table stops that edit. Above 1000 masked SCSU bytes the text
+continues in numbered pieces of up to 1000 bytes, keeping header word 5.
+FileMaker Pro wrote two and three pieces and reopened and extended a
+two-piece history. Longer histories and splits inside multibyte characters
+are inferred. The separate character stream must fit 1000 bytes.
+OpenMaker combined adjacent text with equal formatting in the trial.
+FileMaker Pro used several runs with different masks for the same visible
+gray italic text.
 
 Error 3 stops unsupported edits, including a direct change to the history
 or timestamp, a script commit without the local scope, imports and

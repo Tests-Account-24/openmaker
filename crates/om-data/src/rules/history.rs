@@ -120,6 +120,34 @@ fn rest(expr: &Expr) -> bool {
     op.name() == Some("RightValues") && matches!(args.as_slice(), [n, k] if count(n) && one(k))
 }
 
+// The measured helper searches the log (optionally with a final return)
+// and extracts the old value between two positions. A direct copy into
+// the new entry would need the old character runs there as well.
+fn safe_previous_use(expr: &Expr) -> bool {
+    match expr {
+        Expr::Local(0) => false,
+        // Position only returns a number. The ordinary expression check
+        // below still walks all of its arguments.
+        Expr::Call { op, .. } if op.name() == Some("Position") => true,
+        Expr::Call { op, args }
+            if op.name() == Some("Middle") && matches!(args.first(), Some(Expr::Local(0))) =>
+        {
+            // Middle ( log ; start ; end - start ), with positions held
+            // in Let bindings after the field name in slot 3.
+            let [_, Expr::Local(start), Expr::Call {
+                op: Opcode::SUBTRACT,
+                args,
+            }] = args.as_slice()
+            else {
+                return false;
+            };
+            matches!(args.as_slice(), [Expr::Local(end), Expr::Local(from)]
+                if *start >= 4 && *end >= 4 && start == from)
+        }
+        _ => super::children(expr).into_iter().all(safe_previous_use),
+    }
+}
+
 fn check_body(body: &Expr, id: u64) -> Option<String> {
     let Expr::Case(cases) = body else { return None };
     let [(
@@ -171,6 +199,9 @@ fn check_body(body: &Expr, id: u64) -> Option<String> {
     let mut reads = 0;
     let mut valid = true;
     for part in bindings.iter().chain([prefix]) {
+        if !safe_previous_use(part) {
+            return None;
+        }
         super::walk(part, &mut |expr| {
             valid &= match expr {
                 Expr::GetField {

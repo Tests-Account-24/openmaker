@@ -736,7 +736,7 @@ fn a_commit_reads_the_script_local_and_keeps_the_previous_history_runs() {
                     If ( Exact ( $skip ; "0" ) ; Italic ; 0 ) )
                 & LogNumbers ( oldText ; stamp ; RightValues ( remaining ; ValueCount ( remaining ) - 1 ) )
             ) ; oldText )"#;
-    let configure = |root: &mut OwnedNode| {
+    let configure = |root: &mut OwnedNode, source: &str| {
         let mut names = fixture::names();
         for (id, name, ty, variable, options) in [
             (40, "History", 1, 0, 0x88),
@@ -751,7 +751,7 @@ fn a_commit_reads_the_script_local_and_keeps_the_previous_history_runs() {
         let parameters = ["oldText".into(), "stamp".into(), "remaining".into()];
         let mut cx = om_formula::Context::new(&names);
         cx.parameters = &parameters;
-        let helper = om_formula::compile(HELPER, &cx).unwrap();
+        let helper = om_formula::compile(source, &cx).unwrap();
         for (k, t) in [(16, "LogNumbers"), (33, "oldText;stamp;remaining")] {
             root.put(&[&[16], &[5], &[1], &[k]], om_scripts::text_node(&[], t));
         }
@@ -768,7 +768,7 @@ fn a_commit_reads_the_script_local_and_keeps_the_previous_history_runs() {
             "LogNumbers ( History ; ModifiedAt ; \"Units¶Rate\" )",
         );
     };
-    let path = folder.file(FILE, PASSWORD, configure);
+    let path = folder.file(FILE, PASSWORD, |root| configure(root, HELPER));
     let mut provider = opened(&path);
     let layout = LAYOUT as u32;
     let write = |units: &str| ScriptWrite {
@@ -830,6 +830,37 @@ fn a_commit_reads_the_script_local_and_keeps_the_previous_history_runs() {
     assert_eq!(&history.text[kept.range.clone()], "📎Units=5\r📎Rate=8\r");
     assert_eq!(kept.style.faces, Some(512));
 
+    // Cross the 1000-byte boundary, then extend that two-piece cell.
+    // The styled header retains word 5 and the first edit stays italic.
+    let pad = "x".repeat(250);
+    let path = folder.file("Long.fmp12", PASSWORD, |root| {
+        configure(root, &HELPER.replace('📎', &pad));
+    });
+    let mut provider = opened(&path);
+    save(&mut provider, "1", Some(0));
+    save(&mut provider, "2", None);
+    save(&mut provider, "3", None);
+    provider.close();
+    let file = om_hbam::HbamFile::open(path).unwrap();
+    let tree = file.key_tree().unwrap();
+    let rows = om_hbam::record::records(&tree, TABLE);
+    let cell = &rows[0].cells[&40];
+    let entry = |n| format!("{pad}Units={n}\r{pad}Rate=8\r");
+    let expected = entry(3) + &entry(2) + &entry(1);
+    let history = om_layout::StyledText::from_cell(cell).unwrap();
+    assert_eq!(history.text, expected);
+    let kept = history.character_runs.last().unwrap();
+    assert_eq!(&history.text[kept.range.clone()], entry(1));
+    assert_eq!(kept.style.faces, Some(512));
+    let om_hbam::Cell::Nested(parts) = cell else {
+        panic!()
+    };
+    let n = expected.len() as u32;
+    let header: Vec<_> = [n, n, 5].into_iter().flat_map(u32::to_be_bytes).collect();
+    assert_eq!(parts[0].1.as_ref(), Some(&header));
+    assert_eq!(parts[1].1.as_ref().unwrap().len(), 1000);
+    assert_eq!(parts[2].1.as_ref().unwrap().len(), expected.len() - 1000);
+
     // An unreadable character stream must not be replaced with plain
     // text, even if the previous text itself can be read.
     let header = [1u32, 1, 5]
@@ -845,7 +876,7 @@ fn a_commit_reads_the_script_local_and_keeps_the_previous_history_runs() {
         ],
     );
     let path = folder.file("Broken.fmp12", PASSWORD, |root| {
-        configure(root);
+        configure(root, HELPER);
         root.put(
             &[&om_hbam::slot::uint_segment(TABLE), &[5], &[1], &[40]],
             old.clone(),

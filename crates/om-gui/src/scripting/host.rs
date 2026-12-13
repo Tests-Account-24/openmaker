@@ -218,6 +218,9 @@ pub(crate) struct WorkerHost<'a> {
     lent: Option<(Variables, Variables)>,
     /// The step which may commit this window's open record.
     commit_scope: Option<(FileId, om_data::rules::WriteFileVariables)>,
+    /// Reuse a snapshot while a script runs steps without assigning locals.
+    /// Only commit_scope makes it available to the current step.
+    last_locals: Option<Arc<Variables>>,
 }
 
 impl<'a> WorkerHost<'a> {
@@ -243,6 +246,7 @@ impl<'a> WorkerHost<'a> {
             report_object: None,
             lent: None,
             commit_scope: None,
+            last_locals: None,
         }
     }
 
@@ -4300,12 +4304,18 @@ impl ScriptHost for WorkerHost<'_> {
 
     fn record_step_scope(&mut self, frame: Option<(FileId, &Variables)>) {
         self.commit_scope = frame.and_then(|(file, locals)| {
-            (file == self.s.file.id && self.s.file.window.is_modified()).then(|| {
-                (
-                    file,
-                    om_data::rules::WriteFileVariables::new(Arc::new(locals.clone())),
-                )
-            })
+            if file != self.s.file.id
+                || self.s.file.context.local.is_none()
+                || !self.s.file.window.is_modified()
+            {
+                self.last_locals = None;
+                return None;
+            }
+            let snapshot = match &self.last_locals {
+                Some(last) if last.revision() == locals.revision() => last.clone(),
+                _ => self.last_locals.insert(Arc::new(locals.clone())).clone(),
+            };
+            Some((file, om_data::rules::WriteFileVariables::new(snapshot)))
         });
     }
 

@@ -270,6 +270,33 @@ comparison omitted account and time information. The closed cell kept
 the three runs written by OpenMaker. Their colors and italic settings
 matched the seven native runs on the corresponding lines.
 
+[O] On a separate copy AppleScript assigned 23 successive integers to
+one listed Number field. Each result ended with the entire previous
+history. The length grew from 145 to 992 characters at edit 16, 1045 at
+edit 17 and 1363 at edit 23. In the closed file, child `00` held the
+three big-endian words (1363, 1363, 5). Children `01` and `02` held
+1000 and 363 bytes of masked SCSU. The character stream at `ff/01`
+was 66 bytes with one visible run. All 26 entries decoded. A separate
+43-edit trial gave 46 entries, header (2423, 2423, 5), pieces of 1000,
+1000 and 423 bytes, and again one visible run.
+
+[O] With the same assignments on another copy, OpenMaker wrote
+(1360, 1360, 5) and pieces of 1000 and 360 bytes. FileMaker Pro
+opened that copy and accepted a further change to the Number field.
+AppleScript read one new entry followed by all 26 previous entries
+unchanged. After close the header was (1413, 1413, 5) with pieces of
+1000 and 413 bytes and a 66-byte character stream. This checks the
+stored format and retained text. It does not compare generated dates,
+times or accounts between the two writers.
+
+[O] A script cleared the history with the suppression variable set to
+1. After FileMaker Pro closed the copy, the record had no history cell.
+An OpenMaker local edit of a listed Number inserted three entries in
+one visible run with a 66-byte character stream and header (146, 146, 5).
+FileMaker Pro opened a copy of that result. After one more Number edit
+AppleScript read a fourth entry followed by the original three unchanged.
+The closed cell had header (199, 199, 5), again with one visible run.
+
 [O] On another fresh copy, the same four scripts ran Sort Records
 with a stored order and no dialog just before Commit Records. After
 sorting, each script saved `Get ( LastError )` and
@@ -282,8 +309,9 @@ with two tagged entries throughout, as in the table.
 the sort. This replacing calculation reads its prior text even with formatting
 and sees the script's local variable at Commit. The tags and suppression
 come from the formula. [U] How FileMaker combines character runs, other
-trigger times, and which scope supplies the variable if a different
-script commits the edit.
+trigger times, more than three text pieces, a split inside a multibyte
+character, and which scope supplies the variable on a paused script's
+interactive save or if a different script commits the edit.
 
 ## Fixed field definition
 
