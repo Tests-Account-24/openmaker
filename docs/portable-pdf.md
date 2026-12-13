@@ -192,9 +192,10 @@ right-aligned text object. The first character run sets only font and
 size on a literal caption. The second covers exactly one stored field
 reference without overrides. Its value uses the object's font and size,
 with Helvetica as the fallback family when none is set. The caption
-ends where the value starts. An empty value leaves the caption alone.
-Both runs share the text box clip. The pair must fit on one line, and
-the value's ink must fit vertically on the caption's baseline.
+ends where the value starts. An empty value leaves only the caption,
+with normal label clipping. Otherwise both runs share the text box
+clip. The pair must fit on one line, and the value's ink must fit
+vertically on the caption's baseline.
 Conditional formatting, case transforms, symbols in the caption and
 other mixtures of fonts, sizes or faces across the displayed text still
 refuse output. The usual part boundary check still applies.
@@ -465,8 +466,12 @@ file in the PDF:
   That other lines wrap and cut where Pro's do is inferred from those
   measurements. The starters' text is "arial,sans-serif" or "Arial" (405
   objects, 11 of them bold).
-- All other text, including text with no stored family (24 starter objects),
-  prints in **Inter**, Regular or SemiBold, as before.
+- A merge value after a styled caption uses Helvetica when the object
+  supplies no family. The same Liberation Sans substitute applies.
+- Other text prints in **Inter**, Regular or SemiBold. This includes
+  text with no resolved family outside the caption case. The starters
+  have 24 objects with no stored family. FileMaker's general default
+  remains [unmeasured](https://github.com/OpenMaker-Dev/openmaker/issues/1399).
 
 Bold is weight 2, or 600 and up. Italic is a font-style of italic or oblique
 (property 67, 2 or 3), or a character run's italic face (`0x0200` under mask
@@ -481,11 +486,11 @@ any other family still refuses (error 3): no italic Inter is bundled, and
 printing it upright would misrepresent the layout. A line whose glyph
 outlines reach past its text box's sides, as an italic overhang can though
 the advances fit, is cut at those sides (for a label, its frame less the
-1-point inset), as Pro clips text to its box (layout-model.md 6.5); only a
-line that overflows the box is also cut at its top and bottom, so an accent
-above the box is not cut for a bearing at its side. Liberation
-Sans stands in for Helvetica as well, though Helvetica's widths differ from
-Arial's; that is inferred adequate, not measured. Browse is unchanged: it uses
+1-point inset), as Pro clips text to its box (layout-model.md 6.5).
+Except for the two-run caption above, only a line that overflows the box
+is also cut at its top and bottom, so an accent above the box is not cut
+for a bearing at its side. Liberation Sans matched the measured Helvetica
+value's advance. Other strings may differ. Browse is unchanged: it uses
 the system Arial where macOS ships it and Inter elsewhere. Preview draws the
 same bundled faces the PDF embeds.
 

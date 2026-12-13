@@ -4559,7 +4559,8 @@ fn report_calculations_read_the_running_scripts_variables() {
 /// (#106). Stored styles compare every byte but the color's, so an explicit
 /// size 0 differs from an unset size. A single merge field prints in the
 /// opening run's style. A caption and a following unstyled merge field
-/// can use different sizes on the same baseline.
+/// can use different sizes on the same baseline. Incomplete partitions,
+/// other mixed sizes and multicolor merged values still refuse output.
 #[test]
 fn character_runs_print_in_their_own_colors() {
     use om_layout::{CharacterStyle, StyledRun};
@@ -4778,6 +4779,10 @@ fn character_runs_print_in_their_own_colors() {
         1
     );
     assert_eq!(render(&summary, "Daily Balance:1\n2").unwrap_err().0, 3);
+    // A style on the field itself puts the pair outside the measured case.
+    let mut styled = summary.clone();
+    runs(&mut styled)[1].style = stored(4, [255, 0, 0]);
+    assert_eq!(render(&styled, "Daily Balance:$0.00").unwrap_err().0, 3);
     // A much smaller caption would push the value's ink above the box.
     let mut small = summary.clone();
     let rich = small.objects.objects[0].rich_text.as_mut().unwrap();

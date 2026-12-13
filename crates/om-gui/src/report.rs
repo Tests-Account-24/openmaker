@@ -743,24 +743,29 @@ fn prepare_merge_caption(
     r: &Rect,
     style: &ResolvedStyle,
 ) -> Result<(Vec<TextLine>, f64, bool), ReportError> {
-    let unsupported = || {
+    let unsupported = |reason: &str| {
         ReportError::unsupported(format!(
-            "Report object {} needs a right-aligned merge caption that fits on one line",
+            "Report object {} cannot print its merge caption because {reason}",
             object.id
         ))
     };
-    let suffix = value.strip_prefix(prefix).ok_or_else(unsupported)?;
-    if style.text_align != Some(3)
-        || !matches!(style.vertical_align, None | Some(0))
-        || !matches!(style.text_transform, None | Some(0 | 1))
-        || value.contains(['\r', '\n'])
-    {
-        return Err(unsupported());
+    let suffix = value
+        .strip_prefix(prefix)
+        .ok_or_else(|| unsupported("the literal prefix changed"))?;
+    if style.text_align != Some(3) || !matches!(style.vertical_align, None | Some(0)) {
+        return Err(unsupported("it needs top and right alignment"));
+    }
+    if !matches!(style.text_transform, None | Some(0 | 1)) {
+        return Err(unsupported("case conversion is unsupported"));
+    }
+    let not_one_line = || unsupported("the caption and value must fit on one line");
+    if value.contains(['\r', '\n']) {
+        return Err(not_one_line());
     }
     let (mut lines, height) = prepare_text(prefix, r, style)?;
     if suffix.is_empty() || lines.is_empty() {
         if lines.len() > 1 {
-            return Err(unsupported());
+            return Err(not_one_line());
         }
         return Ok((lines, height, false));
     }
@@ -772,11 +777,11 @@ fn prepare_merge_caption(
     };
     let (mut values, value_height) = prepare_text(suffix, r, &replacement)?;
     let ([caption], [amount]) = (lines.as_mut_slice(), values.as_mut_slice()) else {
-        return Err(unsupported());
+        return Err(not_one_line());
     };
     caption.x -= amount.text_box.right - amount.x;
     if caption.x < caption.text_box.left - 0.001 {
-        return Err(unsupported());
+        return Err(not_one_line());
     }
     // The value fit on its own baseline. Moving it to the caption's
     // baseline must not cut off the top or bottom of a glyph.
@@ -787,7 +792,9 @@ fn prepare_merge_caption(
             if caption.baseline - f64::from(ink.y_max) * unit < caption.text_box.top - 0.01
                 || caption.baseline - f64::from(ink.y_min) * unit > caption.text_box.bottom + 0.01
             {
-                return Err(unsupported());
+                return Err(unsupported(
+                    "the merged value would be clipped on the caption's baseline",
+                ));
             }
         }
     }
