@@ -2415,7 +2415,7 @@ fn go_to_related_record_starts_from_the_active_row() {
 /// found set. A blank third row must never lead a script to the first task.
 #[test]
 fn follow_the_active_portal_row_to_its_related_item() {
-    let field = om_formula::Expr::Field(om_formula::Field::new(NOTE_TASKS, NAME, true));
+    let field = om_formula::Expr::Field(om_formula::Field::new(BARE_NOTE_TASKS, NAME, true));
     let mut read = note("$item", "1");
     read.set_calculation(
         1,
@@ -2431,9 +2431,9 @@ fn follow_the_active_portal_row_to_its_related_item() {
             fixture::go_to_record(1),
             go_to_portal_row_number(row),
             read.clone(),
-            set_field(NOTE_TASKS, fixture::COUNT, 0, "202"),
+            set_field(BARE_NOTE_TASKS, fixture::COUNT, 0, "202"),
             note("$write", "Get ( LastError )"),
-            go_to_related(NOTE_TASKS, fixture::LAYOUT, true),
+            go_to_related(BARE_NOTE_TASKS, fixture::LAYOUT, true),
             note(
                 "$log",
                 r#"$log & $item & ":" & $write & ":" & Get ( LastError ) & ":" & Get ( LayoutName ) & ":" & Get ( RecordID ) & ":" & Get ( FoundCount ) & "|""#,
@@ -2442,7 +2442,21 @@ fn follow_the_active_portal_row_to_its_related_item() {
     }
     steps.push(show(r#""items " & $log"#));
     let script = fixture::script(1, "Follow", steps);
-    let hosted = host_note_tasks("follow", &[script], |root| {
+    // With creation allowed at the far end, creating through a blank
+    // portal line is unsupported. The script must stop before committing.
+    let create = fixture::script(
+        2,
+        "Create item",
+        vec![
+            fixture::on(86, true),
+            fixture::go_to_layout(PORTALS),
+            fixture::go_to_record(1),
+            go_to_portal_row_number("3"),
+            set_field(NOTE_TASKS, fixture::COUNT, 0, "201"),
+            without_dialog(75),
+        ],
+    );
+    let hosted = host_note_tasks("follow", &[script, create], |root| {
         add_portal_layout(root);
         allow_creation(root);
         append_notes(root, &[(2, "Write tests"), (3, "Ship")]);
@@ -2453,6 +2467,16 @@ fn follow_the_active_portal_row_to_its_related_item() {
         "Follow",
         "items :101:101:Portals:1:2|Ship:0:0:Tasks:2:2|",
     );
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Create item");
+    common::wait_until(&mut app, "the unsupported item creation", |app| {
+        !app.state().script_running()
+            && app
+                .state()
+                .error()
+                .is_some_and(|e| e.contains("(Set Field) is not supported"))
+    });
+    assert_eq!(stored(&hosted, NOTES, &[]).len(), 3);
     assert_eq!(
         stored(&hosted, TABLE, &[(fixture::COUNT, 1)]),
         [(1, vec!["3".to_owned()]), (2, vec!["202".to_owned()])]

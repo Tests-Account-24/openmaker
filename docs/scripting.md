@@ -1364,12 +1364,15 @@ field reference reads the first item related to that line. Set Field
 targets that same item, subject to the usual write checks. Go to Related
 Record matching the current record selects that item. With "Show only
 related records" the found set includes the other lines' items too.
-On the blank creation row the field reads empty and both steps return
-101 without leaving the parent. A line without a saved record or a
-matching item also gives 101. The client refuses to write an item that
-has left the parent's related set (3). If a portal's order is unknown
-and the row cannot be identified, the read gives empty and both steps
-refuse (3).
+On the blank creation row the field reads empty. With no saved line
+or matching item, navigation returns 101 without leaving the parent.
+Set Field also returns 101 if the last relationship disallows creation.
+If it allows creation, OpenMaker refuses the write (3) because creating
+an item through the active line is unverified
+([#41](https://github.com/OpenMaker-Dev/openmaker/issues/41)).
+The client refuses to write an item that has left the parent's related
+set (3). If a portal's order is unknown and the row cannot be identified,
+the read gives empty and both steps refuse (3).
 
 [FileMaker Pro trials](re/script-runtime.md#a-related-item-beyond-the-portal-row)
 covered one item per line, two relationships in a local file and "Show

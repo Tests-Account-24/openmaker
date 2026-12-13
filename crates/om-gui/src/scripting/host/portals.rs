@@ -1859,7 +1859,18 @@ impl WorkerHost<'_> {
         if let Some(row) = self.s.file.window.state.portal.filter(|row| row.row > 0) {
             let schema = self.current_schema().ok_or(HostError::Unsupported)?;
             if schema.path_through_portal(current, row.occurrence, occurrence) {
-                let item = self.item_through_row(row, occurrence)?;
+                let item = match self.item_through_row(row, occurrence) {
+                    // Creating through this line is unmeasured. Falling
+                    // through to match_cells could use another line's key.
+                    Err(HostError::Error(NO_RELATED_RECORD))
+                        if schema.path(current, occurrence).is_some_and(|path| {
+                            path.last().is_some_and(|hop| creates_through(&schema, hop))
+                        }) =>
+                    {
+                        return Err(HostError::Unsupported);
+                    }
+                    result => result?,
+                };
                 // A deleted or no longer related item cannot be replaced
                 // by whichever item now happens to be first.
                 if !records.contains(&item) {

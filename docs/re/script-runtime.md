@@ -2163,14 +2163,17 @@ Both fields were empty on the creation row.
 [O] On a third copy, the same row selection preceded Set Field into an
 initially empty Number on the item
 ([#1497](https://github.com/OpenMaker-Dev/openmaker/issues/1497)).
-The scripts read both lines before Revert Record. Assigning 201 on line
+The relationship from parent to line allowed creation (`0x10` left to
+right). The relationship from line to item did not (`0x00`). The scripts
+read both lines before Revert Record. Assigning 201 on line
 one returned 0 and only A showed 201. Assigning 202 on line two returned
 0 and only B showed 202. On the creation row the assignment returned 101
 and both Numbers stayed empty. Both items were unchanged on disk after
 the reverts.
 
 [I] The active line selects the current item. The parent determines the
-set of items. [U] Several items per line, a saved line without an item,
+set of items. [U] Creation of an item through an active line when allowed,
+several items per line, a saved line without an item,
 pending key edits, longer paths, sorted or filtered portals, hosted files,
 unstored calculations on the parent, other navigation options, committed
 edits through the line, container assignments and scripts running on the server.
