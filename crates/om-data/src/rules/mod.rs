@@ -8567,15 +8567,10 @@ fn has_global_second_key(
                 && f.options.max_repetitions == 1
                 && f.expression.is_some()
         })
-        && target.fields.get(&second.right).is_some_and(|f| {
-            f.class == FieldClass::Data
-                && f.value_type == ValueType::Text
-                && f.global
-                && f.stored
-                && f.repetitions == 1
-                && f.options == 0x0001_0004
-                && f.validation_options == 0
-        })
+        && target
+            .fields
+            .get(&second.right)
+            .is_some_and(crate::host::FieldDef::is_constant_text_global)
 }
 
 fn single_line_key(value: &str) -> bool {

@@ -681,12 +681,26 @@ Browse shows no authoring part tabs or object kind captions.
   used local unsorted relationships. Applying the rule to repetitions,
   sorted relationships and hosted files is inferred. Other comparisons
   still use the whole value of each repetition.
+- For one [two-key relationship](re/file-metadata.md#43-related-records-o-script-engine-on-the-probe),
+  ordinary client reads use only the first equality, even if the
+  second key or its related global is empty
+  ([#1438](https://github.com/OpenMaker-Dev/openmaker/issues/1438)).
+  This applies from left to right across one unsorted relationship
+  between different tables of the opened file. All four fields are
+  stored Text with one repetition. The first pair are non-global data
+  fields. The left one allows only index and bookkeeping bits. The
+  second pair are a non-global calculation with a decoded formula
+  (`0x80000000`) and an unvalidated global data field that auto-enters
+  a constant (`0x00010004`). Other relationships keep all predicates.
+  FileMaker Pro returned the first matching Number in local files.
+  Applying this to the full set, other returned fields, edits to the
+  global, hosted reads and OpenMaker Go is inferred.
 - Related sets (related fields, portal rows, calculations over related
   records) of a hosted file come from the host's value index when every
   hop of the relationship path can use it: `×` alone, or a hop with an `=`
   predicate on a stored target field with a value index, of the same
   type, and for text an English index. That predicate's index gives the
-  candidates, and every predicate of the hop (the inequalities of a date
+  candidates, and every applied predicate (the inequalities of a date
   range too) decides on them with the scan's comparison, so only the
   candidates are downloaded. They are put in creation order, the record
   ids' order (file-metadata.md 4.3), by sorting them: the related table's

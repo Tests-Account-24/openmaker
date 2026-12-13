@@ -723,7 +723,7 @@ pub fn may_read_hop_records<S: CalcSource + ?Sized>(
 
 /// The related set by scanning: for each hop of the path, the records of
 /// the next table that some record so far matches through every
-/// predicate (file-metadata.md 4.3). A predicate holds when some
+/// applied predicate (file-metadata.md 4.3). A predicate holds when some
 /// repetition of one side compares to some repetition of the other with
 /// its operator; empty values match nothing, also for `≠` and the
 /// inequalities, while `×` relates every record. The set is in creation
@@ -736,7 +736,9 @@ pub fn related_by_scan<S: CalcSource + ?Sized>(
     to: u64,
     cx: &Ctx,
 ) -> Result<Arc<[u64]>, CalcError> {
-    let path = schema.path(from, to).ok_or_else(relationship_missing)?;
+    let path = schema
+        .related_read_path(from, to)
+        .ok_or_else(relationship_missing)?;
     scan_path(source, schema, &path, record, cx)
 }
 
@@ -1491,7 +1493,7 @@ impl<'a> CachedSource<'a> {
         if self.overlay.is_empty() && !held_new {
             return stored();
         }
-        let Some(path) = schema.path(from, to) else {
+        let Some(path) = schema.related_read_path(from, to) else {
             return stored();
         };
         // Only sets the overlays changed are kept: the others are the
