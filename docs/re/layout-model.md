@@ -2222,6 +2222,44 @@ Conditional formatting styles (`CFCondition.style`) override the object's
 cascaded values while their formula is true [I, mechanism names
 `ApplyConditionalFormatting`, `RuntimeCFCondition`].
 
+[O] FileMaker Pro 26.1.1 for macOS, Save Records as PDF on local
+copies. A 9 pt field slid up and resized the body. One formula returned
+1. Its `CFCondition` stored a blue fill (property 7) and 14 pt size
+(property 69, unit 6, autoValue 1), both in component 1, state 1. Only
+the condition flags changed between these copies. PDFKit gave the
+printed size. The last two columns give the y of the sliding separator
+below the field in points from the page top. The raster resolution was
+four pixels per point.
+
+| Flags (hex) | Blue fill | Printed size | One line | Two lines |
+| --- | --- | --- | --- | --- |
+| 00, 01, 04, 06, 10, 12, 14 | no | 9 | 127 | 137 |
+| 05, 07, 87 | yes | 9 | 127 | 137 |
+| 11, 13 | no | 14 | 133 | 148 |
+| 15, 17, 97 | yes | 14 | 133 | 148 |
+
+[O] A false condition with flags `07` left the text at 9 pt with no
+blue fill. At `07`, changing only the size's autoValue to 0 still gave
+9 pt. Substituting a rule storing 10 pt gave 9 pt with flags `07`
+and at 10 pt with `17` (separator at 128 and 139 pt). Replacing the
+first style's fill with red text (property 70) printed red with flags
+`03` and black with `01` or `02`. See
+[#1362](https://github.com/OpenMaker-Dev/openmaker/issues/1362).
+
+[O] A predefined condition (type 3, kind 106, `Self = 0`) from a
+shipped starter was placed on the field in three more copies. The
+stored text color was gray and the stored fill was changed from white
+to blue for visibility. For the value 0, flags `01` gave black text
+without blue, `03` gray without blue and `07` gray on blue. For the
+value 1, the three page rasters were identical.
+
+[I] When the condition holds, each of these overrides requires bit
+`01` and its own bit, `02` for text color, `04` for fill and `10` for
+point size. The size that takes effect matters for sliding (5.8).
+[U] Other properties, other predefined conditions, size on a predefined
+condition, other components, Browse and Preview, and when Pro evaluates
+the formulas during pagination.
+
 Results for the normal state are cached per object (`BaseStyle::gCacheEnabled`).
 
 ## 7. Themes
