@@ -736,15 +736,29 @@ pub fn related_by_scan<S: CalcSource + ?Sized>(
     cx: &Ctx,
 ) -> Result<Arc<[u64]>, CalcError> {
     let path = schema.path(from, to).ok_or_else(relationship_missing)?;
+    scan_path(source, schema, &path, record, cx)
+}
+
+/// Scan the path chosen by the caller. A write can plan a narrower
+/// set of predicates than the relationship stored in the file.
+pub(crate) fn scan_path<S: CalcSource + ?Sized>(
+    source: &S,
+    schema: &CalcSchema,
+    path: &[Hop],
+    record: u64,
+    cx: &Ctx,
+) -> Result<Arc<[u64]>, CalcError> {
     let mut records = vec![record];
-    for hop in &path {
+    for hop in path {
         records = scan_hop(source, schema, hop, &records, cx)?;
         if records.is_empty() {
             break;
         }
     }
-    if let Some(sort) = path.last().and_then(|hop| hop.sort.as_ref()) {
-        records = super::sort::sort_records(source, schema, to, records, sort, cx)?;
+    if let Some(hop) = path.last() {
+        if let Some(sort) = &hop.sort {
+            records = super::sort::sort_records(source, schema, hop.to, records, sort, cx)?;
+        }
     }
     Ok(records.into())
 }

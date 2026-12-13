@@ -656,6 +656,43 @@ worked with a saved global and zero records in its source table.
 
 ## Calculations over related fields
 
+**A second equality to a global Text field
+([#1425](https://github.com/OpenMaker-Dev/openmaker/issues/1425)).**
+[O] FileMaker Pro 26.1.1 on macOS, four disposable local files.
+The first equality of an unsorted relationship joined ordinary Text
+fields. The second joined an indexed stored Text calculation (the
+contents of another Text field) to a Text field on the related side.
+The two related records held K1 and 316, K2 and 752. An ordinary
+Number field auto-entered that related Number without replacing an
+existing value (`0x00000008`).
+
+The control used an indexed Text field holding Match in both related
+records. In three other copies a fixture writer set the second target
+field to global Text with a constant Match (`0x00010004`) and seeded
+its value with Match, Miss or nothing. A script made seven records
+per file, setting the calculation's input and then the first key.
+The table gives the related Number and the auto-entered value, which
+agreed both after Set Field and after Commit. Both steps returned 0.
+Slashes separate lines joined by carriage returns.
+
+| First key | Calculation input | Indexed control | All three globals |
+| --- | --- | --- | --- |
+| K1 | Match | 316 | 316 |
+| K2 | Match | 752 | 752 |
+| K1 | Miss | empty | 316 |
+| K1 | empty | empty | 316 |
+| K1 | One / Match / Three | 316 | 316 |
+| K2 | Match / Two | 752 | 752 |
+| K3 | Match | empty | empty |
+
+The script read each global's initial value even for K3. The closed
+files retained both predicates and the amounts above. [I] In these
+reads only the first equality selects records when the second target
+is global. A line of the calculated key can match the indexed control.
+[U] Other predicate orders and types, a global as the only target,
+duplicate first keys, an edit to the second key alone, replacement,
+other formulas, sorted relationships and hosted files.
+
 **Stored calculated match fields (#1204).** Claris's
 [relationship help](https://help.claris.com/en/pro-help/content/relationships.html)
 permits calculated match values. A private complete-table static planning

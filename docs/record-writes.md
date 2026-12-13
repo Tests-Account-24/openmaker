@@ -2159,6 +2159,26 @@ run the related field's formula. Native automatic timing for this specific
 case remains inference (auto-entry.md, Calculations over related fields).
 This does not establish arbitrary calculated joins or a complete
 application creation plan.
+
+- **A second equality to a global on the related side.** On the local
+  desktop, a single, unvalidated Number field with auto-entry
+  `0x00000008` can directly read another table's stored Number data
+  field in the same file. For the
+  [measured unsorted join](re/auto-entry.md#calculations-over-related-fields)
+  the first equality alone selects the record. It joins an ordinary
+  Text field without auto-entry to a stored Text data field. The second
+  joins an indexed stored Text calculation (`0x80000000`) to an
+  unvalidated global Text data field (`0x00010004`). All fields have
+  one repetition. The second key can be empty. It does not trigger
+  auto-entry on its own. That trigger choice, edits, imports, other
+  calculations producing the second key and the first match among
+  duplicates are inferred. Only saved values were compared.
+  Hosted and routed writes, Server and Go still refuse this rule.
+  An ordinary relationship scan still compares both keys and can miss
+  the record that supplied the saved Number
+  ([#1438](https://github.com/OpenMaker-Dev/openmaker/issues/1438)). The indexed
+  control still misses matches within a multiline key
+  ([#1437](https://github.com/OpenMaker-Dev/openmaker/issues/1437)).
 - **In a related file** (#1139). For a table of the opened file, the
   related files read by its stored calculations, auto-entered and
   validation calculations, looked-up values and validation value lists
