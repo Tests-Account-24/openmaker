@@ -830,13 +830,24 @@ An ordinary local desktop Date field with options `0x00000088`,
 one repetition and no validation can clamp a future value via
 `If ( Self > Get ( CurrentDate ) ; Get ( CurrentDate ) ; Self )`.
 New Record starts blank in an unsorted or sorted window. The resulting
-Date is visible after scripted Set Field or after leaving the typed
+Date is visible after Set Field, Set Field by Name or leaving the typed
 Browse editor, and clears leave the cell absent on Commit. This covers
 the measured English MDY file format, valid dates and empty input.
 Related or portal writes to this Date field return error 3. FileMaker's
 behavior through a relationship remains unmeasured.
 Sorted-window reorder timing remains outside the Date rule.
 [Native comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1210#issuecomment-7232048701)
+
+With the same field options, the [Date Case with today as a minimum](re/auto-entry.md#date-self-with-today-as-a-minimum)
+fills the field with today at New Record. Set Field, Set Field by Name
+and leaving the Browse field replace an empty or earlier date with
+today. Later dates use the file's date format. A change to another
+field alone leaves an older date in place. The local desktop client
+accepts only the measured formula with a readable English MDY locale,
+slash separators and unpadded month and day. Related and portal writes
+to this field refuse with error 3. Sorted windows are inferred.
+Commit checks the date again, so an edit held across midnight can
+advance to the next day. FileMaker's timing there is unmeasured.
 
 A local table accepts ordinary record writes to its other fields when a
 Container awaits transfer to embedded storage. This covers a

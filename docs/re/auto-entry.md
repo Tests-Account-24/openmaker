@@ -99,6 +99,54 @@ after Commit and position 3 after the script ended and after reopen.
 The measurement does not locate the reorder within that interval.
 [Native comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1210#issuecomment-7232048701)
 
+[O] A Set Field by Name control for [#1467](https://github.com/OpenMaker-Dev/openmaker/issues/1467)
+used this same If in an unsorted local file. New Record and clear left
+the Date empty. Yesterday stayed yesterday. Tomorrow became today before
+Commit and stayed today on disk when assigned two days ahead on a new
+record. All 23 readings returned last error 0.
+
+### Date Self with today as a minimum
+
+[O] For [#1467](https://github.com/OpenMaker-Dev/openmaker/issues/1467)
+OpenMaker generated local English MDY files with a single-repetition
+Date, options `0x00000088`, no validation and this replacing calculation:
+
+```
+Case ( IsEmpty ( Self ) ; Get ( CurrentDate ) ;
+       Self < Get ( CurrentDate ) ; Get ( CurrentDate ) ;
+       Self )
+```
+
+[O] In FileMaker Pro 26.1.1 on macOS, one script used Set Field for
+the record edits and another used Set Field by Name. In unsorted
+windows all 23 readings per file agreed on the Date, record state,
+current date and last error (0). The clock read 12/13/2026.
+
+| Operation | Date immediately afterwards | After Commit |
+|---|---|---|
+| Edit only a note on a row seeded with 2/1/2024 | 2/1/2024 | 2/1/2024 |
+| New Record, then edit the note | 12/13/2026 at both steps | 12/13/2026 |
+| Assign yesterday, then today, committing each | 12/13/2026 each time | 12/13/2026 |
+| Assign tomorrow | 12/14/2026 | 12/14/2026 |
+| Assign the text `02/03/2031` | 2/3/2031 | 2/3/2031 |
+| Clear the Date | 12/13/2026 | 12/13/2026 |
+| New Record, assign two days ahead | 12/15/2026 | 12/15/2026 |
+| New Record, assign three days ago, change layouts | 12/13/2026 | 12/13/2026 |
+
+[O] The layout change took the open state from 1 to 0. The four
+closed Date cells in each file held February 1, 2024, today, two days
+ahead and today, in that order. In a third file, Browse showed
+`12/11/2026`, `02/03/2031` and a blank while typing. Tab changed
+them to `12/13/2026`, `2/3/2031` and `12/13/2026` respectively.
+The last value was still present on disk after close.
+
+[I] Creation and direct assignment use the later of the proposed day
+and today, with today for empty input. Editing only another field
+leaves an older date alone.
+
+[U] Sorted windows, held edits across midnight, invalid input, imports,
+related writes, hosted files and other date formats.
+
 ### Date Self with a same-table Date dependency
 
 In a local English MDY FileMaker Pro 26.1.1 file, the unindexed,
