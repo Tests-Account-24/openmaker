@@ -927,7 +927,8 @@ all be `Self`. It needs one repetition, option word `0x00010088`, no
 validation and a readable English locale with unpadded month/day/year
 dates separated by slashes. Ordinary New Record tests the current
 session value. A scripted assignment tests the proposed value. Empty
-text and `?` give today's local date. Valid dates stay as supplied.
+text and `?` give today's local date. OpenMaker keeps the supplied
+spelling of valid dates.
 Other unparseable script input stops with error 3. Revert keeps the
 session value. OpenMaker leaves the saved global unchanged on close
 ([#1005](https://github.com/OpenMaker-Dev/openmaker/issues/1005)).
@@ -935,9 +936,13 @@ session value. OpenMaker leaves the saved global unchanged on close
 The [local comparison](re/auto-entry.md#a-global-date-defaulting-to-today)
 used Set Field by Name. Plain Set Field, other date spellings, sorted
 windows and restoring today after a typed clear are inferred. Typed
-dates still go through entry validation first. Duplicate and portal
-creation with this rule refuse. Hosted and routed writes and OpenMaker
-Go still refuse record writes to tables with this rule.
+dates still go through entry validation first. Keeping today's default
+after reverting a New Record that started with an empty global is also
+inferred. A row calculation or validation reading this global prevents
+writes because the order is unmeasured. Duplicate and portal creation
+with this rule refuse. Hosted and routed writes, OpenMaker Go and files
+outside the supported locale refuse both record writes to these tables
+and scripted assignments to the measured global.
 
 A local Text or Number calculated auto-enter may read
 `Get ( CurrentTimeUTCMilliseconds )` at New Record, including through a

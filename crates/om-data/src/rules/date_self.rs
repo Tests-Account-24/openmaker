@@ -17,15 +17,13 @@ fn measured_locale(locale: &Locale) -> bool {
 
 /// The global Date rule in auto-entry.md, "A global Date defaulting to
 /// today". All three reads must be the same reference to this field.
-pub(super) fn global_default(schema: &CalcSchema, table: u64, field: &FieldDef) -> bool {
+fn global_rule(schema: &CalcSchema, table: u64, field: &FieldDef) -> bool {
     if field.class != FieldClass::Data
         || field.repetitions != 1
         || !field.global
         || field.value_type != ValueType::Date
         || field.options != 0x0001_0088
         || field.validation_options != 0
-        || schema.locale_unreadable
-        || !measured_locale(&schema.locale)
     {
         return false;
     }
@@ -76,23 +74,39 @@ pub(super) fn global_default(schema: &CalcSchema, table: u64, field: &FieldDef) 
         && matches!(equal.as_slice(), [value, Expr::Text(s)] if value == input && s.style.is_none() && s.value == "?")
 }
 
+pub(super) fn global_default(schema: &CalcSchema, table: u64, field: &FieldDef) -> bool {
+    global_rule(schema, table, field)
+        && !schema.locale_unreadable
+        && measured_locale(&schema.locale)
+}
+
 /// A session assignment for the measured global Date rule. Other rules
 /// continue through the provider's ordinary assignment checks.
 pub fn global_date_assignment(
     schema: &CalcSchema,
     table: u64,
     field: u64,
-    options: Option<&om_hbam::FieldOptions>,
+    local_single: bool,
     proposed: &str,
     today: impl FnOnce() -> Date,
 ) -> Result<Option<String>, DataError> {
-    if !options.is_some_and(|o| o.max_repetitions == 1 && o.options == 0x0001_0088)
-        || !schema
-            .table(table)
-            .and_then(|t| t.fields.get(&field))
-            .is_some_and(|def| global_default(schema, table, def))
-    {
+    let Some(def) = schema
+        .table(table)
+        .and_then(|t| t.fields.get(&field))
+        .filter(|def| global_rule(schema, table, def))
+    else {
         return Ok(None);
+    };
+    // A named read would otherwise fall through to raw assignment while
+    // the equivalent Self formula refuses on an unsupported host.
+    if !local_single || schema.locale_unreadable || !measured_locale(&schema.locale) {
+        return Err(DataError::with_code(
+            super::error::UNAVAILABLE,
+            format!(
+                "Field {}: global Date default requires a supported local file.",
+                def.name
+            ),
+        ));
     }
     let today = today();
     let value = if proposed.is_empty() || proposed == "?" {
@@ -102,7 +116,10 @@ pub fn global_date_assignment(
     } else {
         return Err(DataError::with_code(
             super::error::UNAVAILABLE,
-            "Unsupported input to a global Date default.",
+            format!(
+                "Field {}: unsupported input to a global Date default.",
+                def.name
+            ),
         ));
     };
     Ok(Some(value))

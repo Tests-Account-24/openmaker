@@ -3743,10 +3743,14 @@ fn new_record_and_script_assignment_default_a_global_date() {
         })
     };
     let current = || today(om_provider::local_utc_offset());
+    let before = current();
     let first = provider
         .write_record_with_creation(&new, RecordCreation::NewRecord)
         .unwrap();
-    assert_eq!(dates(&mut provider), [current(); 2]);
+    let after = current();
+    assert!(dates(&mut provider)
+        .iter()
+        .all(|date| [before, after].contains(date)));
     for field in [40, 41] {
         provider.set_global(TABLE, field, 1, "2/28/2024").unwrap();
     }
@@ -3759,9 +3763,13 @@ fn new_record_and_script_assignment_default_a_global_date() {
         dates(&mut provider),
         [Date::from_ymd(2024, 2, 28).unwrap(); 2]
     );
+    let before = current();
     provider.set_global(TABLE, 40, 1, "").unwrap();
     provider.set_global(TABLE, 41, 1, "?").unwrap();
-    assert_eq!(dates(&mut provider), [current(); 2]);
+    let after = current();
+    assert!(dates(&mut provider)
+        .iter()
+        .all(|date| [before, after].contains(date)));
     provider.close();
     let file = om_hbam::HbamFile::open(&path).unwrap();
     for field in [40, 41] {

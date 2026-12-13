@@ -1243,8 +1243,10 @@ global at `[T, 08, F]` held 12/31/2025 and neither record had a Date cell.
 [I] New Record tests the current session value. Assignment tests the
 proposed value. A reference by name in this formula acts like Self.
 
-[U] Other formulas, invalid dates besides `?`, typing, sorted windows,
-duplicate, portal creation, import, other locales and hosted files.
+[U] Reverting a creation that filled a blank global, when dependent
+formulas see that default, other formulas, invalid dates besides `?`,
+typing, sorted windows, duplicate, portal creation, import, other
+locales and hosted files.
 
 ## A stored calculation before the commit
 

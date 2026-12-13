@@ -1244,7 +1244,9 @@ struct PlannedField {
     named_auto_entry: Option<u64>,
     /// How this formula uses the field's proposed value.
     auto_enter_self: AutoEntrySelf,
-    /// This local global's auto-entry reads Self.
+    /// A local global Date with the measured today fallback.
+    global_date: bool,
+    /// This local global's Text auto-entry reads Self.
     global_text_self: GlobalTextSelf,
     /// This local global's auto-entry reads an independent plain global.
     global_text_input: Option<GlobalTextInput>,
@@ -2883,6 +2885,7 @@ impl RecordPlan {
                 expression,
                 named_auto_entry,
                 auto_enter_self,
+                global_date,
                 global_text_self,
                 global_text_input,
                 global_evaluate_input,
@@ -3186,6 +3189,14 @@ impl RecordPlan {
                         }
                         continue;
                     }
+                    // New Record publishes a global default after computing
+                    // the row. Which value a dependent should see is unknown.
+                    if referenced.global_date {
+                        return Err(DataError::with_code(
+                            error::UNAVAILABLE,
+                            format!("Field {}: unsupported global Date dependency.", field.name),
+                        ));
+                    }
                     let unsupported = (global
                         && (calculation
                             || referenced.data_type == DataType::Container
@@ -3343,11 +3354,14 @@ impl RecordPlan {
                     ),
                 ));
             }
-            if field.data_type == DataType::Date {
+            if field.global_date {
                 if !allow_nonempty {
                     return Err(DataError::with_code(
                         error::UNAVAILABLE,
-                        "Global Date auto-entry requires local New Record.",
+                        format!(
+                            "Field {}: global Date auto-entry requires local New Record.",
+                            field.name
+                        ),
                     ));
                 }
                 match existing {
@@ -3357,12 +3371,15 @@ impl RecordPlan {
                     _ => {
                         return Err(DataError::with_code(
                             error::UNAVAILABLE,
-                            "Unsupported existing global Date.",
+                            format!("Field {}: unsupported existing global Date.", field.name),
                         ))
                     }
                 }
                 let now = session.info.now.ok_or_else(|| {
-                    DataError::with_code(error::UNAVAILABLE, "The local date is unavailable.")
+                    DataError::with_code(
+                        error::UNAVAILABLE,
+                        format!("Field {}: the local date is unavailable.", field.name),
+                    )
                 })?;
                 values.insert((id, 1), now.date().format(&self.schema.locale));
             } else if let Some(input) = field.global_evaluate_input {

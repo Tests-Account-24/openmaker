@@ -2188,7 +2188,7 @@ impl NativeProvider {
             &schema,
             table,
             field,
-            options.as_ref().filter(|_| local),
+            local && options.as_ref().is_some_and(|o| o.max_repetitions == 1),
             text,
             || om_data::host::session::today(local_utc_offset()),
         )?;
@@ -2331,7 +2331,7 @@ impl NativeProvider {
                 &schema,
                 table,
                 field,
-                options.as_ref(),
+                options.as_ref().is_some_and(|o| o.max_repetitions == 1),
                 &text,
                 || om_data::host::session::today(local_utc_offset()),
             )?
