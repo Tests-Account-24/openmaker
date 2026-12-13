@@ -154,6 +154,11 @@ impl Variables {
             .map(|((name, rep), value)| (name.as_str(), rep, value))
     }
 
+    /// A snapshot would lose assignments waiting for their inputs.
+    pub fn has_pending_assignments(&self) -> bool {
+        !self.pending.is_empty() || self.execution_pending
+    }
+
     pub(super) fn mark_pending(&mut self, name: &str, repetition: Repetition) {
         self.pending.insert((fold(name), repetition));
     }

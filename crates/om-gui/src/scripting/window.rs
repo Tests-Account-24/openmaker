@@ -145,7 +145,7 @@ pub(crate) struct Uncommitted {
     pub cells: Cells,
     /// Exactly one script step set a field in an otherwise clean edit.
     pub single_field_step: bool,
-    /// Direct Set Field order for the file's local GetField entry rule.
+    /// Assignment order for local GetField and Date entry rules.
     pub assignments: Option<om_data::ScriptAssignments>,
     /// Related records changed, created or deleted through the record.
     pub related: Vec<RelatedDraft>,
@@ -243,6 +243,7 @@ pub(crate) struct NewRecord {
 /// What [`Window::commit`] writes with, as its caller gave it.
 struct CommitWrite<'a> {
     cell_of: &'a dyn Fn(&str) -> Option<u64>,
+    locals: Option<om_data::rules::WriteFileVariables>,
     skip_validation: bool,
     privilege_set: Option<String>,
     record_numbers: &'a BTreeMap<usize, RecordNumber>,
@@ -790,7 +791,7 @@ impl Window {
         &mut self,
         provider: &mut dyn DataProvider,
         cell_of: &dyn Fn(&str) -> Option<u64>,
-        skip_validation: bool,
+        (skip_validation, locals): (bool, Option<om_data::rules::WriteFileVariables>),
         privilege_set: Option<String>,
         record_numbers: &BTreeMap<usize, RecordNumber>,
         transaction: Option<&mut Staged>,
@@ -811,6 +812,7 @@ impl Window {
         let entered = self.state.uncommitted.session && provider.enter_record_session();
         let write = CommitWrite {
             cell_of,
+            locals,
             skip_validation,
             privilege_set,
             record_numbers,
@@ -909,6 +911,7 @@ impl Window {
     ) -> Result<Vec<Committed>, DataError> {
         let CommitWrite {
             cell_of,
+            locals,
             skip_validation,
             privilege_set,
             record_numbers,
@@ -958,22 +961,28 @@ impl Window {
                 .and_then(|draft| draft.version.map(|version| (draft.table, version)))
                 .filter(|(table, version)| provider.retain_related_record(*table, id, *version));
             let single_field_step = open.single_script_field(&cells, &typed);
-            let result = provider.write_record(&ScriptWrite {
-                layout,
-                table: None,
-                record: Some(id),
-                fields: self.state.drafts.clone(),
-                cells,
-                typed,
-                skip_validation,
-                privilege_set: privilege_set.clone(),
-                // A new record keeps the place it was made at: what its
-                // auto-entered Get ( RecordNumber ) was given then (#526).
-                record_number: open.new.then_some(open.record_number).flatten(),
-                prepared: None,
-                single_field_step,
-                assignments: open.assignments.clone(),
-            });
+            let result = provider.write_record_in_scope(
+                &ScriptWrite {
+                    layout,
+                    table: None,
+                    record: Some(id),
+                    fields: self.state.drafts.clone(),
+                    cells,
+                    typed,
+                    skip_validation,
+                    privilege_set: privilege_set.clone(),
+                    // A new record keeps the place it was made at: what its
+                    // auto-entered Get ( RecordNumber ) was given then (#526).
+                    record_number: open.new.then_some(open.record_number).flatten(),
+                    prepared: None,
+                    single_field_step,
+                    assignments: open.assignments.clone(),
+                },
+                RecordCreation::Other,
+                // A new record's first edit can write history at Commit.
+                // Its creation defaults already belong to the held row.
+                locals.filter(|_| transaction.is_none()),
+            );
             if let Some((table, _)) = pinned {
                 provider.release_related_record(table, id);
             }
@@ -1119,7 +1128,12 @@ impl Window {
         skip_validation: bool,
     ) -> Result<(), DataError> {
         Self::require_session(provider)?;
-        provider.commit_record_session(skip_validation)?;
+        let current = self
+            .table
+            .zip(self.state.record.and_then(|id| u64::try_from(id).ok()));
+        if let Some(version) = provider.commit_record_session_for(skip_validation, current)? {
+            self.state.record_version = Some(version);
+        }
         self.state.uncommitted.session = false;
         Ok(())
     }
@@ -1462,6 +1476,7 @@ impl Window {
         values: FieldChanges,
         cells: Cells,
         privilege_set: Option<String>,
+        locals: Option<om_data::rules::WriteFileVariables>,
     ) -> Result<(), DataError> {
         let session = self.open_new_record(provider);
         let record_number = if session
@@ -1478,6 +1493,7 @@ impl Window {
             (values, cells),
             (privilege_set, record_number),
             RecordCreation::NewRecord,
+            locals,
         )?;
         self.adopt_new_record(provider, made)
     }
@@ -1548,6 +1564,7 @@ impl Window {
         (values, cells): (FieldChanges, Cells),
         (privilege_set, record_number): (Option<String>, Option<RecordNumber>),
         creation: RecordCreation,
+        locals: Option<om_data::rules::WriteFileVariables>,
     ) -> Result<NewRecord, DataError> {
         let revert = |provider: &mut dyn DataProvider, session: bool| {
             if session {
@@ -1572,7 +1589,7 @@ impl Window {
             single_field_step: false,
             assignments: None,
         };
-        let (record, saved) = match provider.write_record_with_creation(&write, creation) {
+        let (record, saved) = match provider.write_record_in_scope(&write, creation, locals) {
             Ok(record) => (record, !session && !provider.transaction_open()),
             Err(error) => {
                 revert(provider, session);
@@ -1902,7 +1919,7 @@ mod scroll_tests {
         window.state.record_version = Some(12);
 
         window
-            .new_record(&mut provider, FieldChanges::new(), Cells::new(), None)
+            .new_record(&mut provider, FieldChanges::new(), Cells::new(), None, None)
             .unwrap();
 
         assert!(window.state.record.is_some_and(|id| id != 1));

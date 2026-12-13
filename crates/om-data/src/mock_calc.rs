@@ -185,6 +185,7 @@ pub(crate) fn contact_card(schema: &CalcSchema) -> RenderLayout {
         conditions: vec![ConditionalFormat {
             formula: calc("Self = \"Last1\""),
             condition: CfCondition {
+                flags: 0x05,
                 style: Some(ObjectStyle {
                     local_styles: Some(StyleSet {
                         components: vec![ComponentStyle {
