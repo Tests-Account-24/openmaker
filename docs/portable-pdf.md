@@ -202,9 +202,11 @@ still refuse output. The usual part boundary check still applies.
 
 [FileMaker Pro's PDF](re/layout-model.md#82-styled-merge-values) showed
 an 11 pt Arial caption and a 12 pt Helvetica value in a trailing grand
-summary. Using the caption's rounded ascent for the baseline, substituting
-the bundled fonts and applying the rule to other sizes, empty values,
-Preview and physical printing are inferred.
+summary. Their ascents round to 10 and 9 pt respectively. With the
+bundled Liberation Sans they round to 10 and 11 pt. OpenMaker uses
+the caption's rounded ascent for a merge to keep the measured baseline
+10 pt below the text box top. Applying that choice to other sizes,
+empty values, Preview and physical printing is inferred.
 
 **Two sizes in a literal label.** In a fixed, top-aligned,
 right-aligned label, the first run can override just the point size

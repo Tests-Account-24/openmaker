@@ -759,8 +759,10 @@ fn decorate(object: &LayoutObject, lines: &mut [TextLine]) {
 }
 
 /// Right-align both runs separately, then shift the first by the
-/// advance of the second. FileMaker used different baseline rules for
-/// two literal sizes and a merged value (layout-model.md 6.5, 8.2).
+/// advance of the second. The greater rounded ascent fits both native
+/// examples (layout-model.md 6.5, 8.2). For merges use the caption's
+/// ascent because substituting Liberation Sans for 12 pt Helvetica
+/// would otherwise lower the measured baseline by 1 pt.
 fn prepare_text_pair(
     layout: &Layout,
     object: &LayoutObject,
