@@ -328,6 +328,17 @@ pub trait CalcHost {
         self.related_records(occurrence, record, related)
     }
 
+    /// Include unsaved matches visible to a single-field List in addition
+    /// to the rows already supplied by aggregate_records.
+    fn append_list_drafts(
+        &self,
+        _occurrence: u64,
+        _record: u64,
+        _field: FieldId,
+        _records: &mut Vec<u64>,
+    ) {
+    }
+
     /// A saved Number for Count, Sum, Average, Min or Max over a related
     /// field (script-runtime.md 13.24). A window can have a newer draft
     /// that a direct reference or List already sees. Return `None` to

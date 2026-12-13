@@ -2266,6 +2266,12 @@ lines.
 | Set 7 on row 2 after that commit | 7 | 1 | 10 | 10 | 10 | 10, 7 |
 | Revert row 2 | 10 | 1 | 10 | 10 | 10 | 10 |
 
+[O] On a separate local copy, a [Text field](https://github.com/OpenMaker-Dev/openmaker/issues/1547)
+gave an empty List before Set Field on the first creation row. List then
+gave 101 both before and after commit. With that row saved, Set Field
+on the second creation row gave 101 and 707 on separate lines, again
+both before and after commit.
+
 [O] With [no row selected](https://github.com/OpenMaker-Dev/openmaker/issues/1530),
 the first Set Field also gave 10 directly and in Sum, and Count 1.
 Reading the aggregates before the assignment or omitting those initial
@@ -2288,9 +2294,10 @@ OnObjectSave. The Set Field control did not run that trigger.
 numeric aggregates at field save. Typing and leaving the field should
 give the same result as the insertion.
 
-[U] Typing, trigger reads before OnObjectSave, larger sets, changed
-keys, deletions, other types and aggregates, sorted relationships,
-filtered portals, transactions, hosted files and mobile clients.
+[U] Typing, trigger reads before OnObjectSave, larger sets, two unsaved
+Text rows together, changed keys, deletions, List of other field types,
+other aggregates, sorted relationships, filtered portals, transactions,
+hosted files and mobile clients.
 
 #### Aggregates while editing a saved portal row
 

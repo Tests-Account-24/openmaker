@@ -65,6 +65,7 @@ pub(super) mod opc {
     pub const EVALUATION_ERROR: Opcode = Opcode(0x4a);
     pub const IS_EMPTY: Opcode = Opcode(0x4e);
     pub const IS_VALID: Opcode = Opcode(0x4f);
+    pub const LIST: Opcode = Opcode(0x87);
     pub const EXTEND: Opcode = Opcode(0x88);
     pub const LAST: Opcode = Opcode(0x8a);
     pub const GET_NTH_RECORD: Opcode = Opcode(0x8b);

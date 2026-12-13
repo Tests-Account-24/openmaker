@@ -1349,16 +1349,24 @@ The Number must have one repetition, no auto-entry and an explicit
 value in the draft. Transactions, mobile and hosted files keep their
 existing behavior.
 
-Average, Min, Max and List also read the first draft. Other functions
-that expand a related field use the same rows (inferred). A pending
-deletion of the only saved match can let the first draft count. FileMaker's
-behavior in that case is unmeasured. Field save timing for typing,
+Average, Min and Max also read the first Number draft. With one related
+field as its argument, [List](https://github.com/OpenMaker-Dev/openmaker/issues/1529)
+includes each matching draft after any saved rows, in creation order.
+This includes the first and second [Text values](https://github.com/OpenMaker-Dev/openmaker/issues/1547)
+under the same conditions as Numbers. The first Number appears only
+once. More than two rows, two unsaved Text rows together and List during
+typing are inferred.
+
+Other functions that expand a related field use the same rows as the
+numeric aggregates (inferred). Deleting the only saved match can let
+the first draft count before commit. FileMaker's behavior in that case
+is unmeasured. Field save timing for typing,
 unindexed fields, Set Field by Name and sorted or filtered portals
 are inferred.
 
 After [typing in the same new field](https://github.com/OpenMaker-Dev/openmaker/issues/1535),
-a Set Field assignment can still be missing from the total. [List](https://github.com/OpenMaker-Dev/openmaker/issues/1529)
-still omits a second draft. A [direct read](https://github.com/OpenMaker-Dev/openmaker/issues/1530)
+a Set Field assignment can still be missing from the total or list.
+A [direct read](https://github.com/OpenMaker-Dev/openmaker/issues/1530)
 without a portal row can still miss the new value. [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1533)
 refuses creation with error 3.
 
