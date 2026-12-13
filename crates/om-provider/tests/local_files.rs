@@ -3759,6 +3759,83 @@ fn unsupported_stored_record_position_does_not_reserve_a_serial() {
 }
 
 #[test]
+fn a_new_record_keeps_the_creating_scripts_locals() {
+    use fixture::{LAYOUT, NAME, OCCURRENCE};
+    use om_data::calc::{eval::Variables, Date, Value};
+    use om_data::rules::WriteFileVariables;
+    use om_data::{RecordCreation, ScriptWrite};
+
+    let folder = Folder::new("script-local-auto-entry");
+    let path = folder.file(FILE, PASSWORD, |root| {
+        for (field, name, ty, formula) in
+            [(40, "Captured", 1, "$mark"), (41, "DayInput", 3, "$day")]
+        {
+            fixture::add_field(root, TABLE, field, name, 1, ty, 0, 0x88, 0);
+            fixture::add_formula(
+                root,
+                &fixture::names(),
+                (TABLE, OCCURRENCE),
+                field,
+                5,
+                formula,
+            );
+        }
+    });
+    let mut provider = opened(&path);
+    let new = ScriptWrite {
+        layout: LAYOUT as u32,
+        ..Default::default()
+    };
+    let scope = |mark: &str, month| {
+        let mut locals = Variables::new();
+        locals.set("$mark", 1, Value::text(mark));
+        locals.set(
+            "$day",
+            1,
+            Value::Date(Date::from_ymd(2024, month, 2).unwrap()),
+        );
+        Some(WriteFileVariables::new(locals.into()))
+    };
+    // A missing frame must not silently save empty defaults.
+    provider.begin_record_commit().unwrap();
+    let missing = provider
+        .write_record_with_creation(&new, RecordCreation::NewRecord)
+        .unwrap_err();
+    assert_eq!(missing.code, Some(3));
+    assert!(missing.message.contains("requires a local script"));
+    provider.revert_record_session().unwrap();
+
+    provider.begin_record_commit().unwrap();
+    let first = provider
+        .write_record_in_scope(&new, RecordCreation::NewRecord, scope("initial", 2))
+        .unwrap();
+    provider
+        .write_record_in_scope(
+            &ScriptWrite {
+                record: Some(first.id),
+                cells: [(NAME, Some("Unrelated".into()))].into(),
+                ..new.clone()
+            },
+            RecordCreation::Other,
+            scope("later", 3),
+        )
+        .unwrap();
+    provider.commit_record_session(false).unwrap();
+    provider.close();
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let rows = file.records(TABLE).unwrap();
+    let row = rows.iter().find(|r| r.id == first.id as u64).unwrap();
+    assert_eq!(
+        row.text(40).transpose().unwrap().as_deref(),
+        Some("initial")
+    );
+    assert_eq!(
+        row.text(41).transpose().unwrap().as_deref(),
+        Some("2/2/2024")
+    );
+}
+
+#[test]
 fn local_new_record_auto_enters_a_file_variable_at_creation() {
     use fixture::{LAYOUT, NAME, OCCURRENCE};
     use om_data::calc::{eval::Variables, Value};

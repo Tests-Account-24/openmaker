@@ -2171,6 +2171,7 @@ impl ServerHost {
             sequence: om_data::rules::WriteSequence::Unmeasured,
             assignments: None,
             commit_locals: None,
+            creation_defaults: None,
             file_variables: None,
             other_globals: None,
         }

@@ -1374,9 +1374,9 @@ impl Runtime {
             }) => (*file, vars),
             _ => (file, &self.level0),
         };
-        host.record_step_scope(Some((owner, locals)));
+        host.record_step_scope(Some((owner, locals)), step.id() == 7);
         let exec = self.execute(host, step);
-        host.record_step_scope(None);
+        host.record_step_scope(None, false);
         if let Some(variables) = self.globals.get(&file) {
             host.file_variables_changed(file, variables);
         }

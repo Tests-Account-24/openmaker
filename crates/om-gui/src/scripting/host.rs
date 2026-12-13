@@ -216,7 +216,7 @@ pub(crate) struct WorkerHost<'a> {
     /// host performs a step itself ([`Self::lend`]): the rows of the report
     /// it prints read them (#596).
     lent: Option<(Variables, Variables)>,
-    /// The step which may commit this window's open record.
+    /// The step which may create or commit a record in this window.
     commit_scope: Option<(FileId, om_data::rules::WriteFileVariables)>,
     /// Reuse a snapshot while a script runs steps without assigning locals.
     /// Only commit_scope makes it available to the current step.
@@ -1466,9 +1466,19 @@ impl<'a> WorkerHost<'a> {
                     self.create_duplicate()?;
                 } else {
                     let set = self.current_set_name();
+                    let locals = self
+                        .commit_scope
+                        .as_ref()
+                        .and_then(|(file, vars)| (*file == self.s.file.id).then(|| vars.clone()));
                     let (window, provider) = self.wp();
                     window
-                        .new_record(provider, FieldChanges::new(), Default::default(), set)
+                        .new_record(
+                            provider,
+                            FieldChanges::new(),
+                            Default::default(),
+                            set,
+                            locals,
+                        )
                         .map_err(data_error)?;
                 }
                 self.s.file.cache.borrow_mut().records.clear();
@@ -2117,6 +2127,7 @@ impl<'a> WorkerHost<'a> {
                 (values, cells),
                 (privilege_set, record_number),
                 om_data::RecordCreation::Other,
+                None,
             )
         };
         let made = match made {
@@ -4302,11 +4313,11 @@ impl ScriptHost for WorkerHost<'_> {
         lost || self.s.abort.swap(false, Ordering::SeqCst) || self.s.interrupted || self.s.halt
     }
 
-    fn record_step_scope(&mut self, frame: Option<(FileId, &Variables)>) {
+    fn record_step_scope(&mut self, frame: Option<(FileId, &Variables)>, new_record: bool) {
         self.commit_scope = frame.and_then(|(file, locals)| {
             if file != self.s.file.id
                 || self.s.file.context.local.is_none()
-                || !self.s.file.window.is_modified()
+                || (!new_record && !self.s.file.window.is_modified())
             {
                 self.last_locals = None;
                 return None;

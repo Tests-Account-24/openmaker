@@ -955,7 +955,13 @@ impl NativeProvider {
         let mut context = self.write_context(plan, origin.layout, origin.set)?;
         context.record_number = origin.record_number;
         context.assignments = origin.assignments;
-        context.commit_locals = origin.commit_locals;
+        if origin.creation == RecordCreation::NewRecord {
+            if let Some(scope) = &origin.commit_locals {
+                context.creation_defaults = plan.creation_defaults(scope)?;
+            }
+        } else {
+            context.commit_locals = origin.commit_locals;
+        }
         if origin.single_field_step && context.sequence == WriteSequence::Local {
             context.sequence = WriteSequence::SingleLocalFieldStep;
         }
@@ -2707,6 +2713,7 @@ pub(crate) struct Origin {
     pub single_field_step: bool,
     /// Ordered Set Field assignments from an ordinary local record draft.
     pub assignments: Option<om_data::ScriptAssignments>,
+    /// The local script step creating or committing this record.
     pub commit_locals: Option<om_data::rules::WriteFileVariables>,
 }
 
