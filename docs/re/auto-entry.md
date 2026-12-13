@@ -686,12 +686,31 @@ Slashes separate lines joined by carriage returns.
 | K3 | Match | empty | empty |
 
 The script read each global's initial value even for K3. The closed
-files retained both predicates and the amounts above. [I] In these
-reads only the first equality selects records when the second target
-is global. A line of the calculated key can match the indexed control.
-[U] Other predicate orders and types, a global as the only target,
-duplicate first keys, an edit to the second key alone, replacement,
-other formulas, sorted relationships and hosted files.
+files retained both predicates and the amounts above.
+
+[O] Two further files varied the first key and kept the calculation
+input at Match. One used the indexed control, the other the global
+holding Match. K1 was created before K2. In both files the related
+Number and the auto-entered Number agreed after Set Field and after
+Commit, both steps returned 0 and the closed file held the same amounts.
+Here `¶` denotes a carriage return.
+
+| First key | Number in both files |
+| --- | --- |
+| `K1¶K2` or `K2¶K1` | 316 |
+| `K3¶K2` | 752 |
+| `¶K1` | 316 |
+| `K2¶` or `K2¶¶K2` | 752 |
+| `K3¶K4` | empty |
+
+[I] In these reads only the first equality selects records when the
+second target is global. Either local Text key can match by a line
+when its equality applies. The first related record in creation order
+wins even if its key comes later in the list.
+[U] Other separators, multiline targets, duplicate first keys on the
+related side, other predicate orders and types, a global as the only
+target, an edit to the second key alone, replacement, other formulas,
+sorted relationships and hosted files.
 
 **Stored calculated match fields (#1204).** Claris's
 [relationship help](https://help.claris.com/en/pro-help/content/relationships.html)

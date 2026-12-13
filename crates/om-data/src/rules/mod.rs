@@ -3915,6 +3915,17 @@ impl RecordPlan {
                     .map(|m| row.get(m).cloned().unwrap_or_default())
                     .collect(),
             };
+            // Pro matches individual lines of the first key. Both the
+            // index lookup and the rescan still compare the whole key.
+            if self.first_key_only.contains(&(context, occurrence))
+                && keys.iter().any(|key| key.contains(['\r', '\n']))
+            {
+                return Err(DataError::with_code(
+                    error::UNAVAILABLE,
+                    "The first match field for a related Number contains a line break. \
+                     OpenMaker cannot match its lines separately. No values were changed.",
+                ));
+            }
             let own = self
                 .schema
                 .table_of(occurrence)
@@ -8480,8 +8491,8 @@ fn related_hop(
     } else {
         None
     };
-    // Check every reader against the original relationship before
-    // using the shorter path in this plan.
+    // Each formula reaches this check with the full path. A second
+    // reader outside this case still fails the global check below.
     let first_key_only = direct_number
         && schema.table_of(context).is_some_and(|t| t.id != to.table)
         && schema.table_context(to.table).is_none()
@@ -12201,7 +12212,7 @@ mod tests {
             om_formula::polish::encode(&Expr::Field(om_formula::Field::new(0xd0_0003, 3, true)));
         let tokens = reference(2);
         let mut tree = KeyTree::default();
-        for (id, code) in [(&[3][..], &tokens), (&[4][..], &price)] {
+        for (id, code) in [(&[3][..], &tokens), (&[4][..], &price), (&[5][..], &price)] {
             for (key, value) in [(&[4][..], CONTEXT), (&[6][..], code.as_slice())] {
                 let path = [&[0x80, 2][..], &[3], &[5], id, &[5], key].map(KeySegment);
                 tree.insert(&path, om_hbam::slot::ChunkKind::Leaf, Some(value))
@@ -12222,22 +12233,42 @@ mod tests {
             let plan = |local| RecordPlan::from_desktop_file_schema(&table, &tree, &file, local);
             assert_eq!(plan(false).is_err(), global);
             let plan = plan(true).unwrap();
-            let create = |key: &str| {
+            let create = |key: &str| -> Result<Option<String>, DataError> {
                 let mut env = environment();
                 let old = BTreeMap::new();
                 let changes = BTreeMap::from([(1, Some(key.to_owned()))]);
-                env.lookups = plan
-                    .read_lookups(WriteMode::Create, &old, &changes, Entry::default(), &source)
-                    .unwrap();
-                decoded(
-                    &plan
-                        .prepare(WriteMode::Create, &old, &changes, &env)
-                        .unwrap(),
+                env.lookups = plan.read_lookups(
+                    WriteMode::Create,
+                    &old,
+                    &changes,
+                    Entry::default(),
+                    &source,
+                )?;
+                Ok(decoded(
+                    &plan.prepare(WriteMode::Create, &old, &changes, &env)?,
                     4,
-                )
+                ))
             };
-            assert_eq!(create("K1").as_deref(), global.then_some("316"));
-            assert_eq!(create("K3"), None);
+            assert_eq!(create("K1").unwrap().as_deref(), global.then_some("316"));
+            assert_eq!(create("K3").unwrap(), None);
+            if global {
+                for key in ["K2\rK1", "\rK1", "K1\r"] {
+                    assert_eq!(create(key).unwrap_err().code, Some(error::UNAVAILABLE));
+                }
+            }
+
+            // A replacing reader of the same Price must qualify separately.
+            let mut two = table.clone();
+            two.fields
+                .push(field(5, FieldKind::Normal, DataType::Number, 0, 0x88, 0));
+            let both = RecordPlan::from_desktop_file_schema(&two, &tree, &file, true);
+            if global {
+                assert!(both.err().is_some_and(|e| e.message.starts_with(
+                    "Field Field5: calculations over related fields need match fields"
+                )));
+            } else {
+                both.unwrap();
+            }
         }
     }
 

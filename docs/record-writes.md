@@ -2168,8 +2168,14 @@ application creation plan.
   the first equality alone selects the record. It joins an ordinary
   Text field without auto-entry to a stored Text data field. The second
   joins an indexed stored Text calculation (`0x80000000`) to an
-  unvalidated global Text data field (`0x00010004`). All fields have
-  one repetition. The second key can be empty. It does not trigger
+  unvalidated global Text data field that auto-enters a constant
+  (`0x00010004`). These three option words must match exactly. A plain
+  global or extra index or bookkeeping bits on those fields still
+  prevent planning the write. All fields have one repetition.
+  A carriage return or line feed in the first key stops this read
+  with error 3, even at the start or end. FileMaker matched individual
+  lines. Multiline values on the related side have not been compared.
+  The second key can be empty or span lines. It does not trigger
   auto-entry on its own. That trigger choice, edits, imports, other
   calculations producing the second key and the first match among
   duplicates are inferred. Only saved values were compared.
