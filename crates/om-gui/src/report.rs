@@ -2985,27 +2985,43 @@ fn printed_flags(kind: ObjectKind) -> u64 {
         | sliding::LEFT
         | specific
 }
-/// Vertical alignment bits backed by the text style.
+
+/// Vertical flags that can leave placement to the text style.
 fn alignment_flags(layout: &Layout, object: &LayoutObject) -> u64 {
-    let kind = object.kind();
-    // layout-model.md 5.2.1: a vertical flag and property 611 can conflict.
-    // Use the existing text placement only when both say the same thing.
     const CENTER: u64 = 0x0100_0000;
     const BOTTOM: u64 = 0x0200_0000;
     let vertical = object.flags & (CENTER | BOTTOM);
-    let agrees = |conditions: &[usize]| {
-        crate::document::text_style(layout, object, conditions, 1).vertical_align
-            == Some((vertical >> 24) as i32)
-    };
-    if matches!(kind, ObjectKind::Text | ObjectKind::Field)
-        && matches!(vertical, CENTER | BOTTOM)
-        && agrees(&[])
-        && (0..object.calcs.conditions.len()).all(|i| agrees(&[i]))
-    {
-        vertical
-    } else {
-        0
+    if !matches!(vertical, CENTER | BOTTOM) {
+        return 0;
     }
+    // In a label or edit box Pro uses property 611, defaulting to top
+    // even with a center or bottom flag (layout-model.md 5.2.1).
+    let alignment = |conditions: &[usize]| {
+        crate::document::text_style(layout, object, conditions, 1).vertical_align
+    };
+    let normal = alignment(&[]);
+    match object.kind() {
+        ObjectKind::Text => {}
+        ObjectKind::Field
+            if object
+                .field_obj
+                .as_ref()
+                .is_some_and(|f| f.display_type == 0) => {}
+        ObjectKind::Field if normal == Some((vertical >> 24) as i32) => {}
+        _ => return 0,
+    }
+    // A malformed property is not a missing style. A conditional
+    // change of alignment has not been measured either.
+    if !matches!(normal, None | Some(0..=2))
+        || (normal.is_none()
+            && [1, 3]
+                .iter()
+                .any(|&c| layout.object_property(object, c, 1, 611).is_some()))
+        || (0..object.calcs.conditions.len()).any(|i| alignment(&[i]) != normal)
+    {
+        return 0;
+    }
+    vertical
 }
 
 /// Tolerance, in points, for touching edges of sliding objects.
