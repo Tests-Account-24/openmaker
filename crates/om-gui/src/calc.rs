@@ -3418,7 +3418,10 @@ impl<'a> Evaluator<'a> {
         if state.visibility != Visibility::Shown || cell.calcs.conditions.is_empty() {
             return Some(state);
         }
-        let spec = cell.field_spec()?;
+        // An unbound object has no per-cell data to wait for.
+        let Some(spec) = cell.field_spec() else {
+            return Some(state);
+        };
         let key = (
             (self.layout, cell.id, record, portal),
             spec.repetition.max(1),
@@ -3550,7 +3553,7 @@ impl<'a> Evaluator<'a> {
                 let (holds, reads) = self.with_host_reads(|host| {
                     host.layout_object.clone_from(&uuid);
                     host.self_reads = self_reads;
-                    layout::holds(host, hide, &context)
+                    layout::holds(host, hide, &layout::condition_context(object, &context))
                 })?;
                 session |= reads.session;
                 if reads.unknown {
@@ -4958,7 +4961,11 @@ mod tests {
             }),
             ..Default::default()
         };
-        grid.calcs.hide = Some(formula(&schema, r#"Items::Amount = 0 or Self = "Oak""#));
+        grid.calcs.hide = Some(formula(
+            &schema,
+            r#"Items::Amount = 0 or Self = "Oak" or Items::Label = "Alder"
+               or Get ( CalculationRepetitionNumber ) <> 2"#,
+        ));
         grid.calcs.conditions.push(om_layout::ConditionalFormat {
             formula: Some(formula(
                 &schema,
@@ -4995,6 +5002,20 @@ mod tests {
         assert_eq!(cell(10).conditions, [0]);
         assert!(first().conditions.is_empty());
         assert!(calcs.wanted.borrow().is_empty());
+
+        // An unbound field has no cell to fetch. A portal click must
+        // not wait for a visibility decision that has already been made.
+        let mut unbound = grid.clone();
+        unbound.id = 9;
+        unbound.calcs.hide.clone_from(&object.calcs.hide);
+        unbound.field_obj.as_mut().unwrap().field_spec = None;
+        assert_eq!(
+            evaluator
+                .cell_state(&unbound, &unbound, 1, row(10))
+                .unwrap()
+                .visibility,
+            Visibility::Shown
+        );
 
         // A reload keeps each cell's own format until the changed row arrives.
         calcs.forget_results();

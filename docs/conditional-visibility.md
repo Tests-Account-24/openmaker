@@ -59,19 +59,28 @@ no record, the way scripts do (script-runtime.md 13.21): fields read empty,
 globals their values, and `Get` answers normally. While a record of a non-empty
 found set is still being fetched, an object with a hide condition is withheld.
 
-An object's `Self` is its content. For a repeating field, the hide
-condition sees the first displayed repetition. If it holds, the whole
-field disappears. OpenMaker uses that value for the object's tooltip
-and placeholder too.
-Each cell evaluates its own conditional formats. Both `Self` and an
-unindexed reference to the field read that cell's value. If the visible
-range starts at 2, `Get ( CalculationRepetitionNumber )` returns 5 in
-the fourth cell. Ordinary field references keep their values across
-the row, even in blank cells. FileMaker Pro showed this in Browse on
-horizontal rows ([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)).
-Vertical stacks, portal rows, tooltips, placeholders and references to
-other repeating fields are inferred. Targeted Refresh Object for a grid
-of repetitions remains unsupported ([limits](scripting.md#desktop-targeted-refresh-c38)).
+An object's `Self` is its content. In Browse, a repeating field has
+one hide condition for the whole field. Its `Self` and an unsubscripted
+reference to the field read the first displayed repetition. If the range
+starts at 2, `Get ( CalculationRepetitionNumber )` returns 2 for hiding.
+
+Each cell evaluates its own conditional formats. In the fourth cell of
+that range, the repetition number is 5, and both `Self` and the field
+reference read repetition 5. A single cell bound to 5 also uses 5. A
+non-repeating field uses 1. Ordinary references keep their values across
+the row, even in blank cells. FileMaker Pro showed these results on
+horizontal rows and individual fields ([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)).
+
+Vertical stacks, portal rows, references to other repeating fields and
+the repetition number for hiding a single cell are inferred.
+Tooltips and placeholders use the first displayed value for `Self`,
+but keep the ordinary object context, with repetition number 0 and
+unsubscripted references reading repetition 1. Those choices and the
+repetition number 0 for non-field objects are unverified. Targeted
+Refresh Object supports separate objects displaying one repetition each
+([limits](scripting.md#desktop-targeted-refresh-c38)). The
+[`isObjectHidden` attribute](https://github.com/OpenMaker-Dev/openmaker/issues/1389)
+can use the caller's repetition and disagree with Browse.
 
 OpenMaker reads the content only when a formula may evaluate `Self`
 directly, in any branch, through a custom function or with `Evaluate`.

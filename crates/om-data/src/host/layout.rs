@@ -8,6 +8,7 @@
 //! a portal (`Context::portal`). `Self` is the object's content: a field
 //! object's value, a text or button object's text.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use om_calc::eval::{display, evaluate_formula, evaluate_text, CalcHost, Context, Evaluation};
@@ -66,7 +67,7 @@ pub fn object_state(
 ) -> ObjectState {
     let context = context.clone().with_self(self_value);
     if let Some(hide) = &object.calcs.hide {
-        if holds(host, hide, &context) {
+        if holds(host, hide, &condition_context(object, &context)) {
             return ObjectState {
                 hidden: true,
                 ..ObjectState::default()
@@ -107,9 +108,22 @@ pub fn display_state(
 /// unmeasured; icons are a few kilobytes.
 pub const MAX_ICON_SVG: usize = 64 << 10;
 
-/// A displayed field formats each cell at its own repetition. Ordinary
+/// Browse tests visibility on the original field (the first displayed
+/// repetition) and formats each cell on its own binding. Ordinary field
 /// references keep their value across the row (layout-model.md 5.4).
-/// Keep the object's context for its tooltip, placeholder and visibility.
+pub fn condition_context<'a>(object: &LayoutObject, context: &'a Context) -> Cow<'a, Context> {
+    let Some(spec) = object.field_spec() else {
+        return Cow::Borrowed(context);
+    };
+    let mut cell = context
+        .clone()
+        .with_repetition(spec.repetition.max(1) as u32);
+    cell.extend_fields = true;
+    Cow::Owned(cell)
+}
+
+/// Evaluate only the cell's formats. Tooltips and placeholders keep
+/// the object's original context.
 pub fn display_conditions(
     host: &mut dyn CalcHost,
     object: &LayoutObject,
@@ -118,14 +132,7 @@ pub fn display_conditions(
     if object.calcs.conditions.is_empty() {
         return Vec::new();
     }
-    if let Some(spec) = object.field_spec() {
-        let mut cell = context
-            .clone()
-            .with_repetition(spec.repetition.max(1) as u32);
-        cell.extend_fields = true;
-        return conditions(host, object, &cell);
-    }
-    conditions(host, object, context)
+    conditions(host, object, &condition_context(object, context))
 }
 
 /// The conditional formats of `object` whose condition holds on the record

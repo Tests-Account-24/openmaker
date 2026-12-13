@@ -1093,18 +1093,30 @@ second at 2. Only repetition 5 contained the test word.
   2 filled none of the second.
 - With just repetition 5 visible in both rows, testing the repetition
   number for 5 filled the first field and testing for 0 left the second
-  unfilled.
+  unfilled. In another copy, naming the field without a subscript matched
+  the word in repetition 5 and did not match the first stored word.
+  For a non-repeating global Number, testing the repetition number for
+  1 filled the field and testing for 0 left it unfilled.
 - In a separate pair of copies, a constant true hide condition hid
   the whole first field. Testing `Self` for the word in repetition 5
   left all seven cells visible. On the row starting at 2, testing
   `Self` for the first stored value left the row visible and testing
   for the second hid the whole row.
+- With both rows starting at 2, hide conditions comparing
+  `Get ( CalculationRepetitionNumber )` with 0 and 2 respectively left
+  the first row visible and hid the second. The same happened when an
+  unsubscripted field reference was compared with the first and second
+  words respectively, and when the ordinary global Number holding 1
+  was compared with 2 and 1 respectively. Save Records as PDF on
+  those three copies also showed only the first row. The six populated
+  words had the same positions in all three PDFs.
 
-[I] A hide condition reads the first displayed value once for the
-field. Browse evaluates a field's conditional formats in each visible
+[I] A hide condition uses the first displayed repetition for the
+whole field. Browse evaluates a field's conditional formats in each visible
 repetition. A non-repeating reference keeps its value throughout the
 row. [U] Vertical stacks, portal rows, references to other repeating
-fields and the timing of reevaluation during edits.
+fields, hiding a single cell, repetition numbers and field references in
+tooltips and placeholders, and the timing of reevaluation during edits.
 
 #### 5.4.1 `FieldLayoutObject.flags` bits
 
