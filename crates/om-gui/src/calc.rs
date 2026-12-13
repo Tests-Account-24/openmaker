@@ -2880,7 +2880,7 @@ impl<'a> Evaluator<'a> {
         let (result, reads) = self
             .report_eval(context.page as u64)
             .with_host_reads(|host| {
-                visibility::hidden(host, object, self.occurrence, record, context.group)
+                visibility::hidden(host, object, self.occurrence, record, context)
             })
             .ok_or_else(|| ReportError {
                 code: -1,

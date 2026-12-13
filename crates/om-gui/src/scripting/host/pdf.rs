@@ -765,7 +765,7 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
         use report::visibility;
         let record = self.host.report_at(self.found, self.selected, context);
         self.checked_calculation(visibility::unresolved, |host| {
-            visibility::hidden(host, object, self.occurrence, record, context.group)
+            visibility::hidden(host, object, self.occurrence, record, context)
         })
     }
 
