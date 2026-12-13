@@ -4255,11 +4255,7 @@ fn paint_portal_web_viewers(
                 .filter_map(|id| state.layout_cache.object(layout, *id))
                 .filter(|o| matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel))
                 .collect();
-            let active = state
-                .panels
-                .get(&(layout.id, object.id))
-                .copied()
-                .unwrap_or_else(|| default_panel(object, &panels));
+            let active = selected_panel(state, layout, object, &panels);
             let panel_ids: Vec<u64> = panels.iter().map(|p| p.id).collect();
             children.retain(|id| !panel_ids.contains(id) || *id == active);
         }
@@ -5329,16 +5325,10 @@ fn paint_object_repetition(
                 .filter_map(|id| state.layout_cache.object(layout, *id))
                 .filter(|o| matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel))
                 .collect();
-            let selected = state
-                .panels
-                .entry((layout.id, object.id))
-                .or_insert_with(|| default_panel(object, &panels));
-            if !panels.iter().any(|p| p.id == *selected) {
-                *selected = default_panel(object, &panels);
-            }
-            // Paint only the active panel. Hidden panels contain overlapping
-            // field objects and must never bleed into the selected panel.
-            let active = *selected;
+            // Drawing a default is not a change of selection. Inserting
+            // it in the map would expire session calculations on first paint.
+            let active = selected_panel(state, layout, object, &panels);
+            let mut selected = active;
             let clip = ui.clip_rect();
             let contents = if !finding && object.kind() == ObjectKind::SlideControl {
                 slide::paint_contents(ui, layout, object, rect)
@@ -5374,10 +5364,6 @@ fn paint_object_repetition(
                 ui.set_clip_rect(clip);
             }
             if object.kind() == ObjectKind::TabControl {
-                let selected = state
-                    .panels
-                    .get_mut(&(layout.id, object.id))
-                    .expect("selected panel");
                 let focus_record = session
                     .current_record()
                     .filter(|_| !finding && portal.is_none() && record_index == session.current)
@@ -5390,17 +5376,13 @@ fn paint_object_repetition(
                     object,
                     &panels,
                     (rect, keyboard),
-                    selected,
+                    &mut selected,
                 );
                 if let Some((record, widget)) = focus_record.zip(widget) {
                     let target = (layout.id, record, object.id);
                     state.note_tab_stop(object.tab_order, target, widget, false);
                 }
             } else if !finding && object.shows_slide_dots() {
-                let selected = state
-                    .panels
-                    .get_mut(&(layout.id, object.id))
-                    .expect("selected panel");
                 slide::navigation(
                     ui,
                     layout,
@@ -5408,8 +5390,11 @@ fn paint_object_repetition(
                     &panels,
                     rect,
                     ui.scope_id().with((record_index, portal)),
-                    selected,
+                    &mut selected,
                 );
+            }
+            if selected != active {
+                state.panels.insert((layout.id, object.id), selected);
             }
             return;
         }
@@ -8937,15 +8922,18 @@ fn svg_root_content_offset(svg: &str) -> Option<usize> {
     }
 }
 
-fn default_panel(object: &LayoutObject, panels: &[&LayoutObject]) -> u64 {
-    let tab = object.tab.as_ref();
-    [
-        tab.map_or(0, |t| t.default_panel_key),
-        tab.map_or(0, |t| t.current_panel_key),
-    ]
-    .into_iter()
-    .find(|key| panels.iter().any(|p| p.id == *key))
-    .unwrap_or_else(|| panels.first().map_or(0, |p| p.id))
+fn selected_panel(
+    state: &DocumentState,
+    layout: &Layout,
+    control: &LayoutObject,
+    panels: &[&LayoutObject],
+) -> u64 {
+    om_data::host::layout_objects::window_panel(
+        control,
+        state.panels.get(&(layout.id, control.id)).copied(),
+        panels.iter().map(|p| p.id),
+    )
+    .unwrap_or(0)
 }
 
 fn tab_headers(

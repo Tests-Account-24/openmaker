@@ -2503,29 +2503,15 @@ fn walk_report_objects<'a>(
     Ok(objects)
 }
 
-/// The panel a tab control prints: the one its window shows (`chosen`),
-/// as FileMaker prints the front tab; else its default panel, else its
-/// current one, else its first, as Browse first shows it
-/// (`document::default_panel`).
+/// Print the same panel that Browse shows, even before the first paint.
 fn front_panel(layout: &Layout, control: &LayoutObject, chosen: Option<u64>) -> Option<u64> {
-    let panels: Vec<u64> = (control.children.iter())
-        .filter(|id| {
-            layout
-                .objects
-                .get(**id)
-                .is_some_and(|o| o.kind() == ObjectKind::TabPanel && o.parent == Some(control.id))
-        })
-        .copied()
-        .collect();
-    let tab = control.tab.as_ref();
-    [
-        chosen.unwrap_or(0),
-        tab.map_or(0, |t| t.default_panel_key),
-        tab.map_or(0, |t| t.current_panel_key),
-    ]
-    .into_iter()
-    .find(|key| panels.contains(key))
-    .or_else(|| panels.first().copied())
+    let panels = control.children.iter().copied().filter(|id| {
+        layout
+            .objects
+            .get(*id)
+            .is_some_and(|o| o.kind() == ObjectKind::TabPanel && o.parent == Some(control.id))
+    });
+    om_data::host::layout_objects::window_panel(control, chosen, panels)
 }
 
 /// Tab control `control`'s tabs at `rect` (its page bounds), as Browse

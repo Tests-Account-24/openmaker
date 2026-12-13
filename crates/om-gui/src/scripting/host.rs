@@ -2912,6 +2912,8 @@ impl<'a> WorkerHost<'a> {
                 info
             }),
             layout_name: layout.map(|(_, l)| l.name.clone()).unwrap_or_default(),
+            window_layout_id: state.layout,
+            front_panels: crate::calc::front_panels(&state.panels, state.layout),
             layout_number: layout.map(|(i, _)| if layout_shown { i as u64 + 1 } else { 0 }),
             layout_count: Some(layouts.len() as u64),
             layout_access_here,
@@ -3781,6 +3783,43 @@ impl CalcHost for WorkerHost<'_> {
             }
         }
         Ok(records)
+    }
+
+    fn aggregate_records(
+        &mut self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+        variables: Option<(&Variables, &Variables)>,
+    ) -> Result<Vec<u64>, CalcError> {
+        if self.s.file.context.local.is_some()
+            && record != NO_RECORD
+            && !is_begun(record)
+            && self.s.file.transaction.is_none()
+            && self.s.file.window.state.drafts.is_empty()
+            && self.s.file.window.state.uncommitted.is_empty()
+        {
+            if let Some(key) = self.schema().and_then(|schema| {
+                om_data::host::WindowMatch::for_aggregate(schema, occurrence, related, field)
+            }) {
+                let info = self.session_info();
+                let vars = variables
+                    // As in variables(), only report calculations use
+                    // the script's lent scopes outside the evaluator.
+                    .or_else(|| {
+                        self.lent
+                            .as_ref()
+                            .filter(|_| self.report_record.is_some())
+                            .map(|(l, g)| (l, g))
+                    })
+                    .unwrap_or((&self.s.file.variables, &self.s.file.variables));
+                return self
+                    .file(|file| key.records(file, record, &info, vars))
+                    .unwrap_or_else(|| Err(om_data::host::relationship_missing()));
+            }
+        }
+        self.related_records(occurrence, record, related)
     }
 
     fn related_record(

@@ -1539,6 +1539,21 @@ impl crate::report::ReportContent for Measure<'_, '_> {
     }
 }
 
+/// Only the current layout's controls can answer a panel query. Object
+/// identifiers can repeat on another layout in the same window.
+pub(crate) fn front_panels(
+    panels: &BTreeMap<(u64, u64), u64>,
+    layout: Option<u32>,
+) -> BTreeMap<u64, u64> {
+    let Some(id) = layout.map(u64::from) else {
+        return BTreeMap::new();
+    };
+    panels
+        .range((id, 0)..=(id, u64::MAX))
+        .map(|((_, control), panel)| (*control, *panel))
+        .collect()
+}
+
 /// What the window tells `Get`: the file, account, layout, mode and found
 /// set.
 pub(crate) fn session_info(
@@ -1581,6 +1596,7 @@ pub(crate) fn session_info(
         },
         window_mode: mode,
         layout_name: session.layout_name().unwrap_or_default().to_owned(),
+        window_layout_id: session.layout,
         layout_number,
         layout_count: Some(session.layouts.len() as u64),
         // The account's set on this layout and its current record
@@ -2119,6 +2135,7 @@ impl<'a> Evaluator<'a> {
             &mut locals,
             &mut globals,
         );
+        host.window_match_keys = !self.hosted && overlays.is_empty() && self.unformed.is_empty();
         let result = f(&mut host);
         let mut reads = host.read_provenance();
         let missing = source.missing();
