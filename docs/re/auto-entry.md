@@ -641,8 +641,9 @@ at Commit using the latest history and the variable then in scope.
 The helper itself decides whether to log a change. [U] Other ways of
 assigning the history, a snapshot with several styles, which timestamp
 the helper gets at assignment, a variable changed within Set Field's
-own calculation, a later edit to a tracked input and a different script
-committing the change.
+own calculation, a one-step button with or without a paused script,
+a later edit to a tracked input and a different script committing the
+change.
 
 ### Number history on a new record
 

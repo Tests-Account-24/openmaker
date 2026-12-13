@@ -1398,9 +1398,12 @@ OpenMaker checks the old cell's format before replacing it, even if
 only the formatting changed. The supplied and draft text must each fit
 65,535 UTF-8 bytes. The saved value also has the usual encoded size
 limit. The trials used italic text. Plain colored text and replacement
-of an absent cell are inferred. Set Field refuses a second styled
-assignment or an unsupported style with error 3. The earlier draft
-remains available to commit. Commit refuses a plain text replacement,
+of an absent cell are inferred. So is applying the rule to a one-step
+Set Field button with level-zero variables or a paused script's locals.
+
+A styled Set Field returns error 3 if the draft already contains any
+history field or its timestamp, or if the style is unsupported. The
+earlier draft stays in place. Commit refuses a plain text replacement,
 a different tracked Number, mixed typing and scripted replacement or
 a new entry with a different style. Earlier records the script already
 committed remain saved
@@ -1408,8 +1411,8 @@ committed remain saved
 
 Error 3 also stops a direct change to the timestamp, a script commit
 without the local scope, imports, sorted creation, Duplicate Record
-and creation from a preview or
-with supplied values. The exception does not cover related writes,
+and creation from a preview or with supplied values. The exception
+does not cover related writes,
 explicit script transactions, hosted or routed writes, or OpenMaker Go.
 In FileMaker Pro a timestamp can trigger a helper both at New Record
 and at Commit after an edit ([native timing](re/auto-entry.md#a-modification-timestamp-and-a-recursive-getfield-helper)).

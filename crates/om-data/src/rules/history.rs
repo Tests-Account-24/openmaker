@@ -391,9 +391,14 @@ impl RecordPlan {
             return Err(unsupported());
         };
         let prior = text.as_str();
+        // The draft keeps one styled assignment for the whole record.
+        // A second history must not displace it before Commit.
         if prior.len() > 65_535
-            || changes.contains_key(&field)
-            || changes.contains_key(&history.stamp)
+            || self.fields.iter().any(|(id, f)| {
+                f.history
+                    .as_ref()
+                    .is_some_and(|h| changes.contains_key(id) || changes.contains_key(&h.stamp))
+            })
         {
             return Err(unsupported());
         }
