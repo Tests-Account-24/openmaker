@@ -1048,13 +1048,16 @@ is omitted. Stored self-cycles and cycles between different fields remain
 refused. The general rule is inferred from Claris's documented `Self`
 auto-entry support and a [native history calculation](re/auto-entry.md#a-styled-previous-value).
 
-The native client supplies stored text to record rules even when the
+OpenMaker's client supplies stored text to record rules even when the
 text chunks sit beside character formatting
 ([#1427](https://github.com/OpenMaker-Dev/openmaker/issues/1427)).
 If the rule keeps the previous text, the original cell retains its
-formatting. FileMaker Pro changed the font and size slots in the measured
+formatting. FileMaker Pro changed two masked-out slots in the measured
 case. OpenMaker evaluates these inputs as plain text and writes changed
-values as plain text. It does not reproduce FileMaker's choice of style.
+values as plain text. A change to formatting alone cannot be expressed
+by this comparison ([#1429](https://github.com/OpenMaker-Dev/openmaker/issues/1429)).
+For a styled Text global from another table, the client has no stored
+record cell to keep. That separate rule still requires plain session text.
 
 Local scripted Text auto-entry supports concatenating a plain Text trigger,
 a literal separator, and a one-argument helper consisting of
@@ -1070,8 +1073,9 @@ This covers option words `0x00000028` and
 `0x000000a8` without validation. Qualified, repeating and computed
 targets, other helper forms, and other creation contexts remain unsupported.
 An unsupported custom function in an auto-enter formula stops planning
-with error 3. This includes recursive GetField helpers that append to
-the previous value on a modification timestamp. They can append both
+with error 3. This includes recursive GetField helpers that update
+styled history using a [script-local variable at Commit](re/auto-entry.md#a-styled-previous-value).
+Helpers triggered by a modification timestamp can append both
 at New Record and at Commit after an edit, even within the same second
 ([native timing](re/auto-entry.md#a-modification-timestamp-and-a-recursive-getfield-helper)).
 A save that would evaluate the rule without a complete local Set Field
