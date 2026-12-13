@@ -1323,9 +1323,12 @@ When a script leaves a portal field and its old editor still has focus,
 a [queued script](https://github.com/OpenMaker-Dev/openmaker/issues/1522)
 and layout calculations see the script's last selection before the
 next redraw. Leaving the portal gives row 0. Selecting just a row
-keeps that row with no active field. If the user has already moved
-to another row, the old field's exit trigger sees the old row and a
-queued enter trigger sees the new one. This timing is inferred from
+keeps that row with no active field. An exit trigger on a portal
+field sees the row the user left. If the user entered a portal field
+from another row or a local field, its queued enter trigger sees the
+new editor even if the exit script committed. This also applies if
+that script itself entered and left the same target field before
+the redraw. This timing is inferred from
 the [portal observations](re/script-runtime.md#1324-portal-rows-s35-portals).
 
 A focus change [between a portal and a field outside it](https://github.com/OpenMaker-Dev/openmaker/issues/1527)

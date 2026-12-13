@@ -1835,30 +1835,32 @@ impl OpenMakerApp {
         name: &str,
         run: impl FnOnce(&mut Self) -> bool,
     ) -> bool {
-        let Some(related) = related else {
-            return run(self);
-        };
-        let document = &mut self.w.document;
-        let saved = (
-            document.active.replace(name.to_owned()),
-            document.active_object.replace(related.object),
-            document.active_related.replace(related),
-            document.portal_focus.take(),
-            std::mem::take(&mut document.portal_field_exit_pending),
-        );
+        let saved = related.map(|left| {
+            let document = &mut self.w.document;
+            (
+                document.active.replace(name.to_owned()),
+                document.active_object.replace(left.object),
+                document.active_related.replace(left),
+                document.portal_focus.take(),
+                std::mem::take(&mut document.portal_field_exit_pending),
+            )
+        });
         let fired = run(self);
         let document = &mut self.w.document;
-        (
-            document.active,
-            document.active_object,
-            document.active_related,
-            document.portal_focus,
-            document.portal_field_exit_pending,
-        ) = saved;
+        if let Some(saved) = saved {
+            (
+                document.active,
+                document.active_object,
+                document.active_related,
+                document.portal_focus,
+                document.portal_field_exit_pending,
+            ) = saved;
+        }
         if fired {
+            // The user can enter a portal from another row or a local field.
             self.script.entered_during_exit = document
                 .active_related
-                .filter(|f| f.portal.is_some() && !f.same_editor(&related))
+                .filter(|f| f.portal.is_some() && related.is_none_or(|left| !f.same_editor(&left)))
                 .map(|f| (self.w.id, f));
         }
         fired
@@ -3871,26 +3873,28 @@ mod queued_window_tests {
         app.w.document.active = None;
         assert_eq!(app.window_state().portal, None);
 
-        // Row 3's exit script commits while the user has already entered
-        // row 5. Its queued enter trigger needs the new editor.
+        // An exit script on row 3 or a local field commits after the user
+        // entered row 5. Its queued enter trigger needs the new editor.
         let mut entered = editor.unwrap();
         entered.row = Some(5);
         entered.field.row = RelatedRow::Record(12);
-        app.w.document.active = Some("Body".into());
-        app.w.document.active_related = Some(entered);
-        app.as_active(editor, "Body", |app| {
-            app.start_script_now(&ctx, Start::Script { id: 2 });
-            true
-        });
-        app.w.document.hold_related_focus();
-        finish(&mut app);
-        let next = app.window_state();
-        assert_eq!(next.portal.map(|p| p.row), Some(5));
-        assert_eq!(
-            next.portal.unwrap().identity,
-            Some(PortalIdentity::Record(12))
-        );
-        assert_eq!(next.numeric_focus, Some((4, 1)));
+        for (left, name) in [(editor, "Body"), (None, "Name")] {
+            app.w.document.active = Some("Body".into());
+            app.w.document.active_related = Some(entered);
+            app.as_active(left, name, |app| {
+                app.start_script_now(&ctx, Start::Script { id: 2 });
+                true
+            });
+            app.w.document.hold_related_focus();
+            finish(&mut app);
+            let next = app.window_state();
+            assert_eq!(next.portal.map(|p| p.row), Some(5));
+            assert_eq!(
+                next.portal.unwrap().identity,
+                Some(PortalIdentity::Record(12))
+            );
+            assert_eq!(next.numeric_focus, Some((4, 1)));
+        }
 
         // A field can take the keyboard during the script itself. The
         // final Commit must still leave that row before the next frame.
