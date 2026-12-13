@@ -132,6 +132,14 @@ file is staged or job spooled. Preview shows the reason instead of a page.
 - An object that slides (up or left) in a part that holds an object hidden
   when printing or one beyond the printable width: whether FileMaker lets it
   slide into the space of what is left out is unmeasured.
+- A part with both a hide condition and sliding, with one exception.
+  A body or trailing grand summary may have fixed objects hidden by a
+  condition if only labels or lines slide. They must slide up without
+  resizing the part and have no hide condition themselves. No field
+  can shrink to move them. FileMaker Pro kept the signature labels
+  and lines in place in [both kinds of part](re/layout-model.md#58-printing-and-sliding).
+  Other layouts, including labels with merge fields, lines at other
+  angles and sliding based only on objects directly above, are inferred.
 - An object that slides and overlaps another object in its part, except
   the caption and field above and overlaps among plain labels, lines and
   rectangles or fixed fields when only sliding up and the part has no
@@ -143,7 +151,7 @@ file is staged or job spooled. Preview shows the reason instead of a page.
   object near the bottom of a part whose higher objects resize it. Set it to
   slide up and resize the part too.
 - Everything the ordinary report contract still refuses
-  ([portable PDF](portable-pdf.md)): rotation, hide and label
+  ([portable PDF](portable-pdf.md)): rotation, unsupported hide and label
   calculations, repeating fields and so on. A fixed field's overflowing
   text and a left-sliding field's vertical overflow print cut. Groups,
   portals and conditionally formatted objects print only when they do
@@ -208,6 +216,9 @@ Its tests are:
   (headless Preview, record ranges of two): shows the same two pages, body
   heights and object offsets, then keeps the Browse record and found set
   without writes.
+- `conditional_formatting_and_hide_conditions_follow_the_printed_record`
+  checks the spacing of signature labels when fixed fields above them
+  hide on the first record.
 - `sliding_refuses_unsupported_options_overlaps_and_cut_off_objects`:
   - the overlap clamp (a 60-point body);
   - an overlapping caption beside an empty field and an overflowing one;

@@ -31,10 +31,11 @@ pub(crate) mod data_format;
 mod drop_down;
 mod layout_cache;
 mod line;
-mod options;
+pub(crate) mod options;
 mod popup;
 pub(crate) mod portals;
 mod rich_text;
+pub(crate) use rich_text::substitute;
 mod scaled_text;
 pub(crate) mod scroll;
 mod slide;
@@ -4254,11 +4255,7 @@ fn paint_portal_web_viewers(
                 .filter_map(|id| state.layout_cache.object(layout, *id))
                 .filter(|o| matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel))
                 .collect();
-            let active = state
-                .panels
-                .get(&(layout.id, object.id))
-                .copied()
-                .unwrap_or_else(|| default_panel(object, &panels));
+            let active = selected_panel(state, layout, object, &panels);
             let panel_ids: Vec<u64> = panels.iter().map(|p| p.id).collect();
             children.retain(|id| !panel_ids.contains(id) || *id == active);
         }
@@ -4723,6 +4720,7 @@ fn paint_object_repetition(
     let Some(object) = state.layout_cache.object(layout, id) else {
         return;
     };
+    let original = object;
     let mut repeated;
     let object = if repetitions > 1 {
         repeated = object.clone();
@@ -4823,6 +4821,9 @@ fn paint_object_repetition(
     let unseen = !has_hide && !ui.clip_rect().intersects(rect);
     let calculated = match calc.zip(evaluated) {
         _ if finding || masked || unseen => Some(ObjectCalcState::default()),
+        Some((calc, record)) if repetition_index > 0 => {
+            calc.cell_state(original, object, record, portal)
+        }
         Some((calc, record)) => calc.object_state_in_portal(object, record, portal, || {
             object_value(session, document, calc, object, record_index, portal)
         }),
@@ -5328,16 +5329,10 @@ fn paint_object_repetition(
                 .filter_map(|id| state.layout_cache.object(layout, *id))
                 .filter(|o| matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel))
                 .collect();
-            let selected = state
-                .panels
-                .entry((layout.id, object.id))
-                .or_insert_with(|| default_panel(object, &panels));
-            if !panels.iter().any(|p| p.id == *selected) {
-                *selected = default_panel(object, &panels);
-            }
-            // Paint only the active panel. Hidden panels contain overlapping
-            // field objects and must never bleed into the selected panel.
-            let active = *selected;
+            // Drawing a default is not a change of selection. Inserting
+            // it in the map would expire session calculations on first paint.
+            let active = selected_panel(state, layout, object, &panels);
+            let mut selected = active;
             let clip = ui.clip_rect();
             let contents = if !finding && object.kind() == ObjectKind::SlideControl {
                 slide::paint_contents(ui, layout, object, rect)
@@ -5373,10 +5368,6 @@ fn paint_object_repetition(
                 ui.set_clip_rect(clip);
             }
             if object.kind() == ObjectKind::TabControl {
-                let selected = state
-                    .panels
-                    .get_mut(&(layout.id, object.id))
-                    .expect("selected panel");
                 let focus_record = session
                     .current_record()
                     .filter(|_| !finding && portal.is_none() && record_index == session.current)
@@ -5389,17 +5380,13 @@ fn paint_object_repetition(
                     object,
                     &panels,
                     (rect, keyboard),
-                    selected,
+                    &mut selected,
                 );
                 if let Some((record, widget)) = focus_record.zip(widget) {
                     let target = (layout.id, record, object.id);
                     state.note_tab_stop(object.tab_order, target, widget, false);
                 }
             } else if !finding && object.shows_slide_dots() {
-                let selected = state
-                    .panels
-                    .get_mut(&(layout.id, object.id))
-                    .expect("selected panel");
                 slide::navigation(
                     ui,
                     layout,
@@ -5407,8 +5394,11 @@ fn paint_object_repetition(
                     &panels,
                     rect,
                     ui.scope_id().with((record_index, portal)),
-                    selected,
+                    &mut selected,
                 );
+            }
+            if selected != active {
+                state.panels.insert((layout.id, object.id), selected);
             }
             return;
         }
@@ -5505,7 +5495,15 @@ fn paint_object_repetition(
                 (style_state, style.border_color[0]),
             );
             if let Some(label) = label {
-                let _ = paint_rich_text(ui, label, &text, &text_style, rich.as_deref(), None);
+                let _ = paint_turned_text(
+                    ui,
+                    label,
+                    &text,
+                    &text_style,
+                    rich.as_deref(),
+                    None,
+                    LabelTurn::read(object).unwrap_or_default(),
+                );
             }
         }
         ObjectKind::Graphic => {
@@ -8936,15 +8934,18 @@ fn svg_root_content_offset(svg: &str) -> Option<usize> {
     }
 }
 
-fn default_panel(object: &LayoutObject, panels: &[&LayoutObject]) -> u64 {
-    let tab = object.tab.as_ref();
-    [
-        tab.map_or(0, |t| t.default_panel_key),
-        tab.map_or(0, |t| t.current_panel_key),
-    ]
-    .into_iter()
-    .find(|key| panels.iter().any(|p| p.id == *key))
-    .unwrap_or_else(|| panels.first().map_or(0, |p| p.id))
+fn selected_panel(
+    state: &DocumentState,
+    layout: &Layout,
+    control: &LayoutObject,
+    panels: &[&LayoutObject],
+) -> u64 {
+    om_data::host::layout_objects::window_panel(
+        control,
+        state.panels.get(&(layout.id, control.id)).copied(),
+        panels.iter().map(|p| p.id),
+    )
+    .unwrap_or(0)
 }
 
 fn tab_headers(
@@ -9777,6 +9778,58 @@ fn paint_text(ui: &mut Ui, rect: Rect, text: &str, style: &ResolvedStyle) {
     let _ = paint_rich_text(ui, rect, text, style, None, None);
 }
 
+/// A vertical Text label is laid out horizontally, then turned about
+/// the center of its saved frame. Keep the clip in page coordinates.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum LabelTurn {
+    #[default]
+    Upright,
+    Clockwise,
+    Counterclockwise,
+}
+
+impl LabelTurn {
+    pub(crate) fn read(object: &LayoutObject) -> Option<Self> {
+        if object.rotation != 0 {
+            return None;
+        }
+        match object
+            .style
+            .as_ref()
+            .map_or(Some(0), om_layout::ObjectStyle::local_rotation)
+        {
+            Some(0) => Some(Self::Upright),
+            Some(900) if object.kind() == ObjectKind::Text => Some(Self::Counterclockwise),
+            Some(2700) if object.kind() == ObjectKind::Text => Some(Self::Clockwise),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn angle(self) -> f32 {
+        match self {
+            Self::Upright => 0.0,
+            Self::Clockwise => std::f32::consts::FRAC_PI_2,
+            Self::Counterclockwise => -std::f32::consts::FRAC_PI_2,
+        }
+    }
+
+    pub(crate) fn point(self, center: egui::Pos2, point: egui::Pos2) -> egui::Pos2 {
+        let d = point - center;
+        match self {
+            Self::Upright => point,
+            Self::Clockwise => center + vec2(-d.y, d.x),
+            Self::Counterclockwise => center + vec2(d.y, -d.x),
+        }
+    }
+
+    pub(crate) fn rect(self, center: egui::Pos2, rect: Rect) -> Rect {
+        if self == Self::Upright {
+            return rect;
+        }
+        Rect::from_two_pos(self.point(center, rect.min), self.point(center, rect.max))
+    }
+}
+
 fn paint_rich_text(
     ui: &mut Ui,
     rect: Rect,
@@ -9785,6 +9838,20 @@ fn paint_rich_text(
     rich: Option<&om_layout::StyledText>,
     field: Option<&egui::Response>,
 ) -> Option<egui::text::CCursor> {
+    paint_turned_text(ui, rect, text, style, rich, field, LabelTurn::Upright)
+}
+
+fn paint_turned_text(
+    ui: &mut Ui,
+    rect: Rect,
+    text: &str,
+    style: &ResolvedStyle,
+    rich: Option<&om_layout::StyledText>,
+    field: Option<&egui::Response>,
+    turn: LabelTurn,
+) -> Option<egui::text::CCursor> {
+    let center = rect.center();
+    let rect = turn.rect(center, rect);
     if text.is_empty() {
         return None;
     }
@@ -9810,7 +9877,8 @@ fn paint_rich_text(
         _ => Align::Min,
     };
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-    child.set_clip_rect(ui.clip_rect().intersect(rect));
+    let visible = turn.rect(center, rect);
+    child.set_clip_rect(ui.clip_rect().intersect(visible));
     let scale = child
         .ctx()
         .layer_transform_to_global(child.layer_id())
@@ -9833,7 +9901,7 @@ fn paint_rich_text(
         Align::Center => rect.center().x,
         Align::Max => rect.right(),
     };
-    let response = child.allocate_rect(rect, Sense::hover());
+    let response = child.allocate_rect(visible, Sense::hover());
     if field.is_none() {
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, child.is_enabled(), text));
@@ -9848,7 +9916,10 @@ fn paint_rich_text(
                 galley.cursor_from_pos(pointer - pos2(x, y)),
             )
         });
-    child.painter().galley(pos2(x, y), galley, color);
+    let origin = turn.point(center, pos2(x, y));
+    child
+        .painter()
+        .add(egui::epaint::TextShape::new(origin, galley, color).with_angle(turn.angle()));
     cursor
 }
 
