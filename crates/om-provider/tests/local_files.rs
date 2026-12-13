@@ -4008,6 +4008,74 @@ fn a_local_sorted_new_record_keeps_its_insertion_position() {
 }
 
 #[test]
+fn new_record_and_script_assignment_default_a_global_date() {
+    use fixture::{LAYOUT, OCCURRENCE};
+    use om_data::calc::{Date, Value};
+    use om_data::host::{session::today, CalcNeed};
+    use om_data::{RecordCreation, ScriptWrite};
+
+    let folder = Folder::new("global-date");
+    let path = folder.file(FILE, PASSWORD, |root| {
+        let mut names = fixture::names();
+        for (field, name, input) in [(40, "DayInput", "DayInput"), (41, "OtherDay", "Self")] {
+            fixture::add_field(root, TABLE, field, name, 1, 3, 0, 0x1_0088, 0);
+            names.add_field(TABLE, field, name);
+            let formula = format!(
+                r#"If ( {input} = "?" or IsEmpty ( {input} ) ; Get ( CurrentDate ) ; {input} )"#
+            );
+            fixture::add_formula(root, &names, (TABLE, OCCURRENCE), field, 5, &formula);
+        }
+    });
+    let mut provider = opened(&path);
+    let new = ScriptWrite {
+        layout: LAYOUT as u32,
+        ..Default::default()
+    };
+    let dates = |provider: &mut NativeProvider| {
+        let data = provider
+            .calc_data(&[CalcNeed::Globals { table: TABLE }])
+            .unwrap();
+        [40, 41].map(|field| match data.globals[&TABLE].get(field, 1) {
+            Some(Value::DateText(date, _) | Value::Date(date)) => *date,
+            other => panic!("expected a Date global, got {other:?}"),
+        })
+    };
+    let current = || today(om_provider::local_utc_offset());
+    let before = current();
+    let first = provider
+        .write_record_with_creation(&new, RecordCreation::NewRecord)
+        .unwrap();
+    let after = current();
+    assert!(dates(&mut provider)
+        .iter()
+        .all(|date| [before, after].contains(date)));
+    for field in [40, 41] {
+        provider.set_global(TABLE, field, 1, "2/28/2024").unwrap();
+    }
+    provider.begin_record_commit().unwrap();
+    provider
+        .write_record_with_creation(&new, RecordCreation::NewRecord)
+        .unwrap();
+    provider.revert_transaction().unwrap();
+    assert_eq!(
+        dates(&mut provider),
+        [Date::from_ymd(2024, 2, 28).unwrap(); 2]
+    );
+    let before = current();
+    provider.set_global(TABLE, 40, 1, "").unwrap();
+    provider.set_global(TABLE, 41, 1, "?").unwrap();
+    let after = current();
+    assert!(dates(&mut provider)
+        .iter()
+        .all(|date| [before, after].contains(date)));
+    provider.close();
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    for field in [40, 41] {
+        assert!(file.cell(TABLE, first.id as u64, field).unwrap().is_none());
+    }
+}
+
+#[test]
 fn a_script_cannot_override_a_calculation_with_global_storage() {
     use om_data::host::CalcNeed;
     use om_hbam::slot::uint_segment;

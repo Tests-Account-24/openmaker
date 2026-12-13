@@ -2186,14 +2186,25 @@ impl NativeProvider {
             .table(table)
             .and_then(|table| table.field(field))
             .and_then(om_hbam::Field::decoded_options);
-        let value = om_data::rules::global_text_assignment(
-            definition,
-            options.as_ref(),
-            &schema.locale,
-            local,
+        let date = om_data::rules::global_date_assignment(
+            &schema,
+            table,
+            field,
+            local && options.as_ref().is_some_and(|o| o.max_repetitions == 1),
             text,
-        )?
-        .unwrap_or_else(|| text.to_owned());
+            || om_data::host::session::today(local_utc_offset()),
+        )?;
+        let value = match date {
+            Some(date) => date,
+            None => om_data::rules::global_text_assignment(
+                definition,
+                options.as_ref(),
+                &schema.locale,
+                local,
+                text,
+            )?
+            .unwrap_or_else(|| text.to_owned()),
+        };
         let mut changes = om_data::GlobalChanges::new();
         if repetition == 1 {
             let outputs = self
@@ -2317,6 +2328,19 @@ impl NativeProvider {
         let cell = om_data::rules::cell_of(field, repetition)
             .ok_or_else(|| DataError::with_code(201, "The repetition is out of range."))?;
         let text = self.check_typed_entry(table, cell, text)?;
+        let text = if text.is_empty() && self.plans_local_record_positions() {
+            om_data::rules::global_date_assignment(
+                &schema,
+                table,
+                field,
+                options.as_ref().is_some_and(|o| o.max_repetitions == 1),
+                &text,
+                || om_data::host::session::today(local_utc_offset()),
+            )?
+            .unwrap_or(text)
+        } else {
+            text
+        };
         let required = options
             .filter(|options| options.validation_not_empty())
             .map(|options| options.max_repetitions.max(1));
