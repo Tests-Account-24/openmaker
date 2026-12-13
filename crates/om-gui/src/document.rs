@@ -4723,6 +4723,7 @@ fn paint_object_repetition(
     let Some(object) = state.layout_cache.object(layout, id) else {
         return;
     };
+    let original = object;
     let mut repeated;
     let object = if repetitions > 1 {
         repeated = object.clone();
@@ -4823,6 +4824,9 @@ fn paint_object_repetition(
     let unseen = !has_hide && !ui.clip_rect().intersects(rect);
     let calculated = match calc.zip(evaluated) {
         _ if finding || masked || unseen => Some(ObjectCalcState::default()),
+        Some((calc, record)) if repetition_index > 0 => {
+            calc.cell_state(original, object, record, portal)
+        }
         Some((calc, record)) => calc.object_state_in_portal(object, record, portal, || {
             object_value(session, document, calc, object, record_index, portal)
         }),

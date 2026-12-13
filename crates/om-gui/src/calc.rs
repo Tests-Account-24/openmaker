@@ -300,6 +300,10 @@ struct CachedObjectState {
 /// ([`Calculations::observe_context`]).
 type SessionResult<T> = (T, bool);
 
+/// Only the conditions differ between visible repetitions of one field.
+/// The first cell's conditions already live in the object's state.
+type CellFormats = HashMap<(ObjectKey, i32), SessionResult<Vec<usize>>>;
+
 /// A merge field's value, by (layout, record, portal row, the field as
 /// the text names it).
 type MergeKey = (u64, u64, Option<PortalRow>, String);
@@ -309,6 +313,7 @@ type MergeKey = (u64, u64, Option<PortalRow>, String);
 #[derive(Default)]
 struct LastResults {
     states: HashMap<ObjectKey, CachedObjectState>,
+    cell_formats: CellFormats,
     values: HashMap<(ObjectKey, i32), SessionResult<Value>>,
     named_values: HashMap<(u64, u64, u64), SessionResult<Value>>,
     merge_values: HashMap<MergeKey, SessionResult<Value>>,
@@ -318,6 +323,7 @@ struct LastResults {
 impl LastResults {
     fn len(&self) -> usize {
         self.states.len()
+            + self.cell_formats.len()
             + self.values.len()
             + self.named_values.len()
             + self.merge_values.len()
@@ -411,6 +417,7 @@ pub(crate) struct Calculations {
     /// Results by (layout, object, record) since the data, the variables or
     /// the record being edited last changed.
     states: RefCell<HashMap<ObjectKey, CachedObjectState>>,
+    cell_formats: RefCell<CellFormats>,
     /// The calculated icons' text the results above and the kept ones
     /// ([`LastResults`]) took, in bytes, as counted when each was stored
     /// ([`ICON_BUDGET`]).
@@ -804,6 +811,8 @@ impl Calculations {
             *last = LastResults::default();
         }
         last.states.extend(self.states.borrow_mut().drain());
+        last.cell_formats
+            .extend(self.cell_formats.borrow_mut().drain());
         last.values.extend(self.values.borrow_mut().drain());
         last.named_values
             .extend(self.named_values.borrow_mut().drain());
@@ -881,6 +890,9 @@ impl Calculations {
                 true
             }
         });
+        self.cell_formats
+            .get_mut()
+            .retain(|((l, o, _, _), _), _| !values.contains(&(*l, *o)));
         // Its list of related values, if any, is built again: every one,
         // as the objects' lists are not known here, and without the wait
         // its last build earned.
@@ -946,6 +958,10 @@ impl Calculations {
             let before = values.len();
             values.retain(|_, (_, session)| !*session);
             dropped |= values.len() != before;
+            let mut formats = self.cell_formats.borrow_mut();
+            let before = formats.len();
+            formats.retain(|_, (_, session)| !*session);
+            dropped |= formats.len() != before;
             let mut named = self.named_values.borrow_mut();
             let before = named.len();
             named.retain(|_, (_, session)| !*session);
@@ -992,6 +1008,7 @@ impl Calculations {
     fn clear_results(&self) {
         self.keep_last_results();
         self.states.borrow_mut().clear();
+        self.cell_formats.borrow_mut().clear();
         self.values.borrow_mut().clear();
         self.named_values.borrow_mut().clear();
         self.merge_values.borrow_mut().clear();
@@ -3386,6 +3403,79 @@ impl<'a> Evaluator<'a> {
             })
     }
 
+    /// A repetition after the first visible one shares the field's
+    /// visibility and other calculations. Never borrow another cell's
+    /// format while the data for this one is loading.
+    pub fn cell_state(
+        &self,
+        field: &LayoutObject,
+        cell: &LayoutObject,
+        record: u64,
+        portal: Option<PortalRow>,
+    ) -> Option<ObjectCalcState> {
+        let mut state =
+            self.object_state_in_portal(field, record, portal, || Value::empty(ValueType::Text))?;
+        if state.visibility != Visibility::Shown || cell.calcs.conditions.is_empty() {
+            return Some(state);
+        }
+        let spec = cell.field_spec()?;
+        let key = (
+            (self.layout, cell.id, record, portal),
+            spec.repetition.max(1),
+        );
+        if !state.kept {
+            if let Some((formats, _)) = self.calcs.cell_formats.borrow().get(&key) {
+                state.state.conditions.clone_from(formats);
+                return Some(state);
+            }
+            if let Some((formats, reads)) = self.read_cell_formats(cell, spec, record, portal) {
+                self.calcs
+                    .cell_formats
+                    .borrow_mut()
+                    .insert(key, (formats.clone(), reads.session));
+                state.state.conditions = formats;
+                return Some(state);
+            }
+        }
+        let last = self.calcs.last.borrow();
+        state.state.conditions = last
+            .cell_formats
+            .get(&key)
+            .map(|(v, _)| v.clone())
+            .unwrap_or_default();
+        Some(state)
+    }
+
+    fn read_cell_formats(
+        &self,
+        cell: &LayoutObject,
+        spec: &FieldSpec,
+        record: u64,
+        portal: Option<PortalRow>,
+    ) -> Option<(Vec<usize>, HostReads)> {
+        let mut context = self.portal_context(record, portal);
+        let mut self_reads = HostReads::default();
+        if cell
+            .calcs
+            .conditions
+            .iter()
+            .filter_map(|c| c.formula.as_ref())
+            .any(|f| f.polish.may_read_self())
+        {
+            let (value, reads) = self.read_field_value_with_reads(spec, record, portal)?;
+            context = context.with_self(value);
+            self_reads = reads;
+        }
+        self.with_host_reads(|host| {
+            host.layout_object = cell
+                .uuid
+                .as_ref()
+                .map(om_data::host::layout_objects::uuid_text);
+            host.self_reads = self_reads;
+            layout::display_conditions(host, cell, &context)
+        })
+    }
+
     /// [`Self::object_state_in_portal`] from the data read since the last
     /// change, `None` while it is being read.
     fn fresh_object_state(
@@ -4790,9 +4880,20 @@ mod tests {
 
     #[test]
     fn portal_fields_and_calculations_keep_each_rows_record_and_parent() {
-        let schema = portal_schema();
+        let mut schema = portal_schema();
+        schema.add_field(
+            ROW_TABLE,
+            FieldDef::data(1, "Label", ValueType::Text).with_repetitions(3),
+        );
         let mut calcs = Calculations::default();
         portal_data(&mut calcs);
+        let item = calcs
+            .cache
+            .get_mut()
+            .records
+            .get_mut(&(ROW_TABLE, 10))
+            .unwrap();
+        Arc::make_mut(item.as_mut().unwrap()).set(1, 3, Value::text("Oak"));
         let evaluator = evaluator(&calcs, &schema);
         let spec = FieldSpec {
             table_key: ROW_LAYOUT_OCCURRENCE,
@@ -4807,7 +4908,7 @@ mod tests {
         }
         let computed = FieldSpec {
             field_key: 3,
-            ..spec
+            ..spec.clone()
         };
         for (record, expected) in [(10, "Alder:4"), (20, "Birch:0")] {
             let value = evaluator
@@ -4842,7 +4943,77 @@ mod tests {
                 .state
                 .hidden
         );
+        // The two visible cells start at repetition 2. Only the second
+        // one in the first portal row meets all four conditions.
+        let mut grid = LayoutObject {
+            id: 8,
+            object_type: 1,
+            field_obj: Some(om_layout::FieldObject {
+                num_of_reps: -2,
+                field_spec: Some(FieldSpec {
+                    repetition: 2,
+                    ..spec
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        grid.calcs.hide = Some(formula(&schema, r#"Items::Amount = 0 or Self = "Oak""#));
+        grid.calcs.conditions.push(om_layout::ConditionalFormat {
+            formula: Some(formula(
+                &schema,
+                r#"Self = "Oak" and Get ( CalculationRepetitionNumber ) = 3
+                   and Items::Label = "Oak" and Items::Amount = 4"#,
+            )),
+            ..Default::default()
+        });
+        let mut later = grid.clone();
+        later
+            .field_obj
+            .as_mut()
+            .unwrap()
+            .field_spec
+            .as_mut()
+            .unwrap()
+            .repetition = 3;
+        let first = || {
+            evaluator
+                .object_state_in_portal(&grid, 1, row(10), || unreachable!())
+                .unwrap()
+                .state
+        };
+        let cell = |id| {
+            evaluator
+                .cell_state(&grid, &later, 1, row(id))
+                .unwrap()
+                .state
+        };
+        assert!(first().conditions.is_empty());
+        assert_eq!(cell(10).conditions, [0]);
+        assert!(cell(20).hidden);
+        assert!(cell(30).conditions.is_empty());
+        assert_eq!(cell(10).conditions, [0]);
+        assert!(first().conditions.is_empty());
         assert!(calcs.wanted.borrow().is_empty());
+
+        // A reload keeps each cell's own format until the changed row arrives.
+        calcs.forget_results();
+        let mut item = calcs
+            .cache
+            .borrow_mut()
+            .records
+            .remove(&(ROW_TABLE, 10))
+            .unwrap()
+            .unwrap();
+        assert_eq!(cell(10).conditions, [0]);
+        assert!(first().conditions.is_empty());
+        Arc::make_mut(&mut item).set(1, 3, Value::text("Pine"));
+        calcs
+            .cache
+            .borrow_mut()
+            .records
+            .insert((ROW_TABLE, 10), Some(item));
+        assert!(cell(10).conditions.is_empty());
     }
 
     #[test]

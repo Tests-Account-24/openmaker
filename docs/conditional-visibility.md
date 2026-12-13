@@ -59,12 +59,24 @@ no record, the way scripts do (script-runtime.md 13.21): fields read empty,
 globals their values, and `Get` answers normally. While a record of a non-empty
 found set is still being fetched, an object with a hide condition is withheld.
 
-An object's `Self` is its content; a field object's is its field on that
-record, in the object's own repetition. OpenMaker reads it once, before the
-object's calculations run, and gives all of them that value, but only when
-one of them may evaluate `Self`: it calls `Self` in any branch, a custom
-function or `Evaluate`. Without such a formula the field's data is not read,
-so a hidden summary is not computed; a total over a large found set behind
+An object's `Self` is its content. For a repeating field, the hide
+condition sees the first displayed repetition. If it holds, the whole
+field disappears. OpenMaker uses that value for the object's tooltip
+and placeholder too.
+Each cell evaluates its own conditional formats. Both `Self` and an
+unindexed reference to the field read that cell's value. If the visible
+range starts at 2, `Get ( CalculationRepetitionNumber )` returns 5 in
+the fourth cell. Ordinary field references keep their values across
+the row, even in blank cells. FileMaker Pro showed this in Browse on
+horizontal rows ([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)).
+Vertical stacks, portal rows, tooltips, placeholders and references to
+other repeating fields are inferred. Targeted Refresh Object for a grid
+of repetitions remains unsupported ([limits](scripting.md#desktop-targeted-refresh-c38)).
+
+OpenMaker reads the content only when a formula may evaluate `Self`
+directly, in any branch, through a custom function or with `Evaluate`.
+Without such a formula, preparing `Self` never reads the field. A hidden
+summary over a large found set behind
 `Get ( FoundCount ) > 1000` reads nothing until the found set makes it visible
 (#1023). Whether FileMaker Pro computes the content of an object it hides is
 unmeasured ([layout-model.md](re/layout-model.md) 12); a hidden object shows
@@ -83,7 +95,9 @@ formatting and hide conditions on these when the focus moves is inferred
 from the selectors' Claris documentation and unmeasured: whether it does so
 on each keystroke for `Get ( ActiveFieldContents )` is unknown.
 
-Cached results are keyed by layout, object, record and portal row. They expire
+Cached results are keyed by layout, object, record and portal row. Later
+cells keep their formats by field repetition. While a cell waits for
+data it can keep its own previous format. Cached results expire
 on data replies, writes, mode changes, variable changes from scripts, drafts and
 targeted refreshes, as before. A result whose calculations read the window's
 context (any `Get` selector or `GetLayoutObjectAttribute`) also expires when

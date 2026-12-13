@@ -85,7 +85,7 @@ pub fn display_state(
 ) -> ObjectState {
     let calcs = &object.calcs;
     let mut state = ObjectState {
-        conditions: conditions(host, object, context),
+        conditions: display_conditions(host, object, context),
         ..ObjectState::default()
     };
     state.tooltip = calcs.tooltip.as_ref().map(|f| text(host, f, context));
@@ -106,6 +106,27 @@ pub fn display_state(
 /// an invalid icon does. OpenMaker's bound [I]: FileMaker Pro's is
 /// unmeasured; icons are a few kilobytes.
 pub const MAX_ICON_SVG: usize = 64 << 10;
+
+/// A displayed field formats each cell at its own repetition. Ordinary
+/// references keep their value across the row (layout-model.md 5.4).
+/// Keep the object's context for its tooltip, placeholder and visibility.
+pub fn display_conditions(
+    host: &mut dyn CalcHost,
+    object: &LayoutObject,
+    context: &Context,
+) -> Vec<usize> {
+    if object.calcs.conditions.is_empty() {
+        return Vec::new();
+    }
+    if let Some(spec) = object.field_spec() {
+        let mut cell = context
+            .clone()
+            .with_repetition(spec.repetition.max(1) as u32);
+        cell.extend_fields = true;
+        return conditions(host, object, &cell);
+    }
+    conditions(host, object, context)
+}
 
 /// The conditional formats of `object` whose condition holds on the record
 /// of `context`, whose `Self` the caller has set: indexes into
