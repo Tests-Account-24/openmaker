@@ -1301,6 +1301,10 @@ impl Runtime {
                 }
             }
             147 => {
+                // The slot can survive without an active target (script-steps.md 5.1).
+                if !step.has_flag(flag::FIELD_SPEC_BY_CALC) {
+                    return Exec::error(ErrorCode::FIELD_MISSING);
+                }
                 let Some(name) = self.slot_text(host, step, 1) else {
                     return Exec::error(ErrorCode::INVALID);
                 };

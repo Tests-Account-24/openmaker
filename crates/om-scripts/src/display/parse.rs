@@ -259,14 +259,6 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `kFieldSpecByCalc` with a target field named by slot 1's calculation
-    /// (Set Field By Name, Replace Field Contents by Name), as FileMaker
-    /// stores it (script-steps.md 4).
-    fn field_by_calculation(&mut self) {
-        let named = self.step.calculation(1).is_some();
-        self.step.set_flag(flag::FIELD_SPEC_BY_CALC, named);
-    }
-
     /// A calculation alone, unless the next option is one of `stop`.
     fn bare(&mut self, slot: u16, stop: &[&str]) {
         if self.peek().is_some() && !self.stops(stop) {
@@ -816,7 +808,8 @@ fn rule(p: &mut Parser<'_>) {
             // 249 names its field with a calculation (script-steps.md 12.4).
             if p.step.id() == 249 {
                 p.bare(1, &["Current contents", "Serial numbers"]);
-                p.field_by_calculation();
+                let named = p.step.calculation(1).is_some();
+                p.step.set_flag(flag::FIELD_SPEC_BY_CALC, named);
             } else {
                 p.field(&["Current contents", "Serial numbers"]);
             }
@@ -832,7 +825,6 @@ fn rule(p: &mut Parser<'_>) {
         }
         147 => {
             p.bare(1, &[]);
-            p.field_by_calculation();
             p.bare(0, &[]);
         }
         131 => {

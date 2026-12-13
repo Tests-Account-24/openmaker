@@ -755,11 +755,15 @@ impl ScriptStep {
         self.set_reserved_key(flag::SCRIPT_KEY, key);
     }
 
-    /// Set or clear a slot's calculation, maintaining `CALCULATION`.
+    /// Maintain `CALCULATION` and, when editing the target of Set Field
+    /// By Name, `FIELD_SPEC_BY_CALC` (script-steps.md 5.1).
     pub fn set_calculation(&mut self, slot: u16, calculation: Option<&Calculation>) {
         let node = calculation.map(|c| c.encode(&[0x05]));
         let set = node.is_some();
         self.set_slot_child(slot, 0x05, node);
+        if self.id() == 147 && slot == 1 {
+            self.set_flag(flag::FIELD_SPEC_BY_CALC, set);
+        }
         if set {
             self.flags |= flag::CALCULATION;
         } else {
