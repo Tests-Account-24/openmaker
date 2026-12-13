@@ -5386,6 +5386,17 @@ fn browse_repetitions_keep_their_cell_and_share_one_record_commit() {
             .role(egui::accesskit::Role::TextInput)
             .label("Tasks::Status")
     };
+    let shown = |app: &common::App| {
+        app.query_all(later())
+            .next()
+            .and_then(|n| n.accesskit_node().value())
+    };
+    // The record may still be redrawing after a save or a script.
+    let wait_for_status = |app: &mut common::App, value: &str| {
+        common::wait_until(app, "the saved repetition in its editor", |app| {
+            app.state().is_settled() && shown(app).as_deref() == Some(value)
+        });
+    };
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
     common::wait_until(&mut app, "later repetition editors", |app| {
@@ -5431,6 +5442,7 @@ fn browse_repetitions_keep_their_cell_and_share_one_record_commit() {
         Some(vec![String::new(), String::new()])
     );
     expect(&mut app, "Status", "status 0:b:ab:first/second tx 1");
+    wait_for_status(&mut app, "ab");
     // A later repetition keeps its field's validation (3 characters).
     app.query_all(later()).next().unwrap().focus();
     app.step();
@@ -5475,11 +5487,6 @@ fn browse_repetitions_keep_their_cell_and_share_one_record_commit() {
     // Leaving the box runs its OnObjectSave: the script's value shows at
     // once, before the record is committed.
     app.key_press(egui::Key::Tab);
-    let shown = |app: &common::App| {
-        app.query_all(later())
-            .next()
-            .and_then(|n| n.accesskit_node().value())
-    };
     common::wait_until(&mut app, "the script's value", |app| {
         app.state().is_settled() && shown(app).as_deref() == Some("AB")
     });
@@ -5490,12 +5497,7 @@ fn browse_repetitions_keep_their_cell_and_share_one_record_commit() {
         stored(&hosted, TABLE, &[(STATUS, 1), (STATUS, 2), (STATUS, 3)])[0].1,
         ["", "AB", ""]
     );
-    assert_eq!(
-        app.query_all(later())
-            .next()
-            .and_then(|n| n.accesskit_node().value()),
-        Some("AB".into())
-    );
+    wait_for_status(&mut app, "AB");
     // Typing after it and leaving: the script sets "ABC", uncommitted.
     // Entered again, the box opens with the script's value, not the stored
     // one, and typing goes on from it.
@@ -5522,7 +5524,7 @@ fn browse_repetitions_keep_their_cell_and_share_one_record_commit() {
     common::save_record(&mut app);
     wait_saved(&mut app);
     assert_eq!(stored(&hosted, TABLE, &[(STATUS, 2)])[0].1, ["AB"]);
-    assert_eq!(shown(&app).as_deref(), Some("AB"));
+    wait_for_status(&mut app, "AB");
 
     // Its OnObjectSave setting a global of another table whose field has
     // Status's id: the typing in Status[2] stays and is saved.
