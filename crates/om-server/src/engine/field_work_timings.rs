@@ -23,7 +23,9 @@
 //! start until the save would write the file: the operation, the derived
 //! state settled and the accounts followed. Nothing is saved. With
 //! `OM_FIELD_WORK_INDEXED` set the calculation has a value index, which
-//! op73 builds after it computed every record.
+//! op73 builds after it computed every record. `OM_FIELD_WORK_FORMULA`
+//! gives another formula (`Name & "!"`, a text whose index has a key for
+//! each record, needs `OM_FIELD_WORK_TEXT`, a text result).
 //!
 //! Reported: the time, the load average before it, the resident memory
 //! before op73 and its peak during it (the peak reset just before op73 by
@@ -121,6 +123,13 @@ fn ran(
 fn field_work_timings() {
     let path = std::env::var("OM_FIELD_WORK_FILE").expect("OM_FIELD_WORK_FILE is not set");
     let indexed = std::env::var_os("OM_FIELD_WORK_INDEXED").is_some();
+    let formula =
+        std::env::var("OM_FIELD_WORK_FORMULA").unwrap_or_else(|_| "Length ( Name )".into());
+    let data_type = if std::env::var_os("OM_FIELD_WORK_TEXT").is_some() {
+        1
+    } else {
+        2
+    };
     let started = Instant::now();
     let file = HbamFile::open(std::path::Path::new(&path)).unwrap();
     let mut store = Store::load(&file, fixture::FILE).unwrap();
@@ -151,7 +160,7 @@ fn field_work_timings() {
         ADDED,
         "Name length",
         2,
-        2,
+        data_type,
         0,
         options,
         0,
@@ -167,7 +176,7 @@ fn field_work_timings() {
         (fixture::TABLE, fixture::OCCURRENCE),
         ADDED,
         5,
-        "Length ( Name )",
+        &formula,
     );
     if indexed {
         root.put(
@@ -195,8 +204,9 @@ fn field_work_timings() {
     let after = status_mb("VmRSS:");
     assert_eq!(reply, Reply::UpdateTable(Ok(true)));
     println!(
-        "op73, one stored calculation added{}: {:.1} ms (load before: {load}); resident \
-         {before:.0} MB before, peak {peak:.0} MB during ({:.0} MB above), {after:.0} MB after",
+        "op73, one stored calculation `{formula}` added{}: {:.1} ms (load before: {load}); \
+         resident {before:.0} MB before, peak {peak:.0} MB during ({:.0} MB above), {after:.0} MB \
+         after",
         if indexed { " with a value index" } else { "" },
         elapsed.as_secs_f64() * 1e3,
         peak - before
