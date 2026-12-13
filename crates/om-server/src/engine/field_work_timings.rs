@@ -25,7 +25,12 @@
 //! `OM_FIELD_WORK_INDEXED` set the calculation has a value index, which
 //! op73 builds after it computed every record. `OM_FIELD_WORK_FORMULA`
 //! gives another formula (`Name & "!"`, a text whose index has a key for
-//! each record, needs `OM_FIELD_WORK_TEXT`, a text result).
+//! each record, needs `OM_FIELD_WORK_TEXT`, a text result). With
+//! `OM_FIELD_WORK_PHOTOS` set to a number of records, the file is written
+//! first at `OM_FIELD_WORK_FILE`: the Tasks fixture with that many records,
+//! each with a photo of its own in Tasks' library (a member each, its data
+//! a small PNG with the record's id after it), for a calculation that reads
+//! container data, `Length ( Photo )` unless the formula is given.
 //!
 //! Reported: the time, the load average before it, the resident memory
 //! before op73 and its peak during it (the peak reset just before op73 by
@@ -91,6 +96,69 @@ fn digest_tree(digest: &mut ring::digest::Context, node: &OwnedNode, depth: u32)
     }
 }
 
+/// The Tasks fixture with records 1 to `count`, each with a Name and a
+/// photo of its own: member `id` of Tasks' library, a small PNG with the
+/// record's id after it, counted once, the library's header listing every
+/// member (containers.md 1.2 to 1.4).
+fn with_photos(count: u64) -> OwnedNode {
+    use om_hbam::serial;
+    use om_scripts::text_node;
+    let mut tree = fixture::tree(&[], true);
+    fixture::add_photo(&mut tree);
+    let t = uint_segment(fixture::TABLE);
+    let mut records = Vec::new();
+    let mut members = Vec::new();
+    let mut listed = Vec::new();
+    let mut by_md5 = Vec::new();
+    let mut ids = om_hbam::RidList::new();
+    for id in 1..=count {
+        let key = serial::encode(id);
+        let mut data = fixture::png();
+        data.extend(id.to_be_bytes());
+        let value = om_data::calc::Container {
+            text: om_data::calc::Text::plain(format!("photo{id}.png")),
+            streams: vec![(om_data::calc::StreamType(*b"PNGf"), data)],
+            ..Default::default()
+        };
+        let (mut member, md5) = om_data::containers::tree(&value).unwrap();
+        member.push(OwnedNode::leaf(vec![0x12], 1u32.to_be_bytes().to_vec()));
+        member.sort_by(|a, b| a.segment.cmp(&b.segment));
+        members.push(OwnedNode::list(key.clone(), member));
+        listed.push(OwnedNode::leaf(key.clone(), Vec::new()));
+        by_md5.push(OwnedNode::list(
+            md5.to_vec(),
+            vec![OwnedNode::leaf(key.clone(), Vec::new())],
+        ));
+        records.push(OwnedNode::list(
+            key.clone(),
+            vec![
+                text_node(&uint_segment(fixture::NAME), &format!("Task {id}")),
+                text_node(
+                    &uint_segment(fixture::PHOTO),
+                    &om_data::containers::reference_text(&key),
+                ),
+            ],
+        ));
+        ids.insert(id);
+    }
+    by_md5.sort_by(|a, b| a.segment.cmp(&b.segment));
+    let mut last = serial::encode(count);
+    last.insert(0, last.len() as u8);
+    let header = vec![
+        OwnedNode::leaf(vec![0x00], last.clone()),
+        OwnedNode::leaf(vec![0x04], (count as u32).to_be_bytes().to_vec()),
+        OwnedNode::list(vec![0x06], Vec::new()),
+        OwnedNode::list(vec![0x07], listed),
+        OwnedNode::list(vec![0x08], by_md5),
+    ];
+    tree.put(&[&t, &[0x1f], &[1]], OwnedNode::list(vec![1], header));
+    tree.put(&[&t, &[0x1f], &[5]], OwnedNode::list(vec![5], members));
+    tree.put(&[&t, &[5]], OwnedNode::list(vec![5], records));
+    tree.put(&[&t, &[0x0d]], ids.to_node(Vec::new()));
+    tree.put(&[&t, &[0]], OwnedNode::leaf(Vec::new(), last));
+    tree
+}
+
 /// Run `operation` on `store` as `FileEngine::submit` runs it, to the point
 /// its save would write the file: the reply, and the time it took.
 fn ran(
@@ -123,8 +191,24 @@ fn ran(
 fn field_work_timings() {
     let path = std::env::var("OM_FIELD_WORK_FILE").expect("OM_FIELD_WORK_FILE is not set");
     let indexed = std::env::var_os("OM_FIELD_WORK_INDEXED").is_some();
-    let formula =
-        std::env::var("OM_FIELD_WORK_FORMULA").unwrap_or_else(|_| "Length ( Name )".into());
+    let photos: Option<u64> = std::env::var("OM_FIELD_WORK_PHOTOS")
+        .ok()
+        .map(|n| n.parse().unwrap());
+    let formula = std::env::var("OM_FIELD_WORK_FORMULA").unwrap_or_else(|_| {
+        if photos.is_some() {
+            "Length ( Photo )".into()
+        } else {
+            "Length ( Name )".into()
+        }
+    });
+    if let Some(count) = photos {
+        let started = Instant::now();
+        fixture::write_tree(std::path::Path::new(&path), &with_photos(count));
+        println!(
+            "generated {count} records with a photo each in {:.1} s",
+            started.elapsed().as_secs_f64()
+        );
+    }
     let data_type = if std::env::var_os("OM_FIELD_WORK_TEXT").is_some() {
         1
     } else {
