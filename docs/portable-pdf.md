@@ -429,12 +429,15 @@ the text. In saved PDFs, FileMaker Pro showed this behavior for a
 single line in each kind of object
 ([layout model 5.2.1](re/layout-model.md#521-layoutobjectflags-bits)).
 Applying the rule in Preview, to wrapped text and to other fonts is
-inferred. Font metrics can still move the baseline.
+inferred. OpenMaker's font metrics can place the baseline differently
+from FileMaker Pro's.
 
 Other field controls still need the style to agree with the flag.
 OpenMaker refuses both flags together and a conditional format that
-changes vertical alignment on a flagged object. Container images use
-graphic alignment. The effect of these flags on containers is unmeasured.
+changes vertical alignment on a flagged object. A container displayed
+as an edit box also accepts a single flag even when the style is absent
+or disagrees. Its picture uses graphic alignment. The effect of these
+flags on containers in FileMaker Pro is unmeasured.
 
 **A label that overflows its text box** is cut there, as a field's text is,
 instead of refusing the report. Pro clips every label's text to its text box,
