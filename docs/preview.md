@@ -3,8 +3,10 @@
 Preview displays the found set as physical pages for the same ordinary,
 one-column body reports supported by [portable PDF](portable-pdf.md), including
 [title, grand-summary and sorted sub-summary parts](report-sections.md).
-Form, List and Table have the same printed page plan. Headers and footers repeat;
-a whole body moves to the next page when it will not fit. Navigation parts and
+Form, List and Table have the same printed page plan. Headers and footers
+repeat. A body normally moves intact to the next page. A single
+[fixed body](report-sections.md#fixed-body-continuation) can span two
+pages, both showing the same record. Navigation parts and
 field placeholders do not print. Layout orientation, the printer's margins
 (see [list pages](#starter-list-pages-compared-with-filemaker)), root stacking,
 text wrapping, field calculations, merge fields and display formatting use the

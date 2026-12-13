@@ -102,15 +102,36 @@ cost is linear in the found set per placed summary value. Grouped reports are
 bounded to 10,000 found records (`report::MAX_GROUPED_RECORDS`) and refuse above
 that, as do reports whose parts resize by sliding.
 
+## Fixed body continuation
+
+A single selected record can print on two pages when the layout has only
+a fixed body starting at zero with flags `0x400`. It must fit within twice
+the printable height. Preview, PDF and Print read each object on its own
+page, with the same record and that page's number. A portal and all its
+rows stay together. The page break adds no border.
+
+OpenMaker refuses a visible object that crosses the break or starts
+exactly there. An object ending there can print on page one. Sliding
+and nested objects other than portal children are unsupported for this
+case. These checks are conservative and include objects outside the
+printable width. Objects marked Hide when printing are skipped.
+
+[FileMaker Pro's PDF exports](re/layout-model.md#43-parts) showed a
+1,467 pt body continuing after 734 pt. Moving a label across the break
+changed where the next page began. The same rule on other clear breaks,
+border treatment, Preview and physical printing are inferred. Whether
+the flag is necessary is unknown.
+
 ## Bounds and acceptance
 
-One body is required. Bodyless (summary-only) reports, splitting,
+One body is required. Bodyless (summary-only) reports, splitting outside
+the [fixed body case](#fixed-body-continuation),
 explicit page breaks/restarts ("page break before/after each occurrence"),
 nonzero part flags other than body bit `0x400`, unknown part options, columns
 and responsive forms remain refused. Existing unsupported objects, typography, page ranges and opaque output
 options remain bounded by [portable PDF](portable-pdf.md) and [Print](printing.md).
 
-Parts remain whole: when the next part will not fit, it moves to a fresh page.
+In reports with several parts, each part moves intact to a fresh page if needed.
 A leading sub-summary moves to the next page with its group's first record when
 it would fit at the foot of a page but the record would not. The move happens
 only if the two fit together on a fresh page, measured as they print there; a

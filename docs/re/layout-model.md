@@ -433,6 +433,30 @@ bit means is [U]:
   both pages ([#107](https://github.com/OpenMaker-Dev/openmaker/issues/107); compared by eye, not sampled). OpenMaker prints these
   bodies as it prints bodies without the bit.
 
+**One fixed body across two pages.** [O] Six FileMaker Pro 26.1.1
+PDF exports on macOS used disposable copies with one selected record
+and one 1,467 pt body with flags `0x400`. No object slid. The 612 by
+792 pt sheet had 18 pt above the printable area and 40 pt below it,
+leaving 734 pt. Only the position and width of a 15 pt label varied.
+The table gives PDFKit selection tops in points from the page top.
+The second label stayed 764 pt down the body and printed on page two.
+
+| Moved label top in body | Bottom | Pages | Label page | Selection top | Second label top |
+|---|---|---|---|---|---|
+| 688 | 703 | 2 | 1 | 706.711 | 48.711 |
+| 719 | 734 | 2 | 1 | 737.711 | 48.711 |
+| 725 | 740 | 3 | 2 | 18.711 | 57.711 |
+| 732 | 747 | 3 | 2 | 18.711 | 50.711 |
+| 734 | 749 | 2 | 2 | 19.711 | 49.711 |
+| 740 | 755 | 2 | 2 | 24.711 | 48.711 |
+
+[I] With a clear break, the second page resumes 734 pt down the body.
+A label ending at the break stays on the first page. A label straddling
+the break moved the break up to its top in these trials. [U] Why a label
+starting exactly at the break moved both selections down 1 pt, how a
+crossing field, line or portal affects the break, the role of `0x400`,
+other paper sizes, multiple records and native Preview.
+
 **Group headings stay with their first record.** [O] FileMaker Pro 26.0.3's PDF
 of the Tasks starter's Task List (#263, 2026-11-13) shows this. The 60 records
 are sorted by Status into a group of 22 (R00-R21) and one of 38. Page 2 holds
