@@ -1004,6 +1004,11 @@ fn recompute_records(
     recalc: &Recalculation,
     environment: &mut dyn FnMut() -> RecordEnvironment,
 ) -> Read<Outcome> {
+    // A table without its records node draws nothing, as the store's work
+    // never walked one.
+    if tx.node(&[table, &[keys::RECORDS]])?.is_none() {
+        return Ok(Outcome::default());
+    }
     let per_record = recalc.uses_uuid();
     let mut shared = environment();
     let mut outcome = Outcome::default();
