@@ -777,18 +777,17 @@ fn a_commit_reads_the_script_local_and_keeps_the_previous_history_runs() {
         cells: [(42, Some(units.into())), (43, Some("8".into()))].into(),
         ..Default::default()
     };
-    let save = |provider: &mut NativeProvider, units: &str, flag: Option<i64>| {
+    let scope = |flag: Option<i64>| {
         let mut vars = Variables::new();
         if let Some(n) = flag {
             vars.set("$skip", 1, Value::number(n));
         }
+        Some(WriteFileVariables::new(Arc::new(vars)))
+    };
+    let save = |provider: &mut NativeProvider, units: &str, flag: Option<i64>| {
         provider.begin_record_commit().unwrap();
         provider
-            .write_record_in_scope(
-                &write(units),
-                RecordCreation::Other,
-                Some(WriteFileVariables::new(Arc::new(vars))),
-            )
+            .write_record_in_scope(&write(units), RecordCreation::Other, scope(flag))
             .unwrap();
         provider.commit_record_session(false).unwrap();
     };
@@ -812,10 +811,45 @@ fn a_commit_reads_the_script_local_and_keeps_the_previous_history_runs() {
     assert_eq!(failure.code, Some(3));
     assert!(failure.message.contains("local variables"), "{failure:?}");
     provider.revert_record_session().unwrap();
+
+    // This helper even logs blank Numbers. Refuse that initial history.
+    let new = ScriptWrite {
+        layout,
+        record_number: Some(om_data::rules::RecordNumber::LocalNewRecord(3)),
+        ..Default::default()
+    };
+    provider.begin_record_commit().unwrap();
+    let failure = provider
+        .write_record_in_scope(&new, RecordCreation::NewRecord, scope(None))
+        .unwrap_err();
+    assert_eq!(failure.code, Some(3));
+    assert!(failure.message.contains("empty history"), "{failure:?}");
+    provider.revert_record_session().unwrap();
+
+    // Suppress logging at New Record, then tag the entries at first Commit.
+    provider.begin_record_commit().unwrap();
+    let row = provider
+        .write_record_in_scope(&new, RecordCreation::NewRecord, scope(Some(1)))
+        .unwrap();
+    let edit = ScriptWrite {
+        record: Some(row.id),
+        ..write("9")
+    };
+    let pending = provider.compute_pending(&edit, &[]).unwrap().unwrap();
+    assert!(!pending.unknown.contains(&40));
+    assert!(pending.values.get(&40).is_none_or(Option::is_none));
+    provider
+        .write_record_in_scope(&edit, RecordCreation::Other, scope(Some(0)))
+        .unwrap();
+    provider.commit_record_session(false).unwrap();
     provider.close();
     let file = om_hbam::HbamFile::open(path).unwrap();
     let tree = file.key_tree().unwrap();
     let rows = om_hbam::record::records(&tree, TABLE);
+    let fresh = rows.iter().find(|r| r.id == row.id as u64).unwrap();
+    let log = om_layout::StyledText::from_cell(&fresh.cells[&40]).unwrap();
+    assert_eq!(log.text, "📎Units=9\r📎Rate=8\r");
+    assert_eq!(log.character_runs[0].style.faces, Some(512));
     assert_eq!(
         om_layout::StyledText::from_cell(&rows[1].cells[&40])
             .unwrap()

@@ -959,7 +959,8 @@ impl NativeProvider {
             if let Some(scope) = &origin.commit_locals {
                 context.creation_defaults = plan.creation_defaults(scope)?;
             }
-        } else {
+        }
+        if origin.creation != RecordCreation::NewRecord || plan.has_commit_history() {
             context.commit_locals = origin.commit_locals;
         }
         if origin.single_field_step && context.sequence == WriteSequence::Local {

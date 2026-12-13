@@ -313,6 +313,44 @@ trigger times, more than three text pieces, a split inside a multibyte
 character, and which scope supplies the variable on a paused script's
 interactive save or if a different script commits the edit.
 
+### Number history on a new record
+
+[O] In two local copies in FileMaker Pro 26.1.1 on macOS the
+same four-Number helper ran on a table with one existing record
+([#1473](https://github.com/OpenMaker-Dev/openmaker/issues/1473)).
+Each copy ran four scripts in order. Each script recorded the error,
+record state, record ID, four inputs and history at New Record, before
+finishing the record and after Commit or Revert. The edits assigned
+41.5 and 26.5 to two ordinary Numbers by name. The other two Numbers
+had replacing calculations and stayed blank. All 24 reads gave error
+zero. All new records started with four blank inputs and no history.
+After Set Field by Name the two values were visible and the history
+was still empty.
+
+| Copy | Action | Variable at New Record | At finish | History on disk |
+| --- | --- | --- | --- | --- |
+| 1 | Commit blank | Unset | Unset | Absent |
+| 1 | Edit and commit | 1 | 0 | Two tagged entries |
+| 1 | Edit and commit | 0 | 1 | Absent |
+| 1 | Edit and revert | Unset | Unset | No record |
+| 2 | Commit blank | 0 | 0 | Absent |
+| 2 | Edit and commit | Unset | Unset | Two untagged entries |
+| 2 | Edit and commit | 0 | 0 | Two tagged entries |
+| 2 | Edit and revert | Unset | Unset | No record |
+
+The record state went from 1 to 0. Each Revert returned to the third
+saved new record. Both files closed with four records. The existing
+history cell was byte-for-byte unchanged. Each new history matched
+the text read after Commit and had one character run.
+
+[I] With these blank inputs no entry is needed at creation. At the
+first commit after editing, the helper sees the committing script's
+variable. The absence of history alone cannot tell whether the helper
+ran at New Record.
+
+[U] Nonempty Number defaults, other file locales, a script committing
+another script's creation, typed edits, sorted creation and duplication.
+
 ## Fixed field definition
 
 The definition is at `<base-table>/3/5/<field>/2`. The decoder accepts exactly
