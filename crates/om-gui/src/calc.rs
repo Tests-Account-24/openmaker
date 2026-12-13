@@ -2961,19 +2961,12 @@ impl<'a> Evaluator<'a> {
                         });
                 }
             };
-            let def = self
-                .schema
-                .field(field.occurrence, field.field)
-                .ok_or_else(|| ReportError::unsupported("A report field is missing"))?;
-            // A container field object prints its data
-            // ([`Self::report_container`]); a merge field has no text for it.
+            // Check the binding even when the value is empty. Preview
+            // reports a missing field as an unsupported report.
+            let def = report::field_def(self.schema, field, object)
+                .map_err(|error| ReportError::unsupported(error.message))?;
             if def.value_type == ValueType::Container {
-                return match object.kind() {
-                    om_layout::ObjectKind::Field => Ok(String::new()),
-                    _ => Err(ReportError::unsupported(
-                        "Container merge fields in reports are unsupported",
-                    )),
-                };
+                return Ok(String::new());
             }
             let expr = om_data::formula::Expr::Field(om_data::formula::Field::new(
                 field.occurrence,

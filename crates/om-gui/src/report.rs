@@ -1545,6 +1545,7 @@ fn decode_container_picture(
     format: GraphicFormat,
     size: (f64, f64),
     print_scale: f64,
+    clockwise: bool,
 ) -> ContainerPicture {
     use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
     let decoded = std::panic::catch_unwind(|| {
@@ -1580,7 +1581,8 @@ fn decode_container_picture(
         return None;
     }
     // A picture pixel is a point, as in Browse.
-    let placed = format.place((f64::from(width), f64::from(height)), size);
+    let frame = if clockwise { (size.1, size.0) } else { size };
+    let placed = format.place((f64::from(width), f64::from(height)), frame);
     let wanted = |points: f64, pixels: u32| {
         (points * print_scale * 300.0 / 72.0)
             .ceil()
@@ -1599,7 +1601,15 @@ fn decode_container_picture(
     } else {
         decoded
     };
+    // Rotate only the bounded raster. The placement is in the unturned
+    // frame, so its bottom edge becomes the left edge of the image.
     let rgba = picture.into_rgba8();
+    let (rgba, placed) = if clockwise {
+        let [x, y, w, h] = placed;
+        (image::imageops::rotate90(&rgba), [size.0 - y - h, x, h, w])
+    } else {
+        (rgba, placed)
+    };
     let (width, height) = rgba.dimensions();
     let rgba = rgba.into_raw();
     Some((
@@ -1896,8 +1906,8 @@ fn drawing_pictures() -> ReportError {
 type PictureKey = (u64, Option<[u32; 2]>);
 type DecodedPicture = (LibraryImage, Result<Arc<Picture>, ReportError>);
 /// Container data's MD5, its frame's size in hundredths of a point, its
-/// graphic format and the scale it prints at (its bits).
-type ContainerKey = ([u8; 16], [u64; 2], u16, u64);
+/// graphic format, print scale (its bits) and clockwise turn.
+type ContainerKey = ([u8; 16], [u64; 2], u16, u64, bool);
 /// The picture and where it goes in the frame; `None` for data that does
 /// not decode.
 type ContainerPicture = Option<(Arc<Picture>, [f64; 4])>;
@@ -2071,6 +2081,7 @@ impl Pictures {
         format: GraphicFormat,
         size: (f64, f64),
         print_scale: f64,
+        clockwise: bool,
     ) -> Option<ContainerPicture> {
         let (_, bytes) = om_data::containers::picture_stream(data)?;
         let md5 = match &data.library {
@@ -2083,11 +2094,12 @@ impl Pictures {
             [hundredths(size.0), hundredths(size.1)],
             format.0,
             print_scale.to_bits(),
+            clockwise,
         );
         if let Some(shown) = self.1.borrow().get(&key) {
             return Some(shown.clone());
         }
-        let shown = decode_container_picture(bytes, format, size, print_scale);
+        let shown = decode_container_picture(bytes, format, size, print_scale, clockwise);
         self.1.borrow_mut().insert(key, shown.clone());
         Some(shown)
     }
@@ -2857,9 +2869,9 @@ fn report_object<'a>(
     let hide = object.flags & 0x4 != 0;
     let options = object.flags & !printed_flags(object.kind()) & !alignment_flags(layout, object);
     let unsupported_turn = match LabelTurn::read(object) {
-        None => true,
+        None if !clockwise_picture(object) => true,
         Some(LabelTurn::Upright) => false,
-        Some(_) => in_portal.is_some() || sliding_way(layout, object, part).is_some(),
+        _ => in_portal.is_some() || sliding_way(layout, object, part).is_some(),
     };
     let unsupported = if unsupported_turn {
         Some("rotation".to_owned())
@@ -4681,6 +4693,12 @@ pub(crate) fn prepare_page(
             } else {
                 None
             };
+            let clockwise = clockwise_picture(object);
+            if clockwise && data.is_none() && !text.is_empty() {
+                return Err(ReportError::unsupported(
+                    "Rotated field text is unsupported",
+                ));
+            }
             let (mut placed, mut file_icon) = (None, None);
             let frame = match &data {
                 Some(_) => Some(content_box(&bounds, &style, layout, object, &conditions)?),
@@ -4693,7 +4711,7 @@ pub(crate) fn prepare_page(
                 let format = object.graphic_format.unwrap_or_default();
                 let size = (frame.width(), frame.height());
                 let sampling = pictures.sampling(plan.paper.scale);
-                match pictures.container(&data.data, format, size, sampling) {
+                match pictures.container(&data.data, format, size, sampling, clockwise) {
                     Some(Some((shown, [x, y, w, h]))) => {
                         picture = Some(shown);
                         let image = Rect {
@@ -4704,6 +4722,11 @@ pub(crate) fn prepare_page(
                             ..Default::default()
                         };
                         placed = Some([frame, image]);
+                    }
+                    _ if clockwise => {
+                        return Err(ReportError::unsupported(
+                            "A rotated container needs a decodable picture",
+                        ))
                     }
                     // Data that does not decode prints the field empty.
                     Some(None) => {}
@@ -4876,6 +4899,11 @@ fn content_box(
     let side = |i: usize| {
         crate::document::container_border(style, i) + padding[i].unwrap_or(0.0).clamp(0.0, 1000.0)
     };
+    if clockwise_picture(object) && (1..4).any(|i| side(i) != side(0)) {
+        return Err(ReportError::unsupported(
+            "Unequal insets on a rotated picture are unsupported",
+        ));
+    }
     Ok(Rect {
         left: bounds.left + side(3),
         top: bounds.top + side(0),
@@ -5503,6 +5531,19 @@ fn replace_file_if(
     }
 }
 
+/// The one field turn observed in a printed picture (layout-model.md
+/// 6.5). The binding and picture stream are checked when reading the row.
+fn clockwise_picture(object: &LayoutObject) -> bool {
+    object.kind() == ObjectKind::Field
+        && object.rotation == 0
+        && object.graphic_format == Some(GraphicFormat(7))
+        && object
+            .style
+            .as_ref()
+            .and_then(om_layout::ObjectStyle::local_rotation)
+            == Some(2700)
+}
+
 /// The definition of a field a report shows, or why the report refuses it
 /// before any value is read.
 pub(crate) fn field_def<'s>(
@@ -5516,6 +5557,11 @@ pub(crate) fn field_def<'s>(
             code: 102,
             message: "A report field is missing".into(),
         })?;
+    if clockwise_picture(object) && def.value_type != om_data::calc::ValueType::Container {
+        return Err(ReportError::unsupported(
+            "Only a container picture can print in a rotated field",
+        ));
+    }
     // A container field object prints its data
     // ([`ReportContent::container`]); a merge field has no text for it.
     if def.value_type == om_data::calc::ValueType::Container && object.kind() != ObjectKind::Field {
@@ -6115,7 +6161,8 @@ pub(crate) mod tests {
         let png = png.into_inner();
         for (scale, side) in [(1.0, 300), (4.0, 1200), (0.5, 150)] {
             let (picture, _) =
-                decode_container_picture(&png, GraphicFormat(7), (72.0, 72.0), scale).unwrap();
+                decode_container_picture(&png, GraphicFormat(7), (72.0, 72.0), scale, false)
+                    .unwrap();
             assert_eq!((picture.width, picture.height), (side, side), "{scale}");
         }
     }

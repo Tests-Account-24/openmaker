@@ -1867,7 +1867,18 @@ and Preview in FileMaker Pro 26.1.1 on macOS. Its letters face left.
 The local value 900 therefore turns text counterclockwise. See the
 rotation entry in section 3 for how the style reaches the object.
 
-[I] The unit is a tenth of a degree. By symmetry 2700 turns clockwise.
+[O] In a disposable copy, Save Records as PDF in FileMaker Pro 26.1.1
+on macOS printed the same four-color 64 by 32 pixel PNG from two
+repetitions of a container field. Both objects showed one repetition
+and used graphic format 7. With local 613 set to 2700 the top left
+quadrant moved to the top right. The image was 80 by 160 pt inside
+a 102 by 160 pt clip. Without the turn it was 102 by 51 pt inside a
+102 by 150 pt clip, with the original quadrant order. Each clip was
+inset 4 pt on every side. Other fits and asymmetric insets were not
+tested.
+
+[I] The unit is a tenth of a degree. A picture turns clockwise at 2700
+after fitting it in the exchanged dimensions.
 The exact pivot, rotation of the frame's decorations, the effect of
 2700 on Text and precedence over a nonzero object rotation remain
 unmeasured.
