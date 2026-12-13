@@ -112,7 +112,12 @@ options remain bounded by [portable PDF](portable-pdf.md) and [Print](printing.m
 Body bits `0x400` and `0x8` each print alone. Bit `0x80` alone prints on
 a header, body, leading sub-summary or trailing grand summary. A body or
 summary with `0x8` or `0x80` must fit between the header and footer on
-first and ordinary pages before sliding. The same breaks were observed
+first and ordinary pages before sliding. One exception uses the printed
+height. A single record with a `0x80` body and only an optional ordinary
+header and footer can print if the body fits whole after sliding.
+[Portable PDF](portable-pdf.md) describes the comparison with FileMaker.
+
+The same breaks were observed
 with and without the leading sub-summary and body bits in one report
 with four groups and again with the headings omitted (layout-model.md
 4.3). Matching breaks on other layouts are inferred.
