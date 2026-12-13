@@ -149,14 +149,13 @@ The supported slice refuses bodyless reports, responsive layouts, layouts set
 to print in columns (Layout Setup's "Print in 2 columns", bit `0x400` of the
 layout's flags; the column count and width FileMaker Pro keeps with it off
 print in one column, #925),
-nonzero part flags (except body bit `0x400`, which the starter solutions'
-Details layouts set and FileMaker prints without visible effect,
-layout-model.md 4.3),
+nonzero part flags except body bit `0x400`
+([layout-model.md 4.3](re/layout-model.md#43-parts)),
 malformed or unsupported sub-summary breaks and sorts, break
 keys on other parts, unknown part options or explicit part breaks,
 oversized parts outside the fixed-body case, objects inside any
-container but a group, a portal or
-a tab control's front panel, the tab controls [Tab controls](#tab-controls) lists,
+container but a group, a portal or a tab control's front panel,
+the tab controls [Tab controls](#tab-controls) lists,
 the portals [Portals](#portals) lists, dynamic pictures, the button icons
 [Buttons and groups](#buttons-and-groups) lists, option controls and repeating fields, rotated objects, the rounded frames
 [Rounded frames](#rounded-frames) lists,

@@ -1,10 +1,9 @@
 //! Report pagination in layout points, independent of a screen or PDF backend.
 //!
-//! One column with repeated headers/footers,
-//! first-page title replacements, once-only grand summaries and sorted
-//! sub-summary groups. Only a single fixed body can continue on a second
-//! page. Navigation parts never print. Advanced part rules
-//! are refused rather than approximated. Placements retain source part and
+//! One column with repeated headers and footers, first-page title
+//! replacements, once-only grand summaries and sorted sub-summary groups.
+//! Only a single fixed body can continue on a second page. Navigation
+//! parts never print. Placements retain source part and
 //! record indexes so Preview and printing can reuse exactly the same plan.
 //! A part whose sliding objects resize it ([`paginate_with`]) is measured
 //! for each record, on the physical page it is placed on.
@@ -189,7 +188,7 @@ pub fn paginate_with<E: From<String>>(
         Ok(measured)
     };
     let too_tall = || -> E {
-        String::from("A report part is taller than the page; splitting parts here is unsupported")
+        String::from("A report part is taller than the page. OpenMaker cannot split it here.")
             .into()
     };
     // The flowing content is independent of the source part order/offsets.
@@ -236,7 +235,6 @@ pub fn paginate_with<E: From<String>>(
         let mut part_height = measure(part, record, pages.len())?;
         let cut = paper.printable_height();
         if records == 1
-            && layout.parts.len() == 1
             && part_height > cut + 0.001
             && part_height == layout.parts[part].height
             && can_continue_body(layout, cut)
@@ -317,10 +315,21 @@ pub fn paginate_with<E: From<String>>(
 /// break was clear. Even a label starting exactly on the break changed
 /// the second page's origin (layout-model.md 4.3). Keep portals whole.
 fn can_continue_body(layout: &Layout, cut: f64) -> bool {
-    let body = &layout.parts[0];
+    let [body] = layout.parts.as_slice() else {
+        return false;
+    };
     if body.flags != DETAILS_BODY_FLAG || body.top != 0.0 || body.height > 2.0 * cut {
         return false;
     }
+    // Index portal ids once. A linear parent lookup for each child
+    // would make planning a large portal quadratic.
+    let portals: std::collections::BTreeSet<_> = layout
+        .objects
+        .objects
+        .iter()
+        .filter(|o| o.parent.is_none() && o.kind() == crate::ObjectKind::Portal)
+        .map(|o| o.id)
+        .collect();
     layout.objects.objects.iter().all(|object| {
         if object.flags & crate::sliding::NON_PRINTING != 0 {
             return true;
@@ -329,10 +338,7 @@ fn can_continue_body(layout: &Layout, cut: f64) -> bool {
             return false;
         }
         if let Some(parent) = object.parent {
-            return layout
-                .objects
-                .get(parent)
-                .is_some_and(|p| p.kind() == crate::ObjectKind::Portal);
+            return portals.contains(&parent);
         }
         object
             .bounds
@@ -1001,7 +1007,7 @@ mod tests {
         layout.parts[4].height = 721.0;
         assert!(paginate(&layout, 1, paper, &[])
             .unwrap_err()
-            .contains("splitting parts"));
+            .contains("taller than the page"));
     }
 
     #[test]

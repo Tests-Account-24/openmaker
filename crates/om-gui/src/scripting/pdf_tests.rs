@@ -2063,8 +2063,13 @@ fn desktop_pdf_refuses_layout_overflow_before_replacing_a_file() {
         panic!("first page only")
     };
     assert_eq!(text_origins(&text, 2, "Second"), [(1, x, y)]);
-    tall.objects.objects[1].bounds = Some(rect(12.0, 710.0, 100.0, 20.0));
-    assert!(om_layout::pagination::paginate(&tall, 1, paper, &[]).is_err());
+    // A label can end at the break. Crossing it or even starting on
+    // it changed the origin on page two in FileMaker Pro.
+    for top in [700.0, 710.0, 720.0] {
+        tall.objects.objects[0].bounds = Some(rect(12.0, top, 100.0, 20.0));
+        let plan = om_layout::pagination::paginate(&tall, 1, paper.clone(), &[]);
+        assert_eq!(plan.is_ok(), top == 700.0);
+    }
 
     let long = "A long title that cannot fit inside the deliberately tiny text box";
     layout.objects.objects[0].text = Some(long.into());
