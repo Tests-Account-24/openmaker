@@ -2862,10 +2862,11 @@ impl<'a> WorkerHost<'a> {
         } else if window.is_new() {
             1
         } else if !state.drafts.is_empty() || !window.cells().is_empty()
-            // Entering a new portal field opens the parent. Set Field
-            // alone leaves it closed (script-runtime.md 13.24).
+            // Insert Calculated Result opens the parent for both a new
+            // and a saved row. Set Field alone does not (13.24).
             || state.uncommitted.related.iter().any(|d| {
-                d.matched && d.record.is_none() && !d.deleted && !d.typed.is_empty()
+                !d.deleted && ((d.matched && d.record.is_none() && !d.typed.is_empty())
+                    || d.inserted_original.as_ref().is_some_and(|(cell, _)| d.typed.contains(cell)))
             })
         {
             2

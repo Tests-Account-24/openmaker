@@ -2432,6 +2432,12 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         last,
         insert,
     ];
+    report.set_calculation(
+        0,
+        Some(&fixture::calc(
+            r#""Saving in state " & Get ( RecordOpenState )"#,
+        )),
+    );
     let mut root = related_tree(&[
         fixture::script(1, "Related total", steps),
         fixture::script(2, "Report on save", vec![report]),
@@ -2517,6 +2523,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         assert!(app.state().error().is_none());
         common::save_record(app);
         common::wait_for_label(app, on_save);
+        assert!(app.query_by_label("Saving in state 2").is_some());
         common::click(app, "OK");
         common::wait_until(app, "the user save after Insert Calculated Result", |app| {
             app.state().is_settled() && !app.state().script_running() && !common::unsaved(app)
@@ -2525,6 +2532,8 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             .unwrap()
             .records(NOTES)
             .unwrap();
+        // The fixture already has one unrelated record.
+        assert_eq!(rows.len(), 3);
         assert_eq!(
             rows.last()
                 .unwrap()

@@ -1408,14 +1408,14 @@ See the [saved-row readings](re/script-runtime.md#aggregates-while-editing-a-sav
 [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1555)
 with Select on can enter the Number on a selected saved row. The
 same portal and editor conditions apply as on the creation row. The
-field's OnObjectSave sees the inserted amount directly and the saved
+parent's RecordOpenState becomes 2 and returns to 0 on commit or
+revert. OnObjectSave sees the inserted amount directly and the saved
 amount in Sum. OpenMaker requires the account to be able to edit every
-child record and the target field. It refuses an existing draft for
-that record or a row whose position no longer matches its identity
-(3). If the script ends in the field, the editor keeps the changed
-amount for the user to save or revert. Editing only a saved related
-row leaves the parent's RecordOpenState at 0. These restrictions,
-the open state and saving by hand are inferred. An intervening
+child record and the target field. It refuses an empty result, an
+existing draft for that record or a row whose position no longer
+matches its identity (3). If the script ends in the field, the editor
+keeps the changed amount for the user to save or revert. These
+restrictions and saving by hand are inferred. An intervening
 [dialog](https://github.com/OpenMaker-Dev/openmaker/issues/1556) can
 take focus from the editor. A user save can then store the new amount
 without running OnObjectSave.

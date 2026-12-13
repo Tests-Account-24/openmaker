@@ -2753,9 +2753,14 @@ impl OpenMakerApp {
                         (RelatedRow::New { occurrence, id }, None)
                     }
                     (Some(record), _) => {
-                        let Some(original) = draft.inserted_original.take() else {
+                        let Some(original) = draft.inserted_original.as_ref() else {
                             continue;
                         };
+                        // A timed pause can send the same draft again
+                        // without taking the user's more recent typing.
+                        if previous.uncommitted.draft_index(draft.key).is_some() {
+                            continue;
+                        }
                         (RelatedRow::Record(record), Some(original))
                     }
                     (None, Some(_)) => continue,
@@ -2764,7 +2769,7 @@ impl OpenMakerApp {
                 // buffers. An Insert left in the field needs a buffer too,
                 // or the redraw discards it before the user's save.
                 for &cell in &draft.typed {
-                    let original = match &inserted {
+                    let original = match inserted {
                         Some((id, text)) if *id == cell => text.as_str(),
                         Some(_) => continue,
                         None => "",
