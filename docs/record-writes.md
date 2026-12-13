@@ -2073,6 +2073,20 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   Unstored/global keys, unsupported or unavailable dependencies and
   dependency cycles remain refused.
 
+On a local desktop file an ordinary stored Text key can keep the
+calculation replacement bit with no formula. OpenMaker accepts the
+option word `0x80000080` for a single unsorted equality when the key
+has one repetition, no validation and no stored calculation member.
+The [FileMaker Pro comparison](re/auto-entry.md#lookups) covered changing
+the key on an existing record, copying a Number and a calculated Text
+value, and keeping both on a miss. OpenMaker checks these lookups at
+commit. The comparison did not verify OpenMaker's pre-commit display.
+Creation, relookup, other supported copy types and lookup settings with
+this bit are inferred. The separate Text-to-Date conversion still
+requires plain keys without the bit.
+Hosted and routed writes, OpenMaker Server and OpenMaker Go still refuse
+a lookup with this key.
+
 How OpenMaker performs it:
 - A write that sets a match field, also to the value it had, reads the
   first related record through the host's own related reads: the first
