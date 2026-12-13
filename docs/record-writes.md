@@ -875,11 +875,16 @@ leaves the end at the later date.
   use the upper limit of today above or use another of these rules.
   The same English MDY restrictions apply. Other combinations of
   these rules, sorted windows and normalization of other valid input
-  spellings are inferred. Replay uses the current day at evaluation.
+  spellings are inferred. Only a change to a recalculated limit
+  propagates farther down the chain. That choice is unverified on
+  rows that already violate a limit. Replay uses the current day at
+  evaluation, so a pending result using today can change at Commit
+  across midnight ([#1470](https://github.com/OpenMaker-Dev/openmaker/issues/1470)).
 - An incomplete assignment sequence, an invalid date or exceeding the
   calculation budget stops evaluation with error 3. One local field
   step on an otherwise unchanged record can supply its value alone.
-  Browse typing lacks the assignment order and can still refuse on
+  Open Transaction, Insert, Paste, Replace Field Contents and dialog
+  input do not supply the ordered sequence. Browse typing can refuse on
   save ([#1217](https://github.com/OpenMaker-Dev/openmaker/issues/1217)).
   Hosted, routed, mobile, related and import writes with auto-entry
   remain outside this support. A table with the indirect GetField

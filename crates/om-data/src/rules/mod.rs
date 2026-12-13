@@ -5749,14 +5749,20 @@ impl RecordPlan {
                 .insert(selector::CURRENT_TIME_UTC_MILLISECONDS);
         }
         session.stored = existing.clone();
-        let mut dates = self.ordered_dates(
-            mode,
-            existing,
-            changes,
-            &session,
-            &environment.context,
-            entry,
-        )?;
+        let mut dates = if preview
+            .is_some_and(|needed| !self.date_limits().any(|(id, _)| needed.contains(&id)))
+        {
+            BTreeMap::new()
+        } else {
+            self.ordered_dates(
+                mode,
+                existing,
+                changes,
+                &session,
+                &environment.context,
+                entry,
+            )?
+        };
         // Each field's turn passes before the next: its value is final then,
         // unless it was left out, or a preview passed over it uncomputed.
         let mut previous: Option<u64> = None;
@@ -10550,6 +10556,32 @@ mod tests {
         let refilled = create(&[(10, "1/4/2031"), (11, "1/12/2031"), (11, "")]);
         assert_eq!(refilled[&11].as_deref(), Some("1/4/2031"));
         assert!(!refilled.contains_key(&12));
+
+        // On update the input can finish where it started. A failed
+        // preview must also withhold every Date farther down the chain.
+        let stored = [6, 9, 10, 11].map(|id| (id, "3/1/2031".to_owned())).into();
+        let changes = BTreeMap::from([(6, Some("3/1/2031".to_owned()))]);
+        env.context.assignments = Some(Arc::new(vec![
+            (6, Some("3/8/2031".to_owned())),
+            (6, changes[&6].clone()),
+        ]));
+        let edit = Entry::script(false, false);
+        let saved = plan
+            .compute(WriteMode::Update, &stored, &changes, &env, edit)
+            .unwrap();
+        assert!(!saved.contains_key(&6));
+        for id in [9, 10, 11] {
+            assert_eq!(saved[&id].as_deref(), Some("3/8/2031"));
+        }
+        assert_eq!(
+            plan.ordered_auto_entries(&changes).collect::<BTreeSet<_>>(),
+            BTreeSet::from([9, 10, 11, 12])
+        );
+        let mismatched = BTreeMap::from([(6, Some("3/2/2031".to_owned()))]);
+        let failure = plan
+            .compute(WriteMode::Update, &stored, &mismatched, &env, edit)
+            .unwrap_err();
+        assert_eq!(failure.code, Some(error::UNAVAILABLE));
 
         // The final input cells alone cannot distinguish those sequences.
         env.context.assignments = None;

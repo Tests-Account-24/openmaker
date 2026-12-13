@@ -1556,6 +1556,8 @@ pub trait DataProvider: Send {
 
     /// Whether this table uses ordered Set Field auto-entry, and whether
     /// a same-value assignment to this cell must open the record.
+    /// `by_name` distinguishes Set Field by Name, which can supply the
+    /// order for Date limits but has no measured GetField sequence.
     fn ordered_script_entry(&mut self, _table: u64, _cell: u64, _by_name: bool) -> (bool, bool) {
         (false, false)
     }

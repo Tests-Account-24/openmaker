@@ -188,13 +188,14 @@ pub(super) fn dependency(
     let limits = bounds(field, &schema.locale)?;
     let occurrence = field.auto_enter.as_ref()?.occurrence()?;
     for id in limits.inputs() {
+        let input = fields.get(&id)?;
         let source = schema.field(occurrence, id)?;
         if !supported(source, &schema.locale) {
             return None;
         }
         if source.options != 0
             && (!matches!(
-                fields.get(&id)?.auto_enter_self,
+                input.auto_enter_self,
                 AutoEntrySelf::ProposedDate(Rule::AtMostToday) | AutoEntrySelf::DependentDate(_)
             ) || source.auto_enter.as_ref()?.occurrence()? != occurrence)
         {
@@ -348,7 +349,10 @@ impl RecordPlan {
             if let Some((id, text)) = step {
                 let mut date = parse(text)?;
                 if matches!(
-                    self.fields[&id].auto_enter_self,
+                    self.fields
+                        .get(&id)
+                        .ok_or_else(unsupported)?
+                        .auto_enter_self,
                     AutoEntrySelf::ProposedDate(Rule::AtMostToday)
                 ) {
                     date = date.map(|d| d.min(today));
@@ -361,6 +365,8 @@ impl RecordPlan {
                 changed.insert(id);
             }
             for &(id, rule) in &limits {
+                // Checking for changed inputs costs work even on a skip.
+                // Bound the whole scan across all assignments.
                 budget = budget.checked_sub(1).ok_or_else(unsupported)?;
                 if step.is_some()
                     && !changed.contains(&id)

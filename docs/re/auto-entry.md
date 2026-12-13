@@ -290,11 +290,13 @@ left both and BetweenDay empty.
 [I] The If treats an empty input as earlier than a nonempty Date.
 The two-sided Case checks the lower limit first, then the upper limit.
 An empty upper limit is earlier than any nonempty Date. Each assignment
-propagates in dependency order before the next assignment.
+propagates in dependency order before the next assignment. The results
+fit propagating a recalculated limit only when its value changes.
 
 [U] Other combinations of these rules, repeated fields, invalid input,
-typing into linked fields, sorting, import, hosted writes and clock
-changes during an edit.
+typing into linked fields, sorting, import, hosted writes, clock
+changes during an edit and propagation through an unchanged result
+when an existing row already violates a limit.
 
 ### Self in an ordinary Number field
 

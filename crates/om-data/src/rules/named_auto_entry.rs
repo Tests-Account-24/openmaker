@@ -1,6 +1,6 @@
 //! Local Text auto-entry through the measured one-argument GetField helper.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use om_calc::ValueType;
 use om_formula::{Expr, Field, Opcode};
@@ -129,18 +129,27 @@ impl RecordPlan {
         (ordered, false)
     }
 
-    /// Calculated results that assigning the direct inputs may change.
+    /// Calculated results that these assignments may change. Walk Dates
+    /// in dependency order so a failed preview withholds the whole chain.
     pub fn ordered_auto_entries<'a>(
         &'a self,
         changes: &'a BTreeMap<u64, Option<String>>,
     ) -> impl Iterator<Item = u64> + 'a {
+        let mut affected = BTreeSet::new();
         self.named_auto_entries()
             .filter(|(_, expr)| expr.dependencies.iter().any(|id| changes.contains_key(id)))
             .map(|(id, _)| id)
-            .chain(self.date_limits().filter_map(|(id, rule)| {
-                (changes.contains_key(&id)
-                    || rule.inputs().any(|input| changes.contains_key(&input)))
-                .then_some(id)
+            .chain(self.date_limits().filter_map(move |(id, rule)| {
+                if changes.contains_key(&id)
+                    || rule
+                        .inputs()
+                        .any(|input| changes.contains_key(&input) || affected.contains(&input))
+                {
+                    affected.insert(id);
+                    Some(id)
+                } else {
+                    None
+                }
             }))
     }
 
