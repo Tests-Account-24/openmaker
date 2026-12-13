@@ -4621,21 +4621,23 @@ impl DataProvider for NativeProvider {
         self.check_script_entry(table, cell, text)
     }
 
-    fn ordered_script_entry(&mut self, table: u64, cell: u64) -> (bool, bool) {
+    fn ordered_script_entry(&mut self, table: u64, cell: u64, by_name: bool) -> (bool, bool) {
         if !self.plans_local_record_positions()
             || self.transaction_kind() == Some(transaction::TransactionKind::Script)
             || !self.catalog.table(table).is_some_and(|table| {
                 table.fields.iter().any(|field| {
-                    field
-                        .decoded_options()
-                        .is_some_and(|options| matches!(options.options, 0x0000_0028 | 0x0000_00a8))
+                    field.decoded_options().is_some_and(|options| {
+                        matches!(options.options, 0x0000_0028 | 0x0000_00a8)
+                            || field.data_type == om_hbam::DataType::Date && options.options == 0x88
+                    })
                 })
             })
         {
             return (false, false);
         }
-        self.entry_plan(table)
-            .map_or((false, false), |plan| plan.ordered_script_entry(cell))
+        self.entry_plan(table).map_or((false, false), |plan| {
+            plan.ordered_script_entry(cell, by_name)
+        })
     }
 
     fn check_related_entry(&mut self, table: u64, cell: u64) -> Result<(), DataError> {

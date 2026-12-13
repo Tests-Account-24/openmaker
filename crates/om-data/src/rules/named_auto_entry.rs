@@ -106,8 +106,18 @@ fn plain_input(field: &FieldDef) -> bool {
 impl RecordPlan {
     /// Is the local window required to retain Set Field order for this
     /// table, and does even a same-value assignment to this cell open it?
-    pub fn ordered_script_entry(&self, cell: u64) -> (bool, bool) {
+    pub fn ordered_script_entry(&self, cell: u64, by_name: bool) -> (bool, bool) {
+        // The indirect GetField rule was measured only for direct Set Field.
+        if by_name && self.named_auto_entries().next().is_some() {
+            return (false, false);
+        }
         let mut ordered = false;
+        for (id, minimum) in self.date_minima() {
+            if id == cell || minimum.reference == cell {
+                return (true, true);
+            }
+            ordered = true;
+        }
         for (id, expression) in self.named_auto_entries() {
             if self.fields[&id].options.calculation_replaces_existing()
                 && expression.dependencies.contains(&cell)
@@ -127,6 +137,10 @@ impl RecordPlan {
         self.named_auto_entries()
             .filter(|(_, expr)| expr.dependencies.iter().any(|id| changes.contains_key(id)))
             .map(|(id, _)| id)
+            .chain(self.date_minima().filter_map(|(id, minimum)| {
+                (changes.contains_key(&id) || changes.contains_key(&minimum.reference))
+                    .then_some(id)
+            }))
     }
 
     fn named_auto_entries(&self) -> impl Iterator<Item = (u64, &Expression)> {

@@ -235,12 +235,14 @@ impl WorkerHost<'_> {
         if related {
             return self.set_related(field.occurrence, table, cell, text, direct_set_field);
         }
-        let (ordered, force_edit) =
-            if direct_set_field && Some(field.occurrence) == self.s.file.occurrence {
-                self.p().ordered_script_entry(table, cell)
-            } else {
-                (false, false)
-            };
+        let (ordered, force_edit) = if assignment != Assignment::Other
+            && Some(field.occurrence) == self.s.file.occurrence
+        {
+            self.p()
+                .ordered_script_entry(table, cell, assignment == Assignment::SetFieldByName)
+        } else {
+            (false, false)
+        };
         let state = &self.s.file.window.state;
         // A typed or self-related draft value could be read by Set Field
         // before a later script step overwrites it in the current row.

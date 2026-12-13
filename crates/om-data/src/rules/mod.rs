@@ -1216,6 +1216,7 @@ enum AutoEntrySelf {
     ProposedNumber,
     ProposedText,
     ProposedDate(date_self::Rule),
+    DependentDate(date_self::Minimum),
     Unsupported,
 }
 
@@ -1224,7 +1225,7 @@ impl AutoEntrySelf {
         match self {
             Self::ProposedNumber => Some(ValueType::Number),
             Self::ProposedText => Some(ValueType::Text),
-            Self::ProposedDate(_) => Some(ValueType::Date),
+            Self::ProposedDate(_) | Self::DependentDate(_) => Some(ValueType::Date),
             Self::Unused | Self::Unsupported => None,
         }
     }
@@ -2673,7 +2674,8 @@ impl RecordPlan {
                         AutoEntrySelf::ProposedText
                     } else if local && !schema.locale_unreadable {
                         date_self::rule(&def, &schema.locale)
-                            .map_or(AutoEntrySelf::Unsupported, AutoEntrySelf::ProposedDate)
+                            .map(AutoEntrySelf::ProposedDate)
+                            .unwrap_or(AutoEntrySelf::Unsupported)
                     } else {
                         AutoEntrySelf::Unsupported
                     };
@@ -3065,6 +3067,21 @@ impl RecordPlan {
                 }
                 Some(_) => {}
                 None => schema.add_occurrence(occurrence, table.name.clone(), table.id),
+            }
+        }
+        // A referenced Date can follow the dependent field in table order.
+        // Resolve the chain after all definitions and contexts are known.
+        if local && !schema.locale_unreadable {
+            for (id, field) in &mut fields {
+                if field.auto_enter_self == AutoEntrySelf::Unsupported {
+                    if let Some(minimum) = schema
+                        .table(table.id)
+                        .and_then(|t| t.fields.get(id))
+                        .and_then(|def| date_self::dependency(def, &schema))
+                    {
+                        field.auto_enter_self = AutoEntrySelf::DependentDate(minimum);
+                    }
+                }
             }
         }
         let calculations: BTreeSet<u64> = table
@@ -4558,9 +4575,9 @@ impl RecordPlan {
                             && (!sorted || field.options.options & ALWAYS_EVALUATE != 0)
                             && !supports_related_self(*id)
                     }
-                    AutoEntrySelf::ProposedText | AutoEntrySelf::ProposedDate(_) => {
-                        (!unsorted && !sorted) || entry.imported
-                    }
+                    AutoEntrySelf::ProposedText
+                    | AutoEntrySelf::ProposedDate(_)
+                    | AutoEntrySelf::DependentDate(_) => (!unsorted && !sorted) || entry.imported,
                     AutoEntrySelf::Unsupported => true,
                 }
         }) {
@@ -5301,6 +5318,10 @@ impl RecordPlan {
         // A minimum checked again after midnight can advance at commit.
         let changes_with_clock = |id: &u64| {
             sources.contains(id)
+                && !matches!(
+                    self.fields[id].auto_enter_self,
+                    AutoEntrySelf::DependentDate(_)
+                )
                 && (!matches!(
                     self.fields[id].auto_enter_self,
                     AutoEntrySelf::ProposedDate(_)
@@ -5724,6 +5745,14 @@ impl RecordPlan {
                 .insert(selector::CURRENT_TIME_UTC_MILLISECONDS);
         }
         session.stored = existing.clone();
+        let mut dates = self.ordered_dates(
+            mode,
+            existing,
+            changes,
+            &session,
+            &environment.context,
+            entry,
+        )?;
         // Each field's turn passes before the next: its value is final then,
         // unless it was left out, or a preview passed over it uncomputed.
         let mut previous: Option<u64> = None;
@@ -5794,6 +5823,13 @@ impl RecordPlan {
             let Some(expression) = &field.expression else {
                 continue;
             };
+            if matches!(field.auto_enter_self, AutoEntrySelf::DependentDate(_)) {
+                if let Some(result) = dates.remove(id) {
+                    evaluated.insert(*id);
+                    assign(&mut row, &mut dirty, *id, result);
+                }
+                continue;
+            }
             if field.named_auto_entry.is_some() {
                 if entry.skip_auto_enter
                     || mode == WriteMode::Update && !ordered_entries.contains(id)
@@ -10428,6 +10464,66 @@ mod tests {
                 .compute(WriteMode::Update, &existing, &changes, &env, entry)
                 .unwrap();
             assert_eq!(computed[&20].as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn dependent_dates_keep_each_steps_result_until_commit() {
+        let table = Table {
+            fields: vec![
+                field(6, FieldKind::Normal, DataType::Date, 0, 0, 0),
+                field(9, FieldKind::Normal, DataType::Date, 0, 0x88, 0),
+                field(10, FieldKind::Normal, DataType::Date, 0, 0x88, 0),
+            ],
+            ..table()
+        };
+        let formulas = [
+            (
+                9,
+                5,
+                "Case ( IsEmpty ( Self ) ; Get ( CurrentDate ) ; Self < Field6 ; Field6 ; Self )",
+            ),
+            (
+                10,
+                5,
+                r#"Case ( IsEmpty ( Self ) ; "" ; Self < Field9 ; Field9 ; Self )"#,
+            ),
+        ];
+        let plan = plan_of(&table, &formulas, &[]).unwrap();
+        let mut env = environment();
+        env.context.record_number = Some(RecordNumber::LocalNewRecord(2));
+        env.context.sequence = WriteSequence::Local;
+        let mut create = |steps: &[(u64, &str)]| {
+            let assignments: Vec<_> = steps
+                .iter()
+                .map(|&(id, text)| (id, (!text.is_empty()).then(|| text.to_owned())))
+                .collect();
+            let changes = assignments.iter().cloned().collect();
+            env.context.assignments = Some(Arc::new(assignments));
+            plan.compute(
+                WriteMode::Create,
+                &BTreeMap::new(),
+                &changes,
+                &env,
+                Entry::script(false, false),
+            )
+            .unwrap()
+        };
+        // Empty input takes only the first branch, even with a later reference.
+        let clear = create(&[(6, "2/10/2031"), (9, "")]);
+        assert_eq!(clear[&9].as_deref(), Some("10/28/2026"));
+        assert!(!clear.contains_key(&10));
+        // The last two assignments raise both results, then lower only the input.
+        let raised = create(&[
+            (6, "3/2/2031"),
+            (9, "3/1/2031"),
+            (10, "3/1/2031"),
+            (6, "3/8/2031"),
+            (6, "3/1/2031"),
+        ]);
+        assert_eq!(raised[&6].as_deref(), Some("3/1/2031"));
+        for id in [9, 10] {
+            assert_eq!(raised[&id].as_deref(), Some("3/8/2031"));
         }
     }
 
