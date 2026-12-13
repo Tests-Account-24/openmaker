@@ -1022,12 +1022,11 @@ enum Overflow {
 /// What `object`'s text does when it does not fit. A field prints only what
 /// fits within its bounds, as FileMaker prints it (Claris: sliding exists to
 /// print more). A text object or button label is cut at its text box too:
-/// Pro clips every label's text to it (layout-model.md 6.5). A field that
-/// slides (`slides`, [`PartObjects::slides`]) keeps its measured height and
-/// refuses as before.
-fn overflow_of(object: &LayoutObject, slides: bool) -> Overflow {
+/// Pro clips every label's text to it (layout-model.md 6.5). A field
+/// beside its sliding caption can shrink but cannot grow (5.8).
+fn overflow_of(object: &LayoutObject, sliding_without_caption: bool) -> Overflow {
     match object.kind() {
-        ObjectKind::Field if !slides => Overflow::Clip,
+        ObjectKind::Field if !sliding_without_caption => Overflow::Clip,
         ObjectKind::Text | ObjectKind::Button => Overflow::Clip,
         _ => Overflow::Refuse,
     }
@@ -2553,8 +2552,24 @@ fn walk_report_objects<'a>(
             )))?;
         }
     }
-    // Whether a sliding object overlapping another would move over, under or
-    // out of it natively is unmeasured; such layouts are refused.
+    // Without shrinking fields or merge text, labels and lines have no space
+    // to close up. A backdrop, caption or fixed field can share their bounds
+    // (layout-model.md 5.8). Sliding left has its own movement rules.
+    let shrinking: BTreeSet<_> = objects
+        .iter()
+        .filter(|(o, _, p)| {
+            slide_in_part(layout, o, *p).is_some()
+                && (o.kind() == ObjectKind::Field
+                    || (o.kind() == ObjectKind::Text && !plain_caption(o)))
+        })
+        .map(|(_, _, p)| *p)
+        .collect();
+    let stationary = |o: &LayoutObject| {
+        matches!(
+            o.kind(),
+            ObjectKind::Line | ObjectKind::Rectangle | ObjectKind::Field
+        ) || plain_caption(o)
+    };
     for (i, (a, ra, pa)) in objects.iter().enumerate() {
         for (b, rb, pb) in &objects[i + 1..] {
             let way = sliding_way(layout, a, *pa).or(sliding_way(layout, b, *pb));
@@ -2565,6 +2580,12 @@ fn walk_report_objects<'a>(
                 && ra.top < rb.bottom - SLIDE_EPSILON
                 && rb.top < ra.bottom - SLIDE_EPSILON
             {
+                if way == Some("up")
+                    && ((!shrinking.contains(pa) && stationary(a) && stationary(b))
+                        || caption_row(a, ra, b, rb))
+                {
+                    continue;
+                }
                 refuse(ReportError::unsupported(format!(
                     "Report objects {} and {} overlap and one slides {}; \
                      overlapping sliding objects are unsupported",
@@ -3347,6 +3368,38 @@ fn alignment_flags(layout: &Layout, object: &LayoutObject) -> u64 {
 /// Tolerance, in points, for touching edges of sliding objects.
 const SLIDE_EPSILON: f64 = 0.01;
 
+/// Empty merge lines might change the height of a sliding label.
+fn plain_caption(object: &LayoutObject) -> bool {
+    // Merge variables can be embedded in a literal run.
+    let plain = |text: &str| !text.contains("<<") && !text.contains("{{");
+    object.kind() == ObjectKind::Text
+        && object.text.as_deref().is_none_or(plain)
+        && object
+            .text_runs
+            .iter()
+            .all(|r| matches!(r, om_layout::TextRun::Literal(text) if plain(text)))
+}
+
+/// A shorter label to the left of a field. Limit the gaps and offsets to
+/// the range probed in layout-model.md 5.8, not a native tolerance.
+fn caption_row(a: &LayoutObject, ra: &Rect, b: &LayoutObject, rb: &Rect) -> bool {
+    let (label, left, field, right) = match (a.kind(), b.kind()) {
+        (ObjectKind::Text, ObjectKind::Field) => (a, ra, b, rb),
+        (ObjectKind::Field, ObjectKind::Text) => (b, rb, a, ra),
+        _ => return false,
+    };
+    (0.0..=5.0).contains(&(left.top - right.top))
+        && left.bottom < right.bottom
+        && left.left < right.left
+        && (-10.0..=9.0).contains(&(left.right - right.left))
+        && left.right < right.right
+        && label
+            .slide_up()
+            .is_some_and(|s| s.resize_part && !s.directly_above)
+        && label.slide_up() == field.slide_up()
+        && plain_caption(label)
+}
+
 /// Parts that can shrink and whose objects can slide. Claris: "Headers,
 /// footers, title headers, title footers, and top navigation and bottom
 /// navigation parts never shrink or slide up."
@@ -3650,6 +3703,8 @@ struct PartObjects<'s, 'a> {
     /// Each object's slide-up option where it takes effect: none in a part
     /// that never slides ([`slide_in_part`]).
     slides: Vec<Option<om_layout::SlideUp>>,
+    /// Use the same overflow rule while measuring and drawing each field.
+    overflow: Vec<Overflow>,
     /// Whether each object slides left ([`sliding_way`]).
     left: Vec<bool>,
     /// Left to right; ties keep stacking order.
@@ -3672,6 +3727,18 @@ fn part_objects<'s, 'a>(
     let objects: Vec<_> = objects.iter().filter(|(_, _, p)| *p == index).collect();
     let slides: Vec<_> = (objects.iter())
         .map(|(object, _, _)| object.slide_up().filter(|_| slides_in(part.kind())))
+        .collect();
+    let overflow = objects
+        .iter()
+        .enumerate()
+        .map(|(i, (o, r, _))| {
+            let captioned = slides[i].is_some()
+                && o.kind() == ObjectKind::Field
+                && objects
+                    .iter()
+                    .any(|(other, bounds, _)| caption_row(o, r, other, bounds));
+            overflow_of(o, slides[i].is_some() && !captioned)
+        })
         .collect();
     let rects: Vec<Rect> = objects
         .iter()
@@ -3784,6 +3851,7 @@ fn part_objects<'s, 'a>(
         resizers,
         in_portal,
         slides,
+        overflow,
         left,
         left_order,
         left_nearest,
@@ -4119,7 +4187,8 @@ fn layout_part(
         };
         if let (Some((shown, style, _)), true, None) = (&value, shrinks, &container) {
             let rect = &part.rects[i];
-            shrink[i] = (rect.height() - prepare_text(&shown.value, rect, style)?.1).max(0.0);
+            let needed = prepare_text_in(&shown.value, rect, style, part.overflow[i])?.1;
+            shrink[i] = (rect.height() - needed).max(0.0);
         }
         // A field set to slide left narrows to the width its text needs on
         // one line, its padding included; an empty one to nothing (Claris:
@@ -4134,13 +4203,25 @@ fn layout_part(
         }
         values.push((i, value, container));
     }
+    // The label and field rise together. The space a following object
+    // recovers is the change in the row's bottom edge, even though the
+    // shorter label never shrinks. Keep the gap below that edge.
+    let recovered = |above: &[usize], rise: &[f64]| {
+        if let &[a, b] = above {
+            let (oa, ra, _) = part.objects[a];
+            let (ob, rb, _) = part.objects[b];
+            if caption_row(oa, ra, ob, rb) {
+                let bottom = ra.bottom.max(rb.bottom);
+                return Some(
+                    bottom - (ra.bottom - rise[a] - shrink[a]).max(rb.bottom - rise[b] - shrink[b]),
+                );
+            }
+        }
+        above.iter().map(|&a| rise[a] + shrink[a]).reduce(f64::min)
+    };
     let mut rise = vec![0.0; count];
     for &o in &part.order {
-        let Some(least) = part.nearest[o]
-            .iter()
-            .map(|&a| rise[a] + shrink[a])
-            .reduce(f64::min)
-        else {
+        let Some(least) = recovered(&part.nearest[o], &rise) else {
             continue;
         };
         rise[o] = part.colliders[o]
@@ -4169,14 +4250,7 @@ fn layout_part(
             .fold(least, f64::min)
             .max(0.0);
     }
-    let printed = (height
-        - part
-            .resizers
-            .iter()
-            .map(|&r| rise[r] + shrink[r])
-            .reduce(f64::min)
-            .unwrap_or(0.0))
-    .max(0.0);
+    let printed = (height - recovered(&part.resizers, &rise).unwrap_or(0.0)).max(0.0);
     let mut laid = Vec::with_capacity(count);
     for (i, value, container) in values {
         // A portal's objects print in its rows, with it.
@@ -4231,7 +4305,7 @@ fn layout_part(
                         &shown,
                         &label,
                         &style,
-                        overflow_of(object, part.slides[i].is_some()),
+                        part.overflow[i],
                         &conditions,
                     )?
                     .0,
@@ -4463,7 +4537,7 @@ fn portal_rows(
                             &shown,
                             &label,
                             &style,
-                            overflow_of(object, part.slides[j].is_some()),
+                            part.overflow[j],
                             &conditions,
                         )?
                         .0,

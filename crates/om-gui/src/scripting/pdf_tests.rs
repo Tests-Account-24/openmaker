@@ -1588,6 +1588,57 @@ fn sliding_refuses_unsupported_options_overlaps_and_cut_off_objects() {
     .plan;
     assert_eq!(plan.pages[0][1].height, 60.0);
     assert_eq!(plan.pages[0][2].top, plan.pages[0][1].top + 60.0);
+    // The rule follows the lower edge of the caption and field together
+    // (layout-model.md 5.8). The empty field leaves the 12 pt caption.
+    let mut row = ungrouped.clone();
+    let mut rule = find(&mut row, 58).clone();
+    rule.bounds = Some(rect(8.0, 130.0, 502.0, 0.0));
+    let objects = vec![
+        label(60, "Notes", rect(9.0, 96.0, 63.0, 12.0), 9.0, false),
+        field(61, 1, rect(63.0, 96.0, 447.0, 33.0)),
+        rule,
+    ];
+    row.objects = ObjectStore {
+        root: objects.iter().map(|o| o.id).collect(),
+        objects,
+        ..Default::default()
+    };
+    for o in &mut row.objects.objects {
+        o.flags |= om_layout::sliding::UP | om_layout::sliding::RESIZE_PART;
+    }
+    let plan = crate::report::render_pdf(&row, 2, paper.clone(), &[], |o, context| {
+        Ok(if o.id == 61 && context.record == 1 {
+            "One\rTwo\rThree".to_owned()
+        } else {
+            o.text.clone().unwrap_or_default()
+        })
+    })
+    .unwrap()
+    .plan;
+    assert_eq!(plan.pages[0][1].height, 119.0);
+    assert_eq!(plan.pages[0][2].height, 140.0);
+    let mut variable = row.clone();
+    let caption = find(&mut variable, 60);
+    caption.text = Some("<<$note>>".into());
+    caption.text_runs = vec![om_layout::TextRun::Literal("<<$note>>".into())];
+    assert!(refuse(&variable).contains("overlap"));
+    find(&mut row, 60).flags |= om_layout::sliding::DIRECTLY_ABOVE;
+    assert!(refuse(&row).contains("overlap"));
+    // Without a shrinking field, even a line through the field stays put.
+    find(&mut row, 61).flags = 0;
+    find(&mut row, 58).bounds = Some(rect(8.0, 128.0, 502.0, 0.0));
+    let printed = |layout: &Layout| {
+        crate::report::render_pdf(layout, 1, paper.clone(), &[], |o, _| {
+            Ok(o.text.clone().unwrap_or_else(|| "Fixed".to_owned()))
+        })
+        .unwrap()
+        .bytes
+    };
+    let stationary = printed(&row);
+    for o in &mut row.objects.objects {
+        o.flags &= !(om_layout::sliding::UP | om_layout::sliding::RESIZE_PART);
+    }
+    assert_eq!(stationary, printed(&row));
     for (change, reason) in [
         (
             &(|l: &mut Layout| find(l, 53).flags |= om_layout::sliding::LEFT)
