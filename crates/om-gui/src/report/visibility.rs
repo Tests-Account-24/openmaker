@@ -6,9 +6,9 @@ use om_data::calc::eval::{display, evaluate, CalcHost, Context};
 use om_data::calc::Value;
 use om_data::formula::{Expr, Field};
 use om_data::host::{layout, FileHost};
-use om_layout::{BreakField, LayoutObject, ObjectKind};
+use om_layout::{LayoutObject, ObjectKind};
 
-use super::{field_def, group_summary, object_text, Piece, ReportError};
+use super::{field_def, group_summary, in_row, object_text, ContentContext, Piece, ReportError};
 
 pub(crate) fn unresolved() -> ReportError {
     ReportError::unsupported("A report object's hide condition could not be evaluated")
@@ -20,10 +20,10 @@ pub(crate) fn hidden(
     object: &LayoutObject,
     origin: u64,
     record: u64,
-    group: Option<BreakField>,
+    report: ContentContext,
 ) -> Result<bool, ReportError> {
     let formula = object.calcs.hide.as_ref().ok_or_else(unresolved)?;
-    let mut context = Context::record(origin, record);
+    let mut context = in_row(Context::record(origin, record), report.portal);
     // Do not fetch an object's content to decide whether to print it
     // unless the calculation can actually use Self.
     if formula.polish.may_read_self() {
@@ -38,7 +38,7 @@ pub(crate) fn hidden(
                 Piece::Field(field) => field,
             };
             let def = field_def(schema, field, object)?;
-            let value = match group_summary(def, field, origin, group)? {
+            let value = match group_summary(def, field, origin, report.group)? {
                 Some((summary, by)) => host
                     .summary(&context, summary, by)
                     .map_err(|_| unresolved())?,
@@ -67,7 +67,7 @@ pub(crate) fn hidden(
             )
             .into_owned())
         })?;
-        context = context.with_self(own.unwrap_or_else(|| Value::text(text)));
+        context = context.with_self(own.unwrap_or_else(|| Value::text(text.value)));
     }
     host.layout_object = object
         .uuid
