@@ -1167,6 +1167,16 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
     let lower_y = |bytes: &[u8]| text_origins(&String::from_utf8_lossy(bytes), 1, "Skip")[0].2;
     assert!((lower_y(&pair) - after - 1.0).abs() < 0.01);
 
+    // The part has room for a fixed lower row at its saved position.
+    let mut fixed = report.clone();
+    fixed.layout.objects.objects[3].flags &=
+        !(om_layout::sliding::UP | om_layout::sliding::RESIZE_PART);
+    c.server.lock().unwrap().refresh_render = Some(fixed);
+    c.session.s.file.rendered.clear();
+    c.run();
+    assert_eq!(c.result(), "0|0");
+    assert_eq!(lower_y(&std::fs::read(&path).unwrap()), y - 25.0);
+
     // Repetitions 5 and 6 are empty. The lower row may reach the
     // original top of the upper row, but cannot pass it.
     for object in &mut report.layout.objects.objects[2..4] {
@@ -1187,18 +1197,27 @@ fn report_cells_keep_the_starting_repetition_and_blank_slots() {
     let previous = std::fs::read(&path).unwrap();
     assert_eq!(lower_y(&previous), y);
 
-    // An overlap beyond the measured case still refuses both outputs.
+    // A fixed label beside the shared edge could hold back the
+    // lower row. A deeper overlap is also outside the measured case.
+    let mut beside = report.clone();
+    let objects = &mut beside.layout.objects;
+    objects.root.push(5);
+    objects
+        .objects
+        .push(label(5, "Day", rect(504.0, 86.0, 26.0, 26.0), 9.0, false));
     report.layout.objects.objects[3]
         .bounds
         .as_mut()
         .unwrap()
         .top -= 1.0;
-    c.server.lock().unwrap().refresh_render = Some(report);
-    c.session.s.file.rendered.clear();
-    c.run();
-    assert_eq!(c.result(), "3|3");
-    assert_eq!(std::fs::read(&path).unwrap(), previous);
-    assert_eq!(fake.jobs.lock().unwrap().len(), 3);
+    for unsupported in [beside, report] {
+        c.server.lock().unwrap().refresh_render = Some(unsupported);
+        c.session.s.file.rendered.clear();
+        c.run();
+        assert_eq!(c.result(), "3|3");
+        assert_eq!(std::fs::read(&path).unwrap(), previous);
+        assert_eq!(fake.jobs.lock().unwrap().len(), 4);
+    }
 }
 
 #[test]

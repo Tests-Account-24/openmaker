@@ -2269,6 +2269,32 @@ fn walk_report_objects<'a>(
             )))?;
         }
     }
+    // With "all objects above", even a label in another column can
+    // hold back a row. Only the two rows may meet at the shared edge.
+    // Check once per upper row. A second lower row is itself a neighbour.
+    for (upper, a, part) in &objects {
+        if repeated_field(upper).is_none() || slide_in_part(layout, upper, *part).is_none() {
+            continue;
+        }
+        let Some((lower, b, _)) = objects
+            .iter()
+            .find(|(other, r, p)| p == part && stacked_rows(upper, a, other, r))
+        else {
+            continue;
+        };
+        let band = b.top - SLIDE_EPSILON..=a.bottom + SLIDE_EPSILON;
+        if let Some((other, _, _)) = objects.iter().find(|(o, r, p)| {
+            p == part
+                && o.id != upper.id
+                && o.id != lower.id
+                && (band.contains(&r.top) || band.contains(&r.bottom))
+        }) {
+            refuse(ReportError::unsupported(format!(
+                "Report object {} meets the overlap between repeating rows {} and {}",
+                other.id, upper.id, lower.id
+            )))?;
+        }
+    }
     // Keep only the measured overlap between aligned rows of repetitions.
     // Their order in the object store need not be their order on paper.
     for (i, (a, ra, pa)) in objects.iter().enumerate() {

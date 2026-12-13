@@ -1111,8 +1111,10 @@ the same version and PDF measurement method as above.
 
 [I] A horizontal row shrinks as one object to its tallest cell. A saved
 1 pt overlap survives up to the remaining height of the upper row.
-[U] Other overlaps, unequal line counts, different row widths, vertical
-sliding and the dependence of divider widths and insets on the style.
+[U] The resulting part height, the effect of a third object beside the
+overlap, other overlaps, unequal line counts, different row widths,
+vertical sliding and the dependence of divider widths and insets on
+the style.
 
 #### 5.4.1 `FieldLayoutObject.flags` bits
 

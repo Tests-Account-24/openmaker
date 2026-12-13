@@ -56,7 +56,9 @@ summary) is laid out on its own:
   repetitions can keep a saved 1 pt overlap. They must have the same left
   and right edges and cell count. The upper row must slide up based on
   all objects above and resize its part. The lower one can do the same
-  or stay fixed. If the upper row collapses, a sliding lower row stops
+  or stay fixed if it still fits in the shortened part. No other object
+  in the part may have its top or bottom in the shared strip, even in
+  another column. If the upper row collapses, a sliding lower row stops
   at its top. The overlap never grows.
 - **Parts shrink.** A body, sub-summary or grand-summary part shrinks by the
   least that its lowest *resize enclosing part* objects rose. The gap below
@@ -163,13 +165,16 @@ FileMaker Pro printed a horizontal row of repetitions at a common height
 and recovered the space above it ([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)).
 With a 1 pt overlap, touching edges and a 1 pt gap, a sliding row
 followed a 12 pt high row at distances of 11, 12 and 13 pt. The empty
-upper row collapsed. OpenMaker infers that the tallest cell sets the
-height. Other cell counts and longer stacks are inferred. Unequal line
-counts and exact heights in OpenMaker have not been compared with
-FileMaker. The
-"nearest objects" reading of *All objects above* and *Only objects directly
-above*, the clamp, the shrinking of borders and fill, and the refusals are
-OpenMaker's interpretation of the evidence above.
+upper row collapsed and the lower row stopped at the upper row's top.
+These measurements established label spacing. Part heights were not
+measured. OpenMaker infers that the tallest cell sets the row height
+and that only the lower of two resizing rows determines how much space
+the pair gives up at the bottom of the part.
+
+Other cell counts, longer stacks, the "nearest objects" reading of
+*All objects above* and *Only objects directly above*, the shrinking of
+borders and fill, and the refusals are inferred. Unequal line counts
+and exact heights in OpenMaker have not been compared with FileMaker.
 
 ## Acceptance
 
