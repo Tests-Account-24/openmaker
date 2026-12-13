@@ -24,17 +24,33 @@ impl WorkerHost<'_> {
             );
             return Err(HostError::Unsupported);
         }
-        let missing = || HostError::Error(ErrorCode(116));
-        let layout = self.s.file.window.state.layout.ok_or_else(missing)?;
-        let render = self.render(layout).ok_or_else(missing)?;
+        let missing_layout = || {
+            // Keep the alert when the layout itself could not be read.
+            if !portal_step {
+                note_failure("Could not read the current layout to refresh the object.".into());
+            }
+            HostError::Error(ErrorCode(116))
+        };
+        let layout = self.s.file.window.state.layout.ok_or_else(missing_layout)?;
+        let render = self.render(layout).ok_or_else(missing_layout)?;
         let state = &self.s.file.window.state;
         let object = if !name.is_empty() {
-            render
-                .layout
-                .objects
-                .objects
+            let objects = &render.layout.objects.objects;
+            // Prefer the exact name if two objects differ only in case.
+            // The case variant was measured only for Refresh Object.
+            objects
                 .iter()
                 .find(|o| o.name.as_deref() == Some(name))
+                .or_else(|| {
+                    if portal_step {
+                        return None;
+                    }
+                    objects.iter().find(|o| {
+                        o.name
+                            .as_deref()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                    })
+                })
         } else if portal_step {
             let active = state
                 .portal
@@ -47,9 +63,9 @@ impl WorkerHost<'_> {
                     render.layout.objects.get(id)
                 })
         } else {
-            return Err(ErrorCode::INVALID.into());
+            None
         }
-        .ok_or_else(missing)?;
+        .ok_or(ErrorCode(116))?;
         if matches!(object.kind(), ObjectKind::External | ObjectKind::Unknown(_)) {
             note_failure(
                 "Refreshing external or unknown layout object contents is unsupported.".into(),
