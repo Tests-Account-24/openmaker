@@ -62,6 +62,7 @@ use om_calc::eval::{
 use om_calc::{CalcError, Ctx, Date, Locale, Value};
 use om_formula::{Expr, Names};
 
+pub(crate) use data::scan_path;
 pub use data::{
     join_compare_op, library_data, library_value, may_read_hop_records, related_by_scan,
     relationship_missing, scan_values_bytes, stored_text, stored_value, styled_value, CachedSource,

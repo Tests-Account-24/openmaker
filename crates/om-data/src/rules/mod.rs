@@ -1092,6 +1092,7 @@ impl RecordEnvironment {
 /// A write's record over a [`MemorySource`], with container data from its
 /// [`ContainerReader`] as calculations read it.
 struct RuleSource<'a> {
+    plan: &'a RecordPlan,
     inner: MemorySource,
     /// The written record's table: its scans leave the written record (0)
     /// out, as a self-join's answer is given only where it cannot matter
@@ -1141,7 +1142,11 @@ impl CalcSource for RuleSource<'_> {
         cx: &Ctx,
     ) -> Result<Arc<[u64]>, om_calc::CalcError> {
         self.follow(to)?;
-        crate::host::related_by_scan(self, schema, from, record, to, cx)
+        let path = self
+            .plan
+            .write_path(from, to)
+            .ok_or_else(crate::host::relationship_missing)?;
+        crate::host::scan_path(self, schema, &path, record, cx)
     }
 
     fn related_ids(
@@ -1212,6 +1217,8 @@ pub struct RecordPlan {
     evaluation_order: Vec<u64>,
     /// (auto-entered result, equality key, inequality key, entry mode).
     grouped_self_joins: BTreeSet<(u64, u64, u64, GroupedAutoEntry)>,
+    /// Directed reads for which Pro ignored the second, global match field.
+    first_key_only: BTreeSet<(u64, u64)>,
     /// Plain fields whose text would be evaluated by global auto-entry.
     /// This plan supports only creation where these fields start empty.
     blank_evaluate_inputs: BTreeSet<u64>,
@@ -3150,6 +3157,7 @@ impl RecordPlan {
             .map(|(id, _)| *id)
             .collect();
         let mut grouped_self_joins = BTreeSet::new();
+        let mut first_key_only = BTreeSet::new();
         for id in reading {
             let field = &fields[&id];
             // Only the auto-entered formula's own reads evaluate it again;
@@ -3202,10 +3210,26 @@ impl RecordPlan {
                     } else {
                         None
                     };
-                    let hop = related_hop(&schema, &fields, context, (*occurrence, *read), grouped)
-                        .map_err(|reason| {
-                            DataError::new(format!("Field {}: {reason}", field.name))
-                        })?;
+                    let direct_number = local
+                        && own
+                        && field.data_type == DataType::Number
+                        && field.options.field_kind == 1
+                        && field.options.options == 0x8
+                        && field.options.validation_options == 0
+                        && field.options.max_repetitions == 1
+                        && matches!(expression.formula.polish, Expr::Field(_));
+                    let hop = related_hop(
+                        &schema,
+                        &fields,
+                        context,
+                        (*occurrence, *read),
+                        grouped,
+                        direct_number,
+                    )
+                    .map_err(|reason| DataError::new(format!("Field {}: {reason}", field.name)))?;
+                    if hop.first_key_only {
+                        first_key_only.insert((context, *occurrence));
+                    }
                     if let Some((group, key, mode)) = hop.grouped_keys {
                         grouped_self_joins.insert((id, group, key, mode));
                     }
@@ -3479,6 +3503,7 @@ impl RecordPlan {
             fields,
             evaluation_order,
             grouped_self_joins,
+            first_key_only,
             blank_evaluate_inputs,
             schema: Arc::new(schema),
         })
@@ -3866,6 +3891,16 @@ impl RecordPlan {
                 .any(|id| validators.contains(id)))
     }
 
+    /// Use the same predicates for dependencies, prefetch, index narrowing
+    /// and the evaluation's rescan. The catalog and reverse path stay intact.
+    fn write_path(&self, from: u64, to: u64) -> Option<Vec<crate::host::Hop>> {
+        let mut path = self.schema.path(from, to)?;
+        if self.first_key_only.contains(&(from, to)) {
+            path.first_mut()?.predicates.truncate(1);
+        }
+        Some(path)
+    }
+
     /// Each occurrence the table's formulas read related fields through,
     /// by the context they read it from: the relationship's match fields
     /// of this table and the fields read there and matched on.
@@ -3878,8 +3913,7 @@ impl RecordPlan {
                 };
                 for (occurrence, read) in &expression.related {
                     let Some(hop) = self
-                        .schema
-                        .path(context, *occurrence)
+                        .write_path(context, *occurrence)
                         .and_then(|p| p.first().cloned())
                     else {
                         continue;
@@ -4094,6 +4128,17 @@ impl RecordPlan {
                     .map(|m| row.get(m).cloned().unwrap_or_default())
                     .collect(),
             };
+            // Pro matches individual lines of the first key. Both the
+            // index lookup and the rescan still compare the whole key.
+            if self.first_key_only.contains(&(context, occurrence))
+                && keys.iter().any(|key| key.contains(['\r', '\n']))
+            {
+                return Err(DataError::with_code(
+                    error::UNAVAILABLE,
+                    "The first match field for a related Number contains a line break. \
+                     OpenMaker cannot match its lines separately. No values were changed.",
+                ));
+            }
             let own = self
                 .schema
                 .table_of(occurrence)
@@ -4425,8 +4470,7 @@ impl RecordPlan {
             record.set(*field, 1, stored_value(key, value_type, &cx));
         }
         let path = self
-            .schema
-            .path(from, to)
+            .write_path(from, to)
             .ok_or_else(crate::host::relationship_missing)?;
         // Only equality can use an exact value-index lookup. A preceding
         // inequality is checked by the scan over those candidates.
@@ -4445,7 +4489,7 @@ impl RecordPlan {
             key,
             exclude,
         };
-        let all = crate::host::related_by_scan(&overlay, &self.schema, from, WRITTEN, to, &cx)?;
+        let all = crate::host::scan_path(&overlay, &self.schema, &path, WRITTEN, &cx)?;
         let records = match whole {
             false => &all[..all.len().min(1)],
             true if all.len() > MAX_WHOLE_READ => return Ok(None),
@@ -5667,8 +5711,7 @@ impl RecordPlan {
     /// sort fields of the one relationship between (`related_hop`).
     fn deciding_fields(&self, context: u64, occurrence: u64) -> Vec<u64> {
         let hop = self
-            .schema
-            .path(context, occurrence)
+            .write_path(context, occurrence)
             .and_then(|path| path.first().cloned());
         hop.iter()
             .flat_map(|hop| {
@@ -6935,6 +6978,7 @@ impl RecordPlan {
             inner.set_globals(table, values);
         }
         let source = RuleSource {
+            plan: self,
             inner,
             own: self.table,
             containers,
@@ -7616,6 +7660,7 @@ impl Expression {
             fields: BTreeMap::new(),
             evaluation_order: Vec::new(),
             grouped_self_joins: BTreeSet::new(),
+            first_key_only: BTreeSet::new(),
             blank_evaluate_inputs: BTreeSet::new(),
             schema: Arc::new(schema),
         };
@@ -8658,6 +8703,7 @@ fn compile_stored_evaluate_text(
 }
 
 struct RelatedWriteHop {
+    first_key_only: bool,
     match_fields: Vec<u64>,
     /// The equality and inequality keys of the measured self-join.
     grouped_keys: Option<(u64, u64, GroupedAutoEntry)>,
@@ -8679,6 +8725,7 @@ fn related_hop(
     context: u64,
     (occurrence, field): (u64, u64),
     grouped: Option<GroupedAutoEntry>,
+    direct_number: bool,
 ) -> Result<RelatedWriteHop, &'static str> {
     use crate::host::FieldClass;
     use crate::meta::JoinOp;
@@ -8758,8 +8805,19 @@ fn related_hop(
     } else {
         None
     };
+    // Each formula reaches this check with the full path. A second
+    // reader outside this case still fails the global check below.
+    let first_key_only = direct_number
+        && schema.table_of(context).is_some_and(|t| t.id != to.table)
+        && schema.table_context(to.table).is_none()
+        && has_global_second_key(hop, fields, to_table, field);
     let mut matches = Vec::new();
-    for predicate in &hop.predicates {
+    let predicates = if first_key_only {
+        &hop.predicates[..1]
+    } else {
+        &hop.predicates
+    };
+    for predicate in predicates {
         // Auto-entered and stored calculation keys participate in the
         // reader's dependency order. Reads demand their settled values.
         let ours = fields
@@ -8791,9 +8849,53 @@ fn related_hop(
         matches.push(predicate.left);
     }
     Ok(RelatedWriteHop {
+        first_key_only,
         match_fields: matches,
         grouped_keys,
     })
+}
+
+/// Pro selected a related Number by the ordinary Text key alone, even
+/// with an empty calculated key or an empty global (auto-entry.md,
+/// Calculations over related fields). The first equality and the stored
+/// Number still pass the usual type, storage and repetition checks.
+fn has_global_second_key(
+    hop: &crate::host::Hop,
+    fields: &BTreeMap<u64, PlannedField>,
+    target: &crate::host::TableDef,
+    read: u64,
+) -> bool {
+    let [first, second] = hop.predicates.as_slice() else {
+        return false;
+    };
+    !hop.sorted()
+        && target
+            .fields
+            .get(&read)
+            .is_some_and(|f| f.value_type == ValueType::Number && f.class == FieldClass::Data)
+        && fields
+            .get(&first.left)
+            .is_some_and(|f| f.given() && f.data_type == DataType::Text)
+        && target
+            .fields
+            .get(&first.right)
+            .is_some_and(|f| f.class == FieldClass::Data)
+        && fields.get(&second.left).is_some_and(|f| {
+            f.stored_calculation()
+                && f.data_type == DataType::Text
+                && f.options.options == 0x8000_0000
+                && f.options.max_repetitions == 1
+                && f.expression.is_some()
+        })
+        && target.fields.get(&second.right).is_some_and(|f| {
+            f.class == FieldClass::Data
+                && f.value_type == ValueType::Text
+                && f.global
+                && f.stored
+                && f.repetitions == 1
+                && f.options == 0x0001_0004
+                && f.validation_options == 0
+        })
 }
 
 fn single_line_key(value: &str) -> bool {
@@ -12366,12 +12468,6 @@ mod tests {
         }
     }
 
-    /// The two lookups FileMaker Pro 26.0.3 saved and ran (auto-entry.md,
-    /// Lookups; schema-path.md 5.5): A::k = B::k, copying B::x, "do not
-    /// copy" without a match, "don't copy contents if empty" off (field 2)
-    /// and on (field 3). Any padding in the definition's key buffers reads
-    /// the same; other option bytes or a broken buffer keep the table
-    /// read-only, and a write that fires a lookup it did not read fails.
     #[test]
     fn local_auto_entry_reads_a_global_from_an_unrelated_table_without_records() {
         use crate::host::FieldDef;
@@ -12436,6 +12532,109 @@ mod tests {
         assert!(RecordPlan::from_desktop_file_schema(&table, &tree, &file, false).is_err());
     }
 
+    // In Pro an empty second key stopped the indexed control but not
+    // the relationship to a global (auto-entry.md, Calculations over related fields).
+    #[test]
+    fn a_related_number_ignores_a_second_equality_to_a_global() {
+        use crate::host::{JoinOp, JoinPredicate, RelationshipDef};
+
+        let table = Table {
+            id: 0x8002,
+            name: "Requests".into(),
+            fields: vec![
+                field(1, FieldKind::Normal, DataType::Text, 0, 0, 0),
+                field(2, FieldKind::Normal, DataType::Text, 0, 0, 0),
+                field(3, FieldKind::Calculation, DataType::Text, 0, 0x8000_0000, 0),
+                field(4, FieldKind::Normal, DataType::Number, 0, 8, 0),
+            ],
+        };
+        let mut file = CalcSchema::new("Example", Locale::en_us());
+        file.add_table(0x8003, "Samples");
+        file.add_field(0x8003, FieldDef::data(1, "Code", ValueType::Text));
+        file.add_field(0x8003, FieldDef::data(3, "Price", ValueType::Number));
+        file.add_occurrence(0xd0_0002, "Requests", table.id);
+        file.add_occurrence(0xd0_0003, "Samples", 0x8003);
+        let equal = |left, right| JoinPredicate {
+            op: JoinOp::Equal,
+            left,
+            right,
+        };
+        file.add_relationship(RelationshipDef::new(
+            1,
+            0xd0_0002,
+            0xd0_0003,
+            vec![equal(1, 1), equal(3, 2)],
+        ));
+        let price =
+            om_formula::polish::encode(&Expr::Field(om_formula::Field::new(0xd0_0003, 3, true)));
+        let tokens = reference(2);
+        let mut tree = KeyTree::default();
+        for (id, code) in [(&[3][..], &tokens), (&[4][..], &price), (&[5][..], &price)] {
+            for (key, value) in [(&[4][..], CONTEXT), (&[6][..], code.as_slice())] {
+                let path = [&[0x80, 2][..], &[3], &[5], id, &[5], key].map(KeySegment);
+                tree.insert(&path, om_hbam::slot::ChunkKind::Leaf, Some(value))
+                    .unwrap();
+            }
+        }
+        let mut source = MemorySource::new();
+        let mut row = RecordValues::default();
+        row.set(1, 1, Value::text("K1"));
+        row.set(2, 1, Value::text("Match"));
+        row.set(3, 1, Value::number(316));
+        source.put_record(0x8003, 1, row);
+        for global in [false, true] {
+            let mut gate = FieldDef::data(2, "Gate", ValueType::Text);
+            gate.global = global;
+            gate.options = if global { 0x10004 } else { 0xa000_0000 };
+            file.add_field(0x8003, gate);
+            let plan = |local| RecordPlan::from_desktop_file_schema(&table, &tree, &file, local);
+            assert_eq!(plan(false).is_err(), global);
+            let plan = plan(true).unwrap();
+            let create = |key: &str| -> Result<Option<String>, DataError> {
+                let mut env = environment();
+                let old = BTreeMap::new();
+                let changes = BTreeMap::from([(1, Some(key.to_owned()))]);
+                env.lookups = plan.read_lookups(
+                    WriteMode::Create,
+                    &old,
+                    &changes,
+                    Entry::default(),
+                    &source,
+                )?;
+                Ok(decoded(
+                    &plan.prepare(WriteMode::Create, &old, &changes, &env)?,
+                    4,
+                ))
+            };
+            assert_eq!(create("K1").unwrap().as_deref(), global.then_some("316"));
+            assert_eq!(create("K3").unwrap(), None);
+            if global {
+                for key in ["K2\rK1", "\rK1", "K1\r"] {
+                    assert_eq!(create(key).unwrap_err().code, Some(error::UNAVAILABLE));
+                }
+            }
+
+            // A replacing reader of the same Price must qualify separately.
+            let mut two = table.clone();
+            two.fields
+                .push(field(5, FieldKind::Normal, DataType::Number, 0, 0x88, 0));
+            let both = RecordPlan::from_desktop_file_schema(&two, &tree, &file, true);
+            if global {
+                assert!(both.err().is_some_and(|e| e.message.starts_with(
+                    "Field Field5: calculations over related fields need match fields"
+                )));
+            } else {
+                both.unwrap();
+            }
+        }
+    }
+
+    /// The two lookups FileMaker Pro 26.0.3 saved and ran (auto-entry.md,
+    /// Lookups; schema-path.md 5.5): A::k = B::k, copying B::x, "do not
+    /// copy" without a match, "don't copy contents if empty" off (field 2)
+    /// and on (field 3). Any padding in the definition's key buffers reads
+    /// the same; other option bytes or a broken buffer keep the table
+    /// read-only, and a write that fires a lookup it did not read fails.
     #[test]
     fn exact_lookups_copy_the_first_related_value_as_filemaker_pro_did() {
         use crate::host::{FieldDef, JoinOp, JoinPredicate, RelationshipDef};
