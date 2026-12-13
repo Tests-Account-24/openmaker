@@ -392,7 +392,8 @@ impl Layout {
     /// The properties a conditional format sets on `object` for
     /// `component` in `state`: only those of the condition's own style,
     /// which override the object's cascaded values while its formula is
-    /// true (layout-model.md 6.7). Overlay the result on
+    /// true. The flags select text color, fill and size (layout-model.md
+    /// 6.7). Overlay the result on
     /// [`Layout::object_style`] with [`ResolvedStyle::overlay`].
     pub fn conditional_style(
         &self,
