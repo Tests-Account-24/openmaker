@@ -2167,8 +2167,9 @@ creating Attachments; its option word is 257.
   on row 2. Asking for row 4 returned 101 and kept the entered field
   and row in all eight runs. RecordOpenState stayed 0. The next
   script began on the row the previous one left active.
-  [I] If a step leaves the portal, a [queued script](https://github.com/OpenMaker-Dev/openmaker/issues/1522)
-  starting immediately in that window also sees row 0.
+  [I] The row and field left by the last step carry over to a script
+  starting immediately in that window. Leaving the portal gives row 0.
+  Selecting just a row keeps that row with no active field.
   [U] Starting before the next redraw, exit triggers, other initial
   rows, Revert from a field outside a portal or a portal object at
   row 0, hosted files and Revert with a dialog.

@@ -313,16 +313,16 @@ impl OpenMakerApp {
             return (None, false);
         }
         let document = &self.w.document;
-        if document.portal_exit_pending {
-            return (None, true);
-        }
         let (Some(layout), Some((_, record))) = (session.layout, session.current_record()) else {
-            return (None, false);
+            return (None, document.portal_field_exit_pending);
         };
         let remembered = self
             .w
             .portal
             .filter(|(l, r, _)| *l == layout && *r == record.id);
+        if document.portal_field_exit_pending {
+            return (remembered.map(|(_, _, row)| row), true);
+        }
         if let Some((layout, parent, row)) = remembered {
             if document.portal_focus.is_some_and(|focus| {
                 focus.layout == u64::from(layout)
@@ -1840,7 +1840,7 @@ impl OpenMakerApp {
             document.active_object.replace(related.object),
             document.active_related.replace(related),
             document.portal_focus.take(),
-            std::mem::take(&mut document.portal_exit_pending),
+            std::mem::take(&mut document.portal_field_exit_pending),
         );
         let result = run(self);
         let document = &mut self.w.document;
@@ -1849,7 +1849,7 @@ impl OpenMakerApp {
             document.active_object,
             document.active_related,
             document.portal_focus,
-            document.portal_exit_pending,
+            document.portal_field_exit_pending,
         ) = saved;
         result
     }
@@ -2639,8 +2639,8 @@ impl OpenMakerApp {
             Some((_, _, row)) if row.field.is_some() => {}
             _ => self.w.document.portal_focus = None,
         }
-        self.w.document.portal_exit_pending = mode == Mode::Browse
-            && state.portal.is_none()
+        self.w.document.portal_field_exit_pending = mode == Mode::Browse
+            && state.portal.is_none_or(|row| row.field.is_none())
             && self
                 .w
                 .document
@@ -3783,11 +3783,24 @@ mod queued_window_tests {
         app.w.document.portal_focus = None;
         assert_eq!(app.window_state().portal.unwrap().row, 3);
 
-        // The worker leaves the portal while row 3 still has the keyboard.
+        // The worker leaves the field while row 3 still has the keyboard.
         let mut left = update.clone();
-        left.state.portal = None;
+        let selected = PortalRow {
+            field: None,
+            ..first
+        };
+        left.state.portal = Some(selected);
         left.state.object = None;
         left.state.field_focus = false;
+        app.apply_window(&ctx, left.clone());
+        assert_eq!(app.window_state().portal, Some(selected));
+        let mut info = om_data::host::SessionInfo::default();
+        app.window_get_state(app.w.session.as_ref().unwrap(), None, &mut info);
+        assert_eq!(info.active_portal_row_number, Some(1));
+        assert!(info.active_field_name.is_empty());
+
+        // Leaving the portal itself clears the row too.
+        left.state.portal = None;
         app.apply_window(&ctx, left);
         let queued = app.window_state();
         assert_eq!(queued.portal, None);

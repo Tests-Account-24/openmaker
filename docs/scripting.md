@@ -1320,10 +1320,13 @@ cannot read the new editor's text until it is available. If the field is
 first redraw can drop the request while the old editor still has focus.
 
 When a script leaves the portal, a [queued script](https://github.com/OpenMaker-Dev/openmaker/issues/1522)
-and layout calculations see row 0 before the next redraw. The old
-editor still supplies its field and row to its exit trigger. This
-timing is inferred from the [Commit Records and Revert observations](re/script-runtime.md#1324-portal-rows-s35-portals).
-After the redraw the editor with focus determines the active row.
+and layout calculations see row 0 before the next redraw. If the script
+selects a portal row without entering a field, they see that row with
+no active field. The old editor still supplies its field and row to its
+exit trigger. This timing is inferred from the [portal observations](re/script-runtime.md#1324-portal-rows-s35-portals).
+A queued script can see no active field while a request to enter a
+field outside the portal waits for the redraw. After the redraw the
+editor with focus determines the active row.
 
 Entering a field outside the portal supersedes the row. An
 [exit trigger](https://github.com/OpenMaker-Dev/openmaker/issues/1516)
