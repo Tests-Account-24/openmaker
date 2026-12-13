@@ -1142,15 +1142,23 @@ The [local comparison](re/auto-entry.md#script-locals-at-new-record)
 used plain Text and Date values in an unsorted window. A variable set
 from a Date field supplies the day in the file's format. Pro normalized
 every measured source before Set Variable. Formatting the day this way
-when the source still has a different spelling is inferred. A separate
-Set Field by Name can leave a padded or short spelling in the source
+when the source still has a different spelling is inferred. In OpenMaker,
+a separate Set Field by Name can leave a padded or short spelling in the source
 field ([#1464](https://github.com/OpenMaker-Dev/openmaker/issues/1464)).
 OpenMaker refuses other nonempty input types, styled values and dates
 without a readable file locale. It limits the combined defaults to
 1 MiB per record. Indexing, sorted windows and other date formats are
-inferred. FileMaker's choice of scope for interactive creation is
-unmeasured, so OpenMaker refuses New Record from a menu, toolbar,
-shortcut or single-step button with error 3 even when a script is paused.
+inferred.
+
+With no script running and no variables in the runtime's level-zero
+scope, Records > New Record supplies empty locals.
+A Text or Date default that reads a single local stays blank, even after
+a script that set the variable. If a button has left any level-zero
+variable set, even an unrelated one, OpenMaker refuses creation on
+these tables with error 3. That case was not measured. OpenMaker uses
+the same rule for the toolbar and keyboard shortcut (inferred).
+A single-step button, a command over a paused script or
+another file's script cannot establish the scope and gets error 3.
 Duplicate Record, creation from a preview or a portal, creation in
 an explicit script transaction and import with
 auto-entry also refuse. Import without auto-entry skips the default.
@@ -1295,7 +1303,7 @@ the first name with `GetField` and calls itself on the remaining names.
 The list is limited to 32 names and 4096 bytes. The file's formula
 decides which entries to add and how to style them.
 
-In an unsorted local window, a script's New Record checks the helper before
+In an unsorted local window, New Record checks the helper before
 showing the record. The Number inputs and initial history must all be
 blank. The history stays empty while the user edits the new record.
 On the first save after an edit, the helper reads the final inputs
@@ -1306,10 +1314,14 @@ tagged, untagged or suppressed. The helper gets the modification
 timestamp from New Record. That timing and applying the same rule to
 typed edits are inferred.
 
-OpenMaker needs the creating script's local variables even when the
-variable the helper reads is unset. A menu command, a single-step button
-(even over a paused script) or another file's script cannot supply that
-scope and gets error 3. FileMaker's behavior there is unmeasured.
+New Record uses the creating script's local variables or, for the
+user's command outside a script, an empty level-zero scope. If the
+runtime holds any level-zero variables, the user command refuses
+creation on history tables with error 3. The menu comparison
+covered two blank records. The empty scope and extending the result
+to the toolbar, shortcut and later edits are inferred. A single-step
+button, a command over a paused script or another file's script gets
+error 3 because the scope is unknown.
 Validation against a related file's value list can also refuse the
 creation during its preliminary check. A nonempty initial history or
 Number input stops creation after record IDs and serials may already

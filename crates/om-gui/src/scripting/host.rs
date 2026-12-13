@@ -164,13 +164,13 @@ mod web_viewers;
 mod windows;
 mod writes;
 
-/// The step's scope can survive a pre-commit trigger. A menu or button
-/// step can commit a pending edit without supplying creation defaults.
+/// The step's scope can survive a pre-commit trigger. A button can
+/// commit a pending edit without supplying creation defaults.
 #[derive(Clone, Debug)]
 struct RecordScope {
     file: FileId,
     locals: om_data::rules::WriteFileVariables,
-    scripted_creation: bool,
+    creation_scope: bool,
 }
 
 /// A held action and the stage its next trigger is at.
@@ -1494,7 +1494,7 @@ impl<'a> WorkerHost<'a> {
                     let locals = self
                         .commit_scope
                         .as_ref()
-                        .filter(|scope| scope.scripted_creation && scope.file == self.s.file.id)
+                        .filter(|scope| scope.creation_scope && scope.file == self.s.file.id)
                         .map(|scope| scope.locals.clone());
                     let (window, provider) = self.wp();
                     window
@@ -1889,7 +1889,7 @@ impl<'a> WorkerHost<'a> {
         self.commit_scope = Some(RecordScope {
             file: self.s.file.id,
             locals: om_data::rules::WriteFileVariables::new(Default::default()),
-            scripted_creation: false,
+            creation_scope: false,
         });
         let saved = self.commit_window();
         self.commit_scope = None;
@@ -4384,11 +4384,11 @@ impl ScriptHost for WorkerHost<'_> {
         lost || self.s.abort.swap(false, Ordering::SeqCst) || self.s.interrupted || self.s.halt
     }
 
-    fn record_step_scope(&mut self, frame: Option<(FileId, &Variables)>, scripted_creation: bool) {
+    fn record_step_scope(&mut self, frame: Option<(FileId, &Variables)>, creation_scope: bool) {
         self.commit_scope = frame.and_then(|(file, locals)| {
             if file != self.s.file.id
                 || self.s.file.context.local.is_none()
-                || (!scripted_creation && !self.s.file.window.is_modified())
+                || (!creation_scope && !self.s.file.window.is_modified())
             {
                 self.last_locals = None;
                 return None;
@@ -4400,7 +4400,7 @@ impl ScriptHost for WorkerHost<'_> {
             Some(RecordScope {
                 file,
                 locals: om_data::rules::WriteFileVariables::new(snapshot),
-                scripted_creation,
+                creation_scope,
             })
         });
     }

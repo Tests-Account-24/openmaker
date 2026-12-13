@@ -580,6 +580,11 @@ saved new record. Both files closed with four records. The existing
 history cell was byte-for-byte unchanged. Each new history matched
 the text read after Commit and had one character run.
 
+[O] In a third local copy, with no script running, choosing Records >
+New Record twice showed empty history both times. The file closed
+with three records. Neither new record had a history cell and the
+original 145-character history cell was byte-for-byte unchanged.
+
 [I] This helper adds no entry for blank Numbers. A helper that logs
 blanks could produce history at creation instead. At the
 first commit after editing, the helper sees the committing script's
@@ -588,8 +593,9 @@ ran at New Record.
 
 [U] Nonempty Number defaults, other file locales, which time the
 modification timestamp records, a script committing another script's
-creation, typed edits, menu and button creation, scripts in another
-file, sorted creation and duplication.
+creation, typed edits, buttons, toolbar and shortcut creation, menu
+creation with level-zero variables set, scripts in another file,
+sorted creation and duplication.
 
 ## Fixed field definition
 
@@ -804,15 +810,31 @@ after Commit. The two traces matched at all 18 readings, with error zero.
 On disk, records 1 to 3 held the three assigned dates in control spelling.
 Record 4 kept the last date copied through `$day`, `1/2/2026`.
 
+[O, [#1480](https://github.com/OpenMaker-Dev/openmaker/issues/1480)]
+Two more local files started with one blank record. In each, Records >
+New Record created record 2. A script set `$day` and `$mark` to
+`2/28/2024` and `at-pause`, paused, then changed them to `12/31/2025`
+and `after-pause` on Continue. It set a separate memo, committed, created
+record 3, set its memo and committed. After the script ended, the same
+menu command created record 4. On disk the two variable defaults were
+absent on records 2 and 4. Record 2 kept its memo and record 3 held both
+post-pause values and its memo. In the control all three new records
+had the constant defaults `1/1/2000` and `literal`.
+
 [I] A direct script-local reference in these rules reads the creating
 script's scope once. A script that commits later supplies neither value.
+With no script running and no variables set at script level 0, the
+menu command acts as if both locals are unset. The trials set variables
+only inside a script. Outside a script, variables can persist between
+evaluations (calc-values.md 8.3).
 Since Pro normalized each source before the read, we infer that a Date
 default takes the day in the file's format even for other stored spellings.
 
 [U] Stored date text that differs from the file's format, other types
 and conversions, repeated variables, indexed definitions,
 sorted windows, script transactions, buttons, duplicate, import, related
-creation, interactive creation outside a script and hosted files.
+creation, toolbar and shortcut creation, menu creation with variables
+set at level 0, creation during a pause and hosted files.
 
 ## Actual Contacts requirements
 

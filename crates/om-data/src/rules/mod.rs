@@ -4939,8 +4939,8 @@ impl RecordPlan {
     }
 
     /// Capture just the values needed by direct script-local defaults.
-    /// Unset in this frame means empty. A missing frame is not evidence
-    /// of an unset variable and is refused by check_creation_context.
+    /// Unset in the supplied scope means empty, including the user's
+    /// idle New Record command. Missing scopes are refused.
     pub fn creation_defaults(
         &self,
         scope: &WriteFileVariables,
@@ -5026,7 +5026,7 @@ impl RecordPlan {
         {
             return Err(DataError::with_code(
                 error::UNAVAILABLE,
-                "This auto-entry requires a local script's New Record step.",
+                "This auto-entry requires a local New Record command outside a script or a New Record step in this file's script.",
             ));
         }
         let sorted = matches!(

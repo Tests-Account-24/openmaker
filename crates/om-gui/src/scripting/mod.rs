@@ -338,6 +338,8 @@ pub(crate) struct ScriptJob {
 pub(crate) enum Start {
     /// A Scripts menu item or the Script Workspace.
     Script { id: u64 },
+    /// Records > New Record, its shortcut or the toolbar, outside a script.
+    NewRecord { portal: Option<PortalRow> },
     /// A layout button's single step, with its parameter: a calculation
     /// evaluated on the button's record, or literal text. A button in a
     /// portal row makes that row active first (`host::portals`, a click
