@@ -356,8 +356,9 @@ ran at New Record.
 
 [U] Nonempty Number defaults, other file locales, which time the
 modification timestamp records, a script committing another script's
-creation, typed edits, buttons, scripts in another
-file, sorted creation and duplication.
+creation, typed edits, buttons, toolbar and shortcut creation, menu
+creation with level-zero variables set, scripts in another file,
+sorted creation and duplication.
 
 ## Fixed field definition
 
@@ -585,15 +586,18 @@ had the constant defaults `1/1/2000` and `literal`.
 
 [I] A direct script-local reference in these rules reads the creating
 script's scope once. A script that commits later supplies neither value.
-With no script running the menu command acts as if both locals are unset.
+With no script running and no variables set at script level 0, the
+menu command acts as if both locals are unset. The trials set variables
+only inside a script. Outside a script, variables can persist between
+evaluations (calc-values.md 8.3).
 Since Pro normalized each source before the read, we infer that a Date
 default takes the day in the file's format even for other stored spellings.
 
 [U] Stored date text that differs from the file's format, other types
 and conversions, repeated variables, indexed definitions,
 sorted windows, script transactions, buttons, duplicate, import, related
-creation, toolbar and shortcut creation, creation during a pause and
-hosted files.
+creation, toolbar and shortcut creation, menu creation with variables
+set at level 0, creation during a pause and hosted files.
 
 ## Actual Contacts requirements
 

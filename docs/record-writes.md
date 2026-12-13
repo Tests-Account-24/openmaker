@@ -982,11 +982,14 @@ without a readable file locale. It limits the combined defaults to
 1 MiB per record. Indexing, sorted windows and other date formats are
 inferred.
 
-With no script running, Records > New Record supplies empty locals.
+With no script running and no variables in the runtime's level-zero
+scope, Records > New Record supplies empty locals.
 A Text or Date default that reads a single local stays blank, even after
-a script that set the variable.
-OpenMaker uses the same rule for the toolbar and keyboard shortcut
-(inferred). A single-step button, a command over a paused script or
+a script that set the variable. If a button has left any level-zero
+variable set, even an unrelated one, OpenMaker refuses creation on
+these tables with error 3. That case was not measured. OpenMaker uses
+the same rule for the toolbar and keyboard shortcut (inferred).
+A single-step button, a command over a paused script or
 another file's script cannot establish the scope and gets error 3.
 Duplicate Record, creation from a preview or a portal, creation in
 an explicit script transaction and import with
@@ -1132,7 +1135,9 @@ timestamp from New Record. That timing and applying the same rule to
 typed edits are inferred.
 
 New Record uses the creating script's local variables or, for the
-user's command outside a script, empty locals. The menu comparison
+user's command outside a script, an empty level-zero scope. If the
+runtime holds any level-zero variables, the user command refuses
+creation on history tables with error 3. The menu comparison
 covered two blank records. The empty scope and extending the result
 to the toolbar, shortcut and later edits are inferred. A single-step
 button, a command over a paused script or another file's script gets
