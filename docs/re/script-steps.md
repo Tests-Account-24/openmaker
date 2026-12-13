@@ -243,6 +243,26 @@ Add Account probe exercised one serial-key prefix with all three
 reference flags clear. The editor's output and other key lengths still
 need verification.
 
+**Install Menu Set (142).** FileMaker Pro 26.1.1's English Database
+Design Report renders a script step's menu set id 0 as `[File Default]`
+(`DDR/Detail.xsl`, script references at 9371-9376 and the reference
+formatter at 738-745, `DDR/Strings.xsl` at 713) [O]. The standard menu set
+is key `02 01 01` (`KStandardMenuSet`, catalogs/hbkey-constants.csv).
+Seven enabled steps in a third-party file store flags `0x8` and key
+`02 01 00`. Its menu set catalog has members 1 and 4, and its index
+`[40, 1, 18]` (hex) holds `01 01` [O]. The constant `KDefaults` is
+`18` (catalogs/hbkey-constants.csv), consistent with file-format.md
+3.7. Reading the explicit zero key as the file default and that index
+value as standard menus is inferred. The value with a custom default
+remains unmeasured ([#1303](https://github.com/OpenMaker-Dev/openmaker/issues/1303)).
+With no member key at all, OpenMaker assumes standard menus, following
+its earlier text import convention. Native handling of an absent key
+and the exact wording in Script Workspace are unknown.
+The [Claris step reference](https://help.claris.com/en/pro-help/content/install-menu-set.html)
+describes a separate option, Use as file default (`0x200`), which
+overrides the default until file close. Native execution of these
+stored steps and malformed keys has not been measured.
+
 **Variable targets.** A target that is a variable is a field spec whose table
 key is `HBAbstractKey(0)` and field key `HBAbstractKey(0x20)`
 (`VariableStore::kTargetVariableTableKey`/`kTargetVariableFieldKey`, compared by
@@ -366,8 +386,17 @@ value calculation slot 1, repetition calculation slot 2 (absent = 1) [O
 
 **Set Field (76).** Field in `mReserved`; value calculation slot 0;
 repetition calculation slot 1 when the target repetition is calculated [O
-name/value]. **Set Field By Name (147):** value slot 0, field-name
-calculation slot 1 with `kFieldSpecByCalc` [O].
+name/value].
+
+**Set Field By Name (147).** Value slot 0, field-name calculation slot 1
+with `kFieldSpecByCalc` [O]. On a local file in FileMaker Pro 26.1.1 for
+macOS, two scripts targeted the same stored Number field by name with
+both calculations present and no inline field. With flags `0x4000`
+(`kCalculation` alone), assigning 41.5 left the field at 33 and the
+record's modification timestamp unchanged. The next step saved
+`Get ( LastError )` as 102. With flags `0x8004000`, assigning 42.5
+saved 42.5 and returned 0 [O]. The effect of an inline field and whether
+either calculation runs with the bit clear are unmeasured.
 
 **Show Custom Dialog (87).** Title calculation slot 0, message slot 1;
 button labels text slots 0-2 (Default Button, Button 2, Button 3) with their

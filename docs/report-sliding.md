@@ -51,6 +51,22 @@ summary) is laid out on its own:
   - with nothing above it, an object does not move;
   - *All objects above* keeps rows level across columns, while *Only
     objects directly above* lets each column close up on its own.
+- **A caption beside a field.** A shorter plain label on the left of a
+  taller field can start level with it or up to 5 pt lower and must end
+  above its bottom. Both slide up based on all objects above and resize
+  the part. The gap can range from a 9 pt overlap to 10 pt of space.
+  OpenMaker uses the range tested in
+  [FileMaker](re/layout-model.md#58-printing-and-sliding). FileMaker's
+  actual thresholds are unknown. The field clips
+  overflowing text at its original height. When these two are the only
+  nearest neighbours above an object, it follows the lower printed edge
+  of the pair. An empty field still leaves the caption's height. The same
+  rule applies if the pair alone determines the part's bottom.
+  Measurements cover a horizontal rule below one pair. Intermediate
+  spacings, a gap combined with a vertical offset, other followers and
+  part resizing are inferred. Larger sets of
+  neighbours still use the least movement above. Font metrics can change
+  the resulting heights.
 - **No new overlaps.** An object never rises over an object above it that
   overlaps it horizontally. This clamp only matters when a neighbour is held
   by objects in another column.
@@ -116,14 +132,26 @@ file is staged or job spooled. Preview shows the reason instead of a page.
 - An object that slides (up or left) in a part that holds an object hidden
   when printing or one beyond the printable width: whether FileMaker lets it
   slide into the space of what is left out is unmeasured.
-- An object that slides (up or left) and overlaps another object in its
-  part. Whether it would natively move over, under or out of the other
-  object is unmeasured.
+- A part with both a hide condition and sliding, with one exception.
+  A body or trailing grand summary may have fixed objects hidden by a
+  condition if only labels or lines slide. They must slide up without
+  resizing the part and have no hide condition themselves. No field
+  can shrink to move them. FileMaker Pro kept the signature labels
+  and lines in place in [both kinds of part](re/layout-model.md#58-printing-and-sliding).
+  Other layouts, including labels with merge fields, lines at other
+  angles and sliding based only on objects directly above, are inferred.
+- An object that slides and overlaps another object in its part, except
+  the caption and field above and overlaps among plain labels, lines and
+  rectangles or fixed fields when only sliding up and the part has no
+  sliding field or sliding merge text. These objects stay in place.
+  This is inferred from a
+  leading sub-summary with labels and lines over a fixed rectangle and
+  a line across a fixed field.
 - An object that would be cut off by its resized part. For example, a fixed
   object near the bottom of a part whose higher objects resize it. Set it to
   slide up and resize the part too.
 - Everything the ordinary report contract still refuses
-  ([portable PDF](portable-pdf.md)): rotation, hide and label
+  ([portable PDF](portable-pdf.md)): rotation, unsupported hide and label
   calculations, repeating fields and so on. A fixed field's overflowing
   text and a left-sliding field's vertical overflow print cut. Groups,
   portals and conditionally formatted objects print only when they do
@@ -155,7 +183,7 @@ file is staged or job spooled. Preview shows the reason instead of a page.
 - Repeating-field repetitions, portal row omission, panel controls,
   merge-field line collapse and part page breaks are not implemented.
 
-Native parity is **unmeasured**: no FileMaker output was compared. The
+Native observations cover the caption and stationary summary above. The
 "nearest objects" reading of *All objects above* and *Only objects directly
 above*, the clamp, the shrinking of borders and fill, and the refusals are
 OpenMaker's interpretation of the evidence above.
@@ -188,8 +216,14 @@ Its tests are:
   (headless Preview, record ranges of two): shows the same two pages, body
   heights and object offsets, then keeps the Browse record and found set
   without writes.
+- `conditional_formatting_and_hide_conditions_follow_the_printed_record`
+  checks the spacing of signature labels when fixed fields above them
+  hide on the first record.
 - `sliding_refuses_unsupported_options_overlaps_and_cut_off_objects`:
   - the overlap clamp (a 60-point body);
+  - an overlapping caption beside an empty field and an overflowing one;
+  - a merge variable excluded from the caption rule and an overlapping
+    rule and fixed field that print unchanged;
   - refusals of sliding left and up in one part, sliding beside a hidden
     object, overlap, cut-off and rotation;
   - header and footer objects set to slide up, one of them overlapping

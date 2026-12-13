@@ -263,6 +263,7 @@ fn preview_shows_buttons_and_groups_like_the_pdf() {
     let bodies = app.query_all_by_label("Grouped caption").count();
     assert!(bodies > 0);
     assert_eq!(app.query_all_by_label("Print button").count(), bodies);
+    assert_eq!(app.query_all_by_label("Side label").count(), bodies);
     // Each body keeps its record's Name (the fixture's field 1, "Row NN -
     // café"): the first page's records in found order.
     let names = [
