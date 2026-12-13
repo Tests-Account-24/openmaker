@@ -14,9 +14,8 @@
 //!
 //! `OM_ORACLE_FIRST` sets the first seed (0), `OM_ORACLE_SEEDS` the number
 //! of seeds (96), `OM_ORACLE_VERBOSE` prints the start of each reply,
-//! `OM_ORACLE_CHECK` runs every operation under the checking transaction
-//! (`FileEngine::check_writes`), and `OM_ORACLE_COVERAGE` counts the paths
-//! of the work the seeds reached by the log lines the file engine writes.
+//! and `OM_ORACLE_CHECK` runs every operation under the checking
+//! transaction (`FileEngine::check_writes`).
 //!
 //! Each seed hosts a file of its own. Its tree is, by the seed's remainder
 //! by 5, one of #751's shaped trees (4: `shaped_tree`, records, record list,
@@ -28,7 +27,10 @@
 //! parse; Code values that a change to date or timestamp rewrites or keeps;
 //! a Name over 1,000 characters (a value in pieces once saved); a record
 //! whose modification count is the largest a serial key holds; a global
-//! value. Some of Name's, Count's, Due's, Doubled's, the repeating field's
+//! value; with the photo, a text field whose values name library members
+//! in a container's reference form (the photo's, the next one a store
+//! makes, and one only Notes' library holds) and a stored container
+//! calculation whose cells count two more references to the photo. Some of Name's, Count's, Due's, Doubled's, the repeating field's
 //! and Code's indexes are stored (`StoreIndexes`). Then one or two shapes
 //! are given to the stored tree and the file hosted again: the shapes of the
 //! commit oracle (`commit_oracle::reshaped`: drifted counts and another
@@ -64,15 +66,31 @@
 //! basis); and a reload of the file from disk, which finishes deferred work
 //! left pending, its save failing when a copy is in the way.
 //!
+//! Each seed also queues some of six aimed steps, run among its first:
+//! Photo deleted while its member's modification count is the largest (a
+//! release the library refuses); a field catalog uploaded with a value the
+//! wire form cannot carry and a formula change (calculation inputs that do
+//! not read); a stored container calculation's results emptied, or given
+//! new data, while a calculation over the text field reads that member in
+//! a later record (what each record reads of the library while the
+//! recomputed results are stored only after the walk); a calculation that
+//! reads container data and draws a UUID per record; and op73 alone, its
+//! save failing (field work that may write nothing).
+//!
 //! Each reply is the operation's whole outcome (reply and notices), or the
-//! panic it ended with. After each step the state is folded into the
+//! panic it ended with. The server's log lines at info and above are
+//! folded into the seed's digest in order, the paths of this process's
+//! files taken out: what is logged, and when, is compared too. After each step the state is folded into the
 //! seed's digest: the tree (every node in key order with its depth, key,
 //! kind and value), the verified-index marks, the kept counts, the bases of
 //! stored calculations, whether the tree counts as changed since its save,
 //! why the file is read-only and whether it takes no more changes, and the
-//! file on disk. The line of a seed holds the digests of its replies and
-//! states, and its marks and read-only cause at the end; the last line, the
-//! digest of all the lines.
+//! file on disk. The line of a seed holds the digests of its replies,
+//! states and log lines, and its marks and read-only cause at the end.
+//! Then a reach line for each branch of the work, by the log line or reply
+//! that marks it, and each aimed step: how many seeds reached it, so that a
+//! branch no seed reached shows. The last line is the digest of the seeds'
+//! lines.
 
 use om_formula::NameTable;
 
@@ -87,6 +105,16 @@ use crate::store::SaveFault;
 const GLOBAL_PHOTO: u64 = 30;
 /// Tasks' text field of three repetitions.
 const REPS: u64 = 40;
+/// Tasks' text field whose values name library members in the form of a
+/// container's reference (containers.md 1.4): the photo's member, the
+/// member the next store makes, and a member of Notes' library alone.
+const REF_TEXT: u64 = 41;
+/// Tasks' stored container calculation `Photo`, its cells naming the
+/// photo's member in records 1 and 2.
+const COPY_PHOTO: u64 = 42;
+/// The member of Notes' library a Tasks value names, which Tasks' library
+/// does not hold.
+const NOTES_MEMBER: u64 = 7;
 /// The first id a stored calculation added by a step takes.
 const FIRST_ADDED: u64 = 50;
 
@@ -106,7 +134,7 @@ const CONTAINER: u8 = 6;
 /// The formulas a stored calculation a step adds or changes is given: its
 /// text, its result type, and the names of the fields it reads, which the
 /// catalog must hold for it to be drawn.
-const FORMULAS: [(&str, u8, &[&str]); 15] = [
+const FORMULAS: [(&str, u8, &[&str]); 24] = [
     ("Length ( Name )", NUMBER, &["Name"]),
     ("Count * 3", NUMBER, &["Count"]),
     ("Name & \"!\"", TEXT, &["Name"]),
@@ -130,6 +158,25 @@ const FORMULAS: [(&str, u8, &[&str]); 15] = [
     ),
     ("Code & Due", TEXT, &["Code", "Due"]),
     ("GetRepetition ( Reps ; 2 ) & Name", TEXT, &["Reps", "Name"]),
+    // Container data a global, a text value and a text a formula builds
+    // name, and data read with a draw of the environment.
+    ("Length ( GlobalPhoto )", NUMBER, &["GlobalPhoto"]),
+    ("Base64Encode ( GlobalPhoto )", TEXT, &["GlobalPhoto"]),
+    ("RefText", CONTAINER, &["RefText"]),
+    (
+        "GetContainerAttribute ( RefText ; \"filename\" )",
+        TEXT,
+        &["RefText"],
+    ),
+    ("\"01\" & Char ( 57344 )", CONTAINER, &[]),
+    ("Get ( UUID ) & Base64Encode ( Photo )", TEXT, &["Photo"]),
+    ("Length ( Photo ) & \" \" & Random", TEXT, &["Photo"]),
+    (
+        "If ( Count > 4 ; Photo ; \"\" )",
+        CONTAINER,
+        &["Count", "Photo"],
+    ),
+    ("CopyPhoto", CONTAINER, &["CopyPhoto"]),
 ];
 
 /// A field of Tasks as its definition reads now.
@@ -255,6 +302,9 @@ fn fixture_tree(draws: &mut Draws64) -> OwnedNode {
                 text_node(&[], &om_data::containers::reference_text(&member)),
             );
         }
+        if draws.next() % 2 == 0 {
+            referring_fields(&mut tree, count);
+        }
     }
     fixture::add_field(&mut tree, fixture::TABLE, REPS, "Reps", 1, TEXT, 0, 0, 0);
     set_definition(&mut tree, REPS, 24, &3u16.to_be_bytes());
@@ -328,6 +378,218 @@ fn fixture_tree(draws: &mut Draws64) -> OwnedNode {
     );
     index_fields(&mut tree, fixture::TABLE);
     tree
+}
+
+/// The fields that tell apart where a recalculation reads container data
+/// from: [`REF_TEXT`], its values naming the photo's member (record 2), the
+/// member the next store of new data makes (the last record) and a member
+/// of Notes' library alone (record 3); and [`COPY_PHOTO`], whose cells in
+/// records 1 and 2 count two more references to the photo's member.
+fn referring_fields(tree: &mut OwnedNode, count: u64) {
+    let t = uint_segment(fixture::TABLE);
+    let reference = |member: u64| om_data::containers::reference_text(&serial::encode(member));
+    fixture::add_field(tree, fixture::TABLE, REF_TEXT, "RefText", 1, TEXT, 0, 0, 0);
+    fixture::add_field(
+        tree,
+        fixture::TABLE,
+        COPY_PHOTO,
+        "CopyPhoto",
+        2,
+        CONTAINER,
+        0,
+        0,
+        0,
+    );
+    let mut names = fixture::photo_names();
+    names.add_field(fixture::TABLE, COPY_PHOTO, "CopyPhoto");
+    fixture::add_formula(
+        tree,
+        &names,
+        (fixture::TABLE, fixture::OCCURRENCE),
+        COPY_PHOTO,
+        5,
+        "Photo",
+    );
+    let cell = |tree: &mut OwnedNode, id: u64, field: u64, text: &str| {
+        tree.put(
+            &[&t, &[5], &serial::encode(id), &uint_segment(field)],
+            text_node(&[], text),
+        );
+    };
+    for id in 1..=count {
+        let text = match id {
+            2 => reference(fixture::PHOTO_MEMBER),
+            3 => reference(NOTES_MEMBER),
+            _ if id == count => reference(fixture::PHOTO_MEMBER + 1),
+            _ => "plain text".into(),
+        };
+        cell(tree, id, REF_TEXT, &text);
+    }
+    for id in [1, 2].into_iter().filter(|id| *id <= count) {
+        cell(tree, id, COPY_PHOTO, &reference(fixture::PHOTO_MEMBER));
+    }
+    let member = serial::encode(fixture::PHOTO_MEMBER);
+    tree.put(
+        &[&t, &[0x1f], &[5], &member, &[0x12]],
+        OwnedNode::leaf(Vec::new(), 3u32.to_be_bytes().to_vec()),
+    );
+    // A member of Notes' library alone.
+    let data = file_data(b"a note's attachment");
+    let notes = uint_segment(fixture::NOTES);
+    let key = serial::encode(NOTES_MEMBER);
+    let mut keys = data.keys;
+    keys.push(OwnedNode::leaf(vec![0x12], 1u32.to_be_bytes().to_vec()));
+    keys.sort_by(|a, b| a.segment.cmp(&b.segment));
+    tree.put(
+        &[&notes, &[0x1f], &[5], &key],
+        OwnedNode::list(key.clone(), keys),
+    );
+}
+
+/// A step aimed at a path of `main`'s or at what tells designs apart,
+/// queued for a seed and run at one of its first steps ([`aimed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Aim {
+    /// Photo deleted while its member's modification count is the largest:
+    /// the library refuses the release.
+    ReleaseRefused,
+    /// A field catalog holding a value the wire form cannot carry, uploaded
+    /// with a formula change: the calculation inputs do not read.
+    CatalogUnread,
+    /// CopyPhoto's results emptied, releasing the photo's member, with a
+    /// calculation over RefText reading that member in a later record.
+    ReleaseThenRead,
+    /// CopyPhoto given new data, stored as a new member, with a
+    /// calculation over RefText naming that member in a later record.
+    StoreThenRead,
+    /// A calculation that reads container data and draws a UUID per record.
+    DrawsAndData,
+    /// op73 alone, its save failing (field work that may write nothing).
+    LoneFailingSave,
+}
+
+const AIMS: [Aim; 6] = [
+    Aim::ReleaseRefused,
+    Aim::CatalogUnread,
+    Aim::ReleaseThenRead,
+    Aim::StoreThenRead,
+    Aim::DrawsAndData,
+    Aim::LoneFailingSave,
+];
+
+/// An upload of Tasks' field catalog as `change` changes it, with the work
+/// it lists.
+fn catalog_change(
+    file: &Hosted,
+    change: impl FnOnce(&mut OwnedNode, &[Defined], &mut Vec<(Vec<u8>, u32)>),
+) -> Option<Operation> {
+    let t = uint_segment(fixture::TABLE);
+    let mut root = node_at(file, &[])?;
+    root.at(&[&t, &[3]])?;
+    let fields = defined(&root);
+    let mut work = Vec::new();
+    change(&mut root, &fields, &mut work);
+    for (field, bits) in work {
+        root.put(
+            &[&t, &[3], &[1], &[0xfd], &field],
+            OwnedNode::leaf(Vec::new(), bits.to_be_bytes().to_vec()),
+        );
+    }
+    let catalog = root.at(&[&t, &[3]])?.clone();
+    Some(Operation::UploadToCatalog(UploadToCatalog {
+        path: vec![t, vec![3]],
+        node: catalog,
+    }))
+}
+
+/// The steps of `aim` on `file` as it is now; none when its fields are
+/// gone.
+fn aimed(file: &Hosted, aim: Aim, added: &mut u64) -> Vec<(Operation, Option<SaveFault>)> {
+    let t = uint_segment(fixture::TABLE);
+    let op73 = |fault| (update(t.clone()), fault);
+    let has = |fields: &[Defined], name: &str| fields.iter().any(|f| f.name == name);
+    let mut new_calculation = |root: &mut OwnedNode, fields: &[Defined], text: &str, data_type| {
+        let id = FIRST_ADDED + *added;
+        *added += 1;
+        fixture::add_field(
+            root,
+            fixture::TABLE,
+            id,
+            &format!("Added{id}"),
+            2,
+            data_type,
+            0,
+            0,
+            0,
+        );
+        fixture::add_formula(
+            root,
+            &names_of(fields),
+            (fixture::TABLE, fixture::OCCURRENCE),
+            id,
+            5,
+            text,
+        );
+    };
+    let change = match aim {
+        Aim::ReleaseRefused => catalog_change(file, |root, fields, work| {
+            if has(fields, "Photo") {
+                root.remove(&[&t, &[3], &[5], &uint_segment(fixture::PHOTO)]);
+                work.push((uint_segment(fixture::PHOTO), 0x1e9));
+            }
+        }),
+        Aim::CatalogUnread => catalog_change(file, |root, fields, work| {
+            if has(fields, "Count") && fields.iter().any(|f| f.id == fixture::DOUBLED) {
+                let names = names_of(fields);
+                fixture::add_formula(
+                    root,
+                    &names,
+                    (fixture::TABLE, fixture::OCCURRENCE),
+                    fixture::DOUBLED,
+                    5,
+                    "Count * 7",
+                );
+                work.push((uint_segment(fixture::DOUBLED), 0xc0));
+            }
+            // A value of 70,000 bytes: the writer stores it in pieces, but
+            // until a save and a load it is one value in memory.
+            root.put(
+                &[&t, &[3], &[5], &uint_segment(fixture::CODE), &[0x40]],
+                OwnedNode::leaf(Vec::new(), vec![b'x'; 70_000]),
+            );
+        }),
+        Aim::ReleaseThenRead | Aim::StoreThenRead => catalog_change(file, |root, fields, work| {
+            if !has(fields, "CopyPhoto") || !has(fields, "RefText") {
+                return;
+            }
+            let names = names_of(fields);
+            let text = match aim {
+                Aim::ReleaseThenRead => "\"\"",
+                _ => "Base64Decode ( \"aGVsbG8gd29ybGQ=\" ; \"hello.txt\" )",
+            };
+            fixture::add_formula(
+                root,
+                &names,
+                (fixture::TABLE, fixture::OCCURRENCE),
+                COPY_PHOTO,
+                5,
+                text,
+            );
+            work.push((uint_segment(COPY_PHOTO), 0xc0));
+            new_calculation(root, fields, "RefText", CONTAINER);
+        }),
+        Aim::DrawsAndData => catalog_change(file, |root, fields, _| {
+            if has(fields, "Photo") {
+                new_calculation(root, fields, "Get ( UUID ) & Base64Encode ( Photo )", TEXT);
+            }
+        }),
+        Aim::LoneFailingSave => return vec![op73(Some(SaveFault::BeforeRename))],
+    };
+    change
+        .into_iter()
+        .map(|change| (change, None))
+        .chain([op73(None)])
+        .collect()
 }
 
 /// One shape particular to field work given to `tree`, a stored Tasks tree,
@@ -721,26 +983,28 @@ fn schema_change(file: &Hosted, draws: &mut Draws64, added: &mut u64) -> Option<
     }))
 }
 
-/// What the file engine's log says of the work, counted by kind for
-/// `OM_ORACLE_COVERAGE`: which paths of op73 and of the deferred work the
-/// seeds reached. Not part of any digest.
-struct Coverage(std::sync::Mutex<BTreeMap<&'static str, u64>>);
+/// The log lines the server writes at info and above while the oracle
+/// runs, in order: folded into the seed's digest (what is logged once a
+/// change is stored, and when, is part of what must be the same), and
+/// counted by the kinds of [`COUNTED`] for the reach line.
+struct Logged(std::sync::Mutex<Vec<String>>);
 
-/// The log lines counted, each by a text it holds.
+/// The log lines that mark a branch of `main`'s field work, each by a text
+/// it holds, and the branch.
 const COUNTED: [(&str, &str); 18] = [
     ("recomputed [", "a recalculation ran"),
     (
         "keeps its container calculation values",
-        "a record's container results refused",
+        "a record's container results refused and taken back",
     ),
-    ("not released", "a release refused"),
+    ("not released", "a release the library refused"),
     ("container release(s)", "a release held for surviving names"),
     ("built the indexes", "an index built"),
     ("left without an index", "an index not built: its language"),
-    ("cannot be stored", "an index refused by the file"),
+    ("cannot be stored", "an index the file cannot hold"),
     (
         "keep their old stored calculation values",
-        "a record at the largest count kept",
+        "a record at the largest count kept its calculations",
     ),
     ("failed on", "a calculation failed on records"),
     ("was not recomputed", "a calculation not evaluated here"),
@@ -763,18 +1027,41 @@ const COUNTED: [(&str, &str); 18] = [
     ("keep field", "converted values kept at the largest count"),
 ];
 
-impl log::Log for Coverage {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
+/// The replies that mark a branch, each by a text it holds, and the branch.
+const ANSWERED: [(&str, &str); 7] = [
+    (
+        "UpdateTable(Err(\"the file could not be saved",
+        "op73 not stored (its save failed)",
+    ),
+    ("FinishDeferredWork(Err(", "deferred work not stored"),
+    (
+        "holds_read_only: Some",
+        "the file held read-only for its work",
+    ),
+    (
+        "UpdateTable(Err(\"the file is hosted read-only",
+        "op73 on a file hosted read-only",
+    ),
+    (
+        "could not be confirmed on disk",
+        "a save whose outcome is unknown",
+    ),
+    ("UpdateTable(Ok(false))", "op73 that changed nothing"),
+    (
+        "FinishDeferredWork(Ok(true))",
+        "deferred work finished by its operation",
+    ),
+];
+
+impl log::Log for Logged {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() <= log::Level::Info && metadata.target().starts_with("om_server")
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        let text = record.args().to_string();
-        let mut counts = self.0.lock().unwrap();
-        for (holds, kind) in COUNTED {
-            if text.contains(holds) {
-                *counts.entry(kind).or_default() += 1;
-            }
+        if self.enabled(record.metadata()) {
+            let line = format!("{} {}", record.level(), record.args());
+            self.0.lock().unwrap().push(line);
         }
     }
 
@@ -805,12 +1092,54 @@ fn fold_state(digest: &mut ring::digest::Context, file: &Hosted, disk: &fixture:
         store.writes_refused(),
         file.writes_refused()
     );
-    let flags = flags
-        .replace(&disk.0.display().to_string(), "<file>")
-        .replace(&std::env::temp_dir().display().to_string(), "<temp>");
-    digest.update(flags.as_bytes());
+    digest.update(normalised(&flags, disk).as_bytes());
     drop(store);
     digest.update(&std::fs::read(&disk.0).unwrap());
+}
+
+/// `text` without what names this process's files: the hosted file's path,
+/// the temporary folder, and the process id an earlier file of the seed
+/// carried in its name.
+fn normalised(text: &str, disk: &fixture::TempFile) -> String {
+    text.replace(&disk.0.display().to_string(), "<file>")
+        .replace(&std::env::temp_dir().display().to_string(), "<temp>")
+        .replace(&format!("-{}-", std::process::id()), "-<pid>-")
+}
+
+/// The log lines written since the last fold, folded into `digest` with the
+/// file's path and the temporary folder taken out, and the branches they
+/// mark into `reached`.
+fn fold_logs(
+    digest: &mut ring::digest::Context,
+    logged: &Logged,
+    disk: &fixture::TempFile,
+    reached: &mut std::collections::BTreeSet<&'static str>,
+) {
+    let lines = std::mem::take(&mut *logged.0.lock().unwrap());
+    for line in lines {
+        let line = normalised(&line, disk);
+        for (holds, kind) in COUNTED {
+            if line.contains(holds) {
+                reached.insert(kind);
+            }
+        }
+        if std::env::var_os("OM_ORACLE_VERBOSE").is_some() {
+            println!("  log: {}", line.chars().take(200).collect::<String>());
+        }
+        digest.update(line.as_bytes());
+        digest.update(b"\n");
+    }
+}
+
+fn aim_name(aim: Aim) -> &'static str {
+    match aim {
+        Aim::ReleaseRefused => "aimed: Photo deleted, its member at the largest count",
+        Aim::CatalogUnread => "aimed: a field catalog value the wire form cannot carry",
+        Aim::ReleaseThenRead => "aimed: a release of a member a later record reads",
+        Aim::StoreThenRead => "aimed: a store of a member a later record names",
+        Aim::DrawsAndData => "aimed: container data read with a UUID drawn per record",
+        Aim::LoneFailingSave => "aimed: op73 alone, its save failing",
+    }
 }
 
 /// `file` hosted from `disk` by `engine`, which finishes and saves the
@@ -839,13 +1168,15 @@ fn field_work_oracle() {
         .map_or(96, |seeds| seeds.parse().unwrap());
     let verbose = std::env::var_os("OM_ORACLE_VERBOSE").is_some();
     let check = std::env::var_os("OM_ORACLE_CHECK").is_some();
-    let coverage: Option<&'static Coverage> = std::env::var_os("OM_ORACLE_COVERAGE").map(|_| {
-        let coverage: &'static Coverage = Box::leak(Box::new(Coverage(Default::default())));
-        log::set_logger(coverage).expect("no logger yet");
-        log::set_max_level(log::LevelFilter::Info);
-        coverage
-    });
-    let temp = std::env::temp_dir().display().to_string();
+    let logged: &'static Logged = Box::leak(Box::new(Logged(Default::default())));
+    log::set_logger(logged).expect("no logger yet");
+    log::set_max_level(log::LevelFilter::Info);
+    let mut reach: BTreeMap<&'static str, u64> = COUNTED
+        .iter()
+        .chain(&ANSWERED)
+        .map(|(_, kind)| (*kind, 0))
+        .chain(AIMS.iter().map(|aim| (aim_name(*aim), 0)))
+        .collect();
     let mut all = ring::digest::Context::new(&ring::digest::SHA256);
     let t = uint_segment(fixture::TABLE);
     let script = LockUser {
@@ -858,10 +1189,31 @@ fn field_work_oracle() {
         if check {
             engine.check_writes();
         }
-        let tree = match seed % 5 {
+        let mut tree = match seed % 5 {
             4 => shaped_tree(Shaping::Seeded(seed)).0,
             _ => fixture_tree(&mut draws),
         };
+        let mut aims: std::collections::VecDeque<Aim> = AIMS
+            .iter()
+            .copied()
+            .filter(|_| draws.next() % 6 == 0)
+            .collect();
+        if aims.contains(&Aim::ReleaseRefused) {
+            // The photo's member can count no further change.
+            let member = [
+                t.as_slice(),
+                &[0x1f],
+                &[5],
+                &serial::encode(fixture::PHOTO_MEMBER),
+            ];
+            if tree.at(&member).is_some() {
+                let mut count = member.to_vec();
+                count.push(&[MOD_COUNT]);
+                tree.put(&count, serial_leaf(MOD_COUNT, u64::MAX));
+            }
+        }
+        let mut reached: std::collections::BTreeSet<&'static str> = Default::default();
+        let mut logs = ring::digest::Context::new(&ring::digest::SHA256);
         let tag = format!("field-work-oracle-{seed}");
         let mut disk = fixture::TempFile::from_tree(&tag, &tree);
         let mut file = load_with(&disk, &engine);
@@ -899,13 +1251,22 @@ fn field_work_oracle() {
         let mut replies = ring::digest::Context::new(&ring::digest::SHA256);
         let mut states = ring::digest::Context::new(&ring::digest::SHA256);
         fold_state(&mut states, &file, &disk);
+        fold_logs(&mut logs, logged, &disk, &mut reached);
         let mut next_new = records(&file).iter().max().copied().unwrap_or(0) + 1;
         let mut emptied = false;
         let mut added = 0;
         for _ in 0..10 {
             let held = records(&file);
             let mut operations: Vec<(Operation, Option<SaveFault>)> = Vec::new();
-            match draws.next() % 16 {
+            let aim = (!aims.is_empty() && draws.next() % 2 == 0)
+                .then(|| aims.pop_front())
+                .flatten();
+            if let Some(aim) = aim {
+                reached.insert(aim_name(aim));
+                operations = aimed(&file, aim, &mut added);
+            }
+            match if aim.is_some() { 99 } else { draws.next() % 16 } {
+                99 => {}
                 0..=6 => {
                     if let Some(change) = schema_change(&file, &mut draws, &mut added) {
                         operations.push((change, None));
@@ -990,7 +1351,7 @@ fn field_work_oracle() {
                 }
                 _ => {}
             }
-            if operations.is_empty() {
+            if operations.is_empty() && aim.is_none() {
                 // A reload from disk, finishing deferred work left pending.
                 drop(file);
                 file = reload(&disk, &engine, draws.next() % 4 == 0);
@@ -1009,11 +1370,8 @@ fn field_work_oracle() {
                 }));
                 #[cfg(debug_assertions)]
                 file.fail_saves(None);
-                let path = disk.0.display().to_string();
                 let reply = match ran {
-                    Ok(outcome) => format!("{outcome:?}")
-                        .replace(&path, "<file>")
-                        .replace(&temp, "<temp>"),
+                    Ok(outcome) => normalised(&format!("{outcome:?}"), &disk),
                     Err(panic) => format!(
                         "panic: {}",
                         panic
@@ -1026,9 +1384,15 @@ fn field_work_oracle() {
                 if verbose {
                     println!("  {}", reply.chars().take(200).collect::<String>());
                 }
+                for (holds, kind) in ANSWERED {
+                    if reply.contains(holds) {
+                        reached.insert(kind);
+                    }
+                }
                 replies.update(reply.as_bytes());
             }
             fold_state(&mut states, &file, &disk);
+            fold_logs(&mut logs, logged, &disk, &mut reached);
         }
         let store = file.read_store();
         let marks: Vec<String> = store
@@ -1042,20 +1406,24 @@ fn field_work_oracle() {
         let read_only = store.read_only_cause();
         drop(store);
         let line = format!(
-            "seed {seed}: replies {} states {} marks [{}] read-only {read_only:?} shapes {shapes:?}",
+            "seed {seed}: replies {} states {} logs {} marks [{}] read-only {read_only:?} shapes \
+             {shapes:?}",
             hex(replies.finish()),
             hex(states.finish()),
+            hex(logs.finish()),
             marks.join(" "),
         );
+        for kind in reached {
+            *reach.entry(kind).or_default() += 1;
+        }
         println!("{line}");
         all.update(line.as_bytes());
         drop(file);
         drop(disk);
     }
-    if let Some(coverage) = coverage {
-        for (kind, n) in coverage.0.lock().unwrap().iter() {
-            println!("coverage: {kind}: {n}");
-        }
+    // How many seeds reached each branch, so that one none reached shows.
+    for (kind, seeds) in reach {
+        println!("reach: {kind}: {seeds} seeds");
     }
     println!("all seeds: {}", hex(all.finish()));
 }
