@@ -686,11 +686,19 @@ scrolling prints), laid out as Browse lays them out:
   visible related records before taking the initial row and row count.
   A missing sort row holds Preview while loading. A failed read refuses
   the report even if Browse has cached the relationship order as a fallback.
-- The supported order uses one ordinary stored data field of the
+- The usual order uses one ordinary stored data field of the
   portal's occurrence, first repetition, ascending or descending, with
   the field's collation and the stored empty-values option. Reports use
   Browse's sorter and its record ID tie break. A sorted portal can have
   up to 10,000 related records, the same bound as a grouped report.
+- If the single key names a stored Date or Number on another table
+  with no relationship path from the portal, the rows keep their
+  relationship order. A field with the same number on the portal's
+  table has no effect. This exception requires a known local occurrence,
+  a direct equality join from the layout to the portal and no sort on
+  that join. Missing keys, keys on reachable occurrences other than the
+  portal's own and sorting a related draft by another occurrence still
+  refuse. OpenMaker checks row access before taking the visible slice.
 
 Refused (error 3, before any output file or print job):
 
@@ -702,8 +710,11 @@ Refused (error 3, before any output file or print job):
   a portal, an object outside the first row, and portal options this
   version does not decode.
 
-That FileMaker Pro prints portal rows this way is inferred from Claris's
-help and Browse; its printed output has not been compared.
+In ten [FileMaker Pro PDF exports](re/layout-model.md#532-portal-options-portalflags),
+both directions of a disconnected Date or Number key printed the same
+rows as sorting off. Descending sorts on the portal's own occurrence
+changed the first ten rows. Other layouts, Preview, physical printing
+and the remaining ordering rules are inferred.
 
 ## Tab controls
 

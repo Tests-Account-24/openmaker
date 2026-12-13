@@ -720,6 +720,33 @@ named by its tag in `Base.lproj/IDD_PORTAL_SETUP.nib`:
 | `0x200` | `kMasterDetail` | none | [U]; not seen |
 | `0x400` | (26.1.1; no DWARF yet) | "Place row for new record at top" | FileMaker Pro 26.1.1 (x86_64): `CPortalSetupDlog::GetItems` (0x1005e10e4) sets it from the new checkbox, `PortalLayoutObjectView::HasNewRecordRowTop` (0x101d2f3b6) tests it; FMEngine `DataEntryModel::IsVisibleTopNewPortalRow` (0x5d2076) takes the top row only with `0x400` set and `0x1` clear. Claris: the option is offered when the relationship allows creating related records. Not seen in 26.0 files |
 
+**Sorting on an unrelated occurrence.** [O] Ten Save Records as PDF
+exports in FileMaker Pro 26.1.1 on macOS used disposable copies of one
+layout. A portal showed the first ten of 24 records across a single
+equality join, with no relationship sort or portal filter. Its stored
+sort named a Date field on another table with no relationship path to
+the portal. Both tables had a Date at that field number and a Number
+at another shared number. The portal rows had two distinct dates and
+24 distinct numbers.
+
+For each field, the five trials kept the records fixed. They cleared
+bit `0x8` with the unrelated key still stored, or enabled it with the
+key on either occurrence in each direction. Numbering rows by their
+position with sorting off, PDFKit gave these results.
+
+| Sort | Date | Number |
+|---|---|---|
+| Off, unrelated ascending or unrelated descending | 1 to 10 | 1 to 10 |
+| Portal occurrence ascending | 1 to 10 | 1 to 10 |
+| Portal occurrence descending | 2 to 11 | 24 down to 15 |
+
+The four unrelated sorts matched the disabled exports in extracted
+page text and every pixel at two pixels per point. [I] An order on a
+disconnected occurrence leaves these rows in relationship order. The
+same field number on the portal's table does not select a local key.
+[U] A relationship with its own sort, other field types, other files,
+multiple keys and orders on reachable occurrences.
+
 Portal Setup's OK writes the whole word from its controls, so it clears
 `0x2`, `0x20`, `0x40` and `0x200` [from bin]; 26.1.1's also writes `0x400`. "Use alternate row state"
 and "Use active row state" are not flags: they set style properties 610

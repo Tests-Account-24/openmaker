@@ -236,6 +236,60 @@ fn calculated_list(schema: &CalcSchema, list: &om_data::meta::ValueList) -> bool
         .any(|def| def.is_unstored_calculation())
 }
 
+/// In Pro's exported portal a sort on a disconnected occurrence left
+/// the rows in relationship order (layout-model.md 5.3.2). Keep Browse
+/// and script row numbers in step with the report. Do not ask the
+/// provider to follow a nonexistent relationship for each row.
+pub(crate) fn disconnected_portal_sort(
+    schema: &CalcSchema,
+    parent: u64,
+    occurrence: u64,
+    sort: &om_data::specs::SortSpec,
+) -> bool {
+    let [key] = sort.fields.as_slice() else {
+        return false;
+    };
+    let Some(target) = key.field.occurrence else {
+        return false;
+    };
+    if target == occurrence
+        || key.field.repetition != 1
+        || key.summary.is_some()
+        || key.value_list.is_some()
+        || key.locale != 0
+    {
+        return false;
+    }
+    let (Some(rows), Some(table)) = (schema.table_of(occurrence), schema.table_of(target)) else {
+        return false;
+    };
+    let Some(field) = table.fields.get(&key.field.field) else {
+        return false;
+    };
+    if table.id == rows.id
+        || field.global
+        || field.class != om_data::host::FieldClass::Data
+        || !matches!(
+            field.value_type,
+            om_data::calc::ValueType::Date | om_data::calc::ValueType::Number
+        )
+        || [parent, occurrence, target].into_iter().any(|id| {
+            schema.is_pending(id)
+                || schema.external_occurrence(id).is_some()
+                || schema.occurrence_table_file(id).is_some()
+        })
+    {
+        return false;
+    }
+    let Some(path) = schema.path(parent, occurrence) else {
+        return false;
+    };
+    let [hop] = path.as_slice() else { return false };
+    !hop.sorted()
+        && matches!(hop.predicates.as_slice(), [p] if p.op == om_data::host::JoinOp::Equal)
+        && schema.path(occurrence, target).is_none()
+}
+
 /// The record id a portal row of a begun record (`RelatedRow::New` id
 /// `id`) reads through: calculations see its uncommitted values there
 /// (`Evaluator`'s overlays). No stored record has it: it is at or above
@@ -2205,7 +2259,7 @@ impl<'a> Evaluator<'a> {
                     .file
                     .related_records(self.occurrence, parent, occurrence)
                     .map_err(|_| failed())?;
-                report::sorted_portal_rows(&host.file, occurrence, &records, &sort)
+                report::sorted_portal_rows(&host.file, self.occurrence, occurrence, &records, &sort)
             })
             .ok_or_else(pending)?;
         if reads.unknown {
@@ -2270,7 +2324,11 @@ impl<'a> Evaluator<'a> {
             .as_ref()
             .filter(|portal| portal.flags & 0x8 != 0)
             .and(object.calcs.portal_sort.as_deref())
-            .and_then(om_data::specs::SortSpec::decode);
+            .and_then(om_data::specs::SortSpec::decode)
+            .filter(|sort| {
+                object.calcs.portal_filter.is_some()
+                    || !disconnected_portal_sort(self.schema, self.occurrence, occurrence, sort)
+            });
         let records = if let Some(sort) = sort {
             // sort_records lists every missing sort row together. A row the
             // provider failed to supply has no key; the rows keep the
@@ -4895,7 +4953,22 @@ mod tests {
 
     #[test]
     fn portal_sort_order_overrides_relationship_order_before_filtering() {
-        let schema = portal_schema();
+        let mut schema = portal_schema();
+        let other = 0xd00003;
+        schema.add_field(TABLE, FieldDef::data(2, "Total", ValueType::Number));
+        schema.add_table(0x8003, "Other");
+        schema.add_occurrence(other, "Other", 0x8003);
+        schema.add_field(0x8003, FieldDef::data(2, "Amount", ValueType::Number));
+        schema.add_relationship(om_data::host::RelationshipDef::new(
+            1,
+            OCCURRENCE,
+            ROW_OCCURRENCE,
+            vec![om_data::host::JoinPredicate {
+                left: 1,
+                right: 1,
+                op: om_data::host::JoinOp::Equal,
+            }],
+        ));
         let mut calcs = Calculations::default();
         portal_data(&mut calcs);
         let evaluator = evaluator(&calcs, &schema);
@@ -4920,6 +4993,35 @@ mod tests {
             evaluator.report_portal_records(&portal, 1).unwrap(),
             [10, 20, 30]
         );
+        // A disconnected key must not sort on the local field of the
+        // same number. The related parent and a missing key still refuse.
+        let mut sort = om_data::specs::SortSpec::decode(&label_sort()).unwrap();
+        sort.fields[0].field.occurrence = Some(other);
+        sort.fields[0].field.field = 2;
+        portal.calcs.portal_sort = Some(sort.encode());
+        calcs.forget_results();
+        assert_eq!(
+            &*evaluator.portal_records(&portal, 1).unwrap(),
+            &[30, 10, 20]
+        );
+        assert!(calcs.wanted.borrow().is_empty());
+        assert_eq!(
+            evaluator.report_portal_records(&portal, 1).unwrap(),
+            [30, 10, 20]
+        );
+        for (key, field) in [(other, 1), (OCCURRENCE, 2)] {
+            sort.fields[0].field.occurrence = Some(key);
+            sort.fields[0].field.field = field;
+            portal.calcs.portal_sort = Some(sort.encode());
+            assert_eq!(
+                evaluator
+                    .report_portal_records(&portal, 1)
+                    .unwrap_err()
+                    .code,
+                3
+            );
+        }
+        portal.calcs.portal_sort = Some(label_sort());
         calcs.forget_results();
         portal.calcs.portal_filter = Some(formula(&schema, "Items::Amount > 0"));
         assert_eq!(&*evaluator.portal_records(&portal, 1).unwrap(), &[10, 30]);

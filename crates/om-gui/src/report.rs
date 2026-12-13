@@ -2763,7 +2763,8 @@ const LINE_START: u64 = 0x1000 | 0x2000;
 
 /// A stale sort order does not enable sorting (layout-model.md 5.3.2).
 /// Check the saved order before reading any rows, even for an empty portal.
-/// Only a single ordinary field of the portal's occurrence is supported.
+/// The record source checks the key's occurrence against the relationship
+/// graph, which isn't available when walking the layout.
 pub(crate) fn portal_sort(
     object: &LayoutObject,
 ) -> Result<Option<om_data::specs::SortSpec>, ReportError> {
@@ -2793,9 +2794,7 @@ pub(crate) fn portal_sort(
     let [key] = sort.fields.as_slice() else {
         return Err(unsupported());
     };
-    let occurrence = om_layout::occurrence_id(portal.table_alias_key).ok_or_else(unsupported)?;
-    if key.field.occurrence.unwrap_or(occurrence) != occurrence
-        || key.field.repetition != 1
+    if key.field.repetition != 1
         || key.summary.is_some()
         || key.value_list.is_some()
         || key.locale != 0
@@ -2811,15 +2810,24 @@ pub(crate) fn portal_sort(
 /// empty keys. A report must not print a different set of rows that way.
 pub(crate) fn sorted_portal_rows(
     file: &om_data::host::FileCalc<'_>,
+    parent: u64,
     occurrence: u64,
     records: &[u64],
     sort: &om_data::specs::SortSpec,
 ) -> Result<Vec<u64>, ReportError> {
     let failed =
         || ReportError::unsupported("A report portal's sort field or records could not be read");
-    let table = file.schema.table_of(occurrence).ok_or_else(failed)?;
+    let rows = file.schema.table_of(occurrence).ok_or_else(failed)?;
     let key = sort.fields.first().ok_or_else(failed)?;
+    let target = key.field.occurrence.unwrap_or(occurrence);
+    let table = file.schema.table_of(target).ok_or_else(failed)?;
     let field = table.fields.get(&key.field.field).ok_or_else(failed)?;
+    let unrelated = target != occurrence;
+    if unrelated && !crate::calc::disconnected_portal_sort(file.schema, parent, occurrence, sort) {
+        return Err(ReportError::unsupported(
+            "Unsupported sort on another occurrence in a report portal",
+        ));
+    }
     let hidden = match file.schema.table_context(table.id) {
         None => file
             .schema
@@ -2847,25 +2855,29 @@ pub(crate) fn sorted_portal_rows(
             "Sorted report portals support at most {MAX_GROUPED_RECORDS} related records"
         )));
     }
-    file.source.prefetch_records(table.id, records);
+    file.source.prefetch_records(rows.id, records);
     let mut visible = Vec::with_capacity(records.len());
     for &id in records {
         let data = file
             .source
-            .record(table.id, id)
+            .record(rows.id, id)
             .map_err(|_| failed())?
             .ok_or_else(failed)?;
         if data.no_access {
             continue;
         }
-        if data
-            .unavailable_fields
-            .as_ref()
-            .is_some_and(|fields| fields.contains(&field.id))
+        if !unrelated
+            && data
+                .unavailable_fields
+                .as_ref()
+                .is_some_and(|fields| fields.contains(&field.id))
         {
             return Err(failed());
         }
         visible.push(id);
+    }
+    if unrelated {
+        return Ok(visible);
     }
     om_data::host::sort_records(
         file.source,
