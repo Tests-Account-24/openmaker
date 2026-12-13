@@ -819,8 +819,8 @@ cleared value with a literal default through
 default. Set Field and Set Field by Name keep nonempty text and
 restore the default on a clear. In Browse, clearing saved text and
 leaving the field shows the default before Commit. If the field was
-blank and the user types and clears text without committing, it can
-stay [blank on exit](https://github.com/OpenMaker-Dev/openmaker/issues/1475).
+blank and the user types and clears text without committing, it
+[stays blank on exit and after Commit](https://github.com/OpenMaker-Dev/openmaker/issues/1475).
 The field-exit rule excludes related editors and tables in other files.
 The field must have one repetition, no validation, and option word
 `0x00000088` (None), `0x80000088` (Minimal) or `0xa0000088` (All).
