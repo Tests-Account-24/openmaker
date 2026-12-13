@@ -2090,7 +2090,10 @@ fn related_keys(
     // value, file-metadata.md 4).
     let filled: Vec<String> = texts
         .iter()
-        .filter(|t| t.split(['\r', '\n']).any(|line| !line.is_empty()))
+        .filter(|t| {
+            t.split(om_query::keys::VALUE_SEPARATORS)
+                .any(|line| !line.is_empty())
+        })
         .map(|t| part(t).to_owned())
         .collect();
     if filled.is_empty() {
