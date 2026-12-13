@@ -2375,13 +2375,18 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     commit.flags |= flag::NO_INTERACT;
     let mut first = ScriptStep::new(99);
     first.value = 1;
-    first.flags |= flag::MENU_SELECTION | flag::NO_INTERACT;
+    first.flags |= flag::MENU_SELECTION | flag::NO_INTERACT | flag::SELECT_ALL;
     let mut last = first.clone();
     last.value = 2;
+    let amount = fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "10");
+    let mut insert = ScriptStep::new(77);
+    insert.flags |= flag::SELECT_ALL;
+    insert.set_field_spec(0, amount.field_spec());
+    insert.set_calculation(0, amount.calculation(0).as_ref());
     let bodies = show(r#""list " & Substitute ( List ( Notes::Body ) ; Char ( 13 ) ; "/" )"#);
     let steps = vec![
-        first,
-        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "10"),
+        first.clone(),
+        amount,
         fixture::set_field_in(NOTES_OCCURRENCE, fixture::BODY, r#""101""#),
         bodies.clone(),
         last,
@@ -2398,7 +2403,10 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::set_field_in(NOTES_OCCURRENCE, fixture::TASK, r#""another key""#),
         report.clone(),
         revert.clone(),
-        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "10"),
+        first,
+        insert,
+        show(r#""editing " & Get ( RecordOpenState ) & "/" & Get ( ActiveFieldName )"#),
+        report.clone(),
         commit.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "20"),
         report.clone(),
@@ -2430,14 +2438,25 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     uint(1, u64::from(PORTAL), &mut portal);
     uint(2, 2, &mut portal);
     bytes(4, &rect(&bounds), &mut portal);
+    uint(6, 3, &mut portal);
     bytes(15, &options, &mut portal);
+    let editor = om_layout::encode::portal_field_object(
+        3,
+        &om_layout::Rect {
+            bottom: 20.0,
+            right: 120.0,
+            ..Default::default()
+        },
+        occurrence,
+        AMOUNT,
+    );
     let store = root
         .at_mut(&[&[4], &[5], &layout, &[7]])
         .unwrap()
         .value
         .as_mut()
         .unwrap();
-    *store = om_layout::encode::append_to_store(store, &[2], &[portal]);
+    *store = om_layout::encode::append_to_store(store, &[2], &[portal, editor]);
     let folder = Folder::new("first-related-amount");
     fixture::write_tree(&folder.file(), &root);
     let mut app = app();
@@ -2455,6 +2474,8 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         "0|1|10|10|10",
         "0|0|||",
         "0|0|||",
+        "editing 2/Amount",
+        "0|0|||10",
         "0|1|10|20|20",
         "0|1|20|20|20",
         "0|1|20||",

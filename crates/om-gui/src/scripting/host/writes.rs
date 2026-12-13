@@ -99,8 +99,42 @@ impl WorkerHost<'_> {
         self.write_field_to(field, value, assignment, None)
     }
 
-    /// Insert [Select] can replace text in a resolved related row. The
-    /// step's behavior when no record exists has not been measured.
+    /// A field entered by Insert Calculated Result is saved on exit.
+    /// Keep the copied match key, but let only the entered cell take
+    /// part in validation and OnObjectSave as typed input.
+    pub(super) fn insert_creation_value(
+        &mut self,
+        field: FieldRef,
+        object: u64,
+        value: &Value,
+    ) -> HostResult {
+        let state = &self.s.file.window.state;
+        let layout = state.layout.ok_or(HostError::Unsupported)?;
+        let mut row = state.portal.ok_or(HostError::Unsupported)?;
+        let index = state.uncommitted.related.len();
+        let capabilities = self.p().record_capabilities(layout).map_err(data_error)?;
+        if !capabilities.can_edit_related(field.occurrence, field.field) {
+            return Err(ErrorCode(FIELD_LOCKED).into());
+        }
+        self.write_field_to(field, value, Assignment::Other, Some(Target::Create))?;
+        let state = &mut self.s.file.window.state;
+        let draft = state
+            .uncommitted
+            .related
+            .get_mut(index)
+            .ok_or(HostError::Unsupported)?;
+        draft.typed.insert(field.field);
+        row.identity = Some(crate::scripting::PortalIdentity::New(draft.key));
+        row.field = Some(object);
+        row.repetition = 1;
+        state.portal = Some(row);
+        state.field_focus = true;
+        state.select = false;
+        state.selection = None;
+        Ok(())
+    }
+
+    /// Other inserts with Select on require an existing related row.
     pub(super) fn replace_related_text(&mut self, field: FieldRef, value: &Value) -> HostResult {
         let target = self.related_target(field.occurrence)?;
         if matches!(target, Target::Create) {

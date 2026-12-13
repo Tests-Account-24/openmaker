@@ -2268,19 +2268,24 @@ Average gave 10 on the first new row and stayed at 10 when the second
 row held an uncommitted 7. Committing that row gave Count 2, Sum 17 and
 Average 8.5. Setting 5 on row 3 kept Count 2 and Sum 17 until Revert.
 
-[O] [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1533)
-with Select on entered the field. In the first row, immediately after
-inserting 10, RecordOpenState was 2 and a direct read gave 10, but Count
-was 0 and Sum empty. The field's OnObjectSave read Count 1 and Sum 10
-both when moving to another field and when committing directly. With 10
-already saved, inserting 7 on row 2 gave Count 1, Sum 10 and direct 7 in
-OnObjectSave. The Set Field control did not run that trigger.
+[O] Four scripts selected the creation row by number with Select on.
+[Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1533)
+with Select on returned 0 and entered the named field. Immediately after
+inserting 10 on row 1, RecordOpenState was 2 and a direct read gave 10,
+but Count was 0 and Sum empty. Moving to another column ran OnObjectSave
+with row 1, Count 1, Sum 10 and direct 10. Revert left row 0 and no
+match. Committing directly ran OnObjectSave with the same readings and
+kept the 10. With 10 saved, inserting 7 on row 2 gave Count 1, Sum 10
+and direct 7 in OnObjectSave. Revert kept the 10. The Set Field control
+left RecordOpenState at 0 and ran no field save trigger.
 
 [I] When the saved set is empty, the first new match supplies the
 numeric aggregates at field save. Typing and leaving the field should
 give the same result as the insertion.
 
-[U] Typing, trigger reads before OnObjectSave, larger sets, two unsaved
+[U] Typing, trigger reads before OnObjectSave, inserting with Select
+off or with a field already entered, duplicate editors, restricted
+accounts, validation failures, larger sets, two unsaved
 Text rows together, changed keys, deletions, List of other field types,
 other aggregates, sorted relationships, filtered portals, transactions,
 hosted files and mobile clients.

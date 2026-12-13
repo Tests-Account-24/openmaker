@@ -378,6 +378,9 @@ impl Runtime {
                 Exec::ok()
             }
             Some(spec) => match field_ref(&spec, 1) {
+                Some(field) if step.id() == 77 && select_all => {
+                    Exec::from_host(host.insert_calculated(field, value))
+                }
                 Some(field) => Exec::from_host(host.insert(
                     InsertTarget {
                         field: Some(field),
