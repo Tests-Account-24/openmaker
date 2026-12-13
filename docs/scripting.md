@@ -1366,9 +1366,8 @@ The child key must be untouched. With [Number keys or child creation off](https:
 totals can still include the edit. Exact trigger timing with keyboard
 input, multiple edits in one commit and unindexed amounts are inferred.
 StDev, StDevP, Variance, VarianceP and a Sum with a second argument
-still see the edit. [Last](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
-can return the last nonempty value in the set when FileMaker reads
-the selected row.
+still see the edit. [Last](#last-in-a-desktop-portal) reads the selected
+row's value, even when the edit cleared it.
 
 ## Portal focus between desktop scripts
 
