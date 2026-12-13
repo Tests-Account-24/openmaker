@@ -740,7 +740,7 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
                 let mut host =
                     om_data::host::FileHost::new(*file, session, &mut locals, &mut globals);
                 let result =
-                    visibility::hidden(&mut host, object, self.occurrence, record, context.group);
+                    visibility::hidden(&mut host, object, self.occurrence, record, context);
                 if source.has_missing() {
                     return Err(visibility::unresolved());
                 }

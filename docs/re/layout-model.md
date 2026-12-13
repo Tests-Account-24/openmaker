@@ -1295,6 +1295,20 @@ caused its re-evaluation is also unknown [U].
 These cases do not establish a general cache invalidation rule for every
 condition or window event [U].
 
+[O, FileMaker Pro 26.1.1 on macOS, four local PDF exports] A portal
+held a text label with `IsEmpty` of a field in the portal's occurrence
+as its hide condition. With one related record, an empty field left
+neither the label nor the value in PDF text selection. Filling the
+field added both. With two related records, putting the only value in
+the second row placed the label there. Moving the value to the first
+row moved the label with it. The label's selection started at x 34 pt
+and y 393.855 or 360.855 pt respectively, measured from the top left.
+All four exports had two pages. [Comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1400)
+
+[I] A printed portal evaluates the label's condition separately for
+each related record. [U] Sorted portals, `Self`, field objects, row
+numbers, Preview and physical printing.
+
 ### 5.6 Property table by object kind
 
 What OpenMaker must read and honor per object (O unless noted):

@@ -702,8 +702,9 @@ Refused (error 3, before any output file or print job):
   a portal, an object outside the first row, and portal options this
   version does not decode.
 
-That FileMaker Pro prints portal rows this way is inferred from Claris's
-help and Browse; its printed output has not been compared.
+The portal model is inferred from Claris's help and Browse. FileMaker
+Pro's PDF showed a label following the related record that made it
+visible (see [Hide object when](#hide-object-when)).
 
 ## Tab controls
 
@@ -746,9 +747,16 @@ A true condition (including a FileMaker `?` result) leaves the object
 out of the page entirely, including its frame, text and container data.
 Its space remains. Hide when printing still takes precedence.
 
-The flag and mode checks follow [layout-model.md](re/layout-model.md)
-5.5.2. Apply in Find mode has no effect here. The record context and
-spacing are inferred. Printed results have not been compared with Pro.
+Inside a portal, the condition runs separately in each populated row.
+It sees that row's related record and row number. Hiding an object
+leaves the row background and spacing intact. In FileMaker Pro's PDF,
+a label hidden when a related field was empty appeared only beside
+the populated value, whether it was in the first or second row.
+The flag and mode checks and the label comparison are in
+[layout-model.md 5.5.2](re/layout-model.md#552-hide-object-when-and-apply-in-find-mode).
+Apply in Find mode has no effect here. Other record contexts, spacing,
+sorted rows, field objects, `Self`, row numbers, Preview and physical
+printing are inferred.
 
 Each hide condition reads a snapshot of the report's variables.
 Assignments within that evaluation stay local to it. This lets a
@@ -763,7 +771,7 @@ reported by the calculation host or an unreadable condition refuses
 the report (error 3 for PDF and Print). As a precaution, a mismatch
 between flag `0x4` and the stored formula also refuses output, even
 though FileMaker shows an object with the flag alone. Hide conditions
-inside portal rows or on other kinds of object are unsupported. A part
+on objects other than text and fields are unsupported. A part
 with a hide condition and sliding is refused because how a hidden
 object affects its neighbors' positions is unmeasured.
 

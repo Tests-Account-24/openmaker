@@ -2595,8 +2595,6 @@ fn report_object<'a>(
         Some("calculations OpenMaker cannot read".to_owned())
     } else if hide != object.calcs.hide.is_some() {
         Some("inconsistent hide condition and flags".to_owned())
-    } else if hide && in_portal.is_some() {
-        Some("a hide condition inside a portal row".to_owned())
     } else if object.calcs.label.is_some() {
         Some("a label calculation".to_owned())
     } else if !object.calcs.conditions.is_empty()
@@ -3734,6 +3732,11 @@ fn layout_part(
     let mut shrink = vec![0.0; count];
     let mut narrow = vec![0.0; count];
     for (i, (object, _, _)) in part.objects.iter().enumerate() {
+        // A portal child needs its related record even to decide whether
+        // it is visible. Leave all of its reads to portal_rows.
+        if part.in_portal[i].is_some() {
+            continue;
+        }
         let paged = on_page(object, context.page);
         let object = paged.as_ref();
         // Hidden objects keep their space but contribute no frame, text,
@@ -3747,7 +3750,6 @@ fn layout_part(
             object.kind(),
             ObjectKind::Text | ObjectKind::Field | ObjectKind::Button
         ) && (text || shrinks)
-            && part.in_portal[i].is_none()
         {
             // Conditions only format printed text; sliding objects have none.
             let conditions = match text && !object.calcs.conditions.is_empty() {
@@ -3836,10 +3838,6 @@ fn layout_part(
     .max(0.0);
     let mut laid = Vec::with_capacity(count);
     for (i, value, container) in values {
-        // A portal's objects print in its rows, with it.
-        if part.in_portal[i].is_some() {
-            continue;
-        }
         let rect = &part.rects[i];
         let (top, bottom) = (rect.top - rise[i], rect.bottom - rise[i] - shrink[i]);
         if bottom > printed + SLIDE_EPSILON {
@@ -4058,6 +4056,11 @@ fn portal_rows(
             // bottom; nothing clips a report object to its portal, so such
             // an object is left out.
             if bounds.bottom > geometry.viewport.bottom + 0.01 {
+                continue;
+            }
+            // Keep the row and its background. Skip hidden objects before
+            // reading their formats, text or container data.
+            if object.calcs.hide.is_some() && content.hidden(object, context)? {
                 continue;
             }
             let (text, conditions, icon) = match object.kind() {
