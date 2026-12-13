@@ -1476,6 +1476,29 @@ performing the find and how the value-list controls build criteria are
 OpenMaker's reading, not compared with FileMaker Pro (client-ui.md, "Find
 mode content").
 
+## Browse commands during a script pause
+
+During [Pause/Resume Script](re/script-runtime.md#browse-commands-during-a-pause)
+in Browse, the Records menu disables New Record, Duplicate Record,
+Delete Record, Delete All Records (Delete Found Records for a partial
+found set), Show All Records, Show Omitted Only, Omit Record, Omit
+Multiple, Sort Records and Unsort. The toolbar disables the corresponding
+buttons and Share. The desktop checks shortcuts before starting a save.
+Navigation, Refresh Window and Modify Last Find keep their usual
+availability. Next can still save the record the script left open.
+These limits apply to user commands. A script started during the pause
+can run its own steps.
+
+The comparison covered a local file with full menus on macOS.
+Applying the same limits to other shortcuts beyond Command-N and
+Command-D, selected portal rows, other windows and files, hosted files
+and OpenMaker Go is inferred. The File menu can still offer Excel,
+import and export during a pause
+([#1488](https://github.com/OpenMaker-Dev/openmaker/issues/1488)).
+Outside a pause the Records menu can still
+offer Show All Records and Unsort on a full, unsorted set
+([#1487](https://github.com/OpenMaker-Dev/openmaker/issues/1487)).
+
 ## Editing records
 
 Creating, editing and deleting records use per-layout operation capabilities
