@@ -84,7 +84,7 @@ unmeasured.
 
 ### A Number default testing its own field by name
 
-[O] In eight local files, FileMaker Pro 26.1.1 on macOS started
+[O] In the first eight local files, FileMaker Pro 26.1.1 on macOS started
 unsorted on one blank row
 ([#1490](https://github.com/OpenMaker-Dev/openmaker/issues/1490)).
 The Number field Units had a nonreplacing calculated value
@@ -109,6 +109,12 @@ literal 0 or 2.5 each 1 in the table became that literal. Clearing
 instead of setting 7 gave 1 immediately and after Commit. In each
 closed file the first record had no Units cell, the second held the
 default and the third held 8.
+
+[O] A ninth copy with `0x80000008` replaced just the first New Record
+with Set Field assigning empty text to the already blank Units. Units
+immediately read 1 with RecordOpenState 2, before setting unrelated
+text. All 14 Units readings were as in the table and LastError stayed 0.
+The two saved rows held 1 and 8.
 
 [I] For this formula a named reference alone does not suppress the
 default when the proposed value is empty, even with option `0x20` clear.

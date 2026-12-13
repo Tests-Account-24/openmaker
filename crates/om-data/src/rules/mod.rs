@@ -3616,6 +3616,7 @@ impl RecordPlan {
         let assigned_groups: BTreeSet<_> = self.replacing_groups_assigned(changes).collect();
         if mode == WriteMode::Update
             && dirty.is_empty()
+            && !self.clears_named_number(changes, entry)
             && assigned_groups.is_empty()
             && !self.fields.iter().any(|(id, f)| {
                 f.lookup
@@ -5666,6 +5667,20 @@ impl RecordPlan {
         volatile
     }
 
+    // A Set Field clear can fill an already blank Number. Both the held
+    // preview and the save must reach the formula even with no dirty cells.
+    fn clears_named_number(&self, changes: &BTreeMap<u64, Option<String>>, entry: Entry) -> bool {
+        entry.script
+            && !entry.skip_auto_enter
+            && !entry.imported
+            && changes.iter().any(|(id, value)| {
+                value.as_ref().is_none_or(String::is_empty)
+                    && self.fields.get(id).is_some_and(|field| {
+                        field.auto_enter_self == AutoEntrySelf::NamedNumberDefault
+                    })
+            })
+    }
+
     /// Replacing grouped auto-entry follows an explicit group assignment,
     /// even when the stored group value is the same (auto-entry.md).
     pub fn replacing_groups_assigned<'a>(
@@ -5763,9 +5778,8 @@ impl RecordPlan {
         if !entry.skip_auto_enter {
             self.check_grouped_self_join_write(mode, existing, changes, &row, environment)?;
         }
-        // A write that changes nothing changes nothing, unless it sets a
-        // lookup's match field: FileMaker performs the lookup then, also on
-        // the value the field had (auto-entry.md, Lookups, battery s41).
+        // Reassigning a lookup's match field triggers the lookup even
+        // when the value is unchanged (auto-entry.md, Lookups, battery s41).
         let fires_lookup = self.fields.iter().any(|(id, field)| {
             field
                 .lookup
@@ -5780,6 +5794,7 @@ impl RecordPlan {
         };
         if mode == WriteMode::Update
             && dirty.is_empty()
+            && !self.clears_named_number(changes, entry)
             && !fires_lookup
             && assigned_groups.is_empty()
             && ordered_entries.is_empty()
@@ -7075,11 +7090,15 @@ impl RecordPlan {
         )
     }
 
-    /// Whether a new-record preview may replace the supplied value of this cell.
-    pub fn auto_enters_proposed_self(&self, cell: u64) -> bool {
+    /// Whether a preview can change the supplied value. A nonempty
+    /// Number stays readable even when the preview is unavailable.
+    pub fn auto_enters_proposed_self(&self, cell: u64, value: Option<&str>) -> bool {
         self.fields
             .get(&cell)
-            .is_some_and(|field| field.auto_enter_self.proposed_type().is_some())
+            .is_some_and(|field| match field.auto_enter_self {
+                AutoEntrySelf::NamedNumberDefault => value.is_none_or(str::is_empty),
+                other => other.proposed_type().is_some(),
+            })
     }
 
     /// Whether repetition `repetition` of field `id` passes its validation
@@ -10865,9 +10884,28 @@ mod tests {
                 .unwrap(),
                 default
             );
-            assert!(plan.auto_enters_proposed_self(20));
+            // Set Field can clear a field that was already blank.
+            assert_eq!(
+                plan.compute(WriteMode::Update, &blank, &clear, &env, entry)
+                    .unwrap(),
+                default
+            );
+            assert!(plan.auto_enters_proposed_self(20, None));
+            assert!(!plan.auto_enters_proposed_self(20, Some("7")));
+            if flags & ALWAYS_EVALUATE == 0 {
+                assert!(plan
+                    .compute(
+                        WriteMode::Create,
+                        &blank,
+                        &BTreeMap::new(),
+                        &env,
+                        Entry::import(true)
+                    )
+                    .unwrap()
+                    .is_empty());
+            }
             let hosted = plan_with(&table, &formulas, &[], Vec::new(), false).unwrap();
-            assert!(!hosted.auto_enters_proposed_self(20));
+            assert!(!hosted.auto_enters_proposed_self(20, None));
         }
     }
 
