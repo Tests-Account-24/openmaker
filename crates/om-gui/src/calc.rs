@@ -1520,19 +1520,13 @@ impl crate::report::ReportContent for Measure<'_, '_> {
         }
     }
 
-    fn conditions(
+    fn shrinking_conditions(
         &mut self,
         object: &LayoutObject,
         context: crate::report::ContentContext,
     ) -> Result<Option<Vec<usize>>, crate::report::ReportError> {
         let record = self.record(context)?;
-        match self.calc.report_conditions(
-            object,
-            record,
-            context.page as u64,
-            context.group,
-            context.portal,
-        ) {
+        match self.calc.report_conditions(object, record, context, true) {
             Err(error) if error.code == -1 => {
                 self.pending = true;
                 Ok(Some(Vec::new()))
@@ -2866,16 +2860,15 @@ impl<'a> Evaluator<'a> {
         &self,
         object: &LayoutObject,
         record: u64,
-        page: u64,
-        group: Option<om_layout::BreakField>,
-        row: Option<crate::report::PortalRowContext>,
+        at: crate::report::ContentContext,
+        shrinks: bool,
     ) -> Result<Vec<usize>, crate::report::ReportError> {
         if object.calcs.conditions.is_empty() {
             return Ok(Vec::new());
         }
-        let report_eval = self.report_eval(page);
-        let (text, own) = report_eval.report_shown(object, record, group, row)?;
-        let context = crate::report::in_row(Context::record(self.occurrence, record), row)
+        let report_eval = self.report_eval(at.page as u64);
+        let (text, own) = report_eval.report_shown(object, record, at.group, at.portal)?;
+        let context = crate::report::in_row(Context::record(self.occurrence, record), at.portal)
             .with_self(own.unwrap_or_else(|| Value::text(text)));
         // `LayoutObjectUUID` is the object's, as in Browse.
         let uuid = (object.uuid.as_ref()).map(om_data::host::layout_objects::uuid_text);
@@ -2890,7 +2883,7 @@ impl<'a> Evaluator<'a> {
             })?;
         // A fallback answer can change the field height and every
         // following page. Only a complete read can determine the size.
-        if object.slide_up().is_some() && reads.unknown {
+        if shrinks && reads.unknown {
             return Err(crate::report::ReportError::unsupported(
                 "A sliding object's conditional format could not be evaluated",
             ));
@@ -5409,9 +5402,14 @@ mod tests {
             formula: Some(formula(&schema, "Items::Amount > 0")),
             ..Default::default()
         });
-        let formats = |calcs: &Calculations| {
-            evaluator(calcs, &schema).report_conditions(&field, 1, 0, None, None)
+        let at = crate::report::ContentContext {
+            record: 0,
+            page: 0,
+            group: None,
+            portal: None,
         };
+        let formats =
+            |calcs: &Calculations| evaluator(calcs, &schema).report_conditions(&field, 1, at, true);
         assert_eq!(formats(&calcs).unwrap(), [0]);
         calcs.cache.get_mut().records.remove(&(ROW_TABLE, 30));
         assert_eq!(formats(&calcs).unwrap_err().code, -1);
@@ -5420,6 +5418,10 @@ mod tests {
             record: 30,
         });
         assert_eq!(formats(&calcs).unwrap_err().code, 3);
+        // The same flags in a header have no effect on the height.
+        assert!(evaluator(&calcs, &schema)
+            .report_conditions(&field, 1, at, false)
+            .is_ok());
     }
 
     #[test]

@@ -6,7 +6,8 @@ FileMaker's "Sliding & Visibility" options describe, for objects that slide
 (`report::plan_report`, `report::prepare_page`). A calculation can give
 different results in different modes. For example, a format that depends
 on `Get ( WindowMode )` can change the font size and page breaks between
-Preview (2) and PDF or Print (3). Sliding applies to printed pages only.
+Preview (2) and PDF or Print (3). Using 3 for saved PDFs is inferred.
+Sliding applies to printed pages only.
 
 ## Decoded options
 
@@ -142,14 +143,19 @@ file is staged or job spooled. Preview shows the reason instead of a page.
     font change affect line breaks, field height and pagination. If the
     part's height differs from the plan when drawn, output stops with
     error 3. A page move or a look ahead to the next group can evaluate
-    a condition again. Time-dependent formulas and formulas that set
-    variables can give different results on each pass.
+    a condition again. Time-dependent formulas can give different
+    results on each pass. A shrinking field's conditions read a snapshot
+    of the report variables and discard changes made during evaluation.
   - Preview reads the found set's record ids once, through the window's
     calculation cache, as it does for grouped reports. It requests every
     record's data at once, and measures while values are pending so that one
     pass requests everything. It shows "Loading report…" until the plan is
-    complete. If Preview cannot resolve the condition of an object set
-    to slide up because a read failed, it refuses the report with error 3.
+    complete.
+  - When a shrinking field's condition depends on an unanswered request,
+    such as a failed related read or an unavailable `Get` selector,
+    Preview, PDF, Print and script page movement refuse it with error 3.
+    This also applies when the field can move other objects within a
+    fixed-height part. Slide flags in headers and footers have no effect.
   - The plan is kept until the found set, data generation or paper changes.
     Measuring does not depend on Browse's record pages.
   - Script page movement in Preview, PDF and Print measure synchronously

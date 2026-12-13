@@ -1486,7 +1486,8 @@ had both `0x10` and `0x40` set and a conditional format. Their base size
 was 9 pt. The rules storing 10 or 14 pt had condition flags `07`.
 In separate FileMaker Pro 26.1.1 PDF trials on macOS, that combination
 kept the base size. Enabling the size with flags `17` moved the sliding
-separator below the field (see the table in 6.7). [I] Measure the field
+separator below the field (see [6.7](#67-cascade-how-local-overrides-combine-with-theme-styles)).
+[I] Measure the field
 with the effective size. [U] When Pro evaluates the conditions on a page
 break and how it treats changes between measurement and drawing.
 

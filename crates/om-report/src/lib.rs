@@ -136,6 +136,16 @@ pub trait ReportContent {
         Ok(None)
     }
 
+    /// Formats that determine a shrinking field's height. Sources that
+    /// can give fallback answers must refuse incomplete reads here.
+    fn shrinking_conditions(
+        &mut self,
+        object: &LayoutObject,
+        context: ContentContext,
+    ) -> Result<Option<Vec<usize>>, ReportError> {
+        self.conditions(object, context)
+    }
+
     /// The related records `portal` shows for the record in `context`, in
     /// display order, before applying the initial row and visible row count.
     /// `None` when this source does not read

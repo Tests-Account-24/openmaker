@@ -3745,7 +3745,12 @@ fn layout_part(
             let conditions = if object.calcs.conditions.is_empty() {
                 Vec::new()
             } else {
-                content.conditions(object, context)?.ok_or_else(|| {
+                let active = if shrinks {
+                    content.shrinking_conditions(object, context)?
+                } else {
+                    content.conditions(object, context)?
+                };
+                active.ok_or_else(|| {
                     ReportError::unsupported(format!(
                         "Report object {}'s conditional formatting was not evaluated",
                         object.id

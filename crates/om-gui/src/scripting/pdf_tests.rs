@@ -1296,6 +1296,27 @@ fn sliding_address_blocks_close_up_and_resize_parts_in_pdf_print_and_preview_pag
         }
     }
 
+    // A shrinking field cannot rely on a selector the measurement host
+    // cannot answer. Keep the PDF and the one recorded job intact.
+    let mut unknown = sliding_document();
+    let notes = unknown
+        .layout
+        .objects
+        .objects
+        .iter_mut()
+        .find(|o| o.id == 55)
+        .unwrap();
+    notes.calcs.conditions[0].formula = Some(conditional_formula("Get ( ScriptName )"));
+    c.server.lock().unwrap().refresh_render = Some(unknown);
+    c.session.s.file.rendered.clear();
+    c.run_in(state.clone());
+    assert!(c.result().starts_with("3|3|3|"), "{}", c.result());
+    assert!(crate::scripting::host::last_failure()
+        .as_deref()
+        .is_some_and(|f| f.contains("conditional format could not be evaluated")));
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    assert_eq!(fake.jobs.lock().unwrap().len(), 1);
+
     // Unsupported sliding refuses atomically: the PDF stays, nothing spools.
     let mut left = sliding_document();
     left.layout.objects.objects[2].flags |= om_layout::sliding::LEFT;
