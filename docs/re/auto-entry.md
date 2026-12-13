@@ -211,6 +211,28 @@ the displayed timestamps alone cannot identify it as two appends can
 occur in the same second. Neither run established which script variables
 a helper sees, or the ordering of reads of other calculated auto-entries.
 
+### A styled previous value
+
+[O] On two separate disposable copies in FileMaker Pro 26.1.1 on macOS,
+a replacing Text rule (`0x88`) passed its previous result, a modification
+timestamp and a list of four Number field names to a recursive helper.
+Before each trial the stored cell held 145 characters in three entries.
+Child `00` held a 12-byte header, `01` held the text and `ff/01` held a
+single character run. Each trial set one cell by AppleScript and compared
+the text and timestamp before and after, then decoded the closed file.
+
+| Assignment | Timestamp | Stored text after close |
+| --- | --- | --- |
+| The same identifier, outside the list | Changed | All 145 characters unchanged |
+| A different Number in the list | Changed | One new entry followed by all 145 original characters |
+
+Both results still had one character run. Its font and size slots changed
+in both trials, including the one that kept the same text.
+
+[I] The replacing calculation can read its prior text when the cell also
+has formatting. [U] How the resulting run is chosen, how multiple runs
+combine, and which script variables the helper can see.
+
 ## Fixed field definition
 
 The definition is at `<base-table>/3/5/<field>/2`. The decoder accepts exactly

@@ -1045,8 +1045,16 @@ An auto-entered calculation may read its own current value by field name
 field and participates in the skip-all-empty check; replacement and
 "do not replace" retain their usual guards. Only the ordering self-edge
 is omitted. Stored self-cycles and cycles between different fields remain
-refused. This named-reference behavior is inferred from Claris's documented
-`Self` auto-entry support (auto-entry.md), without a native comparison.
+refused. The general rule is inferred from Claris's documented `Self`
+auto-entry support and a [native history calculation](re/auto-entry.md#a-styled-previous-value).
+
+The native client supplies stored text to record rules even when the
+text chunks sit beside character formatting
+([#1427](https://github.com/OpenMaker-Dev/openmaker/issues/1427)).
+If the rule keeps the previous text, the original cell retains its
+formatting. FileMaker Pro changed the font and size slots in the measured
+case. OpenMaker evaluates these inputs as plain text and writes changed
+values as plain text. It does not reproduce FileMaker's choice of style.
 
 Local scripted Text auto-entry supports concatenating a plain Text trigger,
 a literal separator, and a one-argument helper consisting of

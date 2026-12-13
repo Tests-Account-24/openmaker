@@ -715,6 +715,56 @@ fn file_options_sign_in_opens_without_asking() {
 }
 
 #[test]
+fn a_replacing_auto_entry_reads_its_styled_previous_value() {
+    use fixture::{LAYOUT, OCCURRENCE};
+    use om_hbam::{slot::uint_segment, OwnedNode};
+
+    const HISTORY: u64 = 40;
+    let folder = Folder::new("styled-history");
+    // A stored Text value in two pieces with one bold run beside them.
+    let prior = "A".repeat(1000) + "café";
+    let mut cell = om_scripts::text_node(&uint_segment(HISTORY), &prior);
+    let mut run: Vec<_> = [1u32, 0, 0, 1, 1, 12]
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .collect();
+    run.extend([0, 16, 0, 0, 1, 0, 0, 12, 0, 0, 0, 255]);
+    cell.set_child(OwnedNode::list([0xff], vec![OwnedNode::leaf([1], run)]));
+    let path = folder.file(FILE, PASSWORD, |root| {
+        let mut names = fixture::names();
+        names.add_field(TABLE, HISTORY, "History");
+        fixture::add_field(root, TABLE, HISTORY, "History", 1, 1, 0, 0x88, 0);
+        fixture::add_formula(
+            root,
+            &names,
+            (TABLE, OCCURRENCE),
+            HISTORY,
+            5,
+            "If ( IsEmpty ( History ) ; Name ; History )",
+        );
+        root.put(
+            &[&uint_segment(TABLE), &[5], &[1], &cell.segment],
+            cell.clone(),
+        );
+    });
+    let mut provider = opened(&path);
+    let layout = LAYOUT as u32;
+    let page = provider.record_by_id(layout, 1).unwrap();
+    assert_eq!(text(&page, 1, "History"), Some(prior.as_str()));
+    provider.update_record(layout, 1, name("Changed")).unwrap();
+    // With no previous value, the same rule must still enter the name.
+    provider.update_record(layout, 2, name("Second")).unwrap();
+    provider.close();
+
+    let file = om_hbam::HbamFile::open(path).unwrap();
+    let tree = file.key_tree().unwrap();
+    let rows = om_hbam::record::records(&tree, TABLE);
+    assert_eq!(rows[0].text(fixture::NAME).unwrap().unwrap(), "Changed");
+    assert_eq!(rows[0].cells[&HISTORY], om_hbam::Cell::from_owned(&cell));
+    assert_eq!(rows[1].text(HISTORY).unwrap().unwrap(), "Second");
+}
+
+#[test]
 fn a_local_file_asks_for_an_account_saves_an_edit_and_reopens_with_it() {
     let folder = Folder::new("edit");
     let path = folder.tasks(None);
