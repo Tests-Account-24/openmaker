@@ -367,6 +367,13 @@ impl WorkerHost<'_> {
         let mut records = records;
         if let Some(sort) = sort {
             let schema = self.schema().cloned().ok_or(HostError::Unsupported)?;
+            if !portal.filtered
+                && self.s.file.occurrence.is_some_and(|parent| {
+                    crate::calc::disconnected_portal_sort(&schema, parent, portal.occurrence, &sort)
+                })
+            {
+                return Ok(records);
+            }
             let sorted = self.file(|f| {
                 om_data::host::sort_records(
                     f.source,
@@ -1172,6 +1179,7 @@ impl WorkerHost<'_> {
         match row {
             None | Some(Row::Creation) => {}
             Some(Row::New(key)) => {
+                self.release_removed_containers(|d| d.key == key);
                 let uncommitted = &mut self.s.file.window.state.uncommitted;
                 if let Some(draft) = uncommitted.draft_index(key) {
                     let removed = uncommitted.related.remove(draft);
@@ -1188,8 +1196,10 @@ impl WorkerHost<'_> {
                     .map(|t| t.id)
                     .ok_or(HostError::Error(ErrorCode::FIELD_MISSING))?;
                 // The record's own pending changes go with it.
+                let removed = |d: &RelatedDraft| d.table == table && d.record == Some(record);
+                self.release_removed_containers(removed);
                 let related = &mut self.s.file.window.state.uncommitted.related;
-                related.retain(|d| !(d.table == table && d.record == Some(record)));
+                related.retain(|d| !removed(d));
                 related.push(RelatedDraft {
                     key: crate::scripting::DraftKey::fresh(),
                     reserved: None,
@@ -1745,14 +1755,31 @@ impl WorkerHost<'_> {
         draft.cells.get(&cell).cloned().flatten()
     }
 
-    /// The container references the related records the window's record
-    /// keeps uncommitted hold, by base table: what a revert releases.
-    pub(super) fn related_container_drafts(&mut self) -> Vec<(u64, String)> {
-        let Some(schema) = self.schema().cloned() else {
+    // Delete Portal Row drops these drafts before Revert can see them.
+    // A provider transaction settles its own acquisitions at commit or revert.
+    fn release_removed_containers(&mut self, removed: impl Fn(&RelatedDraft) -> bool) {
+        let mut references = self.related_container_drafts(removed);
+        if !references.is_empty() {
+            self.leave_provider_owned(&mut Vec::new(), &mut references);
+            for (table, reference) in references {
+                let _ = self.p().adjust_related_container(table, &reference, -1);
+            }
+        }
+    }
+
+    /// The container references held by the selected related drafts, by base table.
+    pub(super) fn related_container_drafts(
+        &self,
+        selected: impl Fn(&RelatedDraft) -> bool,
+    ) -> Vec<(u64, String)> {
+        let Some(schema) = self.schema() else {
             return Vec::new();
         };
         let mut out = Vec::new();
         for draft in &self.s.file.window.state.uncommitted.related {
+            if !selected(draft) {
+                continue;
+            }
             let Some(table) = schema.table(draft.table) else {
                 continue;
             };

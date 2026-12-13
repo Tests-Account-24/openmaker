@@ -3,14 +3,23 @@
 Preview displays the found set as physical pages for the same ordinary,
 one-column body reports supported by [portable PDF](portable-pdf.md), including
 [title, grand-summary and sorted sub-summary parts](report-sections.md).
-Form, List and Table have the same printed page plan. Headers and footers repeat;
-a whole body moves to the next page when it will not fit. Navigation parts and
+Form, List and Table have the same printed page plan. Headers and footers
+repeat. A body normally moves intact to the next page. A single
+[fixed body](report-sections.md#fixed-body-continuation) can span two
+pages, both showing the same record. Navigation parts and
 field placeholders do not print. Layout orientation, the printer's margins
 (see [list pages](#starter-list-pages-compared-with-filemaker)), root stacking,
 text wrapping, field calculations, merge fields and display formatting use the
-shared report preparation contract. Arial and Helvetica text shows in Liberation
-Sans and other text in Inter, as it prints
-([report fonts](portable-pdf.md#report-fonts)). A dotted outline marks the printable margins.
+shared report preparation contract. Preview uses the same
+[report fonts](portable-pdf.md#report-fonts) and advances as the PDF.
+Arial, Helvetica and
+Optima use Liberation Sans, including italic and bold italic. Upright
+Optima text missing a glyph in Liberation Sans and other upright families
+use Inter. Unsupported italic text refuses Preview.
+For upright Optima with stretch 6, it narrows each glyph to 90% and
+approximates the bold stroke with offset copies. It omits the stroke
+on translucent text to preserve its opacity. A dotted outline marks
+the printable margins.
 
 The toolbar's page number, slider and Previous/Next buttons, Records > Go to
 Record > First/Previous/Next/Last, keyboard navigation, and script Go to
@@ -29,7 +38,7 @@ application chrome retains its size. Zoom is the existing per-window zoom level.
 The shared pagination plan uses the found count. Objects that slide up and the
 parts they resize ([report sliding](report-sliding.md)) follow the same plan
 as PDF and Print. A part that resizes needs the found set's record ids and
-its shrinking fields' values, measured once per found set like groups. A layout with
+its shrinking fields' values and conditional formats. A layout with
 sub-summary parts also needs the found set's groups: they are read once per found
 set through the window's asynchronous calculation cache and kept with the plan
 until a refresh, write or new found set (bounded to 10,000 records; see
@@ -54,7 +63,9 @@ Records as PDF and Print refuse merge variables,
 ([layout symbols](portable-pdf.md)).
 
 The portable PDF refusal contract also applies to Preview: bodyless reports,
-unsupported sub-summary sorts/breaks, advanced part options, the sliding [report sliding](report-sliding.md) refuses, split parts,
+unsupported sub-summary sorts/breaks, advanced part options,
+[unsupported sliding](report-sliding.md), split parts outside the
+[fixed body case](report-sections.md#fixed-body-continuation),
 layouts set to print in columns, responsive layouts, filtered or sliding portals, sorts outside the [supported portal orders](portable-pdf.md#portals), slide controls, objects inside any container but a group, a portal or a tab control's front panel,
 dynamic pictures, the button icons portable-pdf.md lists, unsupported text/styles and overflow remain
 unavailable, except a field's text, which shows cut at the field
@@ -73,7 +84,7 @@ the page if it cannot determine visibility.
 Conditional formatting on text, fields and buttons shows record by record
 ([conditional formatting](portable-pdf.md#conditional-formatting)). Static PNG/JPEG/GIF/BMP/TIFF/WebP/SVG layout pictures and container fields are shown from the same decoded scene
 as PDF and Print ([static layout pictures](portable-pdf.md#static-layout-pictures),
-[container fields](portable-pdf.md#container-fields)).
+[container fields](portable-pdf.md#container-fields)), including the clockwise turn of a centered, proportionally fitted container picture.
 Pages show the layout background behind the parts and the body's fill below
 the last part, as Pro's PDFs do ([page background](portable-pdf.md#page-background)).
 Translucent colors show blended over what is beneath them. The PDF and Print

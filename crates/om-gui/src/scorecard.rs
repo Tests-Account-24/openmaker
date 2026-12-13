@@ -17,7 +17,8 @@
 //!   the script runtime against [`Probe`], a host with the capabilities the
 //!   desktop host leaves to the runtime's default (error 3), and those it
 //!   has for some steps only, which refuse the steps the desktop host
-//!   refuses by its own decision (`OPENED_MENU_ITEMS`, `bar_flag`).
+//!   refuses by its own decision. Install Menu Set also checks the open
+//!   file's saved default when the step selects it.
 //! - Output: each layout through the report builder Preview and Save
 //!   Records as PDF share, for one record of empty values.
 //! - Browse: each layout's objects by kind, and those Browse does not draw
@@ -374,7 +375,7 @@ fn measure_opened(
                 .filter(|s| s.kind == om_data::ScriptKind::Script)
                 .collect();
             card.scripts = scripts.len();
-            card.steps = steps(&scripts, &buttons, desktop);
+            card.steps = steps(&scripts, &buttons, desktop, provider);
             for script in &scripts {
                 for step in script.steps.iter().filter(|s| s.is_enabled()) {
                     uses.step(step, &format!("script {}", script.name));
@@ -821,7 +822,10 @@ fn field_card(
             "container"
         } else if def.global {
             "global"
-        } else if def.repetitions > 1 || spec.repetition > 1 || field_obj.num_of_reps.abs() > 1 {
+        } else if def.repetitions > 1
+            || spec.repetition > 1
+            || field_obj.shows_multiple_repetitions()
+        {
             "repetition"
         } else if matches!(
             def.value_type,
@@ -898,6 +902,11 @@ fn report_card(layout: &Layout, schema: &CalcSchema) -> ReportCard {
     }
     // What `pdf_field` checks before it reads a value; no value is read.
     let content = |object: &LayoutObject, group: Option<om_layout::BreakField>| {
+        // An empty portal draws no children. Check their list bindings
+        // here too, before a real record can expose a missing list.
+        if report::checkbox::is_set(object) {
+            report::checkbox::values(schema, object)?;
+        }
         report::object_text(object, occurrence, schema, |piece| {
             let field = match piece {
                 report::Piece::Field(field) => field,
@@ -931,16 +940,28 @@ fn report_card(layout: &Layout, schema: &CalcSchema) -> ReportCard {
     }
     // Without data no condition is decided: every conditional format
     // holds, so a style a condition would bring that reports refuse shows.
-    struct Content<F>(F);
-    impl<F> report::ReportContent for Content<F>
+    struct Content<'a, F>(F, &'a CalcSchema);
+    impl<F> report::ReportContent for Content<'_, F>
     where
-        F: Fn(&LayoutObject, Option<om_layout::BreakField>) -> Result<String, ReportError>,
+        F: Fn(
+            &LayoutObject,
+            Option<om_layout::BreakField>,
+        ) -> Result<report::ReportText, ReportError>,
     {
         fn text(
             &mut self,
             object: &LayoutObject,
             context: report::ContentContext,
         ) -> Result<String, ReportError> {
+            self.text_with_fields(object, context)
+                .map(|text| text.value)
+        }
+
+        fn text_with_fields(
+            &mut self,
+            object: &LayoutObject,
+            context: report::ContentContext,
+        ) -> Result<report::ReportText, ReportError> {
             (self.0)(object, context.group)
         }
 
@@ -961,6 +982,10 @@ fn report_card(layout: &Layout, schema: &CalcSchema) -> ReportCard {
             Ok(Some((0..object.calcs.conditions.len()).collect()))
         }
 
+        fn checkbox_values(&self, object: &LayoutObject) -> Result<Vec<&str>, ReportError> {
+            report::checkbox::values(self.1, object)
+        }
+
         // No related records: the rows print their backgrounds only.
         fn portal_records(
             &mut self,
@@ -971,7 +996,14 @@ fn report_card(layout: &Layout, schema: &CalcSchema) -> ReportCard {
         }
     }
     let render = |layout: &Layout| {
-        report::render_pdf_with(layout, 1, paper.clone(), &[], &mut Content(&content)).err()
+        report::render_pdf_with(
+            layout,
+            1,
+            paper.clone(),
+            &[],
+            &mut Content(&content, schema),
+        )
+        .err()
     };
     let mut one_column = false;
     if let Some(error) = render(layout) {
@@ -1008,8 +1040,11 @@ fn steps(
     scripts: &[&om_data::Script],
     buttons: &[(ScriptStep, String)],
     desktop: &Desktop,
+    provider: &mut dyn DataProvider,
 ) -> Vec<StepCard> {
     let mut cards: BTreeMap<u16, StepCard> = BTreeMap::new();
+    // At most one catalog read for all File Default steps in this file.
+    let standard = std::cell::LazyCell::new(|| provider.standard_menu_default().unwrap_or(false));
     let card = |cards: &mut BTreeMap<u16, StepCard>, step: &ScriptStep, button: bool| {
         let id = step.id();
         let entry = cards.entry(id).or_insert_with(|| StepCard {
@@ -1023,7 +1058,7 @@ fn steps(
         });
         // Each stored form of the step: any refused one refuses the step.
         if entry.status == "implemented" {
-            let (status, why) = desktop.status(step, button);
+            let (status, why) = desktop.status(step, button, || *standard);
             entry.status = status;
             entry.why = why;
         }
@@ -1072,7 +1107,7 @@ fn calendar_gap(
 }
 
 /// What Browse does not draw or open of `object` as FileMaker does, read
-/// from `paint_object` (document.rs): it paints no rotation, no chart's or
+/// from `paint_object` (document.rs): it turns only Text labels, paints no chart's or
 /// plug-in object's content (only its styling) and no unknown kind; a
 /// web viewer's page needs the `web-viewer` feature and shows in Form view on the current record only
 /// (#278). Containers draw their picture or a file icon (`container.rs`);
@@ -1080,7 +1115,9 @@ fn calendar_gap(
 /// there instead depends on an object option OpenMaker does not read.
 fn browse_gap(object: &LayoutObject) -> Option<&'static str> {
     match object.kind() {
-        _ if object.rotation != 0 => Some("rotated object: drawn unrotated"),
+        _ if crate::document::LabelTurn::read(object).is_none() => {
+            Some("rotated object: drawn unrotated")
+        }
         ObjectKind::External if object.web_viewer().is_some() => {
             if cfg!(feature = "web-viewer") {
                 Some("web viewer: page in Form view on the current record only")
@@ -1305,7 +1342,7 @@ impl Uses {
 /// The script host capabilities the desktop host (`WorkerHost`) leaves to
 /// the runtime's default, error 3 "Command is unavailable". [`Desktop::read`]
 /// checks this list against the sources it was built from.
-const PROBED: [&str; 15] = [
+const PROBED: [&str; 14] = [
     "undo_redo",
     "set_multi_user",
     "set_use_system_formats",
@@ -1318,7 +1355,6 @@ const PROBED: [&str; 15] = [
     "change_password",
     "re_login",
     "dial_phone",
-    "install_menu_set",
     "allow_formatting_bar",
     "install_plugin_file",
 ];
@@ -1386,7 +1422,12 @@ impl Desktop {
     /// runtime against [`Probe`], as a button's single step or as a script
     /// of one step; a step that reaches a capability the desktop host lacks
     /// fails with error 3.
-    fn status(&self, step: &ScriptStep, button: bool) -> (&'static str, Option<String>) {
+    fn status(
+        &self,
+        step: &ScriptStep,
+        button: bool,
+        standard_default: impl FnOnce() -> bool,
+    ) -> (&'static str, Option<String>) {
         let id = step.id();
         if !om_data::scripts::is_valid_step_id(id)
             || om_data::scripts::OBSOLETE_STEP_IDS.contains(&id)
@@ -1398,6 +1439,24 @@ impl Desktop {
                 "filemaker",
                 Some("FileMaker Pro has no handler for it either (error 3)".into()),
             );
+        }
+        // The bare step loses both its menu reference and its override
+        // flag. Check the stored form against the file it runs in.
+        if id == 142 {
+            return if step.menu_set_id().is_some_and(|key| {
+                crate::scripting::host::standard_menu_install(
+                    key,
+                    step.has_flag(om_data::scripts::flag::OPTION2),
+                    standard_default,
+                )
+            }) {
+                ("implemented", None)
+            } else {
+                (
+                    "error3",
+                    Some("the desktop cannot install this menu set".into()),
+                )
+            };
         }
         // The stored step, and the step with no options: a calculation the
         // probe cannot evaluate must not end the step before its host call.
@@ -1666,9 +1725,6 @@ impl Accounts for Probe {
 impl Platform for Probe {
     fn dial_phone(&mut self, _number: &str, _with_dialog: bool) -> HostResult {
         self.reach("dial_phone")
-    }
-    fn install_menu_set(&mut self, _menu_set: Option<u64>, _file_default: bool) -> HostResult {
-        self.reach("install_menu_set")
     }
     fn allow_formatting_bar(&mut self, _on: bool) -> HostResult {
         self.reach("allow_formatting_bar")
