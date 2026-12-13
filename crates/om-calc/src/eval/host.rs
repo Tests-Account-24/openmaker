@@ -294,6 +294,13 @@ pub trait CalcHost {
         context.occurrence.zip(context.record)
     }
 
+    /// Whether `Last ( Related::Field )` reads the active portal row like
+    /// a direct reference, including when the creation row is empty.
+    /// Without a selection it searches the related set (calc-values.md 8.7).
+    fn last_uses_active_row(&self, _context: &Context, _related: u64, _field: u64) -> bool {
+        false
+    }
+
     /// The records of `related` related to `record` of `occurrence` through
     /// the relationship graph, in the relationship's sort order (creation
     /// order when unsorted; calc-values.md 8.7). An occurrence with no path
