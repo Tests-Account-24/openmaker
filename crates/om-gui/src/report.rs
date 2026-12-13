@@ -2106,6 +2106,7 @@ fn walk_report_objects<'a>(
     refuse: &mut dyn FnMut(ReportError) -> Result<(), ReportError>,
 ) -> Result<Vec<SourceObject<'a>>, ReportError> {
     let mut objects: Vec<SourceObject<'a>> = Vec::new();
+    let mut omitted_portal_parts = BTreeSet::new();
     let mut visited = BTreeSet::new();
     // Match Browse: roots define stacking, and each object is followed by
     // its contents, depth first in `childkey` order; unattached top-level
@@ -2133,7 +2134,14 @@ fn walk_report_objects<'a>(
             if !visited.insert(object.id) {
                 continue;
             }
-            let placed = match report_object(layout, paper, object, via, &objects) {
+            let placed = match report_object(
+                layout,
+                paper,
+                object,
+                via,
+                &objects,
+                &mut omitted_portal_parts,
+            ) {
                 Ok(placed) => placed,
                 Err(error) => {
                     refuse(error)?;
@@ -2234,6 +2242,7 @@ fn walk_report_objects<'a>(
     for (parts, what) in [
         (&beyond, "objects beyond the printable width"),
         (&hidden, "objects hidden when printing"),
+        (&omitted_portal_parts, "omitted portal objects"),
         (&conditional, "conditionally hidden objects"),
     ] {
         if parts.is_empty() {
@@ -2447,13 +2456,14 @@ fn beyond_page(object: &LayoutObject, rect: &Rect, paper: &PageSize) -> bool {
 /// of the group the object was reached through, `None` for a top-level
 /// object. `None` omits the object and its contents when hidden for
 /// printing, in a navigation part, wholly beyond the printable width
-/// or a label or field below its portal's first row.
+/// or when it is a label or field below its portal's first row.
 fn report_object<'a>(
     layout: &'a Layout,
     paper: &PageSize,
     object: &'a LayoutObject,
     via: Option<usize>,
     objects: &[SourceObject<'a>],
+    omitted_portal_parts: &mut BTreeSet<usize>,
 ) -> Result<Option<SourceObject<'a>>, ReportError> {
     // Hide when printing leaves the object, and what it holds, out of
     // every printed page (Claris, "Removing blank spaces in printouts";
@@ -2755,7 +2765,7 @@ fn report_object<'a>(
         let width = rect.right.min(right) - rect.left.max(portal_rect.left);
         let height = rect.bottom.min(bottom) - rect.top.max(portal_rect.top);
         // A saved label or field can sit farther down inside the portal.
-        // Pro left it out even at the next row's top (layout-model.md 5.3.2).
+        // Pro left it out at one row pitch (layout-model.md 5.3.2).
         if matches!(object.kind(), ObjectKind::Text | ObjectKind::Field)
             && object.children.is_empty()
             && width > 0.0
@@ -2763,6 +2773,9 @@ fn report_object<'a>(
             && rect.top >= bottom
             && rect.bottom <= portal_rect.bottom
         {
+            // A child can extend sideways beyond the portal. It might
+            // still hold back objects that slide in the enclosing part.
+            omitted_portal_parts.insert(part);
             return Ok(None);
         }
         // An edge contact counts for a line's stroke or an object with

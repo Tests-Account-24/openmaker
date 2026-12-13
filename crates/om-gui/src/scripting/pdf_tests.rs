@@ -2775,6 +2775,13 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
     extra.objects.objects.extend([second, below]);
     let omitted = render(&extra, vec![101, 102]).unwrap();
     assert_eq!(omitted.bytes, original);
+    // The label extends to the right of the portal. We do not know
+    // whether it still holds back a slider below that edge.
+    let mut slider = label(44, "Next", rect(330.0, 155.0, 80.0, 20.0), 12.0, false);
+    slider.flags |= om_layout::sliding::UP | om_layout::sliding::DIRECTLY_ABOVE;
+    extra.objects.root.push(44);
+    extra.objects.objects.push(slider);
+    assert!(refuse(&extra).contains("omitted portal objects"));
     low.objects.objects[1].bounds = Some(rect(300.0, 2.0, 100.0, 20.0));
     assert_eq!(
         refuse(&low),

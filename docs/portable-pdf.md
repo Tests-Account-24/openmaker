@@ -686,8 +686,11 @@ scrolling prints), laid out as Browse lays them out:
   of every row, including PDF text selection. This applies to a box with
   positive width and height that overlaps the first row horizontally,
   ends within the portal's height and has no children. The first row's
-  bottom uses the same border inset as the clip. Other object checks
-  still apply.
+  bottom uses the same border inset as the clip. For example, with
+  14 rows in 476 pt and two 0.25 pt borders, OpenMaker uses a row height
+  of about 33.96 pt. FileMaker Pro printed two rows 34 pt apart.
+  Other object checks still apply. OpenMaker refuses sliding in the
+  same part because an omitted child might still hold back a slider.
 - Related rows follow the relationship's order unless the portal has
   Sort portal records on (flag `0x8`, layout-model.md 5.3.2). A stored
   order alone has no effect. Preview, PDF and Print sort the full set of
