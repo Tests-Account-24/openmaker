@@ -477,11 +477,22 @@ commit returned 0. The closed files held the last key and label.
 | Clear | Dot | Dot | Six |
 | Set `5` | Exact | Dot | Exact |
 
+[O] A fourth disposable file used a related Number as the auto-enter
+formula instead of `5`. The fixture generator also allowed rebuilding
+the new table's dependency index. The script made seven records,
+setting an ordinary Text key to select a Number through one unsorted
+equality. The lookup then matched that Number against the third
+table's Text calculation. Its codes in creation order were `0316`,
+`316` and `752`. All four reads of 316 copied the second label, both
+reads of 752 copied the third and the missing related record left both
+fields empty. The script read the same results immediately after
+setting the key and after Commit. The closed records agreed.
+
 [I] This lookup compares the Number's text with the related Text key.
 The first matching record supplies the label. An empty key matches
 nothing. [U] Other formulas and numeric spellings, other locales,
 sorted or compound relationships, other lookup settings, Relookup,
-imports and hosted writes.
+imports, other files and hosted writes.
 
 **Relookup from the Records menu (documented, unmeasured).** Claris's
 [lookups help](https://help.claris.com/en/pro-help/content/lookups.html):

@@ -2058,6 +2058,9 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   [FileMaker Pro trials](re/auto-entry.md#lookups), `5`, `05` and
   `5.0` selected different records. A miss or a cleared key left
   the destination alone. Pro returned the label before Commit.
+  The lookup stays in one file. The Number calculation may read the
+  same row or directly reference a related Number in that file.
+  Other option words, including other index settings, still refuse.
   Only OpenMaker's saved values were compared. Other supported
   formulas, numeric spellings, locales and imports are inferred.
   Relookup through this auto-entered key returns error 3. Hosted

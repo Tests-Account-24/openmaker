@@ -1417,6 +1417,36 @@ fn text_lookup_date(value: String, cx: &Ctx) -> Option<String> {
     }
 }
 
+/// A Number auto-entered without replacing an existing value. As well
+/// as a local formula, Pro used a direct related Number for this lookup.
+/// The planner checks that relationship separately (auto-entry.md, Lookups).
+fn number_lookup_key(schema: &CalcSchema, key: &PlannedField) -> bool {
+    let Some(expression) = &key.expression else {
+        return false;
+    };
+    if key.data_type != DataType::Number
+        || key.options.field_kind != 1
+        || key.options.options != 0x8
+        || key.options.validation_options != 0
+        || key.options.max_repetitions != 1
+        || !expression.whole.is_empty()
+    {
+        return false;
+    }
+    let Some(&(occurrence, field)) = expression.related.first() else {
+        return true;
+    };
+    expression.related.len() == 1
+        && matches!(expression.formula.polish, Expr::Field(_))
+        && schema.table_of(occurrence).is_some_and(|table| {
+            schema.table_context(table.id).is_none()
+                && table
+                    .fields
+                    .get(&field)
+                    .is_some_and(|f| f.value_type == ValueType::Number)
+        })
+}
+
 /// The match fields of `lookup` of `table`, once its relationship is one
 /// the rules can follow; otherwise why not.
 fn lookup_matches(
@@ -1502,6 +1532,7 @@ fn lookup_matches(
     if let [predicate] = hop.predicates.as_slice() {
         if local
             && !hop.sorted()
+            && schema.table_context(to.table).is_none()
             && field.data_type == DataType::Text
             && field.options.field_kind == 1
             && field.options.options == LOOKUP
@@ -1510,14 +1541,9 @@ fn lookup_matches(
             && !lookup.copy_empty
             && lookup.fallback.is_none()
             && copied.is_some_and(|def| def.class == FieldClass::Data && stored_text(def))
-            && fields.get(&predicate.left).is_some_and(|key| {
-                key.data_type == DataType::Number
-                    && key.options.field_kind == 1
-                    && key.options.options == 0x8
-                    && key.options.validation_options == 0
-                    && key.options.max_repetitions == 1
-                    && key.expression.is_some()
-            })
+            && fields
+                .get(&predicate.left)
+                .is_some_and(|key| number_lookup_key(schema, key))
             && to_table.fields.get(&predicate.right).is_some_and(|key| {
                 stored_text(key)
                     && key.class == FieldClass::Calculation
