@@ -157,13 +157,12 @@ file is staged or job spooled. Preview shows the reason instead of a page.
 - Repeating-field repetitions, portal row omission, panel controls,
   merge-field line collapse and part page breaks are not implemented.
 
-In the [wide report](re/layout-model.md#58-printing-and-sliding), a
-desktop build with repeating fields put the sixth date row 5.94 pt
-higher than FileMaker Pro in portrait (PDFKit selection tops at 178.038
-and 183.981 pt respectively). See [#1382](https://github.com/OpenMaker-Dev/openmaker/issues/1382).
+Native parity for sliding remains unmeasured. FileMaker Pro kept the
+same row spacing in two exports of a [wide report](re/layout-model.md#58-printing-and-sliding).
+That report needs repeating fields, which this renderer still refuses.
 The "nearest objects" reading of *All objects above* and *Only objects
-directly above*, the clamp, the shrinking of borders and fill, and the refusals are
-OpenMaker's interpretation of the evidence above.
+directly above*, the clamp, the shrinking of borders and fill, and the
+refusals are OpenMaker's interpretation of the sliding rules.
 
 ## Acceptance
 
