@@ -138,11 +138,13 @@ pub struct HostMessage {
 pub enum RecordCreation {
     /// The window's ordinary New Record command or script step.
     NewRecord,
-    /// A duplicate, related row, preview, or other write.
+    /// The window's Duplicate Record command or script step.
+    DuplicateRecord,
+    /// A related row, preview, or other write.
     Other,
 }
 
-/// The local window's direct Set Field assignments in execution order.
+/// The local window's field assignments in execution order.
 /// A repeated assignment remains a separate step, even when its value
 /// matches the stored value.
 pub type ScriptAssignments = std::sync::Arc<Vec<(u64, Option<String>)>>;
@@ -202,8 +204,8 @@ pub struct ScriptWrite {
     /// This existing-record write is the result of one field-setting
     /// script step, rather than a record's accumulated draft.
     pub single_field_step: bool,
-    /// The ordered assignments for the local GetField auto-entry rule.
-    /// None means there is no complete direct Set Field sequence.
+    /// Ordered assignments for GetField or dependent Date auto-entry.
+    /// Only Date rules accept Set Field by Name as well as Set Field.
     pub assignments: Option<ScriptAssignments>,
 }
 
@@ -1148,6 +1150,17 @@ pub trait DataProvider: Send {
         self.commit_transaction(skip_validation)
     }
 
+    /// Commit as above and return the verified modification count for
+    /// `current` (base table, record id) if this commit wrote that row.
+    /// Never substitute a later read, which could include a peer's edit.
+    fn commit_record_session_for(
+        &mut self,
+        skip_validation: bool,
+        _current: Option<(u64, u64)>,
+    ) -> Result<Option<u64>, DataError> {
+        self.commit_record_session(skip_validation).map(|()| None)
+    }
+
     /// Whether the current window's record session is open
     /// ([`Self::begin_record_commit`]).
     fn record_session_open(&self) -> bool {
@@ -1567,7 +1580,9 @@ pub trait DataProvider: Send {
 
     /// Whether this table uses ordered Set Field auto-entry, and whether
     /// a same-value assignment to this cell must open the record.
-    fn ordered_script_entry(&mut self, _table: u64, _cell: u64) -> (bool, bool) {
+    /// `by_name` distinguishes Set Field by Name, which can supply the
+    /// order for Date limits but has no measured GetField sequence.
+    fn ordered_script_entry(&mut self, _table: u64, _cell: u64, _by_name: bool) -> (bool, bool) {
         (false, false)
     }
 
@@ -2021,6 +2036,12 @@ pub trait DataProvider: Send {
         _expected: Option<&[u8]>,
         _value: &[u8],
     ) -> Result<bool, DataError> {
+        Ok(false)
+    }
+
+    /// Whether the file's saved menu set default is known to be standard
+    /// (script-steps.md 4.1). A missing catalog cannot establish that.
+    fn standard_menu_default(&mut self) -> Result<bool, DataError> {
         Ok(false)
     }
 

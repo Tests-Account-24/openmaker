@@ -1245,7 +1245,7 @@ impl NativeProvider {
         }
         if owners.is_empty() && unreached.is_none() && open.settled.is_empty() {
             if keep {
-                return self.commit_keeping(skip_validation);
+                return self.commit_keeping(skip_validation, None).map(drop);
             }
             return match outcome(self.commit(skip_validation)) {
                 (_, None) => Ok(()),
