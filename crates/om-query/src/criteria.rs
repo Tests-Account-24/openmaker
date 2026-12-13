@@ -1213,7 +1213,7 @@ impl<'a> ValueWords<'a> {
 /// The lines of a value: the value index keys each line (query-program.md
 /// 7.1).
 fn lines(value: &str) -> impl Iterator<Item = &str> {
-    value.split(['\r', '\n'])
+    value.split(crate::keys::VALUE_SEPARATORS)
 }
 
 /// Kana compared by `~`: hiragana and katakana, voiced, semi-voiced and

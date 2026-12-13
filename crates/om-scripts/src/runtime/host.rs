@@ -823,6 +823,16 @@ pub trait ScriptHost:
     /// server session's copy of a schema another client saved.
     fn before_step(&mut self) {}
 
+    /// The running frame's locals while a step can create or commit a
+    /// record, including implicitly. Only a script's own New Record step
+    /// supplies creation defaults. Cleared when the step returns.
+    fn record_step_scope(
+        &mut self,
+        _frame: Option<(FileId, &Variables)>,
+        _scripted_creation: bool,
+    ) {
+    }
+
     /// The owning file's globals after a step, before its delayed actions
     /// and triggers read a data source.
     fn file_variables_changed(&mut self, _file: FileId, _variables: &Variables) {}
@@ -1640,7 +1650,8 @@ pub trait Platform {
     fn dial_phone(&mut self, _number: &str, _with_dialog: bool) -> HostResult {
         Err(HostError::Unsupported)
     }
-    /// Install Menu Set (142): a menu set key (`None` = standard menus).
+    /// Install Menu Set (142): `None` or 1 for standard menus, 0 for the
+    /// file default. The second argument requests a session override.
     fn install_menu_set(&mut self, _menu_set: Option<u64>, _file_default: bool) -> HostResult {
         Err(HostError::Unsupported)
     }

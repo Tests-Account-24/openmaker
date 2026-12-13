@@ -191,8 +191,17 @@ impl WorkerHost<'_> {
         if def.value_type == om_data::calc::ValueType::Container {
             // Container data is written through the field's library, not
             // as text (containers.md).
-            if related || repetition > 1 {
+            if repetition > 1 {
                 return Err(HostError::Unsupported);
+            }
+            if related {
+                let Value::Container(data) = value else {
+                    return Err(HostError::Unsupported);
+                };
+                if !direct_set_field || def.options & 0x1000 != 0 {
+                    return Err(HostError::Unsupported);
+                }
+                return self.set_related_container(field, table, data);
             }
             return self.set_container(&def.name, value.clone());
         }
@@ -215,6 +224,13 @@ impl WorkerHost<'_> {
                     .map_err(data_error)?
             {
                 text = clamped;
+            }
+        }
+        if def.value_type == om_data::calc::ValueType::Timestamp {
+            if let Some(dated) =
+                om_data::rules::scripted_timestamp(&schema, table, &text).map_err(data_error)?
+            {
+                text = dated;
             }
         }
         if !text.is_empty() {

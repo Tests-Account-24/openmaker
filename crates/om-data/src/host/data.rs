@@ -18,7 +18,8 @@ use std::sync::Arc;
 
 use om_calc::eval::{Pending, StoredContainer};
 use om_calc::ops::{self, CompareOp};
-use om_calc::{CalcError, Container, Ctx, Text, Value, ValueType};
+use om_calc::{CalcError, Container, Ctx, Text, Timestamp, Value, ValueType};
+use om_query::keys::VALUE_SEPARATORS;
 use om_scripts::specs::SortSpec;
 
 use crate::containers::{self, MemberInfo};
@@ -76,6 +77,11 @@ pub fn stored_text(text: Text, ty: ValueType, cx: &Ctx) -> Value {
     }
     match ty {
         ValueType::Text => Value::Text(text),
+        ValueType::Timestamp => match Timestamp::parse_stored(text.as_str(), cx.locale, cx.today) {
+            Ok(Some(stamp)) => Value::Timestamp(stamp),
+            Ok(None) => Value::empty(ty),
+            Err(_) => Value::Text(text),
+        },
         // Text a script put into the field is text (script oracle s34:
         // `GetContainerAttribute`'s file name is empty, `Length` counts
         // characters).
@@ -722,7 +728,7 @@ pub fn may_read_hop_records<S: CalcSource + ?Sized>(
 
 /// The related set by scanning: for each hop of the path, the records of
 /// the next table that some record so far matches through every
-/// predicate (file-metadata.md 4.3). A predicate holds when some
+/// applied predicate (file-metadata.md 4.3). A predicate holds when some
 /// repetition of one side compares to some repetition of the other with
 /// its operator; empty values match nothing, also for `≠` and the
 /// inequalities, while `×` relates every record. The set is in creation
@@ -735,16 +741,32 @@ pub fn related_by_scan<S: CalcSource + ?Sized>(
     to: u64,
     cx: &Ctx,
 ) -> Result<Arc<[u64]>, CalcError> {
-    let path = schema.path(from, to).ok_or_else(relationship_missing)?;
+    let path = schema
+        .related_read_path(from, to)
+        .ok_or_else(relationship_missing)?;
+    scan_path(source, schema, &path, record, cx)
+}
+
+/// Scan the path chosen by the caller. A write can plan a narrower
+/// set of predicates than the relationship stored in the file.
+pub(crate) fn scan_path<S: CalcSource + ?Sized>(
+    source: &S,
+    schema: &CalcSchema,
+    path: &[Hop],
+    record: u64,
+    cx: &Ctx,
+) -> Result<Arc<[u64]>, CalcError> {
     let mut records = vec![record];
-    for hop in &path {
+    for hop in path {
         records = scan_hop(source, schema, hop, &records, cx)?;
         if records.is_empty() {
             break;
         }
     }
-    if let Some(sort) = path.last().and_then(|hop| hop.sort.as_ref()) {
-        records = super::sort::sort_records(source, schema, to, records, sort, cx)?;
+    if let Some(hop) = path.last() {
+        if let Some(sort) = &hop.sort {
+            records = super::sort::sort_records(source, schema, hop.to, records, sort, cx)?;
+        }
     }
     Ok(records.into())
 }
@@ -802,6 +824,88 @@ pub fn join_compare_op(op: JoinOp) -> Option<CompareOp> {
     })
 }
 
+fn lines(s: &str) -> impl Iterator<Item = &str> {
+    s.split(VALUE_SEPARATORS).filter(|line| !line.is_empty())
+}
+
+/// Compare one pair of repetitions. Only equality between Text keys
+/// matches by line (file-metadata.md 4.3). Keep the calculation's
+/// collation and leave the other operators and types to the evaluator.
+pub fn join_matches(a: &Value, op: CompareOp, b: &Value, cx: &Ctx) -> bool {
+    use om_calc::text::{text_eq, text_eq_key};
+
+    let (CompareOp::Eq, Value::Text(a), Value::Text(b)) = (op, a, b) else {
+        return op.holds(ops::compare(a, b, cx));
+    };
+    let (a, b) = (a.as_str(), b.as_str());
+    let language = cx.locale.language;
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let contains = |list: &str, single: &str| {
+        let key = text_eq_key(single, language);
+        lines(list).any(|line| text_eq_key(line, language) == key)
+    };
+    match (a.contains(VALUE_SEPARATORS), b.contains(VALUE_SEPARATORS)) {
+        (false, false) => return text_eq(a, b, language),
+        (true, false) => return contains(a, b),
+        (false, true) => return contains(b, a),
+        (true, true) => {}
+    }
+    // Avoid comparing every pair of lines. Bound the number of keys
+    // kept at once even when both cells contain large lists.
+    let (small, large) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    let mut keys = lines(small)
+        .map(|line| text_eq_key(line, language))
+        .peekable();
+    while keys.peek().is_some() {
+        let batch: BTreeSet<_> = keys.by_ref().take(4096).collect();
+        if lines(large).any(|line| batch.contains(&text_eq_key(line, language))) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A multiline source can filter thousands of records. Collate its
+/// lines once for the scan, keeping the original for mixed types.
+struct ScanKey {
+    value: Value,
+    lines: Option<BTreeSet<Vec<u32>>>,
+}
+
+impl ScanKey {
+    fn new(value: Value, text_equality: bool, cx: &Ctx, budget: &mut usize) -> Option<Self> {
+        let mut prepared = None;
+        if let (true, Value::Text(text)) = (text_equality, &value) {
+            let text = text.as_str();
+            if text.contains(VALUE_SEPARATORS) {
+                lines(text).next()?;
+                if text.len() <= *budget {
+                    *budget -= text.len();
+                    prepared = Some(
+                        lines(text)
+                            .map(|line| om_calc::text::text_eq_key(line, cx.locale.language))
+                            .collect(),
+                    );
+                }
+            }
+        }
+        Some(Self {
+            value,
+            lines: prepared,
+        })
+    }
+
+    fn matches(&self, op: CompareOp, other: &Value, cx: &Ctx) -> bool {
+        if let (Some(keys), Value::Text(text)) = (&self.lines, other) {
+            return lines(text.as_str())
+                .any(|line| keys.contains(&om_calc::text::text_eq_key(line, cx.locale.language)));
+        }
+        join_matches(&self.value, op, other, cx)
+    }
+}
+
 fn scan_hop<S: CalcSource + ?Sized>(
     source: &S,
     schema: &CalcSchema,
@@ -852,25 +956,38 @@ fn scan_hop<S: CalcSource + ?Sized>(
     let to_globals = source.globals(to.id)?;
     may_read_hop_records(source, from.id, sources.iter().copied())?;
     source.prefetch_records(from.id, sources);
-    let mut keys: Vec<Vec<Vec<Value>>> = Vec::with_capacity(sources.len());
+    // Bound both the number and total length of cached line keys by
+    // their source bytes across the hop. Larger lists still match in
+    // bounded batches through join_matches.
+    let mut budget = 256 * 1024;
+    let mut keys: Vec<Vec<Vec<ScanKey>>> = Vec::with_capacity(sources.len());
     for &r in sources {
         let row = source.record(from.id, r)?;
         keys.push(
             hop.predicates
                 .iter()
                 .map(|p| {
-                    if p.op != JoinOp::Cartesian
+                    let own = if p.op != JoinOp::Cartesian
                         && from
                             .fields
                             .get(&p.left)
                             .is_some_and(|f| f.is_unstored_calculation())
                     {
-                        source.source_match_values(schema, hop.from, r, p.left, cx)
+                        source.source_match_values(schema, hop.from, r, p.left, cx)?
                     } else {
-                        Ok(values(from, row.as_deref(), &from_globals, p.left))
-                    }
+                        values(from, row.as_deref(), &from_globals, p.left)
+                    };
+                    let text_equality = p.op == JoinOp::Equal
+                        && to
+                            .fields
+                            .get(&p.right)
+                            .is_some_and(|field| field.value_type == ValueType::Text);
+                    Ok(own
+                        .into_iter()
+                        .filter_map(|v| ScanKey::new(v, text_equality, cx, &mut budget))
+                        .collect())
                 })
-                .collect::<Result<_, _>>()?,
+                .collect::<Result<_, CalcError>>()?,
         );
     }
     // A compared predicate whose source values are all empty matches no
@@ -904,11 +1021,9 @@ fn scan_hop<S: CalcSource + ?Sized>(
                     return true;
                 };
                 let theirs = global[i].as_deref().unwrap_or(&theirs[i]);
-                ours[i].iter().any(|a| {
-                    theirs
-                        .iter()
-                        .any(|b| ops::compare_op(a, op, b, cx).is_true(cx))
-                })
+                ours[i]
+                    .iter()
+                    .any(|a| theirs.iter().any(|b| a.matches(op, b, cx)))
             })
         })
     };
@@ -1383,7 +1498,7 @@ impl<'a> CachedSource<'a> {
         if self.overlay.is_empty() && !held_new {
             return stored();
         }
-        let Some(path) = schema.path(from, to) else {
+        let Some(path) = schema.related_read_path(from, to) else {
             return stored();
         };
         // Only sets the overlays changed are kept: the others are the

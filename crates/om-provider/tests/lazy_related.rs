@@ -1152,6 +1152,9 @@ fn a_found_sets_related_sets_are_read_in_few_requests() {
         put(&mut root, NOTES, id, BODY, &format!("Task {id}"));
         notes.insert(id);
     }
+    // Both parents see the same candidate. The repeated line gives
+    // Task 2 one copy, ahead of its own single-line record.
+    put(&mut root, NOTES, 1, BODY, "Task 2\rTask 1\u{2028}Task 2");
     root.put(&[&uint_segment(NOTES), &[0x0d]], notes.to_node(Vec::new()));
     root.put(
         &[&uint_segment(NOTES), &[0]],
@@ -1208,7 +1211,9 @@ fn a_found_sets_related_sets_are_read_in_few_requests() {
         *by.entry(t[0]).or_default() += 1;
     }
     println!("FOUND-RELATED by op {by:?}");
-    for record in 1..=RECORDS {
+    assert_eq!(ids(&data, 1, NOTES_OCCURRENCE), [1]);
+    assert_eq!(ids(&data, 2, NOTES_OCCURRENCE), [1, 2]);
+    for record in 3..=RECORDS {
         assert_eq!(ids(&data, record, NOTES_OCCURRENCE), [record]);
     }
     // A join and a download per 256 records, and the record list: each

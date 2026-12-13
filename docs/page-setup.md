@@ -15,8 +15,9 @@ Page Setup does not edit margins or layout metadata; a layout's fixed
 page margins are Layout Setup's (Printing tab; [desktop
 client](desktop-client.md), "Layout Setup"). A paper choice can leave a
 layout wider than the printable width, which then prints what fits
-([wide layouts](portable-pdf.md#wide-layouts)); a part taller than the printable
-height refuses output.
+([wide layouts](portable-pdf.md#wide-layouts)). A part that still exceeds
+the printable height after sliding refuses output except for
+[one fixed body across two pages](report-sections.md#fixed-body-continuation).
 
 **Scale** is 1% to 1000%, 100% by default. The layout prints at that fraction
 of its size: the page, in layout points, is the sheet divided by the scale, so
