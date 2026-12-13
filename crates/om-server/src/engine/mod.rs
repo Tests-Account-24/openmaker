@@ -189,6 +189,8 @@ mod copies;
 #[cfg(debug_assertions)]
 pub use copies::Compared;
 pub(crate) mod export;
+#[cfg(all(test, target_os = "linux"))]
+mod field_work_timings;
 mod file;
 mod overlay;
 pub(crate) mod paged;
