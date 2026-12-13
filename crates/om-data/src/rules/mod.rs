@@ -10257,7 +10257,7 @@ mod tests {
     #[test]
     fn local_text_self_restores_its_default_when_cleared() {
         let id = 20;
-        for options in [0x0000_0088, 0xa000_0088] {
+        for options in [0x0000_0088, 0x8000_0088, 0xa000_0088] {
             let table = Table {
                 fields: vec![field(id, FieldKind::Normal, DataType::Text, 0, options, 0)],
                 ..table()
@@ -10265,7 +10265,7 @@ mod tests {
             let formula = [(id, 5, r#"If ( IsEmpty ( Self ) ; "Draft" ; Self )"#)];
             let plan = plan_of(&table, &formula, &[]).unwrap();
             let entry = Entry::script(false, false);
-            let env = RecordEnvironment {
+            let mut env = RecordEnvironment {
                 context: WriteContext {
                     record_number: Some(RecordNumber::LocalNewRecord(2)),
                     ..WriteContext::default()
@@ -10303,6 +10303,17 @@ mod tests {
                     .compute(WriteMode::Create, &empty, &no_changes, &env, entry)
                     .unwrap_err()
                     .code,
+                Some(error::UNAVAILABLE)
+            );
+
+            env.context.record_number = Some(RecordNumber::LocalSortedNewRecord {
+                position: 2,
+                after: 1,
+            });
+            let create = |entry| plan.compute(WriteMode::Create, &empty, &no_changes, &env, entry);
+            assert_eq!(create(entry).unwrap(), default);
+            assert_eq!(
+                create(Entry::import(true)).unwrap_err().code,
                 Some(error::UNAVAILABLE)
             );
         }
