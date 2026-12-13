@@ -5451,7 +5451,10 @@ pub(crate) fn prepare_page(
                 icon,
                 line,
             };
+            // A portal child that extends past the header is not a caption:
+            // its row clip, inside the header, cuts it.
             if part.kind() == PartKind::Header
+                && item.row_clip.is_none()
                 && item.bounds.bottom > prepared.bounds.bottom + SLIDE_EPSILON
             {
                 if !placements.get(position + 1).is_some_and(|row| {
