@@ -551,12 +551,14 @@ pub(crate) fn paint(
                             Color32::WHITE,
                         );
                     }
+                    let turn = object.turn;
+                    let center = r.center();
                     for line in &object.text {
                         // Overflowing field text is cut at its box.
                         let painter = match &line.clip {
-                            Some(clip) => {
-                                painter.with_clip_rect(rect(clip).intersect(painter.clip_rect()))
-                            }
+                            Some(clip) => painter.with_clip_rect(
+                                turn.rect(center, rect(clip)).intersect(painter.clip_rect()),
+                            ),
                             None => painter.clone(),
                         };
                         let font = egui::FontId::new(
@@ -579,10 +581,15 @@ pub(crate) fn paint(
                                     .first()
                                     .and_then(|r| r.glyphs.first().map(|g| r.pos.y + g.pos.y))
                                     .unwrap_or(0.0);
-                                painter.galley(
-                                    pos2(x, line.baseline as f32 * scale + gutter - baseline),
-                                    galley,
-                                    color(part_color),
+                                let origin =
+                                    pos2(x, line.baseline as f32 * scale + gutter - baseline);
+                                painter.add(
+                                    egui::epaint::TextShape::new(
+                                        turn.point(center, origin),
+                                        galley,
+                                        color(part_color),
+                                    )
+                                    .with_angle(turn.angle()),
                                 );
                                 x += *advance as f32 * scale;
                             }
@@ -590,7 +597,7 @@ pub(crate) fn paint(
                         // Underlines and strikethroughs, in the line's clip.
                         for (decoration, decoration_color) in line.decorations() {
                             painter.rect_filled(
-                                rect(&decoration),
+                                turn.rect(center, rect(&decoration)),
                                 CornerRadius::ZERO,
                                 color(decoration_color),
                             );

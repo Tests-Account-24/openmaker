@@ -174,7 +174,8 @@ split/oversize parts, objects inside any container but a group, a portal or
 a tab control's front panel, the tab controls [Tab controls](#tab-controls) lists,
 the portals [Portals](#portals) lists, dynamic pictures, the button icons
 [Buttons and groups](#buttons-and-groups) lists, radio button sets, checkbox sets outside the limits in
-[Checkbox sets](#checkbox-sets), repeating fields, rotated objects, the rounded frames
+[Checkbox sets](#checkbox-sets), repeating fields, rotations outside the scope of
+[Vertical labels](#vertical-labels), the rounded frames
 [Rounded frames](#rounded-frames) lists,
 label calculations, the hide conditions outside the scope of
 [Hide object when](#hide-object-when), the conditional formatting
@@ -306,6 +307,19 @@ and Meeting List were compared, each with one record
 ([preview](preview.md#starter-list-pages-compared-with-filemaker)). Other layouts,
 multi-page reports, native paper/printer acceptance and advanced typography
 remain unmeasured.
+
+## Vertical labels
+
+A fixed Text object outside a portal can store a quarter turn in its
+local style (property 613, layout-model.md 6.5). Browse, Preview, PDF
+and Print lay out the label with the width and height exchanged, then
+turn the text and its clip about the center. The frame stays in place.
+FileMaker Pro 26.1.1 showed 900 counterclockwise in Browse and
+Preview. The clockwise turn at 2700 and keeping the fill and borders
+in their original orientation are inferred. Reports refuse turns on
+sliding labels, portal children and other kinds of object. They also
+refuse other angles and a separate nonzero object rotation. Browse
+leaves unsupported turns upright.
 
 ## Page background
 

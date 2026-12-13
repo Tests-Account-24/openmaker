@@ -13,6 +13,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use crate::document::LabelTurn;
 use om_layout::pagination::{paginate, BreakGroups, PageSize, ReportPlan};
 use om_layout::{
     sliding, BreakField, Color, GraphicFormat, Layout, LayoutObject, LibraryImage,
@@ -853,6 +854,23 @@ fn prepare_object_text(
     overflow: Overflow,
     conditions: &[usize],
 ) -> Result<(Vec<TextLine>, f64, bool), ReportError> {
+    // Lay out the label before turning it. The saved bounds already
+    // enclose the rotated text. Keep their center in page coordinates.
+    let frame;
+    let r = match LabelTurn::read(object) {
+        Some(LabelTurn::Clockwise | LabelTurn::Counterclockwise) => {
+            let inset = (r.width() - r.height()) / 2.0;
+            frame = Rect {
+                left: r.left + inset,
+                right: r.right - inset,
+                top: r.top - inset,
+                bottom: r.bottom + inset,
+                ..Default::default()
+            };
+            &frame
+        }
+        _ => r,
+    };
     let value = &text.value;
     let faces = paragraph_faces(layout, object, text, style, conditions)?;
     let colors = run_colors(layout, object, value, style, conditions)?;
@@ -1428,6 +1446,7 @@ pub(crate) struct ReportObject {
     pub row_clip: Option<Rect>,
     pub style: ResolvedStyle,
     pub text: Vec<TextLine>,
+    pub turn: LabelTurn,
     pub checks: Vec<checkbox::Mark>,
     /// A static Graphic's decoded picture. Like Browse (egui's
     /// `Image::paint_at`), both backends stretch it over the whole `bounds`,
@@ -2827,7 +2846,12 @@ fn report_object<'a>(
     // 5.5.2).
     let hide = object.flags & 0x4 != 0;
     let options = object.flags & !printed_flags(object.kind()) & !alignment_flags(layout, object);
-    let unsupported = if object.rotation != 0 {
+    let unsupported_turn = match LabelTurn::read(object) {
+        None => true,
+        Some(LabelTurn::Upright) => false,
+        Some(_) => in_portal.is_some() || sliding_way(layout, object, part).is_some(),
+    };
+    let unsupported = if unsupported_turn {
         Some("rotation".to_owned())
     } else if options != 0 {
         Some(format!("object options {options:#x}"))
@@ -3212,6 +3236,7 @@ fn web_viewer_caption(
     Ok(ReportObject {
         kind: ObjectKind::Rectangle,
         bounds: plate,
+        turn: LabelTurn::Upright,
         row_clip: None,
         style,
         text,
@@ -4602,6 +4627,7 @@ pub(crate) fn prepare_page(
             if let Some((style, radius)) = fill {
                 prepared.objects.push(ReportObject {
                     kind: ObjectKind::Rectangle,
+                    turn: LabelTurn::Upright,
                     bounds,
                     row_clip: None,
                     style,
@@ -4730,6 +4756,7 @@ pub(crate) fn prepare_page(
             }
             prepared.objects.push(ReportObject {
                 kind: object.kind(),
+                turn: LabelTurn::read(object).unwrap_or_default(),
                 bounds,
                 row_clip,
                 style,
@@ -5068,6 +5095,21 @@ fn encode_page(
                     if let Some((icon, square)) = &object.icon {
                         draw_picture(&mut c, square, h, images, icon);
                     }
+                    // PDF y increases upwards. Turn the entire text layer
+                    // about its frame, including clipping and decorations.
+                    if object.turn != LabelTurn::Upright {
+                        let x = ((r.left + r.right) / 2.0) as f32;
+                        let y = (h - (r.top + r.bottom) / 2.0) as f32;
+                        let sign = object.turn.angle().signum();
+                        c.save_state().transform([
+                            0.0,
+                            -sign,
+                            sign,
+                            0.0,
+                            x - sign * y,
+                            y + sign * x,
+                        ]);
+                    }
                     for line in &object.text {
                         // An empty line (a blank paragraph) draws nothing,
                         // and must not select a face the PDF embeds only for
@@ -5123,6 +5165,9 @@ fn encode_page(
                         if line.clip.is_some() {
                             c.restore_state();
                         }
+                    }
+                    if object.turn != LabelTurn::Upright {
+                        c.restore_state();
                     }
                 }
             }

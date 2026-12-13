@@ -1856,6 +1856,22 @@ field used [O for decoded ones, I otherwise].
 | 614 | -fm-borders-between-reps | bool | 621 | -fm-icon-padding | length |
 | | | | 625-627 | -fm-grid-width, -fm-grid-height, -fm-grid-content | |
 
+[O] In one third-party file 75 objects have zero decoded object rotation
+and a nonzero local property 613 on component 1, state 1. All 40 Text
+objects store 900, including a nine-character caption in a 16 by 54 pt
+frame. Of 33 buttons, 26 store 900 and seven store 2700. Both fields
+store 2700. None of these turns requires vertical Japanese text (612).
+
+[O] The 16 by 54 pt caption reads from bottom to top in both Browse
+and Preview in FileMaker Pro 26.1.1 on macOS. Its letters face left.
+The local value 900 therefore turns text counterclockwise. See the
+rotation entry in section 3 for how the style reaches the object.
+
+[I] The unit is a tenth of a degree. By symmetry 2700 turns clockwise.
+The exact pivot, rotation of the frame's decorations, the effect of
+2700 on Text and precedence over a nonzero object rotation remain
+unmeasured.
+
 **Text margins, insets and a placed field's height.** An edit box's text
 component (61, component 3) can space its text with margins (105-108) or
 with insets (117-120, with position 121 absolute).

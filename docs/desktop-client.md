@@ -629,6 +629,10 @@ Slide panel contents use their own fill and border and clip their children
 to the contents frame.
 Browse shows no authoring part tabs or object kind captions.
 
+- Browse and the Layout canvas draw [vertical Text labels](portable-pdf.md#vertical-labels)
+  using a quarter turn in the object's local style. Other angles, rotated
+  buttons and rotated fields still draw upright.
+
 - Browse draws a single opaque outer shadow behind the fill and border of
   an opaque, square, unrotated top-level rectangle. The offset and spread
   come from the stored style, with egui edge feathering approximating the
