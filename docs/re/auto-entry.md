@@ -229,6 +229,49 @@ the displayed timestamps alone cannot identify it as two appends can
 occur in the same second. Neither run established which script variables
 a helper sees, or the ordering of reads of other calculated auto-entries.
 
+### A styled previous value
+
+[O] On two separate disposable copies in FileMaker Pro 26.1.1 on macOS,
+a replacing Text rule (`0x88`) passed its previous result, a modification
+timestamp and a list of four Number field names to a recursive helper.
+Before each trial the stored cell held 145 characters in three history entries.
+Child `00` held a 12-byte header, `01` held the text and `ff/01` held a
+single character run. Each trial set one cell by AppleScript and compared
+the text and timestamp before and after, then decoded the closed file.
+
+| Assignment | Timestamp | Stored text after close |
+| --- | --- | --- |
+| An ID field outside the list set to its current value | Changed | All 145 characters unchanged |
+| A different Number in the list | Changed | One new entry followed by all 145 original characters |
+
+Both results still had one character run. Its font and size slots changed
+in both trials, including the one that kept the same text. The run's mask
+enabled neither slot. See [#1427](https://github.com/OpenMaker-Dev/openmaker/issues/1427).
+
+[O] On a fresh copy, four scripts each assigned new values to two of the
+listed Number fields with Set Field by Name, then committed the record.
+The helper reads a script-local `$` variable. A value of 1 suppresses
+logging in this formula and a value of 0 tags the new entries. Each script
+set the variable as shown. AppleScript read both fields and the history
+after each script. Both fields kept the new values in all four trials.
+
+| Variable at both assignments | Variable at Commit | History after Commit |
+| --- | --- | --- |
+| 1 | 0 | Two tagged entries, then the original three |
+| 0 | 1 | Same five entries |
+| Unset | 1 | Same five entries |
+| Unset | Unset | Two untagged entries, then the previous five |
+
+The final two entries used the last logged values as their old values.
+The closed record had seven history entries, seven character runs and
+no paragraph runs.
+
+[I] This replacing calculation reads its prior text even with formatting
+and sees the script's local variable at Commit. The tags and suppression
+come from the formula. [U] How FileMaker combines character runs, other
+trigger times, and which scope supplies the variable if a different
+script commits the edit.
+
 ## Fixed field definition
 
 The definition is at `<base-table>/3/5/<field>/2`. The decoder accepts exactly
