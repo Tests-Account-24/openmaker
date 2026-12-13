@@ -952,11 +952,22 @@ scrolling prints), laid out as Browse lays them out:
   visible related records before taking the initial row and row count.
   A missing sort row holds Preview while loading. A failed read refuses
   the report even if Browse has cached the relationship order as a fallback.
-- The supported order uses one ordinary stored data field of the
+- The usual order uses one ordinary stored data field of the
   portal's occurrence, first repetition, ascending or descending, with
   the field's collation and the stored empty-values option. Reports use
   Browse's sorter and its record ID tie break. A sorted portal can have
   up to 10,000 related records, the same bound as a grouped report.
+- If the single key names a stored Date or Number on another table
+  with no relationship path from the portal, the rows keep their
+  relationship order. A field with the same number on the portal's
+  table has no effect. This exception requires a known local occurrence,
+  a direct equality join from the layout to the portal and no sort on
+  that join. An unreadable relationship prevents OpenMaker from ruling
+  out a path, so the exception does not apply. Other disconnected keys,
+  including Text, Time, Timestamp and globals, still refuse. So do
+  missing keys, keys on reachable occurrences other than the portal's
+  own and sorting a related draft by another occurrence. OpenMaker
+  checks row access before taking the visible slice.
 
 Refused (error 3, before any output file or print job):
 
@@ -976,6 +987,12 @@ made it visible (see [Hide object when](#hide-object-when)).
 The rule for other field types, border widths, Preview and physical
 printing is inferred. Clipping objects that straddle the row edge is
 also inferred from Claris Help, saved child positions and Browse.
+
+In ten [FileMaker Pro PDF exports](re/layout-model.md#532-portal-options-portalflags),
+both directions of a disconnected Date or Number key printed the same
+rows as sorting off. Descending sorts on the portal's own occurrence
+changed the first ten rows. Other layouts, Preview, physical printing
+and the remaining ordering rules are inferred.
 
 ## Tab controls
 

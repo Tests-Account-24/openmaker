@@ -367,6 +367,13 @@ impl WorkerHost<'_> {
         let mut records = records;
         if let Some(sort) = sort {
             let schema = self.schema().cloned().ok_or(HostError::Unsupported)?;
+            if !portal.filtered
+                && self.s.file.occurrence.is_some_and(|parent| {
+                    crate::calc::disconnected_portal_sort(&schema, parent, portal.occurrence, &sort)
+                })
+            {
+                return Ok(records);
+            }
             let sorted = self.file(|f| {
                 om_data::host::sort_records(
                     f.source,
