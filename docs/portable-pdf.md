@@ -78,9 +78,11 @@ Browse reads them. Refused with 3:
   2.75 pt above that edge. At 9 pt Pro sometimes omitted the label.
   OpenMaker refuses overhangs greater than 2 pt. It checks the frame,
   so it can clip text, borders or fills at the edge where Pro might
-  omit the label. The limit and clipping behavior for short boxes,
-  other vertical alignments, borders and fills are inferred, as are
-  Preview and physical printing.
+  omit the label. Even in a top-aligned 17 pt box, a different font or
+  size can put the bottom of a letter below the edge. The limit and
+  clipping behavior for other fonts, sizes, short boxes, vertical
+  alignments, borders and fills are inferred, as are Preview and
+  physical printing.
 - Objects set to Hide when printing (bit `0x200` of their flags,
   [report sliding](report-sliding.md)) do not print, nor does anything they
   hold; like an object beyond the printable width they are not read or

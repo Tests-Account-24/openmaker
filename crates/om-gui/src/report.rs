@@ -3865,6 +3865,12 @@ fn layout_part(
         // report_object already checked the saved edge. Both painters
         // clip at that edge. A shorter part must still fit every object.
         if printed < height && bottom > printed + SLIDE_EPSILON {
+            if bottom > height + SLIDE_EPSILON {
+                return Err(ReportError::unsupported(format!(
+                    "Move report label {} inside the shortened summary",
+                    part.objects[i].0.id
+                )));
+            }
             return Err(ReportError::unsupported(format!(
                 "Report object {} would print below its resized part; \
                  set it to slide up and resize the part as well",

@@ -484,14 +484,14 @@ at four pixels per point.
 | Footer height | Summary position | 2 pt past the edge | 9 pt past the edge |
 | --- | --- | --- | --- |
 | 33 | Page 1, 95 to 119 | Ink at 106.25 to 116.25 | Ink stopped at 119 |
-| 633 | Page 1, 95 to 119, against the footer | Full label | No text operation for the label |
+| 633 | Page 1, 95 to 119, against the footer | Ink at 106.25 to 116.25 | No text operation for the label |
 | 634 | Page 2, 72 to 96 | Ink at 83.25 to 93.25 | Ink stopped at 96 |
 
 The clipped labels retained their full text for extraction. Lowering the
 label did not add a page. [I] The summary clips its contents at the part
 edge. [U] The omission threshold when the summary meets the footer,
-other label heights and alignments, borders and fills at the edge,
-other part types and sliding.
+other fonts, sizes, label heights and alignments, borders and fills
+at the edge, other part types and sliding.
 [Comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1348)
 
 ### 4.4 Layout-level data stored next to `LayoutDef`
