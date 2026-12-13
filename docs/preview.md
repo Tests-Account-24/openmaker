@@ -8,9 +8,11 @@ a whole body moves to the next page when it will not fit. Navigation parts and
 field placeholders do not print. Layout orientation, the printer's margins
 (see [list pages](#starter-list-pages-compared-with-filemaker)), root stacking,
 text wrapping, field calculations, merge fields and display formatting use the
-shared report preparation contract. Arial and Helvetica text shows in Liberation
-Sans and other text in Inter, as it prints
-([report fonts](portable-pdf.md#report-fonts)). A dotted outline marks the printable margins.
+shared report preparation contract. Preview uses the same
+[report fonts](portable-pdf.md#report-fonts) as Print. Arial, Helvetica and
+upright Optima use Liberation Sans, with Inter for Optima text missing a
+glyph in Liberation Sans and for other families. A dotted outline marks the
+printable margins.
 
 The toolbar's page number, slider and Previous/Next buttons, Records > Go to
 Record > First/Previous/Next/Last, keyboard navigation, and script Go to

@@ -3722,7 +3722,11 @@ impl NativeProvider {
     /// the transaction back, its records still held, as FileMaker Pro keeps
     /// a record open whose commit was refused. The serial numbers the
     /// refused attempt reserved stay used.
-    pub(crate) fn commit_keeping(&mut self, skip_validation: bool) -> Result<(), DataError> {
+    pub(crate) fn commit_keeping(
+        &mut self,
+        skip_validation: bool,
+        current: Option<(u64, u64)>,
+    ) -> Result<Option<u64>, DataError> {
         let transaction = self
             .transaction
             .take()
@@ -3735,11 +3739,20 @@ impl NativeProvider {
                 return Err(error);
             }
         };
+        // submit_commit verifies both forms of the expected row, including
+        // the count. A held row with no changed fields may have no upload.
+        let version = current.and_then(|key| {
+            let row = prepared.iter().find(|p| (p.table.id, p.record) == key)?;
+            row.cells
+                .as_ref()
+                .map(|(_, v)| *v)
+                .or_else(|| row.expected.as_ref().map(|(_, v)| *v))
+        });
         match self.submit_commit(PreparedCommit {
             transaction,
             prepared,
         }) {
-            CommitOutcome::Committed => Ok(()),
+            CommitOutcome::Committed => Ok(version),
             CommitOutcome::NotSubmitted(error) | CommitOutcome::Ambiguous(error) => Err(error),
         }
     }

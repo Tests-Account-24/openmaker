@@ -325,6 +325,15 @@ impl report::ReportContent for Content<'_, '_, '_> {
         object: &om_layout::LayoutObject,
         context: report::ContentContext,
     ) -> Result<String, report::ReportError> {
+        self.text_with_fields(object, context)
+            .map(|text| text.value)
+    }
+
+    fn text_with_fields(
+        &mut self,
+        object: &om_layout::LayoutObject,
+        context: report::ContentContext,
+    ) -> Result<report::ReportText, report::ReportError> {
         // A static label (a text object's or a button's) needs no record,
         // unless it holds merge variables or symbols.
         if matches!(object.kind(), ObjectKind::Text | ObjectKind::Button)
@@ -336,7 +345,7 @@ impl report::ReportContent for Content<'_, '_, '_> {
                 .ok_or_else(|| {
                     report::ReportError::unsupported("A report record is unavailable")
                 })?;
-            return Ok(object.text.clone().unwrap_or_default());
+            return Ok(object.text.clone().unwrap_or_default().into());
         }
         let (record, calc) = self.record(context)?;
         calc.report_text_in(
@@ -384,6 +393,17 @@ impl report::ReportContent for Content<'_, '_, '_> {
             context.portal,
         )
         .map(Some)
+    }
+
+    fn checkbox_values(
+        &self,
+        object: &om_layout::LayoutObject,
+    ) -> Result<Vec<&str>, report::ReportError> {
+        self.calc
+            .ok_or_else(|| {
+                report::ReportError::unsupported("A report calculation context is missing")
+            })?
+            .report_checkbox_values(object)
     }
 
     fn front_panel(&mut self, control: &om_layout::LayoutObject) -> Option<u64> {
@@ -440,6 +460,10 @@ pub(crate) fn paint(
         let painter = painter.with_clip_rect(rect(&part.bounds).intersect(ui.clip_rect()));
         box_style(&painter, rect(&part.bounds), &part.style, 0.0, scale);
         for object in &part.objects {
+            let painter = match &object.row_clip {
+                Some(clip) => painter.with_clip_rect(rect(clip)),
+                None => painter.clone(),
+            };
             let r = rect(&object.bounds);
             match object.kind {
                 ObjectKind::Line => {
@@ -503,6 +527,12 @@ pub(crate) fn paint(
                                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                                 Color32::WHITE,
                             );
+                    }
+                    if !object.checks.is_empty() {
+                        let clipped = painter.with_clip_rect(painter.clip_rect().intersect(r));
+                        for check in &object.checks {
+                            check.draw(&clipped, rect(&check.bounds), scale);
+                        }
                     }
                     if let Some(icon) = &object.file_icon {
                         crate::icons::paint(
@@ -575,7 +605,11 @@ pub(crate) fn paint(
                         // One accessible label per physical line, without any
                         // field editor or interaction in the read-only scene.
                         let label: String = line.glyphs.iter().map(|g| g.2).collect();
-                        let response = ui.allocate_rect(r, Sense::hover());
+                        let visible = object
+                            .row_clip
+                            .as_ref()
+                            .map_or(r, |clip| r.intersect(rect(clip)));
+                        let response = ui.allocate_rect(visible, Sense::hover());
                         response.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::Role::Label, true, &label)
                         });

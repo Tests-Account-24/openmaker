@@ -1060,7 +1060,15 @@ fn print_menu_shortcut_and_preview_toolbar_use_owned_fake_dispatch() {
     click(&mut app, "File");
     click(&mut app, "Print...");
     wait(&mut app, |a| a.script.prompt.is_some());
-    click(&mut app, "Printer");
+    let activate = |app: &mut Harness<'_, OpenMakerApp>, label: &str| {
+        app.get_by_label(label).focus();
+        app.run_steps(2);
+        app.key_press(egui::Key::Enter);
+        app.run_steps(3);
+        assert!(app.state().script.prompt.is_some());
+        assert!(fake.jobs.lock().unwrap().is_empty());
+    };
+    activate(&mut app, "Printer");
     click(&mut app, "Synthetic;$(literal)");
     // DragValue's keyboard entry path supplies the actual dispatched copies.
     app.get_by_label("Copies").click();
@@ -1075,7 +1083,7 @@ fn print_menu_shortcut_and_preview_toolbar_use_owned_fake_dispatch() {
         app.event(egui::Event::Text(value.into()));
         app.run_steps(3);
     };
-    click(&mut app, "Page range");
+    activate(&mut app, "Page range");
     enter(&mut app, "From", "2");
     enter(&mut app, "To", "4");
     shot(&mut app, "print-page-range");
@@ -1186,10 +1194,9 @@ fn print_menu_shortcut_and_preview_toolbar_use_owned_fake_dispatch() {
     enter(&mut app, "From", "bad");
     enter(&mut app, "To", "0");
     click(&mut app, "All pages");
-    app.get_all_by_role_and_label(egui::Role::Button, "Print")
-        .last()
-        .unwrap()
-        .click();
+    // Ordinary Return still prints when no control is focused.
+    app.ctx.memory_mut(|m| m.stop_text_input());
+    app.key_press(egui::Key::Enter);
     app.run_steps(2);
     wait(&mut app, |a| !a.script_running());
     let jobs = fake.jobs.lock().unwrap();
@@ -1231,6 +1238,47 @@ fn print_menu_shortcut_and_preview_toolbar_use_owned_fake_dispatch() {
     assert!(jobs[3].options.current_record);
     assert_eq!(jobs[3].options.copies, 1);
     assert!(String::from_utf8_lossy(&jobs[3].bytes).contains("/MediaBox [0 0 595.27 841.86]"));
+    drop(jobs);
+
+    // A named ticket also needs explicit approval to replace the printer.
+    app.state_mut()
+        .run_command(&ctx, crate::printing::tests::named_mac_print_step());
+    wait(&mut app, |a| a.script.prompt.is_some());
+    shot(&mut app, "print-replace-printer");
+    let replace = "Replace the saved printer and discard unsupported settings for this job";
+    app.get_all_by_role_and_label(egui::Role::Button, "Print")
+        .last()
+        .unwrap()
+        .click();
+    app.run_steps(3);
+    app.get_by_label(replace).focus();
+    app.run_steps(2);
+    app.key_press(egui::Key::Enter);
+    app.run_steps(3);
+    app.ctx.memory_mut(|m| m.stop_text_input());
+    app.key_press(egui::Key::Enter);
+    app.run_steps(3);
+    assert!(app.state().script.prompt.is_some());
+    assert_eq!(fake.jobs.lock().unwrap().len(), 4);
+    app.get_all_by_role_and_label(egui::Role::Button, "Print")
+        .last()
+        .unwrap()
+        .click();
+    wait(&mut app, |a| !a.script_running());
+    let jobs = fake.jobs.lock().unwrap();
+    assert_eq!(jobs.len(), 5);
+    assert_eq!(
+        jobs[4].options,
+        crate::printing::Options {
+            copies: 2,
+            ..Default::default()
+        }
+    );
+    let pdf = String::from_utf8_lossy(&jobs[4].bytes);
+    // The restored A4 fits four rows on the title page and five on
+    // the next, leaving the trailing grand summary on its own page.
+    assert!(pdf.contains("/Count 3"));
+    assert!(pdf.contains("/MediaBox [0 0 595.27 841.86]"));
     assert!(!events().iter().any(|e| e.ends_with(":write")));
 }
 
