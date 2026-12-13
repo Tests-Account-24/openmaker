@@ -1346,7 +1346,12 @@ asked of the host (#1014). In a portal
 that sorts or filters its rows, a clicked row and the row the user is in
 are the record the window painted there: a stored record, a record begun in
 the creation row, or the creation row itself. The triggers of the field the
-user is in read it (#1027). Rows a script moves to (Go to Portal Row, Go to
+user is in read it (#1027). In Browse, Revert Record leaves the
+[active portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1499)
+and its field even when there is no edit to undo. Go to Field then
+enters the first row. A failed move past the end keeps that row.
+The same behavior with a dialog, exit triggers or a hosted file is
+inferred. Rows a script moves to (Go to Portal Row, Go to
 Record) are numbered as Browse shows them, by the portal's sort and filter,
 and keep their record from then on (#192). In an unfiltered portal with
 a [disconnected Date or Number sort key](portable-pdf.md#portals), Browse
