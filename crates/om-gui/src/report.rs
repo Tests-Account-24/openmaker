@@ -2696,9 +2696,18 @@ fn walk_report_objects<'a>(
             "Nested report objects are unsupported",
         ))?;
     }
-    // Whether an object left out beyond the printable width still holds
-    // what slides, or resizes its part, is unmeasured; such layouts are
-    // refused.
+    // Fixed fields above all sliding rows left the row spacing unchanged
+    // when they fell beyond the printable width (layout-model.md 5.8).
+    // Only sliding up based on all objects above was measured.
+    let mut first_slide = vec![f64::INFINITY; layout.parts.len()];
+    for (object, rect, part) in &objects {
+        let up = object.slide_up();
+        if object.flags & sliding::LEFT != 0 || up.is_some_and(|s| s.directly_above) {
+            first_slide[*part] = f64::NEG_INFINITY;
+        } else if up.is_some() {
+            first_slide[*part] = first_slide[*part].min(rect.top);
+        }
+    }
     let part_of = |object: &LayoutObject| {
         let rect = layout.absolute_bounds(object.id)?;
         layout.parts.iter().position(|p| {
@@ -2711,12 +2720,28 @@ fn walk_report_objects<'a>(
         })
     };
     let beyond: BTreeSet<usize> = (layout.objects.objects.iter())
-        .filter(|o| {
-            layout
-                .absolute_bounds(o.id)
-                .is_some_and(|r| beyond_page(o, &r, paper))
+        .filter_map(|o| {
+            let r = layout.absolute_bounds(o.id)?;
+            if !beyond_page(o, &r, paper) {
+                return None;
+            }
+            let part = part_of(o)?;
+            let fixed_above = o.kind() == ObjectKind::Field
+                && o.children.is_empty()
+                && o.parent.is_none_or(|id| {
+                    layout
+                        .objects
+                        .get(id)
+                        .is_some_and(|p| p.kind() == ObjectKind::Group)
+                })
+                && o.flags & (sliding::UP | sliding::LEFT) == 0
+                && o.calcs.hide.is_none()
+                && r.right.is_finite()
+                && r.right > r.left
+                && r.bottom > r.top
+                && r.bottom < first_slide[part];
+            (!fixed_above).then_some(part)
         })
-        .filter_map(part_of)
         .collect();
     // Likewise whether an object hidden when printing still holds back
     // what slides up below it.

@@ -139,8 +139,12 @@ file is staged or job spooled. Preview shows the reason instead of a page.
   right-aligned. That right edge cannot fit by widening the field.
 - An object that slides up or left in a part with an object hidden when
   printing, one beyond the printable width or a label or field omitted
-  below a portal's first row. Whether FileMaker lets it slide into the
-  space of what is left out is unmeasured.
+  below a portal's first row. The [exception for fixed fields above
+  the first sliding object](portable-pdf.md#wide-layouts) applies only
+  beyond the printable width. With Hide when printing set on any object,
+  OpenMaker still refuses sliding in that part. Whether FileMaker lets
+  an object slide into the space of the other omitted objects is
+  unmeasured.
 - A part with both a hide condition and sliding, with one exception.
   A body or trailing grand summary may have fixed objects hidden by a
   condition if only labels or lines slide. They must slide up without
@@ -206,6 +210,9 @@ file is staged or job spooled. Preview shows the reason instead of a page.
   merge-field line collapse and part page breaks are not implemented.
 
 Native observations cover the caption and stationary summary above.
+FileMaker Pro kept the same row spacing in two exports of a
+[wide report](re/layout-model.md#58-printing-and-sliding) with fixed
+fields beyond the printable width.
 FileMaker PDF trials showed that enabling a different font size in a
 conditional format can move the next object
 ([layout-model.md 6.7](re/layout-model.md#67-cascade-how-local-overrides-combine-with-theme-styles)).

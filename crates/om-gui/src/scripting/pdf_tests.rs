@@ -4754,6 +4754,45 @@ fn wide_layouts_print_what_fits_the_page() {
         "Report object 2 slides up in a part with objects beyond the printable width; how \
          those slide is unmeasured"
     );
+
+    // A fixed field in a group ends above the first sliding row.
+    // Leaving it off the page must not change the lift of the label
+    // below an empty field, or cause a read of the off-page value.
+    let mut rows = layout.clone();
+    let mut empty = field(1, 1, rect(24.0, 58.0, 694.0, 20.0));
+    empty.flags |= om_layout::sliding::UP;
+    let mut below = label(2, "Below", rect(24.0, 80.0, 200.0, 20.0), 12.0, false);
+    below.flags |= om_layout::sliding::UP;
+    let group = LayoutObject {
+        id: 3,
+        object_type: 8,
+        bounds: Some(rect(24.0, 43.0, 694.0, 13.0)),
+        group: Some(om_layout::GroupObject::default()),
+        children: vec![4],
+        ..Default::default()
+    };
+    let mut outside = field(4, 2, rect(593.0, 0.0, 101.0, 13.0));
+    outside.parent = Some(3);
+    rows.objects = ObjectStore {
+        root: vec![1, 2, 3],
+        objects: vec![empty, below, group, outside],
+        ..Default::default()
+    };
+    let with_field = render(&rows).unwrap();
+    // The group's top is 43. A member ending at 43 + 2 + 13 = 58
+    // touches the first slider and is outside the measured case.
+    rows.objects.objects[3].bounds = Some(rect(593.0, 2.0, 101.0, 13.0));
+    assert!(render(&rows)
+        .unwrap_err()
+        .contains("beyond the printable width"));
+    rows.objects.objects[3].bounds = Some(rect(593.0, 0.0, 101.0, 13.0));
+    rows.objects.objects[3].flags |= om_layout::sliding::UP;
+    assert!(render(&rows)
+        .unwrap_err()
+        .contains("beyond the printable width"));
+    rows.objects.objects.pop();
+    rows.objects.objects[2].children.clear();
+    assert_eq!(with_field.bytes, render(&rows).unwrap().bytes);
 }
 
 #[test]
