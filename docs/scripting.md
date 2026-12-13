@@ -42,6 +42,16 @@ om-gui      calculation dialog, Script Workspace editing and the desktop
 `om-formula` knows nothing about values: number literals stay in their
 stored decimal form, and `om-calc` converts them.
 
+For a [long stored concatenation](re/calc-encoding.md#long-concatenations),
+the decoder represents 151 to 1,000 consecutive prefix `&` operators as one
+call. The evaluator joins the values from left to right and checks the text
+size after each join. The encoder restores the binary operators. The upper
+bound is OpenMaker's own limit. Shorter runs, other operators and formulas
+compiled from source still have the usual nesting limit of 150. A caller
+requesting a lower depth limit gets the binary tree or a decode error.
+Only the local global Text trials were compared with FileMaker. Other uses
+of the shared decoder and evaluator are inferred.
+
 ## Oracles
 
 - `tools/fms-calc-harness`: FileMaker Server's own engine in a network-less
