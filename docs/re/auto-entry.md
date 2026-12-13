@@ -729,24 +729,28 @@ RecordOpenState stayed 0. Setting the Text to `alpha` gave 2. On New
 Record the state was 1. The script set the Date to 12/31/2025 and the
 Text to `beta`. Both commits returned 0. With listing `0x82`, the
 files with one repetition showed the Date as Text, day number 31,
-next day 1/1/2026 and uppercase `BETA` after the second commit. The option
-words were `0x10000` and `0x10020`, or `0xd0000`, `0xd0020` and
+next day 1/1/2026 and uppercase `BETA` after the second commit. The rebuilt
+definitions used `0x10000` and `0x10020`, or `0xd0000`, `0xd0020` and
 `0x50020` with bookkeeping bits.
 
 [O] In one file the Date and uppercase Text calculations used 42
 repetitions. Each added or appended `Get ( CalculationRepetitionNumber )`
 to its extended input. The closed global values ran from 1/1/2026 to
-2/11/2026 and from `BETA1` to `BETA42`. Neither record held any of the
-84 results. In another file navigating back to `alpha` still showed
+2/11/2026 and from `BETA1` to `BETA42`. Under `[T, 08]` the keys were
+`F` for the first repetition and `F 02` through `F 2a` for the rest.
+Neither record held any of the 84 results.
+
+[O] In another file navigating back to `alpha` still showed
 `BETA`. Editing that record to `gamma` and committing left `GAMMA` visible
 on the record containing `beta` and stored in the global cell
 ([#1452](https://github.com/OpenMaker-Dev/openmaker/issues/1452)).
 
-[O] In a copy with the uppercase result `BETA`, OpenMaker changed the
-two input records to `delta` and `omega` and left global storage intact.
-On reopening the copy in Pro, the script read `omega` and `BETA` on
-record 2. Changing the unrelated Date still gave `BETA`. Setting the
-Text to `alpha` gave `ALPHA` before and after commit.
+[O] In a copy of a single-repetition file with listing `0x82` and the
+uppercase result `BETA`, OpenMaker changed the inputs to `delta` and
+`omega` and left global storage intact. On reopening the copy in Pro,
+a script read `omega` and `BETA` on record 2. Changing the unrelated Date
+still gave `BETA`. Setting the Text to `alpha` gave `ALPHA` before and
+after commit.
 
 [I] The global result is shared across records. Reopening a local file
 can reuse that result even if the input changed outside Pro.

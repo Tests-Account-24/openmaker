@@ -802,7 +802,8 @@ and OpenMaker Go are inferred.
 
 A record write leaves the global cells on disk alone. **FileMaker Pro
 can show a stale result when reopening the file.** In the trial it
-kept the old uppercase result until its Text input changed in Pro.
+kept the old uppercase result until its Text input changed in Pro
+([#1459](https://github.com/OpenMaker-Dev/openmaker/issues/1459)).
 OpenMaker can evaluate the formula on the current record instead of
 sharing the last result across records
 ([#1452](https://github.com/OpenMaker-Dev/openmaker/issues/1452)).
