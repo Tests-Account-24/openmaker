@@ -5454,8 +5454,8 @@ impl Fields for WorkerHost<'_> {
         // A related field in another table has no name on the layout's
         // own record. Resolve its editor before asking for that name.
         if !matches!(value, Value::Container(_)) {
-            if let Some(object) = self.creation_editor(field) {
-                return self.insert_creation_value(field, object, &value);
+            if let Some((object, target)) = self.insert_editor(field) {
+                return self.insert_portal_value(field, object, target, &value);
             }
         }
         self.insert(

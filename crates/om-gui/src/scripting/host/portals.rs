@@ -232,16 +232,15 @@ impl WorkerHost<'_> {
         None
     }
 
-    /// Resolve the selected creation row and its Number editor together
+    /// Resolve the selected row and its Number editor together
     /// (Insert Calculated Result, script-runtime.md 13.24).
-    pub(super) fn creation_editor(&mut self, field: FieldRef) -> Option<u64> {
+    pub(super) fn insert_editor(&mut self, field: FieldRef) -> Option<(u64, Target)> {
         let file = &self.s.file;
         let state = &file.window.state;
         let layout = state.layout?;
         let row = state.portal?;
         if row.occurrence != field.occurrence
             || row.row == 0
-            || row.identity != Some(Row::Creation)
             || row.field.is_some()
             || state.focus.is_some()
             || field.repetition > 1
@@ -256,17 +255,36 @@ impl WorkerHost<'_> {
             false,
         )?;
         let access = self.schema()?.authenticated_account.set_access.as_ref()?;
-        if !access.can_create_in_table(key.table)
-            || !access.modifies_field_id(key.table, key.field)
-            || !access.modifies_field_id(key.table, field.field)
-        {
+        if !access.modifies_field_id(key.table, field.field) {
             return None;
         }
+        let identity = row.identity?;
+        let target = match identity {
+            Row::Creation
+                if access.can_create_in_table(key.table)
+                    && access.modifies_field_id(key.table, key.field) =>
+            {
+                Target::Create
+            }
+            // An existing draft could hold unsaved typing or a different
+            // match key. Only enter a saved row on its first edit.
+            Row::Record(id)
+                if access.edits_every_record_id(key.table)
+                    && !state
+                        .uncommitted
+                        .related
+                        .iter()
+                        .any(|d| d.table == key.table && d.record == Some(id)) =>
+            {
+                Target::Record(id)
+            }
+            _ => return None,
+        };
         let portal = self.portal_by_id(row.object)?;
         if portal.occurrence != field.occurrence
             || portal.ordered
             || portal.own_order
-            || self.row_of(&portal, row.row).ok()?? != Row::Creation
+            || self.row_of(&portal, row.row).ok()?? != identity
         {
             return None;
         }
@@ -284,7 +302,7 @@ impl WorkerHost<'_> {
                 })
         });
         let object = matching.next()?;
-        matching.next().is_none().then_some(object)
+        matching.next().is_none().then_some((object, target))
     }
 
     /// The field objects inside `portal`, top to bottom and left to right:
@@ -1281,6 +1299,7 @@ impl WorkerHost<'_> {
                 let related = &mut self.s.file.window.state.uncommitted.related;
                 related.retain(|d| !removed(d));
                 related.push(RelatedDraft {
+                    inserted_original: None,
                     key: crate::scripting::DraftKey::fresh(),
                     reserved: None,
                     matched_cells: Default::default(),
@@ -1461,6 +1480,7 @@ impl WorkerHost<'_> {
                         draft.typed.remove(&cell);
                     }
                     None => related.push(RelatedDraft {
+                        inserted_original: None,
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
                         matched_cells: Default::default(),
@@ -1501,6 +1521,7 @@ impl WorkerHost<'_> {
                     .uncommitted
                     .related
                     .push(RelatedDraft {
+                        inserted_original: None,
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
                         matched_cells: Default::default(),

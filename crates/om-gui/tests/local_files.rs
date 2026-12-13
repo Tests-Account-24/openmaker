@@ -2383,6 +2383,18 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     insert.flags |= flag::SELECT_ALL;
     insert.set_field_spec(0, amount.field_spec());
     insert.set_calculation(0, amount.calculation(0).as_ref());
+    let mut second = first.clone();
+    second.value = 5;
+    second.set_calculation(0, Some(&fixture::calc("2")));
+    let mut replace = insert.clone();
+    replace.set_calculation(0, Some(&fixture::calc("9")));
+    let edit_saved = vec![
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
+        commit.clone(),
+        second,
+        replace,
+    ];
     let bodies = show(r#""list " & Substitute ( List ( Notes::Body ) ; Char ( 13 ) ; "/" )"#);
     let steps = vec![
         first.clone(),
@@ -2423,6 +2435,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     let mut root = related_tree(&[
         fixture::script(1, "Related total", steps),
         fixture::script(2, "Report on save", vec![report]),
+        fixture::script(3, "Edit saved amount", edit_saved),
     ]);
     fixture::add_field(&mut root, NOTES, AMOUNT, "Amount", 1, 2, 0, 0x8000_0000, 0);
     // Scrolling makes the creation row available after each new note.
@@ -2497,31 +2510,38 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         common::wait_for_label(&mut app, expected);
         common::click(&mut app, "OK");
     }
-    common::wait_until(&mut app, "the related total script", |app| {
-        !app.state().script_running()
-    });
-    assert!(app.state().error().is_none());
-    common::save_record(&mut app);
-    common::wait_for_label(&mut app, "0|1|20|20/10|10");
-    common::click(&mut app, "OK");
-    common::wait_until(
-        &mut app,
-        "the user save after Insert Calculated Result",
-        |app| app.state().is_settled() && !app.state().script_running() && !common::unsaved(app),
-    );
-    let rows = om_hbam::HbamFile::open(folder.file())
-        .unwrap()
-        .records(NOTES)
-        .unwrap();
-    assert_eq!(
-        rows.last()
+    let save = |app: &mut App, on_save: &str, stored: &str| {
+        common::wait_until(app, "the related total script", |app| {
+            !app.state().script_running()
+        });
+        assert!(app.state().error().is_none());
+        common::save_record(app);
+        common::wait_for_label(app, on_save);
+        common::click(app, "OK");
+        common::wait_until(app, "the user save after Insert Calculated Result", |app| {
+            app.state().is_settled() && !app.state().script_running() && !common::unsaved(app)
+        });
+        let rows = om_hbam::HbamFile::open(folder.file())
             .unwrap()
-            .text(AMOUNT)
-            .transpose()
-            .unwrap()
-            .as_deref(),
-        Some("10")
-    );
+            .records(NOTES)
+            .unwrap();
+        assert_eq!(
+            rows.last()
+                .unwrap()
+                .text(AMOUNT)
+                .transpose()
+                .unwrap()
+                .as_deref(),
+            Some(stored)
+        );
+    };
+    save(&mut app, "0|1|20|20/10|10", "10");
+
+    // Replace a saved 7 with 9. The save trigger still sees the old
+    // total, and saving from the window must store the edit.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Edit saved amount");
+    save(&mut app, "0|2|27|20/9|9", "9");
 }
 
 fn local_first_related(probe: RelatedProbe) {

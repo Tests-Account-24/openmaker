@@ -1360,14 +1360,14 @@ script moves to another field or commits directly. Revert discards it.
 
 This requires one matching field object in a portal without its own
 sort or filter. OpenMaker checks that the account can create the row
-and change both the Number and the copied key. A locked field returns
-201. An empty result is refused (3) to avoid creating a row with only
-the key. If the script ends in the field, the editor keeps the amount
+and change both the Number and the copied key. An empty result is
+refused (3) to avoid creating a row with only the key. If the layout
+does not permit editing the related field, a nonempty insert returns
+201. If the script ends in the field, the editor keeps the amount
 for the user's save. The step does not fire OnObjectEnter or
 OnObjectModify. These choices and validation as typed input are inferred.
-Select off, an already entered
-field and [a saved row in another table](https://github.com/OpenMaker-Dev/openmaker/issues/1555)
-remain unsupported (3).
+Select off and an already entered field remain unsupported for this
+step in another table (3).
 
 With no portal row selected, a [direct reference](https://github.com/OpenMaker-Dev/openmaker/issues/1530)
 to the Number also sees the first match created by Set Field before
@@ -1404,6 +1404,21 @@ clears that amount. Direct references and List see the change immediately.
 If a field save script copies Sum into a stored field before commit,
 that field can keep the previous total even after the edit is saved.
 See the [saved-row readings](re/script-runtime.md#aggregates-while-editing-a-saved-portal-row).
+
+[Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1555)
+with Select on can enter the Number on a selected saved row. The
+same portal and editor conditions apply as on the creation row. The
+field's OnObjectSave sees the inserted amount directly and the saved
+amount in Sum. OpenMaker requires the account to be able to edit every
+child record and the target field. It refuses an existing draft for
+that record or a row whose position no longer matches its identity
+(3). If the script ends in the field, the editor keeps the changed
+amount for the user to save or revert. Editing only a saved related
+row leaves the parent's RecordOpenState at 0. These restrictions,
+the open state and saving by hand are inferred. An intervening
+[dialog](https://github.com/OpenMaker-Dev/openmaker/issues/1556) can
+take focus from the editor. A user save can then store the new amount
+without running OnObjectSave.
 
 The child key must be untouched. With [Number keys or child creation off](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
 totals can still include the edit. Exact trigger timing with keyboard
