@@ -2339,23 +2339,36 @@ fn without_scans_defers_sorted_and_eager_cartesian_and_allows_small_hops() {
     );
 }
 
-/// Regression test for #1493 blocking finding 3: sets narrowed by a
-/// value-indexed `=` predicate (even with 40+ definite matches) must keep
-/// answering between script steps (`calc_data_without_scans`), including when
-/// sorted, followed by a second indexed `=` hop, or requested eagerly.
+/// Regression test for #1493 blocking findings: sets narrowed by a
+/// value-indexed `=` predicate (Number, Time, Timestamp; even with 40+
+/// definite matches) must keep answering between script steps
+/// (`calc_data_without_scans`), including when sorted, followed by a second
+/// indexed `=` hop, or requested eagerly.
 #[test]
 fn indexed_number_sets_are_answered_between_script_steps() {
     const T_NUM: u64 = 0x20;
+    const T_TIME: u64 = 0x21;
+    const T_TS: u64 = 0x22;
     const N_NUM: u64 = 0x30;
+    const N_TIME: u64 = 0x31;
+    const N_TS: u64 = 0x32;
     const SORTED_EQ: u64 = 0xd0_0130;
     const HOP1: u64 = 0xd0_0131;
     const HOP2: u64 = 0xd0_0132;
     const EAGER_EQ: u64 = 0xd0_0133;
+    const SORTED_TIME_EQ: u64 = 0xd0_0134;
+    const SORTED_TS_EQ: u64 = 0xd0_0135;
 
     let mut root = fixture::tree(&[], true);
     fixture::add_field(&mut root, TABLE, T_NUM, "SrcNum", 1, 2, 0, 0x8000_0000, 0);
+    fixture::add_field(&mut root, TABLE, T_TIME, "SrcTime", 1, 4, 0, 0x8000_0000, 0);
+    fixture::add_field(&mut root, TABLE, T_TS, "SrcTs", 1, 5, 0, 0x8000_0000, 0);
     fixture::add_field(&mut root, NOTES, N_NUM, "TgtNum", 1, 2, 0, 0x8000_0000, 0);
+    fixture::add_field(&mut root, NOTES, N_TIME, "TgtTime", 1, 4, 0, 0x8000_0000, 0);
+    fixture::add_field(&mut root, NOTES, N_TS, "TgtTs", 1, 5, 0, 0x8000_0000, 0);
     put(&mut root, TABLE, 1, T_NUM, "7");
+    put(&mut root, TABLE, 1, T_TIME, "12:00:00");
+    put(&mut root, TABLE, 1, T_TS, "1/15/2026 12:00:00");
     put(&mut root, TABLE, 2, T_NUM, "9");
     let mut rids = om_hbam::RidList::new();
     for id in 1..=100u64 {
@@ -2368,6 +2381,24 @@ fn indexed_number_sets_are_answered_between_script_steps() {
             N_NUM,
             if id <= 40 { "7" } else { "8" },
         );
+        put(
+            &mut root,
+            NOTES,
+            id,
+            N_TIME,
+            if id <= 40 { "12:00:00" } else { "13:00:00" },
+        );
+        put(
+            &mut root,
+            NOTES,
+            id,
+            N_TS,
+            if id <= 40 {
+                "1/15/2026 12:00:00"
+            } else {
+                "1/16/2026 12:00:00"
+            },
+        );
     }
     root.put(&[&uint_segment(NOTES), &[0x0d]], rids.to_node(vec![0x0d]));
 
@@ -2376,15 +2407,17 @@ fn indexed_number_sets_are_answered_between_script_steps() {
         (HOP1, "EqHop1", NOTES),
         (HOP2, "EqHop2", TABLE),
         (EAGER_EQ, "EagerEq", NOTES),
+        (SORTED_TIME_EQ, "SortedTimeEq", NOTES),
+        (SORTED_TS_EQ, "SortedTsEq", NOTES),
     ] {
         fixture::add_occurrence(&mut root, occ, name, table);
     }
-    let sort_spec = om_data::specs::SortSpec {
+    let sort_body = |occ| om_data::specs::SortSpec {
         keep_sorted: false,
         blanks_last: false,
         fields: vec![om_data::specs::SortEntry {
             field: om_data::specs::SpecField {
-                occurrence: Some(SORTED_EQ),
+                occurrence: Some(occ),
                 field: BODY,
                 repetition: 1,
             },
@@ -2400,7 +2433,7 @@ fn indexed_number_sets_are_answered_between_script_steps() {
         OCCURRENCE,
         SORTED_EQ,
         &[(0, T_NUM, N_NUM)],
-        Some(sort_spec),
+        Some(sort_body(SORTED_EQ)),
     );
     add_rel_predicates(&mut root, 51, OCCURRENCE, HOP1, &[(0, T_NUM, N_NUM)], None);
     add_rel_predicates(&mut root, 52, HOP1, HOP2, &[(0, N_NUM, T_NUM)], None);
@@ -2412,21 +2445,50 @@ fn indexed_number_sets_are_answered_between_script_steps() {
         &[(0, T_NUM, N_NUM)],
         None,
     );
+    add_rel_predicates(
+        &mut root,
+        54,
+        OCCURRENCE,
+        SORTED_TIME_EQ,
+        &[(0, T_TIME, N_TIME)],
+        Some(sort_body(SORTED_TIME_EQ)),
+    );
+    add_rel_predicates(
+        &mut root,
+        55,
+        OCCURRENCE,
+        SORTED_TS_EQ,
+        &[(0, T_TS, N_TS)],
+        Some(sort_body(SORTED_TS_EQ)),
+    );
 
     let host = Host::new("indexed-between-script-steps", vec![(FILE, root)]);
     {
         let mut warm = host.open(FILE);
-        for (table, field) in [(NOTES, N_NUM), (TABLE, T_NUM)] {
-            warm.calc_data(&[CalcNeed::Lookup {
-                table,
-                field,
-                text: "7".into(),
-            }])
-            .unwrap();
+        for occ in [SORTED_EQ, HOP2, SORTED_TIME_EQ, SORTED_TS_EQ] {
+            warm.calc_data(&[need(1, occ)]).unwrap();
         }
     }
+    let expected_sorted: Vec<u64> = (1..=40).rev().collect();
+    for (label, occ) in [
+        ("Number =", SORTED_EQ),
+        ("Time =", SORTED_TIME_EQ),
+        ("Timestamp =", SORTED_TS_EQ),
+    ] {
+        let mut fresh = host.open(FILE);
+        let sorted_need = need(1, occ);
+        let answer = fresh
+            .calc_data_without_scans(&[sorted_need], &CalcCancel::default())
+            .unwrap();
+        assert!(
+            answer.deferred.is_empty(),
+            "{label} sorted set deferred: {:?}",
+            answer.deferred
+        );
+        assert_eq!(ids(&answer, 1, occ), expected_sorted);
+    }
+
     let mut provider = host.open(FILE);
-    let sorted_need = need(1, SORTED_EQ);
     let hop2_need = need(1, HOP2);
     let eager_need = CalcNeed::Related {
         from: OCCURRENCE,
@@ -2435,7 +2497,7 @@ fn indexed_number_sets_are_answered_between_script_steps() {
     };
     let answer = provider
         .calc_data_without_scans(
-            &[sorted_need.clone(), hop2_need.clone(), eager_need.clone()],
+            &[hop2_need.clone(), eager_need.clone()],
             &CalcCancel::default(),
         )
         .unwrap();
@@ -2444,14 +2506,139 @@ fn indexed_number_sets_are_answered_between_script_steps() {
         "deferred: {:?}",
         answer.deferred
     );
-    assert_eq!(
-        ids(&answer, 1, SORTED_EQ),
-        (1..=40).rev().collect::<Vec<u64>>()
-    );
     assert_eq!(ids(&answer, 1, HOP2), [1]);
     assert!(answer.has(&eager_need));
     assert_eq!(
         answer.related[&(OCCURRENCE, 1, EAGER_EQ)].to_vec(),
         (1..=40).collect::<Vec<u64>>()
     );
+}
+
+/// Regression test for #1493 round-2 blocking finding 2: when an index hop has
+/// no usable `=` clause and produces borderline candidates (a range beside an
+/// unindexed/non-`=` predicate, or a multi-line Text source key beside a
+/// range), `calc_data_without_scans` must defer past the uncached allowance
+/// with zero target row downloads rather than downloading every candidate.
+#[test]
+fn borderline_only_range_hops_defer_between_script_steps() {
+    const N_TARGET: u64 = 300;
+    const T_NUM: u64 = 0x20;
+    const T_MULTI: u64 = 0x21;
+    const N_NUM: u64 = 0x30;
+    const RANGE_AND_TEXT_NE: u64 = 0xd0_0140;
+    const MULTI_TEXT_AND_RANGE: u64 = 0xd0_0141;
+
+    let mut root = fixture::tree(&[], true);
+    fixture::add_field(&mut root, TABLE, T_NUM, "SrcNum", 1, 2, 0, 0x8000_0000, 0);
+    fixture::add_field(
+        &mut root,
+        TABLE,
+        T_MULTI,
+        "SrcMulti",
+        1,
+        1,
+        0,
+        0x8000_0000,
+        0,
+    );
+    fixture::add_field(&mut root, NOTES, N_NUM, "TgtNum", 1, 2, 0, 0x8000_0000, 0);
+    put(&mut root, TABLE, 1, NAME, "Target");
+    put(&mut root, TABLE, 1, T_NUM, "100");
+    put(&mut root, TABLE, 1, T_MULTI, "Miss\rMatch\u{2028}Also");
+
+    let mut rids = om_hbam::RidList::new();
+    for id in 1..=N_TARGET {
+        rids.insert(id);
+        put(
+            &mut root,
+            NOTES,
+            id,
+            BODY,
+            if id == N_TARGET { "Match" } else { "Other" },
+        );
+        put(&mut root, NOTES, id, N_NUM, "1");
+    }
+    root.put(&[&uint_segment(NOTES), &[0x0d]], rids.to_node(vec![0x0d]));
+
+    for (occ, name) in [
+        (RANGE_AND_TEXT_NE, "RangeAndTextNe"),
+        (MULTI_TEXT_AND_RANGE, "MultiTextAndRange"),
+    ] {
+        fixture::add_occurrence(&mut root, occ, name, NOTES);
+    }
+    // Op 4 = `>`, op 1 = `!=`, op 0 = `=`.
+    add_rel_predicates(
+        &mut root,
+        60,
+        OCCURRENCE,
+        RANGE_AND_TEXT_NE,
+        &[(4, T_NUM, N_NUM), (1, NAME, BODY)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        61,
+        OCCURRENCE,
+        MULTI_TEXT_AND_RANGE,
+        &[(0, T_MULTI, BODY), (4, T_NUM, N_NUM)],
+        None,
+    );
+
+    let host = Host::new("borderline-defer-between-script-steps", vec![(FILE, root)]);
+    {
+        let mut warm = host.open(FILE);
+        for occ in [RANGE_AND_TEXT_NE, MULTI_TEXT_AND_RANGE] {
+            warm.calc_data(&[need(1, occ)]).unwrap();
+        }
+    }
+
+    let note_rows = || -> usize {
+        host.captures
+            .row_downloads()
+            .iter()
+            .filter(|(_, table, _)| *table == NOTES)
+            .map(|(_, _, n)| n)
+            .sum()
+    };
+
+    for (label, occ) in [
+        ("range + text !=", RANGE_AND_TEXT_NE),
+        ("multiline text = + range", MULTI_TEXT_AND_RANGE),
+    ] {
+        for req in [
+            need(1, occ),
+            CalcNeed::RelatedFirst {
+                from: OCCURRENCE,
+                record: 1,
+                to: occ,
+            },
+        ] {
+            let mut fresh = host.open(FILE);
+            let before = note_rows();
+            let answer = fresh
+                .calc_data_without_scans(std::slice::from_ref(&req), &CalcCancel::default())
+                .unwrap();
+            let downloaded = note_rows() - before;
+            assert_eq!(
+                answer.deferred.as_slice(),
+                std::slice::from_ref(&req),
+                "{label} ({req:?}) should defer between script steps"
+            );
+            assert_eq!(
+                downloaded, 0,
+                "{label} ({req:?}) downloaded {downloaded} Notes rows while deferred"
+            );
+        }
+    }
+
+    // Outside a script (`calc_data`), both still answer accurately.
+    let mut provider = host.open(FILE);
+    let full = provider
+        .calc_data(&[need(1, RANGE_AND_TEXT_NE), need(1, MULTI_TEXT_AND_RANGE)])
+        .unwrap();
+    assert_eq!(
+        ids(&full, 1, RANGE_AND_TEXT_NE),
+        (1..=N_TARGET).collect::<Vec<u64>>()
+    );
+    assert_eq!(ids(&full, 1, MULTI_TEXT_AND_RANGE), [N_TARGET]);
 }

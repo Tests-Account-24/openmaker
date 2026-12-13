@@ -360,10 +360,16 @@ fn resolve_related<S: CalcSource + RecordOrder + ?Sized>(
                     source.prefetch_records(plan.from_table.id, &current);
                 }
                 let mut combined = BTreeSet::new();
+                let mut narrowed_by_eq = true;
                 let mut fell_back = false;
                 for &src in &current {
                     match indexed_hop_with_plan(source, schema, hop, &plan, src, cx)? {
-                        Some(ids) => combined.extend(ids.iter().copied()),
+                        Some(matched) => {
+                            if !matched.ids.is_empty() {
+                                narrowed_by_eq &= matched.narrowed_by_eq;
+                            }
+                            combined.extend(matched.ids.iter().copied());
+                        }
                         None => {
                             fell_back = true;
                             break;
@@ -376,7 +382,7 @@ fn resolve_related<S: CalcSource + RecordOrder + ?Sized>(
                         true,
                     )
                 } else {
-                    (combined.into_iter().collect(), plan.eq_index.is_none())
+                    (combined.into_iter().collect(), !narrowed_by_eq)
                 }
             } else {
                 (
@@ -452,10 +458,16 @@ fn resolve_related_first<S: CalcSource + RecordOrder + ?Sized>(
                     source.prefetch_records(plan.from_table.id, &current);
                 }
                 let mut combined = BTreeSet::new();
+                let mut narrowed_by_eq = true;
                 let mut fell_back = false;
                 for &src in &current {
                     match indexed_hop_with_plan(source, schema, hop, &plan, src, cx)? {
-                        Some(ids) => combined.extend(ids.iter().copied()),
+                        Some(matched) => {
+                            if !matched.ids.is_empty() {
+                                narrowed_by_eq &= matched.narrowed_by_eq;
+                            }
+                            combined.extend(matched.ids.iter().copied());
+                        }
                         None => {
                             fell_back = true;
                             break;
@@ -468,7 +480,7 @@ fn resolve_related_first<S: CalcSource + RecordOrder + ?Sized>(
                         true,
                     )
                 } else {
-                    (combined.into_iter().collect(), plan.eq_index.is_none())
+                    (combined.into_iter().collect(), !narrowed_by_eq)
                 }
             } else {
                 (
@@ -518,7 +530,7 @@ fn resolve_related_first<S: CalcSource + RecordOrder + ?Sized>(
         let mut fell_back = false;
         for &src in &current {
             match indexed_hop_with_plan(source, schema, last, &plan, src, cx)? {
-                Some(ids) => combined.extend(ids.iter().copied()),
+                Some(matched) => combined.extend(matched.ids.iter().copied()),
                 None => {
                     fell_back = true;
                     break;
@@ -567,11 +579,11 @@ fn indexed_related<S: CalcSource + RecordOrder + ?Sized>(
                 related.iter().copied(),
             )?;
             for &record in &related {
-                let Some(records) = indexed_hop_with_plan(source, schema, hop, &plan, record, cx)?
+                let Some(matched) = indexed_hop_with_plan(source, schema, hop, &plan, record, cx)?
                 else {
                     return Ok(None);
                 };
-                next.extend(records.iter().copied());
+                next.extend(matched.ids.iter().copied());
             }
         }
         if next.is_empty() {
@@ -1101,6 +1113,15 @@ fn relates(
         })
 }
 
+/// Candidates returned by one value-index hop query.
+struct HopCandidates {
+    definite: om_hbam::RidList,
+    borderline: om_hbam::RidList,
+    /// Whether at least one usable `=` clause (any value-indexed type:
+    /// `Text`, `Number`, `Date`, `Time` or `Timestamp`) narrowed this query.
+    narrowed_by_eq: bool,
+}
+
 /// Query `(definite, borderline)` record IDs for one source record's `keys`
 /// on `plan`, returning `Ok(None)` when the hop must fall back to scanning.
 fn query_hop_candidates<S: CalcSource + RecordOrder + ?Sized>(
@@ -1108,7 +1129,7 @@ fn query_hop_candidates<S: CalcSource + RecordOrder + ?Sized>(
     plan: &HopPlan<'_>,
     keys: &[Vec<Value>],
     target: &Ctx,
-) -> Result<Option<(om_hbam::RidList, om_hbam::RidList)>, CalcError> {
+) -> Result<Option<HopCandidates>, CalcError> {
     // Each source value emits up to 4 finders (~2 instructions each); cap
     // source values upfront so a field with thousands of repetitions bails
     // before allocating clause vectors or op86 programs.
@@ -1139,6 +1160,7 @@ fn query_hop_candidates<S: CalcSource + RecordOrder + ?Sized>(
         return Ok(None);
     }
     let all_exact = usable.len() == plan.fields.len();
+    let narrowed_by_eq = usable.iter().any(|&i| plan.fields[i].0 == CompareOp::Eq);
 
     // Single `Text =` predicate has no definite set and already benefits from
     // `CalcSource::lookup`'s cross-call cache (`CalcData::lookups`).
@@ -1163,7 +1185,11 @@ fn query_hop_candidates<S: CalcSource + RecordOrder + ?Sized>(
                 candidates.insert(id);
             }
         }
-        return Ok(Some((om_hbam::RidList::new(), candidates)));
+        return Ok(Some(HopCandidates {
+            definite: om_hbam::RidList::new(),
+            borderline: candidates,
+            narrowed_by_eq: true,
+        }));
     }
 
     let build_clauses = |wire: u64| -> Option<Vec<RelatedClause>> {
@@ -1176,7 +1202,11 @@ fn query_hop_candidates<S: CalcSource + RecordOrder + ?Sized>(
             .collect()
     };
     match source.query_related_index(to_table, &checks, wire0_clauses, &build_clauses, all_exact)? {
-        IndexAnswer::Found(definite, borderline) => Ok(Some((definite, borderline))),
+        IndexAnswer::Found(definite, borderline) => Ok(Some(HopCandidates {
+            definite,
+            borderline,
+            narrowed_by_eq,
+        })),
         IndexAnswer::Unavailable => Ok(None),
         IndexAnswer::Unsupported => {
             // Legacy mock path: single `=` predicate via `CalcSource::lookup`.
@@ -1200,15 +1230,27 @@ fn query_hop_candidates<S: CalcSource + RecordOrder + ?Sized>(
                     candidates.insert(id);
                 }
             }
-            Ok(Some((om_hbam::RidList::new(), candidates)))
+            Ok(Some(HopCandidates {
+                definite: om_hbam::RidList::new(),
+                borderline: candidates,
+                narrowed_by_eq: true,
+            }))
         }
     }
 }
 
+/// One indexed hop's verified record IDs and whether a usable `=` clause
+/// narrowed the query.
+struct HopMatch {
+    ids: Arc<[u64]>,
+    narrowed_by_eq: bool,
+}
+
 /// The records one hop relates to `record` of its `from` occurrence, in
-/// creation order, or `None` when the index cannot answer it. Uses a single
-/// checked multi-clause query when supported (returning `definite` records
-/// without downloading their rows and verifying only `borderline` candidates),
+/// creation order, plus whether a usable value-indexed `=` clause narrowed
+/// the hop, or `None` when the index cannot answer it. Uses a single checked
+/// multi-clause query when supported (returning `definite` records without
+/// downloading their rows and verifying only `borderline` candidates),
 /// falling back to [`CalcSource::lookup`] only on mock sources that do not
 /// implement [`RecordOrder::query_related_index`].
 fn indexed_hop_with_plan<S: CalcSource + RecordOrder + ?Sized>(
@@ -1218,7 +1260,7 @@ fn indexed_hop_with_plan<S: CalcSource + RecordOrder + ?Sized>(
     plan: &HopPlan<'_>,
     record: u64,
     cx: &Ctx,
-) -> Result<Option<Arc<[u64]>>, CalcError> {
+) -> Result<Option<HopMatch>, CalcError> {
     let target = Ctx {
         locale: plan.target,
         ..*cx
@@ -1227,18 +1269,36 @@ fn indexed_hop_with_plan<S: CalcSource + RecordOrder + ?Sized>(
     // An empty match field relates no records, including empty global
     // values and empty repetitions (file-metadata.md 4.3).
     if keys.iter().any(Vec::is_empty) {
-        return Ok(Some(Arc::from([])));
+        return Ok(Some(HopMatch {
+            ids: Arc::from([]),
+            narrowed_by_eq: true,
+        }));
     }
     let to_table = plan.to_table.id;
-    let Some((definite, borderline)) = query_hop_candidates(source, plan, &keys, &target)? else {
+    let Some(HopCandidates {
+        definite,
+        borderline,
+        narrowed_by_eq,
+    }) = query_hop_candidates(source, plan, &keys, &target)?
+    else {
         return Ok(None);
     };
     if definite.is_empty() && borderline.is_empty() {
-        return Ok(Some(Arc::from([])));
+        return Ok(Some(HopMatch {
+            ids: Arc::from([]),
+            narrowed_by_eq,
+        }));
     }
     let mut verified: BTreeSet<u64> = definite.iter().collect();
     if !borderline.is_empty() {
         let to_read: Vec<u64> = borderline.iter().collect();
+        // When no usable `=` clause narrowed this hop (for example a range
+        // paired with an unindexed predicate or a multi-line Text source key),
+        // `borderline` can span the whole table; defer past the uncached
+        // allowance during `calc_data_without_scans` just as a scan would.
+        if !narrowed_by_eq {
+            om_data::host::may_read_hop_records(source, to_table, to_read.iter().copied())?;
+        }
         source.prefetch(to_table, &to_read)?;
         let right_globals = plan
             .fields
@@ -1255,9 +1315,15 @@ fn indexed_hop_with_plan<S: CalcSource + RecordOrder + ?Sized>(
         }
     }
     if verified.is_empty() {
-        return Ok(Some(Arc::from([])));
+        return Ok(Some(HopMatch {
+            ids: Arc::from([]),
+            narrowed_by_eq,
+        }));
     }
-    Ok(Some(creation_order(source, to_table, &verified)?.into()))
+    Ok(Some(HopMatch {
+        ids: creation_order(source, to_table, &verified)?.into(),
+        narrowed_by_eq,
+    }))
 }
 
 /// Bounded first-match indexed hop: returns `Ok(Some(first_id))` when the
@@ -1286,7 +1352,12 @@ fn indexed_hop_first<S: CalcSource + RecordOrder + ?Sized>(
         return Ok(Some(None));
     }
     let to_table = plan.to_table.id;
-    let Some((definite, borderline)) = query_hop_candidates(source, plan, &keys, &target)? else {
+    let Some(HopCandidates {
+        definite,
+        borderline,
+        narrowed_by_eq,
+    }) = query_hop_candidates(source, plan, &keys, &target)?
+    else {
         return Ok(None);
     };
     if definite.is_empty() && borderline.is_empty() {
@@ -1334,6 +1405,12 @@ fn indexed_hop_first<S: CalcSource + RecordOrder + ?Sized>(
         }
     };
     if !to_check.is_empty() {
+        // Without a usable `=` clause, checking borderline candidates until a
+        // match appears can walk the whole table when nothing matches; defer
+        // past the uncached allowance during `calc_data_without_scans`.
+        if !narrowed_by_eq {
+            om_data::host::may_read_hop_records(source, to_table, to_check.iter().copied())?;
+        }
         let right_globals = plan
             .fields
             .iter()
