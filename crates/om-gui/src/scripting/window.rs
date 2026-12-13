@@ -243,6 +243,7 @@ pub(crate) struct NewRecord {
 /// What [`Window::commit`] writes with, as its caller gave it.
 struct CommitWrite<'a> {
     cell_of: &'a dyn Fn(&str) -> Option<u64>,
+    locals: Option<om_data::rules::WriteFileVariables>,
     skip_validation: bool,
     privilege_set: Option<String>,
     record_numbers: &'a BTreeMap<usize, RecordNumber>,
@@ -790,7 +791,7 @@ impl Window {
         &mut self,
         provider: &mut dyn DataProvider,
         cell_of: &dyn Fn(&str) -> Option<u64>,
-        skip_validation: bool,
+        (skip_validation, locals): (bool, Option<om_data::rules::WriteFileVariables>),
         privilege_set: Option<String>,
         record_numbers: &BTreeMap<usize, RecordNumber>,
         transaction: Option<&mut Staged>,
@@ -811,6 +812,7 @@ impl Window {
         let entered = self.state.uncommitted.session && provider.enter_record_session();
         let write = CommitWrite {
             cell_of,
+            locals,
             skip_validation,
             privilege_set,
             record_numbers,
@@ -909,6 +911,7 @@ impl Window {
     ) -> Result<Vec<Committed>, DataError> {
         let CommitWrite {
             cell_of,
+            locals,
             skip_validation,
             privilege_set,
             record_numbers,
@@ -958,22 +961,26 @@ impl Window {
                 .and_then(|draft| draft.version.map(|version| (draft.table, version)))
                 .filter(|(table, version)| provider.retain_related_record(*table, id, *version));
             let single_field_step = open.single_script_field(&cells, &typed);
-            let result = provider.write_record(&ScriptWrite {
-                layout,
-                table: None,
-                record: Some(id),
-                fields: self.state.drafts.clone(),
-                cells,
-                typed,
-                skip_validation,
-                privilege_set: privilege_set.clone(),
-                // A new record keeps the place it was made at: what its
-                // auto-entered Get ( RecordNumber ) was given then (#526).
-                record_number: open.new.then_some(open.record_number).flatten(),
-                prepared: None,
-                single_field_step,
-                assignments: open.assignments.clone(),
-            });
+            let result = provider.write_record_in_scope(
+                &ScriptWrite {
+                    layout,
+                    table: None,
+                    record: Some(id),
+                    fields: self.state.drafts.clone(),
+                    cells,
+                    typed,
+                    skip_validation,
+                    privilege_set: privilege_set.clone(),
+                    // A new record keeps the place it was made at: what its
+                    // auto-entered Get ( RecordNumber ) was given then (#526).
+                    record_number: open.new.then_some(open.record_number).flatten(),
+                    prepared: None,
+                    single_field_step,
+                    assignments: open.assignments.clone(),
+                },
+                RecordCreation::Other,
+                locals.filter(|_| !open.new && transaction.is_none()),
+            );
             if let Some((table, _)) = pinned {
                 provider.release_related_record(table, id);
             }
@@ -1119,7 +1126,12 @@ impl Window {
         skip_validation: bool,
     ) -> Result<(), DataError> {
         Self::require_session(provider)?;
-        provider.commit_record_session(skip_validation)?;
+        let current = self
+            .table
+            .zip(self.state.record.and_then(|id| u64::try_from(id).ok()));
+        if let Some(version) = provider.commit_record_session_for(skip_validation, current)? {
+            self.state.record_version = Some(version);
+        }
         self.state.uncommitted.session = false;
         Ok(())
     }

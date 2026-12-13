@@ -76,6 +76,19 @@ fn hide_conditions_tell_filemakers_results_from_what_the_window_lacks() {
         assert_eq!(visibility(&eval, &related, 2), None);
         assert!(eval.report_hidden(&error, 1, page).unwrap());
         assert_eq!(eval.report_hidden(&set, 1, page).unwrap_err().code, 3);
+        // The first related record is Cedar. A printed portal also
+        // evaluates the condition on each later row, in display order.
+        for (record, number, hidden) in [(30, 1, false), (10, 2, true), (20, 3, false)] {
+            let row = crate::report::ContentContext {
+                portal: Some(crate::report::PortalRowContext {
+                    occurrence: ROW_OCCURRENCE,
+                    record,
+                    number,
+                }),
+                ..page
+            };
+            assert_eq!(eval.report_hidden(&related, 1, row).unwrap(), hidden);
+        }
         assert_eq!(eval.report_hidden(&related, 2, page).unwrap_err().code, -1);
     }
     for (set_name, expected) in [
