@@ -80,17 +80,18 @@
 //! Each reply is the operation's whole outcome (reply and notices), or the
 //! panic it ended with. The server's log lines at info and above are
 //! folded into the seed's digest in order, the paths of this process's
-//! files taken out: what is logged, and when, is compared too. After each step the state is folded into the
-//! seed's digest: the tree (every node in key order with its depth, key,
-//! kind and value), the verified-index marks, the kept counts, the bases of
-//! stored calculations, whether the tree counts as changed since its save,
-//! why the file is read-only and whether it takes no more changes, and the
-//! file on disk. The line of a seed holds the digests of its replies,
-//! states and log lines, and its marks and read-only cause at the end.
-//! Then a reach line for each branch of the work, by the log line or reply
-//! that marks it, and each aimed step: how many seeds reached it, so that a
-//! branch no seed reached shows. The last line is the digest of the seeds'
-//! lines.
+//! files taken out: what is logged, and when, is compared too. After each
+//! step the state is folded into the seed's digest: the tree (every node
+//! in key order with its depth, key, kind and value), the verified-index
+//! marks, the kept counts, the bases of stored calculations, whether the
+//! tree counts as changed since its save, why the file is read-only and
+//! whether it takes no more changes, the file on disk, and how many bytes
+//! the seeded environment has drawn. The line of a seed holds the digests
+//! of its replies, states and log lines, and its marks and read-only cause
+//! at the end. Then a reach line for each branch of the work, by the log
+//! line or reply that marks it, and each aimed step: how many seeds
+//! reached it, so that a branch no seed reached shows. The last line is
+//! the digest of the seeds' lines.
 
 use om_formula::NameTable;
 
@@ -1187,7 +1188,10 @@ fn field_work_oracle() {
     };
     for seed in first..first + seeds {
         let mut draws = Draws64::new(seed ^ 0xf1e1_d000);
-        let engine = engine();
+        // The seeded environment, its counter shared, so that how much each
+        // step drew is part of the digest.
+        let drawn = Arc::new(AtomicU64::new(0));
+        let engine = FileEngine::new(Box::new(Rewound(Arc::clone(&drawn))));
         if check {
             engine.check_writes();
         }
@@ -1398,6 +1402,7 @@ fn field_work_oracle() {
                 replies.update(reply.as_bytes());
             }
             fold_state(&mut states, &file, &disk);
+            states.update(&drawn.load(Ordering::Relaxed).to_be_bytes());
             fold_logs(&mut logs, logged, &disk, &mut reached);
         }
         let store = file.read_store();
