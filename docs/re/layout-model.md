@@ -2632,6 +2632,21 @@ line. Different paragraph spacing and merge-variable styling were not
 measured.
 [Native comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1030)
 
+[O, FileMaker Pro 26.1.1 on macOS, local PDF exports] A right-aligned
+510 by 17 pt label in a trailing grand summary had two character runs.
+The literal set Arial at 11 pt. The following merge field had no overrides.
+The object specified 12 pt and no font family. In five PDFs that included
+the label, the PDF text matrices placed ArialMT and Helvetica on the same
+baseline, 10 pt below the inset top. Their starts were 407.657715 and
+477.970703 pt from the inset left, including when the summary moved to
+page two. The literal's advance was 70.312988 pt and the value's was
+30.029297 pt using the installed fonts. Together they end at the right
+inset, 508 pt across the text box. [PDF comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1393).
+
+[I] The first run's rounded ascent sets the baseline. The value inherits
+the object's size and uses Helvetica when the family is absent. [U] Other
+sizes, empty or wrapped values, additional runs and native Preview.
+
 ## 9. Rendering stack
 
 ### 9.1 View system

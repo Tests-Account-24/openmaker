@@ -5304,10 +5304,10 @@ fn report_calculations_read_the_running_scripts_variables() {
 /// Browse colors them: a line keeps its baseline and wrapping and changes
 /// color where its runs do, each part from where the previous one ends
 /// (#106). Stored styles compare every byte but the color's, so an explicit
-/// size 0 differs from an unset size. Runs that are not their text's
-/// partition, runs in several sizes, and a value other than the text the
-/// runs are stored for refuse with 3. A single merge field prints in the
-/// opening run’s style.
+/// size 0 differs from an unset size. A single merge field prints in the
+/// opening run's style. A caption and a following unstyled merge field
+/// can use different sizes on the same baseline. Incomplete partitions,
+/// other mixed sizes and multicolor merged values still refuse output.
 #[test]
 fn character_runs_print_in_their_own_colors() {
     use om_layout::{CharacterStyle, StyledRun};
@@ -5461,6 +5461,85 @@ fn character_runs_print_in_their_own_colors() {
         style: closing,
     });
     assert_eq!(render(&merged, "Ada").unwrap(), uniform);
+    // Two measured runs on a shared baseline. Use a synthetic caption
+    // with the same advance and a field name shorter than its stored token.
+    let source = "Daily Balance:<<\u{1}\u{2}\u{10}0003D00002028123>>";
+    let mut total = label(1, source, rect(12.0, 10.0, 510.0, 17.0), 12.0, false);
+    total.resolve_merge_fields(&["Due".to_owned()]);
+    let local = total.style.as_mut().unwrap().local_styles.as_mut().unwrap();
+    local.components[0].properties.push(Property {
+        id: 74,
+        int: Some(3),
+        ..Default::default()
+    });
+    let rich = total.rich_text.as_mut().unwrap();
+    rich.paragraph_runs.clear();
+    rich.character_runs = vec![
+        StyledRun {
+            range: 0..14,
+            style: CharacterStyle {
+                font_id: Some(1),
+                font_family: Some("arial,sans-serif".to_owned()),
+                font_size: Some(11.0),
+                raw: vec![0, 3, 0, 1, 0, 0, 0, 11, 0, 0, 0, 255, 0],
+                ..Default::default()
+            },
+        },
+        StyledRun {
+            range: 14..source.len(),
+            style: CharacterStyle {
+                raw: vec![0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 255, 0],
+                ..Default::default()
+            },
+        },
+    ];
+    let mut summary = layout.clone();
+    summary.objects.objects[0] = total;
+    let pdf = render(&summary, "Daily Balance:$0.00").unwrap();
+    let page = pdf.split("endstream").next().unwrap();
+    assert!(page.contains("/F3 11 Tf") && page.contains("/F3 12 Tf"));
+    let starts: Vec<_> = page
+        .lines()
+        .filter(|s| s.ends_with(" Tm"))
+        .map(|s| {
+            let mut numbers = s.split_whitespace().skip(4);
+            let x: f64 = numbers.next().unwrap().parse().unwrap();
+            let y: f64 = numbers.next().unwrap().parse().unwrap();
+            (x, y)
+        })
+        .collect();
+    assert_eq!(starts.len(), 2);
+    assert!((starts[1].0 - starts[0].0 - 70.312988).abs() < 0.001);
+    let paper = om_layout::pagination::PageSize::for_layout(&summary).unwrap();
+    let right = paper.margins.left + 12.0 + 510.0 - 1.0;
+    assert!((right - starts[1].0 - 30.029297).abs() < 0.001);
+    assert_eq!(starts[1].1, starts[0].1);
+    assert!((paper.height - starts[0].1 - paper.margins.top - 21.0).abs() < 0.001);
+    let empty = render(&summary, "Daily Balance:").unwrap();
+    assert_eq!(
+        empty
+            .split("endstream")
+            .next()
+            .unwrap()
+            .matches(" Tj")
+            .count(),
+        1
+    );
+    assert_eq!(render(&summary, "Daily Balance:1\n2").unwrap_err().0, 3);
+    // A style on the field itself puts the pair outside the measured case.
+    let mut styled = summary.clone();
+    runs(&mut styled)[1].style = stored(4, [255, 0, 0]);
+    assert_eq!(render(&styled, "Daily Balance:$0.00").unwrap_err().0, 3);
+    // A much smaller caption would push the value's ink above the box.
+    let mut small = summary.clone();
+    let rich = small.objects.objects[0].rich_text.as_mut().unwrap();
+    rich.character_runs[0].style.font_size = Some(6.0);
+    rich.character_runs[0].style.raw[7] = 6;
+    assert_eq!(render(&small, "Daily Balance:$0.00").unwrap_err().0, 3);
+    // Each run fits separately but their combined advance exceeds the box.
+    summary.objects.objects[0].bounds = Some(rect(12.0, 10.0, 100.0, 17.0));
+    assert_eq!(render(&summary, "Daily Balance:$0.00").unwrap_err().0, 3);
+
     // An explicit size of 0 is not an unset size, nor are two sizes one.
     let mixed = (3, "Mixed character styles are unsupported".to_owned());
     let mut sized = layout.clone();

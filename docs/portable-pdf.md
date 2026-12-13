@@ -262,6 +262,26 @@ FileMaker Pro's Browse color choice was observed
 ([layout-model.md 8.2](re/layout-model.md#82-styled-merge-values)).
 Extending it to weight, size and printed output is inferred.
 
+**A caption followed by one merge field.** Preview, PDF and Print can
+place two different sizes on one baseline in a fixed, top-aligned,
+right-aligned text object. The first character run sets only font and
+size on a literal caption. The second covers exactly one stored field
+reference without overrides. Its value uses the object's font and size,
+with Helvetica as the fallback family when none is set. The caption
+ends where the value starts. An empty value leaves only the caption,
+with normal label clipping. Otherwise both runs share the text box
+clip. The pair must fit on one line, and the value's ink must fit
+vertically on the caption's baseline.
+Conditional formatting, case transforms, symbols in the caption and
+other mixtures of fonts, sizes or faces outside the cases above still
+refuse output. The usual part boundary check still applies.
+
+[FileMaker Pro's PDF](re/layout-model.md#82-styled-merge-values) showed
+an 11 pt Arial caption and a 12 pt Helvetica value in a trailing grand
+summary. Using the caption's rounded ascent for the baseline, substituting
+the bundled fonts and applying the rule to other sizes, empty values,
+Preview and physical printing are inferred.
+
 A text object's, button's or field's underlined (face `0x0400`) and
 struck-through (`0x0001`) runs, the faces their
 mask sets, print a stroke under or through each line, each part in its color,
@@ -622,8 +642,12 @@ file in the PDF:
   Other weights than 1 and 2, style overrides, Preview and physical
   printing are inferred. [Other stretch values and families](https://github.com/OpenMaker-Dev/openmaker/issues/1395)
   retain their ordinary width, as does [Browse and Layout text](https://github.com/OpenMaker-Dev/openmaker/issues/1396).
-- Other upright text, including text with no stored family (24 starter objects),
-  prints in **Inter**, Regular or SemiBold, as before.
+- A merge value after a styled caption uses Helvetica when the object
+  supplies no family. The same Liberation Sans substitute applies.
+- Other upright text prints in **Inter**, Regular or SemiBold. This includes
+  text with no resolved family outside the caption case. The starters
+  have 24 objects with no stored family. FileMaker's general default
+  remains [unmeasured](https://github.com/OpenMaker-Dev/openmaker/issues/1399).
 
 Bold is weight 2, or 600 and up. Italic is a font-style of italic or oblique
 (property 67, 2 or 3), or a character run's italic face (`0x0200` under mask
@@ -646,11 +670,11 @@ with error 3. There is no italic Inter fallback.
 
 A line whose glyph outlines extend beyond the text box, as an italic
 overhang can even when the advances fit, is cut at the sides. For a label,
-the box is its frame less the 1-point inset (layout-model.md 6.5). Only a
-line that overflows the box is also cut at its top and bottom, so an accent
-above the box is not cut for a bearing at its side. Liberation
-Sans stands in for Helvetica as well, though Helvetica's widths differ from
-Arial's; that is inferred adequate, not measured. Browse is unchanged: it uses
+the box is its frame less the 1-point inset (layout-model.md 6.5).
+Except for the two-run caption above, only a line that overflows the box
+is also cut at its top and bottom, so an accent above the box is not cut
+for a bearing at its side. Liberation Sans matched the measured Helvetica
+value's advance. Other strings may differ. Browse is unchanged: it uses
 the system Arial where macOS ships it and Inter elsewhere. Preview draws the
 same bundled faces the PDF embeds.
 
