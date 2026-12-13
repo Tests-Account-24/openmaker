@@ -420,6 +420,8 @@ fn o1_session_window_and_machine() {
     let schema = schema();
     let source = source(&schema);
     let eval = |e: &str| eval_in(&schema, &source, &session(), &on_record(), e);
+    let clock = eval("GetAsText ( Get ( CurrentTime ) )");
+    assert!(clock.ends_with(" AM") || clock.ends_with(" PM"), "{clock}");
     let nic = eval("Get ( SystemNICAddress )");
     assert!(nic
         .split('\r')
