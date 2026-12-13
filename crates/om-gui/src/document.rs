@@ -35,6 +35,7 @@ mod options;
 mod popup;
 pub(crate) mod portals;
 mod rich_text;
+pub(crate) use rich_text::substitute;
 mod scaled_text;
 pub(crate) mod scroll;
 mod slide;

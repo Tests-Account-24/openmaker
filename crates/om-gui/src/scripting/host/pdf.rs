@@ -363,7 +363,7 @@ impl WorkerHost<'_> {
         schema: &om_data::host::CalcSchema,
         object: &LayoutObject,
         context: report::ContentContext,
-    ) -> Result<String, ReportError> {
+    ) -> Result<report::ReportText, ReportError> {
         let record = self.report_at(found, selected, context);
         let (text, _) = self.pdf_text(object, occurrence, record, context, schema)?;
         Ok(text)
@@ -388,7 +388,7 @@ impl WorkerHost<'_> {
         let record = self.report_at(found, selected, context);
         let (text, own) = self.pdf_text(object, occurrence, record, context, schema)?;
         let context = report::in_row(Context::record(occurrence, record), context.portal)
-            .with_self(own.unwrap_or_else(|| Value::text(text)));
+            .with_self(own.unwrap_or_else(|| Value::text(text.value)));
         // `LayoutObjectUUID` is the object's, as in Browse.
         self.report_object = (object.uuid.as_ref()).map(om_data::host::layout_objects::uuid_text);
         let held = om_data::host::layout::conditions(self, object, &context);
@@ -644,7 +644,7 @@ impl WorkerHost<'_> {
         record: u64,
         context: report::ContentContext,
         schema: &om_data::host::CalcSchema,
-    ) -> Result<(String, Option<Value>), ReportError> {
+    ) -> Result<(report::ReportText, Option<Value>), ReportError> {
         let mut own = None;
         let (group, row) = (context.group, context.portal);
         let text = report::object_text(object, origin, schema, |piece| {
@@ -692,6 +692,15 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
         object: &LayoutObject,
         context: report::ContentContext,
     ) -> Result<String, ReportError> {
+        self.text_with_fields(object, context)
+            .map(|text| text.value)
+    }
+
+    fn text_with_fields(
+        &mut self,
+        object: &LayoutObject,
+        context: report::ContentContext,
+    ) -> Result<report::ReportText, ReportError> {
         self.host.report_content(
             self.found,
             self.selected,

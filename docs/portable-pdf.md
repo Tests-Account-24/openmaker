@@ -160,7 +160,7 @@ the portals [Portals](#portals) lists, dynamic pictures, the button icons
 label calculations, the hide conditions outside the scope of
 [Hide object when](#hide-object-when), the conditional formatting
 [Conditional formatting](#conditional-formatting) lists, the layout symbols and merge
-variables listed above, mixed rich text other than runs that differ only in color,
+variables listed above, mixed rich text outside the cases below,
 unsupported character faces in the runs described below, italic text in a
 family other than Arial or Helvetica,
 colors outside 0-1, unsupported glyphs/shaping, text overflow in anything but a
@@ -177,17 +177,28 @@ rather than colored at the wrong characters
 runs that are not their text's partition in order on character boundaries (the
 layout decoder always gives one), a field's layout runs (its record value
 carries its own styles), and a merged or calculated value, a `{{PageNumber}}` or
-a case transform in several colors. Runs in several fonts, sizes or faces, and
-several paragraph styles, are refused.
+a case transform in several colors.
 
-When a text object consists of one merge field, its whole replacement
-takes the opening delimiter's character style. This follows FileMaker
-Pro's observed Browse color choice (layout-model.md 8.2). Extending
-that choice to point size and other character attributes and to printed
-output is inferred. Runs on the rest of the reference do not style any
-visible text. Mixed paragraph styles still refuse, as do mixed fonts,
-sizes, faces or colors across multiple references or surrounding
-literal text.
+A text object can change between regular and bold at paragraph breaks.
+Each weight can use one font ID in the same family. Font IDs must
+stay the same within a displayed paragraph. Size, color,
+other faces and paragraph style must stay the same. A run without a bold
+override inherits the object's weight. A conditional weight overrides all
+runs. Preview, Print and PDF measure and wrap each paragraph in its own
+face. A change within a displayed paragraph or a case transform with
+mixed weights returns error 3.
+
+A merge field takes the opening delimiter's character style. For a
+single field filling the object this also allows different sizes or
+colors inside the reference. For several fields or surrounding literal
+text, the renderer uses the byte ranges recorded during substitution
+to place the weight changes. Empty and multiline values keep the next
+run on its own text. Missing ranges or changed literal text refuse
+mixed weights. The scorecard measures with empty values, so it can miss
+an inline weight change that appears only when a field has a value.
+FileMaker Pro's Browse color choice was observed
+([layout-model.md 8.2](re/layout-model.md#82-styled-merge-values)).
+Extending it to weight, size and printed output is inferred.
 
 A text object's, button's or field's underlined (face `0x0400`) and
 struck-through (`0x0001`) runs, the faces their
