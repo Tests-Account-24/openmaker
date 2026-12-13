@@ -946,7 +946,7 @@ one millisecond apart, so different field evaluations can take different
 samples. These checks did not change an input the calculation reads.
 [Native Browse check](https://github.com/OpenMaker-Dev/openmaker/issues/1055).
 
-**Timestamp destination.** [O] In a disposable local file made with
+**Timestamp destination** ([#1055](https://github.com/OpenMaker-Dev/openmaker/issues/1055)). [O] In a disposable local file made with
 OpenMaker's schema writer, FileMaker Pro 26.1.1 on macOS auto-entered a
 creation Timestamp (option 1, variable 2). A second Timestamp field
 (option 8, no validation) had
@@ -981,11 +981,30 @@ returned `9:41:43 AM` and `GetAsNumber` returned 34903. After three
 more native creations the three time strings written by OpenMaker
 were intact.
 
+[O] In a fourth disposable file a script created eight records with
+three replacing auto-entries reading the stamp as text, as a number and
+as text after `GetAsTimestamp` ([#1448](https://github.com/OpenMaker-Dev/openmaker/issues/1448)).
+On all eight, the initial text was the time alone and the explicit
+conversion included 1/1/0001. The script read the values before and
+after Set Field and after Commit Records. The closed cells agreed.
+
+| Set Field before the first commit | Stamp and dependent text after commit | Number | After GetAsTimestamp |
+|---|---|---|---|
+| Change unrelated text | 7:46:58 AM | 28018 | 1/1/0001 7:46:58 AM |
+| Clear SourceTime | 7:47:04 AM | 28024 | 1/1/0001 7:47:04 AM |
+| Set stamp to 9:41:43 AM, 09:41:43 or 1/1/0001 9:41:43 AM | 1/1/0001 9:41:43 AM | 34903 | 1/1/0001 9:41:43 AM |
+| Set stamp to 12:00 AM or 12:00:00 PM | 1/1/0001 12:00 AM or 1/1/0001 12:00 PM | 0 or 43200 | Same as stamp |
+| Set stamp to 12/13/2026 9:41:43 AM | 12/13/2026 9:41:43 AM | 63932751703 | Same as stamp |
+
+[O] Clearing SourceTime left it empty on disk and kept the stamp and
+all three dependent values from New Record. `GetAsDate` of each initial
+stamp returned 1/1/0001.
+
 [I] The Timestamp destination treats the number as seconds. At current
 UTC millisecond magnitudes the date is out of range and the time alone
 survives, with seconds since midnight equal to the number modulo 86400.
-[U] The exact cutoff, other formulas, changing the source, other clock
-formats, duplicate and import behavior and hosted files.
+[U] The exact cutoff, other formulas, other changes to the source, other
+clock formats, duplicate, import, portal-row creation and hosted files.
 
 ## Get ( RecordNumber )
 

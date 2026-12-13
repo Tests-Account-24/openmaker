@@ -936,17 +936,22 @@ condition is a creation Timestamp in the same occurrence. Both fields
 must have one repetition and no validation. The source must use option
 1 with variable 2 and the destination option 8. The file must have a
 readable, unpadded 12-hour clock with a colon and a trailing AM or PM.
-A blank condition leaves the destination empty. For a current clock
-sample the stored value is a time alone. The calculation treats the
-millisecond count as seconds and keeps the time within the day, as
-in the [local Timestamp trials](re/auto-entry.md#get--currenttimeutcmilliseconds-).
-FileMaker Pro kept the sample through two commits and unrelated edits.
-The conversion rule outside the measured samples and its use on
-duplicate and import are inferred. OpenMaker still refuses to resample
+A blank source at the first evaluation leaves the destination empty.
+Clearing the source after New Record keeps the stamp already drawn.
+For a current sample OpenMaker treats the millisecond count as seconds
+and keeps just the time within the day, as in the
+[local Timestamp trials](re/auto-entry.md#get--currenttimeutcmilliseconds-).
+Other clock magnitudes, other changes to the source, duplicate, import
+and portal-row creation are inferred. OpenMaker refuses to resample
 the clock when editing an existing record. Other Timestamp formulas
-using this clock remain unsupported. When a calculation converts the
-stored time to text, OpenMaker adds a date of 1/1/0001 that FileMaker
-left out ([#1448](https://github.com/OpenMaker-Dev/openmaker/issues/1448)).
+using this clock remain unsupported.
+
+When a Timestamp cell holds a time alone, reading it as text keeps
+the time alone. Its number counts seconds since midnight. Explicit
+`GetAsTimestamp` supplies the date 1/1/0001. This matches the
+[dependent auto-entries](https://github.com/OpenMaker-Dev/openmaker/issues/1448)
+on the measured 12-hour clock. Other stored clock formats are inferred.
+A stored date, including an explicit 1/1/0001, remains visible.
 
 A local Text auto-enter calculation can read a single-repetition plain
 Text global from another table in the same file, through an unrelated

@@ -508,6 +508,22 @@ impl PartialEq for CreationUtcClock {
 impl Eq for CreationUtcClock {}
 
 impl CreationUtcClock {
+    /// The supported Timestamp formula draws exactly once when its
+    /// condition holds. An initially empty condition has no sample.
+    fn drawn_stamp(&self, field: u64, locale: &Locale) -> Result<Option<String>, DataError> {
+        let samples = self.0.lock().map_err(|_| {
+            DataError::with_code(error::UNAVAILABLE, "Cannot read the creation clock.")
+        })?;
+        let Some(sample) = samples.get(&field).and_then(|values| values.first()) else {
+            return Ok(None);
+        };
+        utc_stamp_value(sample.clone(), locale)
+            .map(|(_, text)| Some(text))
+            .ok_or_else(|| {
+                DataError::with_code(error::UNAVAILABLE, "Cannot replay the creation Timestamp.")
+            })
+    }
+
     fn sample(&self, field: u64, call: usize) -> Result<Value, om_calc::CalcError> {
         // A loop or recursion cannot keep growing the record's sample
         // log. Refuse large sequences rather than replay a partial one.
@@ -2281,8 +2297,8 @@ fn supports_utc_stamp(
             })
 }
 
-/// FileMaker treats the clock number as seconds. At current millisecond
-/// magnitudes the date is out of range and only the time of day survives.
+/// The samples in auto-entry.md suggest a count of seconds. At current
+/// millisecond magnitudes only the time of day survived in the file.
 fn utc_stamp_value(value: Value, locale: &Locale) -> Option<(Value, String)> {
     if value.is_empty() {
         return Some((Value::empty(ValueType::Timestamp), String::new()));
@@ -5986,6 +6002,21 @@ impl RecordPlan {
                     ),
                 ));
             }
+            // A held creation rebuilds the row from its inputs. The stamp
+            // does not replace an existing value, even when the user clears
+            // its source before Commit. Only replay a sample already drawn.
+            if field.data_type == DataType::Timestamp
+                && utc_stamp_source(&expression.formula)
+                    .is_some_and(|source| entry.keeps(changes, source))
+            {
+                if let Some(clock) = &session.creation_utc_clock {
+                    if let Some(text) = clock.drawn_stamp(*id, &self.schema.locale)? {
+                        evaluated.insert(*id);
+                        assign(&mut row, &mut dirty, *id, text);
+                        continue;
+                    }
+                }
+            }
             let globals = self.session_globals(*id, expression, &session)?;
             let mut remaining = session.calculation_budget();
             let result = (|| {
@@ -8840,13 +8871,36 @@ mod tests {
             fields: vec![
                 field(1, FieldKind::Normal, DataType::Timestamp, 2, 1, 0),
                 field(2, FieldKind::Normal, DataType::Timestamp, 0, 8, 0),
+                field(3, FieldKind::Normal, DataType::Text, 0, 0x88, 0),
+                field(4, FieldKind::Normal, DataType::Text, 0, 0x88, 0),
             ],
         };
-        let formulas = [(2, 5, "Case ( Field1 ; Get ( CurrentTimeUTCMilliseconds ) )")];
+        let formulas = [
+            (2, 5, "Case ( Field1 ; Get ( CurrentTimeUTCMilliseconds ) )"),
+            (3, 5, "GetAsText ( Field2 )"),
+            (4, 5, "GetAsText ( GetAsTimestamp ( Field2 ) )"),
+        ];
         assert!(plan_with(&table, &formulas, &[], Vec::new(), false).is_err());
         let plan = plan_of(&table, &formulas, &[]).unwrap();
+        let clear_source = |env: &RecordEnvironment| {
+            plan.prepare_entry(
+                WriteMode::Create,
+                &BTreeMap::new(),
+                &BTreeMap::from([(1, None)]),
+                env,
+                Entry {
+                    keep_written: true,
+                    ..Entry::default()
+                },
+            )
+            .unwrap()
+        };
+        let mut blank = environment();
+        blank.context.creation_utc_clock = Some(CreationUtcClock::default());
+        assert_eq!(decoded(&clear_source(&blank), 2), None);
         // Replay the midnight controls from auto-entry.md as clock samples.
         for (sample, expected) in [
+            (63_932_758_185, "12/13/2026 11:29:45 AM"),
             (63_932_758_185_599, "11:59:59 PM"),
             (63_932_758_185_600, "12:00 AM"),
             (63_932_758_185_601, "12:00:01 AM"),
@@ -8863,6 +8917,17 @@ mod tests {
                 .prepare(WriteMode::Create, &BTreeMap::new(), &BTreeMap::new(), &env)
                 .unwrap();
             assert_eq!(decoded(&stored, 2).as_deref(), Some(expected));
+            assert_eq!(decoded(&stored, 3).as_deref(), Some(expected));
+            let cast = if expected.contains('/') {
+                expected.to_owned()
+            } else {
+                format!("1/1/0001 {expected}")
+            };
+            assert_eq!(decoded(&stored, 4), Some(cast));
+            // A held creation replays the same sample after clearing Field1.
+            let cleared = clear_source(&env);
+            assert_eq!(decoded(&cleared, 2).as_deref(), Some(expected));
+            assert_eq!(decoded(&cleared, 3).as_deref(), Some(expected));
         }
     }
 
