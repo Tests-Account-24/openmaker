@@ -145,7 +145,7 @@ pub(crate) struct Uncommitted {
     pub cells: Cells,
     /// Exactly one script step set a field in an otherwise clean edit.
     pub single_field_step: bool,
-    /// Direct Set Field order for the file's local GetField entry rule.
+    /// Assignment order for local GetField and Date entry rules.
     pub assignments: Option<om_data::ScriptAssignments>,
     /// Related records changed, created or deleted through the record.
     pub related: Vec<RelatedDraft>,
@@ -332,8 +332,8 @@ pub(crate) struct Window {
     /// step's calculations read it (`Rel::Field` is that row's value;
     /// `None` on the creation row, where it reads empty).
     pub row_record: Option<(u64, Option<u64>)>,
-    /// The layout when the top-level script started (Go to Layout
-    /// [original layout]).
+    /// Fallback for Go to Layout [original layout] outside the script's
+    /// starting window or without a script frame.
     pub original_layout: Option<u32>,
 }
 
@@ -1128,7 +1128,12 @@ impl Window {
         skip_validation: bool,
     ) -> Result<(), DataError> {
         Self::require_session(provider)?;
-        provider.commit_record_session(skip_validation)?;
+        let current = self
+            .table
+            .zip(self.state.record.and_then(|id| u64::try_from(id).ok()));
+        if let Some(version) = provider.commit_record_session_for(skip_validation, current)? {
+            self.state.record_version = Some(version);
+        }
         self.state.uncommitted.session = false;
         Ok(())
     }

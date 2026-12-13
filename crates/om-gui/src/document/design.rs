@@ -11,7 +11,7 @@ use om_layout::{Layout, ObjectKind, TextRun};
 
 use super::{
     color, layout_cache::LayoutCache, line, paint_box, paint_label_icon, paint_library_image,
-    paint_rich_text, rich_text, scaled_text, ButtonIconMode, Session,
+    paint_turned_text, rich_text, scaled_text, ButtonIconMode, LabelTurn, Session,
 };
 
 pub(crate) struct Surface<'a> {
@@ -422,7 +422,15 @@ impl<'a> Surface<'a> {
             } else {
                 rect
             };
-            let _ = paint_rich_text(ui, label, &text, &text_style, rich, None);
+            let _ = paint_turned_text(
+                ui,
+                label,
+                &text,
+                &text_style,
+                rich,
+                None,
+                LabelTurn::read(object).unwrap_or_default(),
+            );
         }
         true
     }

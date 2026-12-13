@@ -81,6 +81,22 @@ pub(crate) fn bar_flag(state: &mut super::WindowState, bar: Bar) -> Option<&mut 
     }
 }
 
+/// The desktop already presents standard menus. Do not treat a custom
+/// default, a failed lookup or a request to override the default as that
+/// same operation (script-steps.md 4.1).
+pub(crate) fn standard_menu_install(
+    menu_set: u64,
+    file_default: bool,
+    standard_default: impl FnOnce() -> bool,
+) -> bool {
+    !file_default
+        && match menu_set {
+            1 => true,
+            0 => standard_default(),
+            _ => false,
+        }
+}
+
 /// Trigger action tokens the UI hands out carry this bit; the worker's own
 /// tokens do not.
 pub(crate) const UI_TOKEN: u64 = 1 << 63;
@@ -1913,7 +1929,7 @@ impl<'a> WorkerHost<'a> {
     /// related records' included, go with them (containers.md 5.1).
     fn discard_record(&mut self) -> Result<(), DataError> {
         let mut taken = self.container_drafts();
-        let mut related = self.related_container_drafts();
+        let mut related = self.related_container_drafts(|_| true);
         self.leave_provider_owned(&mut taken, &mut related);
         let (window, provider) = self.wp();
         let (id, layout, record) = (window.id(), window.state.layout, window.state.record);
@@ -2138,7 +2154,7 @@ impl<'a> WorkerHost<'a> {
                 session,
                 (values, cells),
                 (privilege_set, record_number),
-                om_data::RecordCreation::Other,
+                om_data::RecordCreation::DuplicateRecord,
                 None,
             )
         };
@@ -2940,6 +2956,8 @@ impl<'a> WorkerHost<'a> {
                 info
             }),
             layout_name: layout.map(|(_, l)| l.name.clone()).unwrap_or_default(),
+            window_layout_id: state.layout,
+            front_panels: crate::calc::front_panels(&state.panels, state.layout),
             layout_number: layout.map(|(i, _)| if layout_shown { i as u64 + 1 } else { 0 }),
             layout_count: Some(layouts.len() as u64),
             layout_access_here,
@@ -3811,6 +3829,43 @@ impl CalcHost for WorkerHost<'_> {
         Ok(records)
     }
 
+    fn aggregate_records(
+        &mut self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+        variables: Option<(&Variables, &Variables)>,
+    ) -> Result<Vec<u64>, CalcError> {
+        if self.s.file.context.local.is_some()
+            && record != NO_RECORD
+            && !is_begun(record)
+            && self.s.file.transaction.is_none()
+            && self.s.file.window.state.drafts.is_empty()
+            && self.s.file.window.state.uncommitted.is_empty()
+        {
+            if let Some(key) = self.schema().and_then(|schema| {
+                om_data::host::WindowMatch::for_aggregate(schema, occurrence, related, field)
+            }) {
+                let info = self.session_info();
+                let vars = variables
+                    // As in variables(), only report calculations use
+                    // the script's lent scopes outside the evaluator.
+                    .or_else(|| {
+                        self.lent
+                            .as_ref()
+                            .filter(|_| self.report_record.is_some())
+                            .map(|(l, g)| (l, g))
+                    })
+                    .unwrap_or((&self.s.file.variables, &self.s.file.variables));
+                return self
+                    .file(|file| key.records(file, record, &info, vars))
+                    .unwrap_or_else(|| Err(om_data::host::relationship_missing()));
+            }
+        }
+        self.related_records(occurrence, record, related)
+    }
+
     fn related_record(
         &self,
         occurrence: u64,
@@ -4280,6 +4335,10 @@ impl ScriptHost for WorkerHost<'_> {
         Some(u64::from(self.s.file.window.id()))
     }
 
+    fn current_layout_key(&mut self) -> Option<u64> {
+        self.s.file.window.state.layout.map(u64::from)
+    }
+
     fn current_file(&mut self) -> FileId {
         self.s.file.id
     }
@@ -4428,7 +4487,13 @@ impl ScriptHost for WorkerHost<'_> {
             // Go to Record past the last record is silent.
             return AlertChoice::Continue;
         }
-        let detail = take_failure().unwrap_or_default();
+        let detail = take_failure();
+        if alert.step == 167 && alert.code == ErrorCode(116) && detail.is_none() {
+            // Refresh Object leaves a missing target in Get ( LastError )
+            // without interrupting the script (script-runtime.md 4.4).
+            return AlertChoice::Continue;
+        }
+        let detail = detail.unwrap_or_default();
         if alert.script.is_empty()
             && matches!(alert.step, 28 | 126 | 127)
             && alert.code == ErrorCode(code::NO_MATCH)
@@ -5220,11 +5285,11 @@ impl Fields for WorkerHost<'_> {
     }
 
     fn set_field(&mut self, field: FieldRef, value: Value) -> HostResult {
-        self.assign_script_field(field, &value, true)
+        self.assign_script_field(field, &value, writes::Assignment::SetField)
     }
 
     fn set_dialog_field(&mut self, field: FieldRef, value: Value) -> HostResult {
-        self.assign_script_field(field, &value, false)
+        self.assign_script_field(field, &value, writes::Assignment::Other)
     }
 
     fn set_field_by_name(&mut self, name: &str, value: Value) -> HostResult {
@@ -5234,7 +5299,7 @@ impl Fields for WorkerHost<'_> {
             return self.write_named(&field, text);
         }
         let field = self.field_by_name(name)?;
-        self.write_field(field, &value, false)
+        self.write_field(field, &value, writes::Assignment::SetFieldByName)
     }
 
     fn field_by_name(&mut self, name: &str) -> HostResult<FieldRef> {
@@ -6505,6 +6570,16 @@ impl Network for WorkerHost<'_> {
 impl Accounts for WorkerHost<'_> {}
 
 impl Platform for WorkerHost<'_> {
+    fn install_menu_set(&mut self, menu_set: Option<u64>, file_default: bool) -> HostResult {
+        if standard_menu_install(menu_set.unwrap_or(1), file_default, || {
+            self.p().standard_menu_default().unwrap_or(false)
+        }) {
+            Ok(())
+        } else {
+            Err(HostError::Unsupported)
+        }
+    }
+
     fn beep(&mut self) -> HostResult {
         self.send(ScriptEvent::Beep);
         Ok(())

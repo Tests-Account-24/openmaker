@@ -114,7 +114,8 @@ pub(crate) struct WindowState {
     pub find_index: usize,
     /// The current record's id and its unsaved field values.
     pub record: Option<i64>,
-    /// Version from this command's accepted page, never a later refresh.
+    /// Version from this command's accepted page or its own verified save,
+    /// never a later refresh.
     pub record_version: Option<u64>,
     /// Stored Related versions already accepted by the UI before this command.
     pub related_versions: std::collections::BTreeMap<(u64, u64), u64>,
@@ -671,7 +672,7 @@ pub(crate) enum Answer {
     Export(Option<ExportDialog>),
     Pdf(Option<PdfDialog>),
     PageSetup(Option<crate::page_setup::Settings>),
-    Print(Option<crate::printing::Options>),
+    Print(Option<crate::printing::Selection>),
     /// The import dialog as the user left it; `None` cancels.
     Import(Option<ImportDialog>),
     ImportSource(Option<ImportSourceDialog>),

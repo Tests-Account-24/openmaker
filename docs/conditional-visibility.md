@@ -59,12 +59,33 @@ no record, the way scripts do (script-runtime.md 13.21): fields read empty,
 globals their values, and `Get` answers normally. While a record of a non-empty
 found set is still being fetched, an object with a hide condition is withheld.
 
-An object's `Self` is its content; a field object's is its field on that
-record, in the object's own repetition. OpenMaker reads it once, before the
-object's calculations run, and gives all of them that value, but only when
-one of them may evaluate `Self`: it calls `Self` in any branch, a custom
-function or `Evaluate`. Without such a formula the field's data is not read,
-so a hidden summary is not computed; a total over a large found set behind
+An object's `Self` is its content. In Browse, a repeating field has
+one hide condition for the whole field. Its `Self` and an unsubscripted
+reference to the field read the first displayed repetition. If the range
+starts at 2, `Get ( CalculationRepetitionNumber )` returns 2 for hiding.
+
+Each cell evaluates its own conditional formats. In the fourth cell of
+that range, the repetition number is 5, and both `Self` and the field
+reference read repetition 5. A single cell bound to 5 also uses 5. A
+non-repeating field uses 1. Ordinary references keep their values across
+the row, even in blank cells. FileMaker Pro showed these results on
+horizontal rows and individual fields ([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)).
+
+Vertical stacks, portal rows, references to other repeating fields and
+the repetition number for hiding a single cell are inferred.
+Tooltips and placeholders use the first displayed value for `Self`,
+but keep the ordinary object context, with repetition number 0 and
+unsubscripted references reading repetition 1. Those choices and the
+repetition number 0 for non-field objects are unverified. Targeted
+Refresh Object supports separate objects displaying one repetition each
+([limits](scripting.md#desktop-targeted-refresh-c38)). The
+[`isObjectHidden` attribute](https://github.com/OpenMaker-Dev/openmaker/issues/1389)
+can use the caller's repetition and disagree with Browse.
+
+OpenMaker reads the content only when a formula may evaluate `Self`
+directly, in any branch, through a custom function or with `Evaluate`.
+Without such a formula, preparing `Self` never reads the field. A hidden
+summary over a large found set behind
 `Get ( FoundCount ) > 1000` reads nothing until the found set makes it visible
 (#1023). Whether FileMaker Pro computes the content of an object it hides is
 unmeasured ([layout-model.md](re/layout-model.md) 12); a hidden object shows
@@ -83,7 +104,9 @@ formatting and hide conditions on these when the focus moves is inferred
 from the selectors' Claris documentation and unmeasured: whether it does so
 on each keystroke for `Get ( ActiveFieldContents )` is unknown.
 
-Cached results are keyed by layout, object, record and portal row. They expire
+Cached results are keyed by layout, object, record and portal row. Later
+cells keep their formats by field repetition. While a cell waits for
+data it can keep its own previous format. Cached results expire
 on data replies, writes, mode changes, variable changes from scripts, drafts and
 targeted refreshes, as before. A result whose calculations read the window's
 context (any `Get` selector or `GetLayoutObjectAttribute`) also expires when
@@ -134,8 +157,10 @@ on a byte-identical local copy. This observed case is a parity gap.
   is not evaluated and the bar says so. Buttons in portal rows take clicks
   under the same visibility rules ([scripting.md](scripting.md), "Desktop
   buttons in portal rows").
-- Preview, PDF and Print evaluate hide conditions on text and fields
-  outside portal rows in parts without sliding
+- Preview, PDF and Print evaluate hide conditions on text and fields,
+  including each populated portal row, in parts without sliding and in
+  bodies and trailing grand summaries where only stationary labels or
+  lines are set to slide up
   ([Hide object when](portable-pdf.md#hide-object-when)).
 - ExecuteSQL nested inside a hide condition does not report its own `Get`
   reads or unknown answers to the outer evaluation.

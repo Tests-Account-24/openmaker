@@ -744,6 +744,12 @@ pub trait ScriptHost:
         None
     }
 
+    /// The layout key in the current window. Hosts without a key handle
+    /// Go to Layout [original layout] as `LayoutTarget::Original`.
+    fn current_layout_key(&mut self) -> Option<u64> {
+        None
+    }
+
     /// A script of a file's catalog; `None` when missing (error 104).
     fn script(&mut self, _file: FileId, _id: u64) -> Option<Arc<Script>> {
         None
@@ -1645,7 +1651,8 @@ pub trait Platform {
     fn dial_phone(&mut self, _number: &str, _with_dialog: bool) -> HostResult {
         Err(HostError::Unsupported)
     }
-    /// Install Menu Set (142): a menu set key (`None` = standard menus).
+    /// Install Menu Set (142): `None` or 1 for standard menus, 0 for the
+    /// file default. The second argument requests a session override.
     fn install_menu_set(&mut self, _menu_set: Option<u64>, _file_default: bool) -> HostResult {
         Err(HostError::Unsupported)
     }

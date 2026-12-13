@@ -642,6 +642,41 @@ transaction-skipped steps leave it; a new top-level script starts with 0
 - Server, WebDirect and Data API runtimes never show dialogs and behave as
   if capture were on ((doc) `set-error-capture.html`, `running-scripts-on-server.html`).
 
+#### Refresh Object on the desktop
+
+[O] FileMaker Pro 26.1.1 on macOS, four batches of four scripts on
+disposable local copies in Browse. AppleScript ran each script and
+read a global that the step immediately after Refresh Object (167) set
+to `Get ( LastError )` and the trial identifier. All 16 identifiers
+matched. No script needed an answer to an alert.
+
+| Object name calculation | Error |
+| --- | --- |
+| Empty string | 116 |
+| `GetValue ( "one" ; 2 )`, repetition 1 | 116 |
+| Name absent from the layout | 116 |
+| No name calculation stored | 116 |
+| Name of the active field object | 0 |
+| Same name with ASCII letter case reversed | 0 |
+
+The first two batches used the first four cases. One ran with Set Error
+Capture On, the other with no capture step. On a second layout, the
+other two batches used Go to Object to enter a named field before each
+refresh. The layout's entry trigger was replaced with a successful exit
+on the disposable copy. The first of these batches used rows 1, 2, 3 and
+5 with no capture step. The second used rows 4, 2, 3 and 6 with capture
+explicitly Off. Go to Object returned 0 each time.
+`Get ( ActiveLayoutObjectName )` matched the field's exact name before
+and after all eight refreshes. The only case-reversed name tested was
+that of the focused field.
+
+[I] Refresh Object leaves a missing target for the script to handle
+through error 116, even when a field has focus. Matching ASCII letters
+without regard to case on other objects is inferred.
+[U] Non-ASCII case differences, duplicate names,
+other modes, buttons and Refresh Portal. These trials did not measure
+which cached values a successful refresh invalidates.
+
 ### 4.5 MapError (0xa6ec20)
 
 Maps internal engine codes to documented ones before storing (obs, decoded
@@ -1146,6 +1181,26 @@ or opened by `WindowFromFileRef`; context changes made by any script are
 visible to its caller afterwards (inf). Server scripts start in the FMSE
 session's window for the file on the file's default (or last) layout with
 all records (doc: "don't have the client's context").
+
+[O] **Go to Layout [original layout] in a subscript.** In two synthetic
+local files in FileMaker Pro 26.1.1 on macOS, three layouts A, B and C
+showed the same table. In Browse in one window, Outer went to B and
+called Inner with Perform Script. Inner went to C, then to the original
+layout. Starting Outer on A or C left the window on B in both files.
+The final layout was read from the layout menu after each script
+([trial and controls](https://github.com/OpenMaker-Dev/openmaker/issues/1478)).
+
+In the second file, omitting Inner's last step left the window on C.
+Adding Go to Layout [original layout] in Outer after the original Inner
+returned took the window back to A or C, whichever Outer started on.
+In a single script, going from A to B to C and then to the original
+layout ended on A. Running Inner directly on B ended on B.
+
+[I] Each script frame remembers its own starting layout. Returning
+from a call leaves the window on the layout the subscript reached.
+
+[U] Switching windows, other files, queued or paused scripts, triggers
+and Go to Related Record's original layout option were not compared.
 
 A file a script in it is performed from is opened for it: "There is no
 need to open an external file when using a script in it—FileMaker Pro
@@ -2474,9 +2529,10 @@ Errors
   unless error capture is on (never-suppressed codes always reach it) with
   `confirm` set for `SharedErrorsThatCauseConfirmAlert`. Cancel halts when
   Allow User Abort is On; error 4 halts after the alert when Allow User
-  Abort is On. Which errors FileMaker Pro reports silently (for example 101
-  from Go to Record [Next] at the last record) and the alert texts are the
-  host's choice (U1, unconfirmed); the desktop host stays silent on 101.
+  Abort is On. The desktop host stays silent on 101 from Go to Record
+  [Next] at the last record (unconfirmed) and on 116 when
+  [Refresh Object](#refresh-object-on-the-desktop) finds no matching
+  name. Other silent errors and the alert texts remain unconfirmed (U1).
 - Server-type clients (Server, Custom Web, WebDirect) never alert and
   error capture changes nothing for them; codes below 3000 and 5000-5499 go
   to `ScriptHost::log_error` whether capture is on or off (run 13.2). An
@@ -3521,15 +3577,16 @@ Execution (2.1, 6)
   the window for layout calculations.
 - Go to Layout keeps the current record when the new layout shows the same
   table, and returns to the record a table showed last otherwise.
-  Go to Layout [original layout] is the layout when the top-level script
-  started, not per frame (unconfirmed for sub-scripts).
+  Go to Layout [original layout] uses the current script's starting
+  layout, including in a subscript (9.2).
 
 Errors and dialogs (4.4, U1)
 
 - Error alerts: the message is `script: step line (step name): error
   text`; a confirm code (4.4's list) has Cancel (only while Allow User
   Abort is On) and Continue, others OK, which continues. Esc cancels when
-  Cancel is offered. Go to Record past the last record (101) is silent.
+  Cancel is offered. Go to Record past the last record (101) and
+  Refresh Object with no matching object (116) are silent.
   FileMaker Pro's alert for a step the user cancelled (error 1) is "<step
   name> has been canceled.  Do you wish to continue with this script?"
   with Cancel and Continue (obs, below); its other alert texts are not
@@ -3953,10 +4010,20 @@ Globals (2026-10-29; Claris "Global fields")
   values a script set (`DataProvider::set_global`, by table, field and
   repetition, as stored text) and its calculation source reads them over
   the file's `[T, 08, F]` until the file closes; nothing is sent to the
-  host, so neither the file nor another client sees them. Set Field into
-  a global (any repetition) sets it, in Browse and Find mode (where it is
-  no criterion, 13.19); a global container field is still 201. Before,
-  Set Field into a global was 201 in both modes.
+  host, so neither the file nor another client sees them. Set Field can
+  assign any repetition of a writable global data field in Browse and
+  Find mode. In Find mode this sets no criterion (13.19). A global
+  container field returns 201.
+- [O] FileMaker Pro 26.1.1 on macOS refused Set Field by Name on a
+  Text calculation with global storage. In two disposable local files
+  the calculation `Upper ( MemoText )` had option word `0x00010020` or
+  `0x00050020` and dependency entries of kind `0x82` (schema-path.md
+  5.10). After committing `beta` in MemoText, assigning `override` to
+  the calculation returned 201. The script still read `BETA` and the
+  closed file held `BETA` at `[T, 08, F]`. An unstored calculation
+  control also returned 201. [Local trials](https://github.com/OpenMaker-Dev/openmaker/issues/1450)
+  [I] Calculation fields remain read-only with global storage.
+  [U] Other result types, hosted files and assignments through another file.
 - A global field of a related file's table, named through an occurrence of
   the opened file (file-metadata.md 1.1), is that file's global, so a value
   set through it is the client's session value of that file's global, which

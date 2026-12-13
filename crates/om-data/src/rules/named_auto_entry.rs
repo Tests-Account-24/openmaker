@@ -1,6 +1,6 @@
 //! Local Text auto-entry through the measured one-argument GetField helper.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use om_calc::ValueType;
 use om_formula::{Expr, Field, Opcode};
@@ -106,8 +106,18 @@ fn plain_input(field: &FieldDef) -> bool {
 impl RecordPlan {
     /// Is the local window required to retain Set Field order for this
     /// table, and does even a same-value assignment to this cell open it?
-    pub fn ordered_script_entry(&self, cell: u64) -> (bool, bool) {
+    pub fn ordered_script_entry(&self, cell: u64, by_name: bool) -> (bool, bool) {
+        // The indirect GetField rule was measured only for direct Set Field.
+        if by_name && self.named_auto_entries().next().is_some() {
+            return (false, false);
+        }
         let mut ordered = false;
+        for (id, rule) in self.date_limits() {
+            if id == cell || rule.inputs().any(|input| input == cell) {
+                return (true, true);
+            }
+            ordered = true;
+        }
         for (id, expression) in self.named_auto_entries() {
             if self.fields[&id].options.calculation_replaces_existing()
                 && expression.dependencies.contains(&cell)
@@ -119,14 +129,28 @@ impl RecordPlan {
         (ordered, false)
     }
 
-    /// Calculated results that assigning the direct inputs may change.
+    /// Calculated results that these assignments may change. Walk Dates
+    /// in dependency order so a failed preview withholds the whole chain.
     pub fn ordered_auto_entries<'a>(
         &'a self,
         changes: &'a BTreeMap<u64, Option<String>>,
     ) -> impl Iterator<Item = u64> + 'a {
+        let mut affected = BTreeSet::new();
         self.named_auto_entries()
             .filter(|(_, expr)| expr.dependencies.iter().any(|id| changes.contains_key(id)))
             .map(|(id, _)| id)
+            .chain(self.date_limits().filter_map(move |(id, rule)| {
+                if changes.contains_key(&id)
+                    || rule
+                        .inputs()
+                        .any(|input| changes.contains_key(&input) || affected.contains(&input))
+                {
+                    affected.insert(id);
+                    Some(id)
+                } else {
+                    None
+                }
+            }))
     }
 
     fn named_auto_entries(&self) -> impl Iterator<Item = (u64, &Expression)> {

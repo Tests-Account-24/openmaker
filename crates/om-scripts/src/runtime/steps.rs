@@ -1077,7 +1077,17 @@ impl Runtime {
             // Navigation
             6 => {
                 let layout = match step.value {
-                    1 => Some(LayoutTarget::Original),
+                    1 => {
+                        // A layout key belongs to its file. In another window
+                        // leave the destination to the host as before.
+                        let original = self.stack.last().and_then(|frame| {
+                            let (window, key) = frame.original_layout?;
+                            (host.current_window() == Some(window)
+                                && host.current_file() == frame.file)
+                                .then_some(LayoutTarget::Key(key))
+                        });
+                        Some(original.unwrap_or(LayoutTarget::Original))
+                    }
                     3 => self.layout_calc(host, step).map(LayoutTarget::Name),
                     4 => self.layout_calc(host, step).map(|n| {
                         let cx = Ctx::new(host.locale(), host.today());
@@ -1301,6 +1311,10 @@ impl Runtime {
                 }
             }
             147 => {
+                // The slot can survive without an active target (script-steps.md 5.1).
+                if !step.has_flag(flag::FIELD_SPEC_BY_CALC) {
+                    return Exec::error(ErrorCode::FIELD_MISSING);
+                }
                 let Some(name) = self.slot_text(host, step, 1) else {
                     return Exec::error(ErrorCode::INVALID);
                 };
@@ -1799,10 +1813,11 @@ impl Runtime {
                 let number = self.slot_text(host, step, 0).unwrap_or_default();
                 host.dial_phone(&number, dialog)
             }
-            142 => host.install_menu_set(
-                step.member_key().and_then(|k| k.id()),
-                step.has_flag(flag::OPTION2),
-            ),
+            142 => match step.menu_set_id() {
+                Some(id) => host
+                    .install_menu_set(step.member_key().map(|_| id), step.has_flag(flag::OPTION2)),
+                None => Err(HostError::Unsupported),
+            },
             115 => host.allow_formatting_bar(step.has_flag(flag::TURN_ON)),
             157 => host.install_plugin_file(field),
             _ if is_open_menu_item(id) => host.open_menu_item(id),
