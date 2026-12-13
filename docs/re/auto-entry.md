@@ -47,6 +47,47 @@ The shared REA large-image Ghidra startup timed out, so this investigation has
 no REA Evidence IDs. Those static observations alone establish neither a
 successful native write nor the server's behavior after a raw op70 commit.
 
+## Assigning the stored text again
+
+[O] Two local copies in FileMaker Pro 26.1.1 on macOS had a saved
+record, blank Text fields (one repetition, option and validation words
+zero) and a modification Timestamp. Each script saved the initial
+modification count and timestamp in variables and reported the change
+after Commit Records. Scripts ran more than a second apart. The first
+copy used the same field throughout, starting blank. All assignments
+used Set Field by Name except the last one on the first copy, which
+used Set Field ([#1518](https://github.com/OpenMaker-Dev/openmaker/issues/1518)).
+
+| Copy | Assignments before Commit Records | Count increase |
+| --- | --- | ---: |
+| 1 | Clear the blank field | 1 |
+| 1 | Set six characters | 1 |
+| 1 | Set the same six characters again | 1 |
+| 1 | Set the same six characters again by field reference | 1 |
+| 2 | None | 0 |
+| 2 | Set six characters and clear the field | 1 |
+| 2 | Clear two blank fields | 1 |
+| 2 | Clear, commit, clear again and commit | 2 |
+
+All reported errors were zero. RecordOpenState was 2 after assignment,
+0 before the untouched commit and 0 after each script's final commit.
+The timestamp changed in every script with an assignment and stayed
+put in the untouched control. The closed files both had four more
+modifications (write-path.md 5.4). The second still had blank fields.
+
+[O] In a third copy, four scripts each cleared a blank field twice
+with Set Field by Name, committing after each clear. Each script
+compared the modification Timestamp after the first commit with the
+one after the second. All four pairs were equal to the second. Each
+script reported a count increase of two and the closed record had
+eight more modifications.
+
+[I] A script assignment can make the commit refresh modification fields
+even when the final text matches the stored text.
+
+[U] Other field definitions, typing, import, related records, explicit
+transactions, hosted files and mobile clients.
+
 ## Stored Text fallback on an empty input
 
 [O] In FileMaker Pro 26.1.1 on macOS, a startup script in a disposable

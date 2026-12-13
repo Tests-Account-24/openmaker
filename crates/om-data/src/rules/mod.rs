@@ -1293,6 +1293,8 @@ pub struct PreparedRecord {
     /// Apply these over the original subtree to preserve nested container cells
     /// and engine bookkeeping that this evaluator does not own.
     pub values: BTreeMap<u64, Option<Vec<u8>>>,
+    /// Fields to report at commit. A local Text assignment can require a
+    /// version increment even when no cell needs replacing.
     pub changed_fields: Vec<u64>,
     /// For each changed history, prepend to the stored character stream
     /// or replace it with the single style supplied by Set Field.
@@ -1376,6 +1378,9 @@ struct PlannedField {
     lookup: Option<Lookup>,
     /// A local Text key with the replacement bit but no formula to run.
     inactive_replacement: bool,
+    /// Assigning this field can mark a record modified even if its text
+    /// stays the same (auto-entry.md, Assigning the stored text again).
+    counts_assignment: bool,
     /// The index language of a stored text field the host keeps an index
     /// of, when OpenMaker does not build that language's keys
     /// ([`written_text_keys`]): a write that changes its text is refused.
@@ -3297,6 +3302,12 @@ impl RecordPlan {
                 && options.options == 0x8000_0080
                 && options.validation_options == 0
                 && field_node.is_none_or(|node| node.get(FIELD_FORMULA).is_none());
+            let counts_assignment = local
+                && kind == FieldKind::Normal
+                && field.data_type == DataType::Text
+                && options.options == 0
+                && options.max_repetitions == 1
+                && options.validation_options == 0;
             let planned = PlannedField {
                 name: field.name.clone(),
                 options,
@@ -3320,6 +3331,7 @@ impl RecordPlan {
                 serial,
                 lookup,
                 inactive_replacement,
+                counts_assignment,
                 unkeyed_index,
                 furigana,
             };
@@ -4003,6 +4015,7 @@ impl RecordPlan {
         let ordered: BTreeSet<_> = self.ordered_auto_entries(changes).collect();
         if mode == WriteMode::Update
             && dirty.is_empty()
+            && !self.counts_text_assignment(changes, entry)
             && !self.clears_named_number(changes, entry)
             && assigned_groups.is_empty()
             && ordered.is_empty()
@@ -5535,7 +5548,7 @@ impl RecordPlan {
         if let Some(id) = reading.or_else(|| validators.iter().find(modified)) {
             return Err(refused(id));
         }
-        self.prepared(computed, existing)
+        self.prepared(computed, existing, mode, changes, entry)
     }
 
     pub fn prepare_entry(
@@ -5547,7 +5560,7 @@ impl RecordPlan {
         entry: Entry,
     ) -> Result<PreparedRecord, DataError> {
         let computed = self.compute_inner(mode, existing, changes, environment, entry, None)?;
-        self.prepared(computed, existing)
+        self.prepared(computed, existing, mode, changes, entry)
     }
 
     /// The changed cells `computed`, encoded for upload.
@@ -5555,6 +5568,9 @@ impl RecordPlan {
         &self,
         mut computed: Computed,
         existing: &BTreeMap<u64, String>,
+        mode: WriteMode,
+        changes: &BTreeMap<u64, Option<String>>,
+        entry: Entry,
     ) -> Result<PreparedRecord, DataError> {
         let history_styles = std::mem::take(&mut computed.history_styles);
         // A direct assignment can replace the style alone.
@@ -5574,7 +5590,17 @@ impl RecordPlan {
                 Ok((id, encoded))
             })
             .collect::<Result<BTreeMap<_, _>, DataError>>()?;
-        let changed_fields = values.keys().copied().collect();
+        // Even the modification timestamp can match within one second.
+        // Report the assignment for the version increment, leaving the
+        // stored cells (including any formatting) intact.
+        let changed_fields = if mode == WriteMode::Update
+            && values.is_empty()
+            && self.counts_text_assignment(changes, entry)
+        {
+            changes.keys().copied().collect()
+        } else {
+            values.keys().copied().collect()
+        };
         Ok(PreparedRecord {
             history_styles,
             values,
@@ -6164,6 +6190,22 @@ impl RecordPlan {
         volatile
     }
 
+    // A commit with no assignment leaves the record alone. Even clearing a
+    // blank Text field counts, as does changing it and putting it back.
+    fn counts_text_assignment(
+        &self,
+        changes: &BTreeMap<u64, Option<String>>,
+        entry: Entry,
+    ) -> bool {
+        entry.script
+            && !entry.skip_auto_enter
+            && !entry.imported
+            && !changes.is_empty()
+            && changes
+                .keys()
+                .all(|id| self.fields.get(id).is_some_and(|f| f.counts_assignment))
+    }
+
     // A Set Field clear can fill an already blank Number. Both the held
     // preview and the save must reach the formula even with no dirty cells.
     fn clears_named_number(&self, changes: &BTreeMap<u64, Option<String>>, entry: Entry) -> bool {
@@ -6320,6 +6362,7 @@ impl RecordPlan {
         };
         if mode == WriteMode::Update
             && dirty.is_empty()
+            && !self.counts_text_assignment(changes, entry)
             && !self.clears_named_number(changes, entry)
             && !history_edit
             && !fires_lookup
@@ -10139,17 +10182,57 @@ mod tests {
     }
 
     #[test]
-    fn noop_update_does_not_touch_audit_values() {
-        let plan = plan(&table(), &initials(1, 2)).unwrap();
-        let prepared = plan
-            .prepare(
-                WriteMode::Update,
-                &existing(),
-                &BTreeMap::from([(1, Some("Hello".into()))]),
-                &environment(),
-            )
-            .unwrap();
-        assert!(prepared.values.is_empty());
+    fn assigning_stored_text_refreshes_modification_fields_only_for_a_local_script() {
+        let mut t = table();
+        t.fields.retain(|f| matches!(f.id, 1 | 2 | 11 | 13));
+        let plan =
+            |local| RecordPlan::plan(&t, &KeyTree::default(), None, true, local, None).unwrap();
+        let local = plan(true);
+        let env = environment();
+        let mut row = existing();
+        row.retain(|id, _| local.fields.contains_key(id));
+        let changes = BTreeMap::from([(1, Some("Hello".into()))]);
+        let script = Entry::script(false, false);
+        let save = |plan: &RecordPlan, row: &_, changes: &_, entry| {
+            plan.prepare_entry(WriteMode::Update, row, changes, &env, entry)
+                .unwrap()
+        };
+        for entry in [
+            Entry::default(),
+            Entry::import(true),
+            Entry::script(false, true),
+        ] {
+            assert!(save(&local, &row, &changes, entry)
+                .changed_fields
+                .is_empty());
+        }
+        assert!(save(&plan(false), &row, &changes, script)
+            .changed_fields
+            .is_empty());
+        assert!(save(&local, &row, &BTreeMap::new(), script)
+            .changed_fields
+            .is_empty());
+        assert_eq!(
+            local
+                .unprepared_fields(WriteMode::Update, &row, &changes, script, &env.serials)
+                .unwrap(),
+            BTreeSet::from([11, 13])
+        );
+        let prepared = save(&local, &row, &changes, script);
+        assert_eq!(prepared.changed_fields, [11, 13]);
+        assert_eq!(
+            decoded(&prepared, 13).as_deref(),
+            Some(env.timestamp.as_str())
+        );
+        assert!(!prepared.values.contains_key(&1));
+
+        // A second commit within the same second still advances the count.
+        row.insert(11, env.account_name.clone());
+        row.insert(13, env.timestamp.clone());
+        row.remove(&2);
+        let again = save(&local, &row, &BTreeMap::from([(2, None)]), script);
+        assert_eq!(again.changed_fields, [2]);
+        assert!(again.values.is_empty());
     }
 
     #[test]
