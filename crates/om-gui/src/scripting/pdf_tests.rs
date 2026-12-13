@@ -845,16 +845,46 @@ fn title_grand_pdf_and_fake_print_share_complete_report_and_physical_page_contex
         .iter()
         .any(|e| e.ends_with(":write")));
     drop(jobs);
-    // Unsupported part options preserve atomic PDF output and never spool.
-    let existing = saved;
-    let mut invalid = title_grand_document();
-    invalid.layout.parts[4].flags = 1;
-    c.server.lock().unwrap().refresh_render = Some(invalid);
+    // A fixed total can extend 2 pt past the trailing grand summary.
+    // It stays on the last page and keeps its position in the part.
+    let edge = |overhang: f64| {
+        let mut report = title_grand_document();
+        let total = report
+            .layout
+            .objects
+            .objects
+            .iter_mut()
+            .find(|o| o.id == 24)
+            .unwrap();
+        total.bounds = Some(rect(12.0, 843.0 + overhang, 510.0, 17.0));
+        report
+    };
+    c.server.lock().unwrap().refresh_render = Some(edge(2.0));
     c.session.s.file.rendered.clear();
     c.run();
-    assert!(c.result().starts_with("3|3|"));
-    assert_eq!(std::fs::read(path).unwrap(), existing);
-    assert_eq!(fake.jobs.lock().unwrap().len(), 1);
+    assert!(c.result().starts_with("0|0|"));
+    let existing = std::fs::read(&path).unwrap();
+    let moved = String::from_utf8_lossy(&existing);
+    let total = |pdf: &str| {
+        let positions = text_origins(pdf, 4, "Trailing total 5625");
+        assert_eq!(positions.len(), 1);
+        assert_eq!(positions[0].0, 3);
+        positions[0].2
+    };
+    assert_eq!(total(&text) - total(&moved), 845.0 - 368.0);
+    assert_eq!(fake.jobs.lock().unwrap()[1].bytes, existing);
+
+    // Larger overhangs and unsupported part options preserve the file and never spool.
+    let mut invalid = title_grand_document();
+    invalid.layout.parts[4].flags = 1;
+    for refused in [edge(3.0), invalid] {
+        c.server.lock().unwrap().refresh_render = Some(refused);
+        c.session.s.file.rendered.clear();
+        c.run();
+        assert!(c.result().starts_with("3|3|"));
+        assert_eq!(std::fs::read(&path).unwrap(), existing);
+        assert_eq!(fake.jobs.lock().unwrap().len(), 2);
+    }
 }
 #[test]
 fn grouped_pdf_print_and_preview_pages_share_sorted_sub_summaries() {

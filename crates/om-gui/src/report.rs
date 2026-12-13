@@ -3167,6 +3167,7 @@ fn report_object<'a>(
             && (rect.left < 0.0
                 || (rect.bottom > layout.parts[part].bottom() + SLIDE_EPSILON
                     && !body_edge_label(layout, object, &rect)
+                    && !summary_edge_label(layout, object, part, &rect)
                     && !(via.is_none()
                         && layout.parts[part].kind() == PartKind::Header
                         && object.kind() == ObjectKind::Text
@@ -3211,6 +3212,25 @@ fn body_edge_label(layout: &Layout, object: &LayoutObject, rect: &Rect) -> bool 
             .iter()
             .all(|r| matches!(r, om_layout::TextRun::Literal(_)))
         && !symbol_texts(object).any(|text| text.contains("<<"))
+}
+
+/// Pro kept the complete total at a 2 pt overhang, even against a footer.
+/// Farther down it could omit the label altogether (layout-model.md 4.3).
+fn summary_edge_label(layout: &Layout, object: &LayoutObject, part: usize, rect: &Rect) -> bool {
+    use om_layout::TextRun;
+    let summary = &layout.parts[part];
+    summary.kind() == PartKind::TrailingGrandSummary
+        && rect.bottom <= summary.bottom() + 2.0
+        && object.kind() == ObjectKind::Text
+        && object.parent.is_none()
+        && sliding_way(layout, object, part).is_none()
+        && layout
+            .object_property(object, 1, 1, 613)
+            .is_none_or(|p| p.int == Some(0))
+        && object.calcs.hide.is_none()
+        && object.calcs.conditions.is_empty()
+        && matches!(object.text_runs.as_slice(),
+            [TextRun::Literal(s), TextRun::MergeField(_)] if !s.is_empty() && !merges(s))
 }
 
 /// The slide-up bits a report object may carry ([`sliding`]).
@@ -4491,13 +4511,19 @@ fn layout_part(
         }
         let rect = cell.as_ref().unwrap_or(&part.rects[i]);
         let (top, bottom) = (rect.top - rise[i], rect.bottom - rise[i] - shrink[i]);
-        // report_object checked the saved edge. Even a fixed label
-        // allowed there must fit if sliding shortened the part. A plain
+        // report_object checked the saved edge. Both painters clip at
+        // that edge. A shorter part must still fit every object. A plain
         // header label's printed limit depends on the following placement.
         if printed < height
             && bottom > printed + SLIDE_EPSILON
             && layout.parts[part.objects[i].2].kind() != PartKind::Header
         {
+            if bottom > height + SLIDE_EPSILON {
+                return Err(ReportError::unsupported(format!(
+                    "Move report label {} inside the shortened part",
+                    part.objects[i].0.id
+                )));
+            }
             return Err(ReportError::unsupported(format!(
                 "Report object {} would print below its resized part; \
                  set it to slide up and resize the part as well",
