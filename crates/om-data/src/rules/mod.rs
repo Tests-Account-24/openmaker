@@ -1293,7 +1293,7 @@ pub struct PreparedRecord {
     /// Apply these over the original subtree to preserve nested container cells
     /// and engine bookkeeping that this evaluator does not own.
     pub values: BTreeMap<u64, Option<Vec<u8>>>,
-    /// Fields to report at commit. A local Text assignment can require a
+    /// Fields to report at commit. A local assignment can require a
     /// version increment even when no cell needs replacing.
     pub changed_fields: Vec<u64>,
     /// For each changed history, prepend to the stored character stream
@@ -3304,7 +3304,7 @@ impl RecordPlan {
                 && field_node.is_none_or(|node| node.get(FIELD_FORMULA).is_none());
             let counts_assignment = local
                 && kind == FieldKind::Normal
-                && field.data_type == DataType::Text
+                && matches!(field.data_type, DataType::Text | DataType::Number)
                 && options.options == 0
                 && options.max_repetitions == 1
                 && options.validation_options == 0;
@@ -4015,7 +4015,7 @@ impl RecordPlan {
         let ordered: BTreeSet<_> = self.ordered_auto_entries(changes).collect();
         if mode == WriteMode::Update
             && dirty.is_empty()
-            && !self.counts_text_assignment(changes, entry)
+            && !self.counts_plain_assignment(changes, entry)
             && !self.clears_named_number(changes, entry)
             && assigned_groups.is_empty()
             && ordered.is_empty()
@@ -5595,7 +5595,7 @@ impl RecordPlan {
         // stored cells (including any formatting) intact.
         let changed_fields = if mode == WriteMode::Update
             && values.is_empty()
-            && self.counts_text_assignment(changes, entry)
+            && self.counts_plain_assignment(changes, entry)
         {
             changes.keys().copied().collect()
         } else {
@@ -6191,8 +6191,8 @@ impl RecordPlan {
     }
 
     // A commit with no assignment leaves the record alone. Even clearing a
-    // blank Text field counts, as does changing it and putting it back.
-    fn counts_text_assignment(
+    // blank Text or Number field counts (auto-entry.md, Assigning a stored Number again).
+    fn counts_plain_assignment(
         &self,
         changes: &BTreeMap<u64, Option<String>>,
         entry: Entry,
@@ -6362,7 +6362,7 @@ impl RecordPlan {
         };
         if mode == WriteMode::Update
             && dirty.is_empty()
-            && !self.counts_text_assignment(changes, entry)
+            && !self.counts_plain_assignment(changes, entry)
             && !self.clears_named_number(changes, entry)
             && !history_edit
             && !fires_lookup
@@ -10182,9 +10182,11 @@ mod tests {
     }
 
     #[test]
-    fn assigning_stored_text_refreshes_modification_fields_only_for_a_local_script() {
+    fn assigning_stored_text_or_numbers_refreshes_modification_fields_only_for_a_local_script() {
         let mut t = table();
         t.fields.retain(|f| matches!(f.id, 1 | 2 | 11 | 13));
+        t.fields
+            .push(field(4, FieldKind::Normal, DataType::Number, 0, 0, 0));
         let plan =
             |local| RecordPlan::plan(&t, &KeyTree::default(), None, true, local, None).unwrap();
         let local = plan(true);
@@ -10225,6 +10227,17 @@ mod tests {
             Some(env.timestamp.as_str())
         );
         assert!(!prepared.values.contains_key(&1));
+
+        let blank = BTreeMap::from([(4, None)]);
+        assert_eq!(save(&local, &row, &blank, script).changed_fields, [11, 13]);
+        row.insert(4, "12".into());
+        let mixed = BTreeMap::from([(1, Some("Hello".into())), (4, Some("12".into()))]);
+        let prepared = save(&local, &row, &mixed, script);
+        assert_eq!(prepared.changed_fields, [11, 13]);
+        assert!(!prepared.values.contains_key(&4));
+        assert!(save(&plan(false), &row, &mixed, script)
+            .changed_fields
+            .is_empty());
 
         // A second commit within the same second still advances the count.
         row.insert(11, env.account_name.clone());

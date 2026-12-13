@@ -78,15 +78,45 @@ modifications (write-path.md 5.4). The second still had blank fields.
 [O] In a third copy, four scripts each cleared a blank field twice
 with Set Field by Name, committing after each clear. Each script
 compared the modification Timestamp after the first commit with the
-one after the second. All four pairs were equal to the second. Each
+one after the second. All four pairs matched at one-second resolution. Each
 script reported a count increase of two and the closed record had
 eight more modifications.
 
 [I] A script assignment can make the commit refresh modification fields
 even when the final text matches the stored text.
 
-[U] Other field definitions, typing, import, related records, explicit
-transactions, hosted files and mobile clients.
+[U] Styled text, tables without modification fields, other field
+definitions, typing, import, related records, explicit transactions,
+hosted files and mobile clients.
+
+### Assigning a stored Number again
+
+[O] In [two more local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1523)
+in FileMaker Pro 26.1.1 on macOS, Set Field by Name cleared an already
+blank Number in one file and assigned a Number its own two-digit value
+in the other. The Text and Number fields each had one repetition and
+zero option and validation words. Each script ran more than a second
+after the previous one on the same record. Both files gave these
+readings.
+
+| Assignments before Commit Records | RecordOpenState before commit | Count increase | Modification timestamp |
+| --- | ---: | ---: | --- |
+| None | 0 | 0 | Unchanged |
+| Number alone | 2 | 1 | Changed |
+| Clear blank Text, then Number | 2 | 1 | Changed |
+| Number, then clear blank Text | 2 | 1 | Changed |
+
+The last step before commit and the commit itself reported error 0.
+Each commit left RecordOpenState at 0. The Text stayed empty. The
+Number's length stayed at zero and two respectively. Each closed
+record had three more modifications (write-path.md 5.4).
+
+[I] The assignment counts once per commit, including a mix of plain
+Text and Number fields in either order.
+
+[U] Set Field by reference on a Number, other numeric spellings,
+multiple Number fields, two commits within a second on a Number,
+and the unmeasured cases above.
 
 ## Stored Text fallback on an empty input
 
