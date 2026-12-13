@@ -14169,11 +14169,19 @@ mod tests {
             .unwrap();
         assert!(!computed.contains_key(&30) && !computed.contains_key(&31));
 
-        // Number uniqueness is local only. This plan has no local provider.
+        // Only a local provider can check a unique Number serial.
         let mut unique = serial(33, DataType::Number, 0x8000_0002, 1);
         unique.options[12..16].copy_from_slice(&0x41cu32.to_be_bytes());
+        let mut numbered = table.clone();
+        numbered.fields.push(unique);
+        plan_of(&numbered, &formulas, &[]).unwrap();
+        assert!(plan_with(&numbered, &formulas, &[], Vec::new(), false)
+            .err()
+            .is_some_and(|e| e.message.contains("supported local unique Number serial")));
+
+        // A date serial, an increment that does not advance, both kinds at
+        // once and a global serial keep the table read-only.
         for refused in [
-            unique,
             serial(33, DataType::Date, 0x2, 1),
             serial(33, DataType::Text, 0x2, 0),
             serial(33, DataType::Text, 0x2, 0x8000_0000),
