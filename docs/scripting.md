@@ -1438,6 +1438,15 @@ row limit on this found set are unmeasured in FileMaker. Only a sort or
 filter that does not decode leaves the rows' order unknown, and steps
 reaching the active row's record are refused (3).
 
+In desktop scripts [GetNthRecord](https://github.com/OpenMaker-Dev/openmaker/issues/1498)
+numbers portal lines from the parent's related set, even on a blank row.
+For items reached through that portal it numbers only the selected line's
+items. A blank creation row has none. A missing position gives error 14
+and `?`. Only positions 1 and 2 on stored Text keys were compared for
+the two-hop path. Other fields, more items per line and pending edits are
+inferred. Lookup still reads the selected line or the parent's first match
+for other occurrences. Its behavior in FileMaker here is unmeasured.
+
 When the path to an item goes through the active portal, a direct script
 field reference reads the first item related to that line. Set Field
 targets that same item, subject to the usual write checks. Go to Related

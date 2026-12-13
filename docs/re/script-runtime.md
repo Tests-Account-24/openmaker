@@ -2310,8 +2310,18 @@ one returned 0 and only A showed 201. Assigning 202 on line two returned
 and both Numbers stayed empty. Both items were unchanged on disk after
 the reverts.
 
+[O] Four scripts on another local copy read
+[GetNthRecord](https://github.com/OpenMaker-Dev/openmaker/issues/1498)
+at positions 1 and 2 for both stored Text keys. The line key gave A and
+B on every row. The item key gave A and `?` on row 1, B and `?` on row 2
+and two `?` results on the blank row. Asking for row 4 returned 101,
+kept row 3 and gave the same readings as the blank row.
+
 [I] The active line selects the current item. The parent determines the
-set of items. [U] Creation of an item through an active line when allowed,
+found set for Go to Related Record. GetNthRecord numbers lines from the
+parent and items from the active line.
+
+[U] Creation of an item through an active line when allowed,
 several items per line, a saved line without an item,
 pending key edits, longer paths, sorted or filtered portals, hosted files,
 unstored calculations on the parent, other navigation options, committed
