@@ -2245,6 +2245,53 @@ creating Attachments; its option word is 257.
   moving when that record lacks the row); Go to Layout away and back
   clears it, Go to Layout to the current layout keeps it.
 
+#### Aggregates before the first related commit
+
+[O] FileMaker Pro 26.1.1 on macOS, local copies
+([first row](https://github.com/OpenMaker-Dev/openmaker/issues/1528),
+[two rows](https://github.com/OpenMaker-Dev/openmaker/issues/1529)).
+One saved parent had no matching children. A single unsorted equality
+joined stored Text keys with child creation enabled. Amount was an
+indexed Number. Scripts selected a portal row by number, used Set Field
+on Amount and read the related field directly and in single-argument
+aggregates. Each step returned 0. The comma in the List column separates
+lines.
+
+| Point of the read | Direct | Count | Sum | Min | Max | List |
+|---|---:|---:|---:|---:|---:|---|
+| Set 10 on row 1 | 10 | 1 | 10 | 10 | 10 | 10 |
+| Then set 7 on row 2 without committing row 1 | 7 | 1 | 10 | 10 | 10 | 10, 7 |
+| Revert both | empty | 0 | empty | empty | empty | empty |
+| Set 10 on row 1 and commit | 10 | 1 | 10 | 10 | 10 | 10 |
+| Set 7 on row 2 after that commit | 7 | 1 | 10 | 10 | 10 | 10, 7 |
+| Revert row 2 | 10 | 1 | 10 | 10 | 10 | 10 |
+
+[O] With [no row selected](https://github.com/OpenMaker-Dev/openmaker/issues/1530),
+the first Set Field also gave 10 directly and in Sum, and Count 1.
+Reading the aggregates before the assignment or omitting those initial
+reads gave the same Count and Sum on the selected rows.
+
+[O] Committing the 7 on row 2 gave Count 2 and Sum 17. Setting 5
+on row 3 kept those readings until Revert. Changing the saved 10
+to 20 also kept Count 2 and Sum 17 before Revert, while the direct
+read gave 20.
+
+[O] [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1533)
+with Select on entered the field. In the first row, immediately after
+inserting 10, RecordOpenState was 2 and a direct read gave 10, but Count
+was 0 and Sum empty. The field's OnObjectSave read Count 1 and Sum 10
+both when moving to another field and when committing directly. With 10
+already saved, inserting 7 on row 2 gave Count 1, Sum 10 and direct 7 in
+OnObjectSave. The Set Field control did not run that trigger.
+
+[I] When the saved set is empty, the first new match supplies the
+numeric aggregates at field save. Typing and leaving the field should
+give the same result as the insertion.
+
+[U] Typing, trigger reads before OnObjectSave, larger sets, changed
+keys, deletions, other types and aggregates, sorted relationships,
+filtered portals, transactions, hosted files and mobile clients.
+
 #### A related item beyond the portal row
 
 [O] FileMaker Pro 26.1.1, two local copies

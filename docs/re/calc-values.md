@@ -894,6 +894,9 @@ related records and a relationship with none:
   also followed the active line. `GetNthRecord(Rel::f;n)` reads record n.
   Outside 1..count it gives error 14. `Rel::f[2]` of a non-repeating
   field is error 14.
+- Before commit, a new related row can supply Count and Sum when the
+  saved set is empty. List also includes a second unsaved row in the
+  [portal trials](script-runtime.md#aggregates-before-the-first-related-commit).
 - With no related records: `Rel::f` is empty (`Rel::n + 1` = 1), `Count` is
   0, `Sum`, `Average`, `Max`, `List`, `Last` are empty (not 0;
   `Sum(Rel::n) + 1` = 1), `GetNthRecord(Rel::f;1)` is error 14.
