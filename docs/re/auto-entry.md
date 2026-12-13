@@ -708,6 +708,45 @@ Not measured: several related records (which is first), sorted
 relationships, paths of more than one relationship, aggregates of related
 fields, and FileMaker Pro's own data entry.
 
+## Record writes with global calculation fields
+
+[O] FileMaker Pro 26.1.1 on macOS edited an existing record and created
+another in seven disposable local files for [#1246](https://github.com/OpenMaker-Dev/openmaker/issues/1246).
+OpenMaker's schema writer made ordinary Date and Text inputs and four
+unstored calculations. Each trial made the Date input global before
+opening the file in Pro. Six also changed the calculations to global
+storage. Four of those updated the dependency listings to match
+(schema-path.md 5.10).
+
+| Storage and dependency listing | Files | Results after closing |
+|---|---|---|
+| Unstored, `0x42` | 1 | Results visible during the script, no stored results |
+| Global, still `0x42` | 2 | Blank results, no stored results |
+| Global, `0x82` | 4 | Results at `[T, 08, F]`, none in record cells |
+
+[O] A script set the Date to 2/28/2024 on the existing record. Its
+RecordOpenState stayed 0. Setting the Text to `alpha` gave 2. On New
+Record the state was 1. The script set the Date to 12/31/2025 and the
+Text to `beta`. Both commits returned 0. With listing `0x82`, the
+files with one repetition showed the Date as Text, day number 31,
+next day 1/1/2026 and uppercase `BETA` after the second commit. The option
+words were `0x10000` and `0x10020`, or `0xd0000`, `0xd0020` and
+`0x50020` with bookkeeping bits.
+
+[O] In one file the Date and uppercase Text calculations used 42
+repetitions. Each added or appended `Get ( CalculationRepetitionNumber )`
+to its extended input. The closed global values ran from 1/1/2026 to
+2/11/2026 and from `BETA1` to `BETA42`. Neither record held any of the
+84 results. In another file navigating back to `alpha` still showed
+`BETA`. Editing that record to `gamma` and committing left `GAMMA` visible
+on the record containing `beta` and stored in the global cell
+([#1452](https://github.com/OpenMaker-Dev/openmaker/issues/1452)).
+
+[I] Global calculations keep a shared result across record changes.
+Their presence alone does not prevent a record write.
+[U] Other result types and repetition counts, validation, reverting an
+edit, other sessions, hosted writes and FileMaker Go.
+
 ## Formulas over an unstored calculation or a summary field
 
 What FileMaker Server 26.0.3's script engine does with auto-entered

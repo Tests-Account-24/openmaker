@@ -789,6 +789,21 @@ stored-calculation options keep the table read-only.
 [Number comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1133#issuecomment-7204266349),
 [Text comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1133#issuecomment-7204722695)
 
+A global calculation without the unstored bit can also be present
+during a record write. The planner accepts Text, Number and Date results
+with 1 to 255 repetitions, no validation and only the global, bookkeeping
+and always-evaluate bits. A lookup into the calculation or a stored
+calculation that depends on it still prevents the write. The
+[local trials](re/auto-entry.md#record-writes-with-global-calculation-fields)
+covered one repetition and 42 repetitions. Other counts, other
+combinations of those bits, hosted and routed writes, OpenMaker Server
+and OpenMaker Go are inferred.
+
+A record write leaves the global cells on disk alone. FileMaker Pro
+updated those cells and kept the last result when navigating between
+records. OpenMaker can instead evaluate the formula on the current
+record ([#1452](https://github.com/OpenMaker-Dev/openmaker/issues/1452)).
+
 In a local desktop file, a single-repetition Text field with Data
 enabled, no validation, and absent constant data leaves its new cell
 empty. The measured option words are `0x00000004` and `0xa0000004`.
