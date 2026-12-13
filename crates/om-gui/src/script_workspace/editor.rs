@@ -186,6 +186,9 @@ pub(super) fn new_step(id: u16) -> ScriptStep {
     if id == 74 {
         // The schema stores this step value with its Options.
         let _ = step.set_parameter("Options", ParamValue::Choice(1));
+    } else if id == 142 {
+        // Match text paste so a new step copies without Stored options.
+        step.set_member_key(Some(ScriptStep::STANDARD_MENU_SET));
     }
     step
 }

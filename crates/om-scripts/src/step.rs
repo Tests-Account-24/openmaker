@@ -517,6 +517,23 @@ impl ScriptStep {
         self.has_flag(flag::MEMBER_KEY).then(|| self.reserved_key())
     }
 
+    /// The standard menu set key (script-steps.md 4.1), with the zero
+    /// padding used for a reference parsed from step text.
+    pub const STANDARD_MENU_SET: StoredKey = StoredKey([2, 1, 1, 0, 0, 0]);
+
+    /// Install Menu Set (142, script-steps.md 4.1). Zero selects the file
+    /// default, one standard menus. An absent reference is the standard
+    /// choice. A damaged key must not turn into either built-in choice.
+    pub fn menu_set_id(&self) -> Option<u64> {
+        match self.member_key() {
+            None => Some(1),
+            Some(key) => {
+                let id = key.id()?;
+                key.same_key(&StoredKey::from_id(id)?).then_some(id)
+            }
+        }
+    }
+
     /// The inline script key, when `SCRIPT_KEY` is set.
     pub fn script_key(&self) -> Option<StoredKey> {
         self.has_flag(flag::SCRIPT_KEY).then(|| self.reserved_key())
@@ -738,11 +755,15 @@ impl ScriptStep {
         self.set_reserved_key(flag::SCRIPT_KEY, key);
     }
 
-    /// Set or clear a slot's calculation, maintaining `CALCULATION`.
+    /// Maintain `CALCULATION` and, when editing the target of Set Field
+    /// By Name, `FIELD_SPEC_BY_CALC` (script-steps.md 5.1).
     pub fn set_calculation(&mut self, slot: u16, calculation: Option<&Calculation>) {
         let node = calculation.map(|c| c.encode(&[0x05]));
         let set = node.is_some();
         self.set_slot_child(slot, 0x05, node);
+        if self.id() == 147 && slot == 1 {
+            self.set_flag(flag::FIELD_SPEC_BY_CALC, set);
+        }
         if set {
             self.flags |= flag::CALCULATION;
         } else {

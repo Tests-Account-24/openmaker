@@ -62,7 +62,7 @@ pub fn typed_text_self_default(field: &FieldDef) -> Option<&str> {
         || field.global
         || field.value_type != ValueType::Text
         || field.repetitions != 1
-        || !matches!(field.options, 0x0000_0088 | 0xa000_0088)
+        || !matches!(field.options, 0x0000_0088 | 0x8000_0088 | 0xa000_0088)
         || field.validation_options != 0
     {
         return None;

@@ -67,7 +67,7 @@ pub(crate) fn hidden(
             )
             .into_owned())
         })?;
-        context = context.with_self(own.unwrap_or_else(|| Value::text(text)));
+        context = context.with_self(own.unwrap_or_else(|| Value::text(text.value)));
     }
     host.layout_object = object
         .uuid
