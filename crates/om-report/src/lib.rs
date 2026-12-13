@@ -165,8 +165,8 @@ pub trait ReportContent {
         Ok(None)
     }
 
-    /// Formats for shrinking fields and individual repetitions. Sources that
-    /// can give fallback answers must refuse incomplete reads here.
+    /// Formats for shrinking fields and fields showing several repetitions.
+    /// Sources that can give fallback answers must refuse incomplete reads here.
     fn checked_conditions(
         &mut self,
         object: &LayoutObject,

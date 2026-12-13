@@ -1085,7 +1085,8 @@ shows them, record by record:
   A non-repeating field keeps its value in every cell without `Extend`.
   FileMaker Pro showed this for horizontal rows and single cells in
   saved PDFs ([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)).
-  Vertical stacks and references to other repeating fields are inferred.
+  Vertical stacks, references to other repeating fields and single cells
+  bound to a later repetition in a portal row are inferred.
 - Matching formats apply in stored order. A rule can keep a text color,
   fill or point size even when that option is off. Only enabled options
   replace those values from the object, a character style or an earlier
