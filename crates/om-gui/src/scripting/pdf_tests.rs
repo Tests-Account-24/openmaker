@@ -2746,8 +2746,8 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
     assert_eq!(pixel(322.0, 99.0), image::Rgba([255; 4]));
     assert_eq!(pixel(318.0, 103.0), image::Rgba([255; 4]));
 
-    // An unreadable sort order, a first-row object outside the first
-    // row, and a source that reads no related records refuse.
+    // An unreadable sort order, an object beside the row, and a source
+    // that reads no related records refuse.
     let refuse = |layout: &Layout| render(layout, vec![101]).unwrap_err().message;
     let mut sorted = layout.clone();
     sorted.objects.objects[0].portal.as_mut().unwrap().flags |= 0x8;
@@ -2762,6 +2762,18 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
     low.objects.objects[1].bounds = Some(rect(10.0, 30.0, 200.0, 20.0));
     render(&low, vec![101]).unwrap();
     low.objects.objects[1].bounds = Some(rect(10.0, 40.0, 200.0, 20.0));
+    // A field starting at the next row and a label farther down do
+    // not repeat. Removing both must leave exactly the same PDF.
+    let mut below = label(42, "Below", rect(120.0, 85.0, 220.0, 15.0), 12.0, false);
+    below.parent = Some(40);
+    low.objects.objects[0].children.push(42);
+    low.objects.objects.push(below);
+    let omitted = render(&low, vec![101, 102]).unwrap();
+    low.objects.objects.truncate(1);
+    low.objects.objects[0].children.clear();
+    assert_eq!(omitted.bytes, render(&low, vec![101, 102]).unwrap().bytes);
+    let mut low = layout.clone();
+    low.objects.objects[1].bounds = Some(rect(300.0, 2.0, 100.0, 20.0));
     assert_eq!(
         refuse(&low),
         "Report object 41 is outside its portal's first row"
