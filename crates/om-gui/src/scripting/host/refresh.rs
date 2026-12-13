@@ -95,7 +95,7 @@ impl WorkerHost<'_> {
                     || object
                         .field_obj
                         .as_ref()
-                        .is_some_and(|field| field.num_of_reps > 1)
+                        .is_some_and(|field| field.shows_multiple_repetitions())
             })
         {
             note_failure("Target refresh requires decoded layout calculations and supported contents; external objects and multi-repetition grids are unsupported.".into());

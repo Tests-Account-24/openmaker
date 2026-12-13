@@ -1145,10 +1145,10 @@ refresh clears their unknown row position instead of using an obsolete index.
 Limits are explicit: targeted refresh uses Browse Form/List layout painting.
 Table view and non-Browse screens report unsupported because their column,
 request or authoring displays do not use the layout object evaluation path.
-External/unknown object contents, undecodable target calculations, and
-multi-repetition grids (the renderer currently displays one
-FieldSpec repetition per object) report unsupported. Separate objects displaying
-individual repetitions are supported. A missing named/active object returns 116;
+External/unknown object contents, undecodable target calculations and
+fields showing several repetitions across or down report unsupported.
+Targeted refresh supports separate objects displaying individual
+repetitions. A missing named/active object returns 116;
 an empty Refresh Object name returns 5, without changing focus. A repetition past
 the field definition returns 102. Native FileMaker acceptance is unmeasured;
 verification uses synthetic fixtures only. These changes do not establish full

@@ -143,6 +143,13 @@ Browse reads them. Refused with 3:
   their codes. Normal script alerts include the reason; error capture suppresses
   the alert as for other script steps.
 
+A field can show one repetition of a repeating field. The magnitude of
+`numOfReps` gives the count and a negative sign means horizontal
+(layout-model.md 5.4). OpenMaker treats zero as one cell. A count of
+`-1` also prints one cell. With `-2` or `2`, Preview, PDF and Print
+refuse with error 3 because the renderer can only draw the first cell.
+FileMaker Pro's printed placement of multiple repetitions is unmeasured.
+
 The supported slice refuses bodyless reports, responsive layouts, layouts set
 to print in columns (Layout Setup's "Print in 2 columns", bit `0x400` of the
 layout's flags; the column count and width FileMaker Pro keeps with it off
@@ -155,7 +162,8 @@ keys on other parts, unknown part options or explicit part breaks,
 split/oversize parts, objects inside any container but a group, a portal or
 a tab control's front panel, the tab controls [Tab controls](#tab-controls) lists,
 the portals [Portals](#portals) lists, dynamic pictures, the button icons
-[Buttons and groups](#buttons-and-groups) lists, option controls and repeating fields, rotated objects, the rounded frames
+[Buttons and groups](#buttons-and-groups) lists, option controls, fields
+showing several repetitions across or down, rotated objects, the rounded frames
 [Rounded frames](#rounded-frames) lists,
 label calculations, the hide conditions outside the scope of
 [Hide object when](#hide-object-when), the conditional formatting

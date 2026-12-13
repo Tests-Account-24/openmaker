@@ -3140,7 +3140,7 @@ pub(crate) fn shown_fields(
         if let Some((occurrence, id)) = spec
             .and_then(|spec| Some((om_layout::occurrence_id(spec.table_key)?, spec.field_id()?)))
         {
-            let repetition = if field.num_of_reps > 1 {
+            let repetition = if field.shows_multiple_repetitions() {
                 // Its later repetitions show too.
                 u32::MAX
             } else {
@@ -5193,9 +5193,14 @@ pub(crate) fn object_text(
             .field_obj
             .as_ref()
             .ok_or_else(|| ReportError::unsupported("A report field has no binding"))?;
-        if field.num_of_reps > 1 || matches!(field.display_type, 3..=5) {
+        if field.shows_multiple_repetitions() {
             return Err(ReportError::unsupported(
-                "Repeating fields, option sets and container controls in reports are unsupported",
+                "Reports can show only one repetition per field object",
+            ));
+        }
+        if matches!(field.display_type, 3..=5) {
+            return Err(ReportError::unsupported(
+                "Option sets and container controls in reports are unsupported",
             ));
         }
         let spec = field
