@@ -514,6 +514,15 @@ and 2/2/2002. The parent committed it and that pair remained. A child with
 neither variable set created a record with neither cell. The parent's
 next creation again held its own pair. The closed file matched all four.
 
+Two more files used the same definitions. In each, Set Field by Name
+assigned a date as text and committed the record. Set Variable read
+that Date field into `$day` before New Record. The first file used
+`02/28/2024`, `12/31/2025` and `01/02/26`. The control used
+`2/28/2024`, `12/31/2025` and `1/2/2026`. Both scripts returned the
+control spellings immediately after assignment, at New Record and
+after Commit. All 18 readings per file matched, with error zero. Both
+closed files held those three dates and a fourth row with `1/2/2026`.
+
 [I] A direct script-local reference in these rules reads the creating
 script's scope once. A script that commits later supplies neither value.
 

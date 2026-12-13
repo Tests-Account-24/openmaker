@@ -971,12 +971,17 @@ commits the record. A later explicit field assignment wins. An unrelated
 edit leaves the stored value alone.
 
 The [local comparison](re/auto-entry.md#script-locals-at-new-record)
-used plain Text and Date values in an unsorted window. OpenMaker refuses
-other nonempty input types, styled Text and dates without a readable
-file locale. It limits the combined defaults to 1 MiB per record.
-Indexing, sorted windows and other date formats are inferred. New Record
-from a menu, toolbar, shortcut or single-step button refuses with error 3
-even when a script is paused. Duplicate Record, creation from a preview
+used plain Text and Date values in an unsorted window. A variable set
+from a Date field supplies the day in the file's format. A separate
+Set Field by Name can leave a padded or short spelling in the source
+field ([#1464](https://github.com/OpenMaker-Dev/openmaker/issues/1464)).
+OpenMaker refuses other nonempty input types, styled values and dates
+without a readable file locale. It limits the combined defaults to
+1 MiB per record. Indexing, sorted windows and other date formats are
+inferred. FileMaker's choice of scope for interactive creation is
+unmeasured, so OpenMaker refuses New Record from a menu, toolbar,
+shortcut or single-step button with error 3 even when a script is paused.
+Duplicate Record, creation from a preview
 or a portal, creation in an explicit script transaction and import with
 auto-entry also refuse. Import without auto-entry skips the default.
 Hosted, routed and mobile writes to such tables remain unsupported.

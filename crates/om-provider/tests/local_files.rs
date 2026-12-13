@@ -3761,7 +3761,7 @@ fn unsupported_stored_record_position_does_not_reserve_a_serial() {
 #[test]
 fn a_new_record_keeps_the_creating_scripts_locals() {
     use fixture::{LAYOUT, NAME, OCCURRENCE};
-    use om_data::calc::{eval::Variables, Date, Value};
+    use om_data::calc::{eval::Variables, Date, Text, Value};
     use om_data::rules::WriteFileVariables;
     use om_data::{RecordCreation, ScriptWrite};
 
@@ -3801,7 +3801,10 @@ fn a_new_record_keeps_the_creating_scripts_locals() {
         locals.set(
             "$day",
             1,
-            Value::Date(Date::from_ymd(2024, month, 2).unwrap()),
+            Value::DateText(
+                Date::from_ymd(2024, month, 2).unwrap(),
+                Text::plain(format!("{month}/2/2024")),
+            ),
         );
         Some(WriteFileVariables::new(locals.into()))
     };

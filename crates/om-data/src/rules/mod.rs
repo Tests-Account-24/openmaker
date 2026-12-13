@@ -4525,6 +4525,13 @@ impl RecordPlan {
                 (DataType::Date, Some(Value::Date(date))) if !self.schema.locale_unreadable => {
                     date.format(&self.schema.locale)
                 }
+                // A Date read from a field keeps the original spelling
+                // alongside the day. Enter the day in the file's format.
+                (DataType::Date, Some(Value::DateText(date, text)))
+                    if text.is_plain() && !self.schema.locale_unreadable =>
+                {
+                    date.format(&self.schema.locale)
+                }
                 _ => {
                     return Err(DataError::with_code(
                         error::UNAVAILABLE,
