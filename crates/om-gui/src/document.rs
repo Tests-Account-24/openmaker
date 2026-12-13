@@ -207,9 +207,6 @@ pub(crate) struct DocumentState {
     /// A field of a portal row a script put the focus in: its editor takes
     /// the keyboard when the row paints.
     pub portal_focus: Option<PortalFocus>,
-    /// The portal editor at dispatch. An exit trigger borrows the old
-    /// editor even when the user has already entered a different row.
-    pub script_portal_editor: Option<RelatedFocus>,
     /// The worker left a portal field, possibly keeping the row selected.
     /// Until the next frame only the exit trigger needs the old editor.
     pub portal_field_exit_pending: bool,
@@ -453,6 +450,16 @@ pub(crate) struct RelatedFocus {
     pub occurrence: u64,
     pub row: Option<u64>,
     pub repetition: u32,
+}
+
+impl RelatedFocus {
+    /// A re-read can move the same record to another display row.
+    pub(crate) fn same_editor(&self, other: &Self) -> bool {
+        self.object == other.object
+            && self.field == other.field
+            && self.portal == other.portal
+            && self.repetition == other.repetition
+    }
 }
 
 /// A button bar's active segment as Browse shows it (layout-model.md 5.5):

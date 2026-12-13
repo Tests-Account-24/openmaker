@@ -195,6 +195,9 @@ pub(super) struct ScriptUi {
     /// Install OnTimer Script: interval and next time.
     /// Scripts the window asked for while one ran (timers, callbacks).
     queued: Vec<(u32, Start)>,
+    /// The portal editor the user entered before the old field's exit
+    /// trigger ran. Its enter trigger can be waiting behind that script.
+    entered_during_exit: Option<(u32, crate::document::RelatedFocus)>,
     /// The window whose record the worker saves or reverts for the user
     /// (`Start::Commit`, `Start::Revert`) until the job ends.
     saving: Option<u32>,
@@ -1083,11 +1086,6 @@ impl OpenMakerApp {
         self.retain_drafts(ctx);
         self.sync_related_edits();
         let mut window = self.window_state();
-        self.w.document.script_portal_editor = self
-            .w
-            .document
-            .active_related
-            .filter(|f| f.portal.is_some());
         if matches!(&start, Start::Revert) {
             if let Some((layout, record, open)) =
                 self.w.uncommitted.as_ref().filter(|(layout, record, _)| {
@@ -1126,6 +1124,7 @@ impl OpenMakerApp {
             context: self.session_context(),
         };
         if !self.script.running {
+            self.script.entered_during_exit = None;
             self.script.owner_file = Some(self.w.file_id);
         }
         self.script.running = true;
@@ -1829,13 +1828,13 @@ impl OpenMakerApp {
     }
 
     /// `run` with the related field `related` (named `name`) the window's
-    /// active field, as the script it starts sees it; none: as it is.
-    fn as_active<T>(
+    /// active field. A true result means an exit stage started a script.
+    fn as_active(
         &mut self,
         related: Option<crate::document::RelatedFocus>,
         name: &str,
-        run: impl FnOnce(&mut Self) -> T,
-    ) -> T {
+        run: impl FnOnce(&mut Self) -> bool,
+    ) -> bool {
         let Some(related) = related else {
             return run(self);
         };
@@ -1847,7 +1846,7 @@ impl OpenMakerApp {
             document.portal_focus.take(),
             std::mem::take(&mut document.portal_field_exit_pending),
         );
-        let result = run(self);
+        let fired = run(self);
         let document = &mut self.w.document;
         (
             document.active,
@@ -1856,7 +1855,13 @@ impl OpenMakerApp {
             document.portal_focus,
             document.portal_field_exit_pending,
         ) = saved;
-        result
+        if fired {
+            self.script.entered_during_exit = document
+                .active_related
+                .filter(|f| f.portal.is_some() && !f.same_editor(&related))
+                .map(|f| (self.w.id, f));
+        }
+        fired
     }
 
     /// The user changed the field (in `object`, when known): OnObjectModify.
@@ -2069,7 +2074,7 @@ impl OpenMakerApp {
                 }
                 self.w.globals = *globals;
                 self.apply_window(ctx, *window);
-                self.w.document.script_portal_editor = None;
+                self.script.entered_during_exit = None;
                 self.w.document.release_related_focus();
                 // The menus' New Record: while the focus is the step's own
                 // first field (no trigger moved it), the desktop's first
@@ -2162,6 +2167,7 @@ impl OpenMakerApp {
                 }
             }
             ScriptEvent::Failed(message) => {
+                self.script.entered_during_exit = None;
                 self.script.closing_peer = None;
                 self.script.running = false;
                 self.script.owner_file = None;
@@ -2412,6 +2418,7 @@ impl OpenMakerApp {
     pub(super) fn stop_scripts(&mut self) {
         self.w.timer = None;
         self.script.queued.clear();
+        self.script.entered_during_exit = None;
         self.script.held.clear();
         self.script.resumes.clear();
         self.script.taken_over = false;
@@ -2650,8 +2657,15 @@ impl OpenMakerApp {
         let document = &mut self.w.document;
         document.portal_field_exit_pending = mode == Mode::Browse
             && state.portal.is_none_or(|row| row.field.is_none())
-            && document.script_portal_editor.is_some()
-            && document.script_portal_editor == document.active_related;
+            && document.active_related.is_some_and(|active| {
+                active.portal.is_some()
+                    && !self
+                        .script
+                        .entered_during_exit
+                        .is_some_and(|(window, entered)| {
+                            window == self.w.id && entered.same_editor(&active)
+                        })
+            });
         document.active_object = state.object;
         document.script_focus(state.focus.as_deref());
         // A step moved the selection in the field it focuses: Set
@@ -3830,15 +3844,17 @@ mod queued_window_tests {
 
         // An exit trigger still borrows the field that was just left.
         let editor = app.w.document.active_related;
-        let exit = app.as_active(editor, "Body", |app| app.window_state());
-        assert_eq!(exit.portal.unwrap().row, 3);
+        app.as_active(editor, "Body", |app| {
+            assert_eq!(app.window_state().portal.unwrap().row, 3);
+            false
+        });
         assert_eq!(app.window_state().portal, None);
         app.w.document.end_frame();
         app.w.document.active_related = editor;
         assert_eq!(app.window_state().portal.unwrap().row, 3);
 
         // A click outside the portal also supersedes a remembered row.
-        app.apply_window(&ctx, update);
+        app.apply_window(&ctx, update.clone());
         app.w.document.portal_focus = None;
         app.w.document.active_related = None;
         app.w.document.active = Some("Name".into());
@@ -3864,6 +3880,7 @@ mod queued_window_tests {
         app.w.document.active_related = Some(entered);
         app.as_active(editor, "Body", |app| {
             app.start_script_now(&ctx, Start::Script { id: 2 });
+            true
         });
         app.w.document.hold_related_focus();
         finish(&mut app);
@@ -3874,6 +3891,21 @@ mod queued_window_tests {
             Some(PortalIdentity::Record(12))
         );
         assert_eq!(next.numeric_focus, Some((4, 1)));
+
+        // A field can take the keyboard during the script itself. The
+        // final Commit must still leave that row before the next frame.
+        app.w.document.active = None;
+        app.w.document.active_related = None;
+        app.start_script_now(&ctx, Start::Script { id: 3 });
+        app.apply_window(&ctx, update);
+        entered.row = Some(1);
+        entered.field.row = RelatedRow::Record(7);
+        app.w.document.active_related = Some(entered);
+        app.w.document.active = Some("Body".into());
+        app.w.document.portal_focus = None;
+        finish(&mut app);
+        assert_eq!(app.window_state().portal, None);
+        assert_eq!(app.window_state().numeric_focus, None);
     }
 
     #[test]
