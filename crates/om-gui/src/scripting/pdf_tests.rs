@@ -3173,13 +3173,13 @@ fn field_and_text_borders_follow_the_layout_and_line_styles() {
 
 /// Text whose font is Arial or Helvetica prints in the bundled Liberation
 /// Sans, which is metric-compatible with Arial, so it wraps where FileMaker
-/// Pro's does (#265); any other font, or none, stays on Inter. A face is
+/// Pro's does (#265). Condensed Optima uses the regular substitute at 90%. A face is
 /// embedded only when the document uses it. Italic Arial or Helvetica, from
 /// the style's font-style or a character run's italic face, prints in
 /// Liberation Sans Italic or Bold Italic; italic in another family refuses
 /// with 3 (no italic Inter is bundled).
 #[test]
-fn arial_text_prints_in_liberation_sans_and_other_text_in_inter() {
+fn report_fonts_follow_family_weight_and_stretch() {
     let text = |family: Option<&str>, bold: bool, value: &str| {
         let mut text = label(1, value, rect(10.0, 10.0, 300.0, 40.0), 12.0, bold);
         if let Some(family) = family {
@@ -3237,6 +3237,40 @@ fn arial_text_prints_in_liberation_sans_and_other_text_in_inter() {
     }
     let bold = labelled(Some("arial,sans-serif"), true);
     assert!(bold.contains("/BaseFont /LiberationSans-Bold"));
+    let condensed = |mut caption: LayoutObject| {
+        let local = caption
+            .style
+            .as_mut()
+            .unwrap()
+            .local_styles
+            .as_mut()
+            .unwrap();
+        local.components[0].properties.push(Property {
+            id: 66,
+            int: Some(6),
+            ..Default::default()
+        });
+        render(caption).unwrap()
+    };
+    // With 98 pt between the insets, the 105.4 pt phrase fits only at 90%.
+    for bold in [false, true] {
+        let mut caption = text(Some("Optima"), bold, "Expedited shipment");
+        caption.bounds = Some(rect(10.0, 10.0, 100.0, 40.0));
+        let original = render(caption.clone()).unwrap();
+        let page = original.split("endstream").next().unwrap();
+        assert_eq!(page.matches(" Tj").count(), 2);
+        assert!(!page.contains("90 Tz"));
+        let pdf = condensed(caption);
+        let page = pdf.split("endstream").next().unwrap();
+        assert_eq!(page.matches(" Tj").count(), 1);
+        assert!(page.contains("/F3 12 Tf") && page.contains("90 Tz"));
+        assert_eq!(page.contains("2 Tr"), bold);
+        assert_eq!(page.contains("0.5 w"), bold);
+    }
+    // Only Inter covers the check mark.
+    let fallback = condensed(text(Some("Optima"), false, "Done ✓"));
+    assert!(fallback.contains("/F1 12 Tf") && fallback.contains("90 Tz"));
+    assert!(!condensed(text(Some("Arial"), true, "Plain")).contains("90 Tz"));
     // A blank line sets no font, so a page whose Arial text is only blank
     // lines references no face it does not embed.
     let blank = labelled_value(Some("arial,sans-serif"), "\n");

@@ -233,8 +233,8 @@ fn fonts() -> FontDefinitions {
     semibold.extend(fallbacks.iter().cloned());
     fonts.families.insert(self::semibold(), semibold);
     // Liberation Sans for reports (Preview): the same bytes the PDF embeds
-    // for Arial and Helvetica text. Browse also draws Arial with it where
-    // macOS's Arial is not installed (below).
+    // for Arial, Helvetica and condensed Optima text. Browse also uses it
+    // for Arial where the system font is unavailable.
     for (name, bytes) in [
         ("report-liberation-sans", crate::report::SANS),
         ("report-liberation-sans-bold", crate::report::SANS_BOLD),

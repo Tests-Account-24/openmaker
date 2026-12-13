@@ -418,6 +418,45 @@ fn picture_texture<'a>(
     })
 }
 
+/// Condense one glyph's quad without changing the cached font atlas, its
+/// texture coordinates or the baseline. Preview approximates a bold outline
+/// with offset copies only for opaque ink, to preserve translucent colors.
+fn condense_glyph(galley: &mut std::sync::Arc<egui::Galley>, stretch: report::Stretch, scale: f32) {
+    use std::sync::Arc;
+    let galley = Arc::make_mut(galley);
+    let width = stretch.scale() as f32;
+    let radius = stretch.stroke() as f32 * scale / 2.0;
+    galley.rect.max.x *= width;
+    galley.mesh_bounds = Rect::NOTHING;
+    for row in &mut galley.rows {
+        let visuals = &mut Arc::make_mut(&mut row.row).visuals;
+        let mesh = &mut visuals.mesh;
+        for vertex in &mut mesh.vertices {
+            vertex.pos.x *= width;
+        }
+        if radius > 0.0 && !mesh.is_empty() && mesh.vertices.iter().all(|v| v.color.a() == 255) {
+            let glyph = mesh.clone();
+            for delta in [
+                vec2(-radius, 0.0),
+                vec2(radius, 0.0),
+                vec2(0.0, -radius),
+                vec2(0.0, radius),
+            ] {
+                let mut copy = glyph.clone();
+                copy.translate(delta);
+                mesh.append(copy);
+                galley.num_vertices += glyph.vertices.len();
+                galley.num_indices += glyph.indices.len();
+            }
+            visuals.glyph_vertex_range.end = mesh.vertices.len();
+        }
+        visuals.mesh_bounds = mesh.calc_bounds();
+        galley.mesh_bounds = galley
+            .mesh_bounds
+            .union(visuals.mesh_bounds.translate(row.pos.to_vec2()));
+    }
+}
+
 pub(crate) fn paint(
     ui: &mut Ui,
     scene: &report::ReportPage,
@@ -539,11 +578,14 @@ pub(crate) fn paint(
                         for (glyphs, part_color, start) in line.parts() {
                             let mut x = start as f32 * scale + gutter;
                             for (_, advance, ch) in glyphs {
-                                let galley = painter.layout_no_wrap(
+                                let mut galley = painter.layout_no_wrap(
                                     ch.to_string(),
                                     font.clone(),
                                     color(part_color),
                                 );
+                                if line.stretch != report::Stretch::Normal {
+                                    condense_glyph(&mut galley, line.stretch, scale);
+                                }
                                 let baseline = galley
                                     .rows
                                     .first()

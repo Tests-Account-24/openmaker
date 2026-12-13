@@ -23,7 +23,7 @@ const REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
 const BOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
 /// Liberation Sans 2.1.5 (SIL OFL 1.1), metric-compatible with Arial: reports
 /// set layout text whose font is Arial or Helvetica in it, so lines wrap and
-/// cut where FileMaker's do.
+/// cut where FileMaker's do. It also substitutes for condensed Optima.
 pub(crate) const SANS: &[u8] = include_bytes!("../assets/fonts/LiberationSans-Regular.ttf");
 pub(crate) const SANS_BOLD: &[u8] = include_bytes!("../assets/fonts/LiberationSans-Bold.ttf");
 /// Liberation Sans Italic and Bold Italic 2.1.5, metric-compatible with
@@ -37,11 +37,37 @@ pub(crate) const SANS_BOLD_ITALIC: &[u8] =
 pub(crate) enum ReportFace {
     Inter,
     InterBold,
-    /// Liberation Sans, for Arial and Helvetica.
+    /// Liberation Sans, for Arial, Helvetica and condensed Optima.
     Sans,
     SansBold,
     SansItalic,
     SansBoldItalic,
+}
+
+/// Pro draws condensed upright Optima with the regular face even for bold
+/// (layout-model.md 6.5). The stroke widens the ink but not the advance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stretch {
+    Normal,
+    Condensed,
+    CondensedBold,
+}
+
+impl Stretch {
+    pub(crate) fn scale(self) -> f64 {
+        match self {
+            Self::Normal => 1.0,
+            Self::Condensed | Self::CondensedBold => 0.9,
+        }
+    }
+
+    pub(crate) fn stroke(self) -> f64 {
+        if self == Self::CondensedBold {
+            0.5
+        } else {
+            0.0
+        }
+    }
 }
 
 impl ReportFace {
@@ -54,12 +80,10 @@ impl ReportFace {
         ReportFace::SansBoldItalic,
     ];
 
-    /// The face for text in `style`: Liberation Sans when the style's first
-    /// font family is Arial or Helvetica, else Inter; bold from weight 2 or
-    /// 600 and up; italic from font-style italic or oblique (2, 3). No
-    /// italic Inter is bundled, so italic text in another family refuses
-    /// rather than print upright.
-    fn of(style: &ResolvedStyle) -> Result<Self, ReportError> {
+    /// Use the transformed text to check coverage before substituting
+    /// Liberation Sans for condensed Optima. Unsupported italics refuse
+    /// because no italic Inter is bundled.
+    fn of(style: &ResolvedStyle, text: &str) -> Result<(Self, Stretch), ReportError> {
         let bold = style.font_weight.is_some_and(|w| w == 2 || w >= 600);
         let italic = matches!(style.font_style, Some(2 | 3));
         let family = style
@@ -72,8 +96,27 @@ impl ReportFace {
                     .trim_matches(|c| c == '"' || c == '\'')
                     .to_ascii_lowercase()
             });
+        if !italic && style.font_stretch == Some(6) && family.as_deref() == Some("optima") {
+            let face = Self::Sans.face();
+            let font = if text
+                .chars()
+                .all(|ch| ch.is_ascii() || face.glyph_index(ch).is_some())
+            {
+                Self::Sans
+            } else {
+                Self::Inter
+            };
+            return Ok((
+                font,
+                if bold {
+                    Stretch::CondensedBold
+                } else {
+                    Stretch::Condensed
+                },
+            ));
+        }
         let sans = matches!(family.as_deref(), Some("arial" | "helvetica"));
-        Ok(match (sans, bold, italic) {
+        let face = match (sans, bold, italic) {
             (false, false, false) => ReportFace::Inter,
             (false, true, false) => ReportFace::InterBold,
             (false, _, true) => {
@@ -85,7 +128,8 @@ impl ReportFace {
             (true, true, false) => ReportFace::SansBold,
             (true, false, true) => ReportFace::SansItalic,
             (true, true, true) => ReportFace::SansBoldItalic,
-        })
+        };
+        Ok((face, Stretch::Normal))
     }
 
     fn index(self) -> usize {
@@ -552,6 +596,7 @@ fn text_style(
         style.font_size = condition.font_size.or(style.font_size);
         style.color = condition.color.or(style.color);
         style.font_weight = condition.font_weight.or(style.font_weight);
+        style.font_stretch = condition.font_stretch.or(style.font_stretch);
         style.font_style = condition.font_style.or(style.font_style);
     }
     Ok(style)
@@ -856,9 +901,21 @@ fn prepare_colored_text_in(
     if !size.is_finite() || !(1.0..=512.0).contains(&size) {
         return Err(ReportError::unsupported("Invalid report font size"));
     }
-    let report_face = ReportFace::of(style)?;
+    let transformed = match style.text_transform {
+        None | Some(0 | 1) => value.to_owned(),
+        Some(3) => value.to_uppercase(),
+        Some(4) => value.to_lowercase(),
+        _ => {
+            return Err(ReportError::unsupported(
+                "Unsupported report text transform",
+            ))
+        }
+    };
+    let (report_face, stretch) = ReportFace::of(style, &transformed)?;
     let face = report_face.face();
     let unit = size / f64::from(face.units_per_em());
+    let horizontal_unit = unit * stretch.scale();
+    let radius = stretch.stroke() / 2.0;
     let ascent = f64::from(face.ascender()) * unit;
     let descent = -f64::from(face.descender()) * unit;
     // Pro 26 sets a first baseline a whole number of points below the top
@@ -886,16 +943,6 @@ fn prepare_colored_text_in(
     }
     let width = r.width() - pad[1] - pad[3];
     let available = r.height() - pad[0] - pad[2];
-    let transformed = match style.text_transform {
-        None | Some(0 | 1) => value.to_owned(),
-        Some(3) => value.to_uppercase(),
-        Some(4) => value.to_lowercase(),
-        _ => {
-            return Err(ReportError::unsupported(
-                "Unsupported report text transform",
-            ))
-        }
-    };
     // Normalize FileMaker paragraphs. Prefer whitespace breaks, falling back
     // to character breaks for long tokens. Preserve all characters.
     let normalized = transformed.replace("\r\n", "\n").replace('\r', "\n");
@@ -919,7 +966,7 @@ fn prepare_colored_text_in(
                     ch as u32
                 ))
             })?;
-            let advance = f64::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * unit;
+            let advance = f64::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * horizontal_unit;
             if advance > width && (overflow == Overflow::Refuse || width <= 0.0) {
                 return Err(ReportError::unsupported(
                     "A report glyph is wider than its text box",
@@ -1024,8 +1071,8 @@ fn prepare_colored_text_in(
         let mut spills = false;
         for (glyph, advance, _) in &glyphs {
             if let Some(ink) = face.glyph_bounding_box(ttf_parser::GlyphId(*glyph)) {
-                spills |= pen + f64::from(ink.x_min) * unit < left - 0.01
-                    || pen + f64::from(ink.x_max) * unit > right + 0.01;
+                spills |= pen + f64::from(ink.x_min) * horizontal_unit - radius < left - 0.01
+                    || pen + f64::from(ink.x_max) * horizontal_unit + radius > right + 0.01;
             }
             pen += advance;
         }
@@ -1035,6 +1082,7 @@ fn prepare_colored_text_in(
             baseline: text_top + dy + first_baseline + i as f64 * pitch,
             size,
             face: report_face,
+            stretch,
             color,
             // Cut at the text box: the field's frame less the padding and
             // text margins above and below. FileMaker Pro 26 keeps a wrapped
@@ -1140,6 +1188,7 @@ pub(crate) struct TextLine {
     pub baseline: f64,
     pub size: f64,
     pub face: ReportFace,
+    pub stretch: Stretch,
     pub color: Color,
     /// Where the line's color changes, by glyph, when its characters are in
     /// more than one ([`run_colors`]): from each glyph on, that color.
@@ -3671,12 +3720,13 @@ fn one_line_width(
         return Err(wraps());
     };
     let face = line.face.face();
-    let unit = line.size / f64::from(face.units_per_em());
+    let unit = line.size / f64::from(face.units_per_em()) * line.stretch.scale();
+    let radius = line.stretch.stroke() / 2.0;
     let (mut advance, mut ink_left, mut ink_right) = (0.0f64, 0.0f64, 0.0f64);
     for (glyph, step, _) in &line.glyphs {
         if let Some(ink) = face.glyph_bounding_box(ttf_parser::GlyphId(*glyph)) {
-            ink_left = ink_left.min(advance + f64::from(ink.x_min) * unit);
-            ink_right = ink_right.max(advance + f64::from(ink.x_max) * unit);
+            ink_left = ink_left.min(advance + f64::from(ink.x_min) * unit - radius);
+            ink_right = ink_right.max(advance + f64::from(ink.x_max) * unit + radius);
         }
         advance += step;
     }
@@ -4760,8 +4810,12 @@ fn encode_page(
                                 glyph.to_be_bytes()
                             })
                             .collect();
-                        if let Some(clip) = &line.clip {
+                        // PDF text scale and rendering mode persist across BT/ET.
+                        let saved = line.clip.is_some() || line.stretch != Stretch::Normal;
+                        if saved {
                             c.save_state();
+                        }
+                        if let Some(clip) = &line.clip {
                             pdf_rect(&mut c, clip, h);
                             c.clip_nonzero().end_path();
                         }
@@ -4774,8 +4828,21 @@ fn encode_page(
                             let Some(opened) = fill(&mut c, Some(color), alphas)? else {
                                 continue;
                             };
-                            c.begin_text()
-                                .set_font(Name(line.face.names().0), line.size as f32)
+                            let stroke = line.stretch.stroke();
+                            if stroke > 0.0 {
+                                c.set_stroke_rgb(color.red, color.green, color.blue)
+                                    .set_line_width(stroke as f32);
+                            }
+                            c.begin_text();
+                            if line.stretch != Stretch::Normal {
+                                c.set_horizontal_scaling((line.stretch.scale() * 100.0) as f32);
+                            }
+                            if stroke > 0.0 {
+                                c.set_text_rendering_mode(
+                                    pdf_writer::types::TextRenderingMode::FillStroke,
+                                );
+                            }
+                            c.set_font(Name(line.face.names().0), line.size as f32)
                                 .set_text_matrix([
                                     1.0,
                                     0.0,
@@ -4797,7 +4864,7 @@ fn encode_page(
                             c.fill_nonzero();
                             close(&mut c, opened);
                         }
-                        if line.clip.is_some() {
+                        if saved {
                             c.restore_state();
                         }
                     }

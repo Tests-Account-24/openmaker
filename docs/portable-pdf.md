@@ -449,6 +449,18 @@ file in the PDF:
   That other lines wrap and cut where Pro's do is inferred from those
   measurements. The starters' text is "arial,sans-serif" or "Arial" (405
   objects, 11 of them bold).
+- Upright text with Optima as the first family and font stretch 6
+  (property 66) uses **Liberation Sans Regular** at 90% of its normal
+  width. If the substitute lacks a glyph, the whole text uses Inter
+  Regular at the same scale. Bold adds a 0.5 pt stroke. Wrapping,
+  alignment, clipping and sliding use the narrower widths. Font size
+  and vertical metrics stay at full scale.
+  [FileMaker Pro's PDFs](re/layout-model.md#65-properties) used that
+  scale and stroke with Optima-Regular in one label and one edit box.
+  Substitute glyph widths can still make a line break earlier or later.
+  Other weights than 1 and 2, style overrides, Preview and physical
+  printing are inferred. Other stretch values and families retain
+  their ordinary width.
 - All other text, including text with no stored family (24 starter objects),
   prints in **Inter**, Regular or SemiBold, as before.
 

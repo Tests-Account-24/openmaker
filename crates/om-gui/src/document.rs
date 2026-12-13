@@ -9595,6 +9595,7 @@ pub(crate) fn text_style(
         font_family,
         font_size,
         font_weight,
+        font_stretch,
         font_style,
         text_align,
         vertical_align,

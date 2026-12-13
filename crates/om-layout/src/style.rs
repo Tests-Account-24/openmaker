@@ -408,6 +408,8 @@ pub struct ResolvedStyle {
     /// Retain units rather than treating relative line heights as points.
     pub line_height: Option<Length>,
     pub font_weight: Option<i32>,
+    /// Property 66, the stored font-stretch keyword.
+    pub font_stretch: Option<i32>,
     pub font_style: Option<i32>,
     /// 1 left, 2 center, 3 right (4 justify is inferred).
     pub text_align: Option<i32>,
@@ -445,6 +447,7 @@ impl ResolvedStyle {
             font_size,
             line_height,
             font_weight,
+            font_stretch,
             font_style,
             text_align,
             text_transform,
@@ -619,6 +622,7 @@ pub fn resolve_style(
         font_size: length(69),
         line_height: p(72).and_then(|p| p.length.clone()),
         font_weight: p(65).and_then(|p| p.int),
+        font_stretch: p(66).and_then(|p| p.int),
         font_style: p(67).and_then(|p| p.int),
         text_align: p(74).and_then(|p| p.int),
         text_transform: p(75).and_then(|p| p.int),
