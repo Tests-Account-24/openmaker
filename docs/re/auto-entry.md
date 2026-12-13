@@ -47,6 +47,23 @@ The shared REA large-image Ghidra startup timed out, so this investigation has
 no REA Evidence IDs. None of the observations below are a successful native
 write or a demonstration of the server's behavior after a raw op70 commit.
 
+## Stored Text fallback on an empty input
+
+[O] In FileMaker Pro 26.1.1 on macOS, a startup script in a disposable
+local copy replaced six records. A stored Text calculation with options
+`0xa0000000` had the form
+`If ( IsEmpty ( Input ) ; "Default" ; List ( "Default" ; Input ) )`
+(names and literal changed). Its only input was an ordinary Text field
+with one repetition. In the closed copy all six new records had empty
+inputs and the literal in the calculated field. The original six
+records also held the literal.
+[Closed-file comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1374).
+
+[I] The initial `IsEmpty` forces the result even with option `0x20` clear,
+as for a [field inspection](calc-values.md#implementation-notes-client-calculations).
+[U] Clearing a previously filled input, other index settings and hosted
+creation were not compared in this trial.
+
 ## Auto-entered calculations reading their own field
 
 Claris's [Self reference](https://help.claris.com/en/pro-help/content/self.html)

@@ -1237,6 +1237,8 @@ struct PlannedField {
     editable: bool,
     /// A stored calculation or an auto-enter calculation.
     expression: Option<Expression>,
+    /// The stored formula inspects a blank input to choose a literal.
+    empty_text_fallback: bool,
     /// Direct input naming a field for the measured local GetField helper.
     named_auto_entry: Option<u64>,
     /// How this formula uses the field's proposed value.
@@ -1858,6 +1860,49 @@ impl PlannedField {
 
     fn stored_calculation(&self) -> bool {
         self.options.field_kind == 2
+    }
+
+    /// FileMaker saves the literal even with option 0x20 clear. Only a
+    /// direct test is unconditional: finding IsEmpty in a skipped branch
+    /// cannot establish that the formula inspects an empty field.
+    fn has_empty_text_fallback(&self, schema: &CalcSchema, table: u64) -> bool {
+        if !self.stored_calculation()
+            || !self.in_row()
+            || self.data_type != DataType::Text
+            || self.options.max_repetitions != 1
+        {
+            return false;
+        }
+        let Some(expr) = &self.expression else {
+            return false;
+        };
+        let Expr::Call {
+            op: Opcode::IF,
+            args,
+        } = &expr.formula.polish
+        else {
+            return false;
+        };
+        let [Expr::Call { op, args }, Expr::Text(_), _] = args.as_slice() else {
+            return false;
+        };
+        let [Expr::Field(input)] = args.as_slice() else {
+            return false;
+        };
+        op.name() == Some("IsEmpty")
+            && input.occurrence.id() == expr.formula.occurrence()
+            && input.repetition == 1
+            && input
+                .field
+                .id()
+                .and_then(|id| schema.table(table)?.fields.get(&id))
+                .is_some_and(|def| {
+                    def.class == FieldClass::Data
+                        && def.stored
+                        && !def.global
+                        && def.repetitions == 1
+                        && def.value_type == ValueType::Text
+                })
     }
 
     /// A field whose value the record's row holds: a normal field or a
@@ -2873,6 +2918,7 @@ impl RecordPlan {
                 data_type: field.data_type,
                 editable,
                 expression,
+                empty_text_fallback: false,
                 named_auto_entry,
                 auto_enter_self,
                 global_text_self,
@@ -2907,6 +2953,12 @@ impl RecordPlan {
                 ));
             }
             fields.insert(field.id, planned);
+        }
+        // Input fields may follow the calculation in the catalog.
+        if local {
+            for field in fields.values_mut() {
+                field.empty_text_fallback = field.has_empty_text_fallback(&schema, table.id);
+            }
         }
         // A lookup follows the file's relationships from its own table.
         let looked_up: Vec<u64> = fields
@@ -5969,6 +6021,7 @@ impl RecordPlan {
                     )));
                 }
                 if field.options.options & ALWAYS_EVALUATE == 0
+                    && !field.empty_text_fallback
                     && self.all_inputs_empty(
                         expression,
                         &row,
@@ -9925,19 +9978,36 @@ mod tests {
             field(20, FieldKind::Calculation, DataType::Number, 0, 0x8_0000, 0),
             field(21, FieldKind::Calculation, DataType::Text, 0, 0x4_0000, 0),
             field(22, FieldKind::Calculation, DataType::Date, 0, 0, 0),
+            field(
+                23,
+                FieldKind::Calculation,
+                DataType::Text,
+                0,
+                0xa000_0000,
+                0,
+            ),
         ]);
         let mut formulas = base_formulas();
         formulas.extend([
             (20, 5, "Length ( Field1 ) * 10"),
             (21, 5, "Upper ( Get ( AccountName ) ) & \"!\""),
             (22, 5, "Date ( 10 ; 28 ; 2026 ) + Length ( Field1 )"),
+            (
+                23,
+                5,
+                r#"If ( IsEmpty ( Field1 ) ; "Default" ; List ( "Default" ; Field1 ) )"#,
+            ),
         ]);
         let plan = plan_of(&table, &formulas, &[]).unwrap();
+        let blank = create(&plan, &[(2, "World")]).unwrap();
+        assert_eq!(decoded(&blank, 23).as_deref(), Some("Default"));
+        assert_eq!(decoded(&blank, 22), None);
         let created = create(&plan, &[(1, "Hello"), (2, "World")]).unwrap();
         assert_eq!(decoded(&created, 8).as_deref(), Some("W"));
         assert_eq!(decoded(&created, 20).as_deref(), Some("50"));
         assert_eq!(decoded(&created, 21).as_deref(), Some("SESSION-ACCOUNT!"));
         assert_eq!(decoded(&created, 22).as_deref(), Some("11/2/2026"));
+        assert_eq!(decoded(&created, 23).as_deref(), Some("Default\rHello"));
 
         let existing = created
             .values
@@ -9954,6 +10024,15 @@ mod tests {
             .unwrap();
         assert_eq!(decoded(&updated, 20).as_deref(), Some("20"));
         assert_eq!(decoded(&updated, 22).as_deref(), Some("10/30/2026"));
+        let cleared = plan
+            .prepare(
+                WriteMode::Update,
+                &existing,
+                &BTreeMap::from([(1, None)]),
+                &environment(),
+            )
+            .unwrap();
+        assert_eq!(decoded(&cleared, 23).as_deref(), Some("Default"));
         // Field 21 reads no field: it stays as it was computed at creation.
         assert!(!updated.values.contains_key(&21));
     }
