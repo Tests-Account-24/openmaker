@@ -1804,6 +1804,22 @@ impl WorkerHost<'_> {
             .ok_or(HostError::Error(ErrorCode::RECORD_MISSING))
     }
 
+    /// Set Field and Go to Related Record must follow the same line as
+    /// the field reference. An empty row has no item, even when the
+    /// parent has items on other lines (script-runtime.md 13.24).
+    pub(super) fn item_through_row(&mut self, row: PortalRow, related: u64) -> HostResult<u64> {
+        self.check_row_order(row.occurrence)?;
+        let id = self
+            .active_row_record(row.occurrence)
+            .ok_or(ErrorCode::RECORD_MISSING)?;
+        if row.identity.is_some_and(|saved| saved != Row::Record(id)) {
+            return Err(ErrorCode::RECORD_MISSING.into());
+        }
+        self.related_record(row.occurrence, id, related, 0)
+            .map_err(|_| HostError::Error(RELATIONSHIP_MISSING))?
+            .ok_or(HostError::Error(ErrorCode::RECORD_MISSING))
+    }
+
     pub(super) fn related_target(&mut self, occurrence: u64) -> Result<Target, HostError> {
         let current = self
             .s
@@ -1837,12 +1853,22 @@ impl WorkerHost<'_> {
         }
         .and_then(|r| u64::try_from(r).ok())
         .ok_or(HostError::Error(ErrorCode::RECORD_MISSING))?;
-        let first = self
+        let records = self
             .related_records(current, record, occurrence)
-            .map_err(|_| HostError::Error(RELATIONSHIP_MISSING))?
-            .first()
-            .copied();
-        if let Some(first) = first {
+            .map_err(|_| HostError::Error(RELATIONSHIP_MISSING))?;
+        if let Some(row) = self.s.file.window.state.portal.filter(|row| row.row > 0) {
+            let schema = self.current_schema().ok_or(HostError::Unsupported)?;
+            if schema.path_through_portal(current, row.occurrence, occurrence) {
+                let item = self.item_through_row(row, occurrence)?;
+                // A deleted or no longer related item cannot be replaced
+                // by whichever item now happens to be first.
+                if !records.contains(&item) {
+                    return Err(HostError::Unsupported);
+                }
+                return Ok(Target::Record(item));
+            }
+        }
+        if let Some(first) = records.first().copied() {
             if let Some(index) = first
                 .checked_sub(BEGUN_RECORD)
                 .and_then(|index| usize::try_from(index).ok())

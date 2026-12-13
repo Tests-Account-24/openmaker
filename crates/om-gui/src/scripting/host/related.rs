@@ -73,12 +73,6 @@ impl WorkerHost<'_> {
         Ok((schema, typed.map(|sign_in| (file, sign_in))))
     }
 
-    fn navigation_records(&self, from: u64, record: u64, related: u64) -> HostResult<Vec<u64>> {
-        self.file(|f| f.related_records(from, record, related))
-            .ok_or(HostError::Unsupported)?
-            .map_err(|_| HostError::Error(ErrorCode(103)))
-    }
-
     pub(super) fn go_to_related(&mut self, request: &RelatedRecords<'_>) -> HostResult {
         let related = request.occurrence.ok_or(ErrorCode::INVALID)?;
         let (schema, typed) = self.related_schema(related)?;
@@ -107,12 +101,7 @@ impl WorkerHost<'_> {
         let row_record = if request.match_found_set {
             None
         } else if let Some(row) = intermediate {
-            self.check_row_order(row.occurrence)?;
-            let id = self
-                .active_row_record(row.occurrence)
-                .ok_or(ErrorCode::RECORD_MISSING)?;
-            let items = self.navigation_records(row.occurrence, id, related)?;
-            Some(*items.first().ok_or(ErrorCode::RECORD_MISSING)?)
+            Some(self.item_through_row(row, related)?)
         } else {
             self.check_row_order(related)?;
             self.active_row_record(related)
@@ -122,7 +111,11 @@ impl WorkerHost<'_> {
             let Ok(record) = u64::try_from(record) else {
                 continue;
             };
-            for id in self.navigation_records(occurrence, record, related)? {
+            let found = self
+                .file(|f| f.related_records(occurrence, record, related))
+                .ok_or(HostError::Unsupported)?
+                .map_err(|_| HostError::Error(ErrorCode(103)))?;
+            for id in found {
                 let id = i64::try_from(id).map_err(|_| ErrorCode::RECORD_MISSING)?;
                 if !ids.contains(&id) {
                     ids.push(id);

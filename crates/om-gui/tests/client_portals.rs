@@ -2431,10 +2431,12 @@ fn follow_the_active_portal_row_to_its_related_item() {
             fixture::go_to_record(1),
             go_to_portal_row_number(row),
             read.clone(),
+            set_field(NOTE_TASKS, fixture::COUNT, 0, "202"),
+            note("$write", "Get ( LastError )"),
             go_to_related(NOTE_TASKS, fixture::LAYOUT, true),
             note(
                 "$log",
-                r#"$log & $item & ":" & Get ( LastError ) & ":" & Get ( RecordID ) & ":" & Get ( FoundCount ) & "|""#,
+                r#"$log & $item & ":" & $write & ":" & Get ( LastError ) & ":" & Get ( LayoutName ) & ":" & Get ( RecordID ) & ":" & Get ( FoundCount ) & "|""#,
             ),
         ]);
     }
@@ -2445,7 +2447,16 @@ fn follow_the_active_portal_row_to_its_related_item() {
         allow_creation(root);
         append_notes(root, &[(2, "Write tests"), (3, "Ship")]);
     });
-    expect(&mut open(&hosted), "Follow", "items :101:1:2|Ship:0:2:2|");
+    let mut app = open(&hosted);
+    expect(
+        &mut app,
+        "Follow",
+        "items :101:101:Portals:1:2|Ship:0:0:Tasks:2:2|",
+    );
+    assert_eq!(
+        stored(&hosted, TABLE, &[(fixture::COUNT, 1)]),
+        [(1, vec!["3".to_owned()]), (2, vec!["202".to_owned()])]
+    );
 }
 
 /// Wait until the window's record has nothing unsaved and no save runs.

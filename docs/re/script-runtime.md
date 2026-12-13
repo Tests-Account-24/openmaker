@@ -2139,7 +2139,7 @@ creating Attachments; its option word is 257.
 
 #### A related item beyond the portal row
 
-[O] FileMaker Pro 26, two local copies
+[O] FileMaker Pro 26.1.1, two local copies
 ([#1494](https://github.com/OpenMaker-Dev/openmaker/issues/1494)). One
 parent had two lines in a portal, each related to a different item, and a
 blank creation row. Four scripts each used Go to Field in the portal and
@@ -2160,10 +2160,20 @@ constant 1. On each saved row it matched both the line's foreign key and
 the identifier read on the destination layout. The two identifiers differed.
 Both fields were empty on the creation row.
 
+[O] On a third copy, the same row selection preceded Set Field into an
+initially empty Number on the item
+([#1497](https://github.com/OpenMaker-Dev/openmaker/issues/1497)).
+The scripts read both lines before Revert Record. Assigning 201 on line
+one returned 0 and only A showed 201. Assigning 202 on line two returned
+0 and only B showed 202. On the creation row the assignment returned 101
+and both Numbers stayed empty. Both items were unchanged on disk after
+the reverts.
+
 [I] The active line selects the current item. The parent determines the
 set of items. [U] Several items per line, a saved line without an item,
 pending key edits, longer paths, sorted or filtered portals, hosted files,
-other navigation options and scripts running on the server.
+unstored calculations on the parent, other navigation options, committed
+edits through the line, container assignments and scripts running on the server.
 
 ### 13.25 Windows (s35-windows)
 
