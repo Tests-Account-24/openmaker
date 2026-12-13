@@ -1365,7 +1365,18 @@ impl Runtime {
 
     fn execute_step(&mut self, host: &mut dyn ScriptHost, step: &ScriptStep) -> Exec {
         let file = self.script_file(host);
+        // A button step borrows its caller's locals, as in step_variables.
+        let (owner, locals) = match self.script_frame_index().map(|i| &self.stack[i]) {
+            Some(Frame {
+                file,
+                kind: FrameKind::Script { vars, .. },
+                ..
+            }) => (*file, vars),
+            _ => (file, &self.level0),
+        };
+        host.record_step_scope(Some((owner, locals)));
         let exec = self.execute(host, step);
+        host.record_step_scope(None);
         if let Some(variables) = self.globals.get(&file) {
             host.file_variables_changed(file, variables);
         }

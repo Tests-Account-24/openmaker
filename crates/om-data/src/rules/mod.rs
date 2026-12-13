@@ -23,6 +23,7 @@ mod date_self;
 mod global_evaluate;
 mod global_text_input;
 mod global_text_self;
+mod history;
 mod named_auto_entry;
 pub use date_self::{check_related_date_self, scripted_date_self_clamp, typed_date_self_clamp};
 pub use global_evaluate::{global_evaluate_changes, global_evaluate_outputs};
@@ -585,6 +586,9 @@ pub struct WriteContext {
     pub sequence: WriteSequence,
     /// The local record draft's ordered direct Set Field assignments.
     pub assignments: Option<crate::ScriptAssignments>,
+    /// Local Commit Records, or an empty scope for a direct desktop edit.
+    /// A missing snapshot cannot answer a script-local read.
+    pub commit_locals: Option<WriteFileVariables>,
     /// `Get ( LayoutNumber )`.
     pub layout: WriteLayout,
     /// `Get ( CurrentPrivilegeSetName )`: the session's current set, the
@@ -955,6 +959,7 @@ pub(crate) struct Evaluation {
     /// `Get ( RecordNumber )` ([`WriteContext::record_number`]).
     record_number: Option<RecordNumber>,
     file_variables: Option<WriteFileVariables>,
+    commit_locals: Option<WriteFileVariables>,
     /// [`RecordEnvironment::related_needs`].
     related_needs: Option<Arc<RelatedNeeds>>,
     /// The written record ([`Lookups::written`]) and its stored row, empty
@@ -1071,6 +1076,7 @@ impl RecordEnvironment {
             record_number: context.record_number,
             creation_utc_clock: context.creation_utc_clock.clone(),
             file_variables: context.file_variables.clone(),
+            commit_locals: context.commit_locals.clone(),
             related_needs: self.related_needs.clone(),
             written: self.lookups.written,
             stored: BTreeMap::new(),
@@ -1195,6 +1201,9 @@ pub struct PreparedRecord {
     /// and engine bookkeeping that this evaluator does not own.
     pub values: BTreeMap<u64, Option<Vec<u8>>>,
     pub changed_fields: Vec<u64>,
+    /// Formatting of text prepended by a commit-time helper. The writer
+    /// must splice these prefixes into the stored character streams.
+    pub history_prefixes: BTreeMap<u64, om_calc::CharStyle>,
 }
 
 pub struct RecordPlan {
@@ -1241,6 +1250,7 @@ struct PlannedField {
     empty_text_fallback: bool,
     /// Direct input naming a field for the measured local GetField helper.
     named_auto_entry: Option<u64>,
+    history: Option<history::History>,
     /// How this formula uses the field's proposed value.
     auto_enter_self: AutoEntrySelf,
     /// This local global's auto-entry reads Self.
@@ -2217,6 +2227,7 @@ pub type UnknownValue<'a> = &'a dyn Fn(u64, Option<u64>, u64) -> bool;
 /// write leaves them, the cells it changed, and the fields a preview left
 /// out.
 struct Computed {
+    history_prefixes: BTreeMap<u64, om_calc::CharStyle>,
     row: BTreeMap<u64, String>,
     dirty: BTreeSet<u64>,
     deferred: BTreeSet<u64>,
@@ -2740,6 +2751,19 @@ impl RecordPlan {
             } else {
                 None
             };
+            let history = if local
+                && kind == FieldKind::Normal
+                && field.data_type == DataType::Text
+                && options.options == 0x88
+                && options.validation_options == 0
+                && options.max_repetitions == 1
+            {
+                expression
+                    .as_ref()
+                    .and_then(|e| history::classify(&schema, table, field, &e.formula))
+            } else {
+                None
+            };
             let mut auto_enter_self = AutoEntrySelf::Unused;
             if let Some(formula) = expression.as_ref().filter(|_| !global) {
                 let mut uses_self = false;
@@ -2983,6 +3007,7 @@ impl RecordPlan {
                 expression,
                 empty_text_fallback: false,
                 named_auto_entry,
+                history,
                 auto_enter_self,
                 global_text_self,
                 global_text_input,
@@ -3209,7 +3234,7 @@ impl RecordPlan {
                 // How many times it reads each field, counted once a
                 // dependency is an unstored calculation.
                 let mut counts = None;
-                if !own || field.named_auto_entry.is_none() {
+                if !own || field.named_auto_entry.is_none() && field.history.is_none() {
                     let usage = if calculation {
                         FormulaUse::RecordOnly
                     } else if own {
@@ -4563,6 +4588,11 @@ impl RecordPlan {
             })
     }
 
+    /// Whether an edit needs the committing frame's local variables.
+    pub fn has_commit_history(&self) -> bool {
+        self.fields.values().any(|f| f.history.is_some())
+    }
+
     /// Reject record rules outside their measured creation contexts
     /// before a create or preview reserves record IDs or serials.
     pub fn check_creation_context(
@@ -4570,6 +4600,12 @@ impl RecordPlan {
         context: &WriteContext,
         entry: Entry,
     ) -> Result<(), DataError> {
+        if self.has_commit_history() {
+            return Err(DataError::with_code(
+                error::UNAVAILABLE,
+                "Creating a record with a commit-time history calculation is unsupported.",
+            ));
+        }
         let unsorted = matches!(context.record_number, Some(RecordNumber::LocalNewRecord(_)));
         let sorted = matches!(
             context.record_number,
@@ -5035,10 +5071,7 @@ impl RecordPlan {
         if let Some(id) = reading.or_else(|| validators.iter().find(modified)) {
             return Err(refused(id));
         }
-        // As `compute_values` refuses on every other way to a write.
-        let changed = Self::changed_values(computed, existing, |_, _| false);
-        self.refuse_unwritable_changes(&changed)?;
-        Self::prepared(changed)
+        self.prepared(computed, existing)
     }
 
     pub fn prepare_entry(
@@ -5049,12 +5082,19 @@ impl RecordPlan {
         environment: &RecordEnvironment,
         entry: Entry,
     ) -> Result<PreparedRecord, DataError> {
-        let computed = self.compute(mode, existing, changes, environment, entry)?;
-        Self::prepared(computed)
+        let computed = self.compute_inner(mode, existing, changes, environment, entry, None)?;
+        self.prepared(computed, existing)
     }
 
     /// The changed cells `computed`, encoded for upload.
-    fn prepared(computed: BTreeMap<u64, Option<String>>) -> Result<PreparedRecord, DataError> {
+    fn prepared(
+        &self,
+        mut computed: Computed,
+        existing: &BTreeMap<u64, String>,
+    ) -> Result<PreparedRecord, DataError> {
+        let history_prefixes = std::mem::take(&mut computed.history_prefixes);
+        let computed = Self::changed_values(computed, existing, |_, _| false);
+        self.refuse_unwritable_changes(&computed)?;
         let values = computed
             .into_iter()
             .map(|(id, text)| {
@@ -5070,6 +5110,7 @@ impl RecordPlan {
             .collect::<Result<BTreeMap<_, _>, DataError>>()?;
         let changed_fields = values.keys().copied().collect();
         Ok(PreparedRecord {
+            history_prefixes,
             values,
             changed_fields,
         })
@@ -5749,9 +5790,25 @@ impl RecordPlan {
         if !entry.skip_auto_enter {
             self.check_grouped_self_join_write(mode, existing, changes, &row, environment)?;
         }
-        // A write that changes nothing changes nothing, unless it sets a
-        // lookup's match field: FileMaker performs the lookup then, also on
-        // the value the field had (auto-entry.md, Lookups, battery s41).
+        // Assigning the same value can still fire the modification
+        // timestamp and its history helper, or a lookup on a match field
+        // (auto-entry.md, A styled previous value and Lookups, battery s41).
+        let history_edit = !changes.is_empty() && self.has_commit_history();
+        if history_edit
+            && (entry.skip_auto_enter
+                || entry.imported
+                || environment.context.sequence == WriteSequence::Unmeasured
+                || self.fields.iter().any(|(id, f)| {
+                    f.history
+                        .as_ref()
+                        .is_some_and(|h| changes.contains_key(id) || changes.contains_key(&h.stamp))
+                }))
+        {
+            return Err(DataError::with_code(
+                error::UNAVAILABLE,
+                "Unsupported write to a record with a commit-time history calculation.",
+            ));
+        }
         let fires_lookup = self.fields.iter().any(|(id, field)| {
             field
                 .lookup
@@ -5766,11 +5823,13 @@ impl RecordPlan {
         };
         if mode == WriteMode::Update
             && dirty.is_empty()
+            && !history_edit
             && !fires_lookup
             && assigned_groups.is_empty()
             && ordered_entries.is_empty()
         {
             return Ok(Computed {
+                history_prefixes: BTreeMap::new(),
                 row,
                 dirty,
                 deferred,
@@ -5856,6 +5915,7 @@ impl RecordPlan {
         session.stored = existing.clone();
         // Each field's turn passes before the next: its value is final then,
         // unless it was left out, or a preview passed over it uncomputed.
+        let mut history_prefixes = BTreeMap::new();
         let mut previous: Option<u64> = None;
         let mut passed_over = BTreeSet::new();
         for id in &self.evaluation_order {
@@ -5924,6 +5984,42 @@ impl RecordPlan {
             let Some(expression) = &field.expression else {
                 continue;
             };
+            if let Some(history) = &field.history {
+                if !history_edit {
+                    continue;
+                }
+                if !validate {
+                    deferred.insert(*id);
+                    continue;
+                }
+                if !session.settled.contains(&history.stamp)
+                    || history.inputs.iter().any(|i| !session.settled.contains(i))
+                {
+                    return Err(DataError::with_code(
+                        error::UNAVAILABLE,
+                        "History requires a committed record and final inputs.",
+                    ));
+                }
+                // A modification can have the same second as the last one.
+                // The assignment still fires the history calculation once.
+                let mut remaining = session.calculation_budget();
+                let (typed, value) = self
+                    .evaluate_repetition_value(*id, 1, expression, &row, &session, &mut remaining)
+                    .map_err(RunError::into_error)?;
+                let prior = existing.get(id).map_or("", String::as_str);
+                if value != prior {
+                    let style = history::prefix(&typed, &value, prior).ok_or_else(|| {
+                        DataError::with_code(
+                            error::UNAVAILABLE,
+                            "History must prepend uniformly styled text and keep the previous value.",
+                        )
+                    })?;
+                    history_prefixes.insert(*id, style);
+                    assign(&mut row, &mut dirty, *id, value);
+                }
+                evaluated.insert(*id);
+                continue;
+            }
             if field.named_auto_entry.is_some() {
                 if entry.skip_auto_enter
                     || mode == WriteMode::Update && !ordered_entries.contains(id)
@@ -6246,6 +6342,7 @@ impl RecordPlan {
             }
         }
         Ok(Computed {
+            history_prefixes,
             row,
             dirty,
             deferred,
@@ -6787,6 +6884,29 @@ impl RecordPlan {
             followed: std::cell::RefCell::default(),
         };
         let (mut locals, mut globals) = (Variables::new(), Variables::new());
+        if let Some(history) = self.fields.get(&field).and_then(|f| {
+            f.history.as_ref().filter(|_| {
+                f.expression
+                    .as_ref()
+                    .is_some_and(|e| std::ptr::eq(e, expression))
+            })
+        }) {
+            let Some(scope) = &session.commit_locals else {
+                return Err(RunError::Unread(DataError::with_code(
+                    error::UNAVAILABLE,
+                    "History requires the script's local variables at Commit Records.",
+                )));
+            };
+            if let Some(value) = scope.0.get(&history.variable, 1) {
+                if !matches!(value, Value::Text(_) | Value::Number(_)) {
+                    return Err(RunError::Unread(DataError::with_code(
+                        error::UNAVAILABLE,
+                        "Unsupported variable type in a history calculation.",
+                    )));
+                }
+                locals.set(&history.variable, 1, value.clone());
+            }
+        }
         if let Some(snapshot) = &session.file_variables {
             let name = self.fields.get(&field).and_then(|rule| {
                 rule.expression
@@ -7368,7 +7488,13 @@ fn evaluation_order(fields: &BTreeMap<u64, PlannedField>) -> Result<Vec<u64>, Da
             ));
         }
         {
-            for dependency in fields[&id].dependencies() {
+            // The helper reads the final values at Commit. GetField
+            // targets order evaluation but do not add change triggers.
+            let field = &fields[&id];
+            for dependency in field
+                .dependencies()
+                .chain(field.history.iter().flat_map(|h| &h.inputs))
+            {
                 // An auto-entered formula reads its own value before this
                 // evaluation. Keep the dependency for dirty/empty checks,
                 // but it does not order the field after itself (#1156).
@@ -10266,6 +10392,7 @@ mod tests {
             creation_utc_clock: None,
             sequence: WriteSequence::Unmeasured,
             assignments: None,
+            commit_locals: None,
             file_variables: None,
             other_globals: None,
         };

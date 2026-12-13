@@ -823,6 +823,10 @@ pub trait ScriptHost:
     /// server session's copy of a schema another client saved.
     fn before_step(&mut self) {}
 
+    /// The running frame's locals while a step can commit a record,
+    /// including implicitly (Sort Records). Cleared when the step returns.
+    fn record_step_scope(&mut self, _frame: Option<(FileId, &Variables)>) {}
+
     /// The owning file's globals after a step, before its delayed actions
     /// and triggers read a data source.
     fn file_variables_changed(&mut self, _file: FileId, _variables: &Variables) {}

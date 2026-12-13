@@ -408,6 +408,7 @@ struct Prepared {
     /// An imported row's cells and modification count, checked cell by
     /// cell when read back (repetitions too).
     cells: Option<(EncodedChanges, u64)>,
+    styled: Vec<OwnedNode>,
     /// The stored container values the commit replaces or deletes, released
     /// once it succeeded (containers.md 5.1).
     released: Vec<Vec<u8>>,
@@ -1546,7 +1547,11 @@ impl NativeProvider {
         let (table, plan) = self.record_plan(layout_id)?;
         let cells = Self::writable_values(&table, &plan, &values)?;
         let entry = self.held_entry();
-        let context = self.write_context(&plan, Some(layout_id), CurrentSet::Account)?;
+        let mut context = self.write_context(&plan, Some(layout_id), CurrentSet::Account)?;
+        if plan.has_commit_history() && self.transaction_kind() == Some(TransactionKind::Record) {
+            context.commit_locals =
+                Some(om_data::rules::WriteFileVariables::new(Default::default()));
+        }
         self.preflight_held(
             &table,
             &plan,
@@ -2150,6 +2155,7 @@ impl NativeProvider {
             entry: commit,
             expected: None,
             cells: Some((written, next)),
+            styled: Vec::new(),
             released: Vec::new(),
             acquired: Vec::new(),
         })
@@ -3814,7 +3820,7 @@ impl NativeProvider {
                 }
                 (None, Some((cells, mod_count)), Some(_)) => {
                     if self
-                        .verify_cells(&p.table, p.record, cells, *mod_count)
+                        .verify_cells(&p.table, p.record, cells, *mod_count, &p.styled)
                         .is_ok()
                     {
                         Some(true)
@@ -4199,6 +4205,7 @@ impl NativeProvider {
                     entry: OwnedNode::leaf(record_key, vec![write::COMMIT_DELETED]),
                     expected: None,
                     cells: None,
+                    styled: Vec::new(),
                     released,
                     acquired: Vec::new(),
                 });
@@ -4290,7 +4297,7 @@ impl NativeProvider {
                 serials,
                 ..environment.clone()
             };
-            let ready = self.prepare_record(
+            let mut ready = self.prepare_record(
                 &plan,
                 (mode, entry, Written::held(mode, record)),
                 &existing,
@@ -4324,8 +4331,9 @@ impl NativeProvider {
                     },
                 ),
             )?;
-            // A script's repetitions are read back cell by cell.
-            let expected = match held.script {
+            // Script repetitions and nested styled values need cell readback.
+            let check_cells = held.script || !ready.history_prefixes.is_empty();
+            let expected = match check_cells {
                 true => None,
                 false => Some(expected_values(&table_def, &ready.values)?),
             };
@@ -4363,7 +4371,7 @@ impl NativeProvider {
                 ),
                 None => Vec::new(),
             };
-            apply_values(&mut node, ready.values);
+            let styled = super::records::history::apply(&mut node, &mut ready)?;
             let acquired = super::containers::references(
                 &table_def,
                 &text_values(&stored_record(record, &node)),
@@ -4378,7 +4386,8 @@ impl NativeProvider {
                 node: Some(node),
                 entry: entry_node,
                 expected: expected.map(|expected| (expected, next)),
-                cells: held.script.then_some((written, next)),
+                cells: check_cells.then_some((written, next)),
+                styled,
                 released,
                 acquired,
             });
@@ -4430,7 +4439,7 @@ impl NativeProvider {
         }
         for p in &prepared {
             if let Some((cells, mod_count)) = &p.cells {
-                self.verify_cells(&p.table, p.record, cells, *mod_count)?;
+                self.verify_cells(&p.table, p.record, cells, *mod_count, &p.styled)?;
                 continue;
             }
             match &p.expected {

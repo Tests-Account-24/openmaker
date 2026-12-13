@@ -291,10 +291,13 @@ the text and timestamp before and after, then decoded the closed file.
 
 Both results still had one character run. Its font and size slots changed
 in both trials, including the one that kept the same text. The run's mask
-enabled neither slot. See [#1427](https://github.com/OpenMaker-Dev/openmaker/issues/1427).
+`0x3fb4` enabled neither slot
+([character masks](layout-model.md#81-stored-character-style-masks)).
+See [#1427](https://github.com/OpenMaker-Dev/openmaker/issues/1427).
 
-[O] On a fresh copy, four scripts each assigned new values to two of the
-listed Number fields with Set Field by Name, then committed the record.
+[O] On a fresh copy, four scripts ran in order on one record. Each
+assigned new values to two of the listed Number fields with Set Field
+by Name, then committed the record.
 The helper reads a script-local `$` variable. A value of 1 suppresses
 logging in this formula and a value of 0 tags the new entries. Each script
 set the variable as shown. AppleScript read both fields and the history
@@ -307,15 +310,71 @@ after each script. Both fields kept the new values in all four trials.
 | Unset | 1 | Same five entries |
 | Unset | Unset | Two untagged entries, then the previous five |
 
-The final two entries used the last logged values as their old values.
-The closed record had seven history entries, seven character runs and
-no paragraph runs.
+The two newest entries used the first script's values as their old
+values. The edits in the second and third scripts were absent from the
+history. The helper applied TextColor and TextStyleAdd to new text.
+[Trial and control](https://github.com/OpenMaker-Dev/openmaker/issues/1427#issuecomment-7668394349).
 
-[I] This replacing calculation reads its prior text even with formatting
+[O] The original and final closed cells had 12-byte headers. The words
+were the masked SCSU length, the UTF-16 length and 5 (145, 145, 5 and
+337, 337, 5). The character stream at raw `ff/01` used the run table
+in layout-model.md section 8.1. Both streams ended with style index 0
+at the text length, a 13-byte style with no mask bits set. The original
+had one visible run. The final record had seven entries, seven visible
+runs and no paragraph runs. Two untagged entries shared a black run
+(mask `0x3fb4`). The gray italic text used face `0x0200`, RGB 179 in
+each channel, and masks `0x0024` and `0x3fb4` within the same entry.
+The run at offset 192 covered the original 145 UTF-16 units.
+
+[O] FileMaker Pro reopened a separate copy saved by the OpenMaker
+desktop client after the same four scripts. AppleScript read both final
+numbers, the seven entries in the same order and the two tags. The
+comparison omitted account and time information. The closed cell kept
+the three runs written by OpenMaker. Their colors and italic settings
+matched the seven native runs on the corresponding lines.
+
+[O] On a separate copy AppleScript assigned 23 successive integers to
+one listed Number field. Each result ended with the entire previous
+history. The length grew from 145 to 992 characters at edit 16, 1045 at
+edit 17 and 1363 at edit 23. In the closed file, child `00` held the
+three big-endian words (1363, 1363, 5). Children `01` and `02` held
+1000 and 363 bytes of masked SCSU. The character stream at `ff/01`
+was 66 bytes with one visible run. All 26 entries decoded. A separate
+43-edit trial gave 46 entries, header (2423, 2423, 5), pieces of 1000,
+1000 and 423 bytes, and again one visible run.
+
+[O] With the same assignments on another copy, OpenMaker wrote
+(1360, 1360, 5) and pieces of 1000 and 360 bytes. FileMaker Pro
+opened that copy and accepted a further change to the Number field.
+AppleScript read one new entry followed by all 26 previous entries
+unchanged. After close the header was (1413, 1413, 5) with pieces of
+1000 and 413 bytes and a 66-byte character stream. This checks the
+stored format and retained text. It does not compare generated dates,
+times or accounts between the two writers.
+
+[O] A script cleared the history with the suppression variable set to
+1. After FileMaker Pro closed the copy, the record had no history cell.
+An OpenMaker local edit of a listed Number inserted three entries in
+one visible run with a 66-byte character stream and header (146, 146, 5).
+FileMaker Pro opened a copy of that result. After one more Number edit
+AppleScript read a fourth entry followed by the original three unchanged.
+The closed cell had header (199, 199, 5), again with one visible run.
+
+[O] On another fresh copy, the same four scripts ran Sort Records
+with a stored order and no dialog just before Commit Records. After
+sorting, each script saved `Get ( LastError )` and
+`Get ( RecordOpenState )` in a global, then changed the local variable
+again (1 became 0, 0 or unset became 1). AppleScript read 0 for both
+selectors in all four trials. The history counts were 5, 5, 5 and 7,
+with two tagged entries throughout, as in the table.
+
+[I] Sort Records committed the edits with the variable as it stood at
+the sort. This replacing calculation reads its prior text even with formatting
 and sees the script's local variable at Commit. The tags and suppression
 come from the formula. [U] How FileMaker combines character runs, other
-trigger times, and which scope supplies the variable if a different
-script commits the edit.
+trigger times, more than three text pieces, a split inside a multibyte
+character, and which scope supplies the variable on a paused script's
+interactive save or if a different script commits the edit.
 
 ## Fixed field definition
 
