@@ -824,14 +824,22 @@ are empty" off. That option still refuses sorted creation.
 An ordinary Text field in a local desktop window can replace its
 cleared value with a literal default through
 `If ( IsEmpty ( Self ) ; "Draft" ; Self )`. New Record shows the
-default, Set Field leaves nonempty text as supplied and restores the
-default on a clear, and leaving a cleared Browse editor shows the
-default before Commit. The field must have one repetition, no
-validation, and option word `0x00000088` or `0xa0000088`. Sorted
-New Record uses the same rule for both keep-sorted settings; the native
-trial used the setting on. Existing value and word indexes follow the
-written result. Suffix formulas and creation outside an ordinary local
-desktop window still refuse evaluation with error 3.
+default. Set Field and Set Field by Name keep nonempty text and
+restore the default on a clear. In Browse, clearing saved text and
+leaving the field shows the default before Commit. If the field was
+blank and the user types and clears text without committing, it
+[stays blank on exit and after Commit](https://github.com/OpenMaker-Dev/openmaker/issues/1475).
+The field-exit rule excludes related editors and tables in other files.
+The field must have one repetition, no validation, and option word
+`0x00000088` (None), `0x80000088` (Minimal) or `0xa0000088` (All).
+Minimal indexes the stored value. All also indexes the words.
+Sorted New Record uses the same default for both keep-sorted settings.
+Minimal was [compared in unsorted windows](re/auto-entry.md#self-in-an-ordinary-text-field).
+Sorted creation with Minimal, turning keep-sorted off and assignment
+by name with other index settings are inferred. The Browse trials had
+no exit triggers. Suffix formulas, import creation with auto-entry
+and creation outside an ordinary local desktop window still refuse
+evaluation with error 3.
 [Native comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1135#issuecomment-7214357479)
 
 An ordinary local desktop Date field with options `0x00000088`,
