@@ -50,6 +50,7 @@ use om_data::calc::{Container, Value, ValueType};
 use om_data::host::{CalcSchema, FieldClass};
 use om_data::runtime::{ErrorCode, FieldRef, HostError, HostResult, InsertFile, InsertKind};
 
+use super::portals::Target;
 use super::{data_error, files, note_failure, Mode, WorkerHost, FIELD_LOCKED};
 use crate::scripting::{Answer, ContainerFileDialog, Prompt};
 
@@ -312,6 +313,76 @@ impl WorkerHost<'_> {
         };
         let container = read_inserted(&path, request.kind)?;
         let target = self.related_target(field.occurrence)?;
+        self.store_related_container(field, table, layout, target, &container)?;
+        Ok(Value::Container(container))
+    }
+
+    /// Direct Set Field can address a field absent from the layout. Browse's
+    /// list of visible related fields cannot decide this script's access.
+    pub(super) fn set_related_container(
+        &mut self,
+        field: FieldRef,
+        table: u64,
+        container: &Container,
+    ) -> HostResult {
+        let state = &self.s.file.window.state;
+        let layout = state.layout.ok_or(ErrorCode::RECORD_MISSING)?;
+        let current = self.s.file.occurrence.ok_or(ErrorCode::RECORD_MISSING)?;
+        let schema = self.schema().ok_or(HostError::Unsupported)?;
+        let own = schema.table_of(current).ok_or(HostError::Unsupported)?;
+        if state.mode != Mode::Browse
+            || state.uncommitted.new
+            || self.s.file.transaction.is_some()
+            || container.library.is_some()
+            || container.main_stream().is_none()
+            || own.id == table
+            || schema.table_context(own.id).is_some()
+            || schema.table_context(table).is_some()
+            || schema
+                .path(current, field.occurrence)
+                .is_none_or(|path| path.len() != 1)
+        {
+            return Err(HostError::Unsupported);
+        }
+        let access = schema
+            .authenticated_account
+            .set_access
+            .as_ref()
+            .ok_or(HostError::Unsupported)?;
+        if access.layout_access(u64::from(layout)) != 2
+            || !access.views_every_record_id(table)
+            || !access.edits_every_record_id(table)
+        {
+            return Err(super::ACCESS_DENIED.into());
+        }
+        if !access.modifies_field_id(table, field.field) {
+            return Err(ErrorCode(FIELD_LOCKED).into());
+        }
+        if self.p().local_path().is_none() {
+            return Err(HostError::Unsupported);
+        }
+        let target = self.related_target(field.occurrence)?;
+        match target {
+            Target::Record(_) => {
+                self.store_related_container(field, table, layout, target, container)
+            }
+            Target::Create if !self.creation_allowed(field.occurrence) => {
+                Err(ErrorCode::RECORD_MISSING.into())
+            }
+            Target::Create | Target::Draft(_) => Err(HostError::Unsupported),
+        }
+    }
+
+    /// Acquire in the destination library only after resolving the row.
+    /// Insert and Set Field share the draft's ownership and revert path.
+    fn store_related_container(
+        &mut self,
+        field: FieldRef,
+        table: u64,
+        layout: u32,
+        target: Target,
+        container: &Container,
+    ) -> HostResult {
         let mixed = self.s.file.window.state.uncommitted.session
             && (self.s.file.window.state.uncommitted.new
                 || self
@@ -322,15 +393,12 @@ impl WorkerHost<'_> {
                     .uncommitted
                     .attachment_field
                     .is_some())
-            && matches!(
-                target,
-                super::portals::Target::Draft(_) | super::portals::Target::Record(_)
-            )
+            && matches!(target, Target::Draft(_) | Target::Record(_))
             && !self.container_drafts().is_empty();
         if mixed {
             self.stage_mixed_attachment_rows()?;
         }
-        let prepared = if let super::portals::Target::Record(record) = target {
+        let prepared = if let Target::Record(record) = target {
             let open = &self.s.file.window.state.uncommitted;
             let version = match open
                 .related
@@ -369,7 +437,7 @@ impl WorkerHost<'_> {
                     i64::try_from(record)
                         .map_err(|_| HostError::Error(ErrorCode::RECORD_MISSING))?,
                     version,
-                    def.id,
+                    field.field,
                     Some(root),
                 )
                 .map_err(|e| self.failed(e))?;
@@ -378,7 +446,7 @@ impl WorkerHost<'_> {
             None
         };
         if mixed {
-            if let super::portals::Target::Draft(index) = target {
+            if let Target::Draft(index) = target {
                 let reserved = self.s.file.window.state.uncommitted.related[index]
                     .reserved
                     .ok_or(ErrorCode::UNAVAILABLE)?;
@@ -389,7 +457,7 @@ impl WorkerHost<'_> {
                         table,
                         reserved,
                         None,
-                        def.id,
+                        field.field,
                         None,
                     )
                     .map_err(|e| self.failed(e))?
@@ -400,19 +468,22 @@ impl WorkerHost<'_> {
         }
         let reference = self
             .p()
-            .related_container_reference(table, def.id, &container)
+            .related_container_reference(table, field.field, container)
             .map_err(|e| self.failed(e))?;
-        let text = reference
-            .clone()
-            .unwrap_or_else(|| container.text.as_str().to_owned());
-        let cell = super::writes::cell_of(def.id, 1);
+        // Both callers supply a main stream. A missing receipt cannot
+        // authorize a draft, even if the filename looks like a reference.
+        let reference = reference.ok_or(ErrorCode::UNAVAILABLE)?;
+        let cell = field.field;
         let replaced = self.related_draft_cell_at(target, table, cell);
-        if let Err(error) =
-            self.set_related_target(target, field.occurrence, table, cell, text, false)
-        {
-            if let Some(reference) = &reference {
-                let _ = self.p().adjust_related_container(table, reference, -1);
-            }
+        if let Err(error) = self.set_related_target(
+            target,
+            field.occurrence,
+            table,
+            cell,
+            reference.clone(),
+            false,
+        ) {
+            let _ = self.p().adjust_related_container(table, &reference, -1);
             return Err(error);
         }
         if let Some((record, version)) = prepared {
@@ -435,7 +506,7 @@ impl WorkerHost<'_> {
         if let Some(replaced) = replaced.filter(|r| om_data::containers::reference(r).is_some()) {
             let _ = self.p().adjust_related_container(table, &replaced, -1);
         }
-        Ok(Value::Container(container))
+        Ok(())
     }
 
     /// Stage accepted drafts through the ordinary provider operation before
