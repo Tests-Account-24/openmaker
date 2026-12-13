@@ -2317,11 +2317,18 @@ B on every row. The item key gave A and `?` on row 1, B and `?` on row 2
 and two `?` results on the blank row. Asking for row 4 returned 101,
 kept row 3 and gave the same readings as the blank row.
 
+[O] In two more local copies, one with a Number and one with Text, the
+first portal row started empty. GetNthRecord at position 1 gave `?`
+before Set Field, the entered value (10 or 101) before commit and the same
+value after commit. With that row saved, selecting a second creation row
+and setting its field left position 1 on the first value.
+
 [I] The active line selects the current item. The parent determines the
 found set for Go to Related Record. GetNthRecord numbers lines from the
 parent and items from the active line.
 
-[U] Creation of an item through an active line when allowed,
+[U] Numbering multiple unsaved lines, an unselected first draft,
+creation of an item through an active line when allowed,
 several items per line, a saved line without an item,
 pending key edits, longer paths, sorted or filtered portals, hosted files,
 unstored calculations on the parent, other navigation options, committed

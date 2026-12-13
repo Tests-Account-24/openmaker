@@ -3906,19 +3906,34 @@ impl CalcHost for WorkerHost<'_> {
     ) -> Result<Option<u64>, CalcError> {
         // Beyond the portal both direct references and GetNthRecord
         // use only the items of the selected line (script-runtime.md 13.24).
-        let (from, id) = match self.calculation_row(occurrence, record) {
+        let active = self.calculation_row(occurrence, record);
+        let (from, id) = match active {
             Some((portal, row))
-                if self.current_schema().is_some_and(|schema| {
-                    schema.path_through_portal(occurrence, portal, related)
-                }) =>
+                if portal != related
+                    && self.current_schema().is_some_and(|schema| {
+                        schema.path_through_portal(occurrence, portal, related)
+                    }) =>
             {
                 let Some(id) = row else { return Ok(None) };
                 (portal, id)
             }
             _ => (occurrence, record),
         };
-        self.related_records(from, id, related)
-            .map(|records| records.get(index).copied())
+        let records = self.related_records(from, id, related)?;
+        // An empty creation row has no value. Once Set Field begins the
+        // first row, it supplies position 1 until the commit.
+        if let Some((portal, Some(draft))) = active {
+            let selected = self.s.file.window.state.portal;
+            if index == 0
+                && records.is_empty()
+                && portal == related
+                && is_begun(draft)
+                && selected.is_some_and(|row| row.row == 1)
+            {
+                return Ok(Some(draft));
+            }
+        }
+        Ok(records.get(index).copied())
     }
 
     fn found_record(&self, occurrence: u64, index: usize) -> Result<Option<u64>, CalcError> {

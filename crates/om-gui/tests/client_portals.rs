@@ -2441,7 +2441,16 @@ fn follow_the_active_portal_row_to_its_related_item() {
             om_formula::polish::encode(&item.expr),
         )),
     );
-    let mut steps = vec![fixture::on(86, true)];
+    // With no saved lines the selected first draft supplies position 1.
+    let mut steps = vec![
+        fixture::on(86, true),
+        fixture::go_to_layout(PORTALS),
+        fixture::go_to_record(2),
+        go_to_portal_row_number("1"),
+        set_field(NOTES_OCCURRENCE, BODY, 0, r#""draft""#),
+        note("$log", r#"GetNthRecord ( Notes::Body ; 1 ) & "|""#),
+        without_dialog(51),
+    ];
     for row in ["3", "2"] {
         steps.extend([
             fixture::go_to_layout(PORTALS),
@@ -2482,7 +2491,7 @@ fn follow_the_active_portal_row_to_its_related_item() {
     expect(
         &mut app,
         "Follow",
-        "items /Write tests/?/?:101:101:Portals:1:2|Ship/Write tests/Ship/?:0:0:Tasks:2:2|",
+        "items draft|/Write tests/?/?:101:101:Portals:1:2|Ship/Write tests/Ship/?:0:0:Tasks:2:2|",
     );
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Create item");

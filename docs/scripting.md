@@ -1440,6 +1440,9 @@ reaching the active row's record are refused (3).
 
 In desktop scripts [GetNthRecord](https://github.com/OpenMaker-Dev/openmaker/issues/1498)
 numbers portal lines from the parent's related set, even on a blank row.
+When that set is empty, a selected first row begun by Set Field supplies
+position 1 before commit. A later draft does not replace the first match.
+Other draft positions and an unselected draft are unverified.
 For items reached through that portal it numbers only the selected line's
 items. A blank creation row has none. A missing position gives error 14
 and `?`. Only positions 1 and 2 on stored Text keys were compared for
