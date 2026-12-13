@@ -363,7 +363,7 @@ impl WorkerHost<'_> {
         schema: &om_data::host::CalcSchema,
         object: &LayoutObject,
         context: report::ContentContext,
-    ) -> Result<String, ReportError> {
+    ) -> Result<report::ReportText, ReportError> {
         let record = self.report_at(found, selected, context);
         let (text, _) = self.pdf_text(object, occurrence, record, context, schema)?;
         Ok(text)
@@ -388,7 +388,7 @@ impl WorkerHost<'_> {
         let record = self.report_at(found, selected, context);
         let (text, own) = self.pdf_text(object, occurrence, record, context, schema)?;
         let context = report::in_row(Context::record(occurrence, record), context.portal)
-            .with_self(own.unwrap_or_else(|| Value::text(text)));
+            .with_self(own.unwrap_or_else(|| Value::text(text.value)));
         // `LayoutObjectUUID` is the object's, as in Browse.
         self.report_object = (object.uuid.as_ref()).map(om_data::host::layout_objects::uuid_text);
         let held = om_data::host::layout::conditions(self, object, &context);
@@ -481,12 +481,11 @@ impl WorkerHost<'_> {
                 report::MAX_GROUPED_RECORDS
             )));
         }
-        let fields: Vec<u64> = breaks.iter().map(|b| b.field).collect();
         let snapshot = self.variable_snapshot(printing);
         let found = self
             .file(|f| {
                 f.with_variables(snapshot.as_ref())
-                    .found_groups(occurrence, &fields)
+                    .found_groups(occurrence, &breaks.sort_fields)
             })
             .ok_or_else(|| {
                 ReportError::unsupported("This provider has no report calculation context")
@@ -547,6 +546,9 @@ impl WorkerHost<'_> {
             }
         };
         let text = self.text(&value);
+        if report::checkbox::is_set(object) {
+            return Ok((value, text));
+        }
         let cx = Ctx::new(self.locale_for(&context), self.today);
         let text = crate::document::data_format::display(
             &text,
@@ -644,7 +646,7 @@ impl WorkerHost<'_> {
         record: u64,
         context: report::ContentContext,
         schema: &om_data::host::CalcSchema,
-    ) -> Result<(String, Option<Value>), ReportError> {
+    ) -> Result<(report::ReportText, Option<Value>), ReportError> {
         let mut own = None;
         let (group, row) = (context.group, context.portal);
         let text = report::object_text(object, origin, schema, |piece| {
@@ -721,6 +723,15 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
         object: &LayoutObject,
         context: report::ContentContext,
     ) -> Result<String, ReportError> {
+        self.text_with_fields(object, context)
+            .map(|text| text.value)
+    }
+
+    fn text_with_fields(
+        &mut self,
+        object: &LayoutObject,
+        context: report::ContentContext,
+    ) -> Result<report::ReportText, ReportError> {
         self.host.report_content(
             self.found,
             self.selected,
@@ -785,7 +796,7 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
             self.host
                 .pdf_text(object, self.occurrence, record, context, self.schema)?;
         let at = report::in_row(Context::record(self.occurrence, record), context.portal)
-            .with_self(own.unwrap_or_else(|| Value::text(text)));
+            .with_self(own.unwrap_or_else(|| Value::text(text.value)));
         let uuid = || {
             object
                 .uuid
@@ -803,6 +814,10 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
                 Ok(Some(om_data::host::layout::conditions(host, object, &at)))
             },
         )
+    }
+
+    fn checkbox_values(&self, object: &LayoutObject) -> Result<Vec<&str>, ReportError> {
+        report::checkbox::values(self.schema, object)
     }
 
     fn front_panel(&mut self, control: &LayoutObject) -> Option<u64> {
