@@ -192,7 +192,8 @@ pub fn paginate_with<E: From<String>>(
             .into()
     };
     // The flowing content is independent of the source part order/offsets.
-    // Each item is placed whole, or moved once to a fresh ordinary page.
+    // Only a fixed body at a clear break can span two pages. Other
+    // items move at most once to a fresh ordinary page.
     // This also permits a title-only cover and a trailing-grand-only last page.
     let mut pages = Vec::new();
     let mut flow_parts: Vec<Placement> = Vec::new();
@@ -408,7 +409,8 @@ fn report_flow(
             return Err("Overlapping layout parts are unsupported".into());
         }
         ranges.push((p.top, p.bottom()));
-        // FileMaker prints a body with this bit as it prints one without.
+        // Accept the bit on a body. Only can_continue_body requires
+        // it, since that is the case measured in FileMaker Pro.
         let flags = match p.kind() {
             PartKind::Body => p.flags & !DETAILS_BODY_FLAG,
             _ => p.flags,
