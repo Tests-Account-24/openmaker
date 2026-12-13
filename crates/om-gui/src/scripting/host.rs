@@ -3931,16 +3931,11 @@ impl CalcHost for WorkerHost<'_> {
         record: u64,
         related: u64,
     ) -> Result<Option<u64>, CalcError> {
-        // A direct reference follows the active line to its item. Keep
-        // GetNthRecord and aggregates on their own paths (script-runtime.md 13.24).
+        // A direct line reference reads the selected row. A numbered
+        // reference to that same field still counts from the parent.
         if let Some((portal, row)) = self.calculation_row(occurrence, record) {
-            if portal != related
-                && self
-                    .current_schema()
-                    .is_some_and(|schema| schema.path_through_portal(occurrence, portal, related))
-            {
-                let Some(id) = row else { return Ok(None) };
-                return self.related_record(portal, id, related, 0);
+            if portal == related {
+                return Ok(row);
             }
         }
         self.related_record(occurrence, record, related, 0)
@@ -3953,17 +3948,36 @@ impl CalcHost for WorkerHost<'_> {
         related: u64,
         index: usize,
     ) -> Result<Option<u64>, CalcError> {
-        if is_begun(record) {
-            return Ok(None);
-        }
-        // In the active portal row a related field is that row's record.
-        if let Some((row_occurrence, row_record)) = self.calculation_row(occurrence, record) {
-            if index == 0 && related == row_occurrence {
-                return Ok(row_record);
+        // Beyond the portal both direct references and GetNthRecord
+        // use only the items of the selected line (script-runtime.md 13.24).
+        let active = self.calculation_row(occurrence, record);
+        let (from, id) = match active {
+            Some((portal, row))
+                if portal != related
+                    && self.current_schema().is_some_and(|schema| {
+                        schema.path_through_portal(occurrence, portal, related)
+                    }) =>
+            {
+                let Some(id) = row else { return Ok(None) };
+                (portal, id)
+            }
+            _ => (occurrence, record),
+        };
+        let records = self.related_records(from, id, related)?;
+        // An empty creation row has no value. Once Set Field begins the
+        // first row, it supplies position 1 until the commit.
+        if let Some((portal, Some(draft))) = active {
+            let selected = self.s.file.window.state.portal;
+            if index == 0
+                && records.is_empty()
+                && portal == related
+                && is_begun(draft)
+                && selected.is_some_and(|row| row.row == 1)
+            {
+                return Ok(Some(draft));
             }
         }
-        self.related_records(occurrence, record, related)
-            .map(|records| records.get(index).copied())
+        Ok(records.get(index).copied())
     }
 
     fn found_record(&self, occurrence: u64, index: usize) -> Result<Option<u64>, CalcError> {
@@ -3978,7 +3992,15 @@ impl CalcHost for WorkerHost<'_> {
         related: u64,
         _direction: Option<LookupDirection>,
     ) -> Result<Option<u64>, CalcError> {
-        self.related_record(occurrence, record, related, 0)
+        // Lookup has not been measured through an active line. Keep its
+        // selected line and first parent match for other occurrences.
+        if let Some((portal, row)) = self.calculation_row(occurrence, record) {
+            if portal == related {
+                return Ok(row);
+            }
+        }
+        self.related_records(occurrence, record, related)
+            .map(|records| records.first().copied())
     }
 
     fn summary(

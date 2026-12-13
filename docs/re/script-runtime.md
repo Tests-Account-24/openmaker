@@ -2377,16 +2377,41 @@ the reverts.
 on a local copy, Last of the line key and Last of the item key both gave
 A on row 1, B on row 2 and empty on the creation row. Asking for row 4
 gave error 101 and kept row 3, with both values still empty. Both keys
-were stored Text. In the same scripts [GetNthRecord](https://github.com/OpenMaker-Dev/openmaker/issues/1498)
-at positions 1 and 2 gave A and B for the line key on every row. For
-the item key it gave A and `?` on row 1, B and `?` on row 2 and two
-`?` results on the blank row.
+were stored Text.
+
+[O] Four scripts on a local copy read
+[GetNthRecord](https://github.com/OpenMaker-Dev/openmaker/issues/1498)
+at positions 1 and 2 for both stored Text keys. The line key gave A and
+B on every row. The item key gave A and `?` on row 1, B and `?` on row 2
+and two `?` results on the blank row. Asking for row 4 returned 101,
+kept row 3 and gave the same readings as the blank row. The Last scripts
+above gave the same GetNthRecord readings on rows 1 to 3.
+
+[O] In two more local copies, one with a Number and one with Text, the
+first portal row started empty. GetNthRecord at position 1 gave `?`
+before Set Field, the entered value (10 or 101) before commit and the same
+value after commit. With that row saved, selecting a second creation row
+and setting its field left position 1 on the first value.
+
+[O] On a separate local copy the same four row requests gave the
+following results for [Count and List](https://github.com/OpenMaker-Dev/openmaker/issues/1545)
+and [Lookup](https://github.com/OpenMaker-Dev/openmaker/issues/1546) on
+the stored Text keys.
+Lookup had a fallback of `"none"`. A slash separates List entries.
+
+| Active row | Line Count | Line List | Line Lookup | Item Count | Item List | Item Lookup |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 2 | A/B | none | 1 | A | A |
+| 2 | 2 | A/B | none | 1 | B | B |
+| 3, also after requesting 4 | 2 | A/B | none | 0 | empty | none |
 
 [I] The active line selects the current item. The parent determines the
-found set for Go to Related Record. GetNthRecord on an item field uses
-the items related to the active line.
+found set for Go to Related Record. GetNthRecord numbers lines from the
+parent and items from the active line.
 
-[U] Creation of an item through an active line when allowed,
+[U] Why Lookup on the line key used its fallback, other aggregate functions
+on the item, numbering multiple unsaved lines, an unselected first draft,
+creation of an item through an active line when allowed,
 several items per line, a saved line without an item,
 pending key edits, longer paths, sorted or filtered portals, hosted files,
 unstored calculations on the parent, other navigation options, committed

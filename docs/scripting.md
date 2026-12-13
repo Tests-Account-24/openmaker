@@ -1426,10 +1426,6 @@ With several items per line Last reads the line's first related item
 (inferred). Other relationships, longer paths, unstored calculations on
 the parent, sorted and filtered portals, transactions, hosted files and
 mobile use are also inferred.
-[GetNthRecord](https://github.com/OpenMaker-Dev/openmaker/issues/1498)
-can still read the selected line for position 1 when it should read the
-first line. On an item field it can read the parent's whole set of items
-when it should use only those related to the active line.
 
 ## Desktop buttons in portal rows
 
@@ -1497,6 +1493,27 @@ an item through the active line is unverified
 The client refuses to write an item that has left the parent's related
 set (3). If a portal's order is unknown and the row cannot be identified,
 the read gives empty and both steps refuse (3).
+
+In desktop scripts [GetNthRecord](https://github.com/OpenMaker-Dev/openmaker/issues/1498)
+numbers portal lines from the parent's related set, even on a blank row.
+When that set is empty, a selected first row begun by Set Field supplies
+position 1 before commit. A later draft does not replace the first match.
+Other draft positions and an unselected draft are unverified.
+For items reached through that portal it numbers only the selected line's
+items. A blank creation row has none. A missing position gives error 14
+and `?`. If the portal order is unknown and the line cannot be identified,
+or if the line is still a draft, the item set is empty (inferred).
+Only positions 1 and 2 on stored Text keys were compared for
+the two-hop path. Other fields, more items per line and pending edits are
+inferred.
+
+[Count and List](https://github.com/OpenMaker-Dev/openmaker/issues/1545)
+on item fields can still include other lines' items. In the local trial
+FileMaker used only the selected line's items.
+[Lookup](https://github.com/OpenMaker-Dev/openmaker/issues/1546) still
+reads the selected line or the parent's first match for other occurrences.
+FileMaker used the fallback on the line key and followed the selected
+line to the item key.
 
 [FileMaker Pro trials](re/script-runtime.md#a-related-item-beyond-the-portal-row)
 covered one item per line, two relationships in a local file and "Show
