@@ -1640,7 +1640,8 @@ pub trait Platform {
     fn dial_phone(&mut self, _number: &str, _with_dialog: bool) -> HostResult {
         Err(HostError::Unsupported)
     }
-    /// Install Menu Set (142): a menu set key (`None` = standard menus).
+    /// Install Menu Set (142): `None` or 1 for standard menus, 0 for the
+    /// file default. The second argument requests a session override.
     fn install_menu_set(&mut self, _menu_set: Option<u64>, _file_default: bool) -> HostResult {
         Err(HostError::Unsupported)
     }

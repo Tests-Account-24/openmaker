@@ -83,8 +83,8 @@ impl Options {
         self.pages.validate()
     }
 
-    pub fn restored(bytes: &[u8], current_record: bool) -> Result<(Self, bool), ReportError> {
-        let (common, native) = PrintRecord::Settings.read(bytes)?;
+    pub fn restored(bytes: &[u8], current_record: bool) -> Result<(Self, Consent), ReportError> {
+        let (common, consent) = PrintRecord::Settings.read(bytes)?;
         if common.len() != 11 {
             return Err(ReportError::unsupported("Invalid common print settings"));
         }
@@ -95,7 +95,7 @@ impl Options {
             || !matches!(word(2), 0 | 1)
             || !matches!(word(4), 9999 | 65535)
             || common[8] != 1
-            || !(word(9) == 1 || (native && word(9) == 0))
+            || !(word(9) == 1 || (consent != Consent::None && word(9) == 0))
         {
             return Err(ReportError::unsupported(
                 "Restored Print page ranges, numbering offsets and undecoded common options are unsupported",
@@ -107,8 +107,17 @@ impl Options {
             ..Default::default()
         };
         options.validate()?;
-        Ok((options, native))
+        Ok((options, consent))
     }
+}
+
+/// Which departures from a saved job the user must approve. No native
+/// settings or saved destination cross the dialog or dispatch boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Consent {
+    None,
+    PrinterDefaults,
+    ReplacePrinter,
 }
 
 pub(crate) enum PrintRecord {
@@ -119,23 +128,36 @@ pub(crate) enum PrintRecord {
 impl PrintRecord {
     /// Return the common settings and whether the user must explicitly
     /// choose portable settings. Never hand the native payload to a driver.
-    pub fn read(self, bytes: &[u8]) -> Result<(&[u8], bool), ReportError> {
+    pub fn read(self, bytes: &[u8]) -> Result<(&[u8], Consent), ReportError> {
         if bytes.len() > 1024 * 1024 {
             return Err(ReportError::unsupported("Print record exceeds 1 MiB"));
         }
         let mut rest = bytes;
         let common = print_chunk(&mut rest, b"Comm")?;
         if rest.is_empty() {
-            return Ok((common, false));
+            return Ok((common, Consent::None));
         }
-        // Only the unnamed-printer form of 11.6. The XML ticket is
-        // opaque. Its presence always requires an interactive choice.
+        // Named tickets in 11.6 have both PrNm and M_PD, only in 88.
+        let named = matches!(self, Self::Settings) && rest.starts_with(b"PrNm");
+        if named && !valid_printer_name(print_chunk(&mut rest, b"PrNm")?) {
+            return Err(ReportError::unsupported("Unsupported saved printer name"));
+        }
         let ticket = print_chunk(&mut rest, b"M_PM")?;
         if !ticket.starts_with(b"<?xml ") || !ticket.trim_ascii_end().ends_with(b"</plist>") {
             return Err(ReportError::unsupported(
                 "Unsupported saved printer or print settings",
             ));
         }
+        let consent = if named {
+            if !postscript_descriptor(print_chunk(&mut rest, b"M_PD")?) {
+                return Err(ReportError::unsupported(
+                    "Unsupported saved printer descriptor",
+                ));
+            }
+            Consent::ReplacePrinter
+        } else {
+            Consent::PrinterDefaults
+        };
         let copies = match self {
             Self::Settings => 1,
             Self::Paper => 2,
@@ -153,8 +175,44 @@ impl PrintRecord {
         if !rest.is_empty() {
             return Err(ReportError::unsupported("Unexpected extra print settings"));
         }
-        Ok((common, true))
+        Ok((common, consent))
     }
+}
+
+// Only the two observed header prefixes. Check the inferred count and
+// UTF-32BE scalars in place, without ever constructing a destination.
+fn valid_printer_name(bytes: &[u8]) -> bool {
+    let (words, tail) = bytes.as_chunks::<4>();
+    let mut words = words.iter().copied().map(u32::from_be_bytes);
+    let prefix = match words.next() {
+        Some(3) => words.by_ref().take(4).eq([3, 3, 0, 0]),
+        Some(2) => words.by_ref().take(3).eq([1, 1, 0]),
+        _ => false,
+    };
+    let count = words.next();
+    if !tail.is_empty() || !prefix || count != Some(words.len() as u32) {
+        return false;
+    }
+    let mut nonblank = false;
+    for word in words {
+        let Some(ch) = char::from_u32(word).filter(|c| !c.is_control()) else {
+            return false;
+        };
+        nonblank |= !ch.is_whitespace();
+    }
+    nonblank
+}
+
+fn postscript_descriptor(bytes: &[u8]) -> bool {
+    let Some(text) = bytes
+        .strip_prefix(b"\0\x01\0\0\0\x2e\xff\xfe")
+        .and_then(|b| b.strip_suffix(&[0; 4]))
+    else {
+        return false;
+    };
+    text.iter().copied().eq("application/postscript"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes))
 }
 
 fn print_chunk<'a>(bytes: &mut &'a [u8], tag: &[u8; 4]) -> Result<&'a [u8], ReportError> {
@@ -276,13 +334,14 @@ pub(crate) fn with_print_style(
 pub(crate) struct Dialog {
     pub options: Options,
     pub printers: Vec<String>,
-    use_defaults: Option<bool>,
+    consent: Consent,
+    agreed: bool,
     all_pages: bool,
     from: String,
     to: String,
 }
 impl Dialog {
-    pub fn new(options: Options, printers: Vec<String>, native: bool) -> Self {
+    pub fn new(options: Options, printers: Vec<String>, consent: Consent) -> Self {
         let (all_pages, from, to) = match options.pages {
             PageRange::All => (true, 1, 1),
             PageRange::Range { from, to } => (false, from, to),
@@ -290,7 +349,8 @@ impl Dialog {
         Self {
             options,
             printers,
-            use_defaults: native.then_some(false),
+            consent,
+            agreed: false,
             all_pages,
             from: from.to_string(),
             to: to.to_string(),
@@ -319,6 +379,12 @@ impl Dialog {
 
 pub(crate) fn dialog(ui: &mut egui::Ui, dialog: &mut Dialog) -> Option<crate::scripting::Answer> {
     use crate::{scripting::Answer, widgets};
+    // A focused control can consume Return and give up focus or close a
+    // popup during this pass. Decide before drawing any of those controls.
+    let default_print = dialog.consent != Consent::ReplacePrinter
+        && !ui.ctx().egui_wants_keyboard_input()
+        && !egui::Popup::is_any_open(ui.ctx())
+        && ui.input(|i| i.key_pressed(egui::Key::Enter));
     ui.heading("Print");
     ui.label("Printer, copies and page selection apply to this job only.");
     ui.label("Paper follows Page Setup or this step’s restored paper options.");
@@ -362,24 +428,35 @@ pub(crate) fn dialog(ui: &mut egui::Ui, dialog: &mut Dialog) -> Option<crate::sc
     });
     ui.label("Inclusive physical pages of the complete report, at 100%.");
     ui.label("The range must fit the report generated after record commit.");
-    // Return toggles a focused checkbox. That same key must never submit.
-    let toggled = if let Some(accepted) = &mut dialog.use_defaults {
-        ui.label("OpenMaker can’t restore this script’s macOS printer settings.");
-        ui.checkbox(
-            accepted,
-            "Keep the choices above and use printer defaults for other settings",
-        )
-        .changed()
-    } else {
-        ui.label("Driver finishing options use the queue defaults.");
-        false
+    let toggled = match dialog.consent {
+        Consent::None => {
+            ui.label("Driver finishing options use the queue defaults.");
+            false
+        }
+        Consent::PrinterDefaults => {
+            ui.label("OpenMaker can’t restore this script’s macOS printer settings.");
+            ui.checkbox(
+                &mut dialog.agreed,
+                "Keep the choices above and use printer defaults for other settings",
+            )
+            .changed()
+        }
+        Consent::ReplacePrinter => {
+            ui.label("OpenMaker can’t restore the saved printer or its macOS settings.");
+            ui.label("The printer above will use its defaults for unsupported settings.");
+            ui.checkbox(
+                &mut dialog.agreed,
+                "Replace the saved printer and discard unsupported settings for this job",
+            )
+            .changed()
+        }
     };
     let accepted = dialog.accepted_options();
     if let Err(error) = &accepted {
         ui.colored_label(ui.visuals().error_fg_color, &error.message);
     }
     ui.label("Cancel stops before submission. Manage queued jobs in your OS print queue.");
-    let ready = accepted.is_ok() && dialog.use_defaults != Some(false) && !toggled;
+    let ready = accepted.is_ok() && (dialog.consent == Consent::None || dialog.agreed) && !toggled;
     let mut answer = None;
     ui.horizontal(|ui| {
         if widgets::dialog_button(ui, "Cancel", false, true).clicked()
@@ -387,13 +464,12 @@ pub(crate) fn dialog(ui: &mut egui::Ui, dialog: &mut Dialog) -> Option<crate::sc
         {
             answer = Some(Answer::Print(None));
         }
-        if (widgets::dialog_button(ui, "Print", true, ready).clicked()
-            || ui.input(|i| i.key_pressed(egui::Key::Enter)))
+        if (widgets::dialog_button(ui, "Print", true, ready).clicked() || default_print)
             && ready
             && answer.is_none()
         {
             if let Ok(options) = accepted {
-                answer = Some(Answer::Print(Some(options)));
+                answer = Some(Answer::Print(Some((options, dialog.consent))));
             }
         }
     });
@@ -592,10 +668,91 @@ pub(crate) mod tests {
         step
     }
 
+    fn named_mac_settings(mirror: bool) -> Vec<u8> {
+        let mut bytes = COMMON.to_vec();
+        bytes[18] = 0;
+        let common = bytes[8..].to_vec();
+        let mut chunk = |tag: &[u8; 4], payload: &[u8]| {
+            bytes.extend_from_slice(tag);
+            bytes.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            bytes.extend_from_slice(payload);
+        };
+        let header: &[u32] = if mirror {
+            &[3, 3, 3, 0, 0, 15]
+        } else {
+            &[2, 1, 1, 0, 23]
+        };
+        let name = header
+            .iter()
+            .copied()
+            .chain(std::iter::repeat_n(
+                'X' as u32,
+                *header.last().unwrap() as usize,
+            ))
+            .flat_map(u32::to_be_bytes)
+            .collect::<Vec<_>>();
+        chunk(b"PrNm", &name);
+        chunk(b"M_PM", br#"<?xml version="1.0"?><plist><dict/></plist>"#);
+        let mut descriptor = b"\0\x01\0\0\0\x2e\xff\xfe".to_vec();
+        descriptor.extend(
+            "application/postscript"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        descriptor.extend_from_slice(&[0; 4]);
+        chunk(b"M_PD", &descriptor);
+        if mirror {
+            chunk(b"MMod", &common);
+        }
+        bytes
+    }
+
+    pub fn named_mac_print_step() -> om_data::ScriptStep {
+        let mut step = mac_print_step();
+        step.value = 1;
+        step.set_data_leaf(
+            0x88,
+            Some(om_data::scripts::bytes_node(
+                &[0x88],
+                &named_mac_settings(true),
+            )),
+        );
+        step
+    }
+
+    #[test]
+    fn named_tickets_require_the_complete_settings_envelope() {
+        for mirror in [true, false] {
+            let bytes = named_mac_settings(mirror);
+            let (options, consent) = Options::restored(&bytes, false).unwrap();
+            assert_eq!(consent, Consent::ReplacePrinter);
+            assert_eq!(options.printer, None);
+            assert!(PrintRecord::Paper.read(&bytes).is_err());
+            let ticket = bytes.windows(4).position(|tag| tag == b"M_PM").unwrap();
+            let descriptor = bytes.windows(4).position(|tag| tag == b"M_PD").unwrap();
+            let count = COMMON.len() + 8 + if mirror { 20 } else { 16 };
+            assert!(Options::restored(&bytes[..descriptor], false).is_err());
+            // Unknown header, mismatched count, invalid scalar, bad XML
+            // envelope, altered media type, and conflicting mirror or tail.
+            for index in [
+                COMMON.len() + 8,
+                count + 3,
+                count + 4,
+                ticket + 8,
+                descriptor + 16,
+                bytes.len() - 1,
+            ] {
+                let mut invalid = bytes.clone();
+                invalid[index] ^= 0xff;
+                assert!(Options::restored(&invalid, false).is_err());
+            }
+        }
+    }
+
     #[test]
     fn print_common_options_and_cups_arguments_are_literal_and_bounded() {
-        let (mut options, native) = Options::restored(COMMON, true).unwrap();
-        assert!(!native);
+        let (mut options, consent) = Options::restored(COMMON, true).unwrap();
+        assert_eq!(consent, Consent::None);
         assert_eq!(options.copies, 2);
         assert!(options.current_record);
         let mut opaque = COMMON.to_vec();

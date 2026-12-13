@@ -428,10 +428,47 @@ bit means is [U]:
   store either checkbox as a plain bit, set or inverted [I]. Whether it takes
   part in their storage some other way is [U]; settling it needs a toggle
   experiment. Portals keep these two options in style properties 610
-  and 620 (5.3.2); whether bodies do too is [U].
+  and 620 (5.3.2). For printed bodies see property 616 below.
 - [O] Preview of Task Details with two records shows the same body fill on
   both pages ([#107](https://github.com/OpenMaker-Dev/openmaker/issues/107); compared by eye, not sampled). OpenMaker prints these
   bodies as it prints bodies without the bit.
+
+**Part flag `0x80`.** [O] In FileMaker Pro 26.1.1 on macOS, a trailing
+grand summary with this bit alone had all five pagination boxes off.
+Checking only "Allow part to break across page boundaries" changed
+`0x80` to `0xc0` on the summary and 0 to `0x40` on the body in the same
+layout. Neither part had a break count. The summary's Discard checkbox
+became available when Break across was on (see 10.15).
+
+[O] Save Records as PDF, records being browsed, on two pairs of local
+copies of a third-party file. In the second copy of each pair this bit
+was cleared on eight parts across seven layouts. Page counts, extracted
+text and rendered page images
+matched for a header and body together, three single bodies and a
+189 pt trailing grand summary. The summary followed the last row on
+page two with 25 rows. With 16 rows, it did not fit below the last
+row on page one and moved whole to page two in both copies.
+
+On a fourth single body, 3,348 pt high before sliding, the bit **did**
+make a difference. The copy with it printed one page and the copy
+without it printed five. Their first pages matched. This body and two
+shorter bodies had sliding fields set to resize the part. The remaining
+731 pt body had no such field. Fixed page margins were off.
+
+[O] A second run on the 3,348 pt body in FileMaker Pro 26.1.1 on macOS
+used one record, a footer and no header. A script set three global
+inputs, restored US Letter landscape at 90% and saved the records being
+browsed as a PDF. With `0x80` on the body, all six seven-cell date rows
+and six entries printed on one page. PDFKit reported an 880 by 680 pt
+page. At 90% of those coordinates the first date row began 71.08 pt
+from the top and the sixth at 167.38 pt. The row spacings were 11.7,
+30.6, 30.6, 11.7 and 11.7 pt. Without the setup step the same
+inputs gave one portrait page with only five columns visible.
+
+[I] A single body that fits after sliding can print whole with `0x80`.
+[U] The final part height, whether the bit affects sliding, clipping or
+continuation, and the effect on tall bodies with several records,
+other part types or combinations of bits.
 
 **Group headings stay with their first record.** [O] FileMaker Pro 26.0.3's PDF
 of the Tasks starter's Task List (#263, 2026-11-13) shows this. The 60 records
@@ -442,6 +479,60 @@ starts page 3 instead, directly above R22. Six pages; the space below each
 page's last row takes the body's white fill. What happens with several nested
 leading sub-summaries, or a leading grand summary, is [U]. OpenMaker moves
 consecutive leading sub-summaries together with the record they head [I].
+
+**Leading sub-summary `0x80` and body `0x8`.** [O] In FileMaker Pro
+26.1.1 on macOS, a local report had a 75 pt header (`0x80`), a 38 pt
+leading sub-summary (`0x80`), a 22 pt body (`0x8`) and a 29 pt footer.
+The six records were sorted into groups of one, one, one and three.
+Save Records as PDF ran on disposable copies with both the sub-summary
+and body flags retained, each cleared separately and both cleared. The header
+stayed the same. Within each of these three sets of four PDFs, the
+extracted text and the rendered image matched on every page:
+
+| Footer height | Sort includes the break field | Body rows per page |
+|---|---|---|
+| 29 pt | Yes | 6 |
+| 559 pt | Yes | 1, 1, 1, 2, 1 |
+| 559 pt | No, the break field was changed | 4, 2 |
+
+The taller footer left 100 pt between the header and footer. On each of
+the first three grouped pages, the next heading would fit in the last
+40 pt but moved to the next page with its first row. The last group
+continued on page five without repeating the heading. With the other
+break field no headings printed.
+
+[I] These bits alone do not change the placement of whole parts in
+this example. [U] Their meaning, effects on other styles, combinations
+with other bits, nested groups and oversized parts.
+
+**Related break fields.** [O] In three more Save Records as PDF exports
+from disposable copies (Pro 26.1.1, macOS), the six-record report kept
+its local sort and 29 pt footer. The original local break showed four
+leading sub-summaries. Changing only the break key to a Text field of
+another table removed all four. The same happened with a related Text
+calculation whose field number matched the local sort field's number.
+Each relationship was a single equality join. In both related cases
+PDFKit placed the six body text selections at the same tops, 97.981 to
+207.981 pt from the page top in 22 pt steps. In a second layout with
+one record and no preceding sort step, the 22 pt body clip began at
+93 pt (18 pt margin plus 75 pt header). The 38 pt heading on a related
+Text field was absent there too.
+
+[I] A local sort does not activate a break on another table, even with
+the same field number. [U] Sorting on the related field itself, other
+relationships, trailing parts and Browse List view.
+
+**Alternate body fill.** [O] In eight more PDFs of the grouped report,
+the body was white and the alternate body style (type 35) had an orange
+background (property 7). For each footer height, the four copies varied
+body flag `0x8` and local property 616 (`-fm-body-alt-background`, 6.5)
+independently. The property was on the normal body style (type 34).
+Both properties used component 1, state 1. With 616 set to 1, rows 2,
+4 and 6 printed orange whether the bit was set or clear. On five pages
+these were the sole row on page two, the first on page four and the
+continued row on page five. With 616 set to 0 all six rows stayed
+white. [U] Other alternate style properties, the active row and how
+the Part Setup checkboxes write these settings.
 
 **The printed page behind the parts.** [O] FileMaker Pro 26.0.3's PDFs of
 Task Details, Content Details and Content List show the order in which a page
@@ -459,6 +550,19 @@ is painted ([#201](https://github.com/OpenMaker-Dev/openmaker/issues/201), 2026-
 On these pages the last part is always a body. When a summary part or a
 footer ends the page, it is [U] whether that area takes the body's fill or
 the last part's, and where it stops above a footer.
+
+**Header labels.** [O] In FileMaker Pro 26.1.1 on macOS, Save Records as
+PDF painted plain text below the ordinary header without moving the body.
+Two 15 pt captions with Slide up and resize started at y=62 in a 76 pt
+header. Moving their tops to 71 and 72 on a local copy left visible ink
+below the header, down to the first filled body field. Moving only that
+field down exposed the rest of both captions. The single body row had
+an opaque white background in the resolved style, as did the header.
+The captions had no fill or styled border. [I] The first body row's
+background paints behind the captions, its fields in front of them.
+See the [PDF comparisons](https://github.com/OpenMaker-Dev/openmaker/issues/1348).
+[U] The order of part borders, labels with frames, repeated headers,
+other objects, Preview and painting past a summary boundary.
 
 **Part borders.** [O] The starter lists' header and sub-summary parts
 store 0.25-point borders on all four sides, with a solid style (5) on the top
@@ -546,7 +650,7 @@ MBS 16.3 examples and the harness fixtures (703 files FileMaker wrote,
 | `0x10000` | `kShowHandCursor` | the button's hand cursor option: FileMaker's Database Design Report stylesheet (`en.lproj/DDR/Detail.xsl`) reads it from button and grouped button objects; in the corpus only on buttons (251) and groups (943) [O] |
 | `0x20000` | `kFixedPart` | seen on 3,221 objects of most kinds [U: meaning] |
 | `0x40000` ... `0x800000` | `kChanged`, `kChangedRep`, `kChangedAll`, `kHasUndo` (also `kSummaryLabel`), `kSelected`, `kDeleted` | editing state [I: names]; a FileMaker Pro layout save left `0x400000` on the object that was selected (10.5), and 86 corpus objects have it |
-| `0x1000000`, `0x2000000` | `kVertCenter`, `kVertBottom` | vertical alignment [I, below], 1,038 and 3 objects in the corpus |
+| `0x1000000`, `0x2000000` | `kVertCenter`, `kVertBottom` | 1,038 and 3 objects in the corpus. Neither flag alone moved the label or edit box text in saved PDFs [O, below]. Other effects [U] |
 | `0x4000000`, `0x8000000` | `kEmptyColumn`, `kOnlyOnTableLayout` | [U] (996 and 0 objects) |
 | `0x10000000` ... `0x80000000` | `kAnchorLeft`, `kAnchorTop`, `kAnchorRight`, `kAnchorBottom` | 5.7 [O] |
 
@@ -559,9 +663,26 @@ state of component 3 over component 1, before conditional formatting.
 The flags and style do not always agree. Across the whole file, 617
 field objects with just the center bit of this pair resolve 611 to 0
 (top), and 34 text objects with the bottom bit also resolve it to top.
-[I] The names and matching cases suggest the same vertical alignment
-as property 611. [U] How Pro resolves a conflict or a missing style,
-and the printed baselines in these files.
+
+[O] FileMaker Pro 26.1.1 on macOS saved PDFs from six disposable local
+copies for each of two objects, a 295 by 63 pt edit box at page y 74
+and a 230 by 63 pt Text label at page y 568. Each held one line.
+The table gives the vertical extent of the ink in points from the page
+top, measured at four pixels per point. The style value is property 611
+on component 1, state 1. Neither conditional format on the field
+supplied an alignment.
+
+| Vertical flag | Style | Edit box | Label |
+|---|---|---|---|
+| Neither, center or bottom | Absent | 78.75 to 103.75 | 571.25 to 585.75 |
+| Bottom | 0 (top) | 78.75 to 103.75 | 571.25 to 585.75 |
+| Center | 1 (center) | 94.75 to 119.75 | 593.75 to 608.25 |
+| Center | 2 (bottom) | 110.75 to 135.75 | 616.25 to 630.75 |
+
+For each object the four crops with missing or top alignment were
+pixel-identical. [I] Both use the style and default to top, even with one
+of these flags set. [U] Both bits set together, other controls and
+alignment supplied by conditional formatting.
 
 [I, OpenMaker] Browse uses the actionable object's `kShowHandCursor` bit to
 request the platform pointing-hand cursor from its hover response, including
@@ -736,6 +857,26 @@ the MBS 16.3 examples and harness fixtures and the 110 of the 66
 templates (2026-11-11): the templates store 273 (`0x111`) and 257
 (`0x101`), the corpus most often 273, 16, 25 and 17.
 
+**Portal objects in reports.** [O, Claris Help,
+[Selecting and working with portals](https://help.claris.com/en/pro-help/content/selecting-working-portals.html)
+and [Printing records](https://help.claris.com/en/pro-help/content/printing-records.html)]
+First-row objects repeat for each record. A scrolling portal prints only
+what is visible without scrolling.
+
+[O] The first row starts inside the drawn frame borders (5.4, 10.17).
+In one third-party file's decoded object stores (2026-12-12), some
+portal fields had a relative top equal to the negative of the top
+border width. Others started at zero and ended at a whole point just
+past the inner height divided by `numRows`. Stored membership therefore
+does not require full containment in that calculated row.
+
+[I] Repeat the stored child at its relative position in each visible
+row with a record. Clip the drawing to the row inside the frame, keeping
+the object's own dimensions for text and picture placement. [U] Native
+Preview and PDF clipping at a row edge and the treatment of fractional
+last rows have not been measured
+([#1277](https://github.com/OpenMaker-Dev/openmaker/issues/1277)).
+
 Deleting: FileMaker Server's script engine deleted the active row with
 Delete Portal Row under option words 0, 1, 256, 257 and 273, none with
 `0x4` (script-runtime.md 13.24), and the step's
@@ -896,6 +1037,10 @@ value and stores its first-field value [Claris: FileMaker Pro Help,
 "Setting up a field control"]; without that option an item shows its
 stored value (how FileMaker labels a set whose list also displays the
 second field is [U]).
+
+[I] A printed checkbox set uses the same choices and checked lines as in
+Browse, including the value of the related record in a portal row. [U]
+The printed marker, spacing and clipping have not been measured in Pro.
 
 Editing a set in Browse (OpenMaker's `document/options.rs`), as the help
 pages "Entering data into checkbox sets and radio button sets" (FileMaker
@@ -1078,6 +1223,45 @@ relative to the portal; FileMaker places them in the first row inside the
 portal's left and top borders where the portal's style draws them
 (`FieldBounds`: `+0, +1` for the templates' portals, whose left and right
 borders are `none`; `+1, +1` for the FMS sample's, all four solid).
+
+[O] In Browse, FileMaker Pro 26.1.1 on macOS showed two horizontal
+seven-cell fields bound to the same repeating global Text field on
+disposable local copies. The first row began at repetition 1 and the
+second at 2. Only repetition 5 contained the test word.
+
+- Testing `Self` for the word filled cell 5 of the first row. Testing
+  `Get ( CalculationRepetitionNumber ) = 5` filled cell 4 of the second.
+  Naming the repeating field without a subscript and testing for the
+  word filled those same two cells.
+- A non-repeating global Number held 1. Testing it for 1 filled all
+  seven cells of the first row, including a blank cell. Testing it for
+  2 filled none of the second.
+- With just repetition 5 visible in both rows, testing the repetition
+  number for 5 filled the first field and testing for 0 left the second
+  unfilled. In another copy, naming the field without a subscript matched
+  the word in repetition 5 and did not match the first stored word.
+  For a non-repeating global Number, testing the repetition number for
+  1 filled the field and testing for 0 left it unfilled.
+- In a separate pair of copies, a constant true hide condition hid
+  the whole first field. Testing `Self` for the word in repetition 5
+  left all seven cells visible. On the row starting at 2, testing
+  `Self` for the first stored value left the row visible and testing
+  for the second hid the whole row.
+- With both rows starting at 2, hide conditions comparing
+  `Get ( CalculationRepetitionNumber )` with 0 and 2 respectively left
+  the first row visible and hid the second. The same happened when an
+  unsubscripted field reference was compared with the first and second
+  words respectively, and when the ordinary global Number holding 1
+  was compared with 2 and 1 respectively. Save Records as PDF on
+  those three copies also showed only the first row. The six populated
+  words had the same positions in all three PDFs.
+
+[I] A hide condition uses the first displayed repetition for the
+whole field. Browse evaluates a field's conditional formats in each visible
+repetition. A non-repeating reference keeps its value throughout the
+row. [U] Vertical stacks, portal rows, references to other repeating
+fields, hiding a single cell, repetition numbers and field references in
+tooltips and placeholders, and the timing of reevaluation during edits.
 
 #### 5.4.1 `FieldLayoutObject.flags` bits
 
@@ -1464,6 +1648,29 @@ Evidence:
 - **The resize option accumulates.** `SlideDeltaCalculator::GetSlideDV`
   (0x6c349c) adds to a separate running total the shrink of items carrying
   the `0x4` (resize) bit.
+- **Fixed objects hidden above a signature area [O].** Two PDFs saved
+  from a local file in FileMaker Pro 26.1.1 on macOS had the same 25
+  rows and two pages. In the trailing grand summary, changing a rate
+  from 1% to zero hid two fixed labels and two fixed fields. Two Text
+  objects without merges and two horizontal lines below them had Slide
+  up based on all objects above, with neither Slide left nor Also resize
+  enclosing part. No field in that part slid. The hidden text disappeared
+  from the second PDF. At 900 by 1,164 pixels page one was identical
+  and all differences on page two lay in the two affected
+  rows. The labels and lines below stayed in place.
+- **The same options in a body [O].** Two more local PDF exports in
+  FileMaker Pro 26.1.1 on macOS each printed one record on one Letter
+  page. Changing a rate from 1% to zero hid two fixed labels and two
+  fixed fields in a 731 pt body. Only two labels and two horizontal
+  lines were set to slide, up based on all objects above without
+  resizing the body. In both PDF streams the label frames began at
+  (23, 718) and (343, 718) and the lines at (77, 727) and (365, 727),
+  in points from the top left of the page. At four pixels per point
+  all pixels below y 648 pt matched, including both labels and lines
+  ([#1413](https://github.com/OpenMaker-Dev/openmaker/issues/1413)).
+  [I] With no shrinking field, hiding a fixed object leaves these
+  labels and lines in place. [U] Other part kinds, sliding fields,
+  sliding left and part resizing in combination with hide conditions.
 - **Unknown tolerances [U].** `GetSlideDV` compares edges with ±4-point
   margins whose role is not decoded.
 
@@ -1661,6 +1868,33 @@ field used [O for decoded ones, I otherwise].
 | 613 | -fm-rotation | int (moved into object rotation) | 619, 620 | -fm-use-body/portal-current-row-style | bool |
 | 614 | -fm-borders-between-reps | bool | 621 | -fm-icon-padding | length |
 | | | | 625-627 | -fm-grid-width, -fm-grid-height, -fm-grid-content | |
+
+[O] In one third-party file 75 objects have zero decoded object rotation
+and a nonzero local property 613 on component 1, state 1. All 40 Text
+objects store 900, including a nine-character caption in a 16 by 54 pt
+frame. Of 33 buttons, 26 store 900 and seven store 2700. Both fields
+store 2700. None of these turns requires vertical Japanese text (612).
+
+[O] The 16 by 54 pt caption reads from bottom to top in both Browse
+and Preview in FileMaker Pro 26.1.1 on macOS. Its letters face left.
+The local value 900 therefore turns text counterclockwise. See the
+rotation entry in section 3 for how the style reaches the object.
+
+[O] In a disposable copy, Save Records as PDF in FileMaker Pro 26.1.1
+on macOS printed the same four-color 64 by 32 pixel PNG from two
+repetitions of a container field. Both objects showed one repetition
+and used graphic format 7. With local 613 set to 2700 the top left
+quadrant moved to the top right. The image was 80 by 160 pt inside
+a 102 by 160 pt clip. Without the turn it was 102 by 51 pt inside a
+102 by 150 pt clip, with the original quadrant order. Each clip was
+inset 4 pt on every side. Other fits and asymmetric insets were not
+tested.
+
+[I] The unit is a tenth of a degree. A picture turns clockwise at 2700
+after fitting it in the exchanged dimensions.
+The exact pivot, rotation of the frame's decorations, the effect of
+2700 on Text and precedence over a nonzero object rotation remain
+unmeasured.
 
 **Text margins, insets and a placed field's height.** An edit box's text
 component (61, component 3) can space its text with margins (105-108) or
@@ -3732,15 +3966,16 @@ Part Definition, on each part type selected (without saving), enables:
 | Leading grand summary (2) |  | yes | yes | yes |  |
 | Leading sub-summary (3) | yes | yes | yes | yes |  |
 | Body (4) | yes | yes | yes | yes | once Break across is on |
-| Trailing grand summary (6) | yes | yes |  | yes |  |
+| Trailing grand summary (6) | yes | yes |  | yes | once Break across is on in 26.1.1 (4.3) |
 | Footer (7) |  |  | yes |  |  |
 | Title footer (8) |  |  |  |  |  |
 
 Before each occurrence and after every N exclude each other: enabling one
 clears the other. N is 1 to 32,767: Pro refuses more with "The selected
 value must be in the range 1 to 32767, inclusively." The alternate and
-active row states are enabled for a body only; their storage is [U]
-(4.3). A trailing sub-summary was not selected.
+active row states are enabled for a body only. What these controls
+write is [U]. For the observed effect of property 616 on printed
+rows see 4.3. A trailing sub-summary was not selected.
 
 [U] Pro's untouched Contacts baseline and its Tasks twin hold a layout
 member key `[4, 5, L, 16]` = `00 00` that the starter copies OpenMaker
