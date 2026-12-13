@@ -978,7 +978,7 @@ fn field_work_oracle() {
                 14 => {
                     // The table's node uploaded whole, as it is: a table an
                     // upload makes has no basis until op73 or a load.
-                    if let Some(node) = node_at(&file, &[t.clone()]) {
+                    if let Some(node) = node_at(&file, std::slice::from_ref(&t)) {
                         operations.push((
                             Operation::UploadToCatalog(UploadToCatalog {
                                 path: vec![t.clone()],
