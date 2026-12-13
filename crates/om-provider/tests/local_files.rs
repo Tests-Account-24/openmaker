@@ -715,6 +715,56 @@ fn file_options_sign_in_opens_without_asking() {
 }
 
 #[test]
+fn a_replacing_auto_entry_reads_its_styled_previous_value() {
+    use fixture::{LAYOUT, OCCURRENCE};
+    use om_hbam::{slot::uint_segment, OwnedNode};
+
+    const HISTORY: u64 = 40;
+    let folder = Folder::new("styled-history");
+    // A stored Text value in two pieces with one bold run beside them.
+    let prior = "A".repeat(1000) + "café";
+    let mut cell = om_scripts::text_node(&uint_segment(HISTORY), &prior);
+    let mut run: Vec<_> = [1u32, 0, 0, 1, 1, 12]
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .collect();
+    run.extend([0, 16, 0, 0, 1, 0, 0, 12, 0, 0, 0, 255]);
+    cell.set_child(OwnedNode::list([0xff], vec![OwnedNode::leaf([1], run)]));
+    let path = folder.file(FILE, PASSWORD, |root| {
+        let mut names = fixture::names();
+        names.add_field(TABLE, HISTORY, "History");
+        fixture::add_field(root, TABLE, HISTORY, "History", 1, 1, 0, 0x88, 0);
+        fixture::add_formula(
+            root,
+            &names,
+            (TABLE, OCCURRENCE),
+            HISTORY,
+            5,
+            "If ( IsEmpty ( History ) ; Name ; History )",
+        );
+        root.put(
+            &[&uint_segment(TABLE), &[5], &[1], &cell.segment],
+            cell.clone(),
+        );
+    });
+    let mut provider = opened(&path);
+    let layout = LAYOUT as u32;
+    let page = provider.record_by_id(layout, 1).unwrap();
+    assert_eq!(text(&page, 1, "History"), Some(prior.as_str()));
+    provider.update_record(layout, 1, name("Changed")).unwrap();
+    // With no previous value, the same rule must still enter the name.
+    provider.update_record(layout, 2, name("Second")).unwrap();
+    provider.close();
+
+    let file = om_hbam::HbamFile::open(path).unwrap();
+    let tree = file.key_tree().unwrap();
+    let rows = om_hbam::record::records(&tree, TABLE);
+    assert_eq!(rows[0].text(fixture::NAME).unwrap().unwrap(), "Changed");
+    assert_eq!(rows[0].cells[&HISTORY], om_hbam::Cell::from_owned(&cell));
+    assert_eq!(rows[1].text(HISTORY).unwrap().unwrap(), "Second");
+}
+
+#[test]
 fn a_local_file_asks_for_an_account_saves_an_edit_and_reopens_with_it() {
     let folder = Folder::new("edit");
     let path = folder.tasks(None);
@@ -3710,6 +3760,40 @@ fn a_local_sorted_new_record_keeps_its_insertion_position() {
 }
 
 #[test]
+fn a_script_cannot_override_a_calculation_with_global_storage() {
+    use om_data::host::CalcNeed;
+    use om_hbam::slot::uint_segment;
+
+    const ECHO: u64 = 40;
+    let folder = Folder::new("global-calculation");
+    let path = folder.file(FILE, PASSWORD, |root| {
+        fixture::add_field(root, TABLE, ECHO, "Echo", 2, 1, 0, 0x1_0020, 0);
+        fixture::add_formula(
+            root,
+            &fixture::names(),
+            (TABLE, fixture::OCCURRENCE),
+            ECHO,
+            5,
+            "Upper ( Name )",
+        );
+        root.put(
+            &[&uint_segment(TABLE), &[8], &uint_segment(ECHO)],
+            om_hbam::OwnedNode::leaf(Vec::new(), om_scsu::encode_scsu("BETA")),
+        );
+    });
+    let mut provider = opened(&path);
+    let error = provider.set_global(TABLE, ECHO, 1, "override").unwrap_err();
+    assert_eq!(error.code, Some(201));
+    let data = provider
+        .calc_data(&[CalcNeed::Globals { table: TABLE }])
+        .unwrap();
+    assert!(matches!(
+        data.globals[&TABLE].get(ECHO, 1),
+        Some(om_data::calc::Value::Text(text)) if text.as_str() == "BETA"
+    ));
+}
+
+#[test]
 fn global_text_auto_entry_reads_current_or_assigned_self() {
     use fixture::{LAYOUT, NAME, OCCURRENCE};
     use om_data::calc::Value;
@@ -4057,10 +4141,28 @@ fn new_record_auto_enters_the_session_globals() {
     const CALCULATED: u64 = 41;
     const SERIAL: u64 = 42;
     const REPLACING: u64 = 43;
+    let add_constant = |root: &mut om_hbam::OwnedNode| {
+        let field = uint_segment(CONSTANT);
+        fixture::add_field(
+            root,
+            TABLE,
+            CONSTANT,
+            "Default setting",
+            1,
+            1,
+            0,
+            0x1_0004,
+            0,
+        );
+        root.put(
+            &[&uint_segment(TABLE), &[3], &[5], &field, &[0x0d]],
+            om_scripts::text_node(&[], "X"),
+        );
+    };
     let folder = Folder::new("global-auto-entry");
     let path = folder.file(FILE, PASSWORD, |root| {
+        add_constant(root);
         for (id, label, options) in [
-            (CONSTANT, "Default setting", 0x1_0004),
             (CALCULATED, "Calculated setting", 0x1_0008),
             (SERIAL, "Serial setting", 0x1_0002),
             (REPLACING, "Replacing setting", 0x1_0088),
@@ -4068,10 +4170,6 @@ fn new_record_auto_enters_the_session_globals() {
             fixture::add_field(root, TABLE, id, label, 1, 1, 0, options, 0);
         }
         let table = uint_segment(TABLE);
-        root.put(
-            &[&table, &[3], &[5], &uint_segment(CONSTANT), &[0x0d]],
-            om_scripts::text_node(&[], "X"),
-        );
         for id in [CALCULATED, REPLACING] {
             fixture::add_formula(root, &fixture::names(), (TABLE, OCCURRENCE), id, 5, "\"Y\"");
         }
@@ -4125,13 +4223,20 @@ fn new_record_auto_enters_the_session_globals() {
     assert!(
         matches!(values.get(CONSTANT, 1), Some(Value::Text(value)) if value.as_str() == "Changed")
     );
-    // A duplicate without a record session and a portal write held in
-    // one both keep all nonempty globals and the serial counter.
+    // The duplicate permits the constant but refuses the nonempty
+    // calculated global. Neither it nor a portal write may change any
+    // global or advance the serial counter on refusal.
     let duplicate = om_data::ScriptWrite {
         cells: [(NAME, Some("A note".into()))].into(),
         ..new.clone()
     };
-    assert_eq!(provider.write_record(&duplicate).unwrap_err().code, Some(3));
+    assert_eq!(
+        provider
+            .write_record_with_creation(&duplicate, om_data::RecordCreation::DuplicateRecord)
+            .unwrap_err()
+            .code,
+        Some(3)
+    );
     provider.begin_record_commit().unwrap();
     let portal = om_data::ScriptWrite {
         table: Some(TABLE),
@@ -4218,6 +4323,22 @@ fn new_record_auto_enters_the_session_globals() {
         matches!(globals(&mut hosted).get(CONSTANT, 1), Some(Value::Text(value)) if value.as_str() == "Hosted")
     );
     hosted.close();
+
+    // A constant alone is different. It replaces the session value even
+    // when the user reverts the duplicate (auto-entry.md).
+    let folder = Folder::new("duplicate-global-constant");
+    let path = folder.file(FILE, PASSWORD, add_constant);
+    let mut provider = opened(&path);
+    provider.set_global(TABLE, CONSTANT, 1, "Y").unwrap();
+    provider.begin_record_commit().unwrap();
+    provider
+        .write_record_with_creation(&duplicate, om_data::RecordCreation::DuplicateRecord)
+        .unwrap();
+    provider.revert_transaction().unwrap();
+    assert!(
+        matches!(globals(&mut provider).get(CONSTANT, 1), Some(Value::Text(value)) if value.as_str() == "X")
+    );
+    provider.close();
 }
 
 /// An auto-entered and a validation formula over a global field read the

@@ -2159,7 +2159,9 @@ impl NativeProvider {
                 &om_hbam::slot::uint_segment(field),
             )
         });
-        if !modifies {
+        // Global storage does not make a calculation assignable. A data
+        // field with an auto-enter calculation still takes assignments.
+        if def.class != om_data::host::FieldClass::Data || !modifies {
             return Err(DataError::with_code(201, FIELD_NOT_MODIFIABLE));
         }
         Ok(schema)
@@ -3417,6 +3419,15 @@ impl NativeProvider {
 impl DataProvider for NativeProvider {
     fn supports_local_files(&self) -> bool {
         true
+    }
+
+    fn standard_menu_default(&mut self) -> Result<bool, DataError> {
+        self.require_open()?;
+        let session = self.session.as_mut().expect("open session");
+        // Only Install Menu Set [File Default] needs this leaf. Read it
+        // on demand, without downloading the custom menus at open.
+        let key = download_value(session, vec![vec![0x40], vec![1], vec![0x18]])?;
+        Ok(key.as_deref() == Some(&[1, 1]))
     }
 
     fn store_page_format(
@@ -4836,6 +4847,15 @@ impl DataProvider for NativeProvider {
     }
 
     fn commit_record_session(&mut self, skip_validation: bool) -> Result<(), DataError> {
+        self.commit_record_session_for(skip_validation, None)
+            .map(drop)
+    }
+
+    fn commit_record_session_for(
+        &mut self,
+        skip_validation: bool,
+        current: Option<(u64, u64)>,
+    ) -> Result<Option<u64>, DataError> {
         self.refuse_while_unsettled()?;
         self.require_writable()?;
         self.validate_asset_change()?;
@@ -4843,10 +4863,13 @@ impl DataProvider for NativeProvider {
         // that opened a related file's transaction commits as Commit
         // Transaction does (related_owner.rs).
         let mark = self.submission_mark();
+        let mut version = None;
         let committed = if self.transaction_kind() == Some(transaction::TransactionKind::Record)
             && self.owner_transaction.alone()
         {
-            let committed = self.commit_keeping(skip_validation);
+            let committed = self
+                .commit_keeping(skip_validation, current)
+                .map(|saved| version = saved);
             if committed.is_ok() || self.transaction.is_none() {
                 self.owner_transaction = Default::default();
             }
@@ -4865,7 +4888,7 @@ impl DataProvider for NativeProvider {
             self.asset_settlement = None;
         }
         self.invalidate_calc_data();
-        committed
+        committed.map(|()| version)
     }
 
     fn unsettled_save(&mut self) -> Option<Vec<om_data::FileCommit>> {
