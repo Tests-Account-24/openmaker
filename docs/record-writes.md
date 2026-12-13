@@ -854,6 +854,37 @@ again, so an edit held across midnight can advance to the next day.
 [FileMaker's timing across midnight](https://github.com/OpenMaker-Dev/openmaker/issues/1470)
 is unmeasured.
 
+Local desktop New Record, Set Field and Set Field by Name also
+support [Date limits from other fields](re/auto-entry.md#ordered-date-limits).
+OpenMaker replays the assignments in order for calculation reads
+before Commit and for the saved row. For example, raising a start
+date can raise an end date. Moving the start back before Commit
+leaves the end at the later date.
+
+- A replacing Case sets a blank to today or keeps it empty, according
+  to its first branch. Earlier nonempty dates rise to the lower limit.
+  The two-sided Case keeps a blank, checks the lower limit first and
+  uses the upper limit for later dates. An empty upper limit can
+  therefore clear the field.
+- The replacing If uses the lower limit even on clear. Clearing the
+  lower limit leaves a nonempty result in place.
+- These are the exact comparisons and results in the linked trials.
+  The Case requires option word `0x88`, the If `0x88` or `0xa8`.
+  Each input must be an ordinary Date on the same occurrence, with
+  one repetition and no validation. It can be plain (option word 0),
+  use the upper limit of today above or use another of these rules.
+  The same English MDY restrictions apply. Other combinations of
+  these rules, sorted windows and normalization of other valid input
+  spellings are inferred. Replay uses the current day at evaluation.
+- An incomplete assignment sequence, an invalid date or exceeding the
+  calculation budget stops evaluation with error 3. One local field
+  step on an otherwise unchanged record can supply its value alone.
+  Browse typing lacks the assignment order and can still refuse on
+  save ([#1217](https://github.com/OpenMaker-Dev/openmaker/issues/1217)).
+  Hosted, routed, mobile, related and import writes with auto-entry
+  remain outside this support. A table with the indirect GetField
+  rule still needs direct Set Field for ordered writes.
+
 A local table accepts ordinary record writes to its other fields when a
 Container awaits transfer to embedded storage. This covers a
 single-repetition field marked `0x6000` (external Open storage) and a

@@ -42,7 +42,7 @@ pub(crate) fn cell_of(field: u64, repetition: u32) -> u64 {
 }
 
 /// Both Set Field steps apply local Date rules immediately. Only the
-/// direct step can request ordered entry and related creation rules.
+/// direct step can request ordered GetField entry and related creation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Assignment {
     SetField,

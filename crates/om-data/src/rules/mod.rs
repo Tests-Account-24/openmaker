@@ -583,7 +583,7 @@ impl std::fmt::Debug for OtherGlobalValues {
 pub struct WriteContext {
     /// Evidence for auto-entry whose result depends on entry order.
     pub sequence: WriteSequence,
-    /// The local record draft's ordered direct Set Field assignments.
+    /// The local record draft's ordered field assignments.
     pub assignments: Option<crate::ScriptAssignments>,
     /// `Get ( LayoutNumber )`.
     pub layout: WriteLayout,
@@ -1216,7 +1216,7 @@ enum AutoEntrySelf {
     ProposedNumber,
     ProposedText,
     ProposedDate(date_self::Rule),
-    DependentDate(date_self::Minimum),
+    DependentDate(date_self::Bounds),
     Unsupported,
 }
 
@@ -2674,8 +2674,7 @@ impl RecordPlan {
                         AutoEntrySelf::ProposedText
                     } else if local && !schema.locale_unreadable {
                         date_self::rule(&def, &schema.locale)
-                            .map(AutoEntrySelf::ProposedDate)
-                            .unwrap_or(AutoEntrySelf::Unsupported)
+                            .map_or(AutoEntrySelf::Unsupported, AutoEntrySelf::ProposedDate)
                     } else {
                         AutoEntrySelf::Unsupported
                     };
@@ -3069,21 +3068,6 @@ impl RecordPlan {
                 None => schema.add_occurrence(occurrence, table.name.clone(), table.id),
             }
         }
-        // A referenced Date can follow the dependent field in table order.
-        // Resolve the chain after all definitions and contexts are known.
-        if local && !schema.locale_unreadable {
-            for (id, field) in &mut fields {
-                if field.auto_enter_self == AutoEntrySelf::Unsupported {
-                    if let Some(minimum) = schema
-                        .table(table.id)
-                        .and_then(|t| t.fields.get(id))
-                        .and_then(|def| date_self::dependency(def, &schema))
-                    {
-                        field.auto_enter_self = AutoEntrySelf::DependentDate(minimum);
-                    }
-                }
-            }
-        }
         let calculations: BTreeSet<u64> = table
             .fields
             .iter()
@@ -3271,6 +3255,21 @@ impl RecordPlan {
             }
         }
         let evaluation_order = evaluation_order(&fields)?;
+        // Resolve each Date chain only after every input is known.
+        if local && !schema.locale_unreadable {
+            for id in &evaluation_order {
+                if fields[id].auto_enter_self == AutoEntrySelf::Unsupported {
+                    if let Some(limits) = schema
+                        .table(table.id)
+                        .and_then(|t| t.fields.get(id))
+                        .and_then(|def| date_self::dependency(def, &schema, &fields))
+                    {
+                        fields.get_mut(id).expect("planned field").auto_enter_self =
+                            AutoEntrySelf::DependentDate(limits);
+                    }
+                }
+            }
+        }
         if !blank_evaluate_outputs.is_empty()
             && fields
                 .values()
@@ -3486,9 +3485,13 @@ impl RecordPlan {
     ) -> Result<BTreeSet<u64>, DataError> {
         let (row, mut dirty) = self.written(existing, changes, entry)?;
         let assigned_groups: BTreeSet<_> = self.replacing_groups_assigned(changes).collect();
+        // A date may have risen and fallen back to its stored value while
+        // one of its dependents stayed raised.
+        let ordered: BTreeSet<_> = self.ordered_auto_entries(changes).collect();
         if mode == WriteMode::Update
             && dirty.is_empty()
             && assigned_groups.is_empty()
+            && ordered.is_empty()
             && !self.fields.iter().any(|(id, f)| {
                 f.lookup
                     .as_ref()
@@ -3532,6 +3535,7 @@ impl RecordPlan {
                 (field.stored_calculation() || !entry.skip_auto_enter && !keeps)
                     && (mode == WriteMode::Create
                         || assigned_groups.contains(id)
+                        || ordered.contains(id)
                         || uses_self && changes.contains_key(id)
                         || expression.dependencies.iter().any(|d| dirty.contains(d)))
                     && (field.stored_calculation()
@@ -10474,6 +10478,8 @@ mod tests {
                 field(6, FieldKind::Normal, DataType::Date, 0, 0, 0),
                 field(9, FieldKind::Normal, DataType::Date, 0, 0x88, 0),
                 field(10, FieldKind::Normal, DataType::Date, 0, 0x88, 0),
+                field(11, FieldKind::Normal, DataType::Date, 0, 0xa8, 0),
+                field(12, FieldKind::Normal, DataType::Date, 0, 0x88, 0),
             ],
             ..table()
         };
@@ -10487,6 +10493,12 @@ mod tests {
                 10,
                 5,
                 r#"Case ( IsEmpty ( Self ) ; "" ; Self < Field9 ; Field9 ; Self )"#,
+            ),
+            (11, 5, "If ( Self < Field10 ; Field10 ; Self )"),
+            (
+                12,
+                5,
+                r#"Case ( IsEmpty ( Self ) ; "" ; Self < Field10 ; Field10 ; Self > Field11 ; Field11 ; Self )"#,
             ),
         ];
         let plan = plan_of(&table, &formulas, &[]).unwrap();
@@ -10513,7 +10525,7 @@ mod tests {
         let clear = create(&[(6, "2/10/2031"), (9, "")]);
         assert_eq!(clear[&9].as_deref(), Some("10/28/2026"));
         assert!(!clear.contains_key(&10));
-        // The last two assignments raise both results, then lower only the input.
+        // The last two assignments raise the dependent dates, then lower only the input.
         let raised = create(&[
             (6, "3/2/2031"),
             (9, "3/1/2031"),
@@ -10522,9 +10534,37 @@ mod tests {
             (6, "3/1/2031"),
         ]);
         assert_eq!(raised[&6].as_deref(), Some("3/1/2031"));
-        for id in [9, 10] {
+        for id in [9, 10, 11] {
             assert_eq!(raised[&id].as_deref(), Some("3/8/2031"));
         }
+        // The If takes its lower limit on clear. The two-sided Case
+        // keeps a blank and follows both limits on nonempty input.
+        let lowered = create(&[
+            (10, "1/4/2031"),
+            (11, "1/12/2031"),
+            (12, "1/14/2031"),
+            (11, "1/7/2031"),
+            (11, "1/12/2031"),
+        ]);
+        assert_eq!(lowered[&12].as_deref(), Some("1/7/2031"));
+        let refilled = create(&[(10, "1/4/2031"), (11, "1/12/2031"), (11, "")]);
+        assert_eq!(refilled[&11].as_deref(), Some("1/4/2031"));
+        assert!(!refilled.contains_key(&12));
+
+        // The final input cells alone cannot distinguish those sequences.
+        env.context.assignments = None;
+        let changes = BTreeMap::from([(10, Some("1/4/2031".to_owned())), (11, None)]);
+        let failure = plan
+            .compute(
+                WriteMode::Update,
+                &BTreeMap::new(),
+                &changes,
+                &env,
+                Entry::script(false, false),
+            )
+            .unwrap_err();
+        assert_eq!(failure.code, Some(error::UNAVAILABLE));
+        assert!(failure.message.contains("ordered local"));
     }
 
     #[test]

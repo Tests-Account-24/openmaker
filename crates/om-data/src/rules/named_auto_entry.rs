@@ -112,8 +112,8 @@ impl RecordPlan {
             return (false, false);
         }
         let mut ordered = false;
-        for (id, minimum) in self.date_minima() {
-            if id == cell || minimum.reference == cell {
+        for (id, rule) in self.date_limits() {
+            if id == cell || rule.inputs().any(|input| input == cell) {
                 return (true, true);
             }
             ordered = true;
@@ -137,9 +137,10 @@ impl RecordPlan {
         self.named_auto_entries()
             .filter(|(_, expr)| expr.dependencies.iter().any(|id| changes.contains_key(id)))
             .map(|(id, _)| id)
-            .chain(self.date_minima().filter_map(|(id, minimum)| {
-                (changes.contains_key(&id) || changes.contains_key(&minimum.reference))
-                    .then_some(id)
+            .chain(self.date_limits().filter_map(|(id, rule)| {
+                (changes.contains_key(&id)
+                    || rule.inputs().any(|input| changes.contains_key(&input)))
+                .then_some(id)
             }))
     }
 

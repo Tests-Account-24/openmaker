@@ -1,6 +1,6 @@
 //! Local Date rules that compare the proposed value with today or another Date.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use om_calc::locale::DateOrder;
 use om_calc::{Ctx, Date, Language, Locale, Value, ValueType};
@@ -17,29 +17,26 @@ pub(super) enum Rule {
 }
 
 fn supported(field: &FieldDef, locale: &Locale) -> bool {
-    if field.class != FieldClass::Data
-        || field.global
-        || field.value_type != ValueType::Date
-        || field.repetitions != 1
-        || field.options != 0x88
-        || field.validation_options != 0
-        || locale.language != Language::English
-        || locale.date_order != DateOrder::MonthDayYear
-        || locale.date_separator != '/'
-        || locale.pad_day
-        || locale.pad_month
-    {
-        return false;
-    }
-    true
+    field.class == FieldClass::Data
+        && !field.global
+        && field.value_type == ValueType::Date
+        && field.repetitions == 1
+        && field.validation_options == 0
+        && locale.language == Language::English
+        && locale.date_order == DateOrder::MonthDayYear
+        && locale.date_separator == '/'
+        && !locale.pad_day
+        && !locale.pad_month
+}
+
+fn is_self(expr: &Expr) -> bool {
+    matches!(expr, Expr::Call { op: Opcode::SELF, args } if args.is_empty())
 }
 
 pub(super) fn rule(field: &FieldDef, locale: &Locale) -> Option<Rule> {
-    if !supported(field, locale) {
+    if !supported(field, locale) || field.options != 0x88 {
         return None;
     }
-    let is_self =
-        |expr: &Expr| matches!(expr, Expr::Call { op: Opcode::SELF, args } if args.is_empty());
     let compares_today = |expr: &Expr, comparison| {
         matches!(expr, Expr::Call { op, args } if *op == comparison
             && matches!(args.as_slice(), [value, Expr::Get(CURRENT_DATE)] if is_self(value)))
@@ -56,7 +53,9 @@ pub(super) fn rule(field: &FieldDef, locale: &Locale) -> Option<Rule> {
                 .then_some(Rule::AtMostToday)
         }
         Expr::Case(pairs) => {
-            let (empty, test, lower) = minimum(pairs)?;
+            let (empty, [(test, lower)]) = limits(pairs)? else {
+                return None;
+            };
             (matches!(
                 (empty, lower),
                 (Expr::Get(CURRENT_DATE), Expr::Get(CURRENT_DATE))
@@ -68,8 +67,8 @@ pub(super) fn rule(field: &FieldDef, locale: &Locale) -> Option<Rule> {
 }
 
 /// The unconditional Case result is stored as a pair with test 1.
-fn minimum(pairs: &[(Expr, Expr)]) -> Option<(&Expr, &Expr, &Expr)> {
-    let [(empty, blank), (test, lower), (last, fallback)] = pairs else {
+fn limits(pairs: &[(Expr, Expr)]) -> Option<(&Expr, &[(Expr, Expr)])> {
+    let [(empty, blank), bounds @ .., (last, fallback)] = pairs else {
         return None;
     };
     let Expr::Call { op, args } = empty else {
@@ -78,89 +77,131 @@ fn minimum(pairs: &[(Expr, Expr)]) -> Option<(&Expr, &Expr, &Expr)> {
     let Expr::Number(om_formula::Number::Decimal(one)) = last else {
         return None;
     };
-    let is_self =
-        |expr: &Expr| matches!(expr, Expr::Call { op: Opcode::SELF, args } if args.is_empty());
     (op.name() == Some("IsEmpty")
         && matches!(args.as_slice(), [value] if is_self(value))
         && !one.negative
         && one.whole == [1]
         && one.fraction.iter().all(|word| *word == 0)
         && is_self(fallback))
-    .then_some((blank, test, lower))
+    .then_some((blank, bounds))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Minimum {
-    pub(super) reference: u64,
-    default_today: bool,
+pub(super) enum Bounds {
+    TodayOnBlank(u64),
+    KeepBlank(u64),
+    Lower(u64),
+    Between(u64, u64),
 }
 
-fn minimum_field(field: &FieldDef, locale: &Locale) -> Option<Minimum> {
+impl Bounds {
+    pub(super) fn inputs(self) -> impl Iterator<Item = u64> {
+        let (lower, upper) = match self {
+            Self::TodayOnBlank(id) | Self::KeepBlank(id) | Self::Lower(id) => (id, None),
+            Self::Between(lo, hi) => (lo, Some(hi)),
+        };
+        std::iter::once(lower).chain(upper)
+    }
+
+    // Empty compares earlier than any day. The Case branches run in order,
+    // including when the lower limit is later than the upper one.
+    fn apply(
+        self,
+        proposed: Option<Date>,
+        values: &BTreeMap<u64, Date>,
+        today: Date,
+    ) -> Option<Date> {
+        let day = |id| values.get(&id).copied();
+        match self {
+            Self::TodayOnBlank(_) if proposed.is_none() => Some(today),
+            Self::KeepBlank(_) | Self::Between(..) if proposed.is_none() => None,
+            Self::Between(lo, hi) if proposed >= day(lo) => proposed.min(day(hi)),
+            Self::Lower(lo)
+            | Self::Between(lo, _)
+            | Self::KeepBlank(lo)
+            | Self::TodayOnBlank(lo) => proposed.max(day(lo)),
+        }
+    }
+}
+
+/// A direct same-occurrence comparison returning exactly the field it tested.
+fn bounds(field: &FieldDef, locale: &Locale) -> Option<Bounds> {
     if !supported(field, locale) {
         return None;
     }
     let formula = field.auto_enter.as_ref()?;
-    let Expr::Case(pairs) = &formula.polish else {
-        return None;
+    let bound = |test: &Expr, result: &Expr, comparison: Opcode| {
+        let (Expr::Call { op, args }, Expr::Field(reference)) = (test, result) else {
+            return None;
+        };
+        let [value, Expr::Field(other)] = args.as_slice() else {
+            return None;
+        };
+        let id = reference.field.id()?;
+        (*op == comparison
+            && is_self(value)
+            && other == reference
+            && id != field.id
+            && reference.occurrence.id()? == formula.occurrence()?
+            && reference.repetition == 1
+            && matches!(reference.flags, 0 | 4))
+        .then_some(id)
     };
-    let (blank, test, Expr::Field(lower)) = minimum(pairs)? else {
-        return None;
-    };
-    let Expr::Call {
-        op: Opcode::LESS,
-        args,
-    } = test
-    else {
-        return None;
-    };
-    let [Expr::Call {
-        op: Opcode::SELF,
-        args,
-    }, Expr::Field(other)] = args.as_slice()
-    else {
-        return None;
-    };
-    let reference = lower.field.id()?;
-    if !args.is_empty()
-        || lower != other
-        || lower.occurrence.id()? != formula.occurrence()?
-        || reference == field.id
-        || lower.repetition != 1
-        || !matches!(lower.flags, 0 | 4)
-    {
-        return None;
+    match &formula.polish {
+        Expr::Call {
+            op: Opcode::IF,
+            args,
+        } if matches!(field.options, 0x88 | 0xa8) => {
+            let [test, result, fallback] = args.as_slice() else {
+                return None;
+            };
+            is_self(fallback).then_some(Bounds::Lower(bound(test, result, Opcode::LESS)?))
+        }
+        Expr::Case(pairs) if field.options == 0x88 => {
+            let (blank, [(test, result), rest @ ..]) = limits(pairs)? else {
+                return None;
+            };
+            let lo = bound(test, result, Opcode::LESS)?;
+            match blank {
+                Expr::Get(CURRENT_DATE) if rest.is_empty() => Some(Bounds::TodayOnBlank(lo)),
+                Expr::Text(t) if t.value.is_empty() && t.style.is_none() => match rest {
+                    [] => Some(Bounds::KeepBlank(lo)),
+                    [(test, result)] => {
+                        Some(Bounds::Between(lo, bound(test, result, Opcode::GREATER)?))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        _ => None,
     }
-    let default_today = match blank {
-        Expr::Get(CURRENT_DATE) => true,
-        Expr::Text(text) if text.value.is_empty() && text.style.is_none() => false,
-        _ => return None,
-    };
-    Some(Minimum {
-        reference,
-        default_today,
-    })
 }
 
-pub(super) fn dependency(field: &FieldDef, schema: &crate::host::CalcSchema) -> Option<Minimum> {
-    let result = minimum_field(field, &schema.locale)?;
+// The planner visits inputs first. A dependent Date can only read a plain
+// Date, the existing upper limit of today, or another checked Date rule.
+pub(super) fn dependency(
+    field: &FieldDef,
+    schema: &crate::host::CalcSchema,
+    fields: &BTreeMap<u64, super::PlannedField>,
+) -> Option<Bounds> {
+    let limits = bounds(field, &schema.locale)?;
     let occurrence = field.auto_enter.as_ref()?.occurrence()?;
-    let mut source = schema.field(occurrence, result.reference)?;
-    // The blank-preserving rule may read the other measured minimum.
-    if !result.default_today {
-        if let Some(parent) = minimum_field(source, &schema.locale) {
-            if !parent.default_today || source.auto_enter.as_ref()?.occurrence()? != occurrence {
-                return None;
-            }
-            source = schema.field(occurrence, parent.reference)?;
+    for id in limits.inputs() {
+        let source = schema.field(occurrence, id)?;
+        if !supported(source, &schema.locale) {
+            return None;
+        }
+        if source.options != 0
+            && (!matches!(
+                fields.get(&id)?.auto_enter_self,
+                AutoEntrySelf::ProposedDate(Rule::AtMostToday) | AutoEntrySelf::DependentDate(_)
+            ) || source.auto_enter.as_ref()?.occurrence()? != occurrence)
+        {
+            return None;
         }
     }
-    (source.class == FieldClass::Data
-        && source.value_type == ValueType::Date
-        && !source.global
-        && source.repetitions == 1
-        && source.validation_options == 0
-        && (source.options == 0 || rule(source, &schema.locale) == Some(Rule::AtMostToday)))
-    .then_some(result)
+    Some(limits)
 }
 
 impl Rule {
@@ -187,7 +228,7 @@ impl Rule {
 
 /// Related records have no measured field-exit or Set Field timing for this rule.
 pub fn check_related_date_self(field: &FieldDef, locale: &Locale) -> Result<(), DataError> {
-    if rule(field, locale).is_some() || minimum_field(field, locale).is_some() {
+    if rule(field, locale).is_some() || bounds(field, locale).is_some() {
         return Err(DataError::with_code(
             super::error::UNAVAILABLE,
             format!(
@@ -235,12 +276,12 @@ pub fn scripted_date_self_clamp(
 }
 
 impl RecordPlan {
-    pub(super) fn date_minima(&self) -> impl Iterator<Item = (u64, Minimum)> + '_ {
+    pub(super) fn date_limits(&self) -> impl Iterator<Item = (u64, Bounds)> + '_ {
         self.evaluation_order.iter().filter_map(|id| {
-            let AutoEntrySelf::DependentDate(minimum) = self.fields[id].auto_enter_self else {
+            let AutoEntrySelf::DependentDate(rule) = self.fields[id].auto_enter_self else {
                 return None;
             };
-            Some((*id, minimum))
+            Some((*id, rule))
         })
     }
 
@@ -260,37 +301,50 @@ impl RecordPlan {
         if entry.skip_auto_enter {
             return Ok(results);
         }
-        let minima: Vec<_> = self.date_minima().collect();
-        if minima.is_empty() {
+        let limits: Vec<_> = self.date_limits().collect();
+        if limits.is_empty() {
             return Ok(results);
         }
-        let inputs: std::collections::BTreeSet<_> = minima
+        let inputs: BTreeSet<_> = limits
             .iter()
-            .flat_map(|(id, m)| [*id, m.reference])
+            .flat_map(|(id, rule)| std::iter::once(*id).chain(rule.inputs()))
             .collect();
         let mut supplied = changes.iter().filter(|(cell, _)| inputs.contains(cell));
         if mode == WriteMode::Update && supplied.clone().next().is_none() {
             return Ok(results);
         }
         let unsupported = || {
-            DataError::with_code(super::error::UNAVAILABLE,
-            "Date Self with a reference requires ordered local Set Field assignments and valid dates.")
+            DataError::with_code(
+                super::error::UNAVAILABLE,
+                "Dependent Dates require ordered local assignments and valid dates.",
+            )
         };
         if context.sequence == WriteSequence::Unmeasured || entry.imported {
             return Err(unsupported());
         }
         let today = session.info.now.ok_or_else(unsupported)?.date();
         let locale = &self.schema.locale;
-        let parse = |text: &str| Date::parse(text, locale, today).map_err(|_| unsupported());
+        let parse = |text: &str| {
+            if text.is_empty() {
+                return Ok(None);
+            }
+            Date::parse(text, locale, today)
+                .ok()
+                .flatten()
+                .map(Some)
+                .ok_or_else(unsupported)
+        };
         let mut values = BTreeMap::new();
         for cell in &inputs {
             if let Some(text) = existing.get(cell) {
-                values.insert(*cell, parse(text)?);
+                if let Some(date) = parse(text)? {
+                    values.insert(*cell, date);
+                }
             }
         }
         let mut budget = session.calculation_budget();
         let mut apply = |step: Option<(u64, &str)>| -> Result<(), DataError> {
-            let mut changed = std::collections::BTreeSet::new();
+            let mut changed = BTreeSet::new();
             if let Some((id, text)) = step {
                 let mut date = parse(text)?;
                 if matches!(
@@ -299,32 +353,31 @@ impl RecordPlan {
                 ) {
                     date = date.map(|d| d.min(today));
                 }
-                values.insert(id, date);
+                if let Some(d) = date {
+                    values.insert(id, d);
+                } else {
+                    values.remove(&id);
+                }
                 changed.insert(id);
             }
-            for &(id, minimum) in &minima {
+            for &(id, rule) in &limits {
                 budget = budget.checked_sub(1).ok_or_else(unsupported)?;
-                if step.is_some() && !changed.contains(&id) && !changed.contains(&minimum.reference)
+                if step.is_some()
+                    && !changed.contains(&id)
+                    && !rule.inputs().any(|input| changed.contains(&input))
                 {
                     continue;
                 }
-                let proposed = values.get(&id).copied().flatten();
-                let result = match proposed {
-                    None => minimum.default_today.then_some(today),
-                    Some(d) => Some(
-                        d.max(
-                            values
-                                .get(&minimum.reference)
-                                .copied()
-                                .flatten()
-                                .unwrap_or(d),
-                        ),
-                    ),
-                };
+                let proposed = values.get(&id).copied();
+                let result = rule.apply(proposed, &values, today);
                 if proposed != result {
                     changed.insert(id);
                 }
-                values.insert(id, result);
+                if let Some(d) = result {
+                    values.insert(id, d);
+                } else {
+                    values.remove(&id);
+                }
                 results.insert(id, result.map(|d| d.format(locale)).unwrap_or_default());
             }
             Ok(())

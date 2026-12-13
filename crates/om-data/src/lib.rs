@@ -142,7 +142,7 @@ pub enum RecordCreation {
     Other,
 }
 
-/// The local window's direct Set Field assignments in execution order.
+/// The local window's field assignments in execution order.
 /// A repeated assignment remains a separate step, even when its value
 /// matches the stored value.
 pub type ScriptAssignments = std::sync::Arc<Vec<(u64, Option<String>)>>;
@@ -202,8 +202,8 @@ pub struct ScriptWrite {
     /// This existing-record write is the result of one field-setting
     /// script step, rather than a record's accumulated draft.
     pub single_field_step: bool,
-    /// The ordered assignments for the local GetField auto-entry rule.
-    /// None means there is no complete direct Set Field sequence.
+    /// Ordered assignments for GetField or dependent Date auto-entry.
+    /// Only Date rules accept Set Field by Name as well as Set Field.
     pub assignments: Option<ScriptAssignments>,
 }
 

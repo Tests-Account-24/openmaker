@@ -231,6 +231,71 @@ if the reference subsequently decreases.
 [U] Longer chains, import, sorted windows, changes across midnight,
 other locales, invalid dates, remote files and related edits.
 
+### Ordered Date limits
+
+[O] In five more synthetic local English MDY files for
+[#1471](https://github.com/OpenMaker-Dev/openmaker/issues/1471),
+OpenMaker generated ordinary single-repetition Dates with no validation
+on one occurrence. FileMaker Pro 26.1.1 on macOS ran a script in each
+unsorted window. Each recorded five dates, record state and last error
+56 times, including after each assignment, after commits and after
+changing layouts. All 280 readings returned error 0.
+
+Two files compared these options on EndDate, with a plain StartDate:
+
+```
+If ( Self < StartDate ; StartDate ; Self )
+```
+
+[O] Replacing auto-entry with the empty-input check on (`0x88`) and
+off (`0xa8`) agreed at all 56 readings. Both Dates started empty.
+Setting StartDate to January 2, 2031 also filled EndDate with January 2.
+Assigning January 1, 2 and 5 in turn to EndDate gave January 2, 2
+and 5. Clearing it gave January 2. Clearing StartDate left a nonempty
+EndDate in place. With both cleared, EndDate stayed empty. In the last
+new record, setting StartDate to January 9 and clearing EndDate left
+January 9 in both cells on disk.
+
+[O] A third file had plain StartDate and EndDate. BetweenDay used
+this replacing calculation (`0x88`):
+
+```
+Case ( IsEmpty ( Self ) ; "" ;
+       Self < StartDate ; StartDate ;
+       Self > EndDate ; EndDate ; Self )
+```
+
+[O] These are days of January 2031. Each row shows the result before
+Commit. The subsequent commits kept the last values of each sequence.
+
+| Assignment | StartDate | EndDate | BetweenDay |
+|---|---|---|---|
+| BetweenDay 3, 8 and 14 in turn | 4 | 12 | 4, 8 and 12 |
+| Lower EndDate, then restore it | 4 | 7 then 12 | 7 then 7 |
+| Raise StartDate above EndDate | 20 | 12 | 20 |
+| Lower StartDate before Commit | 6 | 12 | 12 |
+| Clear EndDate | 6 | empty | empty |
+| Clear StartDate and assign BetweenDay 8 | empty | empty | empty |
+
+[O] The last two files combined the rules. An upper limit of today
+on BaseDate fed the same-table minimum with today on blank, which fed
+the blank-preserving minimum on StartDate. EndDate used the If with
+`0xa8`. BetweenDay used the Case above. One script used Set Field
+and the other Set Field by Name. All 56 readings and the closed cells
+agreed. Raising StartDate to 20 raised EndDate and BetweenDay to 20.
+Lowering StartDate to 6 before Commit left both at 20. Clearing
+EndDate then gave 6 in both. Clearing StartDate and then EndDate
+left both and BetweenDay empty.
+
+[I] The If treats an empty input as earlier than a nonempty Date.
+The two-sided Case checks the lower limit first, then the upper limit.
+An empty upper limit is earlier than any nonempty Date. Each assignment
+propagates in dependency order before the next assignment.
+
+[U] Other combinations of these rules, repeated fields, invalid input,
+typing into linked fields, sorting, import, hosted writes and clock
+changes during an edit.
+
 ### Self in an ordinary Number field
 
 FileMaker Pro 26.1.1 [measured the `Self` token](https://github.com/OpenMaker-Dev/openmaker/issues/1059)

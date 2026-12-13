@@ -145,7 +145,7 @@ pub(crate) struct Uncommitted {
     pub cells: Cells,
     /// Exactly one script step set a field in an otherwise clean edit.
     pub single_field_step: bool,
-    /// Direct Set Field order for the file's local GetField entry rule.
+    /// Assignment order for local GetField and Date entry rules.
     pub assignments: Option<om_data::ScriptAssignments>,
     /// Related records changed, created or deleted through the record.
     pub related: Vec<RelatedDraft>,
