@@ -1443,11 +1443,11 @@ impl NativeProvider {
             && prepared.is_none()
             && cells.is_empty()
         {
-            // Missing locals can mean a different file's script. Only the
-            // creating script's own snapshot can establish an unset variable.
+            // The user's idle command explicitly supplies empty locals.
+            // Missing locals can still mean a different file's script.
             if context.commit_locals.is_none() {
                 return Err(unavailable(
-                    "New Record requires the creating script's local variables for history.",
+                    "New Record requires a known scope for history. Use the local command outside a script or a script in this file.",
                 ));
             }
             context.creation_defaults.get_or_insert_default().history =

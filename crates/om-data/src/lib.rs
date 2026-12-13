@@ -1537,7 +1537,8 @@ pub trait DataProvider: Send {
     }
 
     /// Write with the local variables of the step creating or committing the record.
-    /// Only a write to the script's own file may use this snapshot.
+    /// A script's snapshot applies only to its own file. An idle New Record
+    /// command supplies empty locals. None means the scope is unavailable.
     fn write_record_in_scope(
         &mut self,
         write: &ScriptWrite,

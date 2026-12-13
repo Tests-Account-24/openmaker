@@ -823,15 +823,10 @@ pub trait ScriptHost:
     /// server session's copy of a schema another client saved.
     fn before_step(&mut self) {}
 
-    /// The running frame's locals while a step can create or commit a
-    /// record, including implicitly. Only a script's own New Record step
-    /// supplies creation defaults. Cleared when the step returns.
-    fn record_step_scope(
-        &mut self,
-        _frame: Option<(FileId, &Variables)>,
-        _scripted_creation: bool,
-    ) {
-    }
+    /// Locals for a step that can create or commit a record, including
+    /// implicitly. Only a script's New Record or the user's idle command
+    /// supplies a creation scope. Cleared when the step returns.
+    fn record_step_scope(&mut self, _frame: Option<(FileId, &Variables)>, _creation_scope: bool) {}
 
     /// The owning file's globals after a step, before its delayed actions
     /// and triggers read a data source.

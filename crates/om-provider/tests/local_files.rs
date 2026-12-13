@@ -823,7 +823,10 @@ fn a_commit_reads_the_script_local_and_keeps_the_previous_history_runs() {
         .write_record_in_scope(&new, RecordCreation::NewRecord, None)
         .unwrap_err();
     assert_eq!(failure.code, Some(3));
-    assert!(failure.message.contains("local variables"), "{failure:?}");
+    assert!(
+        failure.message.contains("known scope for history"),
+        "{failure:?}"
+    );
     provider.revert_record_session().unwrap();
 
     provider.begin_record_commit().unwrap();
@@ -3870,7 +3873,7 @@ fn a_new_record_keeps_the_creating_scripts_locals() {
         .write_record_with_creation(&new, RecordCreation::NewRecord)
         .unwrap_err();
     assert_eq!(missing.code, Some(3));
-    assert!(missing.message.contains("requires a local script"));
+    assert!(missing.message.contains("requires a local New Record"));
     provider.revert_record_session().unwrap();
 
     provider.begin_record_commit().unwrap();

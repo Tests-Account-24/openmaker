@@ -224,6 +224,7 @@ const STARTED_KEPT: usize = 4096;
 fn described(start: &Start) -> String {
     match start {
         Start::Script { id } => format!("Script {id}"),
+        Start::NewRecord { .. } => "New Record".into(),
         Start::Button { step, .. } => format!("Button {}", step.name()),
         Start::Trigger { event, script, .. } => format!("{event:?} {script}"),
         Start::WindowTransaction { script, .. } => format!("WindowTransaction {script}"),
@@ -1185,6 +1186,12 @@ impl OpenMakerApp {
                 repetition: 1,
             })
         });
+        // A button's step 7 and a command requested while a script runs
+        // cannot supply a known empty scope for creation defaults.
+        if id == super::steps::NEW_RECORD && !self.script.running {
+            self.start_script(ctx, Start::NewRecord { portal: row });
+            return;
+        }
         if let Some(row) = row {
             self.start_script(
                 ctx,
