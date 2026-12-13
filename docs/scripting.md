@@ -1366,9 +1366,8 @@ The child key must be untouched. With [Number keys or child creation off](https:
 totals can still include the edit. Exact trigger timing with keyboard
 input, multiple edits in one commit and unindexed amounts are inferred.
 StDev, StDevP, Variance, VarianceP and a Sum with a second argument
-still see the edit. [Last](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
-can return the last nonempty value in the set when FileMaker reads
-the selected row.
+still see the edit. [Last](#last-in-a-desktop-portal) reads the selected
+row's value, even when the edit cleared it.
 
 ## Portal focus between desktop scripts
 
@@ -1401,6 +1400,22 @@ Entering a field outside the portal supersedes the row. An
 can put the old row back in the window's state, where a later script
 may see it once the outside field loses focus. Behavior with intervening
 clicks, triggers, other windows and hosted files is inferred.
+
+## Last in a desktop portal
+
+For a non-repeating Text or Number data field on the portal row or on
+an [item reached through it](re/script-runtime.md#a-related-item-beyond-the-portal-row),
+[Last](https://github.com/OpenMaker-Dev/openmaker/issues/1537) reads
+the same value as a direct reference. Selecting the row is enough.
+The creation row gives empty until the field has a value. After leaving
+the portal, Last searches the related set for the last nonempty value.
+Globals, calculated fields, other types and repeating fields keep their
+usual evaluation. See the [portal trials](re/script-runtime.md#1324-portal-rows-s35-portals).
+
+With several items per line Last reads the line's first related item
+(inferred). Other relationships, longer paths, unstored calculations on
+the parent, sorted and filtered portals, transactions, hosted files and
+mobile use are also inferred.
 
 ## Desktop buttons in portal rows
 
@@ -1478,6 +1493,24 @@ an item through the active line is unverified
 The client refuses to write an item that has left the parent's related
 set (3). If a portal's order is unknown and the row cannot be identified,
 the read gives empty and both steps refuse (3).
+
+In desktop scripts [GetNthRecord](https://github.com/OpenMaker-Dev/openmaker/issues/1498)
+numbers portal lines from the parent's related set, even on a blank row.
+When that set is empty, a selected first row begun by Set Field supplies
+position 1 before commit. A later draft does not replace the first match.
+Other draft positions and an unselected draft are unverified.
+For items reached through that portal it numbers only the selected line's
+items. A blank creation row has none. A missing position gives error 14
+and `?`. If the portal order is unknown and the line cannot be identified,
+or if the line is still a draft, the item set is empty (inferred).
+Only positions 1 and 2 on stored Text keys were compared for
+the two-hop path. Other fields, more items per line and pending edits are
+inferred.
+
+[Lookup](https://github.com/OpenMaker-Dev/openmaker/issues/1546) still
+reads the selected line or the parent's first match for other occurrences.
+FileMaker used the fallback on the line key and followed the selected
+line to the item key.
 
 [FileMaker Pro trials](re/script-runtime.md#a-related-item-beyond-the-portal-row)
 covered one item per line, two relationships in a local file and "Show

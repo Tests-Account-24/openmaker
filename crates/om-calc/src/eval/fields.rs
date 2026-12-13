@@ -433,12 +433,18 @@ impl Solver<'_> {
         }
     }
 
-    /// `Last ( field )`: the last non-empty repetition, or the last related
-    /// record's value.
+    /// A selected portal row supplies its own value, even if empty. Otherwise
+    /// Last searches the repetitions or related records from the end.
     fn last(&mut self, args: &[Expr]) -> Flow<Value> {
         let Some(t) = self.field_operand(arg(args, 0))? else {
             return Ok(Value::invalid());
         };
+        if self
+            .host
+            .last_uses_active_row(&self.context, t.occurrence, t.field)
+        {
+            return self.read(&t);
+        }
         let Some(values) = self.expand(&t, opc::LAST)? else {
             return Ok(Value::invalid());
         };

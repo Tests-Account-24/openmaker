@@ -2156,6 +2156,22 @@ creating Attachments; its option word is 257.
   are 101 and keep the row; By calculation truncates (1.5 is 1, `"2"` is
   2), and 0, -1, past the last row, `abc` and empty are 101 and change
   nothing. Exit after last leaves the loop with 101 as LastError.
+- [O] In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
+  in FileMaker Pro 26.1.1 on macOS, four scripts per copy read
+  `Last ( Related::Value )` through an unsorted Text equality allowing
+  creation. One copy used a stored Number (10, 7), the other stored Text
+  ("101", "707"). Each field had one repetition. Selecting the empty
+  second row gave empty. After Set Field and before commit, Last gave
+  the new second value. With both records saved, selecting row 1 gave
+  the first value and selecting the blank row 3 gave empty. Entering
+  a field on either row kept that result. Revert cleared the selection
+  and Last gave the second value again. In both copies,
+  `GetNthRecord ( Related::Value ; 1 )` kept giving the first value
+  once it was saved, even on row 3.
+  [I] Last reads the active row for that portal's occurrence.
+  [U] Repeating and calculated fields, unstored calculations on the
+  parent, IsValid on the creation row, other types, other relationships,
+  sorted or filtered portals, transactions, hosted files and mobile clients.
 - [O] Revert Record without a dialog, with no record open, cleared the
   row and the active field. In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1499)
   in FileMaker Pro 26.1.1 on macOS the portal had two records and a
@@ -2357,11 +2373,46 @@ one returned 0 and only A showed 201. Assigning 202 on line two returned
 and both Numbers stayed empty. Both items were unchanged on disk after
 the reverts.
 
+[O] In [four more scripts](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
+on a local copy, Last of the line key and Last of the item key both gave
+A on row 1, B on row 2 and empty on the creation row. Asking for row 4
+gave error 101 and kept row 3, with both values still empty. Both keys
+were stored Text.
+
+[O] Four scripts on a local copy read
+[GetNthRecord](https://github.com/OpenMaker-Dev/openmaker/issues/1498)
+at positions 1 and 2 for both stored Text keys. The line key gave A and
+B on every row. The item key gave A and `?` on row 1, B and `?` on row 2
+and two `?` results on the blank row. Asking for row 4 returned 101,
+kept row 3 and gave the same readings as the blank row. The Last scripts
+above gave the same GetNthRecord readings on rows 1 to 3.
+
+[O] In two more local copies, one with a Number and one with Text, the
+first portal row started empty. GetNthRecord at position 1 gave `?`
+before Set Field, the entered value (10 or 101) before commit and the same
+value after commit. With that row saved, selecting a second creation row
+and setting its field left position 1 on the first value.
+
+[O] On a separate local copy the same four row requests gave the
+following results for [Lookup](https://github.com/OpenMaker-Dev/openmaker/issues/1546)
+on the stored Text keys, with a fallback of `"none"`. The same scripts'
+[Count and List readings](calc-values.md#portal-rows-on-an-intermediate-relationship-hop)
+are in the calculation spec.
+
+| Active row | Line Lookup | Item Lookup |
+| --- | --- | --- |
+| 1 | none | A |
+| 2 | none | B |
+| 3, also after requesting 4 | none | none |
+
 [I] The active line selects the current item. The parent determines the
-found set for Go to Related Record. [Count and List](calc-values.md#portal-rows-on-an-intermediate-relationship-hop)
+found set for Go to Related Record. GetNthRecord numbers lines from the
+parent and items from the active line. [Count and List](calc-values.md#portal-rows-on-an-intermediate-relationship-hop)
 of item keys use only the active line's items.
 
-[U] Creation of an item through an active line when allowed,
+[U] Why Lookup on the line key used its fallback, other aggregate functions
+on the item, numbering multiple unsaved lines, an unselected first draft,
+creation of an item through an active line when allowed,
 several items per line, a saved line without an item,
 pending key edits, longer paths, sorted or filtered portals, hosted files,
 unstored calculations on the parent, other navigation options, committed

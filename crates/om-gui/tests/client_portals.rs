@@ -815,6 +815,7 @@ fn scripts() -> Vec<Script> {
                 note("$none", "Get ( ActivePortalRowNumber )"),
                 go_to_portal_row(1),
                 note("$first", STATE),
+                note("$last", "Last ( Notes::Body )"),
                 note("$rep", "Get ( ActiveRepetitionNumber )"),
                 note(
                     "$object",
@@ -824,12 +825,14 @@ fn scripts() -> Vec<Script> {
                 note("$next", STATE),
                 go_to_portal_row(4),
                 note("$creation", STATE),
+                note("$last", r#"$last & "/" & Last ( Notes::Body )"#),
                 go_to_portal_row(4),
                 note("$past", STATE),
                 go_to_portal_row_number("9"),
                 note("$nine", STATE),
                 without_dialog(51),
                 note("$reverted", STATE),
+                note("$last", r#"$last & "/" & Last ( Notes::Body )"#),
                 go_to_field(NOTES_OCCURRENCE, BODY),
                 go_to_portal_row_number("4"),
                 note("$after", STATE),
@@ -860,7 +863,7 @@ fn scripts() -> Vec<Script> {
                      \", revert \" & $reverted & \", past again \" & $after & \
                      \", one \" & $one & \", missing \" & $missing & \", portal \" & $portal & \
                      \", set \" & $set & \", commit \" & $commit & \", rep \" & $rep & \
-                     \", object \" & $object",
+                     \", object \" & $object & \", last \" & $last",
                 ),
             ],
         ),
@@ -1889,7 +1892,7 @@ fn portal_rows_move_and_write_their_records() {
          revert 0:0:::first, past again 101:1:Body:Notes:first, \
          one 0:1:Body:Notes:first, missing 116:0:::first, portal 0:0:::first, \
          set 0:changed, commit 0:0:first/changed, rep 1/0, \
-         object Note body=first/Notes portal=",
+         object Note body=first/Notes portal=, last first//second",
     );
     assert_eq!(
         stored(&hosted, NOTES, &[(BODY, 1)]),
@@ -2427,8 +2430,12 @@ fn follow_the_active_portal_row_to_its_related_item() {
     let mut context = om_formula::Context::new(&names);
     context.occurrence = Some(OCCURRENCE);
     let item = om_formula::compile(
-        r#"Bare note tasks::Name & "/" & Count ( Notes::Body ) & "/" &
-           Count ( Bare note tasks::Name ) & "/" & List ( Bare note tasks::Name )"#,
+        r#"Bare note tasks::Name & "/" & Last ( Bare note tasks::Name ) & "/" &
+           GetNthRecord ( Notes::Body ; 1 ) & "/" &
+           GetNthRecord ( Bare note tasks::Name ; 1 ) & "/" &
+           GetNthRecord ( Bare note tasks::Name ; 2 ) & "/" &
+           Count ( Notes::Body ) & "/" & Count ( Bare note tasks::Name ) & "/" &
+           List ( Bare note tasks::Name )"#,
         &context,
     )
     .unwrap();
@@ -2440,7 +2447,16 @@ fn follow_the_active_portal_row_to_its_related_item() {
             om_formula::polish::encode(&item.expr),
         )),
     );
-    let mut steps = vec![fixture::on(86, true)];
+    // With no saved lines the selected first draft supplies position 1.
+    let mut steps = vec![
+        fixture::on(86, true),
+        fixture::go_to_layout(PORTALS),
+        fixture::go_to_record(2),
+        go_to_portal_row_number("1"),
+        set_field(NOTES_OCCURRENCE, BODY, 0, r#""draft""#),
+        note("$log", r#"GetNthRecord ( Notes::Body ; 1 ) & "|""#),
+        without_dialog(51),
+    ];
     for row in ["3", "2"] {
         steps.extend([
             fixture::go_to_layout(PORTALS),
@@ -2481,7 +2497,8 @@ fn follow_the_active_portal_row_to_its_related_item() {
     expect(
         &mut app,
         "Follow",
-        "items /2/0/:101:101:Portals:1:2|Ship/2/1/Ship:0:0:Tasks:2:2|",
+        "items draft|//Write tests/?/?/2/0/:101:101:Portals:1:2|\
+         Ship/Ship/Write tests/Ship/?/2/1/Ship:0:0:Tasks:2:2|",
     );
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Create item");
