@@ -167,7 +167,7 @@ const FIND_ENTRY: (u32, u32) = (0x10, 0x200_0000);
 pub struct FieldObject {
     pub flags: u32,
     pub field_spec: Option<FieldSpec>,
-    /// `numOfReps`: repetitions shown.
+    /// `numOfReps`: repetitions shown, negative for horizontal cells.
     pub num_of_reps: i32,
     pub input_mode: u32,
     /// `displayType`: control style (layout-model.md 5.4).
@@ -180,6 +180,12 @@ pub struct FieldObject {
 }
 
 impl FieldObject {
+    /// The sign gives the direction, so a count of -2 also shows two
+    /// cells (layout-model.md 5.4). Zero defaults to one cell.
+    pub fn shows_multiple_repetitions(&self) -> bool {
+        self.num_of_reps.unsigned_abs() > 1
+    }
+
     /// The object's field entry behavior in Find mode (`find`) or Browse
     /// mode.
     pub fn field_entry(&self, find: bool) -> FieldEntry {

@@ -2742,3 +2742,70 @@ fn scripted_close_file_preserves_a_peer_windows_layout_draft() {
         common::click(&mut app, "OK");
     }
 }
+
+#[test]
+fn duplicate_keeps_a_time_only_stamp_and_set_field_supplies_the_date() {
+    use fixture::{OCCURRENCE, TABLE};
+    use om_hbam::slot::uint_segment;
+    use om_scripts::ScriptStep;
+
+    const STAMP: u64 = 40;
+    let folder = Folder::new("timestamp-copy");
+    let read = r#"GetAsText ( GetField ( "Tasks::Stamp" ) )"#;
+    let mut commit = ScriptStep::new(75);
+    commit.flags |= om_scripts::flag::NO_INTERACT;
+    let script = fixture::script(
+        1,
+        "Check stamp",
+        vec![
+            fixture::on(86, true),
+            fixture::set_variable("$original", "Get ( RecordID )"),
+            ScriptStep::new(8), // Duplicate Record
+            commit.clone(),
+            fixture::set_variable(
+                "$copy",
+                &format!(r#"If ( Get ( RecordID ) <> $original ; {read} ; "no copy" )"#),
+            ),
+            fixture::set_field(STAMP, r#""09:41:43""#),
+            fixture::set_variable("$draft", read),
+            commit,
+            show(&format!(r#"$copy & "|" & $draft & "|" & {read}"#)),
+        ],
+    );
+    let mut root = fixture::tree(&[script], true);
+    fixture::add_local_accounts(&mut root);
+    add_name_field(&mut root);
+    // A non-replacing auto-entry is copied from the original record.
+    fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 5, 0, 8, 0);
+    fixture::add_formula(
+        &mut root,
+        &fixture::names(),
+        (TABLE, OCCURRENCE),
+        STAMP,
+        5,
+        r#""""#,
+    );
+    root.put(
+        &[
+            &uint_segment(TABLE),
+            &[5],
+            &om_hbam::serial::encode(1),
+            &uint_segment(STAMP),
+        ],
+        om_scripts::text_node(&[], "3:44:33 AM"),
+    );
+    fixture::write_tree(&folder.file(), &root);
+    let mut app = app();
+    common::open_menu(&mut app, "File");
+    common::click(&mut app, "Open...");
+    choose(&mut app, &folder.file());
+    sign_in(&mut app, fixture::PASSWORD);
+    wait_open(&mut app);
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Check stamp");
+    common::wait_for_label(
+        &mut app,
+        "3:44:33 AM|1/1/0001 9:41:43 AM|1/1/0001 9:41:43 AM",
+    );
+    common::click(&mut app, "OK");
+}

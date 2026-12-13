@@ -2186,14 +2186,25 @@ impl NativeProvider {
             .table(table)
             .and_then(|table| table.field(field))
             .and_then(om_hbam::Field::decoded_options);
-        let value = om_data::rules::global_text_assignment(
-            definition,
-            options.as_ref(),
-            &schema.locale,
-            local,
+        let date = om_data::rules::global_date_assignment(
+            &schema,
+            table,
+            field,
+            local && options.as_ref().is_some_and(|o| o.max_repetitions == 1),
             text,
-        )?
-        .unwrap_or_else(|| text.to_owned());
+            || om_data::host::session::today(local_utc_offset()),
+        )?;
+        let value = match date {
+            Some(date) => date,
+            None => om_data::rules::global_text_assignment(
+                definition,
+                options.as_ref(),
+                &schema.locale,
+                local,
+                text,
+            )?
+            .unwrap_or_else(|| text.to_owned()),
+        };
         let mut changes = om_data::GlobalChanges::new();
         if repetition == 1 {
             let outputs = self
@@ -2317,6 +2328,19 @@ impl NativeProvider {
         let cell = om_data::rules::cell_of(field, repetition)
             .ok_or_else(|| DataError::with_code(201, "The repetition is out of range."))?;
         let text = self.check_typed_entry(table, cell, text)?;
+        let text = if text.is_empty() && self.plans_local_record_positions() {
+            om_data::rules::global_date_assignment(
+                &schema,
+                table,
+                field,
+                options.as_ref().is_some_and(|o| o.max_repetitions == 1),
+                &text,
+                || om_data::host::session::today(local_utc_offset()),
+            )?
+            .unwrap_or(text)
+        } else {
+            text
+        };
         let required = options
             .filter(|options| options.validation_not_empty())
             .map(|options| options.max_repetitions.max(1));
@@ -4368,6 +4392,7 @@ impl DataProvider for NativeProvider {
                     prepared: None,
                     creation: om_data::RecordCreation::Other,
                     single_field_step: false,
+                    commit_locals: None,
                     assignments: None,
                 },
             )?;
@@ -4448,6 +4473,15 @@ impl DataProvider for NativeProvider {
         &mut self,
         write: &om_data::ScriptWrite,
         creation: om_data::RecordCreation,
+    ) -> Result<Record, DataError> {
+        self.write_record_in_scope(write, creation, None)
+    }
+
+    fn write_record_in_scope(
+        &mut self,
+        write: &om_data::ScriptWrite,
+        creation: om_data::RecordCreation,
+        locals: Option<om_data::rules::WriteFileVariables>,
     ) -> Result<Record, DataError> {
         self.refuse_while_unsettled()?;
         self.require_writable()?;
@@ -4549,6 +4583,7 @@ impl DataProvider for NativeProvider {
                         prepared,
                         creation: om_data::RecordCreation::Other,
                         single_field_step: false,
+                        commit_locals: None,
                         assignments: None,
                     },
                 )?;
@@ -4591,6 +4626,13 @@ impl DataProvider for NativeProvider {
                     om_data::RecordCreation::Other
                 },
                 single_field_step: write.single_field_step && write.table.is_none(),
+                commit_locals: locals.filter(|_| {
+                    write.table.is_none()
+                        && (write.record.is_some()
+                            || creation == om_data::RecordCreation::NewRecord)
+                        && self.plans_local_record_positions()
+                        && self.transaction_kind() != Some(transaction::TransactionKind::Script)
+                }),
                 assignments: write
                     .assignments
                     .clone()
@@ -4632,21 +4674,23 @@ impl DataProvider for NativeProvider {
         self.check_script_entry(table, cell, text)
     }
 
-    fn ordered_script_entry(&mut self, table: u64, cell: u64) -> (bool, bool) {
+    fn ordered_script_entry(&mut self, table: u64, cell: u64, by_name: bool) -> (bool, bool) {
         if !self.plans_local_record_positions()
             || self.transaction_kind() == Some(transaction::TransactionKind::Script)
             || !self.catalog.table(table).is_some_and(|table| {
                 table.fields.iter().any(|field| {
-                    field
-                        .decoded_options()
-                        .is_some_and(|options| matches!(options.options, 0x0000_0028 | 0x0000_00a8))
+                    field.decoded_options().is_some_and(|options| {
+                        matches!(options.options, 0x0000_0028 | 0x0000_00a8)
+                            || field.data_type == om_hbam::DataType::Date && options.options == 0x88
+                    })
                 })
             })
         {
             return (false, false);
         }
-        self.entry_plan(table)
-            .map_or((false, false), |plan| plan.ordered_script_entry(cell))
+        self.entry_plan(table).map_or((false, false), |plan| {
+            plan.ordered_script_entry(cell, by_name)
+        })
     }
 
     fn check_related_entry(&mut self, table: u64, cell: u64) -> Result<(), DataError> {

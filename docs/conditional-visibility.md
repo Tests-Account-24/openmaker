@@ -157,9 +157,10 @@ on a byte-identical local copy. This observed case is a parity gap.
   is not evaluated and the bar says so. Buttons in portal rows take clicks
   under the same visibility rules ([scripting.md](scripting.md), "Desktop
   buttons in portal rows").
-- Preview, PDF and Print evaluate hide conditions on text and fields
-  outside portal rows in parts without sliding and in bodies and trailing
-  grand summaries where only stationary labels or lines are set to slide up
+- Preview, PDF and Print evaluate hide conditions on text and fields,
+  including each populated portal row, in parts without sliding and in
+  bodies and trailing grand summaries where only stationary labels or
+  lines are set to slide up
   ([Hide object when](portable-pdf.md#hide-object-when)).
 - ExecuteSQL nested inside a hide condition does not report its own `Get`
   reads or unknown answers to the outer evaluation.

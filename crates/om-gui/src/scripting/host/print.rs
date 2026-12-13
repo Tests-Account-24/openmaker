@@ -68,7 +68,7 @@ impl WorkerHost<'_> {
         // being browsed though the step keeps Current record (#843; that it
         // also prints them is inferred from the dialog).
         let current_record = call.step.has_flag(flag::RESTORE) && call.step.value == 2;
-        let (mut options, paper, consent) = if call.step.has_flag(flag::RESTORE) {
+        let (mut options, mut paper, consent) = if call.step.has_flag(flag::RESTORE) {
             let bytes = stored(call.step, 0x88).map_err(|e| self.report_error(e))?;
             let (options, mut consent) = printing::Options::restored(&bytes, current_record)
                 .map_err(|e| self.report_error(e))?;
@@ -111,15 +111,31 @@ impl WorkerHost<'_> {
             .printers()
             .map_err(|e| self.report_error(e))?;
         if !call.step.has_flag(flag::NO_INTERACT) {
-            let Some(Answer::Print(Some((accepted, agreed)))) = self.ask(Prompt::Print(
-                printing::Dialog::new(options, printers.clone(), consent),
-            )) else {
+            let initial = match paper {
+                Some(restored) => restored,
+                None => self.initial_setup()?.paper,
+            };
+            let mut dialog = printing::Dialog::new(options, printers.clone(), consent, initial);
+            // Both measured named jobs followed the last Print Setup's
+            // sheet size. Its orientation is our editable starting choice
+            // since the jobs differed there (script-steps.md 11.6).
+            if consent == Consent::ReplacePrinter {
+                if let Some(setup) = self.page_setup() {
+                    dialog.use_setup(&setup.paper);
+                }
+            }
+            let Some(Answer::Print(Some(accepted))) = self.ask(Prompt::Print(dialog)) else {
                 return Err(ErrorCode::CANCELED.into());
             };
-            if agreed != consent {
+            if accepted.consent != consent {
                 return Err(ErrorCode::CANCELED.into());
             }
-            options = accepted;
+            accepted
+                .paper
+                .validate()
+                .map_err(|e| self.report_error(ReportError::unsupported(e)))?;
+            paper = Some(accepted.paper);
+            options = accepted.options;
         }
         options.validate().map_err(|e| self.report_error(e))?;
         if options

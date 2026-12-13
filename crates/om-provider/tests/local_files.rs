@@ -714,6 +714,247 @@ fn file_options_sign_in_opens_without_asking() {
     provider.close();
 }
 
+/// Commit uses the script variable even when it suppresses logging.
+/// The edit still saves the numbers. A later commit must
+/// keep the old italic text even when the new prefix contains a surrogate pair.
+#[test]
+fn a_commit_reads_the_script_local_and_keeps_the_previous_history_runs() {
+    use fixture::{LAYOUT, OCCURRENCE};
+    use om_data::{
+        calc::{eval::Variables, Value},
+        rules::WriteFileVariables,
+        RecordCreation, ScriptWrite,
+    };
+    use om_hbam::OwnedNode;
+    use std::sync::Arc;
+
+    let folder = Folder::new("commit-history");
+    const HELPER: &str = r#"Case ( ValueCount ( remaining ) and not $skip ;
+            Let ( [ keyName = GetValue ( remaining ; 1 ) ; amount = GetField ( keyName ) ] ;
+                TextStyleAdd ( TextColor ( "📎" & keyName & "=" & amount & ¶ ;
+                    If ( Exact ( $skip ; "0" ) ; 11776947 ; 0 ) ) ;
+                    If ( Exact ( $skip ; "0" ) ; Italic ; 0 ) )
+                & LogNumbers ( oldText ; stamp ; RightValues ( remaining ; ValueCount ( remaining ) - 1 ) )
+            ) ; oldText )"#;
+    let configure = |root: &mut OwnedNode, source: &str| {
+        let mut names = fixture::names();
+        for (id, name, ty, variable, options) in [
+            (40, "History", 1, 0, 0x88),
+            (41, "ModifiedAt", 5, 7, 1),
+            (42, "Units", 2, 0, 0),
+            (43, "Rate", 2, 0, 0),
+        ] {
+            fixture::add_field(root, TABLE, id, name, 1, ty, variable, options, 0);
+            names.add_field(TABLE, id, name);
+        }
+        names.add_custom_function(1, "LogNumbers", 3);
+        let parameters = ["oldText".into(), "stamp".into(), "remaining".into()];
+        let mut cx = om_formula::Context::new(&names);
+        cx.parameters = &parameters;
+        let helper = om_formula::compile(source, &cx).unwrap();
+        for (k, t) in [(16, "LogNumbers"), (33, "oldText;stamp;remaining")] {
+            root.put(&[&[16], &[5], &[1], &[k]], om_scripts::text_node(&[], t));
+        }
+        root.put(
+            &[&[16], &[5], &[1], &[35], &[6]],
+            OwnedNode::leaf(Vec::new(), om_formula::polish::encode(&helper.expr)),
+        );
+        fixture::add_formula(
+            root,
+            &names,
+            (TABLE, OCCURRENCE),
+            40,
+            5,
+            "LogNumbers ( History ; ModifiedAt ; \"Units¶Rate\" )",
+        );
+    };
+    let path = folder.file(FILE, PASSWORD, |root| configure(root, HELPER));
+    let mut provider = opened(&path);
+    let layout = LAYOUT as u32;
+    let write = |units: &str| ScriptWrite {
+        layout,
+        record: Some(1),
+        cells: [(42, Some(units.into())), (43, Some("8".into()))].into(),
+        ..Default::default()
+    };
+    let scope = |flag: Option<i64>| {
+        let mut vars = Variables::new();
+        if let Some(n) = flag {
+            vars.set("$skip", 1, Value::number(n));
+        }
+        Some(WriteFileVariables::new(Arc::new(vars)))
+    };
+    let save = |provider: &mut NativeProvider, units: &str, flag: Option<i64>| {
+        provider.begin_record_commit().unwrap();
+        provider
+            .write_record_in_scope(&write(units), RecordCreation::Other, scope(flag))
+            .unwrap();
+        provider.commit_record_session(false).unwrap();
+    };
+    save(&mut provider, "5", Some(0));
+    save(&mut provider, "6", Some(1));
+    let page = provider.record_by_id(layout, 1).unwrap();
+    assert_eq!(text(&page, 1, "Units"), Some("6"));
+    assert_eq!(text(&page, 1, "History"), Some("📎Units=5\r📎Rate=8\r"));
+    save(&mut provider, "7", None);
+    // An ordinary local edit has no script variables. Its new log is
+    // visible in the returned record as well as in the closed file.
+    let edited = provider
+        .update_record(layout, 2, [("Units".into(), Some("4".into()))].into())
+        .unwrap();
+    let ordinary = "📎Units=4\r📎Rate=\r";
+    assert!(edited.values.iter().any(|v| v.as_deref() == Some(ordinary)));
+    // An absent script scope is different from an unset variable.
+    provider.begin_record_commit().unwrap();
+    provider.write_record(&write("9")).unwrap();
+    let failure = provider.commit_record_session(false).unwrap_err();
+    assert_eq!(failure.code, Some(3));
+    assert!(failure.message.contains("local variables"), "{failure:?}");
+    provider.revert_record_session().unwrap();
+
+    // This helper even logs blank Numbers. Refuse that initial history.
+    let new = ScriptWrite {
+        layout,
+        record_number: Some(om_data::rules::RecordNumber::LocalNewRecord(3)),
+        ..Default::default()
+    };
+    provider.begin_record_commit().unwrap();
+    let failure = provider
+        .write_record_in_scope(&new, RecordCreation::NewRecord, None)
+        .unwrap_err();
+    assert_eq!(failure.code, Some(3));
+    assert!(
+        failure.message.contains("known scope for history"),
+        "{failure:?}"
+    );
+    provider.revert_record_session().unwrap();
+
+    provider.begin_record_commit().unwrap();
+    let failure = provider
+        .write_record_in_scope(&new, RecordCreation::NewRecord, scope(None))
+        .unwrap_err();
+    assert_eq!(failure.code, Some(3));
+    assert!(failure.message.contains("empty history"), "{failure:?}");
+    provider.revert_record_session().unwrap();
+
+    // Suppress logging at New Record, then tag the entries at first Commit.
+    provider.begin_record_commit().unwrap();
+    let row = provider
+        .write_record_in_scope(&new, RecordCreation::NewRecord, scope(Some(1)))
+        .unwrap();
+    let edit = ScriptWrite {
+        record: Some(row.id),
+        ..write("9")
+    };
+    let pending = provider.compute_pending(&edit, &[]).unwrap().unwrap();
+    assert!(!pending.unknown.contains(&40));
+    assert!(pending.values.get(&40).is_none_or(Option::is_none));
+    provider
+        .write_record_in_scope(&edit, RecordCreation::Other, scope(Some(0)))
+        .unwrap();
+    provider.commit_record_session(false).unwrap();
+
+    // Without an edit, Commit must not run this helper a second time.
+    let blank = ScriptWrite {
+        record_number: Some(om_data::rules::RecordNumber::LocalNewRecord(4)),
+        ..new
+    };
+    provider.begin_record_commit().unwrap();
+    let blank = provider
+        .write_record_in_scope(&blank, RecordCreation::NewRecord, scope(Some(1)))
+        .unwrap();
+    provider.commit_record_session(false).unwrap();
+    provider.close();
+    let file = om_hbam::HbamFile::open(path).unwrap();
+    let tree = file.key_tree().unwrap();
+    let rows = om_hbam::record::records(&tree, TABLE);
+    assert_eq!(rows.len(), 4);
+    let blank = rows.iter().find(|r| r.id == blank.id as u64).unwrap();
+    assert!(!blank.cells.contains_key(&40));
+    let fresh = rows.iter().find(|r| r.id == row.id as u64).unwrap();
+    let log = om_layout::StyledText::from_cell(&fresh.cells[&40]).unwrap();
+    assert_eq!(log.text, "📎Units=9\r📎Rate=8\r");
+    assert_eq!(log.character_runs[0].style.faces, Some(512));
+    assert_eq!(
+        om_layout::StyledText::from_cell(&rows[1].cells[&40])
+            .unwrap()
+            .text,
+        ordinary
+    );
+    assert_eq!(rows[0].text(42).unwrap().unwrap(), "7");
+    let history = om_layout::StyledText::from_cell(&rows[0].cells[&40]).unwrap();
+    assert_eq!(history.text, "📎Units=7\r📎Rate=8\r📎Units=5\r📎Rate=8\r");
+    assert_eq!(history.character_runs.len(), 2);
+    let kept = &history.character_runs[1];
+    assert_eq!(&history.text[kept.range.clone()], "📎Units=5\r📎Rate=8\r");
+    assert_eq!(kept.style.faces, Some(512));
+
+    // Cross the 1000-byte boundary, then extend that two-piece cell.
+    // The styled header retains word 5 and the first edit stays italic.
+    let pad = "x".repeat(250);
+    let path = folder.file("Long.fmp12", PASSWORD, |root| {
+        configure(root, &HELPER.replace('📎', &pad));
+    });
+    let mut provider = opened(&path);
+    save(&mut provider, "1", Some(0));
+    save(&mut provider, "2", None);
+    save(&mut provider, "3", None);
+    provider.close();
+    let file = om_hbam::HbamFile::open(path).unwrap();
+    let tree = file.key_tree().unwrap();
+    let rows = om_hbam::record::records(&tree, TABLE);
+    let cell = &rows[0].cells[&40];
+    let entry = |n| format!("{pad}Units={n}\r{pad}Rate=8\r");
+    let expected = entry(3) + &entry(2) + &entry(1);
+    let history = om_layout::StyledText::from_cell(cell).unwrap();
+    assert_eq!(history.text, expected);
+    let kept = history.character_runs.last().unwrap();
+    assert_eq!(&history.text[kept.range.clone()], entry(1));
+    assert_eq!(kept.style.faces, Some(512));
+    let om_hbam::Cell::Nested(parts) = cell else {
+        panic!()
+    };
+    let n = expected.len() as u32;
+    let header: Vec<_> = [n, n, 5].into_iter().flat_map(u32::to_be_bytes).collect();
+    assert_eq!(parts[0].1.as_ref(), Some(&header));
+    assert_eq!(parts[1].1.as_ref().unwrap().len(), 1000);
+    assert_eq!(parts[2].1.as_ref().unwrap().len(), expected.len() - 1000);
+
+    // An unreadable character stream must not be replaced with plain
+    // text, even if the previous text itself can be read.
+    let header = [1u32, 1, 5]
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .collect::<Vec<_>>();
+    let old = OwnedNode::list(
+        [40],
+        vec![
+            OwnedNode::leaf([0], header),
+            OwnedNode::leaf([1], om_scsu::encode_scsu("x")),
+            OwnedNode::list([0xff], vec![OwnedNode::leaf([1], [0, 1])]),
+        ],
+    );
+    let path = folder.file("Broken.fmp12", PASSWORD, |root| {
+        configure(root, HELPER);
+        root.put(
+            &[&om_hbam::slot::uint_segment(TABLE), &[5], &[1], &[40]],
+            old.clone(),
+        );
+    });
+    let mut provider = opened(&path);
+    let error = provider
+        .update_record(layout, 1, [("Units".into(), Some("9".into()))].into())
+        .unwrap_err();
+    assert_eq!(error.code, Some(3));
+    assert!(error.message.contains("formatting"), "{error:?}");
+    provider.close();
+    let file = om_hbam::HbamFile::open(path).unwrap();
+    let tree = file.key_tree().unwrap();
+    let rows = om_hbam::record::records(&tree, TABLE);
+    assert_eq!(rows[0].cells[&40], om_hbam::Cell::from_owned(&old));
+    assert!(!rows[0].cells.contains_key(&42));
+}
+
 #[test]
 fn a_replacing_auto_entry_reads_its_styled_previous_value() {
     use fixture::{LAYOUT, OCCURRENCE};
@@ -3491,6 +3732,72 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
 }
 
 #[test]
+fn a_local_number_serial_keeps_its_prefix_but_checks_the_number() {
+    use fixture::LAYOUT;
+    use om_data::ScriptWrite;
+    use om_hbam::slot::uint_segment;
+
+    const CODE: u64 = 40;
+    let folder = Folder::new("unique-number-serial");
+    let path = folder.file("Codes.fmp12", PASSWORD, |root| {
+        fixture::add_field(root, TABLE, CODE, "Code", 1, 2, 0, 0x8000_0002, 0x41c);
+        fixture::set_field_serial_increment(root, TABLE, CODE, 1);
+        root.put(
+            &[&uint_segment(TABLE), &[3], &[5], &uint_segment(CODE), &[12]],
+            om_scripts::text_node(&[], "ABC01"),
+        );
+    });
+    let mut provider = opened(&path);
+    let new = |value: Option<&str>| ScriptWrite {
+        layout: LAYOUT as u32,
+        cells: value
+            .map(|s| [(CODE, Some(s.to_owned()))].into())
+            .unwrap_or_default(),
+        ..Default::default()
+    };
+    let first = provider.write_record(&new(None)).unwrap();
+    // FileMaker checks the Number at commit and keeps the counter
+    // advanced after a failed commit and revert (auto-entry.md).
+    provider.begin_record_commit().unwrap();
+    provider.write_record(&new(Some("1.0"))).unwrap();
+    assert_eq!(
+        provider.commit_record_session(false).unwrap_err().code,
+        Some(504)
+    );
+    provider.revert_record_session().unwrap();
+    let next = provider.write_record(&new(None)).unwrap();
+    assert_eq!(
+        provider.write_record(&new(Some("ABC"))).unwrap_err().code,
+        Some(3)
+    );
+    // Two new rows can collide before either is in the stored index.
+    provider
+        .begin_transaction(TransactionOptions::default())
+        .unwrap();
+    provider.write_record(&new(Some("27"))).unwrap();
+    provider.write_record(&new(Some("XYZ027"))).unwrap();
+    assert_eq!(
+        provider.commit_transaction(false).unwrap_err().code,
+        Some(504)
+    );
+    provider.close();
+
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let rows = file.records(TABLE).unwrap();
+    let codes: Vec<_> = rows
+        .iter()
+        .filter_map(|r| r.text(CODE).map(|v| (r.id, v.unwrap())))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            (first.id as u64, "ABC01".into()),
+            (next.id as u64, "ABC03".into())
+        ]
+    );
+}
+
+#[test]
 fn unsupported_stored_record_position_does_not_reserve_a_serial() {
     use fixture::{LAYOUT, NAME, OCCURRENCE};
     use om_data::rules::{error, RecordNumber};
@@ -3574,6 +3881,95 @@ fn unsupported_stored_record_position_does_not_reserve_a_serial() {
     let saved = reopened.record_by_id(LAYOUT as u32, made.id).unwrap();
     assert_eq!(text(&saved, made.id, "Position"), Some("3"));
     assert_eq!(text(&saved, made.id, "Serial"), Some("1"));
+}
+
+#[test]
+fn a_new_record_keeps_the_creating_scripts_locals() {
+    use fixture::{LAYOUT, NAME, OCCURRENCE};
+    use om_data::calc::{eval::Variables, Date, Text, Value};
+    use om_data::rules::WriteFileVariables;
+    use om_data::{RecordCreation, ScriptWrite};
+
+    let folder = Folder::new("script-local-auto-entry");
+    let path = folder.file(FILE, PASSWORD, |root| {
+        for (field, name, ty, formula) in
+            [(40, "Captured", 1, "$mark"), (41, "DayInput", 3, "$day")]
+        {
+            fixture::add_field(root, TABLE, field, name, 1, ty, 0, 0x88, 0);
+            fixture::add_formula(
+                root,
+                &fixture::names(),
+                (TABLE, OCCURRENCE),
+                field,
+                5,
+                formula,
+            );
+        }
+        fixture::add_field(root, TABLE, 42, "Display", 2, 1, 0, 0x80000, 0);
+        fixture::add_formula(
+            root,
+            &fixture::names(),
+            (TABLE, OCCURRENCE),
+            42,
+            5,
+            "Upper ( Name )",
+        );
+    });
+    let mut provider = opened(&path);
+    let new = ScriptWrite {
+        layout: LAYOUT as u32,
+        ..Default::default()
+    };
+    let scope = |mark: &str, month| {
+        let mut locals = Variables::new();
+        locals.set("$mark", 1, Value::text(mark));
+        locals.set(
+            "$day",
+            1,
+            Value::DateText(
+                Date::from_ymd(2024, month, 2).unwrap(),
+                Text::plain(format!("{month:02}/02/2024")),
+            ),
+        );
+        Some(WriteFileVariables::new(locals.into()))
+    };
+    // A missing frame must not silently save empty defaults.
+    provider.begin_record_commit().unwrap();
+    let missing = provider
+        .write_record_with_creation(&new, RecordCreation::NewRecord)
+        .unwrap_err();
+    assert_eq!(missing.code, Some(3));
+    assert!(missing.message.contains("requires a local New Record"));
+    provider.revert_record_session().unwrap();
+
+    provider.begin_record_commit().unwrap();
+    let first = provider
+        .write_record_in_scope(&new, RecordCreation::NewRecord, scope("initial", 2))
+        .unwrap();
+    let edit = ScriptWrite {
+        record: Some(first.id),
+        cells: [(NAME, Some("Unrelated".into()))].into(),
+        ..new.clone()
+    };
+    let pending = provider.compute_pending(&edit, &[]).unwrap().unwrap();
+    assert_eq!(pending.values[&40].as_deref(), Some("initial"));
+    assert_eq!(pending.values[&42].as_deref(), Some("UNRELATED"));
+    provider
+        .write_record_in_scope(&edit, RecordCreation::Other, scope("later", 3))
+        .unwrap();
+    provider.commit_record_session(false).unwrap();
+    provider.close();
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let rows = file.records(TABLE).unwrap();
+    let row = rows.iter().find(|r| r.id == first.id as u64).unwrap();
+    assert_eq!(
+        row.text(40).transpose().unwrap().as_deref(),
+        Some("initial")
+    );
+    assert_eq!(
+        row.text(41).transpose().unwrap().as_deref(),
+        Some("2/2/2024")
+    );
 }
 
 #[test]
@@ -3757,6 +4153,74 @@ fn a_local_sorted_new_record_keeps_its_insertion_position() {
     let reordered = provider.records(layout, 0, 4).unwrap();
     assert_eq!(reordered.records[0].id, created.id);
     assert_eq!(text(&reordered, created.id, "Position"), Some("2"));
+}
+
+#[test]
+fn new_record_and_script_assignment_default_a_global_date() {
+    use fixture::{LAYOUT, OCCURRENCE};
+    use om_data::calc::{Date, Value};
+    use om_data::host::{session::today, CalcNeed};
+    use om_data::{RecordCreation, ScriptWrite};
+
+    let folder = Folder::new("global-date");
+    let path = folder.file(FILE, PASSWORD, |root| {
+        let mut names = fixture::names();
+        for (field, name, input) in [(40, "DayInput", "DayInput"), (41, "OtherDay", "Self")] {
+            fixture::add_field(root, TABLE, field, name, 1, 3, 0, 0x1_0088, 0);
+            names.add_field(TABLE, field, name);
+            let formula = format!(
+                r#"If ( {input} = "?" or IsEmpty ( {input} ) ; Get ( CurrentDate ) ; {input} )"#
+            );
+            fixture::add_formula(root, &names, (TABLE, OCCURRENCE), field, 5, &formula);
+        }
+    });
+    let mut provider = opened(&path);
+    let new = ScriptWrite {
+        layout: LAYOUT as u32,
+        ..Default::default()
+    };
+    let dates = |provider: &mut NativeProvider| {
+        let data = provider
+            .calc_data(&[CalcNeed::Globals { table: TABLE }])
+            .unwrap();
+        [40, 41].map(|field| match data.globals[&TABLE].get(field, 1) {
+            Some(Value::DateText(date, _) | Value::Date(date)) => *date,
+            other => panic!("expected a Date global, got {other:?}"),
+        })
+    };
+    let current = || today(om_provider::local_utc_offset());
+    let before = current();
+    let first = provider
+        .write_record_with_creation(&new, RecordCreation::NewRecord)
+        .unwrap();
+    let after = current();
+    assert!(dates(&mut provider)
+        .iter()
+        .all(|date| [before, after].contains(date)));
+    for field in [40, 41] {
+        provider.set_global(TABLE, field, 1, "2/28/2024").unwrap();
+    }
+    provider.begin_record_commit().unwrap();
+    provider
+        .write_record_with_creation(&new, RecordCreation::NewRecord)
+        .unwrap();
+    provider.revert_transaction().unwrap();
+    assert_eq!(
+        dates(&mut provider),
+        [Date::from_ymd(2024, 2, 28).unwrap(); 2]
+    );
+    let before = current();
+    provider.set_global(TABLE, 40, 1, "").unwrap();
+    provider.set_global(TABLE, 41, 1, "?").unwrap();
+    let after = current();
+    assert!(dates(&mut provider)
+        .iter()
+        .all(|date| [before, after].contains(date)));
+    provider.close();
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    for field in [40, 41] {
+        assert!(file.cell(TABLE, first.id as u64, field).unwrap().is_none());
+    }
 }
 
 #[test]
@@ -4128,6 +4592,79 @@ fn a_local_global_evaluate_rule_refuses_evaluation_before_changing_fields_or_row
                 .is_none());
         }
     }
+}
+
+#[test]
+fn a_local_new_record_resets_a_global_number_without_storing_a_cell() {
+    use om_data::calc::Value;
+    use om_data::host::CalcNeed;
+    use om_hbam::slot::uint_segment;
+
+    const SETTING: u64 = 40;
+    let folder = Folder::new("global-number");
+    let make = |name, constant| {
+        folder.file(name, PASSWORD, |root| {
+            fixture::add_field(root, TABLE, SETTING, "Setting", 1, 2, 0, 0x1_0004, 0);
+            root.put(
+                &[
+                    &uint_segment(TABLE),
+                    &[3],
+                    &[5],
+                    &uint_segment(SETTING),
+                    &[0x0d],
+                ],
+                om_scripts::text_node(&[], constant),
+            );
+        })
+    };
+    let path = make(FILE, "5");
+    let mut provider = opened(&path);
+    let setting = |provider: &mut NativeProvider| {
+        let data = provider
+            .calc_data(&[CalcNeed::Globals { table: TABLE }])
+            .unwrap();
+        match data.globals[&TABLE].get(SETTING, 1) {
+            Some(Value::Number(n) | Value::NumberText(n, _)) => n.to_i64(),
+            _ => None,
+        }
+    };
+    let new = om_data::ScriptWrite {
+        layout: fixture::LAYOUT as u32,
+        ..Default::default()
+    };
+    let before = provider.records(new.layout, 0, 0).unwrap().total;
+    provider.set_global(TABLE, SETTING, 1, "").unwrap();
+    // A creation other than New Record still refuses an empty global.
+    let error = provider.write_record(&new).unwrap_err();
+    assert_eq!(error.code, Some(3));
+    assert!(error.message.contains("global Number constant"));
+    let mut created = Vec::new();
+    for _ in 0..2 {
+        provider.begin_record_commit().unwrap();
+        let record = provider
+            .write_record_with_creation(&new, om_data::RecordCreation::NewRecord)
+            .unwrap();
+        assert_eq!(setting(&mut provider), Some(5));
+        provider.commit_record_session(false).unwrap();
+        created.push(record.id as u64);
+        provider.set_global(TABLE, SETTING, 1, "73").unwrap();
+        assert_eq!(setting(&mut provider), Some(73));
+    }
+    provider.close();
+    let saved = om_hbam::HbamFile::open(&path).unwrap();
+    assert_eq!(saved.records(TABLE).unwrap().len(), before as usize + 2);
+    for id in created {
+        assert!(saved.cell(TABLE, id, SETTING).unwrap().is_none());
+    }
+
+    // Never turn an unreadable default into a different value by
+    // extracting the digits as an ordinary Number field would.
+    let mut invalid = opened(&make("Invalid.fmp12", "5x"));
+    let error = invalid
+        .write_record_with_creation(&new, om_data::RecordCreation::NewRecord)
+        .unwrap_err();
+    assert!(error.message.contains("unsupported global Number constant"));
+    invalid.close();
 }
 
 #[test]

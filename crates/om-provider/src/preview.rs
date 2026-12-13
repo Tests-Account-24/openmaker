@@ -765,6 +765,7 @@ impl NativeProvider {
         }
         let window = |provider: &mut Self| {
             let origin = Origin {
+                commit_locals: None,
                 layout: operation.layout,
                 set: operation.set.clone(),
                 record_number: operation.record_number,
@@ -815,7 +816,15 @@ impl NativeProvider {
                         }) => {
                             let replaced = changed && !previewed;
                             let context = match replaced {
-                                true => window(self)?,
+                                // As in hold(), the edit supplies the current
+                                // context but cannot change the creating frame.
+                                true => WriteContext {
+                                    creation_defaults: context.creation_defaults,
+                                    record_number: operation
+                                        .record_number
+                                        .or(context.record_number),
+                                    ..window(self)?
+                                },
                                 false => context,
                             };
                             let entry = match changed {
@@ -956,6 +965,7 @@ impl NativeProvider {
         // Again, a preview's own context, serial numbers, clock and UUID
         // (refused when it is not this record's, or is held already).
         let origin = Origin {
+            commit_locals: None,
             layout,
             set,
             record_number: write.record_number,
