@@ -1,4 +1,5 @@
-//! Local Date auto-entry rules that read their own proposed value.
+//! Local Date auto-entry rules that read their own proposed value or
+//! compare it with today.
 
 use om_calc::locale::DateOrder;
 use om_calc::{Ctx, Date, Language, Locale, Value, ValueType};
@@ -125,7 +126,13 @@ pub fn global_date_assignment(
     Ok(Some(value))
 }
 
-pub(super) fn supported(field: &FieldDef, locale: &Locale) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Rule {
+    AtMostToday,
+    AtLeastToday,
+}
+
+pub(super) fn rule(field: &FieldDef, locale: &Locale) -> Option<Rule> {
     if field.class != FieldClass::Data
         || field.global
         || field.value_type != ValueType::Date
@@ -134,44 +141,76 @@ pub(super) fn supported(field: &FieldDef, locale: &Locale) -> bool {
         || field.validation_options != 0
         || !measured_locale(locale)
     {
-        return false;
+        return None;
     }
-    let Some(Expr::Call {
-        op: Opcode::IF,
-        args,
-    }) = field.auto_enter.as_ref().map(|formula| &formula.polish)
-    else {
-        return false;
-    };
-    let [Expr::Call {
-        op: Opcode::GREATER,
-        args: test,
-    }, Expr::Get(CURRENT_DATE), fallback] = args.as_slice()
-    else {
-        return false;
-    };
-    let self_value =
+    let is_self =
         |expr: &Expr| matches!(expr, Expr::Call { op: Opcode::SELF, args } if args.is_empty());
-    self_value(fallback)
-        && matches!(test.as_slice(), [value, Expr::Get(CURRENT_DATE)] if self_value(value))
+    let compares_today = |expr: &Expr, comparison| {
+        matches!(expr, Expr::Call { op, args } if *op == comparison
+            && matches!(args.as_slice(), [value, Expr::Get(CURRENT_DATE)] if is_self(value)))
+    };
+    match &field.auto_enter.as_ref()?.polish {
+        Expr::Call {
+            op: Opcode::IF,
+            args,
+        } => {
+            let [test, Expr::Get(CURRENT_DATE), fallback] = args.as_slice() else {
+                return None;
+            };
+            (compares_today(test, Opcode::GREATER) && is_self(fallback))
+                .then_some(Rule::AtMostToday)
+        }
+        Expr::Case(pairs) => {
+            // The final, unconditional Case result is stored as a pair with test 1.
+            let [(empty, Expr::Get(CURRENT_DATE)), (test, Expr::Get(CURRENT_DATE)), (last, fallback)] =
+                pairs.as_slice()
+            else {
+                return None;
+            };
+            let Expr::Call { op, args } = empty else {
+                return None;
+            };
+            let Expr::Number(om_formula::Number::Decimal(one)) = last else {
+                return None;
+            };
+            (op.name() == Some("IsEmpty")
+                && matches!(args.as_slice(), [value] if is_self(value))
+                && compares_today(test, Opcode::LESS)
+                && !one.negative
+                && one.whole == [1]
+                && one.fraction.iter().all(|word| *word == 0)
+                && is_self(fallback))
+            .then_some(Rule::AtLeastToday)
+        }
+        _ => None,
+    }
 }
 
-pub(super) fn evaluate(proposed: &str, cx: &Ctx) -> Option<(Value, String)> {
-    if proposed.is_empty() {
-        return Some((Value::empty(ValueType::Date), String::new()));
+impl Rule {
+    pub(super) fn evaluate(self, proposed: &str, cx: &Ctx) -> Option<(Value, String)> {
+        let date = if proposed.is_empty() {
+            if self == Self::AtMostToday {
+                return Some((Value::empty(ValueType::Date), String::new()));
+            }
+            cx.today
+        } else {
+            Date::parse(proposed, cx.locale, cx.today).ok().flatten()?
+        };
+        let (date, text) = match self {
+            Self::AtMostToday if date <= cx.today => (date, proposed.to_owned()),
+            Self::AtMostToday => (cx.today, cx.today.format(cx.locale)),
+            Self::AtLeastToday => {
+                let result = date.max(cx.today);
+                (result, result.format(cx.locale))
+            }
+        };
+        Some((Value::DateText(date, om_calc::Text::plain(&text)), text))
     }
-    let date = Date::parse(proposed, cx.locale, cx.today).ok().flatten()?;
-    let (date, text) = if date > cx.today {
-        (cx.today, cx.today.format(cx.locale))
-    } else {
-        (date, proposed.to_owned())
-    };
-    Some((Value::DateText(date, om_calc::Text::plain(&text)), text))
 }
 
 /// Related records have no measured field-exit or Set Field timing for this rule.
 pub fn check_related_date_self(field: &FieldDef, locale: &Locale) -> Result<(), DataError> {
-    if supported(field, locale) {
+    if rule(field, locale).is_some() {
         return Err(DataError::with_code(
             super::error::UNAVAILABLE,
             format!(
@@ -191,27 +230,25 @@ pub fn typed_date_self_clamp(
     locale: &Locale,
     today: Date,
 ) -> Option<String> {
-    if !supported(field, locale) || proposed.is_empty() {
-        return None;
-    }
+    let rule = rule(field, locale)?;
     let cx = Ctx::new(locale, today);
     let entered = super::typing::entered(om_hbam::DataType::Date, proposed, &cx).ok()?;
-    let (_, clamped) = evaluate(&entered, &cx)?;
+    let (_, clamped) = rule.evaluate(&entered, &cx)?;
     (clamped != entered).then_some(clamped)
 }
 
-/// The value to hold at a local Set Field, before the record commits.
+/// The value to hold at a local Set Field or Set Field by Name, before commit.
 pub fn scripted_date_self_clamp(
     field: &FieldDef,
     proposed: &str,
     locale: &Locale,
     today: Date,
 ) -> Result<Option<String>, DataError> {
-    if !supported(field, locale) {
+    let Some(rule) = rule(field, locale) else {
         return Ok(None);
-    }
+    };
     let cx = Ctx::new(locale, today);
-    let (_, clamped) = evaluate(proposed, &cx).ok_or_else(|| {
+    let (_, clamped) = rule.evaluate(proposed, &cx).ok_or_else(|| {
         DataError::with_code(
             super::error::UNAVAILABLE,
             format!("Field {}: unsupported Date input to Self.", field.name),

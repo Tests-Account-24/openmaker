@@ -5281,11 +5281,11 @@ impl Fields for WorkerHost<'_> {
     }
 
     fn set_field(&mut self, field: FieldRef, value: Value) -> HostResult {
-        self.assign_script_field(field, &value, true)
+        self.assign_script_field(field, &value, writes::Assignment::SetField)
     }
 
     fn set_dialog_field(&mut self, field: FieldRef, value: Value) -> HostResult {
-        self.assign_script_field(field, &value, false)
+        self.assign_script_field(field, &value, writes::Assignment::Other)
     }
 
     fn set_field_by_name(&mut self, name: &str, value: Value) -> HostResult {
@@ -5295,7 +5295,7 @@ impl Fields for WorkerHost<'_> {
             return self.write_named(&field, text);
         }
         let field = self.field_by_name(name)?;
-        self.write_field(field, &value, false)
+        self.write_field(field, &value, writes::Assignment::SetFieldByName)
     }
 
     fn field_by_name(&mut self, name: &str) -> HostResult<FieldRef> {

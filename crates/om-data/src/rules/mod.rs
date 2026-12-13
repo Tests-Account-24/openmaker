@@ -1271,7 +1271,7 @@ enum AutoEntrySelf {
     Unused,
     ProposedNumber,
     ProposedText,
-    ProposedDate,
+    ProposedDate(date_self::Rule),
     Unsupported,
 }
 
@@ -1280,7 +1280,7 @@ impl AutoEntrySelf {
         match self {
             Self::ProposedNumber => Some(ValueType::Number),
             Self::ProposedText => Some(ValueType::Text),
-            Self::ProposedDate => Some(ValueType::Date),
+            Self::ProposedDate(_) => Some(ValueType::Date),
             Self::Unused | Self::Unsupported => None,
         }
     }
@@ -3031,11 +3031,9 @@ impl RecordPlan {
                         && typed_text_self_default(&def).is_some()
                     {
                         AutoEntrySelf::ProposedText
-                    } else if local
-                        && !schema.locale_unreadable
-                        && date_self::supported(&def, &schema.locale)
-                    {
-                        AutoEntrySelf::ProposedDate
+                    } else if local && !schema.locale_unreadable {
+                        date_self::rule(&def, &schema.locale)
+                            .map_or(AutoEntrySelf::Unsupported, AutoEntrySelf::ProposedDate)
                     } else {
                         AutoEntrySelf::Unsupported
                     };
@@ -5106,7 +5104,7 @@ impl RecordPlan {
                             && (!sorted || field.options.options & ALWAYS_EVALUATE != 0)
                             && !supports_related_self(*id)
                     }
-                    AutoEntrySelf::ProposedText | AutoEntrySelf::ProposedDate => {
+                    AutoEntrySelf::ProposedText | AutoEntrySelf::ProposedDate(_) => {
                         (!unsorted && !sorted) || entry.imported
                     }
                     AutoEntrySelf::Unsupported => true,
@@ -5849,17 +5847,19 @@ impl RecordPlan {
             self.compute_inner(mode, existing, changes, environment, entry, Some(&all))?;
         let sources = self.volatile_fields(kept);
         let readers = self.reads_unknown(unknown, &environment.lookups);
-        // Set Field and Browse field exit hold the clamped Date. When
-        // the draft already contains the result, a later date cannot
-        // change that result, unlike other uses of the clock.
+        // Set Field and Browse field exit already show a clamped Date.
+        // Keep it readable while the pending evaluation agrees with it.
+        // A minimum checked again after midnight can advance at commit.
         let changes_with_clock = |id: &u64| {
             sources.contains(id)
-                && (self.fields[id].auto_enter_self != AutoEntrySelf::ProposedDate
-                    || computed.row.get(id).map_or("", String::as_str)
-                        != changes
-                            .get(id)
-                            .and_then(Option::as_deref)
-                            .unwrap_or_default())
+                && (!matches!(
+                    self.fields[id].auto_enter_self,
+                    AutoEntrySelf::ProposedDate(_)
+                ) || computed.row.get(id).map_or("", String::as_str)
+                    != changes
+                        .get(id)
+                        .and_then(Option::as_deref)
+                        .unwrap_or_default())
         };
         let seeds: BTreeSet<u64> = computed
             .evaluated
@@ -7561,20 +7561,27 @@ impl RecordPlan {
         let result_type = def.map(|d| d.value_type);
         let planned = self.fields.get(&id);
         let proposed = row.get(&id).map_or("", String::as_str);
-        if let Some(field) = planned.filter(|f| f.auto_enter_self == AutoEntrySelf::ProposedDate) {
+        if let Some(PlannedField {
+            auto_enter_self: AutoEntrySelf::ProposedDate(rule),
+            name,
+            ..
+        }) = planned
+        {
             let invalid = || {
                 RunError::Failed(DataError::with_code(
                     error::UNAVAILABLE,
-                    format!("Field {}: unsupported Date input to Self.", field.name),
+                    format!("Field {name}: unsupported Date input to Self."),
                 ))
             };
             let today = match session.info.now {
                 Some(now) => now.date(),
-                None if proposed.is_empty() => session.today(),
+                None if proposed.is_empty() && *rule == date_self::Rule::AtMostToday => {
+                    session.today()
+                }
                 None => return Err(invalid()),
             };
             let cx = Ctx::new(&self.schema.locale, today);
-            return date_self::evaluate(proposed, &cx).ok_or_else(invalid);
+            return rule.evaluate(proposed, &cx).ok_or_else(invalid);
         }
         let proposed_type = planned.and_then(|f| f.auto_enter_self.proposed_type());
         let self_value = proposed_type.map(|value_type| {
@@ -11237,6 +11244,43 @@ mod tests {
                 .code,
             Some(error::UNAVAILABLE)
         );
+
+        // The Case in auto-entry.md uses today as a minimum and fills blanks.
+        let minimum = [(
+            20,
+            5,
+            "Case ( IsEmpty ( Self ) ; Get ( CurrentDate ) ; Self < Get ( CurrentDate ) ; Get ( CurrentDate ) ; Self )",
+        )];
+        let plan = plan_of(&table, &minimum, &[]).unwrap();
+        let date = &plan.schema.table(table.id).unwrap().fields[&20];
+        let today = env.session().info.now.unwrap().date();
+        assert_eq!(
+            typed_date_self_clamp(date, "", &plan.schema.locale, today).as_deref(),
+            Some("10/28/2026")
+        );
+        env.context.record_number = Some(RecordNumber::LocalNewRecord(2));
+        let note = BTreeMap::from([(21, Some("Note".into()))]);
+        let created = plan
+            .compute(WriteMode::Create, &BTreeMap::new(), &note, &env, entry)
+            .unwrap();
+        assert_eq!(created[&20].as_deref(), Some("10/28/2026"));
+        assert_eq!(
+            plan.compute(WriteMode::Update, &existing, &note, &env, entry)
+                .unwrap(),
+            note
+        );
+        for (proposed, expected) in [
+            (None, "10/28/2026"),
+            (Some("10/27/2026"), "10/28/2026"),
+            (Some("10/28/2026"), "10/28/2026"),
+            (Some("02/03/2031"), "2/3/2031"),
+        ] {
+            let changes = BTreeMap::from([(20, proposed.map(str::to_owned))]);
+            let computed = plan
+                .compute(WriteMode::Update, &existing, &changes, &env, entry)
+                .unwrap();
+            assert_eq!(computed[&20].as_deref(), Some(expected));
+        }
     }
 
     #[test]

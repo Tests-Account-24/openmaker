@@ -41,14 +41,23 @@ pub(crate) fn cell_of(field: u64, repetition: u32) -> u64 {
     }
 }
 
+/// Both Set Field steps apply local Date rules immediately. Only the
+/// direct step can request ordered entry and related creation rules.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Assignment {
+    SetField,
+    SetFieldByName,
+    Other,
+}
+
 impl WorkerHost<'_> {
     pub(super) fn assign_script_field(
         &mut self,
         field: FieldRef,
         value: &Value,
-        direct_set_field: bool,
+        assignment: Assignment,
     ) -> HostResult {
-        self.write_field(field, value, direct_set_field)?;
+        self.write_field(field, value, assignment)?;
         // A step's value is no longer being typed (6.3 O2).
         if let Ok(name) = self.field_name(field) {
             let state = &mut self.s.file.window.state;
@@ -85,9 +94,9 @@ impl WorkerHost<'_> {
         &mut self,
         field: FieldRef,
         value: &Value,
-        direct_set_field: bool,
+        assignment: Assignment,
     ) -> HostResult {
-        self.write_field_to(field, value, direct_set_field, None)
+        self.write_field_to(field, value, assignment, None)
     }
 
     /// Insert [Select] can replace text in a resolved related row. The
@@ -97,16 +106,17 @@ impl WorkerHost<'_> {
         if matches!(target, Target::Create) {
             return Err(HostError::Unsupported);
         }
-        self.write_field_to(field, value, false, Some(target))
+        self.write_field_to(field, value, Assignment::Other, Some(target))
     }
 
     fn write_field_to(
         &mut self,
         field: FieldRef,
         value: &Value,
-        direct_set_field: bool,
+        assignment: Assignment,
         target: Option<Target>,
     ) -> HostResult {
+        let direct_set_field = assignment == Assignment::SetField;
         let Some(mut schema) = self.schema().cloned() else {
             // Without a calculation schema only the layout's own fields
             // are known, by name.
@@ -197,7 +207,10 @@ impl WorkerHost<'_> {
         }
         let cell = cell_of(def.id, repetition);
         if !cfg!(any(target_os = "ios", target_os = "android"))
-            && direct_set_field
+            && matches!(
+                assignment,
+                Assignment::SetField | Assignment::SetFieldByName
+            )
             && Some(field.occurrence) == self.s.file.occurrence
             && def.value_type == om_data::calc::ValueType::Date
             && !schema.locale_unreadable
@@ -282,7 +295,7 @@ impl WorkerHost<'_> {
         let Some(field) = self.own_field(name) else {
             return self.set_named(name, text);
         };
-        self.write_field(field, &Value::text(text), false)
+        self.write_field(field, &Value::text(text), Assignment::Other)
     }
 
     /// The layout's field named `name` as a step's target.

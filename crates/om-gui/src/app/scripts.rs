@@ -1613,7 +1613,7 @@ impl OpenMakerApp {
             .w
             .document
             .apply_typed_auto_entry(layout, record.id, name, |proposed| {
-                if proposed.is_empty() {
+                if proposed.is_empty() && field.value_type == om_data::calc::ValueType::Text {
                     return om_data::rules::typed_text_self_default(field)
                         .filter(|value| !value.is_empty())
                         .map(str::to_owned);
