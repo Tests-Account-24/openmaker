@@ -723,11 +723,11 @@ named by its tag in `Base.lproj/IDD_PORTAL_SETUP.nib`:
 **Sorting on an unrelated occurrence.** [O] Ten Save Records as PDF
 exports in FileMaker Pro 26.1.1 on macOS used disposable copies of one
 layout. A portal showed the first ten of 24 records across a single
-equality join, with no relationship sort or portal filter. Its stored
+equality join, with no relationship sort or portal filter. The original
 sort named a Date field on another table with no relationship path to
-the portal. Both tables had a Date at that field number and a Number
-at another shared number. The portal rows had two distinct dates and
-24 distinct numbers.
+the portal. A second series used a Number on that table. The portal
+table had a Date and a Number at the same respective field numbers.
+The portal rows had two distinct dates and 24 distinct numbers.
 
 For each field, the five trials kept the records fixed. They cleared
 bit `0x8` with the unrelated key still stored, or enabled it with the
@@ -744,8 +744,10 @@ The four unrelated sorts matched the disabled exports in extracted
 page text and every pixel at two pixels per point. [I] An order on a
 disconnected occurrence leaves these rows in relationship order. The
 same field number on the portal's table does not select a local key.
-[U] A relationship with its own sort, other field types, other files,
-multiple keys and orders on reachable occurrences.
+[U] Filtered portals, a relationship with its own sort, multiple hops,
+joins other than a single equality, globals, other field types, other
+files, multiple keys and sorts on reachable occurrences or another
+occurrence of the portal's own table.
 
 Portal Setup's OK writes the whole word from its controls, so it clears
 `0x2`, `0x20`, `0x40` and `0x200` [from bin]; 26.1.1's also writes `0x400`. "Use alternate row state"

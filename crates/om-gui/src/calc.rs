@@ -253,6 +253,7 @@ pub(crate) fn disconnected_portal_sort(
         return false;
     };
     if target == occurrence
+        || schema.relationships_unreadable
         || key.field.repetition != 1
         || key.summary.is_some()
         || key.value_list.is_some()
@@ -285,6 +286,8 @@ pub(crate) fn disconnected_portal_sort(
         return false;
     };
     let [hop] = path.as_slice() else { return false };
+    // The observed order also fits equal keys tied by record ID.
+    // A relationship with its own sort could distinguish the two.
     !hop.sorted()
         && matches!(hop.predicates.as_slice(), [p] if p.op == om_data::host::JoinOp::Equal)
         && schema.path(occurrence, target).is_none()
@@ -5009,6 +5012,14 @@ mod tests {
             evaluator.report_portal_records(&portal, 1).unwrap(),
             [30, 10, 20]
         );
+        let mut incomplete = schema.clone();
+        incomplete.relationships_unreadable = true;
+        assert!(!super::disconnected_portal_sort(
+            &incomplete,
+            OCCURRENCE,
+            ROW_OCCURRENCE,
+            &sort
+        ));
         for (key, field) in [(other, 1), (OCCURRENCE, 2)] {
             sort.fields[0].field.occurrence = Some(key);
             sort.fields[0].field.field = field;

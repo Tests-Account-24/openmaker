@@ -2805,7 +2805,8 @@ pub(crate) fn portal_sort(
     Ok(Some(sort))
 }
 
-/// Order the entire relationship before taking the portal's visible slice.
+/// Check access for the entire relationship before taking the portal's
+/// visible slice. A disconnected sort key keeps the rows in that order.
 /// The shared sorter treats absent fields and unstored calculations as
 /// empty keys. A report must not print a different set of rows that way.
 pub(crate) fn sorted_portal_rows(

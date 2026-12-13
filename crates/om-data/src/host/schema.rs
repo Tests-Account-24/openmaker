@@ -400,6 +400,9 @@ pub struct CalcSchema {
     /// ([`Self::is_layout_pending`]).
     pending_layouts: BTreeSet<u32>,
     relationships: Vec<RelationshipDef>,
+    /// A relationship entry failed to decode. Known paths still work,
+    /// but a missing path cannot establish that the tables are unrelated.
+    pub relationships_unreadable: bool,
     custom_functions: HashMap<u64, Arc<CustomFunction>>,
     layouts: Vec<LayoutEntry>,
     names: NameTable,
@@ -445,6 +448,7 @@ impl CalcSchema {
             fields_pending: BTreeSet::new(),
             pending_layouts: BTreeSet::new(),
             relationships: Vec::new(),
+            relationships_unreadable: false,
             custom_functions: HashMap::new(),
             layouts: Vec::new(),
             names: NameTable::default(),

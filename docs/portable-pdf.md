@@ -696,9 +696,12 @@ scrolling prints), laid out as Browse lays them out:
   relationship order. A field with the same number on the portal's
   table has no effect. This exception requires a known local occurrence,
   a direct equality join from the layout to the portal and no sort on
-  that join. Missing keys, keys on reachable occurrences other than the
-  portal's own and sorting a related draft by another occurrence still
-  refuse. OpenMaker checks row access before taking the visible slice.
+  that join. An unreadable relationship prevents OpenMaker from ruling
+  out a path, so the exception does not apply. Other disconnected keys,
+  including Text, Time, Timestamp and globals, still refuse. So do
+  missing keys, keys on reachable occurrences other than the portal's
+  own and sorting a related draft by another occurrence. OpenMaker
+  checks row access before taking the visible slice.
 
 Refused (error 3, before any output file or print job):
 
