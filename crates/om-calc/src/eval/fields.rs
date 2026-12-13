@@ -293,7 +293,7 @@ impl Solver<'_> {
     /// Every value a field stands for as an aggregate's lone argument: each
     /// repetition (whatever index the reference has), on the context's
     /// record or on every related record (calc-values.md 8.6, 8.7).
-    fn expand(&mut self, t: &FieldTarget) -> Flow<Option<Vec<Value>>> {
+    fn expand(&mut self, t: &FieldTarget, op: Opcode) -> Flow<Option<Vec<Value>>> {
         let Some(info) = self.info(t) else {
             return Ok(None);
         };
@@ -317,8 +317,30 @@ impl Solver<'_> {
         if records.is_empty() {
             self.observe(t, &info, &Value::empty(info.value_type));
         }
+        // Average, Count, Max, Min and Sum can still read a saved Number
+        // while List and Last see the edit (script-runtime.md 13.24).
+        let saved = matches!(op.0, 0x7f..=0x82 | 0x85)
+            && self.context.occurrence != Some(t.occurrence)
+            && info.value_type == ValueType::Number
+            && info.repetitions == 1
+            && matches!(info.storage, Storage::Stored);
         let mut values = Vec::with_capacity(records.len() * info.repetitions as usize);
         for record in records {
+            if saved {
+                let field = FieldId {
+                    occurrence: t.occurrence,
+                    field: t.field,
+                };
+                if let Some(result) = self
+                    .host
+                    .saved_aggregate_value(&self.context, field, record)
+                {
+                    let value = self.check(result);
+                    self.observe(t, &info, &value);
+                    values.push(value);
+                    continue;
+                }
+            }
             for rep in 1..=info.repetitions {
                 values.push(self.fetch(&info, t, record, rep)?);
             }
@@ -417,7 +439,7 @@ impl Solver<'_> {
         let Some(t) = self.field_operand(arg(args, 0))? else {
             return Ok(Value::invalid());
         };
-        let Some(values) = self.expand(&t)? else {
+        let Some(values) = self.expand(&t, opc::LAST)? else {
             return Ok(Value::invalid());
         };
         let ty = values.first().map_or(ValueType::Text, Value::value_type);
@@ -647,7 +669,7 @@ impl Solver<'_> {
         for (i, a) in args.iter().enumerate().rev() {
             if i < expanded {
                 match self.field_operand(a)? {
-                    Some(t) => match self.expand(&t)? {
+                    Some(t) => match self.expand(&t, op)? {
                         Some(values) => lists.push(values),
                         None => return Ok(None),
                     },

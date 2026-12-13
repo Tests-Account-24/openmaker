@@ -3881,6 +3881,30 @@ impl CalcHost for WorkerHost<'_> {
         Ok(records)
     }
 
+    fn saved_aggregate_value(
+        &self,
+        context: &Context,
+        field: FieldId,
+        record: u64,
+    ) -> Option<Result<Value, CalcError>> {
+        if is_begun(record) || self.s.file.window.state.uncommitted.related.is_empty() {
+            return None;
+        }
+        self.aggregate_draft(
+            context.occurrence?,
+            context.record?,
+            field.occurrence,
+            field.field,
+            Some(record),
+        )?;
+        // Read through the same provider cache without the window's
+        // pending edits. List and direct reads keep using the overlays.
+        let fetch = |needs: &[CalcNeed]| self.provider.borrow_mut().calc_data(needs).ok();
+        let source = CachedSource::new(&self.s.file.cache).with_fetch(&fetch);
+        let file = FileCalc::new(self.schema()?, &source, self.today);
+        Some(file.field_value(field.occurrence, record, field.field, 1))
+    }
+
     fn referenced_record(
         &self,
         occurrence: u64,

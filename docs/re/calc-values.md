@@ -887,9 +887,12 @@ related records and a relationship with none:
   related-set order). With two or more arguments each related field gives
   its first related record only: `Sum(Rel::x;100)` = first + 100,
   `Sum(Rel::x;x)` = first + the current record's x.
-- `Last(Rel::f)` is the last related record; `GetNthRecord(Rel::f;n)` the
-  nth; n outside 1..count is error 14. `Rel::f[2]` of a non-repeating field
-  is error 14.
+- Without a selected portal row, `Last(Rel::f)` is the last related
+  record. In the [saved-row trials](script-runtime.md#aggregates-while-editing-a-saved-portal-row)
+  Last followed the selected row. List saw a pending Number edit while
+  Count, Sum, Average, Min and Max read the saved amounts.
+  `GetNthRecord(Rel::f;n)` reads the nth record. An n outside 1..count
+  or `Rel::f[2]` of a non-repeating field gives error 14.
 - Before commit, a new related row can supply Count and Sum when the
   saved set is empty. List also includes a second unsaved row in the
   [portal trials](script-runtime.md#aggregates-before-the-first-related-commit).
