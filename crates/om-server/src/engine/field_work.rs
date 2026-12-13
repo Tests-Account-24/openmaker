@@ -1502,7 +1502,7 @@ mod tests {
         );
         let record = serial::encode(1);
         let (first, second) = (vec![2u8], vec![2u8, 2]);
-        let mut root = store.tree().clone();
+        let mut root = store.node(&[]).unwrap().clone();
         for cell in [&first, &second] {
             root.put(&[table, &[keys::RECORDS], &record, cell], reference.clone());
         }
