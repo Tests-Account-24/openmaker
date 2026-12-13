@@ -796,6 +796,23 @@ Open items:
   Shared globals still address the session's value. The related insertion
   limits are OpenMaker's. FileMaker Pro 26.1.1 has not been compared for
   these cases ([#531](https://github.com/OpenMaker-Dev/openmaker/issues/531)).
+- In Browse on a local file, Set Field can store calculated binary data
+  such as a named Base64Decode result in the first repetition of an
+  embedded container one relationship away in another table of that file.
+  The active portal row or first related record takes the value, even if
+  the layout omits the field. Commit and Revert include this change.
+  A missing match gives 101 when creation is disabled and 3 when enabled.
+  The step gives 200 if the layout disallows record changes or the account
+  cannot view and edit every record of the target table. A view-only field
+  gives 201 and a read-only file gives 6. The step gives 3 for external
+  storage, later repetitions within the field's range, unsaved new records,
+  self-joins, stored source references, text, hosted targets and script
+  transactions. These limits are OpenMaker's. The combination of related
+  record selection and container storage is inferred from
+  [separate script probes](re/containers.md) and remains unverified in
+  FileMaker Pro. Deleting the edited portal row from the Records menu
+  before reverting can leave an unused library member
+  ([#1308](https://github.com/OpenMaker-Dev/openmaker/issues/1308)).
 - On the desktop Replace Field Contents and Replace Field Contents by Name
   refuse with error 3 a field reached through a relationship from the
   layout's occurrence, a self-join's too, whose related records Set Field

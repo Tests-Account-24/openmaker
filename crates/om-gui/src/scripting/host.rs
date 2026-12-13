@@ -1870,7 +1870,7 @@ impl<'a> WorkerHost<'a> {
     /// related records' included, go with them (containers.md 5.1).
     fn discard_record(&mut self) -> Result<(), DataError> {
         let mut taken = self.container_drafts();
-        let mut related = self.related_container_drafts();
+        let mut related = self.related_container_drafts(|_| true);
         self.leave_provider_owned(&mut taken, &mut related);
         let (window, provider) = self.wp();
         let (id, layout, record) = (window.id(), window.state.layout, window.state.record);
