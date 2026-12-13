@@ -489,15 +489,19 @@ Letter they need this:
 - An object that crosses the printable width prints cut at it, by the part's
   clip. Its text is still laid out in its whole frame, and the cut glyphs stay
   in the PDF's text.
-- A layout with an object beyond the printable width and a sliding object in
-  the same part is refused (error 3): whether the object left out still holds
-  what slides, or resizes the part, is unmeasured.
+- When a part slides up based on all objects above, OpenMaker can omit
+  fixed fields beyond the printable width if they end above the first
+  sliding object. Each omitted field must be at the top level or in a
+  group, without children or a hide condition. Other combinations of
+  sliding and off-page objects in one part still refuse with error 3.
+  [FileMaker Pro's PDFs](re/layout-model.md#58-printing-and-sliding)
+  showed the same spacing between six rows with the fields on and off
+  the page. Other layouts, Preview and physical printing are inferred.
 
 The layout is not printed across extra pages. FileMaker cuts an object that
 crosses the edge rather than leaving it out: Task List's Category heading
 (layout x 547-772) prints cut at the 594-point printable edge in its Preview and
-PDF (measured, #263), and OpenMaker cuts it there too. Other layouts are not
-compared.
+PDF (measured, #263), and OpenMaker cuts it there too.
 
 ## Static layout pictures
 

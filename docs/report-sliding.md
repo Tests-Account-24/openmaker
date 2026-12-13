@@ -113,9 +113,11 @@ file is staged or job spooled. Preview shows the reason instead of a page.
 - Centered or right-aligned text whose ink needs more than the field's
   original width, or whose right edge extends beyond its advance when
   right-aligned. That right edge cannot fit by widening the field.
-- An object that slides (up or left) in a part that holds an object hidden
-  when printing or one beyond the printable width: whether FileMaker lets it
-  slide into the space of what is left out is unmeasured.
+- An object that slides in a part with an object hidden when printing
+  or beyond the printable width. The exception is a part that slides
+  up based on all objects above when only [fixed fields above the
+  first sliding object](portable-pdf.md#wide-layouts) lie beyond the
+  printable width. Hide when printing still prevents sliding in the part.
 - An object that slides (up or left) and overlaps another object in its
   part. Whether it would natively move over, under or out of the other
   object is unmeasured.

@@ -1475,6 +1475,24 @@ corner, as portal and button bar children are (section 3; `om_layout`'s
 too). How the slide manager treats a group and its members (whether they
 slide as one) is [U].
 
+**Fixed fields above sliding rows on a wide layout.** [O] Two local
+FileMaker Pro 26.1.1 PDF exports on macOS used the same inputs and
+one record. In portrait, the printable width was 576 pt. A fixed
+field at x 657-718, y 2-44 and a fixed field in a group at x 617-718,
+y 43-56 lay to the right of the printable area. The first field set
+to slide up based on all objects above and resize the body began at
+y 58. The six rows of dates each showed five numbers in portrait and
+seven in landscape at 90% scale. PDFKit selection tops for those rows
+were 76.981, 89.981, 123.981, 157.981, 170.981 and 183.981 pt down
+the portrait page. In the landscape PDF each top was 2 pt farther down,
+matching the change in the top margin from 18 to 20 layout points.
+Both PDFs had one page ([#1409](https://github.com/OpenMaker-Dev/openmaker/issues/1409)).
+
+[I] A fixed field outside the printable width and wholly above the
+first sliding row can be left out without changing how far the rows
+rise. [U] Off-page objects beside or below a sliding row, objects
+that themselves slide, sliding left and the final body height.
+
 Claris documents the behavior: fields shrink to their data, objects slide by
 the shrink of the objects above (all of them, or only those directly above),
 the part shrinks with "Also resize enclosing part", and headers and footers
