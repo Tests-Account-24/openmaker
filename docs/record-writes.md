@@ -1071,10 +1071,38 @@ empty field. OpenMaker keeps the New Record snapshot through its preview
 and commit. That timing is inferred when the variable changes between
 those two steps. A non-Text value returns error 3 at evaluation.
 The planner checks nested custom functions too. Apart from the
-[local history rule](#local-history-on-an-edit), it refuses other
-script variable reads with error 3, including a bare read in a hosted
-file. Validation and stored calculations remain separate.
+[local history rule](#local-history-on-an-edit) and the direct script
+locals below, it refuses other script variable reads with error 3,
+including a bare read in a hosted file. Validation and stored calculations
+remain separate.
 [FileMaker Pro measurement](https://github.com/OpenMaker-Dev/openmaker/issues/1037#issuecomment-7185794811).
+
+A local desktop script's New Record step can fill a single-repetition
+Text or Date field from a single `$` variable. The rule must replace
+existing values and have no validation. OpenMaker accepts option words
+`0x88`, `0x80000088` and `0xa0000088`. The script must run in the file
+that owns the layout and record. An unset variable leaves the cell
+empty. The value comes from the creating script, even if another script
+commits the record. A later explicit field assignment wins. An unrelated
+edit leaves the stored value alone.
+
+The [local comparison](re/auto-entry.md#script-locals-at-new-record)
+used plain Text and Date values in an unsorted window. A variable set
+from a Date field supplies the day in the file's format. Pro normalized
+every measured source before Set Variable. Formatting the day this way
+when the source still has a different spelling is inferred. A separate
+Set Field by Name can leave a padded or short spelling in the source
+field ([#1464](https://github.com/OpenMaker-Dev/openmaker/issues/1464)).
+OpenMaker refuses other nonempty input types, styled values and dates
+without a readable file locale. It limits the combined defaults to
+1 MiB per record. Indexing, sorted windows and other date formats are
+inferred. FileMaker's choice of scope for interactive creation is
+unmeasured, so OpenMaker refuses New Record from a menu, toolbar,
+shortcut or single-step button with error 3 even when a script is paused.
+Duplicate Record, creation from a preview or a portal, creation in
+an explicit script transaction and import with
+auto-entry also refuse. Import without auto-entry skips the default.
+Hosted, routed and mobile writes to such tables remain unsupported.
 
 A local stored Text calculation can use a literal `Evaluate` with
 an explicit dependency list. OpenMaker compiles a concatenation of

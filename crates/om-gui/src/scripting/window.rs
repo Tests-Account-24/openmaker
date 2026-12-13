@@ -1474,6 +1474,7 @@ impl Window {
         values: FieldChanges,
         cells: Cells,
         privilege_set: Option<String>,
+        locals: Option<om_data::rules::WriteFileVariables>,
     ) -> Result<(), DataError> {
         let session = self.open_new_record(provider);
         let record_number = if session
@@ -1490,6 +1491,7 @@ impl Window {
             (values, cells),
             (privilege_set, record_number),
             RecordCreation::NewRecord,
+            locals,
         )?;
         self.adopt_new_record(provider, made)
     }
@@ -1560,6 +1562,7 @@ impl Window {
         (values, cells): (FieldChanges, Cells),
         (privilege_set, record_number): (Option<String>, Option<RecordNumber>),
         creation: RecordCreation,
+        locals: Option<om_data::rules::WriteFileVariables>,
     ) -> Result<NewRecord, DataError> {
         let revert = |provider: &mut dyn DataProvider, session: bool| {
             if session {
@@ -1584,7 +1587,7 @@ impl Window {
             single_field_step: false,
             assignments: None,
         };
-        let (record, saved) = match provider.write_record_with_creation(&write, creation) {
+        let (record, saved) = match provider.write_record_in_scope(&write, creation, locals) {
             Ok(record) => (record, !session && !provider.transaction_open()),
             Err(error) => {
                 revert(provider, session);
@@ -1914,7 +1917,7 @@ mod scroll_tests {
         window.state.record_version = Some(12);
 
         window
-            .new_record(&mut provider, FieldChanges::new(), Cells::new(), None)
+            .new_record(&mut provider, FieldChanges::new(), Cells::new(), None, None)
             .unwrap();
 
         assert!(window.state.record.is_some_and(|id| id != 1));

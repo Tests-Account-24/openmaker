@@ -546,6 +546,60 @@ calculation beginning with those bytes is not classified as a simple Get().
 Unknown selectors stay explicit. The parser does not generate UUIDs, convert
 timestamps, execute formulas, or interpret the formatted source stream.
 
+### Script locals at New Record
+
+[O, FileMaker Pro 26.1.1 on macOS, [#1455](https://github.com/OpenMaker-Dev/openmaker/issues/1455)]
+A test program built three local files with single-repetition Text and
+Date fields, replacing calculated auto-entry (`0x88`) and no validation.
+In two copies it replaced the formatted and compiled constants with
+`$mark` and `$day`, keeping both the calculation bit (`0x08`) and the
+replacement bit (`0x80`). The control kept the constants. Scripts
+recorded both values, record open state and last error
+after each step. All 54 readings returned error zero.
+
+In the first file the script created four records in order. Each pair
+below was visible at New Record, before any Set Field by Name. An
+unrelated edit and Commit did not replace the captured values.
+
+| Text and Date at creation | Later steps | Closed record |
+|---|---|---|
+| Both variables unset | Edit unrelated text | Neither cell present |
+| initial, 2/28/2024 | Change the variables to later and 12/31/2025, edit unrelated text, commit, edit again and commit | initial, 2/28/2024 |
+| later, 12/31/2025 | Assign explicit and 1/2/2026 to the fields | explicit, 1/2/2026 |
+| later, 12/31/2025 | Clear both variables before Commit | later, 12/31/2025 |
+
+The control gave the same two constants on every creation. The explicit
+field assignments still won. Each script took 20 readings.
+
+The third file gave 14 readings. A parent created a record with
+`parent` and 3/3/2003. A child with different values committed it and the
+parent's pair remained. Another child created a record with `child-create`
+and 2/2/2002. The parent committed it and that pair remained. A child with
+neither variable set created a record with neither cell. The parent's
+next creation again held its own pair. The closed file matched all four.
+
+Two more files used the same definitions. Starting on record 1, each
+script repeated these steps three times. Set Field by Name assigned a
+date as text to the current record, then the script committed it. Set
+Variable read that Date field into `$day`. New Record created the next
+record and the script committed it. The first file used
+`02/28/2024`, `12/31/2025` and `01/02/26`. The control used
+`2/28/2024`, `12/31/2025` and `1/2/2026`. Both scripts returned the
+control spellings immediately after assignment, at New Record and
+after Commit. The two traces matched at all 18 readings, with error zero.
+On disk, records 1 to 3 held the three assigned dates in control spelling.
+Record 4 kept the last date copied through `$day`, `1/2/2026`.
+
+[I] A direct script-local reference in these rules reads the creating
+script's scope once. A script that commits later supplies neither value.
+Since Pro normalized each source before the read, we infer that a Date
+default takes the day in the file's format even for other stored spellings.
+
+[U] Stored date text that differs from the file's format, other types
+and conversions, repeated variables, indexed definitions,
+sorted windows, script transactions, buttons, duplicate, import, related
+creation, interactive creation outside a script and hosted files.
+
 ## Actual Contacts requirements
 
 Contacts is base table `0x8002`. All fields below have one repetition.

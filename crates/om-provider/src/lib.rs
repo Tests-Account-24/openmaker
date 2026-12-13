@@ -4628,7 +4628,8 @@ impl DataProvider for NativeProvider {
                 single_field_step: write.single_field_step && write.table.is_none(),
                 commit_locals: locals.filter(|_| {
                     write.table.is_none()
-                        && write.record.is_some()
+                        && (write.record.is_some()
+                            || creation == om_data::RecordCreation::NewRecord)
                         && self.plans_local_record_positions()
                         && self.transaction_kind() != Some(transaction::TransactionKind::Script)
                 }),

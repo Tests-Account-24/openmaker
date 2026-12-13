@@ -1374,9 +1374,16 @@ impl Runtime {
             }) => (*file, vars),
             _ => (file, &self.level0),
         };
-        host.record_step_scope(Some((owner, locals)));
+        // A menu command or single-step button can borrow even a paused
+        // script's locals. Only New Record in the script itself was measured.
+        let scripted_creation = step.id() == 7
+            && matches!(
+                self.stack.last().map(|f| &f.kind),
+                Some(FrameKind::Script { .. })
+            );
+        host.record_step_scope(Some((owner, locals)), scripted_creation);
         let exec = self.execute(host, step);
-        host.record_step_scope(None);
+        host.record_step_scope(None, false);
         if let Some(variables) = self.globals.get(&file) {
             host.file_variables_changed(file, variables);
         }

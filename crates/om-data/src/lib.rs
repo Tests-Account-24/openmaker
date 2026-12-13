@@ -1549,7 +1549,7 @@ pub trait DataProvider: Send {
         self.write_record(write)
     }
 
-    /// Write with the local variables of the step committing the record.
+    /// Write with the local variables of the step creating or committing the record.
     /// Only a write to the script's own file may use this snapshot.
     fn write_record_in_scope(
         &mut self,

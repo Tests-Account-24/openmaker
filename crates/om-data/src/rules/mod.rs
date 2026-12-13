@@ -603,6 +603,16 @@ impl std::fmt::Debug for OtherGlobalValues {
     }
 }
 
+/// Only the defaults the creating script supplied to this row.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CreationDefaults(Arc<BTreeMap<u64, String>>);
+
+impl std::fmt::Debug for CreationDefaults {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreationDefaults").finish_non_exhaustive()
+    }
+}
+
 /// What the operation making a write knows that its formulas may read
 /// ([`CONTEXT_SELECTORS`]). A value left out refuses a write whose
 /// evaluated formula reads it; it is never answered empty in its place.
@@ -616,6 +626,9 @@ pub struct WriteContext {
     /// Local Commit Records, or an empty scope for a direct desktop edit.
     /// A missing snapshot cannot answer a script-local read.
     pub commit_locals: Option<WriteFileVariables>,
+    /// Only the values read at New Record, keyed by the destination field.
+    /// Later steps may run in another script, including the one that commits.
+    pub creation_defaults: Option<CreationDefaults>,
     /// `Get ( LayoutNumber )`.
     pub layout: WriteLayout,
     /// `Get ( CurrentPrivilegeSetName )`: the session's current set, the
@@ -2106,6 +2119,27 @@ impl PlannedField {
         self.options.validation_options & VALIDATE_ALWAYS != 0
     }
 
+    /// A bare local variable in a replacing auto-entry (auto-entry.md,
+    /// "Script locals at New Record"). We infer the same read for indexed fields.
+    fn creation_variable(&self) -> Option<&str> {
+        if self.options.field_kind != 1
+            || self.options.max_repetitions != 1
+            || !matches!(self.data_type, DataType::Text | DataType::Date)
+            || !matches!(self.options.options, 0x88 | 0x8000_0088 | 0xa000_0088)
+            || self.options.validation_options != 0
+        {
+            return None;
+        }
+        match &self.expression.as_ref()?.formula.polish {
+            Expr::Variable(name)
+                if name.len() > 1 && name.starts_with('$') && !name.starts_with("$$") =>
+            {
+                Some(name)
+            }
+            _ => None,
+        }
+    }
+
     /// A direct `$$` read by the measured Text auto-enter form (#1037).
     fn auto_entry_file_variable(&self) -> Option<&str> {
         if self.options.field_kind != 1
@@ -3242,7 +3276,9 @@ impl RecordPlan {
             // The rule evaluator otherwise sees an empty script-variable
             // map and can turn a missing input into a plausible saved value.
             if auto_calculation
-                && !(local && planned.auto_entry_file_variable().is_some())
+                && !(local
+                    && (planned.auto_entry_file_variable().is_some()
+                        || planned.creation_variable().is_some()))
                 && planned
                     .expression
                     .as_ref()
@@ -4872,6 +4908,57 @@ impl RecordPlan {
         self.fields.values().any(|f| f.history.is_some())
     }
 
+    /// Capture just the values needed by direct script-local defaults.
+    /// Unset in this frame means empty. A missing frame is not evidence
+    /// of an unset variable and is refused by check_creation_context.
+    pub fn creation_defaults(
+        &self,
+        scope: &WriteFileVariables,
+    ) -> Result<Option<CreationDefaults>, DataError> {
+        // Many fields can name one large variable. Bound the aggregate
+        // before copying its text into each destination.
+        let mut remaining = 1usize << 20;
+        let mut defaults = BTreeMap::new();
+        for (&id, field) in &self.fields {
+            let Some(name) = field.creation_variable() else {
+                continue;
+            };
+            let value = match (field.data_type, scope.0.get(name, 1)) {
+                (_, None | Some(Value::Empty(_))) => String::new(),
+                (_, Some(Value::Text(text))) if text.is_empty() => String::new(),
+                (DataType::Text, Some(Value::Text(text)))
+                    if text.is_plain() && text.as_str().len() <= remaining =>
+                {
+                    text.as_str().to_owned()
+                }
+                (DataType::Date, Some(Value::Date(date))) if !self.schema.locale_unreadable => {
+                    date.format(&self.schema.locale)
+                }
+                // A Date read from a field keeps the original spelling
+                // alongside the day. Enter the day in the file's format.
+                (DataType::Date, Some(Value::DateText(date, text)))
+                    if text.is_plain() && !self.schema.locale_unreadable =>
+                {
+                    date.format(&self.schema.locale)
+                }
+                _ => {
+                    return Err(DataError::with_code(
+                        error::UNAVAILABLE,
+                        format!(
+                            "Field {}: unsupported script-local value at New Record.",
+                            field.name
+                        ),
+                    ))
+                }
+            };
+            remaining = remaining.checked_sub(value.len()).ok_or_else(|| {
+                DataError::with_code(error::UNAVAILABLE, "Script-local defaults are too large.")
+            })?;
+            defaults.insert(id, value);
+        }
+        Ok((!defaults.is_empty()).then(|| CreationDefaults(Arc::new(defaults))))
+    }
+
     /// Reject record rules outside their measured creation contexts
     /// before a create or preview reserves record IDs or serials.
     pub fn check_creation_context(
@@ -4883,6 +4970,20 @@ impl RecordPlan {
             return Err(DataError::with_code(
                 error::UNAVAILABLE,
                 "Creating a record with a commit-time history calculation is unsupported.",
+            ));
+        }
+        if !entry.skip_auto_enter
+            && self.fields.iter().any(|(id, field)| {
+                field.creation_variable().is_some()
+                    && context
+                        .creation_defaults
+                        .as_ref()
+                        .is_none_or(|values| !values.0.contains_key(id))
+            })
+        {
+            return Err(DataError::with_code(
+                error::UNAVAILABLE,
+                "This auto-entry requires a local script's New Record step.",
             ));
         }
         let unsorted = matches!(context.record_number, Some(RecordNumber::LocalNewRecord(_)));
@@ -6343,6 +6444,24 @@ impl RecordPlan {
             let keeps = entry.keeps_calculated(changes, *id, uses_self);
             if !field.stored_calculation() && (entry.skip_auto_enter || (keeps && !combined_create))
             {
+                continue;
+            }
+            if field.creation_variable().is_some() {
+                if mode == WriteMode::Create {
+                    let text = environment
+                        .context
+                        .creation_defaults
+                        .as_ref()
+                        .and_then(|values| values.0.get(id))
+                        .ok_or_else(|| {
+                            DataError::with_code(
+                                error::UNAVAILABLE,
+                                "Missing script-local value at New Record.",
+                            )
+                        })?;
+                    assign(&mut row, &mut dirty, *id, text.clone());
+                    evaluated.insert(*id);
+                }
                 continue;
             }
             if field.options.max_repetitions > 1 {
@@ -10831,6 +10950,7 @@ mod tests {
             sequence: WriteSequence::Unmeasured,
             assignments: None,
             commit_locals: None,
+            creation_defaults: None,
             file_variables: None,
             other_globals: None,
         };
