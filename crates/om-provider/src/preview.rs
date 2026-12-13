@@ -763,6 +763,7 @@ impl NativeProvider {
         }
         let window = |provider: &mut Self| {
             let origin = Origin {
+                commit_locals: None,
                 layout: operation.layout,
                 set: operation.set.clone(),
                 record_number: operation.record_number,
@@ -954,6 +955,7 @@ impl NativeProvider {
         // Again, a preview's own context, serial numbers, clock and UUID
         // (refused when it is not this record's, or is held already).
         let origin = Origin {
+            commit_locals: None,
             layout,
             set,
             record_number: write.record_number,
