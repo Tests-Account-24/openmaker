@@ -1539,6 +1539,21 @@ impl crate::report::ReportContent for Measure<'_, '_> {
     }
 }
 
+/// Only the current layout's controls can answer a panel query. Object
+/// identifiers can repeat on another layout in the same window.
+pub(crate) fn front_panels(
+    panels: &BTreeMap<(u64, u64), u64>,
+    layout: Option<u32>,
+) -> BTreeMap<u64, u64> {
+    let Some(id) = layout.map(u64::from) else {
+        return BTreeMap::new();
+    };
+    panels
+        .range((id, 0)..=(id, u64::MAX))
+        .map(|((_, control), panel)| (*control, *panel))
+        .collect()
+}
+
 /// What the window tells `Get`: the file, account, layout, mode and found
 /// set.
 pub(crate) fn session_info(

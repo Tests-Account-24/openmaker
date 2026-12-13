@@ -9,6 +9,7 @@
 //! Script selectors (`ScriptParameter`, `LastError`, ...) belong to the
 //! script runtime and `CalculationRepetitionNumber` to the evaluator.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -234,6 +235,8 @@ pub struct SessionInfo {
     /// The current layout: name, 1-based number in the layout list, and
     /// its table occurrence's name.
     pub layout_name: String,
+    /// Front panel by control for the current layout in this window.
+    pub front_panels: BTreeMap<u64, u64>,
     pub layout_number: Option<u64>,
     pub layout_table_name: String,
     pub layout_count: Option<u64>,
@@ -506,6 +509,7 @@ impl SessionInfo {
             window_mode,
             window,
             layout_name,
+            front_panels,
             layout_number,
             layout_table_name,
             layout_count,
@@ -571,6 +575,7 @@ impl SessionInfo {
             && *window_mode == other.window_mode
             && *window == other.window
             && *layout_name == other.layout_name
+            && *front_panels == other.front_panels
             && *layout_number == other.layout_number
             && *layout_table_name == other.layout_table_name
             && *layout_count == other.layout_count

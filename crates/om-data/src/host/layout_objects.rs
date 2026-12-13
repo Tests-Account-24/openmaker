@@ -89,6 +89,10 @@ pub trait ObjectState {
     /// `repetition` (1-based) of portal row `row` (1-based); empty without a
     /// record.
     fn content(&mut self, object: &LayoutObject, repetition: u32, row: u32) -> String;
+    /// The panel selected by the window, when known.
+    fn selected_panel(&self, _control: u64) -> Option<u64> {
+        None
+    }
     /// Whether "Hide object when" holds for the current record.
     fn hidden(&mut self, object: &LayoutObject) -> bool;
 }
@@ -751,7 +755,13 @@ pub fn layout_object_attribute(
                 && object
                     .parent
                     .and_then(|p| layout.objects.get(p))
-                    .is_some_and(|control| front_panel(control) == Some(object.id));
+                    .is_some_and(|control| {
+                        state
+                            .selected_panel(control.id)
+                            .filter(|id| control.children.contains(id))
+                            .or_else(|| front_panel(control))
+                            == Some(object.id)
+                    });
             return flag(front);
         }
         "isobjecthidden" => return flag(state.hidden(object)),
@@ -913,7 +923,11 @@ pub fn answer(
         focus,
         body_shown: !list || session.found_count.unwrap_or(0) > 0,
     };
-    let mut state = HostState { host, context };
+    let mut state = HostState {
+        host,
+        context,
+        session,
+    };
     layout_object_attribute(
         &window, schema, &name, &attribute, repetition, row, &mut state,
     )
@@ -923,9 +937,14 @@ pub fn answer(
 struct HostState<'h, 'c> {
     host: &'h mut dyn CalcHost,
     context: &'c Context,
+    session: &'c SessionInfo,
 }
 
 impl ObjectState for HostState<'_, '_> {
+    fn selected_panel(&self, control: u64) -> Option<u64> {
+        self.session.front_panels.get(&control).copied()
+    }
+
     fn content(&mut self, object: &LayoutObject, repetition: u32, row: u32) -> String {
         let (Some(occurrence), Some(record)) = (self.context.occurrence, self.context.record)
         else {

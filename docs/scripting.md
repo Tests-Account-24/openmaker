@@ -674,8 +674,12 @@ The way OpenMaker obtains the related rows is inferred.
 - The window evaluates the key's repetitions in order on private copies
   of both variable scopes. Each repetition sees the previous one's
   assignments. The caller keeps its own values. The window requests a
-  pending layout before answering a panel test. It does not reuse a
-  related set computed under another date, layout or script.
+  pending layout before answering a panel test. The panel selectors
+  read the window's selection for that control on the current layout.
+  Without one they use the layout's saved current panel, then the
+  default or first panel. A change of selection expires cached session
+  results. This behavior after a tab switch is inferred. The lookup
+  does not reuse a related set computed under another date or script.
 - This applies to one equality relationship in the same file. One source
   field is a global Date calculation with 2 to 255 repetitions in its own
   occurrence. It must use a variable. OpenMaker accepts a limited set of

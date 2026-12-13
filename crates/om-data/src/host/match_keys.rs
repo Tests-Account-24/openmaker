@@ -456,6 +456,15 @@ impl CalcSource for WindowRows<'_> {
         self.source.prefetch(table, &ids)?;
         Ok(ids)
     }
+    fn interrupted(&self) -> bool {
+        self.source.interrupted()
+    }
+    fn need_layout(&self, layout: u32) {
+        self.source.need_layout(layout)
+    }
+    fn need_occurrence(&self, occurrence: u64) {
+        self.source.need_occurrence(occurrence)
+    }
     fn source_match_values(
         &self,
         _schema: &CalcSchema,

@@ -541,10 +541,45 @@ fn a_local_aggregate_reads_a_repeating_global_date_key_in_its_window() {
     use om_data::host::{FileCalc, FileHost};
 
     let mut schema = make_schema(ValueType::Date, 1, "Input");
+    // The saved tab is the first one. Showing the second advances the
+    // start date, even with the same globals and record.
+    use om_layout::{Layout, LayoutObject, ObjectStore};
+    let mut layout = om_data::host::LayoutEntry::new(1, "Calendar", Some(FROM));
+    layout.layout = Some(Arc::new(Layout {
+        id: 1,
+        objects: ObjectStore {
+            root: vec![1],
+            objects: vec![
+                LayoutObject {
+                    id: 1,
+                    object_type: 11,
+                    children: vec![2, 3],
+                    ..Default::default()
+                },
+                LayoutObject {
+                    id: 2,
+                    object_type: 12,
+                    parent: Some(1),
+                    ..Default::default()
+                },
+                LayoutObject {
+                    id: 3,
+                    object_type: 12,
+                    parent: Some(1),
+                    name: Some("Later".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        },
+        ..Default::default()
+    }));
+    schema.add_layout_entry(layout);
     let key = compile(
         &schema,
         r#"GetAsDate ( Evaluate ( Quote ( Let ( [
-        $day = If ( Get ( CalculationRepetitionNumber ) = 1 ; $$start ; $day + 1 )
+        $day = If ( Get ( CalculationRepetitionNumber ) = 1 ;
+          $$start + GetLayoutObjectAttribute ( "Later" ; "isFrontTabPanel" ) ; $day + 1 )
     ] ; $day ) ) ) )"#,
     );
     schema.add_field(
@@ -574,9 +609,17 @@ fn a_local_aggregate_reads_a_repeating_global_date_key_in_its_window() {
     );
     let query = compile(&schema, "List ( Child::Label )");
     let context = Context::record(FROM, 1);
-    let session = SessionInfo::default();
+    let mut session = SessionInfo {
+        layout_name: "Calendar".into(),
+        ..Default::default()
+    };
     let (mut locals, mut globals) = (Variables::new(), Variables::new());
-    for (day, expected) in [(today(), "First\rSecond"), (next, "Second")] {
+    for (day, panel, expected) in [
+        (today(), 2, "First\rSecond"),
+        (today(), 3, "Second"),
+        (next, 2, "Second"),
+    ] {
+        session.front_panels.insert(1, panel);
         globals.set("$$start", 1, Value::Date(day));
         let mut host = FileHost::new(
             FileCalc::new(&schema, &rows, today()),

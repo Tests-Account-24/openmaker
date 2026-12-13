@@ -2896,6 +2896,7 @@ impl<'a> WorkerHost<'a> {
                 info
             }),
             layout_name: layout.map(|(_, l)| l.name.clone()).unwrap_or_default(),
+            front_panels: crate::calc::front_panels(&state.panels, state.layout),
             layout_number: layout.map(|(i, _)| if layout_shown { i as u64 + 1 } else { 0 }),
             layout_count: Some(layouts.len() as u64),
             layout_access_here,
@@ -3780,6 +3781,7 @@ impl CalcHost for WorkerHost<'_> {
             && !is_begun(record)
             && self.s.file.transaction.is_none()
             && self.s.file.window.state.drafts.is_empty()
+            && self.s.file.window.cells().is_empty()
             && self.s.file.window.state.uncommitted.is_empty()
         {
             if let Some(key) = self.schema().and_then(|schema| {
@@ -3787,7 +3789,14 @@ impl CalcHost for WorkerHost<'_> {
             }) {
                 let info = self.session_info();
                 let vars = variables
-                    .or_else(|| self.lent.as_ref().map(|(l, g)| (l, g)))
+                    // As in variables(), only report calculations use
+                    // the script's lent scopes outside the evaluator.
+                    .or_else(|| {
+                        self.lent
+                            .as_ref()
+                            .filter(|_| self.report_record.is_some())
+                            .map(|(l, g)| (l, g))
+                    })
                     .unwrap_or((&self.s.file.variables, &self.s.file.variables));
                 return self
                     .file(|file| key.records(file, record, &info, vars))
