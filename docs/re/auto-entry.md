@@ -1306,6 +1306,26 @@ applied the constant. After close, all five files held the constant at
 [O, five local trials](https://github.com/OpenMaker-Dev/openmaker/issues/1314#issuecomment-7659379724).
 [U] Duplication with global calculations, serials or hosted files.
 
+**Global Number constant** [O, local AppleScript trial and closed-file
+readback for [#987](https://github.com/OpenMaker-Dev/openmaker/issues/987)].
+FileMaker Pro 26.1.1 on macOS opened a disposable copy with one record.
+The global Number had one repetition, options `0x00010004`, no validation
+and a one-digit positive integer in member `0d`. Each read below used
+the cell as text and compared it with the empty string, 73 or the
+decoded constant.
+
+| AppleScript operation | Observed value |
+|---|---|
+| Clear the field on record 1 | Empty on record 1 |
+| Create a record at the end of the table | Constant on record 2 |
+| Set the field to 73 on record 1 | 73 on record 2 |
+| Create another record at the end | Constant on records 3 and 1 |
+
+After close, none of the three records contained a cell for the global.
+[I] Local New Record replaces any previous Number with the constant.
+[U] Other numeric forms, sorted windows, Duplicate Record, portal
+creation, Revert Record, the value after reopening and hosted behavior.
+
 ### A global calculation discarding an Evaluate result
 
 FileMaker Pro 26.1.1 tested a local global Text field with the rule

@@ -902,6 +902,16 @@ remain unsupported for global auto-entry. See the native
 observations in [auto-entry.md](re/auto-entry.md#auto-entry-into-global-storage)
 and [#987](https://github.com/OpenMaker-Dev/openmaker/issues/987).
 
+On the local desktop, New Record also resets a global Number to its
+constant, even when the global holds a value. This requires one
+repetition, option word `0x00010004`, no validation and a constant
+that passes the file's Numeric Only check. OpenMaker keeps the value
+in the session and writes no record cell for it. FileMaker Pro was
+measured with a one-digit positive integer. Other numeric values and
+sorted windows are inferred. Duplicate Record and portal creation refuse
+this default even when the global is empty. Hosted files, routed writes
+and OpenMaker Go still refuse writes to tables with this rule.
+
 A local single-repetition global Text field with option word
 `0x00010080` and no validation stays writable. The replacement bit and
 any retained calculation are inactive. New Record keeps the current

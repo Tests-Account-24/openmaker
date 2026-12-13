@@ -4131,6 +4131,79 @@ fn a_local_global_evaluate_rule_refuses_evaluation_before_changing_fields_or_row
 }
 
 #[test]
+fn a_local_new_record_resets_a_global_number_without_storing_a_cell() {
+    use om_data::calc::Value;
+    use om_data::host::CalcNeed;
+    use om_hbam::slot::uint_segment;
+
+    const SETTING: u64 = 40;
+    let folder = Folder::new("global-number");
+    let make = |name, constant| {
+        folder.file(name, PASSWORD, |root| {
+            fixture::add_field(root, TABLE, SETTING, "Setting", 1, 2, 0, 0x1_0004, 0);
+            root.put(
+                &[
+                    &uint_segment(TABLE),
+                    &[3],
+                    &[5],
+                    &uint_segment(SETTING),
+                    &[0x0d],
+                ],
+                om_scripts::text_node(&[], constant),
+            );
+        })
+    };
+    let path = make(FILE, "5");
+    let mut provider = opened(&path);
+    let setting = |provider: &mut NativeProvider| {
+        let data = provider
+            .calc_data(&[CalcNeed::Globals { table: TABLE }])
+            .unwrap();
+        match data.globals[&TABLE].get(SETTING, 1) {
+            Some(Value::Number(n) | Value::NumberText(n, _)) => n.to_i64(),
+            _ => None,
+        }
+    };
+    let new = om_data::ScriptWrite {
+        layout: fixture::LAYOUT as u32,
+        ..Default::default()
+    };
+    let before = provider.records(new.layout, 0, 0).unwrap().total;
+    provider.set_global(TABLE, SETTING, 1, "").unwrap();
+    // A creation other than New Record still refuses an empty global.
+    let error = provider.write_record(&new).unwrap_err();
+    assert_eq!(error.code, Some(3));
+    assert!(error.message.contains("global Number constant"));
+    let mut created = Vec::new();
+    for _ in 0..2 {
+        provider.begin_record_commit().unwrap();
+        let record = provider
+            .write_record_with_creation(&new, om_data::RecordCreation::NewRecord)
+            .unwrap();
+        assert_eq!(setting(&mut provider), Some(5));
+        provider.commit_record_session(false).unwrap();
+        created.push(record.id as u64);
+        provider.set_global(TABLE, SETTING, 1, "73").unwrap();
+        assert_eq!(setting(&mut provider), Some(73));
+    }
+    provider.close();
+    let saved = om_hbam::HbamFile::open(&path).unwrap();
+    assert_eq!(saved.records(TABLE).unwrap().len(), before as usize + 2);
+    for id in created {
+        assert!(saved.cell(TABLE, id, SETTING).unwrap().is_none());
+    }
+
+    // Never turn an unreadable default into a different value by
+    // extracting the digits as an ordinary Number field would.
+    let mut invalid = opened(&make("Invalid.fmp12", "5x"));
+    let error = invalid
+        .write_record_with_creation(&new, om_data::RecordCreation::NewRecord)
+        .unwrap_err();
+    assert!(error.message.contains("unsupported global Number constant"));
+    invalid.close();
+}
+
+#[test]
 fn new_record_auto_enters_the_session_globals() {
     use fixture::{LAYOUT, NAME, OCCURRENCE};
     use om_data::calc::Value;
