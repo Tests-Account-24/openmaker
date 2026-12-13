@@ -1319,6 +1319,12 @@ cannot read the new editor's text until it is available. If the field is
 [offscreen](https://github.com/OpenMaker-Dev/openmaker/issues/1515), the
 first redraw can drop the request while the old editor still has focus.
 
+When a script leaves the portal, a [queued script](https://github.com/OpenMaker-Dev/openmaker/issues/1522)
+and layout calculations see row 0 before the next redraw. The old
+editor still supplies its field and row to its exit trigger. This
+timing is inferred from the [Commit Records and Revert observations](re/script-runtime.md#1324-portal-rows-s35-portals).
+After the redraw the editor with focus determines the active row.
+
 Entering a field outside the portal supersedes the row. An
 [exit trigger](https://github.com/OpenMaker-Dev/openmaker/issues/1516)
 can put the old row back in the window's state, where a later script
@@ -1420,8 +1426,7 @@ row. OpenMaker runs the entered field's OnObjectExit. That trigger
 behavior, other initial rows, hosted files and Revert with a dialog
 are inferred. An unchanged record keeps focus on a field outside a
 portal or a portal object with no active row. FileMaker's behavior in
-those cases is unmeasured. A [later script](https://github.com/OpenMaker-Dev/openmaker/issues/1508)
-can still start on a row the previous script left before its last move.
+those cases is unmeasured. See [portal focus between desktop scripts](#portal-focus-between-desktop-scripts).
 
 Limits:
 
