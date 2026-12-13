@@ -4415,7 +4415,13 @@ impl ScriptHost for WorkerHost<'_> {
             // Go to Record past the last record is silent.
             return AlertChoice::Continue;
         }
-        let detail = take_failure().unwrap_or_default();
+        let detail = take_failure();
+        if alert.step == 167 && alert.code == ErrorCode(116) && detail.is_none() {
+            // Refresh Object leaves a missing target in Get ( LastError )
+            // without interrupting the script (script-runtime.md 4.4).
+            return AlertChoice::Continue;
+        }
+        let detail = detail.unwrap_or_default();
         if alert.script.is_empty()
             && matches!(alert.step, 28 | 126 | 127)
             && alert.code == ErrorCode(code::NO_MATCH)

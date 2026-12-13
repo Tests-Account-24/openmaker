@@ -642,6 +642,41 @@ transaction-skipped steps leave it; a new top-level script starts with 0
 - Server, WebDirect and Data API runtimes never show dialogs and behave as
   if capture were on ((doc) `set-error-capture.html`, `running-scripts-on-server.html`).
 
+#### Refresh Object on the desktop
+
+[O] FileMaker Pro 26.1.1 on macOS, four batches of four scripts on
+disposable local copies in Browse. AppleScript ran each script and
+read a global that the step immediately after Refresh Object (167) set
+to `Get ( LastError )` and the trial identifier. All 16 identifiers
+matched. No script needed an answer to an alert.
+
+| Object name calculation | Error |
+| --- | --- |
+| Empty string | 116 |
+| `GetValue ( "one" ; 2 )`, repetition 1 | 116 |
+| Name absent from the layout | 116 |
+| No name calculation stored | 116 |
+| Name of the active field object | 0 |
+| Same name with ASCII letter case reversed | 0 |
+
+The first two batches used the first four cases. One ran with Set Error
+Capture On, the other with no capture step. On a second layout, the
+other two batches used Go to Object to enter a named field before each
+refresh. The layout's entry trigger was replaced with a successful exit
+on the disposable copy. The first of these batches used rows 1, 2, 3 and
+5 with no capture step. The second used rows 4, 2, 3 and 6 with capture
+explicitly Off. Go to Object returned 0 each time.
+`Get ( ActiveLayoutObjectName )` matched the field's exact name before
+and after all eight refreshes. The only case-reversed name tested was
+that of the focused field.
+
+[I] Refresh Object leaves a missing target for the script to handle
+through error 116, even when a field has focus. Matching ASCII letters
+without regard to case on other objects is inferred.
+[U] Non-ASCII case differences, duplicate names,
+other modes, buttons and Refresh Portal. These trials did not measure
+which cached values a successful refresh invalidates.
+
 ### 4.5 MapError (0xa6ec20)
 
 Maps internal engine codes to documented ones before storing (obs, decoded
@@ -2474,9 +2509,10 @@ Errors
   unless error capture is on (never-suppressed codes always reach it) with
   `confirm` set for `SharedErrorsThatCauseConfirmAlert`. Cancel halts when
   Allow User Abort is On; error 4 halts after the alert when Allow User
-  Abort is On. Which errors FileMaker Pro reports silently (for example 101
-  from Go to Record [Next] at the last record) and the alert texts are the
-  host's choice (U1, unconfirmed); the desktop host stays silent on 101.
+  Abort is On. The desktop host stays silent on 101 from Go to Record
+  [Next] at the last record (unconfirmed) and on 116 when
+  [Refresh Object](#refresh-object-on-the-desktop) finds no matching
+  name. Other silent errors and the alert texts remain unconfirmed (U1).
 - Server-type clients (Server, Custom Web, WebDirect) never alert and
   error capture changes nothing for them; codes below 3000 and 5000-5499 go
   to `ScriptHost::log_error` whether capture is on or off (run 13.2). An
@@ -3529,7 +3565,8 @@ Errors and dialogs (4.4, U1)
 - Error alerts: the message is `script: step line (step name): error
   text`; a confirm code (4.4's list) has Cancel (only while Allow User
   Abort is On) and Continue, others OK, which continues. Esc cancels when
-  Cancel is offered. Go to Record past the last record (101) is silent.
+  Cancel is offered. Go to Record past the last record (101) and
+  Refresh Object with no matching object (116) are silent.
   FileMaker Pro's alert for a step the user cancelled (error 1) is "<step
   name> has been canceled.  Do you wish to continue with this script?"
   with Cancel and Continue (obs, below); its other alert texts are not

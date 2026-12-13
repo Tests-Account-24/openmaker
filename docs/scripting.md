@@ -1206,11 +1206,18 @@ FileMaker acceptance has not been measured for this slice.
 
 ## Desktop targeted refresh (C38)
 
-Refresh Object (167) resolves the exact object name on the current layout using
-Go to Object's lookup order. It expires that object's contents, conditional
-formatting, hide condition, and other calculated display attributes. A target
-inside a portal is invalidated in every displayed row, rather than only the
-active row. Container targets include their decoded descendant objects.
+In Browse Form or List view, Refresh Object (167) looks for an exact
+object name on the current layout, then tries again ignoring ASCII letter
+case. An empty or omitted name and a name with no match return 116 in
+`Get ( LastError )`. The script continues without an alert, even with
+error capture off. Focus stays where it was.
+The step never falls back to the active object. A failure to load the
+layout or refresh data still follows the usual error alert rules.
+
+A match expires the object's contents, conditional formatting, hide
+condition and other calculated display attributes. A target inside a portal
+is invalidated in every displayed row. Container targets include their
+decoded descendant objects.
 
 The runtime retains the stored repetition expression: an explicit 1 selects
 repetition 1, while zero or an absent expression selects all repetitions. The
@@ -1239,14 +1246,22 @@ refresh clears their unknown row position instead of using an obsolete index.
 Limits are explicit: targeted refresh uses Browse Form/List layout painting.
 Table view and non-Browse screens report unsupported because their column,
 request or authoring displays do not use the layout object evaluation path.
-External/unknown object contents, undecodable target calculations, and
-multi-repetition grids (the renderer currently displays one
-FieldSpec repetition per object) report unsupported. Separate objects displaying
-individual repetitions are supported. A missing named/active object returns 116;
-an empty Refresh Object name returns 5, without changing focus. A repetition past
-the field definition returns 102. Native FileMaker acceptance is unmeasured;
-verification uses synthetic fixtures only. These changes do not establish full
-C38/native UI parity.
+External or unknown object contents, undecodable target calculations and
+fields showing several repetitions down a column report unsupported.
+The check misses horizontal rows because their repetition counts are
+negative (layout-model.md 5.4).
+Separate objects displaying individual repetitions are supported.
+Refresh Portal still requires an exact name when supplied and returns
+116 for a missing named or active object.
+A repetition past the field definition returns 102.
+
+[FileMaker Pro trials](re/script-runtime.md#refresh-object-on-the-desktop)
+covered Refresh Object errors, focus and an ASCII case variant in local
+Browse scripts. Preferring an exact match and otherwise the first match in
+layout order is OpenMaker's choice. Other scripts and buttons, hosted files,
+non-ASCII case differences, cache invalidation and Refresh Portal remain
+unverified against FileMaker Pro. OpenMaker Go shares the scripting code.
+These cases have not been checked against FileMaker Go.
 
 References: [Refresh Object](https://help.claris.com/en/pro-help/content/refresh-object.html)
 and [Refresh Portal](https://help.claris.com/en/pro-help/content/refresh-portal.html).
