@@ -1676,8 +1676,35 @@ impl WorkerHost<'_> {
         related: u64,
         field: u64,
     ) -> Option<u64> {
+        use om_data::runtime::TriggerEvent;
+
+        let (index, draft) = self.aggregate_draft(occurrence, record, related, field, None)?;
+        let value = draft.cells.get(&field)?;
+        let row = BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)?;
+        if draft.typed.contains(&field) && draft.saved.get(&field) != Some(value) {
+            // OnObjectSave reads the new value before its stage completes.
+            let saving = (self.s.file.window.id(), TriggerEvent::ObjectSave.id());
+            if !self.s.firing.values().any(|f| *f == saving)
+                || self.calculation_row(occurrence, record) != Some((related, Some(row)))
+            {
+                return None;
+            }
+        }
+        Some(row)
+    }
+
+    /// The first new match or the pending edit of a particular saved
+    /// match. Both use the same local Number and relationship checks.
+    pub(super) fn aggregate_draft(
+        &self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+        child: Option<u64>,
+    ) -> Option<(usize, &RelatedDraft)> {
         use om_data::calc::ValueType;
-        use om_data::runtime::{Mode, TriggerEvent};
+        use om_data::runtime::Mode;
 
         let file = &self.s.file;
         let state = &file.window.state;
@@ -1696,8 +1723,8 @@ impl WorkerHost<'_> {
             .related
             .iter()
             .enumerate()
-            .find(|(_, d)| d.occurrence == related && d.record.is_none() && !d.deleted)?;
-        let value = draft.cells.get(&field)?;
+            .find(|(_, d)| d.occurrence == related && d.record == child && !d.deleted)?;
+        draft.cells.get(&field)?;
         let schema = self.schema()?;
         let parent = schema.table_of(occurrence)?.id;
         let amount = schema.field(related, field)?;
@@ -1714,17 +1741,7 @@ impl WorkerHost<'_> {
             return None;
         }
         self.check_draft_key(occurrence, record, draft)?;
-        let row = BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)?;
-        if draft.typed.contains(&field) && draft.saved.get(&field) != Some(value) {
-            // OnObjectSave reads the new value before its stage completes.
-            let saving = (file.window.id(), TriggerEvent::ObjectSave.id());
-            if !self.s.firing.values().any(|f| *f == saving)
-                || self.calculation_row(occurrence, record) != Some((related, Some(row)))
-            {
-                return None;
-            }
-        }
-        Some(row)
+        Some((index, draft))
     }
 
     /// Confirm the draft still belongs to this saved parent through a
@@ -1764,6 +1781,11 @@ impl WorkerHost<'_> {
         };
         if key.as_str().is_empty() || key.as_str().contains(VALUE_SEPARATORS) {
             return None;
+        }
+        // The provider already matched this saved row. A pending key
+        // edit could have changed its membership in the set.
+        if draft.record.is_some() {
+            return (!draft.cells.contains_key(&target.id)).then_some(());
         }
         // Set Field copies the key immediately. Typing in the creation
         // row leaves it to match_begun_records unless the user supplied it.

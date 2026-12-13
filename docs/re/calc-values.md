@@ -894,6 +894,9 @@ related records and a relationship with none:
   also followed the active line. `GetNthRecord(Rel::f;n)` reads record n.
   Outside 1..count it gives error 14. `Rel::f[2]` of a non-repeating
   field is error 14.
+- In the [saved-row trials](script-runtime.md#aggregates-while-editing-a-saved-portal-row)
+  List saw a pending Number edit while Count, Sum, Average, Min and Max
+  read the saved amounts.
 - Before commit, a new related row can supply Count and Sum when the
   saved set is empty. List also includes a second unsaved row in the
   [portal trials](script-runtime.md#aggregates-before-the-first-related-commit).

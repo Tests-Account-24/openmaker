@@ -1347,12 +1347,28 @@ unindexed fields, Set Field by Name and sorted or filtered portals
 are inferred.
 
 After [typing in the same new field](https://github.com/OpenMaker-Dev/openmaker/issues/1535),
-a Set Field assignment can still be missing from the total. For an
-[edit to a saved row](https://github.com/OpenMaker-Dev/openmaker/issues/1534),
-Sum can include the edit before FileMaker does. [List](https://github.com/OpenMaker-Dev/openmaker/issues/1529)
+a Set Field assignment can still be missing from the total. [List](https://github.com/OpenMaker-Dev/openmaker/issues/1529)
 still omits a second draft. A [direct read](https://github.com/OpenMaker-Dev/openmaker/issues/1530)
 without a portal row can still miss the new value. [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1533)
 refuses creation with error 3.
+
+## Aggregates on a saved related row
+
+Under the same local relationship and field conditions, the single-argument
+forms of Count, Sum, Average, Min and Max use a related Number's saved value
+until commit, even when an [edit](https://github.com/OpenMaker-Dev/openmaker/issues/1534)
+clears that amount. Direct references and List see the change immediately.
+If a field save script copies Sum into a stored field before commit,
+that field can keep the previous total even after the edit is saved.
+See the [saved-row readings](re/script-runtime.md#aggregates-while-editing-a-saved-portal-row).
+
+The child key must be untouched. With [Number keys or child creation off](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
+totals can still include the edit. Exact trigger timing with keyboard
+input, multiple edits in one commit and unindexed amounts are inferred.
+StDev, StDevP, Variance, VarianceP and a Sum with a second argument
+still see the edit. [Last](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
+can return the last nonempty value in the set when FileMaker reads
+the selected row.
 
 ## Portal focus between desktop scripts
 

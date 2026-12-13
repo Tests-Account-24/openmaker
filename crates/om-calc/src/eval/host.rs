@@ -328,6 +328,19 @@ pub trait CalcHost {
         self.related_records(occurrence, record, related)
     }
 
+    /// A saved Number for Count, Sum, Average, Min or Max over a related
+    /// field (script-runtime.md 13.24). A window can have a newer draft
+    /// that a direct reference or List already sees. Return `None` to
+    /// read the field normally, including on a newly created row.
+    fn saved_aggregate_value(
+        &self,
+        _context: &Context,
+        _field: FieldId,
+        _record: u64,
+    ) -> Option<Result<Value, CalcError>> {
+        None
+    }
+
     /// The related record a direct reference `Related::Field` reads from
     /// record `record` of `occurrence`: the first related record
     /// ([`Self::related_record`] 0). A window can select the active

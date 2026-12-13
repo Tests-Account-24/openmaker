@@ -244,6 +244,15 @@ impl CalcHost for ScriptCalc<'_> {
         )
     }
 
+    fn saved_aggregate_value(
+        &self,
+        context: &om_calc::eval::Context,
+        field: FieldId,
+        record: u64,
+    ) -> Option<Result<Value, CalcError>> {
+        self.host.saved_aggregate_value(context, field, record)
+    }
+
     fn related_record(
         &self,
         occurrence: u64,
