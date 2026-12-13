@@ -21,6 +21,8 @@ use crate::store::{ReadOnlyCause, SaveFault};
 
 #[path = "commit_oracle.rs"]
 mod commit_oracle;
+#[path = "field_work_oracle.rs"]
+mod field_work_oracle;
 
 /// A fixed clock, a counter for a random source and a virtual stopwatch,
 /// the same for every engine made with it.
