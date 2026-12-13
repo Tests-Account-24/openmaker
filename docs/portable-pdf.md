@@ -164,7 +164,8 @@ variables listed above, mixed rich text other than runs that differ only in colo
 unsupported character faces in the runs described below, italic text in a
 family other than Arial or Helvetica,
 colors outside 0-1, unsupported glyphs/shaping, text overflow in anything but a
-field that does not slide ([field text](#field-text)), and object/page overflow. Ordinary
+field that does not slide ([field text](#field-text)), and objects crossing
+part boundaries except for [fixed body labels](#fixed-body-labels). Ordinary
 flat character and paragraph styles, including uniform paragraph leading, can
 be used. A text object's or button's character runs that differ in nothing but
 their color print each in its own: a run's color, else the object's text color,
@@ -301,6 +302,22 @@ the equal-sides rule. Other layout objects keep their existing border rules.
 On a page with a footer, OpenMaker stops the body fill at the footer and
 uses the body's fill even if a summary part ends the page. Both choices are inferred, since Pro was measured only on pages
 that end with a body.
+
+### Fixed body labels
+
+On a layout with just a body, Preview, PDF and Print keep the saved
+frame of a fixed, top-level Text label and clip it at the body bottom.
+OpenMaker accepts a lower edge up to two points past the body bottom
+rounded to the nearest point. The label must be upright, without a hide
+condition, conditional formatting, merge fields or variables. Supported
+layout symbols such as the current date can print there. A label must
+still fit if sliding shortens the body.
+
+This limit follows [two labels in FileMaker Pro's saved PDFs](re/layout-model.md#43-parts).
+Pro cut ink at the edge and omitted text in lower positions. OpenMaker
+refuses a larger crossing because the omission rule is unknown. Applying
+the limit to other body heights, multiple records, Preview and Print
+is inferred.
 
 ## Field borders and fill
 

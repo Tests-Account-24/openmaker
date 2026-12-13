@@ -460,6 +460,31 @@ On these pages the last part is always a body. When a summary part or a
 footer ends the page, it is [U] whether that area takes the body's fill or
 the last part's, and where it stops above a footer.
 
+**Labels at the bottom of a body.** [O] FileMaker Pro 26.1.1 on macOS
+saved one page for one record on each disposable copy of a layout whose
+only part was a 731.9296875 pt body. The top margin was 18 pt. Two fixed
+Text objects were moved separately, a 17 pt high current-date symbol
+and an 18 pt high literal label. The table gives the saved frame bottom
+in layout points and the ink extent in page points from the top, measured
+at four pixels per point. A dash means the case was not tried.
+
+| Frame bottom | Date | Literal |
+|---|---|---|
+| 731.9296875 | 741.5 to 748.25 | - |
+| 732 | 741.5 to 748.25 | 735.25 to 749.75 |
+| 732.125 | 741.75 to 748.5 | - |
+| 732.5 | 742 to 748.75 | - |
+| 733 | 742.5 to 749.25 | 736.25 to 750 |
+| 734 | 743.5 to 750 | 737.25 to 750 |
+| 735, 736, 737, 744, 748 | omitted | - |
+| 740 | - | omitted |
+
+Through 734 the whole string was extractable, even where the ink was
+cut. The omitted labels had no text draw in the PDF. [I] A small
+overhang leaves the text at its saved position with the body as a clip.
+[U] The exact omission rule, other part heights, adjacent rows and
+sliding parts. See [#1348](https://github.com/OpenMaker-Dev/openmaker/issues/1348).
+
 **Part borders.** [O] The starter lists' header and sub-summary parts
 store 0.25-point borders on all four sides, with a solid style (5) on the top
 and bottom and no style on the left and right. The Details body stores the
