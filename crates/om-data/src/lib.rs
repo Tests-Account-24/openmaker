@@ -2013,6 +2013,12 @@ pub trait DataProvider: Send {
         Ok(false)
     }
 
+    /// Whether the file's saved menu set default is known to be standard
+    /// (script-steps.md 4.1). A missing catalog cannot establish that.
+    fn standard_menu_default(&mut self) -> Result<bool, DataError> {
+        Ok(false)
+    }
+
     /// The open file's schema for calculations (fields, relationships,
     /// custom functions), `None` when this provider cannot describe it.
     fn calc_schema(&mut self) -> Result<Option<std::sync::Arc<host::CalcSchema>>, DataError> {

@@ -81,6 +81,22 @@ pub(crate) fn bar_flag(state: &mut super::WindowState, bar: Bar) -> Option<&mut 
     }
 }
 
+/// The desktop already presents standard menus. Do not treat a custom
+/// default, a failed lookup or a request to override the default as that
+/// same operation (script-steps.md 4.1).
+pub(crate) fn standard_menu_install(
+    menu_set: u64,
+    file_default: bool,
+    standard_default: impl FnOnce() -> bool,
+) -> bool {
+    !file_default
+        && match menu_set {
+            1 => true,
+            0 => standard_default(),
+            _ => false,
+        }
+}
+
 /// Trigger action tokens the UI hands out carry this bit; the worker's own
 /// tokens do not.
 pub(crate) const UI_TOKEN: u64 = 1 << 63;
@@ -6437,6 +6453,16 @@ impl Network for WorkerHost<'_> {
 impl Accounts for WorkerHost<'_> {}
 
 impl Platform for WorkerHost<'_> {
+    fn install_menu_set(&mut self, menu_set: Option<u64>, file_default: bool) -> HostResult {
+        if standard_menu_install(menu_set.unwrap_or(1), file_default, || {
+            self.p().standard_menu_default().unwrap_or(false)
+        }) {
+            Ok(())
+        } else {
+            Err(HostError::Unsupported)
+        }
+    }
+
     fn beep(&mut self) -> HostResult {
         self.send(ScriptEvent::Beep);
         Ok(())

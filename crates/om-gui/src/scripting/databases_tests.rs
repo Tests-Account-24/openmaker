@@ -413,6 +413,9 @@ impl DataProvider for Provider {
     fn calc_schema(&mut self) -> Result<Option<Arc<CalcSchema>>, DataError> {
         Ok(Some(self.schema()))
     }
+    fn standard_menu_default(&mut self) -> Result<bool, DataError> {
+        Ok(self.file == "Root.fmp12")
+    }
     /// A page setup saved in the file (`[2, 87]`), as an event with its
     /// bytes in hex; the file then stores it. Refused, as the provider
     /// refuses it, when the file does not store `expected`.
@@ -2322,6 +2325,26 @@ fn opening_a_peer_evaluates_its_trigger_parameter_in_the_peer_namespace() {
         "|Peer|peer row"
     );
     assert_eq!(c.result(), "Root");
+}
+
+#[test]
+fn install_menu_set_resolves_the_file_default_without_accepting_custom_menus() {
+    let mut install = ScriptStep::new(142);
+    install.set_member_key(om_data::scripts::StoredKey::from_id(0));
+    let mut client = Client::new(vec![install.clone(), exit("Get ( LastError )")], vec![]);
+    client.run();
+    assert_eq!(client.result(), "0");
+
+    // A malformed member reference used to reach the host as though
+    // the step had no reference at all (standard menus).
+    for (key, change_default) in [([2, 1, 4], false), ([2, 2, 0], false), ([2, 1, 1], true)] {
+        install.reserved[..3].copy_from_slice(&key);
+        install.set_flag(om_data::scripts::flag::OPTION2, change_default);
+        let mut client = Client::new(vec![install.clone(), exit("1")], vec![]);
+        client.run();
+        assert_eq!(client.session.runtime.last_error().0, 3);
+        assert!(client.result().is_empty());
+    }
 }
 
 #[test]

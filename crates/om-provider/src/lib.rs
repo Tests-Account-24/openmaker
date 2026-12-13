@@ -3419,6 +3419,15 @@ impl DataProvider for NativeProvider {
         true
     }
 
+    fn standard_menu_default(&mut self) -> Result<bool, DataError> {
+        self.require_open()?;
+        let session = self.session.as_mut().expect("open session");
+        // Only Install Menu Set [File Default] needs this leaf. Read it
+        // on demand, without downloading the custom menus at open.
+        let key = download_value(session, vec![vec![0x40], vec![1], vec![0x18]])?;
+        Ok(key.as_deref() == Some(&[1, 1]))
+    }
+
     fn store_page_format(
         &mut self,
         expected: Option<&[u8]>,

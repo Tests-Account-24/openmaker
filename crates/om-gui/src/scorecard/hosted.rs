@@ -156,6 +156,10 @@ impl DataProvider for ReadOnly<'_> {
         self.0.scripts()
     }
 
+    fn standard_menu_default(&mut self) -> Result<bool, DataError> {
+        self.0.standard_menu_default()
+    }
+
     /// Finds and sorts change this connection's found sets, not the file.
     fn change_found_set(
         &mut self,
