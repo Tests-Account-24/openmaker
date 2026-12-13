@@ -392,7 +392,8 @@ impl Layout {
     /// The properties a conditional format sets on `object` for
     /// `component` in `state`: only those of the condition's own style,
     /// which override the object's cascaded values while its formula is
-    /// true (layout-model.md 6.7). Overlay the result on
+    /// true. The flags select text color, fill and size (layout-model.md
+    /// 6.7). Overlay the result on
     /// [`Layout::object_style`] with [`ResolvedStyle::overlay`].
     pub fn conditional_style(
         &self,
@@ -409,14 +410,28 @@ impl Layout {
             local_styles: style.local_styles.clone(),
             ..ObjectStyle::default()
         };
-        style::resolve_style(
+        let mut resolved = style::resolve_style(
             Some(&local),
             object_type_fallback(object),
             None,
             &ThemeStyles::default(),
             component,
             state,
-        )
+        );
+        // A true formula can keep values for options that were turned
+        // off. Leave earlier overrides in place for those properties
+        // (layout-model.md 6.7). Other properties remain unmeasured.
+        let enabled = |bit: u32| condition.flags & 1 != 0 && condition.flags & bit != 0;
+        if !enabled(0x02) {
+            resolved.color = None;
+        }
+        if !enabled(0x04) {
+            resolved.background = None;
+        }
+        if !enabled(0x10) {
+            resolved.font_size = None;
+        }
+        resolved
     }
 
     /// `part`'s style. A part edge whose border style is unset has no border

@@ -4232,10 +4232,19 @@ fn insert_file_fills_a_portal_rows_container() {
             "Row button",
             vec![
                 note("$p", "Get ( TemporaryPath ) & \"row.png\""),
-                transfer::with_paths(insert, &["$p"]),
+                transfer::with_paths(insert.clone(), &["$p"]),
                 note("$insert", "Get ( LastError )"),
                 without_dialog(75),
-                show("\"inserted \" & $insert & \":\" & Get ( LastError )"),
+                note("$commit", "Get ( LastError )"),
+                // Reusing the member acquires another reference. Deleting
+                // this row and reverting must leave just the stored one.
+                go_to_object("\"Note body\""),
+                transfer::with_paths(insert, &["$p"]),
+                note("$again", "Get ( LastError )"),
+                without_dialog(104),
+                note("$delete", "Get ( LastError )"),
+                without_dialog(51),
+                show("\"inserted \" & $insert & \":\" & $commit & \":\" & $again & \":\" & $delete & \":\" & Get ( LastError )"),
             ],
         );
         add_script(root, &script);
@@ -4244,7 +4253,7 @@ fn insert_file_fills_a_portal_rows_container() {
     expect(&mut app, "Show portals", "on Portals");
     // Row 1, Notes record 2 ("first").
     click_row_button(&mut app, 1);
-    expect_shown(&mut app, "inserted 0:0");
+    expect_shown(&mut app, "inserted 0:0:0:0:0");
     let mut other = hosted.opened();
     let data = other
         .calc_data(&[CalcNeed::Record {
@@ -4265,10 +4274,13 @@ fn insert_file_fills_a_portal_rows_container() {
             .into_string()
         })
         .unwrap_or_default();
-    assert!(
-        om_data::containers::reference(&text).is_some(),
-        "a library reference: {text:?}"
-    );
+    let member = om_data::containers::reference(&text).expect("a library reference");
+    let file = om_hbam::HbamFile::open(hosted.file()).unwrap();
+    let root = file.key_tree().unwrap().root.to_owned_node();
+    let count = root
+        .at(&[&uint_segment(NOTES), &[0x1f], &[5], &member, &[0x12]])
+        .unwrap();
+    assert_eq!(count.value.as_deref(), Some(1u32.to_be_bytes().as_slice()));
     other.close();
     let _ = std::fs::remove_file(temporary.join("row.png"));
 }

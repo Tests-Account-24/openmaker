@@ -560,6 +560,7 @@ fn green_condition() -> om_layout::calcs::ConditionalFormat {
             polish: om_data::formula::compile("1", &context).unwrap().expr,
         }),
         condition: om_layout::calcs::CfCondition {
+            flags: 0x03,
             style: Some(om_layout::ObjectStyle {
                 local_styles: Some(StyleSet {
                     components: vec![ComponentStyle {
