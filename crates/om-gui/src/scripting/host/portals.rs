@@ -48,7 +48,7 @@ use om_data::calc::eval::{CalcHost, Context};
 use om_data::calc::Value;
 use om_data::formula::Expr;
 use om_data::host::session::selector;
-use om_data::host::{CalcNeed, CalcSchema, FieldClass, Hop};
+use om_data::host::{CalcNeed, CalcSchema, FieldClass, Hop, VALUE_SEPARATORS};
 use om_data::meta::{relation_option, JoinOp};
 use om_data::rules::{
     related_number_self, stores_record_number, RecordNumber, RelatedNumberSelf,
@@ -1614,7 +1614,7 @@ impl WorkerHost<'_> {
             return None;
         }
         let value = cells.get(&key)?.as_ref()?;
-        if value.is_empty() || value.contains(['\r', '\n']) {
+        if value.is_empty() || value.contains(VALUE_SEPARATORS) {
             return None;
         }
         self.p().local_path().is_some().then_some((key, position))
@@ -2372,7 +2372,7 @@ impl WorkerHost<'_> {
                 let [Value::Text(key)] = values.as_slice() else {
                     return Err(BETWEEN_MISSING.into());
                 };
-                if key.as_str().contains(['\r', '\n']) {
+                if key.as_str().contains(VALUE_SEPARATORS) {
                     return Err(HostError::Unsupported);
                 }
                 key.as_str().to_owned()

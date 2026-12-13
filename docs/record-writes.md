@@ -1973,6 +1973,10 @@ the held records before upload, by the same keys. Text value indexes
 split at CR, LF, U+2028 and U+2029
 ([measured keys](re/query-program.md#71-where-indexes-live-high)).
 Applying the Unicode separators to uniqueness checks is inferred.
+An older OpenMaker Server index may still hold a combined key for a
+value containing U+2028 or U+2029. Editing the cell can leave that
+entry behind until the index is rebuilt
+([#1442](https://github.com/OpenMaker-Dev/openmaker/issues/1442)).
 The check compares each held value's key with the other held records'
 keys, one per stored line. For example,
 `green` and `green` CR `purple`, or the same multiline value, in two held
@@ -2173,7 +2177,10 @@ application creation plan.
   matched the later record. The same comparison for lookups, sorted
   relationships, repetitions, other index languages and hosted files
   is inferred. Other operators and mixed types keep their whole-value
-  comparison. Restrictions on unequal self-joins still apply.
+  comparison ([#1441](https://github.com/OpenMaker-Dev/openmaker/issues/1441)).
+  Restrictions on unequal self-joins still apply. In a server script,
+  a pending edit can force a separate scan that still compares whole
+  Text values ([#1440](https://github.com/OpenMaker-Dev/openmaker/issues/1440)).
 - **A second equality to a global on the related side.** On the local
   desktop, a single, unvalidated Number field with auto-entry
   `0x00000008` can directly read another table's stored Number data

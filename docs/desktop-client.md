@@ -712,9 +712,12 @@ Browse shows no authoring part tabs or object kind captions.
   quotes, as in a paper's `50#` weight or a decimal width) are its own
   (#1068). A source key with several lines, edge spaces or other control
   characters still scans. A multiline target can be found by any of
-  its value-index keys. What a scan read of a table's
-  match fields is kept for the window across records and List view rows,
-  so a session reads that table about once rather than once per record
+  its value-index keys. The batch keeps positions only for requested
+  Text keys. A scan prepares the comparison keys for up to 256 KiB of
+  multiline source text per hop. Larger lists are compared as needed.
+  A Text equality with only empty source lines needs no target rows.
+  The window reuses the scanned match fields across records and List
+  view rows, so a session reads that table about once
   (#804; OpenMaker's choice, FileMaker's own behavior is unmeasured). The
   kept values go with the rest of the window's calculation data: on a
   change notification of any file of the session (related files on the

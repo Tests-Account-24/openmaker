@@ -145,7 +145,11 @@ impl NativeSource<'_> {
             for id in creation_order(self, to_table, &union)? {
                 candidates.push((id, self.record(to_table, id)?));
             }
-            let shelves = Shelves::of(&candidates, index);
+            let shelves = Shelves::of(
+                &candidates,
+                index,
+                joined.iter().flat_map(|(_, _, own)| own),
+            );
             for (record, keys, own) in joined {
                 let mut related: Vec<u64> = shelves
                     .positions(&own)
@@ -695,26 +699,40 @@ impl JoinKey {
 #[derive(Default)]
 struct Shelves {
     text: std::collections::HashMap<Vec<u8>, Vec<usize>>,
-    // Keep one position per multiline repetition instead of building
-    // an unbounded second index. Each record checks its lines in selects.
-    multiline: Vec<usize>,
     number: std::collections::HashMap<i64, Vec<usize>>,
 }
 
 impl Shelves {
-    fn of(candidates: &[(u64, Option<Arc<RecordValues>>)], index: &FieldDef) -> Self {
+    fn of<'a>(
+        candidates: &[(u64, Option<Arc<RecordValues>>)],
+        index: &FieldDef,
+        keys: impl Iterator<Item = &'a JoinKey>,
+    ) -> Self {
         let mut shelves = Shelves::default();
+        // Only store lines requested by this batch. Repeated lines or
+        // repetitions of a key need one position per candidate.
+        for key in keys {
+            if let JoinKey::Text(key) = key {
+                shelves.text.entry(key.clone()).or_default();
+            }
+        }
         for (at, (_, row)) in candidates.iter().enumerate() {
             for value in values(index, row.as_deref(), None) {
                 match &value {
-                    Value::Text(text)
-                        if text.as_str().contains(om_query::keys::VALUE_SEPARATORS) =>
-                    {
-                        shelves.multiline.push(at);
-                    }
                     Value::Text(text) => {
-                        let key = om_collate::text_key(text.as_str().trim());
-                        shelves.text.entry(key).or_default().push(at);
+                        for line in text
+                            .as_str()
+                            .split(om_query::keys::VALUE_SEPARATORS)
+                            .filter(|s| !s.is_empty())
+                        {
+                            if let Some(positions) =
+                                shelves.text.get_mut(&om_collate::text_key(line.trim()))
+                            {
+                                if positions.last() != Some(&at) {
+                                    positions.push(at);
+                                }
+                            }
+                        }
                     }
                     Value::Number(number) | Value::NumberText(number, _) => {
                         if let Some(whole) = number.to_i64() {
@@ -730,7 +748,7 @@ impl Shelves {
 
     /// The positions `keys` could select, ascending (creation order).
     fn positions(&self, keys: &[JoinKey]) -> Vec<usize> {
-        let mut at = self.multiline.clone();
+        let mut at = Vec::new();
         for key in keys {
             match key {
                 JoinKey::Text(key) => at.extend(self.text.get(key).into_iter().flatten()),
@@ -1365,7 +1383,7 @@ mod tests {
 
     /// The single-hop fixture, then `TO` → `FAR` over `predicate` from
     /// Child::Link (2) to an indexed Grandchild::Link (1). Parent 1 relates
-    /// children 30 (Link L1) and 10 (L2); child 20 (L1) is unrelated. Each
+    /// children 30 (L1), 10 (L2) and 20 (L1, matching both A and B). Each
     /// hop may sort its records descending by the destination's Rank (3).
     fn path_fixture(predicate: JoinPredicate, sorts: (bool, bool)) -> (CalcSchema, Source) {
         let mut first = RelationshipDef::new(

@@ -12214,11 +12214,13 @@ mod tests {
             }
         }
         let mut source = MemorySource::new();
-        let mut row = RecordValues::default();
-        row.set(1, 1, Value::text("A\rK1\rZ"));
-        row.set(2, 1, Value::text("Third\rMatch"));
-        row.set(3, 1, Value::number(316));
-        source.put_record(0x8003, 1, row);
+        for (id, code, price) in [(1, "A\rK1\rZ", 316), (2, "B\rK2\rZ", 752)] {
+            let mut row = RecordValues::default();
+            row.set(1, 1, Value::text(code));
+            row.set(2, 1, Value::text("Third\rMatch"));
+            row.set(3, 1, Value::number(price));
+            source.put_record(0x8003, id, row);
+        }
         for global in [false, true] {
             let mut gate = FieldDef::data(2, "Gate", ValueType::Text);
             gate.global = global;
@@ -12258,19 +12260,25 @@ mod tests {
                 global.then_some("316")
             );
             assert_eq!(create("K3", "Match").unwrap(), None);
-            for key in [
-                "K2\rK1",
-                "\rK1",
-                "K1\r",
-                "K2\nK1",
-                "K3\u{2028}A",
-                "Z\u{2029}K3",
+            // The first seven keys are the related-side trial. K2
+            // comes before A in the list but record 1 still wins.
+            for (key, expected) in [
+                ("K1", "316"),
+                ("B", "752"),
+                ("Z", "316"),
+                ("K2\rA", "316"),
+                ("K3\nK2", "752"),
+                ("K3\u{2028}K1", "316"),
+                ("K3\u{2029}K2", "752"),
+                ("\rK1", "316"),
+                ("K1\r", "316"),
             ] {
-                assert_eq!(
-                    create(key, "One\rMatch\rTwo").unwrap().as_deref(),
-                    Some("316")
-                );
+                assert_eq!(create(key, "Match").unwrap().as_deref(), Some(expected));
             }
+            assert_eq!(
+                create("K2\rK1", "One\rMatch\rTwo").unwrap().as_deref(),
+                Some("316")
+            );
             assert_eq!(create("\r\n", "Match").unwrap(), None);
 
             // A replacing reader of the same Price must qualify separately.

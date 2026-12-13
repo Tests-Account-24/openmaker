@@ -19,6 +19,7 @@ use std::sync::Arc;
 use om_calc::eval::{Pending, StoredContainer};
 use om_calc::ops::{self, CompareOp};
 use om_calc::{CalcError, Container, Ctx, Text, Value, ValueType};
+use om_query::keys::VALUE_SEPARATORS;
 use om_scripts::specs::SortSpec;
 
 use crate::containers::{self, MemberInfo};
@@ -816,21 +817,21 @@ pub fn join_compare_op(op: JoinOp) -> Option<CompareOp> {
     })
 }
 
+fn lines(s: &str) -> impl Iterator<Item = &str> {
+    s.split(VALUE_SEPARATORS).filter(|line| !line.is_empty())
+}
+
 /// Compare one pair of repetitions. Only equality between Text keys
 /// matches by line (file-metadata.md 4.3). Keep the calculation's
 /// collation and leave the other operators and types to the evaluator.
 pub fn join_matches(a: &Value, op: CompareOp, b: &Value, cx: &Ctx) -> bool {
     use om_calc::text::{text_eq, text_eq_key};
-    use om_query::keys::VALUE_SEPARATORS;
 
     let (CompareOp::Eq, Value::Text(a), Value::Text(b)) = (op, a, b) else {
         return op.holds(ops::compare(a, b, cx));
     };
     let (a, b) = (a.as_str(), b.as_str());
     let language = cx.locale.language;
-    fn lines(s: &str) -> impl Iterator<Item = &str> {
-        s.split(VALUE_SEPARATORS).filter(|line| !line.is_empty())
-    }
     if a.is_empty() || b.is_empty() {
         return false;
     }
@@ -857,6 +858,45 @@ pub fn join_matches(a: &Value, op: CompareOp, b: &Value, cx: &Ctx) -> bool {
         }
     }
     false
+}
+
+/// A multiline source can filter thousands of records. Collate its
+/// lines once for the scan, keeping the original for mixed types.
+struct ScanKey {
+    value: Value,
+    lines: Option<BTreeSet<Vec<u32>>>,
+}
+
+impl ScanKey {
+    fn new(value: Value, text_equality: bool, cx: &Ctx, budget: &mut usize) -> Option<Self> {
+        let mut prepared = None;
+        if let (true, Value::Text(text)) = (text_equality, &value) {
+            let text = text.as_str();
+            if text.contains(VALUE_SEPARATORS) {
+                lines(text).next()?;
+                if text.len() <= *budget {
+                    *budget -= text.len();
+                    prepared = Some(
+                        lines(text)
+                            .map(|line| om_calc::text::text_eq_key(line, cx.locale.language))
+                            .collect(),
+                    );
+                }
+            }
+        }
+        Some(Self {
+            value,
+            lines: prepared,
+        })
+    }
+
+    fn matches(&self, op: CompareOp, other: &Value, cx: &Ctx) -> bool {
+        if let (Some(keys), Value::Text(text)) = (&self.lines, other) {
+            return lines(text.as_str())
+                .any(|line| keys.contains(&om_calc::text::text_eq_key(line, cx.locale.language)));
+        }
+        join_matches(&self.value, op, other, cx)
+    }
 }
 
 fn scan_hop<S: CalcSource + ?Sized>(
@@ -909,25 +949,38 @@ fn scan_hop<S: CalcSource + ?Sized>(
     let to_globals = source.globals(to.id)?;
     may_read_hop_records(source, from.id, sources.iter().copied())?;
     source.prefetch_records(from.id, sources);
-    let mut keys: Vec<Vec<Vec<Value>>> = Vec::with_capacity(sources.len());
+    // Bound both the number and total length of cached line keys by
+    // their source bytes across the hop. Larger lists still match in
+    // bounded batches through join_matches.
+    let mut budget = 256 * 1024;
+    let mut keys: Vec<Vec<Vec<ScanKey>>> = Vec::with_capacity(sources.len());
     for &r in sources {
         let row = source.record(from.id, r)?;
         keys.push(
             hop.predicates
                 .iter()
                 .map(|p| {
-                    if p.op != JoinOp::Cartesian
+                    let own = if p.op != JoinOp::Cartesian
                         && from
                             .fields
                             .get(&p.left)
                             .is_some_and(|f| f.is_unstored_calculation())
                     {
-                        source.source_match_values(schema, hop.from, r, p.left, cx)
+                        source.source_match_values(schema, hop.from, r, p.left, cx)?
                     } else {
-                        Ok(values(from, row.as_deref(), &from_globals, p.left))
-                    }
+                        values(from, row.as_deref(), &from_globals, p.left)
+                    };
+                    let text_equality = p.op == JoinOp::Equal
+                        && to
+                            .fields
+                            .get(&p.right)
+                            .is_some_and(|field| field.value_type == ValueType::Text);
+                    Ok(own
+                        .into_iter()
+                        .filter_map(|v| ScanKey::new(v, text_equality, cx, &mut budget))
+                        .collect())
                 })
-                .collect::<Result<_, _>>()?,
+                .collect::<Result<_, CalcError>>()?,
         );
     }
     // A compared predicate whose source values are all empty matches no
@@ -963,7 +1016,7 @@ fn scan_hop<S: CalcSource + ?Sized>(
                 let theirs = global[i].as_deref().unwrap_or(&theirs[i]);
                 ours[i]
                     .iter()
-                    .any(|a| theirs.iter().any(|b| join_matches(a, op, b, cx)))
+                    .any(|a| theirs.iter().any(|b| a.matches(op, b, cx)))
             })
         })
     };

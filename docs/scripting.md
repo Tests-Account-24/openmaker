@@ -875,7 +875,9 @@ Open items:
   - At creation, OpenMaker reads an unstored equality key in the source
     record's occurrence with the relationship evaluator. It copies a
     single nonempty, single-line text value into an ordinary text match
-    field. Unsupported key shapes and failed reads refuse creation.
+    field. CR, LF, U+2028 and U+2029 count as line breaks, as for
+    [relationship matches](re/auto-entry.md#calculations-over-related-fields).
+    Unsupported key shapes and failed reads refuse creation.
     Browse shows already-staged rows in a multi-hop portal, as script
     navigation does. A blank creation row still requires a direct
     relationship. FileMaker parity for these cases is unmeasured.
