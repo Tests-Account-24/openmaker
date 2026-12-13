@@ -6252,6 +6252,14 @@ fn next_during_a_pause_saves_what_the_script_left_and_moves() {
         portals_with_triggers("pause-left", &[(TriggerEvent::RecordCommit, "commit")]);
     run_to_pause(&mut app, "Pause left");
     common::wait_until(&mut app, "unsaved record changes", common::unsaved);
+    // New Record must not even start a save of the pending edit.
+    let before = codes(&hosted);
+    let started = app.state().scripts_started().len();
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    app.run_steps(3);
+    assert!(app.state().script_paused() && common::unsaved(&app));
+    assert_eq!(app.state().scripts_started().len(), started);
+    assert_eq!(codes(&hosted), before);
     common::click(&mut app, "Next");
     wait_paused_on(&mut app, "2");
     assert_eq!(codes(&hosted), ["p", ""]);

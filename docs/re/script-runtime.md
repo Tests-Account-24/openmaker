@@ -788,6 +788,42 @@ also governs unknown-step handling (4.9).
   session was disconnected (obs). WebDirect and Data API have their own
   handlers (fmwipd routes 62 specially; doc says avoid it there).
 
+#### Browse commands during a pause
+
+[O] In FileMaker Pro 26.1.1 on macOS, a generated local file opened
+in Browse with one record and full menus
+([#1481](https://github.com/OpenMaker-Dev/openmaker/issues/1481)).
+A script paused indefinitely, set two local variables, paused again,
+then edited and committed the original record, created another and
+committed it. The open Records menu gave these states before the
+script, at both pauses and after the script ended.
+
+| Commands | Before | Paused | After |
+| --- | --- | --- | --- |
+| New Record, Duplicate Record, Delete Record, Delete All Records | On | Off | On |
+| Show Omitted Only, Omit Record, Omit Multiple, Sort Records | On | Off | On |
+| Go to Record, Refresh Window, Modify Last Find | On | On | On |
+| Show All Records, Unsort | Off | Off | Off |
+
+In a separate run, Command-N at the first pause and Command-D at the
+second left Continue available. The file closed with just the original
+record and the one the script created, with their respective memos.
+The toolbar's New Record, Delete Record, Sort and Share were enabled
+before and after and disabled at both pauses. Replacing both pauses
+with seven-second pauses gave the same toolbar states and the same
+New, Duplicate and Delete menu states.
+
+[O] A further script created two more records, omitted one and sorted
+the remaining two by Text before pausing. Show All Records, Unsort,
+Delete Found Records and the toolbar's Show All were disabled during
+the pause and enabled after Continue. Go to Record, Refresh Window
+and Modify Last Find stayed enabled.
+
+[I] The pause restricts these user commands independently of the
+script's ability to perform the corresponding steps.
+[U] Other shortcuts, layout buttons, selected portal rows, multiple
+windows, restricted menus, hosted files, Find mode and FileMaker Go.
+
 ### 6.3 Freeze Window, animation
 
 Set Layout Object Animation (168) sets `mAllowAnimation` from kTurnOn (obs).
