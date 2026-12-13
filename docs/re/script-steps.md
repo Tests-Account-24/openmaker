@@ -255,8 +255,9 @@ Seven enabled steps in a third-party file store flags `0x8` and key
 3.7. Reading the explicit zero key as the file default and that index
 value as standard menus is inferred. The value with a custom default
 remains unmeasured ([#1303](https://github.com/OpenMaker-Dev/openmaker/issues/1303)).
-With no member key at all, OpenMaker follows its own text parser and
-assumes standard menus. Native handling of an absent key is unknown.
+With no member key at all, OpenMaker assumes standard menus, following
+its earlier text import convention. Native handling of an absent key
+and the exact wording in Script Workspace are unknown.
 The [Claris step reference](https://help.claris.com/en/pro-help/content/install-menu-set.html)
 describes a separate option, Use as file default (`0x200`), which
 overrides the default until file close. Native execution of these
