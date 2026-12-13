@@ -137,6 +137,7 @@ fn open_format(schema: &CalcSchema, properties: Vec<Property>) -> ConditionalFor
     ConditionalFormat {
         formula: Some(formula(schema, "Jobs::Status = \"Open\"")),
         condition: CfCondition {
+            flags: 0x07,
             style: Some(local(vec![(1, 1, properties)])),
             ..Default::default()
         },
