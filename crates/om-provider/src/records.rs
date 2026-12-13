@@ -158,8 +158,39 @@ pub(super) fn text_values(record: &om_hbam::Record) -> BTreeMap<u64, String> {
         .cells
         .iter()
         .filter(|(id, _)| **id != MOD_COUNT)
-        .filter_map(|(id, cell)| Some((*id, cell.text()?.ok()?)))
+        .filter_map(|(id, cell)| Some((*id, rule_text(cell)?)))
         .collect()
+}
+
+/// A styled cell is nested because the formatting subtree follows its
+/// text chunks. Give the ordinary chunk decoder just the text, so a rule
+/// that keeps its previous value leaves the entire stored cell intact.
+fn rule_text(cell: &Cell) -> Option<String> {
+    let Cell::Nested(entries) = cell else {
+        return cell.text()?.ok();
+    };
+    let format = entries
+        .iter()
+        .position(|(path, _)| matches!(path.as_slice(), [key] if key == &[0xff]))?;
+    let (chunks, styles) = entries.split_at(format);
+    if !styles
+        .iter()
+        .all(|(path, _)| matches!(path.as_slice(), [key, ..] if key == &[0xff]))
+    {
+        return None;
+    }
+    let mut text = om_hbam::Node::default();
+    for (path, value) in chunks {
+        let [key] = path.as_slice() else {
+            return None;
+        };
+        text.children.push(om_hbam::Node {
+            segment: om_hbam::KeySegment(key),
+            value: value.as_deref(),
+            ..Default::default()
+        });
+    }
+    text.text()?.ok()
 }
 
 /// Store `values` in a record node, keeping its other cells and nested data.
@@ -983,9 +1014,13 @@ impl NativeProvider {
                 "The table's global values could not be read.",
             )
         })?;
-        let allow_nonempty = creation == RecordCreation::NewRecord && self.local_path().is_some();
+        let local_creation = if self.local_path().is_some() {
+            creation
+        } else {
+            RecordCreation::Other
+        };
         let (values, serials) =
-            plan.new_record_globals(entry, globals, environment, allow_nonempty)?;
+            plan.new_record_globals(entry, globals, environment, local_creation)?;
         Ok(NewGlobals { values, serials })
     }
 

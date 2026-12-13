@@ -52,8 +52,9 @@ Discontiguous selections, odd/even pages and numbering offsets remain unsupporte
 
 ## Scripts and ownership
 
-With dialog On opens the portable dialog; Off submits directly with the current
-file's paper settings, default printer, one copy and the step's record choice.
+With dialog On opens the portable dialog. Off submits directly only when
+no native settings need confirmation. The defaults are the current file's
+paper settings, the default printer, one copy and the records being browsed.
 Restore Off ignores stale keys 87/88 and the stored record choice: Print takes
 the records being browsed, as FileMaker Pro 26 opens its Print dialog on them
 for such a step even when it stores Current record (#843; that Pro then prints
@@ -75,16 +76,27 @@ Either common chunk can stand alone or be followed by one macOS `M_PM`
 ticket and matching `MMod` copies of the common payload (up to two in
 87 and one in 88). OpenMaker checks the ticket's XML declaration prefix
 and closing plist tag only. It never interprets the driver data or sends
-it to a printer. With such a ticket, Print requires the dialog and
-explicit agreement to use the selected printer's defaults for settings
-OpenMaker cannot restore. The portable choices still apply. Until the
-user agrees, both the Print button and Return are disabled. Return on
-the checkbox changes the choice without submitting the job. With dialog
-Off the step returns 3. This fallback is an OpenMaker choice. Native
-handling of these tickets remains unmeasured.
+it to a printer.
 
-Saved printer names (`PrNm`), `M_PD`, conflicting mirrors, unknown or
-extra chunks, truncated streams and records over 1 MiB return 3.
+Key 88 also accepts `Comm`, `PrNm`, `M_PM`, `M_PD` in that order, with
+at most one matching `MMod`. The name must have one of the two header
+prefixes in [11.6](re/script-steps.md), an exact character count and
+nonblank UTF-32BE text without control characters. The descriptor must
+match the observed 56-byte PostScript descriptor exactly. OpenMaker
+neither displays the saved name nor uses it to select a destination.
+
+All these macOS tickets require the dialog and explicit agreement to
+use printer defaults for unsupported settings. With a saved name, the
+checkbox also asks to replace the saved printer with the destination
+shown for this job. The user must then activate Print. The portable
+paper, copies, page and record choices still apply. Return on a focused
+control operates that control alone. With no control focused, Return
+activates the default button except when replacing a printer. This
+fallback is an OpenMaker choice. Native handling remains unmeasured.
+
+With dialog Off, macOS tickets return 3 before printer discovery or
+record commit. Other name or descriptor forms, conflicting mirrors,
+unknown or extra chunks, truncated streams and records over 1 MiB return 3.
 Print preserves the script bytes. Only Script Workspace edits the
 records choice in `M_PM`'s `printStyleSetting` (script-steps.md,
 Implementation notes). Print Setup (42) controls the shared portable
