@@ -474,14 +474,22 @@ Measured against Pro's PDFs of five starter layouts, 13- and 16-point Arial:
 - labels that are centered or right-aligned;
 - button labels that are centered, bottom-aligned or beside an icon.
 
-**Vertical alignment flags.** As an exception to the general object flag
-check, reports accept `kVertCenter` or `kVertBottom` on Text and Field
-objects when the normal text style and every conditional format agree
-with the flag (property 611, layout-model.md 5.2.1). The style positions
-the text once. Missing or conflicting alignment, including both flags
-together, returns error 3. This rule is inferred. FileMaker Pro's handling
-of conflicts is unmeasured. Container images still use graphic alignment.
-The effect of these flags on containers is unmeasured.
+**Vertical alignment flags.** In Preview, PDF and Print, a Text label
+or edit box with `kVertCenter` or `kVertBottom` uses its text style
+(property 611) and defaults to top. A conflicting flag does not move
+the text. In saved PDFs, FileMaker Pro showed this behavior for a
+single line in each kind of object
+([layout model 5.2.1](re/layout-model.md#521-layoutobjectflags-bits)).
+Applying the rule in Preview, to wrapped text and to other fonts is
+inferred. OpenMaker's font metrics can place the baseline differently
+from FileMaker Pro's.
+
+Other field controls still need the style to agree with the flag.
+OpenMaker refuses both flags together and a conditional format that
+changes vertical alignment on a flagged object. A container displayed
+as an edit box also accepts a single flag even when the style is absent
+or disagrees. Its picture uses graphic alignment. The effect of these
+flags on containers in FileMaker Pro is unmeasured.
 
 **A label that overflows its text box** is cut there, as a field's text is,
 instead of refusing the report. Pro clips every label's text to its text box,
