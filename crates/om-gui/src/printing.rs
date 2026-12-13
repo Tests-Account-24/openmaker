@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use crate::report::ReportError;
-use om_layout::pagination::PageSize;
+use om_layout::{pagination::PageSize, paper::PaperSettings};
 
 /// Inclusive physical pages in the complete, calculated report.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -330,8 +330,19 @@ pub(crate) fn with_print_style(
     None
 }
 
+/// The settings accepted for one job. They never go through the file's
+/// Page Setup save path, even when the script restored its own sheet.
+#[derive(Clone, Debug)]
+pub(crate) struct Selection {
+    pub options: Options,
+    pub paper: PaperSettings,
+    pub consent: Consent,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Dialog {
+    pub paper: PaperSettings,
+    paper_choices: Option<PaperChoices>,
     pub options: Options,
     pub printers: Vec<String>,
     consent: Consent,
@@ -340,8 +351,20 @@ pub(crate) struct Dialog {
     from: String,
     to: String,
 }
+
+#[derive(Clone, Debug)]
+struct PaperChoices {
+    setup: PaperSettings,
+    saved: PaperSettings,
+}
+
 impl Dialog {
-    pub fn new(options: Options, printers: Vec<String>, consent: Consent) -> Self {
+    pub fn new(
+        options: Options,
+        printers: Vec<String>,
+        consent: Consent,
+        paper: PaperSettings,
+    ) -> Self {
         let (all_pages, from, to) = match options.pages {
             PageRange::All => (true, 1, 1),
             PageRange::Range { from, to } => (false, from, to),
@@ -349,6 +372,8 @@ impl Dialog {
         Self {
             options,
             printers,
+            paper,
+            paper_choices: None,
             consent,
             agreed: false,
             all_pages,
@@ -357,7 +382,19 @@ impl Dialog {
         }
     }
 
+    /// When replacing a printer, the session and the step can describe
+    /// different sheets. Keep both available after edits to the job.
+    pub fn use_setup(&mut self, setup: &PaperSettings) {
+        if *setup != self.paper {
+            self.paper_choices = Some(PaperChoices {
+                saved: std::mem::replace(&mut self.paper, setup.clone()),
+                setup: setup.clone(),
+            });
+        }
+    }
+
     fn accepted_options(&self) -> Result<Options, ReportError> {
+        self.paper.validate().map_err(ReportError::unsupported)?;
         let mut options = self.options.clone();
         options.pages = if self.all_pages {
             PageRange::All
@@ -386,8 +423,44 @@ pub(crate) fn dialog(ui: &mut egui::Ui, dialog: &mut Dialog) -> Option<crate::sc
         && !egui::Popup::is_any_open(ui.ctx())
         && ui.input(|i| i.key_pressed(egui::Key::Enter));
     ui.heading("Print");
-    ui.label("Printer, copies and page selection apply to this job only.");
-    ui.label("Paper follows Page Setup or this step’s restored paper options.");
+    ui.label("All choices apply to this print job only.");
+    let toggled = egui::ScrollArea::vertical()
+        .max_height((ui.ctx().content_rect().height() - 150.0).max(100.0))
+        .auto_shrink([false, true])
+        .show(ui, |ui| print_controls(ui, dialog))
+        .inner;
+    let accepted = dialog.accepted_options();
+    if let Err(error) = &accepted {
+        ui.colored_label(ui.visuals().error_fg_color, &error.message);
+    }
+    ui.label("Cancel stops before submission. Manage queued jobs in your OS print queue.");
+    let ready = accepted.is_ok() && (dialog.consent == Consent::None || dialog.agreed) && !toggled;
+    let mut answer = None;
+    ui.horizontal(|ui| {
+        if widgets::dialog_button(ui, "Cancel", false, true).clicked()
+            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            answer = Some(Answer::Print(None));
+        }
+        if (widgets::dialog_button(ui, "Print", true, ready).clicked() || default_print)
+            && ready
+            && answer.is_none()
+        {
+            if let Ok(options) = accepted {
+                answer = Some(Answer::Print(Some(Selection {
+                    options,
+                    paper: dialog.paper.clone(),
+                    consent: dialog.consent,
+                })));
+            }
+        }
+    });
+    answer
+}
+
+/// Keep the action buttons in view on smaller windows. Return whether
+/// consent changed so the same keypress cannot also submit the job.
+fn print_controls(ui: &mut egui::Ui, dialog: &mut Dialog) -> bool {
     egui::ComboBox::from_label("Printer")
         .selected_text(
             dialog
@@ -407,6 +480,16 @@ pub(crate) fn dialog(ui: &mut egui::Ui, dialog: &mut Dialog) -> Option<crate::sc
         ui.add(egui::DragValue::new(&mut dialog.options.copies).range(1..=999))
             .labelled_by(label.id);
     });
+    ui.separator();
+    if let Some(choices) = &dialog.paper_choices {
+        ui.horizontal(|ui| {
+            ui.label("Start with");
+            ui.selectable_value(&mut dialog.paper, choices.setup.clone(), "Page Setup");
+            ui.selectable_value(&mut dialog.paper, choices.saved.clone(), "Script paper");
+        });
+    }
+    crate::page_setup::paper_controls(ui, &mut dialog.paper);
+    ui.separator();
     ui.radio_value(
         &mut dialog.options.current_record,
         false,
@@ -426,9 +509,9 @@ pub(crate) fn dialog(ui: &mut egui::Ui, dialog: &mut Dialog) -> Option<crate::sc
                 .labelled_by(to.id);
         });
     });
-    ui.label("Inclusive physical pages of the complete report, at 100%.");
+    ui.label("Count pages after applying the selected paper and scale.");
     ui.label("The range must fit the report generated after record commit.");
-    let toggled = match dialog.consent {
+    match dialog.consent {
         Consent::None => {
             ui.label("Driver finishing options use the queue defaults.");
             false
@@ -450,30 +533,7 @@ pub(crate) fn dialog(ui: &mut egui::Ui, dialog: &mut Dialog) -> Option<crate::sc
             )
             .changed()
         }
-    };
-    let accepted = dialog.accepted_options();
-    if let Err(error) = &accepted {
-        ui.colored_label(ui.visuals().error_fg_color, &error.message);
     }
-    ui.label("Cancel stops before submission. Manage queued jobs in your OS print queue.");
-    let ready = accepted.is_ok() && (dialog.consent == Consent::None || dialog.agreed) && !toggled;
-    let mut answer = None;
-    ui.horizontal(|ui| {
-        if widgets::dialog_button(ui, "Cancel", false, true).clicked()
-            || ui.input(|i| i.key_pressed(egui::Key::Escape))
-        {
-            answer = Some(Answer::Print(None));
-        }
-        if (widgets::dialog_button(ui, "Print", true, ready).clicked() || default_print)
-            && ready
-            && answer.is_none()
-        {
-            if let Ok(options) = accepted {
-                answer = Some(Answer::Print(Some((options, dialog.consent))));
-            }
-        }
-    });
-    answer
 }
 
 pub(crate) trait Dispatcher: Send + Sync {

@@ -670,7 +670,7 @@ pub(crate) enum Answer {
     Export(Option<ExportDialog>),
     Pdf(Option<PdfDialog>),
     PageSetup(Option<crate::page_setup::Settings>),
-    Print(Option<(crate::printing::Options, crate::printing::Consent)>),
+    Print(Option<crate::printing::Selection>),
     /// The import dialog as the user left it; `None` cancels.
     Import(Option<ImportDialog>),
     ImportSource(Option<ImportSourceDialog>),
