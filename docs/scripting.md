@@ -1339,7 +1339,7 @@ The Number must have one repetition, no auto-entry and an explicit
 value in the draft. Transactions, mobile and hosted files keep their
 existing behavior.
 
-Min, Max and List also read the first draft. Last and other functions
+Average, Min, Max and List also read the first draft. Other functions
 that expand a related field use the same rows (inferred). A pending
 deletion of the only saved match can let the first draft count. FileMaker's
 behavior in that case is unmeasured. Field save timing for typing,
