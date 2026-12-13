@@ -360,24 +360,23 @@ impl CalcData {
         self.tables.extend(other.tables);
         self.found.extend(other.found);
         self.sorts.extend(other.sorts);
-        // New IDs supersede an older eager or first-only answer for the same key.
+        // New full sets supersede an older first-only answer for the same key.
+        // A first-only answer never drops an already-held full set.
         for key in other.related_ids.keys().chain(other.related.keys()) {
             self.related_first.remove(key);
         }
         for key in other.related_ids.keys() {
             self.related.remove(key);
         }
-        for key in other.related_first.keys() {
-            if !other.related_ids.contains_key(key) && !other.related.contains_key(key) {
-                self.related.remove(key);
-                self.related_ids.remove(key);
-            }
-        }
         self.related_ids.extend(other.related_ids);
         self.related_ids
             .extend(other.related.iter().map(|(k, v)| (*k, Arc::clone(v))));
         self.related.extend(other.related);
-        self.related_first.extend(other.related_first);
+        for (key, value) in other.related_first {
+            if !self.related_ids.contains_key(&key) && !self.related.contains_key(&key) {
+                self.related_first.insert(key, value);
+            }
+        }
         self.globals.extend(other.globals);
         self.lookups.extend(other.lookups);
         let LibraryData { members, data } = *other.library;
@@ -742,11 +741,12 @@ pub fn relationship_missing() -> CalcError {
     CalcError::from_code(103).expect("nonzero")
 }
 
-/// Uncached records a single bulk read (a later hop's sources, a sort, or an
-/// eager `Related` read) may fetch before [`may_read_hop_records`] treats it
-/// as a table scan during a running script (#1245, #1299). Small reads (for
-/// example after an indexed hop or a kept scan) proceed without deferring.
-const BULK_READ_UNCACHED_LIMIT: usize = 32;
+/// Uncached records a table-wide read (a later hop after `×` or a range/scan,
+/// its sort, or an eager `Related` body fetch on such a set) may fetch before
+/// [`may_read_hop_records`] defers it during a running script (#1245, #1299).
+/// Kept small so a hop past the first cannot issue many sequential queries
+/// while a script waits, while small reads (e.g. <= 8 rows) still proceed.
+const BULK_READ_UNCACHED_LIMIT: usize = 8;
 
 /// Progressive batch sizes for [`scan_hop_first`]: small initial fetches so an
 /// early match downloads only a handful of rows, ramping up to a full 500-row
@@ -798,9 +798,42 @@ pub fn related_by_scan<S: CalcSource + ?Sized>(
         }
     }
     if let Some(sort) = path.last().and_then(|hop| hop.sort.as_ref()) {
+        if let (Some(last), Some(table)) = (path.last(), schema.table_of(to)) {
+            if hop_is_cartesian(last) {
+                may_read_hop_records(source, table.id, records.iter().copied())?;
+            }
+        }
         records = super::sort::sort_records(source, schema, to, records, sort, cx)?;
     }
     Ok(records.into())
+}
+
+/// Whether `hop` has only `×` predicates (returns every record of its target).
+fn hop_is_cartesian(hop: &Hop) -> bool {
+    !hop.predicates.is_empty() && hop.predicates.iter().all(|p| p.op == JoinOp::Cartesian)
+}
+
+/// Whether `hop` has no value-indexed `=` predicate on a stored same-type
+/// target field (for example pure `×`, range/inequality-only, or unindexed),
+/// so its result can span most or all of the target table.
+fn hop_may_be_table_wide(schema: &CalcSchema, hop: &Hop) -> bool {
+    let (Some(from), Some(to)) = (schema.table_of(hop.from), schema.table_of(hop.to)) else {
+        return true;
+    };
+    !hop.predicates.iter().any(|p| {
+        if p.op != JoinOp::Equal {
+            return false;
+        }
+        let (Some(left), Some(right)) = (from.fields.get(&p.left), to.fields.get(&p.right)) else {
+            return false;
+        };
+        left.class != super::FieldClass::Summary
+            && right.class != super::FieldClass::Summary
+            && !right.is_unstored_calculation()
+            && !right.global
+            && right.value_indexed()
+            && left.value_type == right.value_type
+    })
 }
 
 /// Whether `field` of `table` holds other match values in `now` than in
@@ -1156,7 +1189,13 @@ impl<'a, S: CalcSource + ?Sized> Recorder<'a, S> {
             CalcNeed::Related { from, record, to } => {
                 let related = self.related(schema, from, record, to, cx)?;
                 if let Some(table) = schema.table_of(to).map(|t| t.id) {
-                    may_read_hop_records(self, table, related.iter().copied())?;
+                    if schema
+                        .path(from, to)
+                        .and_then(|path| path.last().cloned())
+                        .is_none_or(|last| hop_may_be_table_wide(schema, &last))
+                    {
+                        may_read_hop_records(self, table, related.iter().copied())?;
+                    }
                     self.prefetch(table, &related)?;
                     for &r in related.iter() {
                         self.record(table, r)?;

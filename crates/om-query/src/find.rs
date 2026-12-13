@@ -665,6 +665,20 @@ pub fn checked_related_program<'a>(
     {
         return None;
     }
+    // Bound instruction count before allocating upload/instruction trees: each
+    // finder runs one SimpleFind (plus an OR when unioned), so checks + finders
+    // is a strict lower bound on total instructions.
+    let total_finders: usize = clauses.iter().try_fold(0usize, |acc, c| {
+        acc.checked_add(c.definite.len())?
+            .checked_add(c.borderline.len())
+    })?;
+    if checks
+        .len()
+        .checked_add(total_finders)
+        .is_none_or(|n| n > crate::program::limits::MAX_INSTRUCTIONS)
+    {
+        return None;
+    }
     let leaf = |k: u8, v: Vec<u8>| OwnedNode::leaf(vec![k], v);
     let spot_path = |root: u8, id: u64| -> Vec<u8> {
         let key = om_hbam::serial::encode(id);

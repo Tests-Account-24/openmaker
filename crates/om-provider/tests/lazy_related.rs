@@ -1575,12 +1575,16 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
     const T_TS: u64 = 0x23;
     const T_CALC_SRC: u64 = 0x24;
     const T_CALC_GUARD: u64 = 0x25;
+    const T_LONG_NUM: u64 = 0x26;
+    const T_REP_NUM: u64 = 0x27;
 
     const N_NUM: u64 = 0x30;
     const N_DATE: u64 = 0x31;
     const N_TIME: u64 = 0x32;
     const N_TS: u64 = 0x33;
     const N_UNIDX_CALC: u64 = 0x34;
+    const N_LONG_NUM: u64 = 0x35;
+    const N_REP_NUM: u64 = 0x36;
 
     // Extra occurrences.
     const OCC_NE_NUM: u64 = 0xd0_0101;
@@ -1595,6 +1599,10 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
     const OCC_UNIDX_TARGET: u64 = 0xd0_010a;
     const OCC_HOP1: u64 = 0xd0_010b;
     const OCC_HOP2_SCAN: u64 = 0xd0_010c;
+    const OCC_LONG_EQ: u64 = 0xd0_010d;
+    const OCC_LONG_NE: u64 = 0xd0_010e;
+    const OCC_REP_NE: u64 = 0xd0_010f;
+    const OCC_REP_LT: u64 = 0xd0_0110;
 
     let mut root = fixture::tree(&[], true);
     let names = fixture::names();
@@ -1616,6 +1624,29 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
         UNSTORED,
         0,
     );
+    fixture::add_field(
+        &mut root,
+        TABLE,
+        T_LONG_NUM,
+        "SrcLongNum",
+        1,
+        2,
+        0,
+        IDX_ALL,
+        0,
+    );
+    fixture::add_field(
+        &mut root,
+        TABLE,
+        T_REP_NUM,
+        "SrcRepNum",
+        1,
+        2,
+        0,
+        IDX_ALL,
+        0,
+    );
+    fixture::set_field_repetitions(&mut root, TABLE, T_REP_NUM, 2);
     fixture::add_formula(
         &mut root,
         &names,
@@ -1649,6 +1680,29 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
         NO_IDX,
         0,
     );
+    fixture::add_field(
+        &mut root,
+        NOTES,
+        N_LONG_NUM,
+        "TgtLongNum",
+        1,
+        2,
+        0,
+        IDX_ALL,
+        0,
+    );
+    fixture::add_field(
+        &mut root,
+        NOTES,
+        N_REP_NUM,
+        "TgtRepNum",
+        1,
+        2,
+        0,
+        IDX_ALL,
+        0,
+    );
+    fixture::set_field_repetitions(&mut root, NOTES, N_REP_NUM, 2);
     fixture::add_formula(
         &mut root,
         &names,
@@ -1659,12 +1713,19 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
     );
     fixture::set_field_options(&mut root, NOTES, BODY, IDX_ALL);
 
+    // Long (> 200-digit) Number keys that share the same 102-byte decimal_key.
+    let long_x = format!("1.{}1", "0".repeat(210));
+    let long_y = format!("1.{}2", "0".repeat(210));
+
     // Populate source record 1.
     put(&mut root, TABLE, 1, NAME, "MatchText");
     put(&mut root, TABLE, 1, T_NUM, "0");
     put(&mut root, TABLE, 1, T_DATE, "1/15/2026");
     put(&mut root, TABLE, 1, T_TIME, "12:00:00");
     put(&mut root, TABLE, 1, T_TS, "1/15/2026 12:00:00");
+    put(&mut root, TABLE, 1, T_LONG_NUM, &long_x);
+    put(&mut root, TABLE, 1, T_REP_NUM, "10");
+    put(&mut root, TABLE, 1, T_REP_NUM * 256 + 2, "20");
 
     // Populate 1,200 target rows in Notes, including edge cases on rows 1..=12.
     let mut rids = om_hbam::RidList::new();
@@ -1712,6 +1773,25 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
         put(&mut root, NOTES, id, N_TIME, time);
         put(&mut root, NOTES, id, N_TS, ts);
         put(&mut root, NOTES, id, N_UNIDX_CALC, unidx);
+        let long_val: &str = match id {
+            1 => &long_y,
+            2 => &long_x,
+            3 => "1",
+            _ => "2",
+        };
+        put(&mut root, NOTES, id, N_LONG_NUM, long_val);
+        let (rep1, rep2) = match id {
+            1 => ("10", ""),
+            2 => ("20", ""),
+            3 => ("10", "25"),
+            4 => ("10", "abc"),
+            5 => ("", "15"),
+            _ => ("5", ""),
+        };
+        put(&mut root, NOTES, id, N_REP_NUM, rep1);
+        if !rep2.is_empty() {
+            put(&mut root, NOTES, id, N_REP_NUM * 256 + 2, rep2);
+        }
     }
     root.put(&[&uint_segment(NOTES), &[0x0d]], rids.to_node(vec![0x0d]));
 
@@ -1729,6 +1809,10 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
         (OCC_UNIDX_TARGET, "UnidxTarget", NOTES),
         (OCC_HOP1, "Hop1", NOTES),
         (OCC_HOP2_SCAN, "Hop2Scan", TABLE),
+        (OCC_LONG_EQ, "LongEq", NOTES),
+        (OCC_LONG_NE, "LongNe", NOTES),
+        (OCC_REP_NE, "RepNe", NOTES),
+        (OCC_REP_LT, "RepLt", NOTES),
     ] {
         fixture::add_occurrence(&mut root, occ, name, table);
     }
@@ -1830,13 +1914,53 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
         &[(1, BODY, NAME)],
         None,
     );
+    add_rel_predicates(
+        &mut root,
+        32,
+        OCCURRENCE,
+        OCC_LONG_EQ,
+        &[(0, T_LONG_NUM, N_LONG_NUM)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        33,
+        OCCURRENCE,
+        OCC_LONG_NE,
+        &[(1, T_LONG_NUM, N_LONG_NUM)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        34,
+        OCCURRENCE,
+        OCC_REP_NE,
+        &[(1, T_REP_NUM, N_REP_NUM)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        35,
+        OCCURRENCE,
+        OCC_REP_LT,
+        &[(2, T_REP_NUM, N_REP_NUM)],
+        None,
+    );
 
     let host = Host::new("range-bounds-parity", vec![(FILE, root)]);
     // Warm all target value indexes on Notes with one initial pass on a throwaway
     // provider, then measure bounded downloads on a fresh provider.
     {
         let mut warm = host.open(FILE);
-        for occ in [OCC_NE_NUM, OCC_LT_DATE, OCC_GT_TIME, OCC_LE_TS, OCC_TEXT_NE] {
+        for occ in [
+            OCC_NE_NUM,
+            OCC_LT_DATE,
+            OCC_GT_TIME,
+            OCC_LE_TS,
+            OCC_TEXT_NE,
+            OCC_LONG_EQ,
+            OCC_REP_NE,
+        ] {
             let _ = warm.calc_data(&[need(1, occ)]).unwrap();
         }
     }
@@ -1861,6 +1985,10 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
         ("timestamp <=", OCC_LE_TS),
         ("calc src < num", OCC_CALC_SRC_LT),
         ("mixed x + =", OCC_MIXED_CART),
+        ("long num (>200 digits) =", OCC_LONG_EQ),
+        ("long num (>200 digits) !=", OCC_LONG_NE),
+        ("repeating src/tgt num !=", OCC_REP_NE),
+        ("repeating src/tgt num <", OCC_REP_LT),
     ];
     let mut actual_ids = std::collections::BTreeMap::new();
     for (label, occ) in indexed_occs {
@@ -1885,8 +2013,30 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
     );
     actual_ids.insert(OCC_HOP2_SCAN, ids(&hop2, 1, OCC_HOP2_SCAN));
 
-    // 3. Check bounded RelatedFirst on scan-bound relationships (Text != and unindexed stored calc target).
+    // 3. Check bounded RelatedFirst on ALL indexed occurrences, 2-hop hybrid,
+    //    and scan-bound relationships on fresh providers.
     let mut actual_first = std::collections::BTreeMap::new();
+    for (label, occ) in indexed_occs
+        .iter()
+        .copied()
+        .chain([("2-hop hybrid", OCC_HOP2_SCAN)])
+    {
+        let mut fresh = host.open(FILE);
+        let before = note_rows();
+        let data = fresh
+            .calc_data(&[CalcNeed::RelatedFirst {
+                from: OCCURRENCE,
+                record: 1,
+                to: occ,
+            }])
+            .unwrap();
+        let downloaded = note_rows() - before;
+        assert!(
+            downloaded <= 10,
+            "{label} RelatedFirst downloaded {downloaded} Notes rows"
+        );
+        actual_first.insert(occ, data.related_first[&(OCCURRENCE, 1, occ)]);
+    }
     for (label, occ) in [
         ("text !=", OCC_TEXT_NE),
         ("unindexed calc target", OCC_UNIDX_TARGET),
@@ -1957,10 +2107,11 @@ fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_
             "{label}: indexed/hybrid result differed from related_by_scan"
         );
     }
-    for (label, occ) in [
+    for (label, occ) in indexed_occs.iter().copied().chain([
+        ("2-hop hybrid", OCC_HOP2_SCAN),
         ("text !=", OCC_TEXT_NE),
         ("unindexed calc target", OCC_UNIDX_TARGET),
-    ] {
+    ]) {
         let expected = related_by_scan(&mem, &schema, OCCURRENCE, 1, occ, &cx)
             .unwrap()
             .first()
@@ -2103,5 +2254,122 @@ fn without_scans_defers_sorted_and_eager_cartesian_and_allows_small_hops() {
     assert_eq!(
         downloaded, 5,
         "only the 5 intermediate rows, never the 200-row Cartesian tables"
+    );
+}
+
+/// Regression test for #1493 blocking finding 3: sets narrowed by a
+/// value-indexed `=` predicate (even with 40+ definite matches) must keep
+/// answering between script steps (`calc_data_without_scans`), including when
+/// sorted, followed by a second indexed `=` hop, or requested eagerly.
+#[test]
+fn indexed_number_sets_are_answered_between_script_steps() {
+    const T_NUM: u64 = 0x20;
+    const N_NUM: u64 = 0x30;
+    const SORTED_EQ: u64 = 0xd0_0130;
+    const HOP1: u64 = 0xd0_0131;
+    const HOP2: u64 = 0xd0_0132;
+    const EAGER_EQ: u64 = 0xd0_0133;
+
+    let mut root = fixture::tree(&[], true);
+    fixture::add_field(&mut root, TABLE, T_NUM, "SrcNum", 1, 2, 0, 0x8000_0000, 0);
+    fixture::add_field(&mut root, NOTES, N_NUM, "TgtNum", 1, 2, 0, 0x8000_0000, 0);
+    put(&mut root, TABLE, 1, T_NUM, "7");
+    put(&mut root, TABLE, 2, T_NUM, "9");
+    let mut rids = om_hbam::RidList::new();
+    for id in 1..=100u64 {
+        rids.insert(id);
+        put(&mut root, NOTES, id, BODY, &format!("n{:03}", 200 - id));
+        put(
+            &mut root,
+            NOTES,
+            id,
+            N_NUM,
+            if id <= 40 { "7" } else { "8" },
+        );
+    }
+    root.put(&[&uint_segment(NOTES), &[0x0d]], rids.to_node(vec![0x0d]));
+
+    for (occ, name, table) in [
+        (SORTED_EQ, "SortedEq", NOTES),
+        (HOP1, "EqHop1", NOTES),
+        (HOP2, "EqHop2", TABLE),
+        (EAGER_EQ, "EagerEq", NOTES),
+    ] {
+        fixture::add_occurrence(&mut root, occ, name, table);
+    }
+    let sort_spec = om_data::specs::SortSpec {
+        keep_sorted: false,
+        blanks_last: false,
+        fields: vec![om_data::specs::SortEntry {
+            field: om_data::specs::SpecField {
+                occurrence: Some(SORTED_EQ),
+                field: BODY,
+                repetition: 1,
+            },
+            descending: false,
+            value_list: None,
+            locale: 0,
+            summary: None,
+        }],
+    };
+    add_rel_predicates(
+        &mut root,
+        50,
+        OCCURRENCE,
+        SORTED_EQ,
+        &[(0, T_NUM, N_NUM)],
+        Some(sort_spec),
+    );
+    add_rel_predicates(&mut root, 51, OCCURRENCE, HOP1, &[(0, T_NUM, N_NUM)], None);
+    add_rel_predicates(&mut root, 52, HOP1, HOP2, &[(0, N_NUM, T_NUM)], None);
+    add_rel_predicates(
+        &mut root,
+        53,
+        OCCURRENCE,
+        EAGER_EQ,
+        &[(0, T_NUM, N_NUM)],
+        None,
+    );
+
+    let host = Host::new("indexed-between-script-steps", vec![(FILE, root)]);
+    {
+        let mut warm = host.open(FILE);
+        for (table, field) in [(NOTES, N_NUM), (TABLE, T_NUM)] {
+            warm.calc_data(&[CalcNeed::Lookup {
+                table,
+                field,
+                text: "7".into(),
+            }])
+            .unwrap();
+        }
+    }
+    let mut provider = host.open(FILE);
+    let sorted_need = need(1, SORTED_EQ);
+    let hop2_need = need(1, HOP2);
+    let eager_need = CalcNeed::Related {
+        from: OCCURRENCE,
+        record: 1,
+        to: EAGER_EQ,
+    };
+    let answer = provider
+        .calc_data_without_scans(
+            &[sorted_need.clone(), hop2_need.clone(), eager_need.clone()],
+            &CalcCancel::default(),
+        )
+        .unwrap();
+    assert!(
+        answer.deferred.is_empty(),
+        "deferred: {:?}",
+        answer.deferred
+    );
+    assert_eq!(
+        ids(&answer, 1, SORTED_EQ),
+        (1..=40).rev().collect::<Vec<u64>>()
+    );
+    assert_eq!(ids(&answer, 1, HOP2), [1]);
+    assert!(answer.has(&eager_need));
+    assert_eq!(
+        answer.related[&(OCCURRENCE, 1, EAGER_EQ)].to_vec(),
+        (1..=40).collect::<Vec<u64>>()
     );
 }

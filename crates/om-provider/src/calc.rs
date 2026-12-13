@@ -434,8 +434,10 @@ pub(crate) struct NativeSource<'a> {
     related: RefCell<RelatedCache>,
     related_first: RefCell<HashMap<(u64, u64, u64), Option<u64>>>,
     /// Cached multi-clause value-index query results within one provider call,
-    /// bounded to avoid repeating identical op86 queries across rows in a batch.
+    /// bounded by entry count and bytes to avoid repeating identical op86
+    /// queries across rows in a batch.
     pub(super) related_queries: RefCell<RelatedQueryCache>,
+    pub(super) related_queries_bytes: std::cell::Cell<usize>,
     /// The IDs retained by related reads and indexed lookups during a sort.
     related_held: std::cell::Cell<usize>,
     /// The shared ID limit for a related sort ([`Self::with_related_limit`]).
@@ -510,6 +512,7 @@ impl<'a> NativeSource<'a> {
             related: RefCell::default(),
             related_first: RefCell::default(),
             related_queries: RefCell::default(),
+            related_queries_bytes: std::cell::Cell::new(0),
             related_held: std::cell::Cell::new(0),
             related_limit: None,
             lookups: RefCell::default(),

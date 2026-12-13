@@ -324,6 +324,12 @@ fn resolve_related<S: CalcSource + RecordOrder + ?Sized>(
         return Err(om_data::host::relationship_missing());
     };
     let mut current: Vec<u64> = vec![record];
+    // Whether `current` came from a table-wide hop (`×`, range/inequality-only
+    // index hop, or scan) rather than an indexed `=` narrowing hop. Only
+    // table-wide sets are subject to `may_read_hop_records` deferral during
+    // `calc_data_without_scans`, so indexed `=` relationships (sorted or
+    // multi-hop) continue to answer between script steps as on main.
+    let mut table_wide = false;
     for hop in &path {
         let mut waiting = false;
         for occurrence in [hop.from, hop.to] {
@@ -335,44 +341,57 @@ fn resolve_related<S: CalcSource + RecordOrder + ?Sized>(
         if waiting {
             return Err(CalcError::from_code(1224).expect("nonzero"));
         }
-        let next: Vec<u64> = if let Some(records) = cartesian_hop(source, schema, hop)? {
-            records.to_vec()
-        } else if let Some(plan) = hop_plan(schema, hop, cx) {
-            om_data::host::may_read_hop_records(
-                source,
-                plan.from_table.id,
-                current.iter().copied(),
-            )?;
-            if current.len() > 1 {
-                source.prefetch_records(plan.from_table.id, &current);
-            }
-            let mut combined = BTreeSet::new();
-            let mut fell_back = false;
-            for &src in &current {
-                match indexed_hop_with_plan(source, schema, hop, &plan, src, cx)? {
-                    Some(ids) => combined.extend(ids.iter().copied()),
-                    None => {
-                        fell_back = true;
-                        break;
+        let (next, next_wide): (Vec<u64>, bool) =
+            if let Some(records) = cartesian_hop(source, schema, hop)? {
+                (records.to_vec(), true)
+            } else if let Some(plan) = hop_plan(schema, hop, cx) {
+                if table_wide {
+                    om_data::host::may_read_hop_records(
+                        source,
+                        plan.from_table.id,
+                        current.iter().copied(),
+                    )?;
+                }
+                if current.len() > 1 {
+                    source.prefetch_records(plan.from_table.id, &current);
+                }
+                let mut combined = BTreeSet::new();
+                let mut fell_back = false;
+                for &src in &current {
+                    match indexed_hop_with_plan(source, schema, hop, &plan, src, cx)? {
+                        Some(ids) => combined.extend(ids.iter().copied()),
+                        None => {
+                            fell_back = true;
+                            break;
+                        }
                     }
                 }
-            }
-            if fell_back {
-                om_data::host::scan_hop(source, schema, hop, &current, cx)?
+                if fell_back {
+                    (
+                        om_data::host::scan_hop(source, schema, hop, &current, cx)?,
+                        true,
+                    )
+                } else {
+                    (combined.into_iter().collect(), plan.eq_index.is_none())
+                }
             } else {
-                combined.into_iter().collect()
-            }
-        } else {
-            om_data::host::scan_hop(source, schema, hop, &current, cx)?
-        };
+                (
+                    om_data::host::scan_hop(source, schema, hop, &current, cx)?,
+                    true,
+                )
+            };
         if next.is_empty() {
             return Ok(Arc::from([]));
         }
         current = next;
+        table_wide = next_wide;
     }
     let set: BTreeSet<u64> = current.into_iter().collect();
     let mut records = creation_order(source, table.id, &set)?;
     if let Some(sort) = &last.sort {
+        if table_wide {
+            om_data::host::may_read_hop_records(source, table.id, records.iter().copied())?;
+        }
         records = om_data::host::sort_records(source, schema, to, records, sort, cx)?;
     }
     Ok(records.into())
@@ -402,6 +421,7 @@ fn resolve_related_first<S: CalcSource + RecordOrder + ?Sized>(
             .copied());
     }
     let mut current: Vec<u64> = vec![record];
+    let mut table_wide = false;
     for hop in &path[..path.len() - 1] {
         let mut waiting = false;
         for occurrence in [hop.from, hop.to] {
@@ -413,40 +433,50 @@ fn resolve_related_first<S: CalcSource + RecordOrder + ?Sized>(
         if waiting {
             return Err(CalcError::from_code(1224).expect("nonzero"));
         }
-        let next: Vec<u64> = if let Some(records) = cartesian_hop(source, schema, hop)? {
-            records.to_vec()
-        } else if let Some(plan) = hop_plan(schema, hop, cx) {
-            om_data::host::may_read_hop_records(
-                source,
-                plan.from_table.id,
-                current.iter().copied(),
-            )?;
-            if current.len() > 1 {
-                source.prefetch_records(plan.from_table.id, &current);
-            }
-            let mut combined = BTreeSet::new();
-            let mut fell_back = false;
-            for &src in &current {
-                match indexed_hop_with_plan(source, schema, hop, &plan, src, cx)? {
-                    Some(ids) => combined.extend(ids.iter().copied()),
-                    None => {
-                        fell_back = true;
-                        break;
+        let (next, next_wide): (Vec<u64>, bool) =
+            if let Some(records) = cartesian_hop(source, schema, hop)? {
+                (records.to_vec(), true)
+            } else if let Some(plan) = hop_plan(schema, hop, cx) {
+                if table_wide {
+                    om_data::host::may_read_hop_records(
+                        source,
+                        plan.from_table.id,
+                        current.iter().copied(),
+                    )?;
+                }
+                if current.len() > 1 {
+                    source.prefetch_records(plan.from_table.id, &current);
+                }
+                let mut combined = BTreeSet::new();
+                let mut fell_back = false;
+                for &src in &current {
+                    match indexed_hop_with_plan(source, schema, hop, &plan, src, cx)? {
+                        Some(ids) => combined.extend(ids.iter().copied()),
+                        None => {
+                            fell_back = true;
+                            break;
+                        }
                     }
                 }
-            }
-            if fell_back {
-                om_data::host::scan_hop(source, schema, hop, &current, cx)?
+                if fell_back {
+                    (
+                        om_data::host::scan_hop(source, schema, hop, &current, cx)?,
+                        true,
+                    )
+                } else {
+                    (combined.into_iter().collect(), plan.eq_index.is_none())
+                }
             } else {
-                combined.into_iter().collect()
-            }
-        } else {
-            om_data::host::scan_hop(source, schema, hop, &current, cx)?
-        };
+                (
+                    om_data::host::scan_hop(source, schema, hop, &current, cx)?,
+                    true,
+                )
+            };
         if next.is_empty() {
             return Ok(None);
         }
         current = next;
+        table_wide = next_wide;
     }
 
     // Last hop (unsorted): stop at the first creation-order match.
@@ -464,7 +494,13 @@ fn resolve_related_first<S: CalcSource + RecordOrder + ?Sized>(
         return Ok(records.first().copied());
     }
     if let Some(plan) = hop_plan(schema, last, cx) {
-        om_data::host::may_read_hop_records(source, plan.from_table.id, current.iter().copied())?;
+        if table_wide {
+            om_data::host::may_read_hop_records(
+                source,
+                plan.from_table.id,
+                current.iter().copied(),
+            )?;
+        }
         if current.len() > 1 {
             source.prefetch_records(plan.from_table.id, &current);
         }
@@ -799,15 +835,20 @@ fn ordered_bounds(value: &Value, kind: ValueType) -> Option<OrderedBounds> {
             let x_full = x.add(&zero, 400);
             let x_full_text = x_full.to_text_with('.');
             let x_disp_text = x.to_text_with('.');
-            let eq_definite = x_full_text == x_disp_text;
             let lo_text = x.sub(&eps, 400).to_text_with('.');
             let hi_text = x.add(&eps, 400).to_text_with('.');
             let eq = om_collate::number_key(&x_full_text)?;
             let lo = om_collate::number_key(&lo_text)?;
             let hi = om_collate::number_key(&hi_text)?;
+            // `om_collate::number_key` (`decimal_key`) keeps at most 200 digits:
+            // 2-byte head + 100 nibble bytes = 102 bytes (positive) or 103 bytes
+            // (negative). Any value with >= 200 digits produces a 102- or 103-byte
+            // key that can collide with a distinct value differing past digit 200,
+            // so `eq` is definite only when `eq.len() < 102` (<= 198 digits).
+            let eq_definite = x_full_text == x_disp_text && eq.len() < 102;
             // Restrict |x| < 10^170 (head in 0x7f55..=0x80aa) so that even a
-            // 100-byte cut key (196 digits) differs from its exact value by at
-            // most 10^-16 << eps = 10^-12 and cannot cross (lo, hi).
+            // 200-digit cut key differs from its exact value by at most
+            // 10^-30 << eps = 10^-12 and cannot cross (lo, hi).
             let head = u16::from_be_bytes([eq[0], eq[1]]);
             if !(0x7f55..=0x80aa).contains(&head)
                 || !valid_index_key(&eq)
@@ -1056,6 +1097,110 @@ fn relates(
         })
 }
 
+/// Query `(definite, borderline)` record IDs for one source record's `keys`
+/// on `plan`, returning `Ok(None)` when the hop must fall back to scanning.
+fn query_hop_candidates<S: CalcSource + RecordOrder + ?Sized>(
+    source: &S,
+    plan: &HopPlan<'_>,
+    keys: &[Vec<Value>],
+    target: &Ctx,
+) -> Result<Option<(om_hbam::RidList, om_hbam::RidList)>, CalcError> {
+    // Each source value emits up to 4 finders (~2 instructions each); cap
+    // source values upfront so a field with thousands of repetitions bails
+    // before allocating clause vectors or op86 programs.
+    const MAX_INDEXED_SOURCE_VALUES: usize = 256;
+
+    let to_table = plan.to_table.id;
+    let total_values: usize = plan
+        .indexed
+        .iter()
+        .map(|&i| keys[i].len())
+        .fold(0usize, usize::saturating_add);
+    if total_values > MAX_INDEXED_SOURCE_VALUES {
+        return Ok(None);
+    }
+
+    let mut usable: Vec<usize> = Vec::with_capacity(plan.indexed.len());
+    let mut checks: Vec<FieldIndex> = Vec::with_capacity(plan.indexed.len());
+    let mut wire0_clauses: Vec<RelatedClause> = Vec::with_capacity(plan.indexed.len());
+    for &i in &plan.indexed {
+        let (op, _, right) = plan.fields[i];
+        if let Some(clause) = build_predicate_clause(0, op, right, &keys[i], target) {
+            usable.push(i);
+            checks.push((right.id, IndexKind::Value));
+            wire0_clauses.push(clause);
+        }
+    }
+    if usable.is_empty() {
+        return Ok(None);
+    }
+    let all_exact = usable.len() == plan.fields.len();
+
+    // Single `Text =` predicate has no definite set and already benefits from
+    // `CalcSource::lookup`'s cross-call cache (`CalcData::lookups`).
+    let single_text_eq = usable.len() == 1
+        && plan.fields[usable[0]].0 == CompareOp::Eq
+        && plan.fields[usable[0]].2.value_type == ValueType::Text;
+    if single_text_eq {
+        let index = plan.fields[usable[0]].2;
+        let Some(texts) = keys[usable[0]]
+            .iter()
+            .map(|value| lookup_text(value, index.value_type, target))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
+        let mut candidates = om_hbam::RidList::new();
+        for text in texts {
+            let Some(ids) = source.lookup(to_table, index.id, &text)? else {
+                return Ok(None);
+            };
+            for &id in ids.iter() {
+                candidates.insert(id);
+            }
+        }
+        return Ok(Some((om_hbam::RidList::new(), candidates)));
+    }
+
+    let build_clauses = |wire: u64| -> Option<Vec<RelatedClause>> {
+        usable
+            .iter()
+            .map(|&i| {
+                let (op, _, right) = plan.fields[i];
+                build_predicate_clause(wire, op, right, &keys[i], target)
+            })
+            .collect()
+    };
+    match source.query_related_index(to_table, &checks, wire0_clauses, &build_clauses, all_exact)? {
+        IndexAnswer::Found(definite, borderline) => Ok(Some((definite, borderline))),
+        IndexAnswer::Unavailable => Ok(None),
+        IndexAnswer::Unsupported => {
+            // Legacy mock path: single `=` predicate via `CalcSource::lookup`.
+            let Some(eq_index) = plan.eq_index else {
+                return Ok(None);
+            };
+            let index = plan.fields[eq_index].2;
+            let Some(texts) = keys[eq_index]
+                .iter()
+                .map(|value| lookup_text(value, index.value_type, target))
+                .collect::<Option<Vec<_>>>()
+            else {
+                return Ok(None);
+            };
+            let mut candidates = om_hbam::RidList::new();
+            for text in texts {
+                let Some(ids) = source.lookup(to_table, index.id, &text)? else {
+                    return Ok(None);
+                };
+                for &id in ids.iter() {
+                    candidates.insert(id);
+                }
+            }
+            Ok(Some((om_hbam::RidList::new(), candidates)))
+        }
+    }
+}
+
 /// The records one hop relates to `record` of its `from` occurrence, in
 /// creation order, or `None` when the index cannot answer it. Uses a single
 /// checked multi-clause query when supported (returning `definite` records
@@ -1081,83 +1226,8 @@ fn indexed_hop_with_plan<S: CalcSource + RecordOrder + ?Sized>(
         return Ok(Some(Arc::from([])));
     }
     let to_table = plan.to_table.id;
-    let mut usable: Vec<usize> = Vec::with_capacity(plan.indexed.len());
-    let mut checks: Vec<FieldIndex> = Vec::with_capacity(plan.indexed.len());
-    // Probe with wire = 0 first to find which indexed predicates can build
-    // clauses for this source record's actual values (e.g. non-NaN, single-line).
-    for &i in &plan.indexed {
-        let (op, _, right) = plan.fields[i];
-        if build_predicate_clause(0, op, right, &keys[i], &target).is_some() {
-            usable.push(i);
-            checks.push((right.id, IndexKind::Value));
-        }
-    }
-    if usable.is_empty() {
+    let Some((definite, borderline)) = query_hop_candidates(source, plan, &keys, &target)? else {
         return Ok(None);
-    }
-    let all_exact = usable.len() == plan.fields.len();
-    let build_clauses = |wire: u64| -> Option<Vec<RelatedClause>> {
-        usable
-            .iter()
-            .map(|&i| {
-                let (op, _, right) = plan.fields[i];
-                build_predicate_clause(wire, op, right, &keys[i], &target)
-            })
-            .collect()
-    };
-    // Single `Text =` predicate has no definite set and already benefits from
-    // `CalcSource::lookup`'s cross-call cache (`CalcData::lookups`).
-    let single_text_eq = usable.len() == 1
-        && plan.fields[usable[0]].0 == CompareOp::Eq
-        && plan.fields[usable[0]].2.value_type == ValueType::Text;
-    let (definite, borderline) = if single_text_eq {
-        let index = plan.fields[usable[0]].2;
-        let Some(texts) = keys[usable[0]]
-            .iter()
-            .map(|value| lookup_text(value, index.value_type, &target))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Ok(None);
-        };
-        let mut candidates = om_hbam::RidList::new();
-        for text in texts {
-            let Some(ids) = source.lookup(to_table, index.id, &text)? else {
-                return Ok(None);
-            };
-            for &id in ids.iter() {
-                candidates.insert(id);
-            }
-        }
-        (om_hbam::RidList::new(), candidates)
-    } else {
-        match source.query_related_index(to_table, &checks, &build_clauses, all_exact)? {
-            IndexAnswer::Found(definite, borderline) => (definite, borderline),
-            IndexAnswer::Unavailable => return Ok(None),
-            IndexAnswer::Unsupported => {
-                // Legacy mock path: single `=` predicate via `CalcSource::lookup`.
-                let Some(eq_index) = plan.eq_index else {
-                    return Ok(None);
-                };
-                let index = plan.fields[eq_index].2;
-                let Some(texts) = keys[eq_index]
-                    .iter()
-                    .map(|value| lookup_text(value, index.value_type, &target))
-                    .collect::<Option<Vec<_>>>()
-                else {
-                    return Ok(None);
-                };
-                let mut candidates = om_hbam::RidList::new();
-                for text in texts {
-                    let Some(ids) = source.lookup(to_table, index.id, &text)? else {
-                        return Ok(None);
-                    };
-                    for &id in ids.iter() {
-                        candidates.insert(id);
-                    }
-                }
-                (om_hbam::RidList::new(), candidates)
-            }
-        }
     };
     if definite.is_empty() && borderline.is_empty() {
         return Ok(Some(Arc::from([])));
@@ -1212,78 +1282,8 @@ fn indexed_hop_first<S: CalcSource + RecordOrder + ?Sized>(
         return Ok(Some(None));
     }
     let to_table = plan.to_table.id;
-    let mut usable: Vec<usize> = Vec::with_capacity(plan.indexed.len());
-    let mut checks: Vec<FieldIndex> = Vec::with_capacity(plan.indexed.len());
-    for &i in &plan.indexed {
-        let (op, _, right) = plan.fields[i];
-        if build_predicate_clause(0, op, right, &keys[i], &target).is_some() {
-            usable.push(i);
-            checks.push((right.id, IndexKind::Value));
-        }
-    }
-    if usable.is_empty() {
+    let Some((definite, borderline)) = query_hop_candidates(source, plan, &keys, &target)? else {
         return Ok(None);
-    }
-    let all_exact = usable.len() == plan.fields.len();
-    let build_clauses = |wire: u64| -> Option<Vec<RelatedClause>> {
-        usable
-            .iter()
-            .map(|&i| {
-                let (op, _, right) = plan.fields[i];
-                build_predicate_clause(wire, op, right, &keys[i], &target)
-            })
-            .collect()
-    };
-    let single_text_eq = usable.len() == 1
-        && plan.fields[usable[0]].0 == CompareOp::Eq
-        && plan.fields[usable[0]].2.value_type == ValueType::Text;
-    let (definite, borderline) = if single_text_eq {
-        let index = plan.fields[usable[0]].2;
-        let Some(texts) = keys[usable[0]]
-            .iter()
-            .map(|value| lookup_text(value, index.value_type, &target))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Ok(None);
-        };
-        let mut candidates = om_hbam::RidList::new();
-        for text in texts {
-            let Some(ids) = source.lookup(to_table, index.id, &text)? else {
-                return Ok(None);
-            };
-            for &id in ids.iter() {
-                candidates.insert(id);
-            }
-        }
-        (om_hbam::RidList::new(), candidates)
-    } else {
-        match source.query_related_index(to_table, &checks, &build_clauses, all_exact)? {
-            IndexAnswer::Found(definite, borderline) => (definite, borderline),
-            IndexAnswer::Unavailable => return Ok(None),
-            IndexAnswer::Unsupported => {
-                let Some(eq_index) = plan.eq_index else {
-                    return Ok(None);
-                };
-                let index = plan.fields[eq_index].2;
-                let Some(texts) = keys[eq_index]
-                    .iter()
-                    .map(|value| lookup_text(value, index.value_type, &target))
-                    .collect::<Option<Vec<_>>>()
-                else {
-                    return Ok(None);
-                };
-                let mut candidates = om_hbam::RidList::new();
-                for text in texts {
-                    let Some(ids) = source.lookup(to_table, index.id, &text)? else {
-                        return Ok(None);
-                    };
-                    for &id in ids.iter() {
-                        candidates.insert(id);
-                    }
-                }
-                (om_hbam::RidList::new(), candidates)
-            }
-        }
     };
     if definite.is_empty() && borderline.is_empty() {
         return Ok(Some(None));
@@ -1373,11 +1373,32 @@ pub(super) trait RecordOrder {
         &self,
         _table: u64,
         _checks: &[FieldIndex],
+        _wire0_clauses: Vec<RelatedClause>,
         _clauses: &dyn Fn(u64) -> Option<Vec<RelatedClause>>,
         _all_exact: bool,
     ) -> Result<IndexAnswer, CalcError> {
         Ok(IndexAnswer::Unsupported)
     }
+}
+
+fn related_query_entry_bytes(
+    checks: &[FieldIndex],
+    clauses: &[RelatedClause],
+    definite: &om_hbam::RidList,
+    borderline: &om_hbam::RidList,
+) -> usize {
+    let clause_bytes: usize = clauses
+        .iter()
+        .map(|c| {
+            c.definite
+                .iter()
+                .chain(&c.borderline)
+                .map(|f| f.len() + 24)
+                .sum::<usize>()
+                + 48
+        })
+        .sum();
+    checks.len() * 16 + clause_bytes + (definite.blocks() + borderline.blocks()) * 16 + 64
 }
 
 impl RecordOrder for NativeSource<'_> {
@@ -1396,15 +1417,14 @@ impl RecordOrder for NativeSource<'_> {
         &self,
         table: u64,
         checks: &[FieldIndex],
+        wire0_clauses: Vec<RelatedClause>,
         clauses: &dyn Fn(u64) -> Option<Vec<RelatedClause>>,
         all_exact: bool,
     ) -> Result<IndexAnswer, CalcError> {
         const MAX_RELATED_QUERY_CACHE: usize = 256;
+        const MAX_RELATED_QUERY_CACHE_BYTES: usize = 1 << 20;
         self.check_sort_read()?;
-        let Some(cache_clauses) = clauses(0) else {
-            return Ok(IndexAnswer::Unavailable);
-        };
-        let cache_key = (table, checks.to_vec(), cache_clauses, all_exact);
+        let cache_key = (table, checks.to_vec(), wire0_clauses, all_exact);
         if let Some((definite, borderline)) = self.related_queries.borrow().get(&cache_key) {
             return Ok(IndexAnswer::Found(definite.clone(), borderline.clone()));
         }
@@ -1419,8 +1439,14 @@ impl RecordOrder for NativeSource<'_> {
                 if self.related_limit.is_some() {
                     self.charge_related_ids(definite.len().saturating_add(borderline.len()))?;
                 }
+                let entry_bytes =
+                    related_query_entry_bytes(&cache_key.1, &cache_key.2, &definite, &borderline);
+                let next_bytes = self.related_queries_bytes.get().saturating_add(entry_bytes);
                 let mut cache = self.related_queries.borrow_mut();
-                if cache.len() < MAX_RELATED_QUERY_CACHE {
+                if cache.len() < MAX_RELATED_QUERY_CACHE
+                    && next_bytes <= MAX_RELATED_QUERY_CACHE_BYTES
+                {
+                    self.related_queries_bytes.set(next_bytes);
                     cache.insert(cache_key, (definite.clone(), borderline.clone()));
                 }
                 Ok(IndexAnswer::Found(definite, borderline))

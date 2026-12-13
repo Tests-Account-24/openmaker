@@ -26,9 +26,11 @@ The change:
   reads (`Rel::field`, `Lookup`, `GetNthRecord(Rel::field; 1)`), stopping at
   the first creation-order match on unsorted final hops with progressive scan
   chunks (`16, 64, 256`, then `500`).
-- Guards `sort_records` and eager `CalcNeed::Related` body fetches with
-  `may_read_hop_records` during `calc_data_without_scans`, and allows small
-  reads of up to 32 uncached records without deferring.
+- Guards table-wide (pure `x`, range/inequality-only, or scanned) relationship
+  sorts, multi-hop reads, and eager `CalcNeed::Related` body fetches with
+  `may_read_hop_records` during `calc_data_without_scans`, allowing up to 8
+  uncached records without deferring while keeping sets narrowed by a
+  value-indexed `=` predicate answered between script steps.
 
 ## Reproduce
 

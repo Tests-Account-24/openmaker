@@ -741,6 +741,9 @@ impl<'a> FileCalc<'a> {
         related: u64,
         index: usize,
     ) -> Result<Option<u64>, CalcError> {
+        if record == NO_RECORD {
+            return Ok(None);
+        }
         if index == 0 {
             let cx = self.cx_for(occurrence);
             return self

@@ -812,9 +812,13 @@ Browse shows no authoring part tabs or object kind captions.
     ([#1245](https://github.com/OpenMaker-Dev/openmaker/issues/1245),
     [#1299](https://github.com/OpenMaker-Dev/openmaker/issues/1299)):
     one whose hop the host's value index cannot answer and no kept scan holds
-    (above), or a bulk read (a later hop's sources, a relationship sort, or
-    an eager `Related` body fetch) that would download more than 32 uncached
-    records, such as every record after `×`. The rest of the request is
+    (above), or a bulk read over a set not narrowed by a value-indexed `=`
+    predicate (a later hop after `×` or a range/inequality-only hop, its
+    sort, or an eager `Related` body fetch on such a set) that would download
+    more than 8 uncached records (up to 8 sequential queries when a later
+    hop's keys are distinct). Sets narrowed by a value-indexed `=` predicate
+    continue to answer between script steps, including sorted portals and
+    subsequent indexed hops. The rest of the request is
     answered. Meanwhile the
     window draws the results it drew before the set was needed (nothing
     on a layout or record it had not shown). It does not ask for the set

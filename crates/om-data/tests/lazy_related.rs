@@ -150,6 +150,14 @@ fn partial_eager_failure_never_satisfies_body_completeness_and_can_retry() {
     complete.merge(partial);
     assert!(!complete.has(&need(true)));
     assert!(complete.has(&need(false)));
+
+    // A later first-only answer in the same generation must not drop a full set.
+    let mut first_only = CalcData::default();
+    first_only.related_first.insert((11, 1, 22), Some(30));
+    complete.merge(first_only);
+    assert!(complete.has(&need(false)));
+    assert_eq!(&*complete.related_ids[&(11, 1, 22)], &[30, 10, 20]);
+    assert!(!complete.related_first.contains_key(&(11, 1, 22)));
 }
 
 #[test]
