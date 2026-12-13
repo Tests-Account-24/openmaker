@@ -226,9 +226,15 @@ variables listed above, mixed rich text outside the cases below,
 unsupported character faces in the runs described below, italic text in a
 family other than Arial, Helvetica or Optima,
 colors outside 0-1, unsupported glyphs/shaping, text overflow outside the
-[field text](#field-text) cases, and objects crossing part boundaries
-except for [fixed body labels](#fixed-body-labels) and the header labels
-in [Vertical labels](#vertical-labels). Ordinary
+[field text](#field-text) cases, and objects crossing part boundaries.
+Three kinds of label are the exceptions: a plain header caption that
+extends into the first printed body row ([Page background](#page-background)),
+a fixed label up to 2 pt below the body of a body-only layout
+([Fixed body labels](#fixed-body-labels)), and a fixed caption with one
+merge field up to 2 pt below a trailing grand summary
+([Supported layout and output contract](#supported-layout-and-output-contract)).
+A portal's objects can also extend past the portal's part; each prints
+only inside its row ([Portals](#portals)). Ordinary
 flat character and paragraph styles, including uniform paragraph leading, can
 be used. A text object's or button's character runs that differ in nothing but
 their color print each in its own: a run's color, else the object's text color,
@@ -426,7 +432,12 @@ Preview are inferred.
 The label must be upright, at the top level, without merges, symbols,
 conditional formatting or a hide condition. The next part must be the
 body and the label must fit through the first printed row on that page,
-even after sliding. Other objects crossing a part boundary still refuse.
+even after sliding. A portal's object that extends below the header is
+not such a caption: its row clips it inside the header
+([Portals](#portals)). Apart from these captions, portal objects,
+[fixed body labels](#fixed-body-labels) and the trailing grand-summary
+caption in the [output contract](#supported-layout-and-output-contract),
+an object crossing a part boundary refuses.
 
 A part edge whose border style is unset draws no line, in Preview, PDF, Print
 and Browse. The starter lists' headers and sub-summaries store a width and
@@ -933,9 +944,10 @@ scrolling prints), laid out as Browse lays them out:
   offset from the row's top left inside the frame borders. They clip the
   drawing to the visible portion of that row, including a partial last
   row. This keeps a field's wrapping and alignment even when its edges
-  cross a row boundary. Fields, container fields, merge fields,
-  conditional formatting and `LayoutObjectUUID` read the row's record
-  (`Context::with_portal`, row number from 1), as a Browse portal row does.
+  cross a row boundary or the edge of the portal's part. Fields,
+  container fields, merge fields, conditional formatting and
+  `LayoutObjectUUID` read the row's record (`Context::with_portal`,
+  row number from 1), as a Browse portal row does.
 - A label or field saved at or below the first row's bottom is left out
   of every row, including PDF text selection. This applies to a box with
   positive width and height that overlaps the first row horizontally,

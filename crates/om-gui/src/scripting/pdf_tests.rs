@@ -3372,6 +3372,37 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
     assert_eq!(pixel(322.0, 99.0), image::Rgba([255; 4]));
     assert_eq!(pixel(318.0, 103.0), image::Rgba([255; 4]));
 
+    // In a header, such a child is not a header caption placed against
+    // the first body row: the header ends at 40, its portal fills 20-40,
+    // the child runs from 30 to 70 and the body row ends at 60. Its row
+    // (21-39) still cuts it.
+    let mut headed = layout.clone();
+    headed.parts = vec![
+        Part {
+            part_type: 1,
+            top: 0.0,
+            height: 40.0,
+            ..Default::default()
+        },
+        Part {
+            part_type: 4,
+            top: 40.0,
+            height: 20.0,
+            ..Default::default()
+        },
+    ];
+    let frame = &mut headed.objects.objects[0];
+    frame.bounds = Some(rect(20.0, 20.0, 300.0, 20.0));
+    frame.portal.as_mut().unwrap().num_rows = 1.0;
+    let child = &mut headed.objects.objects[1];
+    child.bounds = Some(rect(10.0, 10.0, 200.0, 40.0));
+    child.style = Some(style(12.0, false, Some(gray)));
+    let page = raster(&render(&headed, vec![101]).unwrap().bytes, 0);
+    let pixel =
+        |x: f64, y: f64| *page.get_pixel((margins.left + x) as u32, (margins.top + y) as u32);
+    assert_eq!(pixel(200.0, 35.0), image::Rgba([204, 204, 204, 255]));
+    assert_eq!(pixel(200.0, 50.0), image::Rgba([255; 4]));
+
     // Hiding the first field removes its text without closing the row.
     let mut hidden = layout.clone();
     let field = &mut hidden.objects.objects[1];
