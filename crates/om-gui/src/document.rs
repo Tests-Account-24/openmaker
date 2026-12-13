@@ -207,6 +207,9 @@ pub(crate) struct DocumentState {
     /// A field of a portal row a script put the focus in: its editor takes
     /// the keyboard when the row paints.
     pub portal_focus: Option<PortalFocus>,
+    /// The worker left a portal field, possibly keeping the row selected.
+    /// Until the next frame only the exit trigger needs the old editor.
+    pub portal_field_exit_pending: bool,
     /// The related field editor whose text a script's Go to Field [Select]
     /// selects as it gets the focus.
     related_select: Option<egui::Id>,
@@ -447,6 +450,16 @@ pub(crate) struct RelatedFocus {
     pub occurrence: u64,
     pub row: Option<u64>,
     pub repetition: u32,
+}
+
+impl RelatedFocus {
+    /// A re-read can move the same record to another display row.
+    pub(crate) fn same_editor(&self, other: &Self) -> bool {
+        self.object == other.object
+            && self.field == other.field
+            && self.portal == other.portal
+            && self.repetition == other.repetition
+    }
 }
 
 /// A button bar's active segment as Browse shows it (layout-model.md 5.5):
@@ -1854,6 +1867,7 @@ impl DocumentState {
         let changed = std::mem::take(&mut self.changed);
         let painted = std::mem::replace(&mut self.painted_object, self.seen_object);
         self.active_object = self.seen_object;
+        self.portal_field_exit_pending = false;
         let was_related = std::mem::replace(&mut self.active_related, self.seen_related);
         // The focus went from one object of a field to another of it, or
         // from one related record's row to another's in one portal.

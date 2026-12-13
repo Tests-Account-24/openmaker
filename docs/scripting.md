@@ -1329,6 +1329,23 @@ cannot read the new editor's text until it is available. If the field is
 [offscreen](https://github.com/OpenMaker-Dev/openmaker/issues/1515), the
 first redraw can drop the request while the old editor still has focus.
 
+When a script leaves a portal field and its old editor still has focus,
+a [queued script](https://github.com/OpenMaker-Dev/openmaker/issues/1522)
+and layout calculations see the script's last selection before the
+next redraw. Leaving the portal gives row 0. Selecting just a row
+keeps that row with no active field. An exit trigger on a portal
+field sees the row the user left. If the user entered a portal field
+from another row or a local field, its queued enter trigger sees the
+new editor even if the exit script committed. This also applies if
+that script itself entered and left the same target field before
+the redraw. This timing is inferred from
+the [portal observations](re/script-runtime.md#1324-portal-rows-s35-portals).
+
+A focus change [between a portal and a field outside it](https://github.com/OpenMaker-Dev/openmaker/issues/1527)
+can still leave a queued script with no active field or with the old
+outside field. After the redraw the editor with focus determines the
+active row.
+
 Entering a field outside the portal supersedes the row. An
 [exit trigger](https://github.com/OpenMaker-Dev/openmaker/issues/1516)
 can put the old row back in the window's state, where a later script
@@ -1430,8 +1447,7 @@ row. OpenMaker runs the entered field's OnObjectExit. That trigger
 behavior, other initial rows, hosted files and Revert with a dialog
 are inferred. An unchanged record keeps focus on a field outside a
 portal or a portal object with no active row. FileMaker's behavior in
-those cases is unmeasured. A [later script](https://github.com/OpenMaker-Dev/openmaker/issues/1508)
-can still start on a row the previous script left before its last move.
+those cases is unmeasured. See [portal focus between desktop scripts](#portal-focus-between-desktop-scripts).
 
 Limits:
 
