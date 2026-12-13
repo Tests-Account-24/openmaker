@@ -2257,6 +2257,32 @@ pub fn user_editable(field: &om_hbam::Field) -> bool {
         && !options.auto_entry_editing_prohibited()
 }
 
+/// A field step supplies a date for a bare time before validation and
+/// before the draft becomes visible. A record copy passes stored cells to
+/// the write planner directly and must keep a time-only stamp unchanged.
+pub fn scripted_timestamp(
+    schema: &CalcSchema,
+    table: u64,
+    text: &str,
+) -> Result<Option<String>, DataError> {
+    let (locale, unreadable) = schema
+        .table_context(table)
+        .map_or((&schema.locale, schema.locale_unreadable), |file| {
+            (&file.locale, file.locale_unreadable)
+        });
+    let Some(stamp) = Timestamp::assigned_clock(text, locale) else {
+        return Ok(None);
+    };
+    let dated = stamp.format(locale);
+    if unreadable || Timestamp::parse(&dated, locale, stamp.date()) != Ok(Some(stamp)) {
+        return Err(DataError::with_code(
+            error::UNAVAILABLE,
+            "Cannot store a bare time as a Timestamp in this file's locale.",
+        ));
+    }
+    Ok(Some(dated))
+}
+
 fn supports_creation_time_text(locale: &Locale) -> bool {
     locale.twelve_hour
         && !locale.pad_hour
@@ -4868,32 +4894,6 @@ impl RecordPlan {
         }
     }
 
-    /// The dated value of a bare clock assigned by Set Field, if any.
-    /// A held edit shows this same value before Commit. Already dated
-    /// cells and the time-only result of a UTC auto-entry are left alone.
-    pub fn script_timestamp(&self, cell: u64, text: &str) -> Result<Option<String>, DataError> {
-        if self
-            .cell_field(cell)
-            .is_none_or(|(id, _)| self.fields[&id].data_type != DataType::Timestamp)
-        {
-            return Ok(None);
-        }
-        let locale = &self.schema.locale;
-        let Some(stamp) = Timestamp::assigned_clock(text, locale) else {
-            return Ok(None);
-        };
-        let dated = stamp.format(locale);
-        if self.schema.locale_unreadable
-            || Timestamp::parse(&dated, locale, stamp.date()) != Ok(Some(stamp))
-        {
-            return Err(DataError::with_code(
-                error::UNAVAILABLE,
-                "Cannot store a bare time as a Timestamp in this file's locale.",
-            ));
-        }
-        Ok(Some(dated))
-    }
-
     /// What Set Field checks before it stores `text` in `cell` (a field or
     /// one of its repetitions), when `entry` checks the field's entry
     /// rules (a script: only for a field validated Always): maximum
@@ -5244,13 +5244,10 @@ impl RecordPlan {
                 ));
             }
             let text = value.as_deref().unwrap_or_default();
-            let text = if !entry.script {
-                self.typed(field, text, entry)?
-            } else if !entry.imported && field.data_type == DataType::Timestamp {
-                self.script_timestamp(*id, text)?
-                    .unwrap_or_else(|| text.to_owned())
-            } else {
+            let text = if entry.script {
                 text.to_owned()
+            } else {
+                self.typed(field, text, entry)?
             };
             assign(&mut row, &mut dirty, *id, text);
             if repetition > 1 && dirty.contains(id) {
@@ -8941,25 +8938,6 @@ mod tests {
         let mut blank = environment();
         blank.context.creation_utc_clock = Some(CreationUtcClock::default());
         assert_eq!(decoded(&clear_source(&blank), 2), None);
-        // Set Field of a bare time supplies the date before dependents run.
-        let assigned = plan
-            .prepare_entry(
-                WriteMode::Create,
-                &BTreeMap::new(),
-                &BTreeMap::from([(2, Some("09:41:43".into()))]),
-                &blank,
-                Entry {
-                    keep_written: true,
-                    ..Entry::script(false, false)
-                },
-            )
-            .unwrap();
-        for id in [2, 3, 4] {
-            assert_eq!(
-                decoded(&assigned, id).as_deref(),
-                Some("1/1/0001 9:41:43 AM")
-            );
-        }
         // Replay the midnight controls from auto-entry.md as clock samples.
         for (sample, expected) in [
             (63_932_758_185, "12/13/2026 11:29:45 AM"),

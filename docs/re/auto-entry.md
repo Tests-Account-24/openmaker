@@ -1006,23 +1006,32 @@ with non-replacing Text and Number destinations (option 8). A script
 created four records and read the fields at New Record, after Set Field
 by Name and after Commit Records. The replacing Timestamp always had
 the stamp's time with the date 1/1/0001. The original kept just its
-time. These values were also present in the closed file.
+time. The script assigned a separate, initially empty Timestamp field
+on the first three records. The values below agreed immediately after
+the action, after commit and in the closed file.
 
-| Action before commit | Original stamp | Second Timestamp set by script |
+| Action before commit | Original stamp | Separate assignment target |
 |---|---|---|
 | Copy the stamp | 4:45:18 AM | 1/1/0001 4:45:18 AM |
 | Copy GetAsText of the stamp | 4:45:23 AM | 1/1/0001 4:45:23 AM |
 | Assign Get ( CurrentTime ) | 4:45:23 AM | 1/1/0001 6:04:36 AM |
-| Clear SourceTime | 4:45:24 AM | No assignment |
+| Clear SourceTime | 4:45:24 AM | Empty |
 
 [O] On the last record both the Text and Number clock fields kept
 63932760276324 after the clear and commit. SourceTime was absent on disk.
+
+[O] In a sixth file a script committed one new record, duplicated it
+and then duplicated the copy. All three records gave the same values
+before commit, after commit and on disk. The stamp and its Text
+dependent held `3:44:33 AM`, the numeric dependent held 13473 and the
+explicit conversion and replacing Timestamp held `1/1/0001 3:44:33 AM`.
+Both millisecond counts stayed at 63932761136673.
 
 [I] The Timestamp destination treats the number as seconds. At current
 UTC millisecond magnitudes the date is out of range and the time alone
 survives, with seconds since midnight equal to the number modulo 86400.
 [U] The exact cutoff, other formulas, other changes to the source, other
-clock formats, duplicate, import, portal-row creation and hosted files.
+clock formats, import, portal-row creation and hosted files.
 
 ## Get ( RecordNumber )
 

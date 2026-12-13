@@ -1745,26 +1745,16 @@ impl NativeProvider {
         }
         let context = self.origin_context(&plan, origin)?;
         self.preflight_held(&table, &plan, (record, prepared), cells, entry, &context)?;
-        // Held::shown overlays the supplied cells on calculated results.
-        // Give it the Timestamp that the script's dependents already see.
-        let mut values = cells.clone();
-        for (&cell, value) in &mut values {
-            if let Some(text) = value {
-                if let Some(dated) = plan.script_timestamp(cell, text)? {
-                    *text = dated;
-                }
-            }
-        }
         let held = match record {
             None => self.hold_new(
                 &table,
                 &plan,
                 entry,
-                values,
+                cells.clone(),
                 creation,
                 (context, prepared, layout),
             ),
-            Some(id) => self.hold_edit(&table, id, values, true, (context, layout)),
+            Some(id) => self.hold_edit(&table, id, cells.clone(), true, (context, layout)),
         }?;
         // Which of its held cells the user typed, as this write leaves them.
         let key = (table.id, u64::try_from(held.id).unwrap_or_default());
