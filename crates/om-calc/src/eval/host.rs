@@ -323,10 +323,10 @@ pub trait CalcHost {
 
     /// The related record a direct reference `Related::Field` reads from
     /// record `record` of `occurrence`: the first related record
-    /// ([`Self::related_record`] 0). A host whose window has an active
-    /// portal row on that relationship answers that row's record instead
-    /// (`Some(None)` from the host's own check means its empty creation
-    /// row); `GetNthRecord` and aggregates read the related set itself.
+    /// ([`Self::related_record`] 0). A window can select the active
+    /// portal row's record or follow the path from that row to another
+    /// occurrence. An empty creation row then has no related item.
+    /// `GetNthRecord` and aggregates use separate methods.
     fn referenced_record(
         &self,
         occurrence: u64,

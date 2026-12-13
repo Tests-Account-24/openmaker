@@ -2205,6 +2205,47 @@ creating Attachments; its option word is 257.
   moving when that record lacks the row); Go to Layout away and back
   clears it, Go to Layout to the current layout keeps it.
 
+#### A related item beyond the portal row
+
+[O] FileMaker Pro 26.1.1, two local copies
+([#1494](https://github.com/OpenMaker-Dev/openmaker/issues/1494)). One
+parent had two lines in a portal, each related to a different item, and a
+blank creation row. Four scripts each used Go to Field in the portal and
+Go to Portal Row by calculation, read fields into variables, then ran Go
+to Related Record to the items (Show only related records, Match current
+record only). They read LastError, RecordID and FoundCount before returning
+to the original layout. A and B denote different item records.
+
+| Requested row | Row error / active row | Item field | Navigation error | Current record / found count |
+| --- | --- | --- | --- | --- |
+| 1 | 0 / 1 | 1 | 0 | A / 2 |
+| 2 | 0 / 2 | 1 | 0 | B / 2 |
+| 3 | 0 / 3 | empty | 101 | parent / 1 |
+| 4 | 101 / 3 | empty | 101 | parent / 1 |
+
+On the second copy the scripts read the item's identifier instead of the
+constant 1. On each saved row it matched both the line's foreign key and
+the identifier read on the destination layout. The two identifiers differed.
+Both fields were empty on the creation row.
+
+[O] On a third copy, the same row selection preceded Set Field into an
+initially empty Number on the item
+([#1497](https://github.com/OpenMaker-Dev/openmaker/issues/1497)).
+The relationship from parent to line allowed creation (`0x10` left to
+right). The relationship from line to item did not (`0x00`). The scripts
+read both lines before Revert Record. Assigning 201 on line
+one returned 0 and only A showed 201. Assigning 202 on line two returned
+0 and only B showed 202. On the creation row the assignment returned 101
+and both Numbers stayed empty. Both items were unchanged on disk after
+the reverts.
+
+[I] The active line selects the current item. The parent determines the
+set of items. [U] Creation of an item through an active line when allowed,
+several items per line, a saved line without an item,
+pending key edits, longer paths, sorted or filtered portals, hosted files,
+unstored calculations on the parent, other navigation options, committed
+edits through the line, container assignments and scripts running on the server.
+
 ### 13.25 Windows (s35-windows)
 
 - New Window copies the current window's layout, found set, record and mode;
@@ -4577,7 +4618,8 @@ Portals (2026-10-29; 13.24; `scripting/host/portals.rs`)
   related record's values and not a deleted one before the commit; a
   deleted record is its base table's, whichever occurrence reaches it.
 - Go to Related Record from the active row makes that row's record
-  current in the related layout.
+  current in the related layout. For an item reached through the row
+  see [13.24](#a-related-item-beyond-the-portal-row).
 - With dialog: Delete Portal Row asks "Permanently delete this one
   related record?" (client-ui.md, "Delete confirmations"); Go to Portal
   Row's dialog is not shown. Which portal option allows deleting rows is not known (none of

@@ -684,15 +684,19 @@ fn go_to_portal_row_number(text: &str) -> ScriptStep {
 /// Go to Related Record [From table: Notes; Using layout: Notes], Show
 /// only related records on or off (script-steps.md 11.8).
 fn go_to_related_notes(only_related: bool) -> ScriptStep {
+    go_to_related(NOTES_OCCURRENCE, fixture::NOTES_LAYOUT, only_related)
+}
+
+fn go_to_related(occurrence: u64, layout: u64, only_related: bool) -> ScriptStep {
     let mut step = ScriptStep::new(74);
     step.value = 5;
-    step.set_member_key(StoredKey::from_id(fixture::NOTES_LAYOUT));
+    step.set_member_key(StoredKey::from_id(layout));
     step.set_slot_child(
         0,
         0x11,
         Some(OwnedNode::leaf(
             [0x11],
-            StoredKey::from_id(NOTES_OCCURRENCE).unwrap().0.to_vec(),
+            StoredKey::from_id(occurrence).unwrap().0.to_vec(),
         )),
     );
     step.set_flag(flag::RESTORE, only_related);
@@ -2405,6 +2409,78 @@ fn go_to_related_record_starts_from_the_active_row() {
     // the row's record is current; with it the found set is the related
     // records, the row's record current (script-runtime.md 13.24).
     expect(&mut app, "Related", "off 0:2:2:first, on 0:2:2:second");
+}
+
+/// The active note picks the task beyond it, but both tasks stay in the
+/// found set. A blank third row must never lead a script to the first task.
+#[test]
+fn follow_the_active_portal_row_to_its_related_item() {
+    let field = om_formula::Expr::Field(om_formula::Field::new(BARE_NOTE_TASKS, NAME, true));
+    let mut read = note("$item", "1");
+    read.set_calculation(
+        1,
+        Some(&om_data::Calculation::new(
+            None,
+            om_formula::polish::encode(&field),
+        )),
+    );
+    let mut steps = vec![fixture::on(86, true)];
+    for row in ["3", "2"] {
+        steps.extend([
+            fixture::go_to_layout(PORTALS),
+            fixture::go_to_record(1),
+            go_to_portal_row_number(row),
+            read.clone(),
+            set_field(BARE_NOTE_TASKS, fixture::COUNT, 0, "202"),
+            note("$write", "Get ( LastError )"),
+            go_to_related(BARE_NOTE_TASKS, fixture::LAYOUT, true),
+            note(
+                "$log",
+                r#"$log & $item & ":" & $write & ":" & Get ( LastError ) & ":" & Get ( LayoutName ) & ":" & Get ( RecordID ) & ":" & Get ( FoundCount ) & "|""#,
+            ),
+        ]);
+    }
+    steps.push(show(r#""items " & $log"#));
+    let script = fixture::script(1, "Follow", steps);
+    // With creation allowed at the far end, creating through a blank
+    // portal line is unsupported. The script must stop before committing.
+    let create = fixture::script(
+        2,
+        "Create item",
+        vec![
+            fixture::on(86, true),
+            fixture::go_to_layout(PORTALS),
+            fixture::go_to_record(1),
+            go_to_portal_row_number("3"),
+            set_field(NOTE_TASKS, fixture::COUNT, 0, "201"),
+            without_dialog(75),
+        ],
+    );
+    let hosted = host_note_tasks("follow", &[script, create], |root| {
+        add_portal_layout(root);
+        allow_creation(root);
+        append_notes(root, &[(2, "Write tests"), (3, "Ship")]);
+    });
+    let mut app = open(&hosted);
+    expect(
+        &mut app,
+        "Follow",
+        "items :101:101:Portals:1:2|Ship:0:0:Tasks:2:2|",
+    );
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Create item");
+    common::wait_until(&mut app, "the unsupported item creation", |app| {
+        !app.state().script_running()
+            && app
+                .state()
+                .error()
+                .is_some_and(|e| e.contains("(Set Field) is not supported"))
+    });
+    assert_eq!(stored(&hosted, NOTES, &[]).len(), 3);
+    assert_eq!(
+        stored(&hosted, TABLE, &[(fixture::COUNT, 1)]),
+        [(1, vec!["3".to_owned()]), (2, vec!["202".to_owned()])]
+    );
 }
 
 /// Wait until the window's record has nothing unsaved and no save runs.
