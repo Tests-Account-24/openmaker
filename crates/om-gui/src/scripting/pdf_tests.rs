@@ -4012,6 +4012,13 @@ fn wide_layouts_print_what_fits_the_page() {
         ..Default::default()
     };
     let with_field = render(&rows).unwrap();
+    // The group's top is 43. A member ending at 43 + 2 + 13 = 58
+    // touches the first slider and is outside the measured case.
+    rows.objects.objects[3].bounds = Some(rect(593.0, 2.0, 101.0, 13.0));
+    assert!(render(&rows)
+        .unwrap_err()
+        .contains("beyond the printable width"));
+    rows.objects.objects[3].bounds = Some(rect(593.0, 0.0, 101.0, 13.0));
     rows.objects.objects[3].flags |= om_layout::sliding::UP;
     assert!(render(&rows)
         .unwrap_err()

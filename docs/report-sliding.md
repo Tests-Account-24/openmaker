@@ -114,10 +114,10 @@ file is staged or job spooled. Preview shows the reason instead of a page.
   original width, or whose right edge extends beyond its advance when
   right-aligned. That right edge cannot fit by widening the field.
 - An object that slides in a part with an object hidden when printing
-  or beyond the printable width. The exception is a part that slides
-  up based on all objects above when only [fixed fields above the
-  first sliding object](portable-pdf.md#wide-layouts) lie beyond the
-  printable width. Hide when printing still prevents sliding in the part.
+  or beyond the printable width. The [exception for fixed fields above
+  the first sliding object](portable-pdf.md#wide-layouts) applies only
+  beyond the printable width. With Hide when printing set on any object,
+  OpenMaker still refuses sliding in that part.
 - An object that slides (up or left) and overlaps another object in its
   part. Whether it would natively move over, under or out of the other
   object is unmeasured.
@@ -157,9 +157,12 @@ file is staged or job spooled. Preview shows the reason instead of a page.
 - Repeating-field repetitions, portal row omission, panel controls,
   merge-field line collapse and part page breaks are not implemented.
 
-Native parity is **unmeasured**: no FileMaker output was compared. The
-"nearest objects" reading of *All objects above* and *Only objects directly
-above*, the clamp, the shrinking of borders and fill, and the refusals are
+In the [wide report](re/layout-model.md#58-printing-and-sliding), a
+desktop build with repeating fields put the sixth date row 5.94 pt
+higher than FileMaker Pro in portrait (PDFKit selection tops at 178.038
+and 183.981 pt respectively). See [#1382](https://github.com/OpenMaker-Dev/openmaker/issues/1382).
+The "nearest objects" reading of *All objects above* and *Only objects
+directly above*, the clamp, the shrinking of borders and fill, and the refusals are
 OpenMaker's interpretation of the evidence above.
 
 ## Acceptance

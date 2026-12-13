@@ -1479,10 +1479,16 @@ slide as one) is [U].
 FileMaker Pro 26.1.1 PDF exports on macOS used the same inputs and
 one record. In portrait, the printable width was 576 pt. A fixed
 field at x 657-718, y 2-44 and a fixed field in a group at x 617-718,
-y 43-56 lay to the right of the printable area. The first field set
-to slide up based on all objects above and resize the body began at
-y 58. The six rows of dates each showed five numbers in portrait and
-seven in landscape at 90% scale. PDFKit selection tops for those rows
+y 43-56 lay to the right of the printable area. In landscape at 90%
+scale, the PDF's page clip ran from x 20 to 835.556 in layout points.
+Both fields printed. The content stream drew a picture in the first
+and text in the second. Neither appeared in the portrait stream.
+Every sliding object in the body slid up based on all objects above
+and resized the body. None slid left. The first began at y 58.
+Each of the six date rows was one field with seven horizontal cells
+at x 24-718. Each row showed five numbers in portrait, where the
+field crossed the right edge, and seven in landscape.
+PDFKit selection tops for those rows
 were 76.981, 89.981, 123.981, 157.981, 170.981 and 183.981 pt down
 the portrait page. In the landscape PDF each top was 2 pt farther down,
 matching the change in the top margin from 18 to 20 layout points.
@@ -1490,8 +1496,10 @@ Both PDFs had one page ([#1409](https://github.com/OpenMaker-Dev/openmaker/issue
 
 [I] A fixed field outside the printable width and wholly above the
 first sliding row can be left out without changing how far the rows
-rise. [U] Off-page objects beside or below a sliding row, objects
-that themselves slide, sliding left and the final body height.
+rise. [U] Off-page objects beside or below a sliding row, off-page
+objects that slide or are not fields, sliding left, sliding based
+only on objects directly above, sliding without resizing the part,
+parts other than the body and the final body height.
 
 Claris documents the behavior: fields shrink to their data, objects slide by
 the shrink of the objects above (all of them, or only those directly above),
