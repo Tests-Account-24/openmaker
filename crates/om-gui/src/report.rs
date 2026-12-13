@@ -2162,32 +2162,62 @@ pub(crate) type FoundSetGroups = (std::sync::Arc<[u64]>, Vec<BreakGroups>);
 /// parts that sliding resizes is linear too and shares the bound.
 pub(crate) const MAX_GROUPED_RECORDS: u64 = 10_000;
 
-/// The layout's sub-summary break fields, checked against the calculation
-/// schema: fields of the table `occurrence` shows that a sort can group by.
-/// Empty without sub-summary parts, when no found-set data is needed.
+/// Keep the layout's occurrence-qualified keys for pagination and the
+/// corresponding found-set sort ids for grouping, in the same order.
+pub(crate) struct ReportBreaks {
+    keys: Vec<BreakField>,
+    pub sort_fields: Vec<u64>,
+}
+
+impl ReportBreaks {
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+}
+
 pub(crate) fn report_breaks(
     layout: &Layout,
     schema: &om_data::host::CalcSchema,
     occurrence: u64,
-) -> Result<Vec<BreakField>, ReportError> {
-    let breaks = om_layout::pagination::report_breaks(layout).map_err(ReportError::unsupported)?;
+) -> Result<ReportBreaks, ReportError> {
+    use om_data::host::{JoinOp, UNRESOLVED_SORT_FIELD};
+    let keys = om_layout::pagination::report_breaks(layout).map_err(ReportError::unsupported)?;
     let table = schema.table_of(occurrence).map(|t| t.id);
-    for field in &breaks {
+    let mut sort_fields = Vec::with_capacity(keys.len());
+    for field in &keys {
         let def = schema
             .field(field.occurrence, field.field)
-            .filter(|_| table.is_some() && schema.table_of(field.occurrence).map(|t| t.id) == table)
-            .ok_or_else(|| {
-                ReportError::unsupported(
-                    "Sub-summary break fields must be fields of the layout's table",
-                )
-            })?;
+            .ok_or_else(|| ReportError::unsupported("The sub-summary break field is missing"))?;
         if def.summary.is_some() || def.value_type == om_data::calc::ValueType::Container {
             return Err(ReportError::unsupported(
                 "Summary and container sub-summary break fields are unsupported",
             ));
         }
+        if schema.table_of(field.occurrence).map(|t| t.id) == table {
+            sort_fields.push(field.field);
+        } else if table.is_some()
+            && !def.global
+            && schema.external_occurrence(field.occurrence).is_none()
+            && schema.external_occurrence(occurrence).is_none()
+            && schema.occurrence_table_file(field.occurrence)
+                == schema.occurrence_table_file(occurrence)
+            && schema.relationships().iter().any(|rel| {
+                let pair = (rel.left, rel.right);
+                (pair == (occurrence, field.occurrence) || pair == (field.occurrence, occurrence))
+                    && matches!(rel.predicates.as_slice(), [p] if p.op == JoinOp::Equal)
+            })
+        {
+            // Field numbers are table-local. A local sort cannot activate
+            // this break. If the sort has any unresolved key, found_groups
+            // will match the marker and refuse before reading group values.
+            sort_fields.push(UNRESOLVED_SORT_FIELD);
+        } else {
+            return Err(ReportError::unsupported(
+                "Unsupported related sub-summary break field",
+            ));
+        }
     }
-    Ok(breaks)
+    Ok(ReportBreaks { keys, sort_fields })
 }
 
 /// A failure of `FileCalc::found_groups` as a report refusal.
@@ -2197,7 +2227,7 @@ pub(crate) fn group_error(error: om_data::host::GroupError) -> ReportError {
         code: 3,
         message: match error {
             GroupError::RelatedSortKey => {
-                "Sub-summary groups after a related-field sort key are unsupported".into()
+                "Sub-summary groups on or after a related-field sort key are unsupported".into()
             }
             GroupError::UnevaluableKey => {
                 "A sub-summary group's sort key could not be calculated on every record".into()
@@ -2217,7 +2247,7 @@ pub(crate) fn group_error(error: om_data::host::GroupError) -> ReportError {
 /// `selected` record ids in output order: the whole found set in its order,
 /// or records of it (the current record keeps its group in the found set).
 pub(crate) fn selected_groups(
-    breaks: &[BreakField],
+    breaks: &ReportBreaks,
     found: &om_data::host::FoundGroups,
     selected: &[u64],
 ) -> Result<Vec<BreakGroups>, ReportError> {
@@ -2234,6 +2264,7 @@ pub(crate) fn selected_groups(
             .collect::<Result<_, _>>()?
     };
     Ok(breaks
+        .keys
         .iter()
         .zip(&found.breaks)
         .filter_map(|(field, sorted)| {

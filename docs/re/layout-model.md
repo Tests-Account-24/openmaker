@@ -505,6 +505,23 @@ break field no headings printed.
 this example. [U] Their meaning, effects on other styles, combinations
 with other bits, nested groups and oversized parts.
 
+**Related break fields.** [O] In three more Save Records as PDF exports
+from disposable copies (Pro 26.1.1, macOS), the six-record report kept
+its local sort and 29 pt footer. The original local break showed four
+leading sub-summaries. Changing only the break key to a Text field of
+another table removed all four. The same happened with a related Text
+calculation whose field number matched the local sort field's number.
+Each relationship was a single equality join. In both related cases
+PDFKit placed the six body text selections at the same tops, 97.981 to
+207.981 pt from the page top in 22 pt steps. In a second layout with
+one record and no preceding sort step, the 22 pt body clip began at
+93 pt (18 pt margin plus 75 pt header). The 38 pt heading on a related
+Text field was absent there too.
+
+[I] A local sort does not activate a break on another table, even with
+the same field number. [U] Sorting on the related field itself, other
+relationships, trailing parts and Browse List view.
+
 **Alternate body fill.** [O] In eight more PDFs of the grouped report,
 the body was white and the alternate body style (type 35) had an orange
 background (property 7). For each footer height, the four copies varied
