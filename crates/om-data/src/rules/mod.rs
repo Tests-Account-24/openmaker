@@ -2242,6 +2242,62 @@ fn supports_creation_time_text(locale: &Locale) -> bool {
         && locale.pm == " PM"
 }
 
+/// The measured Case has one local field as its condition, no default
+/// and the unmodified clock reading as its only result (auto-entry.md).
+fn utc_stamp_source(formula: &Formula) -> Option<u64> {
+    let Expr::Case(pairs) = &formula.polish else {
+        return None;
+    };
+    let [(Expr::Field(input), Expr::Get(selector::CURRENT_TIME_UTC_MILLISECONDS))] =
+        pairs.as_slice()
+    else {
+        return None;
+    };
+    (input.repetition == 1 && input.occurrence.id()? == formula.occurrence()?)
+        .then_some(input.field.id()?)
+}
+
+fn supports_utc_stamp(
+    field: &PlannedField,
+    formula: &Formula,
+    fields: &BTreeMap<u64, PlannedField>,
+    schema: &CalcSchema,
+) -> bool {
+    field.data_type == DataType::Timestamp
+        && field.options.options == 8
+        && field.options.max_repetitions == 1
+        && field.options.validation_options == 0
+        && !schema.locale_unreadable
+        && supports_creation_time_text(&schema.locale)
+        && utc_stamp_source(formula)
+            .and_then(|id| fields.get(&id))
+            .is_some_and(|source| {
+                source.data_type == DataType::Timestamp
+                    && source.options.options == 1
+                    && source.options.auto_entry_variable()
+                        == Some(EntryVariable::CreationTimestamp)
+                    && source.options.max_repetitions == 1
+                    && source.options.validation_options == 0
+            })
+}
+
+/// FileMaker treats the clock number as seconds. At current millisecond
+/// magnitudes the date is out of range and only the time of day survives.
+fn utc_stamp_value(value: Value, locale: &Locale) -> Option<(Value, String)> {
+    if value.is_empty() {
+        return Some((Value::empty(ValueType::Timestamp), String::new()));
+    }
+    let Value::Number(n) = value else {
+        return None;
+    };
+    if let Some(ts) = Timestamp::from_seconds(&n) {
+        return Some((Value::Timestamp(ts), ts.format(locale)));
+    }
+    let seconds = n.to_i64().filter(|s| *s >= 0)?;
+    let ts = Timestamp::from_seconds(&Number::from_i64(seconds % 86_400))?;
+    Some((Value::Timestamp(ts), ts.time_of_day().format(locale)))
+}
+
 impl RecordPlan {
     /// The rules of `table` from its definitions in `tree` alone (no other
     /// tables, occurrences or custom functions).
@@ -3122,12 +3178,13 @@ impl RecordPlan {
                         && own
                         && !calculation
                         && !field.auto_enters_global()
-                        && matches!(field.data_type, DataType::Text | DataType::Number))
+                        && (matches!(field.data_type, DataType::Text | DataType::Number)
+                            || supports_utc_stamp(field, &expression.formula, &fields, &schema)))
                 {
                     return Err(DataError::with_code(
                         error::UNAVAILABLE,
                         format!(
-                            "Field {}: Get ( CurrentTimeUTCMilliseconds ) requires local Text or Number auto-entry.",
+                            "Field {}: Get ( CurrentTimeUTCMilliseconds ) requires local Text, Number or supported Timestamp auto-entry.",
                             field.name
                         ),
                     ));
@@ -6916,16 +6973,29 @@ impl RecordPlan {
             stored_value(proposed, value_type, &cx)
         });
         let repetition = InRepetition::Calculation(repetition);
-        self.run(
+        // Keep the number until we can separate the time. The usual
+        // declared Timestamp conversion rejects the out-of-range date.
+        let stamp = result_type == Some(ValueType::Timestamp)
+            && utc_stamp_source(&expression.formula).is_some();
+        let (value, text) = self.run(
             id,
             expression,
             row,
             session,
             self_value,
-            result_type,
+            result_type.filter(|_| !stamp),
             repetition,
             remaining,
-        )
+        )?;
+        if !stamp {
+            return Ok((value, text));
+        }
+        utc_stamp_value(value, &self.schema.locale).ok_or_else(|| {
+            RunError::Failed(DataError::with_code(
+                error::UNAVAILABLE,
+                "The UTC clock did not supply a usable Timestamp value.",
+            ))
+        })
     }
 
     /// Whether a new-record preview may replace the supplied value of this cell.
@@ -8760,6 +8830,40 @@ mod tests {
         assert!(RecordPlan::plan(&table, &tree, Some(&file), true, true, None).is_err());
         file.locale.twelve_hour = false;
         assert!(RecordPlan::plan(&table, &tree, Some(&file), true, true, Some(&system)).is_err());
+    }
+
+    #[test]
+    fn a_creation_timestamp_can_trigger_a_time_only_utc_stamp() {
+        let table = Table {
+            id: 0x8002,
+            name: "Example".into(),
+            fields: vec![
+                field(1, FieldKind::Normal, DataType::Timestamp, 2, 1, 0),
+                field(2, FieldKind::Normal, DataType::Timestamp, 0, 8, 0),
+            ],
+        };
+        let formulas = [(2, 5, "Case ( Field1 ; Get ( CurrentTimeUTCMilliseconds ) )")];
+        assert!(plan_with(&table, &formulas, &[], Vec::new(), false).is_err());
+        let plan = plan_of(&table, &formulas, &[]).unwrap();
+        // Replay the midnight controls from auto-entry.md as clock samples.
+        for (sample, expected) in [
+            (63_932_758_185_599, "11:59:59 PM"),
+            (63_932_758_185_600, "12:00 AM"),
+            (63_932_758_185_601, "12:00:01 AM"),
+        ] {
+            let mut env = environment();
+            let clock = CreationUtcClock::default();
+            clock
+                .0
+                .lock()
+                .unwrap()
+                .insert(2, vec![Value::number(sample)]);
+            env.context.creation_utc_clock = Some(clock);
+            let stored = plan
+                .prepare(WriteMode::Create, &BTreeMap::new(), &BTreeMap::new(), &env)
+                .unwrap();
+            assert_eq!(decoded(&stored, 2).as_deref(), Some(expected));
+        }
     }
 
     /// A record the window holds unsaved (#1063): its values are known only

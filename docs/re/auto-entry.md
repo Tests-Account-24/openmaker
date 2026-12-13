@@ -946,6 +946,47 @@ one millisecond apart, so different field evaluations can take different
 samples. These checks did not change an input the calculation reads.
 [Native Browse check](https://github.com/OpenMaker-Dev/openmaker/issues/1055).
 
+**Timestamp destination.** [O] In a disposable local file made with
+OpenMaker's schema writer, FileMaker Pro 26.1.1 on macOS auto-entered a
+creation Timestamp (option 1, variable 2). A second Timestamp field
+(option 8, no validation) had
+`Case ( SourceTime ; Get ( CurrentTimeUTCMilliseconds ) )`, where
+SourceTime was the first field. A script bracketed New Record with clock
+reads. It read the result as text and as a number before and after an
+unrelated Set Field, at Commit Records and again after another edit and
+commit. All recorded errors were 0. The values stayed the same. The closed
+file held the time strings below, without a date.
+
+| Clock before and after New Record | Stored Timestamp text | GetAsNumber |
+|---|---|---|
+| 63932758268407 to 63932758268411 | 11:00:10 PM | 82810 |
+| 63932758268414 to 63932758268415 | 11:00:15 PM | 82815 |
+| 63932758268415 to 63932758268416 | 11:00:15 PM | 82815 |
+
+[O] With no auto-entry on the source and that field empty, three more
+creations left both cells absent. In a third file, four additional
+Timestamp calculations used the same condition with fixed numbers in
+place of the clock. Closed-file values were as follows.
+
+| Number | Stored text |
+|---|---|
+| 63932758185599 | 11:59:59 PM |
+| 63932758185600 | 12:00 AM |
+| 63932758185601 | 12:00:01 AM |
+| 63932758185 | 12/13/2026 11:29:45 AM |
+
+[O] FileMaker Pro reopened a copy with three records created by
+OpenMaker. On the first, `GetAsText` of the second Timestamp field
+returned `9:41:43 AM` and `GetAsNumber` returned 34903. After three
+more native creations the three time strings written by OpenMaker
+were intact.
+
+[I] The Timestamp destination treats the number as seconds. At current
+UTC millisecond magnitudes the date is out of range and the time alone
+survives, with seconds since midnight equal to the number modulo 86400.
+[U] The exact cutoff, other formulas, changing the source, other clock
+formats, duplicate and import behavior and hosted files.
+
 ## Get ( RecordNumber )
 
 FileMaker Pro 26.1.1 [measured sorted ordinary New Record](https://github.com/OpenMaker-Dev/openmaker/issues/1011)
