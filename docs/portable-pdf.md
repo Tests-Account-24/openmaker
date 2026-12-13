@@ -179,7 +179,9 @@ For multiple cells, Preview, PDF and Print support repetitions 1 through
 255 within the field's declared count, with at most 4,096 repeated cells
 per part. They refuse containers, summaries, other control styles, portal
 rows, hide conditions, conditional formats, sliding left and vertical
-stacks that slide up. A horizontal row can [shrink as a unit](report-sliding.md).
+stacks that slide up. A horizontal
+row can [shrink as a unit](report-sliding.md) and keep a 1 pt overlap
+with another aligned row under the conditions described there.
 An unsupported combination makes Preview unavailable and returns error 3
 from Save Records as PDF or Print.
 

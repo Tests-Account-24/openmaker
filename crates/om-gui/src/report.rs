@@ -2552,6 +2552,32 @@ fn walk_report_objects<'a>(
             )))?;
         }
     }
+    // With "all objects above", even a label in another column can
+    // hold back a row. Only the two rows may meet at the shared edge.
+    // Check once per upper row. A second lower row is itself a neighbour.
+    for (upper, a, part) in &objects {
+        if repeated_field(upper).is_none() || slide_in_part(layout, upper, *part).is_none() {
+            continue;
+        }
+        let Some((lower, b, _)) = objects
+            .iter()
+            .find(|(other, r, p)| p == part && stacked_rows(upper, a, other, r))
+        else {
+            continue;
+        };
+        let band = b.top - SLIDE_EPSILON..=a.bottom + SLIDE_EPSILON;
+        if let Some((other, _, _)) = objects.iter().find(|(o, r, p)| {
+            p == part
+                && o.id != upper.id
+                && o.id != lower.id
+                && (band.contains(&r.top) || band.contains(&r.bottom))
+        }) {
+            refuse(ReportError::unsupported(format!(
+                "Report object {} meets the overlap between repeating rows {} and {}",
+                other.id, upper.id, lower.id
+            )))?;
+        }
+    }
     // Without shrinking fields or merge text, labels and lines have no space
     // to close up. A backdrop, caption or fixed field can share their bounds
     // (layout-model.md 5.8). Sliding left has its own movement rules.
@@ -2570,6 +2596,8 @@ fn walk_report_objects<'a>(
             ObjectKind::Line | ObjectKind::Rectangle | ObjectKind::Field
         ) || plain_caption(o)
     };
+    // Keep only the measured overlap between aligned rows of repetitions.
+    // Their order in the object store need not be their order on paper.
     for (i, (a, ra, pa)) in objects.iter().enumerate() {
         for (b, rb, pb) in &objects[i + 1..] {
             let way = sliding_way(layout, a, *pa).or(sliding_way(layout, b, *pb));
@@ -2579,6 +2607,8 @@ fn walk_report_objects<'a>(
                 && rb.left < ra.right - SLIDE_EPSILON
                 && ra.top < rb.bottom - SLIDE_EPSILON
                 && rb.top < ra.bottom - SLIDE_EPSILON
+                && !stacked_rows(a, ra, b, rb)
+                && !stacked_rows(b, rb, a, ra)
             {
                 if way == Some("up")
                     && ((!shrinking.contains(pa) && stationary(a) && stationary(b))
@@ -3780,9 +3810,13 @@ fn part_objects<'s, 'a>(
     for (position, &i) in order.iter().enumerate() {
         rank[i] = position;
     }
-    // `a` is wholly above `b`, earlier in the order.
-    let above =
-        |a: usize, b: usize| rank[a] < rank[b] && rects[a].bottom <= rects[b].top + SLIDE_EPSILON;
+    // The same order determines which rows move a follower and which
+    // resize the part. The small overlap does not make two rows peers.
+    let above = |a: usize, b: usize| {
+        rank[a] < rank[b]
+            && (rects[a].bottom <= rects[b].top + SLIDE_EPSILON
+                || stacked_rows(objects[a].0, &rects[a], objects[b].0, &rects[b]))
+    };
     let overlaps = |a: usize, b: usize| {
         rects[a].left < rects[b].right - SLIDE_EPSILON
             && rects[b].left < rects[a].right - SLIDE_EPSILON
@@ -4136,6 +4170,27 @@ fn repeated_field(object: &LayoutObject) -> Option<&om_layout::FieldObject> {
         .filter(|field| object.kind() == ObjectKind::Field && field.shows_multiple_repetitions())
 }
 
+/// A pair of horizontal repeating fields with a shared point of
+/// height (layout-model.md 5.4). The lower row may also be fixed.
+fn stacked_rows(upper: &LayoutObject, a: &Rect, lower: &LayoutObject, b: &Rect) -> bool {
+    if (a.bottom - b.top - 1.0).abs() > SLIDE_EPSILON
+        || a.left != b.left
+        || a.right != b.right
+        || a.top >= b.top
+        || a.bottom >= b.bottom
+    {
+        return false;
+    }
+    let (Some(first), Some(second)) = (repeated_field(upper), repeated_field(lower)) else {
+        return false;
+    };
+    let resizes = |slide: om_layout::SlideUp| slide.resize_part && !slide.directly_above;
+    first.num_of_reps < 0
+        && first.num_of_reps == second.num_of_reps
+        && upper.slide_up().is_some_and(resizes)
+        && lower.slide_up().is_none_or(resizes)
+}
+
 /// Split the saved frame as in Browse. The outer edges stay fixed, and
 /// blank repetitions keep their slots (layout-model.md 5.4).
 fn cell_rect(rect: &Rect, across: bool, index: u32, count: u32) -> Rect {
@@ -4309,7 +4364,17 @@ fn layout_part(
         };
         rise[o] = part.colliders[o]
             .iter()
-            .map(|&c| part.rects[o].top - (part.rects[c].bottom - rise[c] - shrink[c]))
+            .map(|&c| {
+                let upper = &part.rects[c];
+                let gap = part.rects[o].top - upper.bottom;
+                // Stacked rows retain the saved overlap. With an empty
+                // upper row the lower one stops at its printed top.
+                if gap < -SLIDE_EPSILON {
+                    rise[c] + shrink[c].min(part.rects[o].top - upper.top)
+                } else {
+                    part.rects[o].top - (upper.bottom - rise[c] - shrink[c])
+                }
+            })
             .fold(least, f64::min)
             .max(0.0);
     }

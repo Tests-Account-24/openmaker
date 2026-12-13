@@ -69,9 +69,15 @@ summary) is laid out on its own:
   part resizing are inferred. Larger sets of
   neighbours still use the least movement above. Font metrics can change
   the resulting heights.
-- **No new overlaps.** An object never rises over an object above it that
-  overlaps it horizontally. This clamp only matters when a neighbour is held
-  by objects in another column.
+- **No new overlaps.** An object stops at the printed edge of a neighbour
+  above it that overlaps it horizontally. Two aligned horizontal rows of
+  repetitions can keep a saved 1 pt overlap. They must have the same left
+  and right edges and cell count. The upper row must slide up based on
+  all objects above and resize its part. The lower one can do the same
+  or stay fixed if it still fits in the shortened part. No other object
+  in the part may have its top or bottom on or within the shared strip,
+  even in another column. If the upper row collapses, a sliding lower
+  row stops at its top. The overlap never grows.
 - **Parts shrink.** A body, sub-summary or grand-summary part shrinks by the
   least that its lowest *resize enclosing part* objects rose. The gap below
   them stays.
@@ -143,12 +149,15 @@ file is staged or job spooled. Preview shows the reason instead of a page.
   Other layouts, including labels with merge fields, lines at other
   angles and sliding based only on objects directly above, are inferred.
 - An object that slides and overlaps another object in its part, except
-  the caption and field above and overlaps among plain labels, lines and
-  rectangles or fixed fields when only sliding up and the part has no
-  sliding field or sliding merge text. These objects stay in place.
+  the caption and field above, the aligned rows of repetitions above and
+  overlaps among plain labels, lines and rectangles or fixed fields when
+  only sliding up and the part has no sliding field or sliding merge text.
+  These objects stay in place.
   This is inferred from a
   leading sub-summary with labels and lines over a fixed rectangle and
-  a line across a fixed field.
+  a line across a fixed field. A third object with an edge at the join
+  of the rows of repetitions, as described above, rules out their
+  exception. Other overlaps are unmeasured.
 - An object that would be cut off by its resized part. For example, a fixed
   object near the bottom of a part whose higher objects resize it. Set it to
   slide up and resize the part too.
@@ -202,12 +211,19 @@ conditional format can move the next object
 Exact heights and the evaluation order in Pro remain unverified.
 FileMaker Pro printed a horizontal row of repetitions at a common height
 and recovered the space above it ([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)).
-OpenMaker infers that the tallest cell sets the height, with a wholly
-empty row collapsing. Unequal line counts and exact heights in OpenMaker
-have not been compared with FileMaker. The
-"nearest objects" reading of *All objects above* and *Only objects directly
-above*, the clamp, the shrinking of borders and fill, and the refusals are
-OpenMaker's interpretation of the evidence above.
+With a 1 pt overlap, touching edges and a 1 pt gap, a sliding row
+followed a 12 pt high row at distances of 11, 12 and 13 pt. The empty
+upper row collapsed and the lower row stopped at the upper row's top.
+These measurements established label spacing. Part heights were not
+measured. OpenMaker infers that the tallest cell sets the row height
+and that only the lower of two resizing rows determines how much space
+the pair gives up at the bottom of the part.
+
+Other cell counts, longer stacks, the "nearest objects" reading of
+*All objects above* and *Only objects directly above*, the general
+rule that an object stops at its neighbour's printed edge, the shrinking
+of borders and fill, and the refusals are inferred. Unequal line counts
+and exact heights in OpenMaker have not been compared with FileMaker.
 
 ## Acceptance
 
