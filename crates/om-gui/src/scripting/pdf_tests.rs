@@ -1656,18 +1656,21 @@ fn desktop_pdf_outputs_found_set_and_current_record_and_preserves_existing_on_re
     let existing = std::fs::read(&all).unwrap();
     // A negative count lays out repetitions horizontally. A single
     // cell prints, but leaving the other cells off the page would lose data.
-    for (count, current_only, error) in [(-1, false, "0"), (-2, true, "3")] {
+    let single = temporary.path().join("horizontal.pdf");
+    for (count, destination, current_only, error) in
+        [(-1, &single, false, "0"), (-2, &all, true, "3")]
+    {
         let mut report = document();
         let field = &mut report.layout.objects.objects[2];
         field.field_obj.as_mut().unwrap().num_of_reps = count;
         let mut c = client(vec![
-            pdf(&path(&all), current_only),
+            pdf(&path(destination), current_only),
             exit("Get ( LastError )"),
         ]);
         c.server.lock().unwrap().refresh_render = Some(report);
         c.run();
         assert_eq!(c.result(), error, "count {count}");
-        assert_eq!(std::fs::read(&all).unwrap(), existing);
+        assert_eq!(std::fs::read(destination).unwrap(), existing);
     }
     // Without the PDF worker (unit tests have none) an append refuses and
     // keeps the file; with it, tests/script_engine.rs appends.

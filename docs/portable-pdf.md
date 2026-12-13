@@ -146,8 +146,9 @@ Browse reads them. Refused with 3:
 A field can show one repetition of a repeating field. The magnitude of
 `numOfReps` gives the count and a negative sign means horizontal
 (layout-model.md 5.4). OpenMaker treats zero as one cell. A count of
-`-1` also prints one cell. With `-2` or `2`, Preview, PDF and Print
-refuse with error 3 because the renderer can only draw the first cell.
+`-1` also prints one cell. For two or more cells across or down, Preview
+shows "Preview unavailable" and Save Records as PDF and Print return
+error 3. OpenMaker cannot yet draw all the cells in a report.
 FileMaker Pro's printed placement of multiple repetitions is unmeasured.
 
 The supported slice refuses bodyless reports, responsive layouts, layouts set

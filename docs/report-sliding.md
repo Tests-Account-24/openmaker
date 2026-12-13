@@ -122,10 +122,9 @@ file is staged or job spooled. Preview shows the reason instead of a page.
 - An object that would be cut off by its resized part. For example, a fixed
   object near the bottom of a part whose higher objects resize it. Set it to
   slide up and resize the part too.
-- Everything the ordinary report contract still refuses
-  ([portable PDF](portable-pdf.md)): rotation, hide and label
-  calculations, repeating fields and so on. A fixed field's overflowing
-  text and a left-sliding field's vertical overflow print cut. Groups,
+- The [ordinary report limits](portable-pdf.md) still apply, including
+  the refusal of fields showing several repetitions. A fixed field's
+  overflowing text and a left-sliding field's vertical overflow print cut. Groups,
   portals and conditionally formatted objects print only when they do
   not slide.
 

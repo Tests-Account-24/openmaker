@@ -5195,7 +5195,7 @@ pub(crate) fn object_text(
             .ok_or_else(|| ReportError::unsupported("A report field has no binding"))?;
         if field.shows_multiple_repetitions() {
             return Err(ReportError::unsupported(
-                "Reports can show only one repetition per field object",
+                "OpenMaker can print only one repetition per field object",
             ));
         }
         if matches!(field.display_type, 3..=5) {
