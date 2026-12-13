@@ -332,8 +332,8 @@ pub(crate) struct Window {
     /// step's calculations read it (`Rel::Field` is that row's value;
     /// `None` on the creation row, where it reads empty).
     pub row_record: Option<(u64, Option<u64>)>,
-    /// The layout when the top-level script started (Go to Layout
-    /// [original layout]).
+    /// Fallback for Go to Layout [original layout] outside the script's
+    /// starting window or without a script frame.
     pub original_layout: Option<u32>,
 }
 
