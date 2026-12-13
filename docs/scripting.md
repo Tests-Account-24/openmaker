@@ -1354,16 +1354,19 @@ clicks, triggers, other windows and hosted files is inferred.
 
 ## Last in a desktop portal
 
-For a non-repeating Text or Number data field in the active portal's
-table occurrence, [Last](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
-reads the same value as a direct reference. Selecting the row is enough.
+For a non-repeating Text or Number data field on the portal row or on
+an [item reached through it](re/script-runtime.md#a-related-item-beyond-the-portal-row),
+[Last](https://github.com/OpenMaker-Dev/openmaker/issues/1537) reads
+the same value as a direct reference. Selecting the row is enough.
 The creation row gives empty until the field has a value. After leaving
 the portal, Last searches the related set for the last nonempty value.
 Globals, calculated fields, other types and repeating fields keep their
 usual evaluation. See the [portal trials](re/script-runtime.md#1324-portal-rows-s35-portals).
 
-Other relationships, sorted and filtered portals, transactions, hosted
-files and mobile use are inferred. [GetNthRecord](https://github.com/OpenMaker-Dev/openmaker/issues/1498)
+With several items per line this reads the first match (inferred).
+Longer paths, unstored calculations on the parent, sorted and filtered
+portals, transactions, hosted files and mobile use are also inferred.
+[GetNthRecord](https://github.com/OpenMaker-Dev/openmaker/issues/1498)
 can still read the selected row when it should read the first related record.
 
 ## Desktop buttons in portal rows

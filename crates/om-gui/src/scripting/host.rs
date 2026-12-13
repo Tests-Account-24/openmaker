@@ -3803,15 +3803,18 @@ impl CalcHost for WorkerHost<'_> {
             return false;
         };
         // Selection matters even before the row has a record (script-runtime.md 13.24).
-        self.calculation_row(parent, record)
-            .is_some_and(|(portal, _)| portal == related)
-            && self.current_schema().is_some_and(|schema| {
-                schema.field(related, field).is_some_and(|def| {
-                    def.class == FieldClass::Data
-                        && !def.global
-                        && def.repetitions == 1
-                        && matches!(def.value_type, ValueType::Number | ValueType::Text)
-                })
+        let Some((portal, _)) = self.calculation_row(parent, record) else {
+            return false;
+        };
+        let Some(schema) = self.current_schema() else {
+            return false;
+        };
+        (portal == related || schema.path_through_portal(parent, portal, related))
+            && schema.field(related, field).is_some_and(|def| {
+                def.class == FieldClass::Data
+                    && !def.global
+                    && def.repetitions == 1
+                    && matches!(def.value_type, ValueType::Number | ValueType::Text)
             })
     }
 

@@ -887,9 +887,10 @@ related records and a relationship with none:
   related-set order). With two or more arguments each related field gives
   its first related record only: `Sum(Rel::x;100)` = first + 100,
   `Sum(Rel::x;x)` = first + the current record's x.
-- `Last(Rel::f)` gives the last related value in record context. With a
-  [portal row active](script-runtime.md#1324-portal-rows-s35-portals),
-  it gave that row's value, even when empty. `GetNthRecord(Rel::f;n)`
+- `Last(Rel::f)` gave the last nonempty related value in record context.
+  With a [portal row active](script-runtime.md#1324-portal-rows-s35-portals),
+  a Text or Number field with one repetition gave that row's value,
+  even when empty. `GetNthRecord(Rel::f;n)`
   reads record n. Outside 1..count it gives error 14. `Rel::f[2]` of a
   non-repeating field is error 14.
 - With no related records: `Rel::f` is empty (`Rel::n + 1` = 1), `Count` is

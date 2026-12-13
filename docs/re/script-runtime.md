@@ -2169,7 +2169,8 @@ creating Attachments; its option word is 257.
   `GetNthRecord ( Related::Value ; 1 )` kept giving the first value
   once it was saved, even on row 3.
   [I] Last reads the active row for that portal's occurrence.
-  [U] Repeating and calculated fields, other types, other relationships,
+  [U] Repeating and calculated fields, unstored calculations on the
+  parent, IsValid on the creation row, other types, other relationships,
   sorted or filtered portals, transactions, hosted files and mobile clients.
 - [O] Revert Record without a dialog, with no record open, cleared the
   row and the active field. In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1499)
@@ -2277,6 +2278,15 @@ one returned 0 and only A showed 201. Assigning 202 on line two returned
 0 and only B showed 202. On the creation row the assignment returned 101
 and both Numbers stayed empty. Both items were unchanged on disk after
 the reverts.
+
+[O] In [four more scripts](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
+on a local copy, Last of the line key and Last of the item key both gave
+A on row 1, B on row 2 and empty on the creation row. Asking for row 4
+gave error 101 and kept row 3, with both values still empty. Both keys
+were stored Text. In the same scripts [GetNthRecord](https://github.com/OpenMaker-Dev/openmaker/issues/1498)
+at positions 1 and 2 gave A and B for the line key on every row. For
+the item key it gave A and `?` on row 1, B and `?` on row 2 and two
+`?` results on the blank row.
 
 [I] The active line selects the current item. The parent determines the
 set of items. [U] Creation of an item through an active line when allowed,
