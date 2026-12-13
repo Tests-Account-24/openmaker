@@ -91,7 +91,7 @@ Browse reads them. Refused with 3:
   or 1 is portrait and 2 is landscape.
   Print Setup (42) restores supported common key `87` settings; opaque native
   records remain unapplied. Scaling other than 100% is explicitly unsupported.
-- Top-level static text, single-repetition text/number/date/time fields, merge
+- Top-level static text, ordinary text/number/date/time fields, merge
   fields, rectangles, [rounded rectangles](#rounded-frames), straight lines,
   plain ovals,
   [static layout pictures](#static-layout-pictures), and
@@ -143,13 +143,24 @@ Browse reads them. Refused with 3:
   their codes. Normal script alerts include the reason; error capture suppresses
   the alert as for other script steps.
 
-A field can show one repetition of a repeating field. The magnitude of
-`numOfReps` gives the count and a negative sign means horizontal
-(layout-model.md 5.4). OpenMaker treats zero as one cell. A count of
-`-1` also prints one cell. For two or more cells across or down, Preview
-shows "Preview unavailable" and Save Records as PDF and Print return
-error 3. OpenMaker cannot yet draw all the cells in a report.
-FileMaker Pro's printed placement of multiple repetitions is unmeasured.
+An edit box can show several repetitions across or down. The magnitude
+of `numOfReps` gives the count and a negative sign means horizontal
+([layout model 5.4](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)). Zero and
+`-1` still print one cell. Each cell takes its value and display format
+from the field, starting at the layout's first visible repetition.
+Empty values leave their cells in place. As in Browse, OpenMaker divides
+the frame equally and draws each cell with the field's style. FileMaker
+Pro's printed order and blank cells were checked on macOS. Its clips
+left 0.75 pt gaps for one style. The equal divisions, divider strokes
+and text insets are approximations and can change wrapping.
+
+For multiple cells, Preview, PDF and Print support repetitions 1 through
+255 within the field's declared count, with at most 4,096 repeated cells
+per part. They refuse containers, summaries, other control styles, portal
+rows, hide conditions, conditional formats, sliding left and vertical
+stacks that slide up. A horizontal row can [shrink as a unit](report-sliding.md).
+An unsupported combination makes Preview unavailable and returns error 3
+from Save Records as PDF or Print.
 
 The supported slice refuses bodyless reports, responsive layouts, layouts set
 to print in columns (Layout Setup's "Print in 2 columns", bit `0x400` of the
@@ -163,8 +174,8 @@ keys on other parts, unknown part options or explicit part breaks,
 split/oversize parts, objects inside any container but a group, a portal or
 a tab control's front panel, the tab controls [Tab controls](#tab-controls) lists,
 the portals [Portals](#portals) lists, dynamic pictures, the button icons
-[Buttons and groups](#buttons-and-groups) lists, option controls, fields
-showing several repetitions across or down, rotated objects, the rounded frames
+[Buttons and groups](#buttons-and-groups) lists, option controls, rotated
+objects, the rounded frames
 [Rounded frames](#rounded-frames) lists,
 label calculations, the hide conditions outside the scope of
 [Hide object when](#hide-object-when), the conditional formatting

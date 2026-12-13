@@ -1079,6 +1079,31 @@ portal's left and top borders where the portal's style draws them
 (`FieldBounds`: `+0, +1` for the templates' portals, whose left and right
 borders are `none`; `+1, +1` for the FMS sample's, all four solid).
 
+[O] In FileMaker Pro 26.1.1 on macOS, Save Records as PDF on local
+copies with a repeating global Text field gave these results. Coordinates
+are points from the page's top left, from PDF clip paths and PDFKit text
+bounds. The 500 by 190 pt frame at (42, 182) had 0.25 pt borders.
+
+- With `-7`, values 1, 2 and 4 through 7 appeared left to right. The
+  empty third repetition kept its cell. The first clip ended at x 113.643
+  and the second began at 114.393. The first two labels started at x 45
+  and 117.393, the fourth at 260.179. The last clip ended at 542.
+- With `-2`, the clips met a 0.75 pt gap from x 292.125 to 292.875.
+  With `2`, that gap ran from y 277.5 to 278.25. The second label began
+  250.875 pt to the right or 95.25 pt below the first, respectively.
+- A right-aligned pair starting at repetition 2 showed the second value
+  on the left and an empty right cell. With both horizontal fields set to
+  slide up and resize the part, this 46 pt high pair shrank to 12 pt.
+  The seven-cell row below rose 34 pt and kept a common 12 pt height
+  including the blank cell.
+- Two calculated globals displaying seven repetitions each printed seven
+  consecutive dates and text in the corresponding columns after their
+  date inputs and update flag were set.
+
+[I] A horizontal row shrinks as one object to its tallest cell. [U] Unequal
+line counts when sliding, empty rows, vertical sliding and the dependence
+of divider widths and insets on the style.
+
 #### 5.4.1 `FieldLayoutObject.flags` bits
 
 Claris documents the bits of a field object's flags in the Database

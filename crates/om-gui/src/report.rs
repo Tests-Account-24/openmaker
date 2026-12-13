@@ -2582,6 +2582,33 @@ fn report_object<'a>(
             object.kind()
         )));
     }
+    if let Some(field) = repeated_field(object) {
+        // The record reader addresses repetitions 1 through 255. Check
+        // the entire range before expanding, including a negative count
+        // whose magnitude cannot be represented as a signed integer.
+        let first = field.field_spec.as_ref().map_or(-1, |s| s.repetition);
+        if first < 0
+            || field.num_of_reps.unsigned_abs() > 256u32.saturating_sub(first.max(1) as u32)
+        {
+            return Err(ReportError::unsupported(
+                "Invalid repeating report field range",
+            ));
+        }
+        // A portal lays out its children separately. It must never receive
+        // an unsplit field and silently print only its first repetition.
+        if in_portal.is_some()
+            || field.display_type != 0
+            || object.flags & sliding::LEFT != 0
+            || (field.num_of_reps > 0 && object.slide_up().is_some())
+            || object.calcs.hide.is_some()
+            || !object.calcs.conditions.is_empty()
+        {
+            return Err(ReportError::unsupported(format!(
+                "Unsupported placement, control or calculation for repeating report field {}",
+                object.id
+            )));
+        }
+    }
     // LayoutObject.flags 0x4 enables Hide object when. Its Find-mode
     // option (0x100) has no effect in Preview or Print (layout-model.md
     // 5.5.2).
@@ -3705,6 +3732,28 @@ fn one_line_width(
     Ok((needed + SLIDE_EPSILON).min(width))
 }
 
+fn repeated_field(object: &LayoutObject) -> Option<&om_layout::FieldObject> {
+    object
+        .field_obj
+        .as_ref()
+        .filter(|field| object.kind() == ObjectKind::Field && field.shows_multiple_repetitions())
+}
+
+/// Split the saved frame as in Browse. The outer edges stay fixed, and
+/// blank repetitions keep their slots (layout-model.md 5.4).
+fn cell_rect(rect: &Rect, across: bool, index: u32, count: u32) -> Rect {
+    let mut cell = rect.clone();
+    let edge = |i| f64::from(i) / f64::from(count);
+    if across {
+        cell.left = rect.left + rect.width() * edge(index);
+        cell.right = rect.left + rect.width() * edge(index + 1);
+    } else {
+        cell.top = rect.top + rect.height() * edge(index);
+        cell.bottom = rect.top + rect.height() * edge(index + 1);
+    }
+    cell
+}
+
 /// Lay out one part for one record and page, sliding objects up as
 /// FileMaker describes (Claris, "Removing blank spaces in printouts"):
 ///
@@ -3730,6 +3779,7 @@ fn layout_part(
     content: &mut impl ReportContent,
 ) -> Result<LaidOutPart, ReportError> {
     let count = part.objects.len();
+    let mut repeated_cells = 0;
     let mut values = Vec::with_capacity(count);
     let mut shrink = vec![0.0; count];
     let mut narrow = vec![0.0; count];
@@ -3743,6 +3793,41 @@ fn layout_part(
             continue;
         }
         let shrinks = part.slides[i].is_some() && object.kind() == ObjectKind::Field;
+        if let Some(field) = repeated_field(object).filter(|_| text || shrinks) {
+            let count = field.num_of_reps.unsigned_abs();
+            repeated_cells += count;
+            if repeated_cells > 4096 {
+                return Err(ReportError::unsupported(
+                    "Too many repeating cells in a report part",
+                ));
+            }
+            let mut binding = object.clone();
+            let first = field.field_spec.as_ref().map_or(1, |s| s.repetition.max(1));
+            let rect = &part.rects[i];
+            let style = text_box_style(layout, &binding, &[])?;
+            // Slide the complete row by the space every cell can give up.
+            if shrinks {
+                shrink[i] = rect.height();
+            }
+            for index in 0..count {
+                let cell = cell_rect(rect, field.num_of_reps < 0, index, count);
+                let spec = binding
+                    .field_obj
+                    .as_mut()
+                    .and_then(|f| f.field_spec.as_mut())
+                    .ok_or_else(|| ReportError::unsupported("A report field has no binding"))?;
+                // report_object checked the range before layout.
+                spec.repetition = first + index as i32;
+                let value = content.text(&binding, context)?;
+                if shrinks {
+                    let needed = prepare_text(&value, &cell, &style)?.1;
+                    shrink[i] = shrink[i].min((cell.height() - needed).max(0.0));
+                }
+                let shown = text.then(|| (value, style.clone(), Vec::new()));
+                values.push((i, Some(cell), shown, None));
+            }
+            continue;
+        }
         let value = if matches!(
             object.kind(),
             ObjectKind::Text | ObjectKind::Field | ObjectKind::Button
@@ -3789,7 +3874,7 @@ fn layout_part(
             let rect = &part.rects[i];
             narrow[i] = rect.width() - one_line_width(object.id, value, style, rect.width())?;
         }
-        values.push((i, value, container));
+        values.push((i, None, value, container));
     }
     let mut rise = vec![0.0; count];
     for &o in &part.order {
@@ -3835,12 +3920,12 @@ fn layout_part(
             .unwrap_or(0.0))
     .max(0.0);
     let mut laid = Vec::with_capacity(count);
-    for (i, value, container) in values {
+    for (i, cell, value, container) in values {
         // A portal's objects print in its rows, with it.
         if part.in_portal[i].is_some() {
             continue;
         }
-        let rect = &part.rects[i];
+        let rect = cell.as_ref().unwrap_or(&part.rects[i]);
         let (top, bottom) = (rect.top - rise[i], rect.bottom - rise[i] - shrink[i]);
         if bottom > printed + SLIDE_EPSILON {
             return Err(ReportError::unsupported(format!(
@@ -5193,11 +5278,6 @@ pub(crate) fn object_text(
             .field_obj
             .as_ref()
             .ok_or_else(|| ReportError::unsupported("A report field has no binding"))?;
-        if field.shows_multiple_repetitions() {
-            return Err(ReportError::unsupported(
-                "OpenMaker can print only one repetition per field object",
-            ));
-        }
         if matches!(field.display_type, 3..=5) {
             return Err(ReportError::unsupported(
                 "Option sets and container controls in reports are unsupported",
@@ -5212,11 +5292,23 @@ pub(crate) fn object_text(
         let id = spec
             .field_id()
             .ok_or_else(|| ReportError::unsupported("A report field key is invalid"))?;
-        return piece_text(Piece::Field(FieldRef {
+        let target = FieldRef {
             occurrence,
             field: id,
             repetition: spec.repetition.max(1) as u32,
-        }));
+        };
+        if field.shows_multiple_repetitions() {
+            let def = field_def(schema, target, object)?;
+            if target.repetition > def.repetitions
+                || def.value_type == om_data::calc::ValueType::Container
+                || def.summary.is_some()
+            {
+                return Err(ReportError::unsupported(
+                    "Unsupported repetition or field type in a repeating report field",
+                ));
+            }
+        }
+        return piece_text(Piece::Field(target));
     }
     if object.text_runs.is_empty() {
         return piece_text(Piece::Literal(object.text.as_deref().unwrap_or_default()));
