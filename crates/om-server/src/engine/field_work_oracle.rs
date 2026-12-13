@@ -1206,7 +1206,11 @@ fn field_work_oracle() {
                 &[5],
                 &serial::encode(fixture::PHOTO_MEMBER),
             ];
-            if tree.at(&member).is_some() {
+            // Beneath a list only, as a file holds it.
+            if tree
+                .at(&member)
+                .is_some_and(|member| member.push && member.value.is_none())
+            {
                 let mut count = member.to_vec();
                 count.push(&[MOD_COUNT]);
                 tree.put(&count, serial_leaf(MOD_COUNT, u64::MAX));
