@@ -1450,8 +1450,8 @@ file's ([#957](https://github.com/OpenMaker-Dev/openmaker/issues/957)):
   A script's Set Field writes each repetition, by its cell, as the owner
   checks it (`check_scalar_cells`); Browse offers only fields of one
   repetition there ([#951](https://github.com/OpenMaker-Dev/openmaker/issues/951)).
-  A global field is no record's: Set Field into one sets that file's
-  session value ("A related file's globals", below).
+  Set Field into a writable global data field sets that file's session
+  value ("A related file's globals", below).
 - **Transactions.** Inside the window's commit transaction (or a script's
   Open Transaction), the change is held in the owning file's transaction.
   On the opened file's connection the owning file joins the opened file's
@@ -1763,7 +1763,12 @@ file locale and the layout object's supported data format, rather than
 preserving the typed spelling. This follows Claris's documented display
 model (script-runtime.md "Globals") as an inferred choice; native global
 readback, field-exit timing and local-file GUI parity remain unmeasured.
-Scripts retain their separate permissive assignment operation.
+Scripts use a separate assignment operation. A calculation field with
+global storage refuses assignment with error 201 and keeps its value.
+A normal global data field with an auto-enter calculation still follows
+its own assignment rules. The [local comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1450)
+covered a Text result. Applying the refusal to other result types,
+hosted files and related files is inferred.
 
 **A related file's globals.** A global field of a table a related file
 owns is that file's session value, whichever occurrence names it

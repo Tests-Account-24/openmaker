@@ -2159,7 +2159,9 @@ impl NativeProvider {
                 &om_hbam::slot::uint_segment(field),
             )
         });
-        if !modifies {
+        // Global storage does not make a calculation assignable. A data
+        // field with an auto-enter calculation still takes assignments.
+        if def.class != om_data::host::FieldClass::Data || !modifies {
             return Err(DataError::with_code(201, FIELD_NOT_MODIFIABLE));
         }
         Ok(schema)
