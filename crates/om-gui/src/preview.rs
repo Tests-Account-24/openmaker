@@ -440,6 +440,10 @@ pub(crate) fn paint(
         let painter = painter.with_clip_rect(rect(&part.bounds).intersect(ui.clip_rect()));
         box_style(&painter, rect(&part.bounds), &part.style, 0.0, scale);
         for object in &part.objects {
+            let painter = match &object.row_clip {
+                Some(clip) => painter.with_clip_rect(rect(clip)),
+                None => painter.clone(),
+            };
             let r = rect(&object.bounds);
             match object.kind {
                 ObjectKind::Line => {
@@ -568,7 +572,11 @@ pub(crate) fn paint(
                         // One accessible label per physical line, without any
                         // field editor or interaction in the read-only scene.
                         let label: String = line.glyphs.iter().map(|g| g.2).collect();
-                        let response = ui.allocate_rect(r, Sense::hover());
+                        let visible = object
+                            .row_clip
+                            .as_ref()
+                            .map_or(r, |clip| r.intersect(rect(clip)));
+                        let response = ui.allocate_rect(visible, Sense::hover());
                         response.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::Role::Label, true, &label)
                         });

@@ -673,11 +673,13 @@ scrolling prints), laid out as Browse lays them out:
   alternate row also in its alternate style (component 13) when property
   610 is set, and its borders in that style are drawn after every row and
   its objects; a row with no related record prints its fill and borders
-  only. A row only partly inside the frame prints none of the objects that
-  would cross the frame's bottom (Browse cuts them there).
-- The portal's objects, which must lie in its first row inside the frame,
-  print in each row with a related record, moved by the frame's left and
-  top borders and the row; their fields, container fields, merge fields,
+  only.
+- Objects that overlap the first row repeat in each row with a related
+  record. Preview, PDF and Print place each object at its saved size and
+  offset from the row's top left inside the frame borders. They clip the
+  drawing to the visible portion of that row, including a partial last
+  row. This keeps a field's wrapping and alignment even when its edges
+  cross a row boundary. Fields, container fields, merge fields,
   conditional formatting and `LayoutObjectUUID` read the row's record
   (`Context::with_portal`, row number from 1), as a Browse portal row does.
 - Related rows follow the relationship's order unless the portal has
@@ -699,11 +701,12 @@ Refused (error 3, before any output file or print job):
   containers, global fields, calculations, custom orders and summary fields.
 - a portal of the layout's own table, which shows the found set;
 - a portal or a portal's object set to slide up, a group or portal inside
-  a portal, an object outside the first row, and portal options this
+  a portal, an object wholly outside the first row, and portal options this
   version does not decode.
 
-That FileMaker Pro prints portal rows this way is inferred from Claris's
-help and Browse; its printed output has not been compared.
+Row clipping is inferred from Claris Help, saved child positions and
+Browse ([layout-model.md](re/layout-model.md#532-portal-options-portalflags)).
+FileMaker Pro's printed portal output has not been compared.
 
 ## Tab controls
 

@@ -736,6 +736,26 @@ the MBS 16.3 examples and harness fixtures and the 110 of the 66
 templates (2026-11-11): the templates store 273 (`0x111`) and 257
 (`0x101`), the corpus most often 273, 16, 25 and 17.
 
+**Portal objects in reports.** [O, Claris Help,
+[Selecting and working with portals](https://help.claris.com/en/pro-help/content/selecting-working-portals.html)
+and [Printing records](https://help.claris.com/en/pro-help/content/printing-records.html)]
+First-row objects repeat for each record. A scrolling portal prints only
+what is visible without scrolling.
+
+[O] The first row starts inside the drawn frame borders (5.4, 10.17).
+In one third-party file's decoded object stores (2026-12-12), some
+portal fields had a relative top equal to the negative of the top
+border width. Others started at zero and ended at a whole point just
+past the inner height divided by `numRows`. Stored membership therefore
+does not require full containment in that calculated row.
+
+[I] Repeat the stored child at its relative position in each visible
+row with a record. Clip the drawing to the row inside the frame, keeping
+the object's own dimensions for text and picture placement. [U] Native
+Preview and PDF clipping at a row edge and the treatment of fractional
+last rows have not been measured
+([#1277](https://github.com/OpenMaker-Dev/openmaker/issues/1277)).
+
 Deleting: FileMaker Server's script engine deleted the active row with
 Delete Portal Row under option words 0, 1, 256, 257 and 273, none with
 `0x4` (script-runtime.md 13.24), and the step's

@@ -1233,6 +1233,9 @@ impl TextLine {
 pub(crate) struct ReportObject {
     pub kind: ObjectKind,
     pub bounds: Rect,
+    /// The visible portal row, in page coordinates. Clip the entire object
+    /// after laying it out at its full size, including its frame and icons.
+    pub row_clip: Option<Rect>,
     pub style: ResolvedStyle,
     pub text: Vec<TextLine>,
     /// A static Graphic's decoded picture. Like Browse (egui's
@@ -2362,6 +2365,7 @@ fn tab_headers(
         )?;
         laid.push(LaidOutObject {
             index,
+            row_clip: None,
             text: prepare_text(label, &bounds, &text)?.0,
             bounds,
             conditions: Vec::new(),
@@ -2475,13 +2479,18 @@ fn report_object<'a>(
     let rect = layout
         .absolute_bounds(object.id)
         .ok_or_else(|| ReportError::unsupported("A report object has no geometry"))?;
-    let part = layout
-        .parts
-        .iter()
-        .position(|p| rect.top >= p.top && rect.top < p.bottom())
-        .ok_or_else(|| ReportError::unsupported("An object is outside the report parts"))?;
     let group = via.map(|index| &objects[index]);
     let in_portal = group.filter(|(container, _, _)| container.kind() == ObjectKind::Portal);
+    // A child can start above the row by the width of the frame border.
+    // Its portal determines the part even at a part boundary.
+    let part = match in_portal {
+        Some((_, _, part)) => *part,
+        None => layout
+            .parts
+            .iter()
+            .position(|p| rect.top >= p.top && rect.top < p.bottom())
+            .ok_or_else(|| ReportError::unsupported("An object is outside the report parts"))?,
+    };
     match (object.parent, group) {
         (None, None) => {}
         // A group's member prints with its group, in the group's part.
@@ -2695,17 +2704,23 @@ fn report_object<'a>(
         },
         _ => {}
     }
-    // A portal's objects repeat in each row: they must lie in its first
-    // row, inside its frame.
+    // Saved children can straddle a row edge (layout-model.md 5.3.2).
+    // An edge contact counts for a line's stroke or an object with
+    // zero extent on that axis, as it did for fully contained objects.
     if let Some((portal, portal_rect, _)) = in_portal {
-        let fits = portal_geometry(layout, portal, portal_rect).is_some_and(|rows| {
-            let (left, top) = rows.offset;
-            rect.left + left >= rows.viewport.left - 0.01
-                && rect.right + left <= rows.viewport.right + 0.01
-                && rect.top + top >= rows.viewport.top - 0.01
-                && rect.bottom + top <= rows.viewport.top + rows.row_height + 0.01
+        let overlaps = portal_geometry(layout, portal, portal_rect).is_some_and(|rows| {
+            // Both the child and the row get the same border inset.
+            let right = portal_rect.left + rows.viewport.width();
+            let bottom = portal_rect.top + rows.row_height.min(rows.viewport.height());
+            let width = rect.right.min(right) - rect.left.max(portal_rect.left);
+            let height = rect.bottom.min(bottom) - rect.top.max(portal_rect.top);
+            let intersects = |overlap: f64, extent: f64| {
+                overlap > 0.0
+                    || (overlap == 0.0 && (extent == 0.0 || object.kind() == ObjectKind::Line))
+            };
+            intersects(width, rect.width()) && intersects(height, rect.height())
         });
-        if !fits {
+        if !overlaps {
             return Err(ReportError::unsupported(format!(
                 "Report object {} is outside its portal's first row",
                 object.id
@@ -2729,13 +2744,22 @@ fn report_object<'a>(
     if matches!(object.kind(), ObjectKind::Text | ObjectKind::Button) {
         merged_refusal(object)?;
     }
-    if [rect.top, rect.left, rect.bottom, rect.right]
-        .iter()
-        .any(|n| !n.is_finite())
-        || rect.left < 0.0
+    // Both painters use f32. A clipped object's full size still has to
+    // be representable, even when only a sliver falls inside the row.
+    if [
+        rect.top,
+        rect.left,
+        rect.bottom,
+        rect.right,
+        rect.width(),
+        rect.height(),
+    ]
+    .iter()
+    .any(|&n| !(n as f32).is_finite())
         || rect.width() < 0.0
         || rect.height() < 0.0
-        || rect.bottom > layout.parts[part].bottom() + 0.01
+        || (in_portal.is_none()
+            && (rect.left < 0.0 || rect.bottom > layout.parts[part].bottom() + 0.01))
     {
         return Err(ReportError::unsupported(
             "A report object crosses its part or page bounds",
@@ -2957,6 +2981,7 @@ fn web_viewer_caption(
     Ok(ReportObject {
         kind: ObjectKind::Rectangle,
         bounds: plate,
+        row_clip: None,
         style,
         text,
         picture: None,
@@ -3274,6 +3299,7 @@ struct LaidOutObject {
     index: usize,
     /// Page bounds.
     bounds: Rect,
+    row_clip: Option<Rect>,
     text: Vec<TextLine>,
     /// The conditional formats that hold for it.
     conditions: Vec<usize>,
@@ -3897,6 +3923,7 @@ fn layout_part(
         laid.push(LaidOutObject {
             index: i,
             bounds,
+            row_clip: None,
             text: lines,
             conditions,
             icon,
@@ -4003,7 +4030,7 @@ fn portal_rows(
         if alternates && at % 2 == 1 {
             style.overlay(&alternate);
         }
-        let bounds = Rect {
+        let row_clip = Rect {
             top,
             bottom: (top + geometry.row_height).min(geometry.viewport.bottom),
             ..geometry.viewport.clone()
@@ -4012,7 +4039,8 @@ fn portal_rows(
         fill.border_width = [None; 4];
         laid.push(LaidOutObject {
             index,
-            bounds: bounds.clone(),
+            row_clip: None,
+            bounds: row_clip.clone(),
             text: Vec::new(),
             conditions: Vec::new(),
             icon: None,
@@ -4025,7 +4053,7 @@ fn portal_rows(
             .iter()
             .any(|w| w.is_some_and(|w| w > 0.0))
         {
-            borders.push((bounds, style));
+            borders.push((row_clip.clone(), style));
         }
         let Some(&record) = records.get(at) else {
             continue;
@@ -4054,10 +4082,13 @@ fn portal_rows(
                 bottom: r.bottom + dy,
                 ..Default::default()
             };
-            // A row only partly in the frame: Browse clips what crosses its
-            // bottom; nothing clips a report object to its portal, so such
-            // an object is left out.
-            if bounds.bottom > geometry.viewport.bottom + 0.01 {
+            // A fractional last row can end before this child starts.
+            // Leave a line on the edge for the clip to cut through its stroke.
+            if bounds.top > row_clip.bottom
+                || (bounds.top == row_clip.bottom
+                    && bounds.height() > 0.0
+                    && object.kind() != ObjectKind::Line)
+            {
                 continue;
             }
             let (text, conditions, icon) = match object.kind() {
@@ -4109,6 +4140,7 @@ fn portal_rows(
             laid.push(LaidOutObject {
                 index: j,
                 bounds,
+                row_clip: Some(row_clip.clone()),
                 text,
                 conditions,
                 icon,
@@ -4120,6 +4152,7 @@ fn portal_rows(
     for (bounds, style) in borders {
         laid.push(LaidOutObject {
             index,
+            row_clip: None,
             bounds,
             text: Vec::new(),
             conditions: Vec::new(),
@@ -4281,6 +4314,7 @@ pub(crate) fn prepare_page(
             let LaidOutObject {
                 index,
                 bounds,
+                row_clip,
                 mut text,
                 conditions,
                 icon,
@@ -4292,6 +4326,7 @@ pub(crate) fn prepare_page(
                 prepared.objects.push(ReportObject {
                     kind: ObjectKind::Rectangle,
                     bounds,
+                    row_clip: None,
                     style,
                     text,
                     picture: None,
@@ -4418,6 +4453,7 @@ pub(crate) fn prepare_page(
             prepared.objects.push(ReportObject {
                 kind: object.kind(),
                 bounds,
+                row_clip,
                 style,
                 text,
                 picture,
@@ -4623,6 +4659,11 @@ fn encode_page(
         c.clip_nonzero().end_path();
         box_style(&mut c, &part.bounds, h, &part.style, 0.0, alphas)?;
         for object in &part.objects {
+            if let Some(clip) = &object.row_clip {
+                c.save_state();
+                pdf_rect(&mut c, clip, h);
+                c.clip_nonzero().end_path();
+            }
             let r = &object.bounds;
             let style = &object.style;
             match object.kind {
@@ -4802,6 +4843,9 @@ fn encode_page(
                         }
                     }
                 }
+            }
+            if object.row_clip.is_some() {
+                c.restore_state();
             }
         }
         c.restore_state();
