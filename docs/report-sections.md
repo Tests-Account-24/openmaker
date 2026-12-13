@@ -114,13 +114,14 @@ OpenMaker refuses a visible object that crosses the break or starts
 exactly there. An object ending there can print on page one. Sliding
 and nested objects other than portal children are unsupported for this
 case. These checks are conservative and include objects outside the
-printable width. Objects marked Hide when printing are skipped.
+printable width. The break ignores objects marked Hide when printing.
 
 [FileMaker Pro's PDF exports](re/layout-model.md#43-parts) showed a
 1,467 pt body continuing after 734 pt. Moving a label across the break
-changed where the next page began. The same rule on other clear breaks,
-border treatment, Preview and physical printing are inferred. Whether
-the flag is necessary is unknown.
+changed where the next page began. Hiding that label for printing
+kept the break at 734 pt. Ignoring other hidden objects, continuing at
+other clear breaks, border treatment, Preview and physical printing are
+inferred. Whether the flag is necessary is unknown.
 
 ## Bounds and acceptance
 

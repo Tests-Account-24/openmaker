@@ -2033,7 +2033,7 @@ fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
 }
 
 #[test]
-fn desktop_pdf_refuses_layout_overflow_before_replacing_a_file() {
+fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow() {
     let mut layout = document().layout;
     // A single fixed body can continue on the next sheet. Each label
     // must be read only on its own page, with the same record context.
@@ -2069,6 +2069,13 @@ fn desktop_pdf_refuses_layout_overflow_before_replacing_a_file() {
         tall.objects.objects[0].bounds = Some(rect(12.0, top, 100.0, 20.0));
         let plan = om_layout::pagination::paginate(&tall, 1, paper.clone(), &[]);
         assert_eq!(plan.is_ok(), top == 700.0);
+        // With Hide when printing set, the very same label left
+        // the second page in place, even across the break.
+        tall.objects.objects[0].flags |= om_layout::sliding::NON_PRINTING;
+        let hidden = om_layout::pagination::paginate(&tall, 1, paper.clone(), &[]).unwrap();
+        assert_eq!(hidden.pages.len(), 2);
+        assert_eq!(hidden.pages[1][0].body_offset, Some(720.0));
+        tall.objects.objects[0].flags &= !om_layout::sliding::NON_PRINTING;
     }
 
     let long = "A long title that cannot fit inside the deliberately tiny text box";
