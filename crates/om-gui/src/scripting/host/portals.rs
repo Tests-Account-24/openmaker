@@ -2460,7 +2460,7 @@ impl WorkerHost<'_> {
     }
 
     pub(super) fn new_line_total(&self, draft: &RelatedDraft, field: u64) -> Option<String> {
-        if draft.record.is_some() || !draft.can_preview_line() {
+        if !draft.can_read_new_line() {
             return None;
         }
         let file = &self.s.file;
@@ -2495,7 +2495,7 @@ impl WorkerHost<'_> {
     /// Preview it for script reads without reserving a record or
     /// interfering with commit preparation.
     pub(super) fn new_line_value(&self, draft: &RelatedDraft, field: u64) -> Option<String> {
-        if draft.record.is_some() || !draft.can_preview_line() {
+        if !draft.can_read_new_line() {
             return None;
         }
         let file = &self.s.file;
@@ -2709,6 +2709,15 @@ impl WorkerHost<'_> {
         typed: BTreeSet<u64>,
         ui: Option<&LineParent>,
     ) -> Option<String> {
+        // Use the same default or calculated value as a direct read
+        // during a background save (13.24). Never prepare a second
+        // record or reuse a preview over different inputs.
+        if let Some(prepared) = &draft.prepared {
+            if prepared.over != cells {
+                return None;
+            }
+            return prepared.values.get(&field)?.clone();
+        }
         let state = &self.s.file.window.state;
         let write = om_data::ScriptWrite {
             layout: ui.map(|p| p.layout).or(state.layout)?,

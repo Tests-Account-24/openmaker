@@ -2836,17 +2836,35 @@ totals of the amount and both inputs beforehand kept all fifteen
 at their saved-line readings. Revert left all earlier records
 unchanged in each copy.
 
+[O] Two local copies in FileMaker Pro 26.1.1 on macOS tested a
+[click on the layout background](https://github.com/OpenMaker-Dev/openmaker/issues/1649)
+straight from the price input. With one saved line at quantity 1
+and price 33, the user typed price 3 on the blank second line.
+OnObjectSave took the first readings. For both price and amount,
+Sum was 36, Count 2, Average 18, Min 3 and Max 33. For quantity,
+Sum and Count were 2 and Average, Min and Max were 1. List gave
+33 followed by 3 for price and amount, and 1 followed by 1 for
+quantity. ActivePortalRowNumber and RecordOpenState were both 2.
+
+[O] A script after the click read the same totals and lists in
+both copies. When the trigger returned 0, the row and open state
+were still 2. Revert restored the single line. When the trigger
+allowed the save, the row and open state were both 0. Revert
+left the totals unchanged. The closed file had one more linked
+line at quantity 1, price 3 and amount 3. Both copies kept the
+earlier records unchanged.
+
 [I] Alongside a saved match, a line begun by typing contributes its
 inputs from field save. A line begun by assigning price contributes
 its inputs immediately. Each total can keep its first reading until
 commit, even when that reading predates the line. Average uses the
 separate Sum and Count readings.
 
-[U] Script reads of the default on leaving by Tab or click, without
-a field save trigger, after starting in a Text field or while
-retyping a price after refusal. Input totals on another edit, on
-several new lines, with another assignment order or after Set Field
-By Name.
+[U] Script reads of the default on leaving by Tab or clicking
+another field, without a field save trigger, after starting in a
+Text field or while retyping a price after refusal. Input totals
+on another edit, on several new lines, with another assignment
+order or after Set Field By Name.
 
 [O] Without the price assignment, the first [totals on Tab](https://github.com/OpenMaker-Dev/openmaker/issues/1637)
 inside OnObjectSave included the zero amount. Count gave 2,

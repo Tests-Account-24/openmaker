@@ -1636,6 +1636,16 @@ saved amount of 33 and a new price of 3, Average in OnObjectSave
 gives 18 without an earlier read, 16.5 after an early Sum alone,
 and 36 after an early Count alone. List follows the current amount.
 
+When the user types a price on a new line and
+[clicks the layout background](https://github.com/OpenMaker-Dev/openmaker/issues/1649),
+OnObjectSave sees that price, the default quantity and the amount
+in totals and List. If the trigger refuses the save, the next script
+can still read them until the line changes or the user reverts.
+OpenMaker uses the values prepared for the save. After a successful
+save, the next script can still see the
+[old portal row number](https://github.com/OpenMaker-Dev/openmaker/issues/1519)
+where FileMaker reports 0.
+
 When [Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1621)
 by assigning price 41.25, a script can read the default quantity 1
 and amount 41.25. While the user types 3, List includes the typed
