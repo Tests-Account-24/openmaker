@@ -4120,10 +4120,19 @@ impl CalcHost for WorkerHost<'_> {
         let file = &self.s.file;
         let state = &file.window.state;
         let mut values = Vec::new();
+        // Remember the read once for the set, regardless of how many
+        // saved lines contributed to it.
+        if state.uncommitted.related.is_empty() {
+            self.remember_line_total(context, field, function);
+            return values;
+        }
+        let Some((parent, record)) = context.occurrence.zip(context.record) else {
+            return values;
+        };
+        let key = (parent, record, field);
         // With no saved matches, aggregate_records can supply a single
         // draft. That first match already contributed in aggregate_number.
         if is_begun(first)
-            || state.uncommitted.related.is_empty()
             || context.occurrence != file.occurrence
             || context.record != state.record.and_then(|r| u64::try_from(r).ok())
         {
@@ -4141,9 +4150,17 @@ impl CalcHost for WorkerHost<'_> {
             let Some(current) = self.new_line_total(draft, field.field) else {
                 continue;
             };
-            let draft = &mut self.s.file.window.state.uncommitted.related[index];
+            let window = &mut self.s.file.window;
+            let draft = &mut window.state.uncommitted.related[index];
             let readings = draft.first_totals.entry(field.field).or_default();
             readings.keep_on_entry = draft.initial_number.is_some();
+            // The new line contributed nothing to totals read before
+            // it existed. Other functions can still see it (13.24).
+            if let Some(prior) = window.early_line_totals.get(&key) {
+                for &early in prior {
+                    readings.read(early, "");
+                }
+            }
             // A read during entry can omit the line from just one
             // component of Average, even after the field saves (13.24).
             let (text, counted) = if function == NumericAggregate::Average {
@@ -4171,7 +4188,6 @@ impl CalcHost for WorkerHost<'_> {
         record: u64,
     ) -> Option<Result<Value, CalcError>> {
         if self.s.file.window.state.uncommitted.related.is_empty() {
-            self.remember_line_total(context, field, function);
             return None;
         }
         if is_begun(record) {
