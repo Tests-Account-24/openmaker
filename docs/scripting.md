@@ -1586,10 +1586,25 @@ can omit the defaulted input even when the calculated amount appears.
 If Set Field assigns price 41.25 while quantity 3 is still entered,
 the amount already reads 123.75 before the trigger runs. Further
 typing keeps that amount until OnObjectSave starts. With a saved
-line, Count and Sum omit the new line until commit. When
-[Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1621)
-instead, the initial default and amount can be missing and the
-totals can still omit a line FileMaker includes.
+line, Count and Sum omit the line begun by typing until commit.
+
+When [Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1621)
+by assigning price 41.25, a script can read the default quantity 1
+and amount 41.25. While the user types 3, List includes the typed
+quantity. The amount stays at 41.25 until OnObjectSave starts, then
+direct reads, Last and List see 123.75. With a saved line of 33,
+Count includes both lines. Sum first read during entry keeps 74.25
+until commit or revert. Sum first read in OnObjectSave gives 156.75.
+Min and Max keep their own first readings. Average uses Sum and Count.
+
+This applies to script reads in local desktop Browse mode on a saved
+parent. The active portal must allow creation through the same simple
+Text match as above. The first assignment must meet the saved-line
+Number editor checks. The quantity uses the nonreplacing Number
+default described above. The calculation preview neither writes the
+default nor redraws the new row. Other qualifying inputs are inferred.
+Several new lines, other defaults and totals without saved lines
+remain unverified.
 
 On a new line, [Set Field or Set Field By Name](https://github.com/OpenMaker-Dev/openmaker/issues/1618)
 can replace a typed input. Under the same relationship and Number

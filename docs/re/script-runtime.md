@@ -2650,6 +2650,31 @@ Revert kept the original records.
   with the default gave 1 while typing, then 1 followed by 3 inside
   the trigger and after Go to Field returned 20.
 
+[O] Three more local copies in FileMaker Pro 26.1.1 on macOS tested
+[setting price before typing](https://github.com/OpenMaker-Dev/openmaker/issues/1621).
+Set Field put 41.25 on the creation row. Quantity and amount read
+1 and 41.25. While typing 3, List of quantity gave 1 followed by 3.
+The amount still read 41.25. Inside OnObjectSave and in the next
+column the amount read 123.75. Count gave 2, Min 33 and Max 123.75
+when first read at either of those points.
+
+| First numeric reading of the amount | Sum in the next column | Average in the next column |
+| --- | ---: | ---: |
+| Inside OnObjectSave | 156.75 | 78.375 |
+| In the next column | 156.75 | 78.375 |
+| Only Sum during entry | 74.25 | 37.125 |
+
+[O] Revert restored the single line in all three copies. A fourth
+copy also read only Sum during entry, then committed the new line.
+The stored quantity was 3, price 41.25 and amount 123.75. After
+commit Count gave 2, Sum 156.75, Average 78.375, Min 33 and Max
+123.75. The earlier records were unchanged.
+
+[I] A line begun by assigning the price contributes its calculated
+amount alongside saved lines. Each numeric function keeps its first
+reading, with Average sharing Sum and Count. A line begun by typing
+does not contribute to those totals before commit.
+
 [O] Twelve local copies in FileMaker Pro 26.1.1 on macOS tested
 [replacing an input on a new line](https://github.com/OpenMaker-Dev/openmaker/issues/1618).
 The parent had one saved line of 33. Three pairs of copies tested

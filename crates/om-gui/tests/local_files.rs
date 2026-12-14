@@ -2457,7 +2457,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         new_amount.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "2"),
         new_amount.clone(),
-        enter_units,
+        enter_units.clone(),
         ScriptStep::new(62),
         new_amount.clone(),
         enter_body.clone(),
@@ -2467,6 +2467,23 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         reading(r#""inserted " & Get ( LastError ) & "|" & Notes::Units & "|" & Notes::Extended"#),
         enter_body.clone(),
         new_amount,
+        revert.clone(),
+        // A line begun by Set Field contributes to the total even
+        // before the user leaves Units. Only Sum is read early.
+        last.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
+        reading(r#""initial " & Notes::Units & "|" & Notes::Extended"#),
+        enter_units,
+        ScriptStep::new(62),
+        reading(
+            r#""typing " & Notes::Units & "|" & Notes::Extended & "|" & Sum ( Notes::Extended )"#,
+        ),
+        enter_body.clone(),
+        reading(
+            r#""left " & Notes::Extended & "|" & Sum ( Notes::Extended ) & "|"
+            & Count ( Notes::Extended ) & "|" & Average ( Notes::Extended ) & "|"
+            & Max ( Notes::Extended ) & "|" & Substitute ( List ( Notes::Extended ) ; Char ( 13 ) ; "/" )"#,
+        ),
         revert.clone(),
     ];
     let retype_body = vec![
@@ -2930,7 +2947,19 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         // A scripted insert changes the input now and the product on exit.
         "inserted 0|7|10",
         "new 35|35|20/24/35|2|44",
+        "initial 1|7",
     ] {
+        common::wait_for_label(&mut app, expected);
+        common::click(&mut app, "OK");
+    }
+    common::wait_for_label(&mut app, "Script paused");
+    common::wait_until(&mut app, "the defaulted units editor", |app| {
+        app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+            .any(|n| n.is_focused())
+    });
+    type_value(&mut app, "4");
+    common::click(&mut app, "Continue");
+    for expected in ["typing 4|7|51", "left 28|51|3|17|28|20/24/28"] {
         common::wait_for_label(&mut app, expected);
         common::click(&mut app, "OK");
     }
