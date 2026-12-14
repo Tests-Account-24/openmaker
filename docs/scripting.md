@@ -1696,16 +1696,29 @@ The rule covers the Number that started the line and fields with
 the named Number default. Other inputs and lines started by Set
 Field By Name stay out of these totals (unverified).
 
-A [total read before starting the line](https://github.com/OpenMaker-Dev/openmaker/issues/1632)
-omits it until commit or revert. This applies to the amount and
-both inputs, whether the user starts the line by typing or a script
-assigns the price. For example, if an earlier script reads Sum of
+A [total read before Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1632)
+omits it until commit or revert. If an earlier script reads Sum of
 the amount as 33, assigning price 41.25 leaves Sum at 33. A first
 Count then gives 2 and Average gives 16.5. Reading only Count
 before the assignment instead gives Count 1, Sum 74.25 and Average
 74.25 during quantity entry. Reading Average first keeps both Sum
 and Count for that field. The price and quantity each keep their
 own readings.
+
+On a [new payment begun by typing](https://github.com/OpenMaker-Dev/openmaker/issues/1686),
+Sum and Count each keep their first reading after typing starts.
+With 10 paid on an invoice for 33, an earlier Sum
+of 10 still lets OnObjectSave read 17 when the user types 7 and
+presses Tab. The saved balance is 16. Reading Sum while typing
+keeps it at 10 through field exit and can leave 23 due.
+
+This is OpenMaker's choice where
+[FileMaker results varied](https://github.com/OpenMaker-Dev/openmaker/issues/1693).
+It covers typed Number inputs without auto-entry on rows begun by
+typing. For calculated amounts, lookups and other auto-entered inputs,
+OpenMaker keeps the earlier totals even on a row begun by typing.
+That distinction is inferred. A prior Average
+still holds both components. Earlier Min and Max also stay in effect.
 
 This applies to script reads in local desktop Browse mode on a saved
 parent. The active portal must allow creation through the same simple

@@ -4161,10 +4161,27 @@ impl CalcHost for WorkerHost<'_> {
             let draft = &mut window.state.uncommitted.related[index];
             let readings = draft.first_totals.entry(field.field).or_default();
             readings.keep_on_entry = draft.initial_number.is_some();
-            // The new line contributed nothing to totals read before
-            // it existed. Other functions can still see it (13.24).
             if let Some(prior) = window.early_line_totals.get(&key) {
+                // A typed payment can enter Sum and Count at field save
+                // even after a read before the row existed (13.24).
+                // Keep any readings taken during entry. Limit this to
+                // plain inputs: auto-entry (schema-path.md 5.5) and
+                // lines begun by a step can keep the earlier totals.
+                const AUTO_ENTRY: u32 = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x200 | 0x400;
+                let typed_input = !draft.matched
+                    && draft.typed.contains(&field.field)
+                    && !draft.assigned_inputs.contains_key(&field.field)
+                    && schema
+                        .field(field.occurrence, field.field)
+                        .is_some_and(|f| {
+                            f.class == FieldClass::Data && f.options & AUTO_ENTRY == 0
+                        });
                 for &early in prior {
+                    if typed_input
+                        && matches!(early, NumericAggregate::Sum | NumericAggregate::Count)
+                    {
+                        continue;
+                    }
                     readings.read(early, "");
                 }
             }

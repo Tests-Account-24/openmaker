@@ -2514,6 +2514,8 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             & "|" & Sum ( Notes::Units ) & "|" & Count ( Notes::Units )"#,
         ),
         revert.clone(),
+        // Read the saved set again before typing starts the next row.
+        reading(r#""before typing " & Sum ( Notes::Amount ) & "|" & Count ( Notes::Amount )"#),
     ];
     let mut capture = ScriptStep::new(86);
     capture.flags |= flag::TURN_ON;
@@ -3073,6 +3075,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         "left 28|51|3|17|28|20/24/28|6|1/4/4",
         "prior 44|2|5",
         "held 44|3|14.67|33|2|16.5|5|3",
+        "before typing 26|2",
     ] {
         common::wait_for_label(&mut app, expected);
         if expected.starts_with("left ") {
@@ -3084,8 +3087,8 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         !app.state().script_running() && !common::unsaved(app)
     });
 
-    // OnObjectSave already sees the price times the default quantity.
-    // Sum and Min first read here include the new line.
+    // No total was read during entry. OnObjectSave sees the new
+    // price and its product with the default quantity.
     let enter_new_price = |app: &mut App| {
         common::open_menu(app, "Scripts");
         common::click(app, "Enter new price");

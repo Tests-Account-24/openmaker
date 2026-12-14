@@ -911,13 +911,15 @@ related records and a relationship with none:
   [portal trials](script-runtime.md#aggregates-before-the-first-related-commit).
 - With a saved match, [typing price on a new line](script-runtime.md#1324-portal-rows-s35-portals)
   added the price and default quantity to totals first read in
-  OnObjectSave. An earlier Sum or Count kept its own reading
+  OnObjectSave. A Sum or Count read during entry kept its own reading
   through field exit. Average used those two readings separately.
   When Set Field started the line by assigning price, both inputs
   contributed immediately. Sum of quantity read before typing kept
-  the default through field exit. A total read before the line
-  existed omitted it through field exit, whether typing or Set
-  Field began the line. Commit released the reading.
+  the default through field exit. Totals read before Set Field
+  began the line omitted it through field exit. Commit released
+  the reading. With a [payment begun by typing](script-runtime.md#1324-portal-rows-s35-portals),
+  Sum and Count read before entry could include the new payment
+  in OnObjectSave. Some runs kept the earlier totals instead.
 - With no related records: `Rel::f` is empty (`Rel::n + 1` = 1), `Count` is
   0, `Sum`, `Average`, `Max`, `List`, `Last` are empty (not 0;
   `Sum(Rel::n) + 1` = 1), `GetNthRecord(Rel::f;1)` is error 14.
