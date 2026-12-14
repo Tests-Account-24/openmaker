@@ -481,6 +481,7 @@ impl<'a> WorkerHost<'a> {
         self.connection_lost();
         if let Some(mut update) = self.s.file.window.take_update(false) {
             update.file = self.s.file.id;
+            self.preview_portal_lines(&mut update);
             if update.data_changed {
                 self.invalidate_peer_calculations();
             }
@@ -2872,10 +2873,12 @@ impl<'a> WorkerHost<'a> {
             1
         } else if !state.drafts.is_empty() || !window.cells().is_empty()
             // Insert Calculated Result opens the parent for both a new
-            // and a saved row. Set Field alone does not (13.24).
+            // and a saved row. Typing over a Set Field assignment opens
+            // it too, though Set Field alone does not (13.24).
             || state.uncommitted.related.iter().any(|d| {
                 !d.deleted && ((d.matched && d.record.is_none() && !d.typed.is_empty())
-                    || d.inserted_original.as_ref().is_some_and(|(cell, _)| d.typed.contains(cell)))
+                    || d.inserted_original.as_ref().is_some_and(|(cell, _)| d.typed.contains(cell))
+                    || d.typed.iter().any(|cell| d.assigned_numbers.contains_key(cell)))
             })
         {
             2

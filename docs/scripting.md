@@ -1475,12 +1475,42 @@ The account must be able to read the result and its inputs, all
 single-repetition Numbers on that line. Inputs can include a data
 field with a calculated default, as in the quantity trial. While
 editing a second input, the preview keeps earlier assignments and
-values saved on field exit. When [typing over the same input](https://github.com/OpenMaker-Dev/openmaker/issues/1582)
-after Set Field, the preview can use an older saved value until
-field exit. If the provider cannot preview the calculation, scripts
-keep reading the stored result.
-Other formulas and auto-entry rules, keyboard entry, several lines
-and refused saves are inferred.
+values saved on field exit. If the provider cannot preview the
+calculation, scripts keep reading the stored result.
+
+For a Number that meets the field and relationship conditions of
+the saved-row insert above, the editor opens with the value assigned
+by Set Field if the account can modify the field. When
+[typing over that assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1582),
+the field reads the typed value and RecordOpenState is 2. The
+calculation uses the assignment until OnObjectSave, even if an
+earlier field save had a different value. Revert discards both
+changes. Typing the original stored value still replaces the
+assignment. Typing back to the assignment keeps that value for
+commit and can return RecordOpenState to 0. Both cases, other
+formulas and auto-entry rules, several lines and refused saves
+are inferred.
+
+For [other assignments](https://github.com/OpenMaker-Dev/openmaker/issues/1586),
+including Text and Set Field by Name, the editor can open with the
+stored text. Retyping that text can leave the script's value in
+the record. A calculation can still use an earlier field save
+during entry for Number inputs outside these conditions.
+
+When a script leaves a Number assignment on a saved row, the
+[portal displays the calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1585)
+using the same preview as a direct read. Typing over the assignment
+keeps that amount until field save. Displaying it takes no first
+reading for Sum or the other totals. The preview applies to field
+objects in the current record's portal. It refreshes when a script
+updates its current window under the account's own access rights.
+Background updates and updates sent during a full-access step skip
+the preview. A later update can show it again under the account's
+own rights. [Leaving a field without running a script](https://github.com/OpenMaker-Dev/openmaker/issues/1591)
+can leave the previous amount visible until another update or commit.
+
+[RecordOpenState after typing without a prior assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1559)
+can differ between layout and script calculations.
 
 ## Portal focus between desktop scripts
 
@@ -1523,7 +1553,10 @@ the same value as a direct reference. Selecting the row is enough.
 The creation row gives empty until the field has a value. After leaving
 the portal, Last searches the related set for the last nonempty value.
 Globals, calculated fields, other types and repeating fields keep their
-usual evaluation. See the [portal trials](re/script-runtime.md#1324-portal-rows-s35-portals).
+usual evaluation. On a blank row, Last of a
+[stored calculation](https://github.com/OpenMaker-Dev/openmaker/issues/1588)
+can therefore give the last saved line's amount where FileMaker gives
+empty. See the [portal trials](re/script-runtime.md#1324-portal-rows-s35-portals).
 
 With several items per line Last reads the line's first related item
 (inferred). Other relationships, longer paths, unstored calculations on

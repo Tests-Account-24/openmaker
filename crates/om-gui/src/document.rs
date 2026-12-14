@@ -233,10 +233,11 @@ pub(crate) struct DocumentState {
     /// occurrence, `(id, table, cells)`. Calculations see them, and begun
     /// records show as rows.
     pub related_drafts: RelatedDrafts,
-    /// The current record's later repetitions a script set and no commit
-    /// has kept: its base table, id and those cells (`related_drafts` shows
-    /// them too, under the user's typing). Their editors open with them.
-    pub scripted: Option<(u64, u64, crate::scripting::Cells)>,
+    /// Editor baselines for later repetitions of the current record
+    /// and Numbers assigned on saved lines, underneath any typing.
+    pub scripted: RelatedDrafts,
+    /// Calculation text by portal occurrence, saved record and field.
+    pub line_display: BTreeMap<(u64, u64, u64), String>,
     pub begun_rows: BegunRows,
     /// The field of the current record that has the focus, as of the last
     /// frame, and what this frame saw (object triggers).
@@ -1969,14 +1970,15 @@ impl DocumentState {
         }
     }
 
-    /// What a script left uncommitted in `field`, a later repetition of
-    /// the current record (`scripted`): "" for one it cleared.
+    /// What a script left in this editor, including "" for a clear.
     fn scripted_value(&self, field: &RelatedField) -> Option<String> {
-        let (table, record, cells) = self.scripted.as_ref()?;
-        if field.table != *table || field.row != RelatedRow::Record(*record) {
+        let RelatedRow::Record(record) = field.row else {
             return None;
-        }
-        cells
+        };
+        self.scripted
+            .iter()
+            .find(|(t, r, _)| (*t, *r) == (field.table, record))?
+            .2
             .get(&field.field)
             .map(|value| value.clone().unwrap_or_default())
     }
@@ -5550,7 +5552,7 @@ fn paint_object_repetition(
                 actions.push(Action::ClickEmptyField(layout.id));
             }
             let (mut value, mut rich_value, data) =
-                field_content(session, document, calc, object, record_index, portal);
+                field_content(session, document, calc, object, record_index, portal, state);
             // The value the editor begins from: a Refresh Object's, or a
             // global's, the session's value, as calculations read it, not
             // the one the record's page holds.
@@ -6904,7 +6906,7 @@ fn related_field(
     let open = list.is_some() && drop_down::is_open(ui, id);
     // Entered: the list's items are read now.
     let refusal = list.and_then(|list| related_refusal(state, list.set, target, true));
-    // A later repetition a script set opens with the script's value.
+    // Open with the assignment the user saw before entering the field.
     let scripted = state.scripted_value(&field);
     let edit = state.related.entry(field).or_insert_with(|| {
         RelatedBuffer::new(target.occurrence, target.version, &target.stored, scripted)
@@ -9072,6 +9074,7 @@ fn field_content(
     object: &LayoutObject,
     record_index: u64,
     portal: Option<PortalRow>,
+    state: &DocumentState,
 ) -> (
     String,
     Option<om_layout::StyledText>,
@@ -9125,6 +9128,18 @@ fn field_content(
     else {
         return (page.to_owned(), None, None);
     };
+    if let Some(row) = portal.filter(|row| {
+        record_index == session.current
+            && spec.repetition <= 1
+            && om_layout::occurrence_id(spec.table_key) == Some(row.occurrence)
+    }) {
+        if let Some(text) = spec
+            .field_id()
+            .and_then(|id| state.line_display.get(&(row.occurrence, row.record, id)))
+        {
+            return (text.clone(), None, None);
+        }
+    }
     match calc.field_value_in_portal(object.id, spec, record, portal) {
         // Its file name stays the field's value for assistive technology.
         Some(Value::Container(data)) if !data.streams.is_empty() || data.library.is_some() => {
