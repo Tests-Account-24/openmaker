@@ -440,3 +440,38 @@ impl DataProvider for LargeLayoutProvider {
         self.0.close();
     }
 }
+
+/// Bind each object event to its script in the layout cache.
+pub fn add_object_triggers(
+    root: &mut om_hbam::OwnedNode,
+    layout: u64,
+    object: u64,
+    triggers: &[(om_data::runtime::TriggerEvent, u64)],
+) {
+    use om_hbam::{serial, slot::uint_segment, OwnedNode};
+    let (layout, object) = (uint_segment(layout), serial::encode(object));
+    let cache: [&[u8]; 6] = [&[4], &[5], &layout, &[5], &object, &[0x30]];
+    let mut count = cache.to_vec();
+    count.push(&[4]);
+    root.put(
+        &count,
+        OwnedNode::leaf(Vec::new(), (triggers.len() as u16).to_be_bytes().to_vec()),
+    );
+    for (event, script) in triggers {
+        let event = event.id();
+        let record = om_layout::triggers::encode_record(&om_layout::ScriptTrigger {
+            event,
+            script: Some(*script),
+            file_reference: None,
+            external: false,
+            modes: 1,
+            option: 0,
+            extra: Vec::new(),
+            parameter: None,
+        });
+        let event = uint_segment(u64::from(event));
+        let mut entry = cache.to_vec();
+        entry.extend([&[5][..], &event, &[1]]);
+        root.put(&entry, OwnedNode::leaf(Vec::new(), record));
+    }
+}

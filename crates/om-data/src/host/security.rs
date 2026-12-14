@@ -190,6 +190,11 @@ impl SetAccess {
         self.may(&om_hbam::slot::uint_segment(table), RecordAction::Edit)
     }
 
+    /// Whether the account may create records in this file-local table.
+    pub fn can_create_in_table(&self, table: u64) -> bool {
+        self.may(&om_hbam::slot::uint_segment(table), RecordAction::Create)
+    }
+
     /// [`Self::modifies`] for file-local table and field ids.
     pub fn modifies_field_id(&self, table: u64, field: u64) -> bool {
         use om_hbam::slot::uint_segment;

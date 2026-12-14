@@ -2535,9 +2535,7 @@ impl DocumentState {
             .collect()
     }
 
-    /// A user's edit of related field `field`: `value` over the stored
-    /// `original`, the record shown at `version`.
-    #[cfg(test)]
+    /// An edit of a related field, including one left entered by a script.
     pub fn put_related_edit(
         &mut self,
         field: RelatedField,

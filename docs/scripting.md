@@ -863,6 +863,8 @@ Open items:
   Shared globals still address the session's value. The related insertion
   limits are OpenMaker's. FileMaker Pro 26.1.1 has not been compared for
   these cases ([#531](https://github.com/OpenMaker-Dev/openmaker/issues/531)).
+- For Insert Calculated Result on a selected creation row in another
+  table, see [the first related row](#aggregates-on-the-first-new-related-row).
 - In Browse on a local file, Set Field can store calculated binary data
   such as a named Base64Decode result in the first repetition of an
   embedded container one relationship away in another table of that file.
@@ -1349,6 +1351,24 @@ The Number must have one repetition, no auto-entry and an explicit
 value in the draft. Transactions, mobile and hosted files keep their
 existing behavior.
 
+Under these conditions, select the creation row without entering a
+field, then use [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1533)
+with Select on and the Number as its target. The step enters the field
+and RecordOpenState becomes 2. A direct read sees the amount immediately.
+The first amount joins Count and Sum during OnObjectSave, whether the
+script moves to another field or commits directly. Revert discards it.
+
+This requires one matching field object in a portal without its own
+sort or filter. OpenMaker checks that the account can create the row
+and change both the Number and the copied key. A locked field returns
+201. An empty result is refused (3) to avoid creating a row with only
+the key. If the script ends in the field, the editor keeps the amount
+for the user's save. The step does not fire OnObjectEnter or
+OnObjectModify. These choices and validation as typed input are inferred.
+Select off, an already entered
+field and [a saved row in another table](https://github.com/OpenMaker-Dev/openmaker/issues/1555)
+remain unsupported (3).
+
 With no portal row selected, a [direct reference](https://github.com/OpenMaker-Dev/openmaker/issues/1530)
 to the Number also sees the first match created by Set Field before
 commit. Revert removes it. This applies under the same conditions as
@@ -1374,8 +1394,6 @@ portals are inferred.
 
 After [typing in the same new field](https://github.com/OpenMaker-Dev/openmaker/issues/1535),
 a Set Field assignment can still be missing from the total or list.
-[Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1533)
-refuses creation with error 3.
 
 ## Aggregates on a saved related row
 

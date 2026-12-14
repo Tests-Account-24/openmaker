@@ -232,6 +232,61 @@ impl WorkerHost<'_> {
         None
     }
 
+    /// Resolve the selected creation row and its Number editor together
+    /// (Insert Calculated Result, script-runtime.md 13.24).
+    pub(super) fn creation_editor(&mut self, field: FieldRef) -> Option<u64> {
+        let file = &self.s.file;
+        let state = &file.window.state;
+        let layout = state.layout?;
+        let row = state.portal?;
+        if row.occurrence != field.occurrence
+            || row.row == 0
+            || row.identity != Some(Row::Creation)
+            || row.field.is_some()
+            || state.focus.is_some()
+            || field.repetition > 1
+        {
+            return None;
+        }
+        let key = self.aggregate_key(
+            file.occurrence?,
+            u64::try_from(state.record?).ok()?,
+            field.occurrence,
+            field.field,
+            false,
+        )?;
+        let access = self.schema()?.authenticated_account.set_access.as_ref()?;
+        if !access.can_create_in_table(key.table)
+            || !access.modifies_field_id(key.table, key.field)
+            || !access.modifies_field_id(key.table, field.field)
+        {
+            return None;
+        }
+        let portal = self.portal_by_id(row.object)?;
+        if portal.occurrence != field.occurrence
+            || portal.ordered
+            || portal.own_order
+            || self.row_of(&portal, row.row).ok()?? != Row::Creation
+        {
+            return None;
+        }
+        let fields = self.portal_fields(row.object);
+        let render = self.render(layout)?;
+        let mut matching = fields.into_iter().filter(|&id| {
+            render
+                .layout
+                .objects
+                .get(id)
+                .and_then(|o| o.field_spec())
+                .is_some_and(|spec| {
+                    om_layout::occurrence_id(spec.table_key) == Some(field.occurrence)
+                        && spec.field_id() == Some(field.field)
+                })
+        });
+        let object = matching.next()?;
+        matching.next().is_none().then_some(object)
+    }
+
     /// The field objects inside `portal`, top to bottom and left to right:
     /// the first one is the field Go to Portal Row enters.
     fn portal_fields(&mut self, portal: u64) -> Vec<u64> {
