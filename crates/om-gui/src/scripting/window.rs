@@ -33,8 +33,11 @@ pub(crate) struct RelatedDraft {
     pub record: Option<u64>,
     pub cells: Cells,
     /// Cells edited in Browse or entered by Insert Calculated Result on
-    /// the creation row. These take entry validation (`ScriptWrite::typed`).
+    /// a portal row. These take entry validation (`ScriptWrite::typed`).
     pub typed: BTreeSet<u64>,
+    /// A saved field first edited by Insert Calculated Result, and the
+    /// original text its editor needs if the script leaves the edit open.
+    pub inserted_original: Option<(u64, String)>,
     /// For a record to create: the id the window's record session holds
     /// it under after a commit that wrote it was refused before any record
     /// data (`DataProvider::related_record_reserved`, #1095). The next

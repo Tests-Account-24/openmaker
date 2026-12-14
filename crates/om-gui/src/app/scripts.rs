@@ -752,6 +752,7 @@ impl OpenMakerApp {
                 Some(at) => at,
                 None => {
                     open.related.push(RelatedDraft {
+                        inserted_original: None,
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
                         matched_cells: Default::default(),
@@ -799,6 +800,7 @@ impl OpenMakerApp {
                     draft.version = draft.version.or(edit.version);
                 }
                 None => open.related.push(RelatedDraft {
+                    inserted_original: None,
                     key: crate::scripting::DraftKey::fresh(),
                     reserved: None,
                     matched_cells: Default::default(),
@@ -915,6 +917,7 @@ impl OpenMakerApp {
         open.related
             .retain(|d| !(d.table == row.table && d.record == Some(row.record)));
         open.related.push(RelatedDraft {
+            inserted_original: None,
             key: crate::scripting::DraftKey::fresh(),
             reserved: None,
             matched_cells: Default::default(),
@@ -2737,26 +2740,45 @@ impl OpenMakerApp {
                     }),
             }
         });
-        // A record a step created through a relationship (Set Field into a
-        // creation row, an Insert there) shows as a begun row.
+        // Adopt new rows and inserts after settling old edits. The worker
+        // does not know the window's new row ids yet, so settling after
+        // adoption would immediately discard the new buffers.
         if let Some((layout, parent, open)) = &mut self.w.uncommitted {
-            for draft in open
-                .related
-                .iter_mut()
-                .filter(|d| d.record.is_none() && d.begun.is_none() && !d.deleted)
-            {
-                let id = self.w.document.adopt_begun();
-                draft.begun = Some(id);
+            for draft in open.related.iter_mut().filter(|d| !d.deleted) {
+                let occurrence = draft.occurrence;
+                let (row, inserted) = match (draft.record, draft.begun) {
+                    (None, None) => {
+                        let id = self.w.document.adopt_begun();
+                        draft.begun = Some(id);
+                        (RelatedRow::New { occurrence, id }, None)
+                    }
+                    (Some(record), _) => {
+                        let Some(original) = draft.inserted_original.as_ref() else {
+                            continue;
+                        };
+                        // A timed pause can send the same draft again
+                        // without taking the user's more recent typing.
+                        if previous.uncommitted.draft_index(draft.key).is_some() {
+                            continue;
+                        }
+                        (RelatedRow::Record(record), Some(original))
+                    }
+                    (None, Some(_)) => continue,
+                };
                 // The first redraw reconciles typed cells with their editor
                 // buffers. An Insert left in the field needs a buffer too,
                 // or the redraw discards it before the user's save.
-                let occurrence = draft.occurrence;
                 for &cell in &draft.typed {
+                    let original = match inserted {
+                        Some((id, text)) if *id == cell => text.as_str(),
+                        Some(_) => continue,
+                        None => "",
+                    };
                     let field = crate::document::RelatedField {
                         layout: u64::from(*layout),
                         parent: *parent,
                         table: draft.table,
-                        row: RelatedRow::New { occurrence, id },
+                        row,
                         field: cell,
                     };
                     let value = draft
@@ -2764,9 +2786,13 @@ impl OpenMakerApp {
                         .get(&cell)
                         .and_then(Option::as_deref)
                         .unwrap_or_default();
-                    self.w
-                        .document
-                        .put_related_edit(field, occurrence, None, "", value);
+                    self.w.document.put_related_edit(
+                        field,
+                        occurrence,
+                        draft.version,
+                        original,
+                        value,
+                    );
                 }
             }
         }

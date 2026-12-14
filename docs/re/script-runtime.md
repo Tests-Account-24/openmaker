@@ -2331,9 +2331,20 @@ the first row selected, replacing 10 with 20 in the two-row set gave
 direct 20, Count 2 and Sum 17 before Revert.
 After committing 30, Sum was 37 and [Last](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
 was 7 with no row selected. Reverting either clear restored List to
-10, 7. Insert Calculated Result with Select on gave the same readings
-as Set Field for 20 and 9, including inside OnObjectSave. Committing
-9 gave Sum 19.
+10, 7.
+
+[O] [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1555)
+with Select on replaced 10 with 20 on row 1. On moving to another column,
+OnObjectSave saw direct 20 and Sum 10. Revert restored 10. With 10 and 7
+saved, inserting 9 on row 2 and committing directly ran OnObjectSave
+on row 2 with direct 9, List `10, 9` and Sum 17. After commit, Sum was 19.
+
+[O] On another local copy, the same four scripts recorded
+RecordOpenState and whether ActiveFieldName was empty. Inserting 20
+or 9 into a saved row gave state 2 and a nonempty field name, also
+during OnObjectSave. Moving to the other column kept state 2.
+Revert and Commit Records gave state 0 and no active field. Setting
+10 and 7 on the creation rows with Set Field gave state 0.
 
 [O] On a sixth copy, changing 7 to 9 gave Sum 17, but
 `Sum ( Amount ; 0 )` gave 9 and StDev, StDevP, Variance and VarianceP
@@ -2351,8 +2362,11 @@ values were not recorded in this trial.
 [I] Count, Sum, Average, Min and Max read saved amounts until commit.
 List reads the edited values and Last follows the active row.
 
-[U] Exact trigger reads during typing, other aggregates, unindexed
-fields, multiple edits in one commit, [other keys and creation settings](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
+[U] Empty results, inserting the stored value again, typing after
+insertion, timed pauses, ending the script in the field, a dialog
+before returning to Browse, an existing draft on the row, exact
+trigger reads during typing, other aggregates, unindexed fields,
+multiple edits in one commit, [other keys and creation settings](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
 changed keys, sorted relationships, transactions, hosted and mobile use.
 
 #### A related item beyond the portal row

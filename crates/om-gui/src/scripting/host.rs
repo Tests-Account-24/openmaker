@@ -2862,10 +2862,11 @@ impl<'a> WorkerHost<'a> {
         } else if window.is_new() {
             1
         } else if !state.drafts.is_empty() || !window.cells().is_empty()
-            // Entering a new portal field opens the parent. Set Field
-            // alone leaves it closed (script-runtime.md 13.24).
+            // Insert Calculated Result opens the parent for both a new
+            // and a saved row. Set Field alone does not (13.24).
             || state.uncommitted.related.iter().any(|d| {
-                d.matched && d.record.is_none() && !d.deleted && !d.typed.is_empty()
+                !d.deleted && ((d.matched && d.record.is_none() && !d.typed.is_empty())
+                    || d.inserted_original.as_ref().is_some_and(|(cell, _)| d.typed.contains(cell)))
             })
         {
             2
@@ -5513,8 +5514,8 @@ impl Fields for WorkerHost<'_> {
         // A related field in another table has no name on the layout's
         // own record. Resolve its editor before asking for that name.
         if !matches!(value, Value::Container(_)) {
-            if let Some(object) = self.creation_editor(field) {
-                return self.insert_creation_value(field, object, &value);
+            if let Some((object, target)) = self.insert_editor(field) {
+                return self.insert_portal_value(field, object, target, &value);
             }
         }
         self.insert(

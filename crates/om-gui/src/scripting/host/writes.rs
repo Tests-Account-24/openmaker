@@ -100,19 +100,20 @@ impl WorkerHost<'_> {
     }
 
     /// A field entered by Insert Calculated Result is saved on exit.
-    /// Keep the copied match key, but let only the entered cell take
-    /// part in validation and OnObjectSave as typed input.
-    pub(super) fn insert_creation_value(
+    /// Both creation and the first edit of a saved row append one draft.
+    /// Only the entered cell takes part in OnObjectSave as typed input.
+    pub(super) fn insert_portal_value(
         &mut self,
         field: FieldRef,
         object: u64,
+        target: Target,
         value: &Value,
     ) -> HostResult {
         let state = &self.s.file.window.state;
         let layout = state.layout.ok_or(HostError::Unsupported)?;
         let mut row = state.portal.ok_or(HostError::Unsupported)?;
-        // A failed calculation can give empty text. Do not create a
-        // related record containing only the copied key.
+        // An empty result can mean the calculation failed. Do not erase
+        // a saved amount or create a record with only the copied key.
         if self.text(value).is_empty() {
             return Err(HostError::Unsupported);
         }
@@ -121,15 +122,29 @@ impl WorkerHost<'_> {
         if !capabilities.can_edit_related(field.occurrence, field.field) {
             return Err(ErrorCode(FIELD_LOCKED).into());
         }
-        self.write_field_to(field, value, Assignment::Other, Some(Target::Create))?;
+        let original = match target {
+            Target::Record(record) => {
+                let stored = self
+                    .file(|file| file.field_value(field.occurrence, record, field.field, 1))
+                    .and_then(Result::ok)
+                    .ok_or(HostError::Unsupported)?;
+                Some((field.field, self.text(&stored)))
+            }
+            Target::Create => None,
+            Target::Draft(_) => return Err(HostError::Unsupported),
+        };
+        self.write_field_to(field, value, Assignment::Other, Some(target))?;
         let state = &mut self.s.file.window.state;
         let draft = state
             .uncommitted
             .related
             .get_mut(index)
             .ok_or(HostError::Unsupported)?;
+        draft.inserted_original = original;
         draft.typed.insert(field.field);
-        row.identity = Some(crate::scripting::PortalIdentity::New(draft.key));
+        if matches!(target, Target::Create) {
+            row.identity = Some(crate::scripting::PortalIdentity::New(draft.key));
+        }
         row.field = Some(object);
         row.repetition = 1;
         state.portal = Some(row);
