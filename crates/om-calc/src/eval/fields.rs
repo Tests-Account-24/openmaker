@@ -373,8 +373,8 @@ impl Solver<'_> {
                 values.push(self.fetch(&info, t, record, rep)?);
             }
         }
-        // With no saved matches the host's first-match rule already
-        // supplies the related records. Never append that line twice.
+        // The extra calculated amounts were measured alongside saved
+        // matches. Keep the host's first-match rule for an empty set.
         if let Some(function) = aggregate.filter(|_| !values.is_empty()) {
             let drafts = self.host.number_drafts(function, &self.context, field);
             for draft in drafts {

@@ -2595,9 +2595,10 @@ impl WorkerHost<'_> {
             return None;
         }
         if draft.record.is_none() && !contributing_input && draft.initial_number.is_none() {
-            // The first total remembers the blank during entry. List
-            // and direct reads can see the product on field save (13.24).
-            return matches!(read, LineRead::Total).then(String::new);
+            // Remember a blank only when the entry in progress hid the
+            // input. An assignment alone on a line begun in an unrelated
+            // field has no measured result and must not fix a total.
+            return (!visible && matches!(read, LineRead::Total)).then(String::new);
         }
         if !visible {
             let stored = self.stored_values(draft.table, draft.record?)?;
