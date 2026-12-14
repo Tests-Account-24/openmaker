@@ -1952,7 +1952,7 @@ impl WorkerHost<'_> {
         field: u64,
     ) -> Option<u64> {
         let (index, draft) = self.aggregate_draft(occurrence, record, related, field, None)?;
-        self.visible_draft_row(occurrence, record, field, index, draft)
+        self.visible_draft_row(occurrence, record, field, index, draft, DraftUse::Number)
     }
 
     /// List sees later unsaved matches too. Append matching creation
@@ -2010,7 +2010,9 @@ impl WorkerHost<'_> {
             if !key.matches(draft) {
                 continue;
             }
-            if let Some(row) = self.visible_draft_row(occurrence, record, field, index, draft) {
+            if let Some(row) =
+                self.visible_draft_row(occurrence, record, field, index, draft, DraftUse::List)
+            {
                 if Some(row) != first {
                     records.push(row);
                 }
@@ -2025,18 +2027,26 @@ impl WorkerHost<'_> {
         field: u64,
         index: usize,
         draft: &RelatedDraft,
+        usage: DraftUse,
     ) -> Option<u64> {
         use om_data::runtime::TriggerEvent;
         let related = draft.occurrence;
         let value = draft.cells.get(&field)?;
         let row = BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)?;
+        let entry = draft.first_totals.get(&field);
         if draft.typed.contains(&field)
             && draft.saved.get(&field) != Some(value)
-            && !draft
-                .first_totals
-                .get(&field)
-                .is_some_and(|reads| reads.assigned)
+            && !entry.is_some_and(|r| r.assigned)
         {
+            // List keeps the entered Number after a refused exit (13.24).
+            // This does not mark it saved for triggers or change Sum.
+            if matches!(usage, DraftUse::List) && entry.is_some_and(|r| r.reached_save) {
+                let schema = self.schema()?;
+                if schema.field(related, field)?.value_type == om_data::calc::ValueType::Number {
+                    let access = schema.authenticated_account.set_access.as_ref()?;
+                    return (!access.hides_field_id(draft.table, field)).then_some(row);
+                }
+            }
             // OnObjectSave reads the new value before its stage completes.
             let saving = (self.s.file.window.id(), TriggerEvent::ObjectSave.id());
             if !self.s.firing.values().any(|f| *f == saving)
@@ -2395,16 +2405,30 @@ impl WorkerHost<'_> {
         if result.class == FieldClass::Calculation {
             return self.line_result(parent, record, draft, field, None);
         }
-        let initial = draft.initial_number?;
         let access = schema.authenticated_account.set_access.as_ref()?;
         if !om_data::rules::named_number_default(result)
             || access.hides_field_id(draft.table, field)
-            || access.hides_field_id(draft.table, initial)
             || !self
                 .related_key(parent, record, draft.occurrence)?
                 .matches(draft)
         {
             return None;
+        }
+        if let Some(initial) = draft.initial_number {
+            if access.hides_field_id(draft.table, initial) {
+                return None;
+            }
+        } else {
+            // On a line begun by typing, List sees the defaulted input
+            // only once this value has reached field save (13.24).
+            let value = draft.cells.get(&field)?;
+            let visible = draft.saved.get(&field) == Some(value)
+                || draft
+                    .first_totals
+                    .get(&field)
+                    .is_some_and(|r| r.reached_save);
+            return (draft.typed.contains(&field) && visible)
+                .then(|| value.clone().unwrap_or_default());
         }
         if let Some(value) = draft.cells.get(&field) {
             return Some(value.clone().unwrap_or_default());

@@ -2434,7 +2434,6 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         enter_units.clone(),
     ];
     let body = |value| fixture::set_field_in(NOTES_OCCURRENCE, fixture::BODY, value);
-    let start_line = vec![last.clone(), enter_units.clone()];
     let units_after_text = vec![
         second.clone(),
         body(r#""description""#),
@@ -2450,8 +2449,15 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     );
     let mut insert_units = units.clone();
     insert_units.set_calculation(0, Some(&fixture::calc("7")));
+    let listed_units =
+        reading(r#""units " & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" )"#);
     let read_line = vec![
+        last.clone(),
+        enter_units.clone(),
+        ScriptStep::new(62),
+        listed_units.clone(),
         enter_body.clone(),
+        listed_units,
         new_amount.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "5"),
         new_amount.clone(),
@@ -2596,8 +2602,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             "Read open state",
             vec![show(r#""state " & Get ( RecordOpenState )"#)],
         ),
-        fixture::script(11, "Enter new units", start_line),
-        fixture::script(12, "Read new amount", read_line),
+        fixture::script(11, "Enter new units", read_line),
         fixture::script(13, "Enter new price", new_price),
     ]);
     fixture::add_field(
@@ -2919,16 +2924,16 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     // visible to direct reads, Last and List, but excluded from the totals.
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Enter new units");
+    common::wait_for_label(&mut app, "Script paused");
     common::wait_until(&mut app, "the new units editor", |app| {
-        !app.state().script_running()
-            && app
-                .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
-                .any(|n| n.is_focused())
+        app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+            .any(|n| n.is_focused())
     });
     type_value(&mut app, "3");
-    common::open_menu(&mut app, "Scripts");
-    common::click(&mut app, "Read new amount");
+    common::click(&mut app, "Continue");
     for expected in [
+        "units 1/4",
+        "units 1/4/3",
         "new 0|0|20/24/0|2|44",
         "new 15|15|20/24/15|2|44",
         "new 10|10|20/24/10|2|44",

@@ -2650,6 +2650,20 @@ Revert kept the original records.
   with the default gave 1 while typing, then 1 followed by 3 inside
   the trigger and after Go to Field returned 20.
 
+[O] In four more local copies on FileMaker Pro 26.1.1 on macOS,
+[List of the input](https://github.com/OpenMaker-Dev/openmaker/issues/1620)
+included only the saved line while typing 3 on the creation row.
+It included 3 as the second value inside OnObjectSave and after
+Go to Field, whether the trigger allowed the move or returned 0.
+This held for quantity (saved 1, option word `0x80000008`, the
+named Number default) and price (saved 33, lookup `0x80000400`).
+Revert restored the single value in each copy.
+
+[O] In the quantity copy where the first move returned 20, the
+trigger incremented a counter and returned whether it exceeded 1.
+A second Go to Field to the same destination without another edit
+returned 0 as its error code. The counter was still 1.
+
 [O] Three more local copies in FileMaker Pro 26.1.1 on macOS tested
 [setting price before typing](https://github.com/OpenMaker-Dev/openmaker/issues/1621).
 Set Field put 41.25 on the creation row. Quantity and amount read
@@ -4495,14 +4509,13 @@ Triggers (7)
   OnObjectSave's script writes joins the step's own commit. An edit is saved
   once: after its OnObjectSave stage has passed, through a step or the
   user's own exit, leaving the field again without another edit does not
-  run it again (#1040). The stage passes when its trigger lets the action
-  go on, or when no trigger runs; an OnObjectSave that refuses saved
-  nothing, so the next exit runs it again. This is
+  run it again (#1040). A refused exit need not run OnObjectSave
+  again either. See the new portal line trial in section 13.24.
+  The general order is
   inferred from Claris ("Script triggers can be activated by user actions
   or by scripts"; OnObjectSave "Performs a script after object data has
-  been validated and saved, but before the field is exited"), not measured
-  on FileMaker Pro;
-  the action happens when the last one lets it, then the delayed triggers
+  been validated and saved, but before the field is exited").
+  The action happens when the last one lets it, then the delayed triggers
   queue. For the user's own actions the window holds the action under a
   token, with the id of the window it belongs to, until the worker reports
   the trigger's outcome; the action goes on (or a cancelled field exit
