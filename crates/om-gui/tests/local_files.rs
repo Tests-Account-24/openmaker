@@ -2419,13 +2419,21 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     let mut enter = ScriptStep::new(17);
     enter.set_field_spec(0, amount.field_spec());
     enter.flags |= flag::SELECT_ALL;
+    let mut enter_units = enter.clone();
+    enter_units.set_field_spec(0, units.field_spec());
     let retype = vec![
         second.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "6"),
         fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "4"),
         enter,
     ];
+    let retype_units = vec![
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "5"),
+        enter_units.clone(),
+    ];
     let body = |value| fixture::set_field_in(NOTES_OCCURRENCE, fixture::BODY, value);
+    let units_after_text = vec![second.clone(), body(r#""description""#), enter_units];
     let mut enter_body = ScriptStep::new(17);
     enter_body.set_field_spec(0, body("0").field_spec());
     enter_body.flags |= flag::SELECT_ALL;
@@ -2529,6 +2537,8 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::script(5, "Enter assigned amount", retype),
         fixture::script(6, "Read saved amounts", vec![sum]),
         fixture::script(7, "Enter assigned text", retype_body),
+        fixture::script(8, "Enter assigned units", retype_units),
+        fixture::script(9, "Enter units after text", units_after_text),
     ]);
     fixture::add_field(
         &mut root,
@@ -2788,6 +2798,43 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     type_value(&mut app, "5");
     type_value(&mut app, "6");
     save(&mut app, None, "6", "4", "24");
+
+    // Units has no save trigger. Tab alone must refresh the line amount.
+    // A Text assignment leaves Extended without an initial preview.
+    for (script, units, amount) in [
+        ("Enter assigned units", "5", "30"),
+        ("Enter units after text", "4", "24"),
+    ] {
+        common::open_menu(&mut app, "Scripts");
+        common::click(&mut app, script);
+        common::wait_until(&mut app, "the units in their editor", |app| {
+            !app.state().script_running()
+                && app
+                    .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+                    .any(|n| n.accesskit_node().value().as_deref() == Some(units))
+        });
+        type_value(&mut app, "7");
+        assert!(app.query_by_label(amount).is_some());
+        assert!(app.query_by_label("42").is_none());
+        app.key_press(egui::Key::Tab);
+        common::wait_for_label(&mut app, "42");
+        assert!(common::unsaved(&app));
+        if units == "4" {
+            // Typing the stored quantity back undoes the previous field save.
+            app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+                .find(|n| n.accesskit_node().value().as_deref() == Some("7"))
+                .unwrap()
+                .focus();
+            app.run_steps(3);
+            type_value(&mut app, "4");
+            app.key_press(egui::Key::Tab);
+            common::wait_for_label(&mut app, "24");
+            assert!(app.query_by_label("42").is_none());
+            assert!(common::unsaved(&app));
+        }
+        common::revert_record(&mut app);
+        common::wait_for_label(&mut app, "24");
+    }
 
     // Returning to the stored text must replace the uncommitted assignment.
     common::open_menu(&mut app, "Scripts");

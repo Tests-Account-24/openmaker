@@ -1532,12 +1532,24 @@ that line (inferred).
 Typing over a Number assignment keeps that amount until field
 save. Displaying it takes no first reading for Sum or the other
 totals. The preview applies to field objects in the current
-record's portal. It refreshes when a script
-updates its current window under the account's own access rights.
+record's portal. It refreshes when a script updates its current
+window under the account's own access rights.
 Background updates and updates sent during a full-access step skip
 the preview. A later update can show it again under the account's
-own rights. [Leaving a field without running a script](https://github.com/OpenMaker-Dev/openmaker/issues/1591)
-can leave the previous amount visible until another update or commit.
+own rights.
+
+[Tab without a save trigger](https://github.com/OpenMaker-Dev/openmaker/issues/1591)
+refreshes the displayed amounts on that saved line, including
+calculations first affected by typing. For example, if the script
+sets only unit price and the user types a quantity, Tab refreshes
+both cost and price.
+The previous amount can show briefly while the worker recalculates
+it. Revert restores the stored amounts. Leaving by click, typing
+back to the stored or assigned value after an earlier field save
+and editing during a pause are inferred. Switching the script's
+window can delay the refresh until another script update or commit.
+[Without a script assignment on the line](https://github.com/OpenMaker-Dev/openmaker/issues/1604),
+Tab can still leave the stored amounts on screen.
 
 [RecordOpenState after typing without a prior assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1559)
 can differ between layout and script calculations.

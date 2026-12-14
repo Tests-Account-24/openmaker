@@ -2567,6 +2567,20 @@ another column, the direct amount and
 were empty. List, Sum and GetNthRecord at 1 gave 123.75.
 Last had given 123.75 in OnObjectSave on row 1.
 
+[O] On a fresh copy with the triggers removed from all nine portal
+fields, the same assignments and typing 3 still showed cost 46 and
+price 82.50. [Tab without a save trigger](https://github.com/OpenMaker-Dev/openmaker/issues/1591)
+moved to the blank second row and changed the display to 69 and
+123.75 before any further script ran. The next script read
+RecordOpenState 2. Revert restored quantity 1, unit price 33,
+cost 23 and price 33.
+
+[O] On another copy without those triggers, the script set only
+the unit price to 41.25. While typing 3 over the stored quantity
+of 1, cost and price stayed at 23 and 41.25. Tab changed both
+amounts to 69 and 123.75. The next script read RecordOpenState 2,
+then reverted the edit. All four stored values were restored.
+
 [O] Two scripts on a local copy in FileMaker Pro 26.1.1 on macOS
 read [Last of the calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1588).
 The two saved lines had amounts 33 and 17. With no row selected,
@@ -2616,13 +2630,13 @@ Average readings fit the shared Sum described under
 [first amounts](#replacing-the-first-amount-before-commit).
 
 [U] An empty result, Count across a change from empty, Average
-alone during entry, typing back to the stored or assigned value, keyboard
+alone during entry, typing back to the stored or assigned value,
+leaving by click or during a pause without a save trigger, keyboard
 entry before the assignment, other formulas and types, edits to
 several lines, Last on a new row begun by Set Field or Insert Calculated
 Result, changing windows, layouts, modes or records between the read
 and the edit, reading a total after editing a different relationship,
-other edit sequences, a refused field save, the redraw without a field
-save trigger, hosted files and mobile.
+other edit sequences, a refused field save, hosted files and mobile.
 
 #### A related item beyond the portal row
 

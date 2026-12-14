@@ -8104,6 +8104,20 @@ impl OpenMakerApp {
                 }
                 ctx.request_repaint();
             }
+            Reply::LinePreview(preview) => {
+                // A later field save, script, commit or revert can overtake
+                // the preview. Never put its edits back into the window.
+                if let (Some(preview), Some((_, _, open))) = (preview, &mut self.w.uncommitted) {
+                    if let Some(draft) = open.related.iter_mut().find(|d| {
+                        d.key == preview.key
+                            && d.can_preview_line()
+                            && d.saved == preview.saved
+                            && d.assigned_inputs == preview.assigned_inputs
+                    }) {
+                        draft.line_display = preview.line_display;
+                    }
+                }
+            }
             Reply::CalcData { needs, result } => {
                 // A lost connection has its own banner; its calculation
                 // errors add nothing to it.
