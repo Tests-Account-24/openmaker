@@ -1191,6 +1191,22 @@ impl DocumentState {
         }
     }
 
+    /// The portal paints its background before its fields. Look up the
+    /// focused widget among the last frame's fields (including option sets)
+    /// and follow the record if a re-read moved it to another row.
+    fn focused_portal_row(
+        &self,
+        ui: &Ui,
+        layout: u64,
+        parent: i64,
+        portal: u64,
+    ) -> Option<RelatedRow> {
+        let id = ui.memory(|memory| memory.focused())?;
+        let stop = self.painted_stops.iter().find(|stop| stop.widget == id)?;
+        let (field, _) = stop.key?;
+        ((field.layout, field.parent, stop.row?.0) == (layout, parent, portal)).then_some(field.row)
+    }
+
     /// A related field object of the current record, on `parent`, that
     /// this frame painted (#859): in portal row `row`, or on the layout.
     fn note_related_stop(
@@ -5259,6 +5275,20 @@ fn paint_object_repetition(
                     }
                     kept
                 });
+                // Field focus uses the same style as a selected row, but
+                // must never give Delete Record a related record to delete.
+                let focused = draft_context.and_then(|((_, occurrence), parent)| {
+                    match state.focused_portal_row(ui, layout.id, parent, object.id)? {
+                        RelatedRow::Record(record) => Some(portals::ActiveRow::Record(record)),
+                        RelatedRow::New { occurrence: of, id } if of == occurrence => new_rows
+                            .binary_search(&id)
+                            .ok()
+                            .or_else(|| (can_create && id == next).then_some(new_rows.len()))
+                            .map(portals::ActiveRow::New),
+                        _ => None,
+                    }
+                });
+                let active = focused.or_else(|| selected.map(portals::ActiveRow::Record));
                 let outer_stale = state.painting_stale;
                 let shown = portals::show(
                     ui,
@@ -5267,7 +5297,7 @@ fn paint_object_repetition(
                     object,
                     rect,
                     (parent, new_rows.len()),
-                    (selected, &deleted),
+                    (active, &deleted),
                     calc,
                     (records, pending),
                     |ui, row| {
@@ -6697,6 +6727,11 @@ fn paint_related_option_set(
                 ui.ctx().request_repaint();
             }
         }
+    }
+    // A set handles its own focus instead of entering the text editor.
+    // Never leave Delete Record aimed at a previously selected row.
+    if current && (response.has_focus() || (enabled && shown.input.is_some())) {
+        state.selected_row = None;
     }
     // It keeps Tab from egui, as the record's own sets do (#859).
     if current && editable && response.has_focus() {

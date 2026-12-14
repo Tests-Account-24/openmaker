@@ -1905,9 +1905,24 @@ record a step created through the creation row, as a row of its own,
 which keeps the match fields it was created with (a script's later Set
 Field of one too) rather than taking them again at the save.
 
-A click in a portal row outside its fields selects the row (the portal's
-active row style); a field's focus, a click on the layout, or another
-record or layout ends it. With a row selected, Records > Delete Record and
+When the portal uses its active row style, the highlight follows the
+focused field across saved rows, unsaved rows and the blank creation row.
+Tab to another field on the same row keeps the highlight. This was checked
+with Number fields and a checkbox in local Browse mode
+([#1640](https://github.com/OpenMaker-Dev/openmaker/issues/1640)).
+Other editable fields and portals with the creation row at the top use
+the same rule by inference. Clicking a checkbox item can change its
+value without giving the set keyboard focus. Neither that click nor
+selecting a container necessarily highlights the row. Both cases are
+unmeasured in FileMaker.
+
+A click in a portal row outside its fields selects the row for deletion
+and uses the same highlight. Entering a field, clicking the layout or
+changing record or layout ends that selection. OpenMaker also clears it
+when the user chooses an item in a related field. Field focus alone
+does not select a row for deletion in OpenMaker. Whether FileMaker
+uses the focused field's row for Delete Record is unmeasured.
+With a row selected, Records > Delete Record and
 the toolbar's Delete Record delete the row's record when the portal allows
 deleting its records (`kAllowDelete`, layout-model.md 5.3.2), and are
 unavailable when it does not, as FileMaker Pro disables them on the Tasks
