@@ -1425,11 +1425,11 @@ amount in Sum. OpenMaker requires the account to be able to edit every
 child record and the target field. It refuses an empty result, an
 existing draft for that record or a row whose position no longer
 matches its identity (3). If the script ends in the field, the editor
-keeps the changed amount for the user to save or revert. These
-restrictions and saving by hand are inferred. An intervening
-[dialog](https://github.com/OpenMaker-Dev/openmaker/issues/1556) can
-take focus from the editor. A user save can then store the new amount
-without running OnObjectSave.
+keeps the changed amount for the user to save or revert. After a
+[custom dialog](https://github.com/OpenMaker-Dev/openmaker/issues/1556)
+the visible edit box takes focus once the dialog releases the keyboard.
+Saving by hand then runs OnObjectSave. The restrictions, focus after
+a dialog and saving by hand are inferred.
 
 The child key must be untouched. With [Number keys or child creation off](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
 totals can still include the edit. Exact trigger timing with keyboard

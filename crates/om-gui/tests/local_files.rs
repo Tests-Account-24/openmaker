@@ -2394,6 +2394,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         commit.clone(),
         second,
         replace,
+        report.clone(),
     ];
     let mut leave_amount = ScriptStep::new(17);
     leave_amount.set_field_spec(
@@ -2590,6 +2591,10 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     // total, and saving from the window must store the edit.
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Edit saved amount");
+    // Dismissing the script's dialog must leave the editor entered.
+    // The user save then reports the same amounts from OnObjectSave.
+    common::wait_for_label(&mut app, "0|2|27|20/9|9");
+    common::click(&mut app, "OK");
     save(&mut app, "0|2|27|20/9|9", "9");
 }
 
