@@ -1299,6 +1299,7 @@ impl WorkerHost<'_> {
                 let related = &mut self.s.file.window.state.uncommitted.related;
                 related.retain(|d| !removed(d));
                 related.push(RelatedDraft {
+                    first_totals: Default::default(),
                     inserted_original: None,
                     key: crate::scripting::DraftKey::fresh(),
                     reserved: None,
@@ -1415,9 +1416,16 @@ impl WorkerHost<'_> {
                     draft.cells = cells;
                     draft.prepared = Some(prepared);
                 } else {
-                    self.s.file.window.state.uncommitted.related[i]
-                        .cells
-                        .insert(cell, value);
+                    // Set Field makes the replacement visible immediately.
+                    // Keep the typed marker for validation and OnObjectSave.
+                    let replacing = direct_set_field
+                        && draft.typed.contains(&cell)
+                        && self.first_total_index(occurrence, cell) == Some(i);
+                    let draft = &mut self.s.file.window.state.uncommitted.related[i];
+                    if replacing {
+                        draft.first_totals.entry(cell).or_default().assigned = true;
+                    }
+                    draft.cells.insert(cell, value);
                 }
             }
             Target::Record(record) => {
@@ -1480,6 +1488,7 @@ impl WorkerHost<'_> {
                         draft.typed.remove(&cell);
                     }
                     None => related.push(RelatedDraft {
+                        first_totals: Default::default(),
                         inserted_original: None,
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
@@ -1521,6 +1530,7 @@ impl WorkerHost<'_> {
                     .uncommitted
                     .related
                     .push(RelatedDraft {
+                        first_totals: Default::default(),
                         inserted_original: None,
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
@@ -1767,6 +1777,19 @@ impl WorkerHost<'_> {
         })
     }
 
+    /// Only retain readings of a Number visible to the current account
+    /// on the window's first matching creation draft.
+    pub(super) fn first_total_index(&self, related: u64, field: u64) -> Option<usize> {
+        let parent = self.s.file.occurrence?;
+        let record = u64::try_from(self.s.file.window.state.record?).ok()?;
+        let (index, draft) = self.aggregate_draft(parent, record, related, field, None)?;
+        let access = self.schema()?.authenticated_account.set_access.as_ref();
+        if access.is_some_and(|set| set.hides_field_id(draft.table, field)) {
+            return None;
+        }
+        Some(index)
+    }
+
     /// First new match for a Number aggregate when there are no saved
     /// matches (script-runtime.md 13.24). A later creation row can be
     /// active without contributing to Count or Sum.
@@ -1840,7 +1863,13 @@ impl WorkerHost<'_> {
         let related = draft.occurrence;
         let value = draft.cells.get(&field)?;
         let row = BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)?;
-        if draft.typed.contains(&field) && draft.saved.get(&field) != Some(value) {
+        if draft.typed.contains(&field)
+            && draft.saved.get(&field) != Some(value)
+            && !draft
+                .first_totals
+                .get(&field)
+                .is_some_and(|reads| reads.assigned)
+        {
             // OnObjectSave reads the new value before its stage completes.
             let saving = (self.s.file.window.id(), TriggerEvent::ObjectSave.id());
             if !self.s.firing.values().any(|f| *f == saving)

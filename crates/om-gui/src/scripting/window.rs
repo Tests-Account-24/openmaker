@@ -3,7 +3,9 @@
 //! requests. Record and found-set changes go straight to the provider.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
+use om_data::calc::eval::NumericAggregate;
 use om_data::found::{code, FindRequest, FoundSet, FoundSetChange, SortField};
 use om_data::rules::RecordNumber;
 use om_data::runtime::Mode;
@@ -15,6 +17,42 @@ use super::{ScrollRequest, WindowState, WindowUpdate};
 /// Values by cell: a field's id for its first repetition, `F * 256 + n`
 /// for repetition n; stored text, `None` empty.
 pub(crate) type Cells = BTreeMap<u64, Option<String>>;
+
+/// First contributing reads of one Number in a new related row.
+/// Keep the original input so Min and Max retain its text. Average
+/// shares Count and Sum, even when only one was read before a clear
+/// (script-runtime.md 13.24).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FirstTotals {
+    /// Set Field replaced the typed value. It now contributes even
+    /// before the editor runs OnObjectSave.
+    pub assigned: bool,
+    count: Option<Arc<str>>,
+    sum: Option<Arc<str>>,
+    min: Option<Arc<str>>,
+    max: Option<Arc<str>>,
+}
+
+impl FirstTotals {
+    pub fn read(&mut self, function: NumericAggregate, current: &str) -> Arc<str> {
+        let slot = match function {
+            NumericAggregate::Count => &mut self.count,
+            NumericAggregate::Sum => &mut self.sum,
+            NumericAggregate::Min => &mut self.min,
+            NumericAggregate::Max => &mut self.max,
+            NumericAggregate::Average => {
+                let count = self.count.get_or_insert_with(|| current.into());
+                let sum = self.sum.get_or_insert_with(|| current.into());
+                return if count.is_empty() {
+                    count.clone()
+                } else {
+                    sum.clone()
+                };
+            }
+        };
+        slot.get_or_insert_with(|| current.into()).clone()
+    }
+}
 
 /// A related record a script or the user changed, or a script is
 /// creating, through the current record (a portal row, or a related
@@ -35,6 +73,8 @@ pub(crate) struct RelatedDraft {
     /// Cells edited in Browse or entered by Insert Calculated Result on
     /// a portal row. These take entry validation (`ScriptWrite::typed`).
     pub typed: BTreeSet<u64>,
+    /// Numeric aggregate readings by cell, only for the first new match.
+    pub first_totals: BTreeMap<u64, FirstTotals>,
     /// A saved field first edited by Insert Calculated Result, and the
     /// original text its editor needs if the script leaves the edit open.
     pub inserted_original: Option<(u64, String)>,
@@ -1915,6 +1955,43 @@ impl Window {
 mod scroll_tests {
     use super::*;
     use om_data::runtime::{ErrorCode, HostError};
+
+    /// FileMaker Pro 26.1.1, script-runtime.md 13.24, "Replacing the first
+    /// amount before commit". List alone takes no numeric reading.
+    #[test]
+    fn replacing_a_new_amount_keeps_only_the_totals_already_read() {
+        use NumericAggregate::{Average, Count, Max, Min, Sum};
+
+        let all = [Count, Sum, Min, Max, Average];
+        for (first, replacement, expected) in [
+            (&[][..], "7", ["1", "7", "7", "7", "7"]),
+            (&[Count], "7", ["1", "7", "7", "7", "7"]),
+            (&[Sum], "7", ["1", "10", "7", "7", "10"]),
+            (&[Min], "7", ["1", "7", "10", "7", "7"]),
+            (&[Count], "", ["1", "", "", "", ""]),
+            (&[Sum], "", ["0", "10", "", "", ""]),
+            (&[Average], "", ["1", "10", "", "", "10"]),
+            (&[Max], "", ["0", "", "", "10", ""]),
+            (&all, "", ["1", "10", "10", "10", "10"]),
+        ] {
+            let mut totals = FirstTotals::default();
+            for &function in first {
+                totals.read(function, "10");
+            }
+            let actual = all.map(|function| {
+                let value = totals.read(function, replacement);
+                if function == Count {
+                    u8::from(!value.is_empty()).to_string()
+                } else {
+                    value.to_string()
+                }
+            });
+            assert_eq!(
+                actual, expected,
+                "first {first:?}, replacement {replacement:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_new_record_drops_the_previous_records_edit_version() {

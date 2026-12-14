@@ -2308,6 +2308,43 @@ Text rows together, changed keys, deletions, List of other field types,
 other aggregates, sorted relationships, filtered portals, transactions,
 hosted files and mobile clients.
 
+#### Replacing the first amount before commit
+
+[O] FileMaker Pro 26.1.1 on macOS, six local copies with the first-row
+setup above, four scripts per copy ([replacing an amount](https://github.com/OpenMaker-Dev/openmaker/issues/1535)).
+Set Field put 10 in the first creation row. The script read one function
+of Amount, then used Set Field to replace 10 with 7 or clear the field.
+Direct reads and List always showed the replacement. The other functions
+depended on what the script had read before the change.
+
+| First read | Replacement | Count | Sum | Min | Max | Average |
+|---|---:|---:|---:|---:|---:|---:|
+| None | 7 | 1 | 7 | 7 | 7 | 7 |
+| List | 7 | 1 | 7 | 7 | 7 | 7 |
+| Count | 7 | 1 | 7 | 7 | 7 | 7 |
+| Sum | 7 | 1 | 10 | 7 | 7 | 10 |
+| Min | 7 | 1 | 7 | 10 | 7 | 7 |
+| Count | empty | 1 | empty | empty | empty | empty |
+| Sum | empty | 0 | 10 | empty | empty | empty |
+| Average | empty | 1 | 10 | empty | empty | 10 |
+| Max | empty | 0 | empty | empty | 10 | empty |
+
+[O] With Insert Calculated Result instead of the first Set Field,
+moving to another column ran OnObjectSave. Reading only Sum, Min,
+List or none of these in that trigger gave the same results for 7 as
+the corresponding rows above. When the trigger read all five numeric
+functions, they kept 1, 10, 10, 10 and 10 after replacement, even for
+a clear. Commit made all five read the new 7. Revert left no match.
+Replacing the inserted 10 with 7 **before** leaving the field made
+Count 1 and Sum 7 immediately. OnObjectSave then saw 7.
+
+[I] Count, Sum, Min and Max each keep their first reading of this new
+row until commit or revert. Average uses both Count and Sum. A read
+before the inserted field contributes does not fix the result.
+
+[U] Keyboard entry, a second replacement, other keys, multiple new
+matches, unindexed fields, transaction and hosted reads, and mobile.
+
 #### Aggregates while editing a saved portal row
 
 [O] FileMaker Pro 26.1.1 on macOS, five copies with the same relationship and

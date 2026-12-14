@@ -10,7 +10,7 @@ use std::mem;
 use om_formula::catalog::{NArgs, Opcode};
 use om_formula::{Expr, Formula};
 
-use super::host::{CalcHost, FieldId, FieldInfo, LookupDirection, Storage};
+use super::host::{CalcHost, FieldId, FieldInfo, LookupDirection, NumericAggregate, Storage};
 use super::solver::{arg, opc, Abort, Flow, Operand, Solver, Want};
 use super::Context;
 use crate::functions;
@@ -324,23 +324,32 @@ impl Solver<'_> {
         if records.is_empty() {
             self.observe(t, &info, &Value::empty(info.value_type));
         }
-        // Average, Count, Max, Min and Sum can still read a saved Number
-        // while List and Last see the edit (script-runtime.md 13.24).
-        let saved = matches!(op.0, 0x7f..=0x82 | 0x85)
-            && self.context.occurrence != Some(t.occurrence)
+        let aggregate = if self.context.occurrence != Some(t.occurrence)
             && info.value_type == ValueType::Number
             && info.repetitions == 1
-            && matches!(info.storage, Storage::Stored);
+            && matches!(info.storage, Storage::Stored)
+        {
+            match op.0 {
+                0x7f => Some(NumericAggregate::Average),
+                0x80 => Some(NumericAggregate::Count),
+                0x81 => Some(NumericAggregate::Max),
+                0x82 => Some(NumericAggregate::Min),
+                0x85 => Some(NumericAggregate::Sum),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let mut values = Vec::with_capacity(records.len() * info.repetitions as usize);
         for record in records {
-            if saved {
+            if let Some(function) = aggregate {
                 let field = FieldId {
                     occurrence: t.occurrence,
                     field: t.field,
                 };
-                if let Some(result) = self
-                    .host
-                    .saved_aggregate_value(&self.context, field, record)
+                if let Some(result) =
+                    self.host
+                        .aggregate_number(function, &self.context, field, record)
                 {
                     let value = self.check(result);
                     self.observe(t, &info, &value);

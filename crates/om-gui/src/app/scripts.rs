@@ -740,6 +740,7 @@ impl OpenMakerApp {
                 if !edits.iter().any(|edit| edit.field.field == cell) {
                     draft.typed.remove(&cell);
                     draft.cells.remove(&cell);
+                    draft.first_totals.remove(&cell);
                 }
             }
         }
@@ -752,6 +753,7 @@ impl OpenMakerApp {
                 Some(at) => at,
                 None => {
                     open.related.push(RelatedDraft {
+                        first_totals: Default::default(),
                         inserted_original: None,
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
@@ -777,6 +779,9 @@ impl OpenMakerApp {
             let draft = &mut open.related[at];
             for edit in edits {
                 let value = (!edit.value.is_empty()).then(|| edit.value.clone());
+                if draft.cells.get(&edit.field.field) != Some(&value) {
+                    draft.first_totals.remove(&edit.field.field);
+                }
                 draft.cells.insert(edit.field.field, value);
                 draft.typed.insert(edit.field.field);
             }
@@ -800,6 +805,7 @@ impl OpenMakerApp {
                     draft.version = draft.version.or(edit.version);
                 }
                 None => open.related.push(RelatedDraft {
+                    first_totals: Default::default(),
                     inserted_original: None,
                     key: crate::scripting::DraftKey::fresh(),
                     reserved: None,
@@ -917,6 +923,7 @@ impl OpenMakerApp {
         open.related
             .retain(|d| !(d.table == row.table && d.record == Some(row.record)));
         open.related.push(RelatedDraft {
+            first_totals: Default::default(),
             inserted_original: None,
             key: crate::scripting::DraftKey::fresh(),
             reserved: None,
