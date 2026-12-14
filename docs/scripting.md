@@ -1602,10 +1602,16 @@ the usual save check. FileMaker's behavior there is unmeasured.
 
 If Set Field assigns price 41.25 while quantity 3 is still entered,
 the amount already reads 123.75 before the trigger runs. Further
-typing keeps that amount until OnObjectSave starts. With a saved
-line, OpenMaker omits the line begun by typing from numeric totals
-until commit. [When the first read is on Tab](https://github.com/OpenMaker-Dev/openmaker/issues/1637),
-FileMaker included the zero amount in Count, Average and Min.
+typing keeps that amount until OnObjectSave starts.
+
+With a saved line, [the first reading](https://github.com/OpenMaker-Dev/openmaker/issues/1637)
+of each numeric total of the calculated amount lasts until commit
+or revert. A total read while the amount is still blank omits the
+new line. A first read in OnObjectSave includes it, even when the
+amount is zero. Average uses Sum and Count independently. With a
+saved amount of 33 and a new price of 3, Average in OnObjectSave
+gives 18 without an earlier read, 16.5 after an early Sum alone,
+and 36 after an early Count alone. List follows the current amount.
 
 When [Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1621)
 by assigning price 41.25, a script can read the default quantity 1

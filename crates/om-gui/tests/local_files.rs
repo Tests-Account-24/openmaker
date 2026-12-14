@@ -2456,8 +2456,10 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         enter_units.clone(),
         ScriptStep::new(62),
         listed_units.clone(),
+        reading(r#""early sum " & Sum ( Notes::Extended )"#),
         enter_body.clone(),
         listed_units,
+        reading(r#""average " & Round ( Average ( Notes::Extended ) ; 2 )"#),
         new_amount.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "5"),
         new_amount.clone(),
@@ -2500,10 +2502,12 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         ScriptStep::new(62),
         capture,
         fixture::set_variable("$$refuse", "1"),
+        reading(r#""early count " & Count ( Notes::Extended )"#),
         enter_body.clone(),
         status.clone(),
         enter_body.clone(),
         status,
+        reading(r#""average " & Average ( Notes::Extended )"#),
         fixture::set_variable("$$refuse", r#""""#),
         revert.clone(),
     ]);
@@ -2940,8 +2944,8 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         common::wait_for_label(&mut app, "24");
     }
 
-    // No amount on the new line. Leaving Units makes the product zero,
-    // visible to direct reads, Last and List, but excluded from the totals.
+    // An early Sum omits the blank product. Count first sees it as
+    // zero on field exit, so Average divides 44 by three.
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Enter new units");
     common::wait_for_label(&mut app, "Script paused");
@@ -2953,10 +2957,12 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     common::click(&mut app, "Continue");
     for expected in [
         "units 1/4",
+        "early sum 44",
         "units 1/4/3",
-        "new 0|0|20/24/0|2|44",
-        "new 15|15|20/24/15|2|44",
-        "new 10|10|20/24/10|2|44",
+        "average 14.67",
+        "new 0|0|20/24/0|3|44",
+        "new 15|15|20/24/15|3|44",
+        "new 10|10|20/24/10|3|44",
     ] {
         common::wait_for_label(&mut app, expected);
         common::click(&mut app, "OK");
@@ -2967,11 +2973,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     type_value(&mut app, "3");
     common::click(&mut app, "Continue");
     for expected in [
-        "new 10|10|20/24/10|2|44",
-        "new 15|15|20/24/15|2|44",
+        "new 10|10|20/24/10|3|44",
+        "new 15|15|20/24/15|3|44",
         // A scripted insert changes the input now and the product on exit.
         "inserted 0|7|10",
-        "new 35|35|20/24/35|2|44",
+        "new 35|35|20/24/35|3|44",
         "initial 1|7",
     ] {
         common::wait_for_label(&mut app, expected);
@@ -2999,7 +3005,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     });
 
     // OnObjectSave already sees the price times the default quantity.
-    // Sum and Min still read the two committed lines.
+    // Sum and Min first read here include the new line.
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Enter new price");
     common::wait_until(&mut app, "the new price editor", |app| {
@@ -3017,7 +3023,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     type_value(&mut app, "8");
     assert_eq!(default_units(&app), before);
     app.key_press(egui::Key::Tab);
-    common::wait_for_label(&mut app, "0|2|26|20/6/8|8|8|20/24/8|44|20");
+    common::wait_for_label(&mut app, "0|2|26|20/6/8|8|8|20/24/8|52|8");
     common::click(&mut app, "OK");
     common::wait_until(&mut app, "the field save", |app| {
         !app.state().script_running()
@@ -3032,7 +3038,9 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     common::wait_for_label(&mut app, "Script paused");
     type_value(&mut app, "8");
     common::click(&mut app, "Continue");
-    common::wait_for_label(&mut app, "0|2|26|20/6/8|8|8|20/24/8|44|20");
+    common::wait_for_label(&mut app, "early count 2");
+    common::click(&mut app, "OK");
+    common::wait_for_label(&mut app, "0|2|26|20/6/8|8|8|20/24/8|52|8");
     common::click(&mut app, "OK");
     common::wait_for_label(&mut app, "20/Amount");
     // Keep the dialog open past the worker's 50 ms slice. Yielding
@@ -3040,6 +3048,9 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     std::thread::sleep(std::time::Duration::from_millis(75));
     common::click(&mut app, "OK");
     common::wait_for_label(&mut app, "0/Body");
+    common::click(&mut app, "OK");
+    // The early Count omits the line but the later Sum includes it.
+    common::wait_for_label(&mut app, "average 26");
     common::click(&mut app, "OK");
     common::wait_until(&mut app, "the reverted retry", |app| {
         !app.state().script_running() && !common::unsaved(app)

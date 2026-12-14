@@ -75,6 +75,7 @@ enum DraftUse {
 
 enum LineRead<'a> {
     Script,
+    Total,
     /// A script update uses the worker's parent. A field exit in the
     /// window supplies the parent the user is editing instead.
     Display(Option<&'a LineParent>),
@@ -2395,6 +2396,20 @@ impl WorkerHost<'_> {
             .map(|text| (index, text))
     }
 
+    pub(super) fn new_line_total(&self, draft: &RelatedDraft, field: u64) -> Option<String> {
+        if draft.record.is_some() || !draft.can_preview_line() {
+            return None;
+        }
+        let file = &self.s.file;
+        self.line_result(
+            file.occurrence?,
+            u64::try_from(file.window.state.record?).ok()?,
+            draft,
+            field,
+            LineRead::Total,
+        )
+    }
+
     /// A new line has no stored result to fall back to during entry.
     /// Preview it for script reads without reserving a record or
     /// interfering with commit preparation.
@@ -2456,7 +2471,7 @@ impl WorkerHost<'_> {
         let schema = self.schema()?;
         let result = schema.field(related, field)?;
         let ui = match read {
-            LineRead::Script => None,
+            LineRead::Script | LineRead::Total => None,
             LineRead::Display(parent) => parent,
         };
         let access = schema.authenticated_account.set_access.as_ref()?;
@@ -2576,10 +2591,13 @@ impl WorkerHost<'_> {
             }
             visible = true;
         }
-        if !changed
-            || (draft.record.is_none() && !contributing_input && draft.initial_number.is_none())
-        {
+        if !changed {
             return None;
+        }
+        if draft.record.is_none() && !contributing_input && draft.initial_number.is_none() {
+            // The first total remembers the blank during entry. List
+            // and direct reads can see the product on field save (13.24).
+            return matches!(read, LineRead::Total).then(String::new);
         }
         if !visible {
             let stored = self.stored_values(draft.table, draft.record?)?;

@@ -48,6 +48,14 @@ pub enum NumericAggregate {
     Sum,
 }
 
+/// One unsaved line's contribution to a numeric aggregate. For Average
+/// the sum and the count can have been read at different times (script
+/// runtime 13.24), so an empty summand can still count, or vice versa.
+pub struct DraftNumber {
+    pub value: Value,
+    pub counted: bool,
+}
+
 /// What the evaluator needs to know about a field.
 #[derive(Clone, Debug)]
 pub struct FieldInfo {
@@ -352,7 +360,14 @@ pub trait CalcHost {
 
     /// Include uncommitted lines that contribute to a numeric aggregate
     /// alongside saved matches. List can see a different set of lines.
-    fn append_number_drafts(&self, _context: &Context, _field: FieldId, _records: &mut Vec<u64>) {}
+    fn number_drafts(
+        &mut self,
+        _function: NumericAggregate,
+        _context: &Context,
+        _field: FieldId,
+    ) -> Vec<DraftNumber> {
+        Vec::new()
+    }
 
     /// A new related row seen by a direct field reference when no saved row matched.
     fn pending_reference(&self, _occurrence: u64, _record: u64, _field: FieldId) -> Option<u64> {

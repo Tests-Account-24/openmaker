@@ -19,8 +19,8 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use om_data::calc::eval::{
-    default_call, display, qualified_field_name, CalcHost, Context, CustomFunction, FieldId,
-    FieldInfo, HostFunction, LookupDirection, NumericAggregate, VarScope, Variables,
+    default_call, display, qualified_field_name, CalcHost, Context, CustomFunction, DraftNumber,
+    FieldId, FieldInfo, HostFunction, LookupDirection, NumericAggregate, VarScope, Variables,
 };
 use om_data::calc::{CalcError, Ctx, Date, Locale, Value, ValueType};
 use om_data::formula::Names;
@@ -4103,29 +4103,52 @@ impl CalcHost for WorkerHost<'_> {
         self.list_drafts(occurrence, record, field.occurrence, field.field, records);
     }
 
-    fn append_number_drafts(&self, context: &Context, field: FieldId, records: &mut Vec<u64>) {
+    fn number_drafts(
+        &mut self,
+        function: NumericAggregate,
+        context: &Context,
+        field: FieldId,
+    ) -> Vec<DraftNumber> {
         let file = &self.s.file;
         let state = &file.window.state;
+        let mut values = Vec::new();
         if state.uncommitted.related.is_empty()
             || context.occurrence != file.occurrence
             || context.record != state.record.and_then(|r| u64::try_from(r).ok())
-            || !self
-                .schema()
-                .and_then(|s| s.field(field.occurrence, field.field))
-                .is_some_and(|f| f.class == FieldClass::Calculation)
         {
-            return;
+            return values;
         }
-        for (index, draft) in state.uncommitted.related.iter().enumerate() {
-            if draft.occurrence == field.occurrence
-                && draft.initial_number.is_some()
-                && self.new_line_value(draft, field.field).is_some()
-            {
-                if let Some(id) = BEGUN_RECORD.checked_add(index as u64) {
-                    records.push(id);
-                }
+        let Some(schema) = self.schema().cloned() else {
+            return values;
+        };
+        let cx = Ctx::new(&schema.locale, self.today);
+        for index in 0..state.uncommitted.related.len() {
+            let draft = &self.s.file.window.state.uncommitted.related[index];
+            if draft.occurrence != field.occurrence {
+                continue;
             }
+            let Some(current) = self.new_line_total(draft, field.field) else {
+                continue;
+            };
+            let draft = &mut self.s.file.window.state.uncommitted.related[index];
+            let readings = draft.first_totals.entry(field.field).or_default();
+            // A read during entry can omit the line from just one
+            // component of Average, even after the field saves (13.24).
+            let (text, counted) = if function == NumericAggregate::Average {
+                let sum = readings.read(NumericAggregate::Sum, &current);
+                let count = readings.read(NumericAggregate::Count, &current);
+                (sum, !count.is_empty())
+            } else {
+                let text = readings.read(function, &current);
+                let counted = !text.is_empty();
+                (text, counted)
+            };
+            values.push(DraftNumber {
+                value: stored_value(&text, ValueType::Number, &cx),
+                counted,
+            });
         }
+        values
     }
 
     fn aggregate_number(
@@ -4140,10 +4163,8 @@ impl CalcHost for WorkerHost<'_> {
             return None;
         }
         if is_begun(record) {
-            // A line begun by Set Field can contribute a calculation
-            // even alongside saved rows. Data fields keep the first
-            // matching draft rule. A global-key preview can also have
-            // a begun record id.
+            // Data fields keep the first matching draft rule. A
+            // global-key preview can also have a begun record id.
             let state = &self.s.file.window.state;
             if context.occurrence? != self.s.file.occurrence?
                 || context.record? != u64::try_from(state.record?).ok()?
@@ -4151,25 +4172,19 @@ impl CalcHost for WorkerHost<'_> {
                 return None;
             }
             let index = usize::try_from(record.checked_sub(BEGUN_RECORD)?).ok()?;
-            let draft = state.uncommitted.related.get(index)?;
             let cell = field.field;
-            let calculated = if draft.occurrence == field.occurrence
-                && draft.initial_number.is_some()
-                && self.schema()?.field(field.occurrence, cell)?.class == FieldClass::Calculation
-            {
-                Some(self.new_line_value(draft, cell)?)
-            } else {
-                if self.first_total_index(field.occurrence, cell)? != index {
-                    return None;
-                }
-                None
-            };
-            let open = &mut self.s.file.window.state.uncommitted;
-            let draft = open.related.get_mut(index)?;
-            let current = calculated
-                .as_deref()
-                .or_else(|| draft.cells.get(&cell)?.as_deref())
-                .unwrap_or_default();
+            if self.first_total_index(field.occurrence, cell)? != index {
+                return None;
+            }
+            let draft = self
+                .s
+                .file
+                .window
+                .state
+                .uncommitted
+                .related
+                .get_mut(index)?;
+            let current = draft.cells.get(&cell)?.as_deref().unwrap_or_default();
             let readings = draft.first_totals.entry(cell).or_default();
             let text = readings.read(function, current);
             let cx = Ctx::new(&self.schema()?.locale, self.today);
