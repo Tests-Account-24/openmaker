@@ -1685,9 +1685,13 @@ impl DocumentState {
         })
     }
 
-    /// A portal editor is taking back the keyboard after a trigger.
-    pub(crate) fn restoring_related_focus(&self) -> bool {
-        self.held_related.as_ref().is_some_and(|held| held.released)
+    /// Only the current record's editor can take back the keyboard.
+    /// List view can still be drawing a previous record's portal.
+    pub(crate) fn restoring_related_focus(&self, current: Option<(u64, i64)>) -> bool {
+        self.held_related.as_ref().is_some_and(|held| {
+            let field = held.focus.field;
+            held.released && current == Some((field.layout, field.parent))
+        })
     }
 
     /// Restore the exact object's editor after its exit trigger refuses

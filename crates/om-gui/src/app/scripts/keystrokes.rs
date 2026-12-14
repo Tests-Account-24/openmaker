@@ -422,7 +422,7 @@ impl OpenMakerApp {
 
     /// Whether keys typed into the window wait: for their triggers, for
     /// the editor, or behind another key.
-    fn keys_waiting(&self) -> bool {
+    pub(in crate::app) fn keys_waiting(&self) -> bool {
         let id = self.w.id;
         let keys = &self.w.keys;
         let key = |window: u32, held: &Held| window == id && matches!(held, Held::Key(_));
@@ -522,7 +522,9 @@ impl OpenMakerApp {
         }
         // A mode or record change can leave the old document's Tab
         // unfinished. Its queue must not keep taking the new page's keys.
-        if !self.w.keys.ahead.is_empty() || self.w.keys.navigation.is_some() {
+        if !self.script.busy()
+            && (!self.w.keys.ahead.is_empty() || self.w.keys.navigation.is_some())
+        {
             let owner = self.key_owner();
             self.w.keys.ahead.retain(|(o, ..)| *o == owner);
             if self
@@ -558,7 +560,10 @@ impl OpenMakerApp {
             let dispatch = self.w.keys.approved.is_none()
                 && self.may_dispatch_key()
                 && !self.w.document.tab_in_progress()
-                && !self.w.document.restoring_related_focus();
+                && !self
+                    .w
+                    .document
+                    .restoring_related_focus(self.current_layout_record());
             if dispatch || portal_trigger {
                 if let Some((owner, from)) = self.w.keys.navigation.take() {
                     if owner == self.key_owner() && !self.keyboard_elsewhere(ctx) {

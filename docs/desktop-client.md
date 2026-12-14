@@ -1611,14 +1611,19 @@ Inferred, unmeasured in Pro:
   script finishes and the editor has its row back. Three quick moves
   back through a new invoice line reach the description field
   ([#1677](https://github.com/OpenMaker-Dev/openmaker/issues/1677)).
-  OpenMaker queues Tab and subsequent edits from any Tab stop if a
-  portal field has an enter trigger. Portal checkboxes, radio button
-  sets and pop-up menus count as stops. Space waits for Tab so it
-  cannot toggle the checkbox being left. Paste and composed text
-  also wait. If a script moves the focus or a refused
-  exit returns it to the previous field, keys queued for the field
-  that lost focus are dropped. This ordering, forward Tab and
-  OnObjectModify are OpenMaker's choices, unmeasured in FileMaker.
+  In Browse, if a portal Tab stop has an enter trigger, OpenMaker
+  queues every Tab from a focused stop, including portal checkboxes,
+  radio button sets and pop-up menus. Space, composed text and paste
+  events wait behind it. The macOS Edit menu targets a particular
+  editor, so its field commands are unavailable during the move.
+
+  When a portal trigger holds the destination editor, queued input
+  belongs to that editor. If a script redirects focus or an exit is
+  refused, input for an editor that lost focus is dropped. Without
+  that hold, input can follow the focus after the script, including
+  back to a field that refused exit. An exit script on a different
+  object can interrupt the hold. These choices, forward Tab and
+  OnObjectModify are unverified in FileMaker.
 - **Not handled:** a field whose "Go to next object using" has Tab turned
   off; that is unmeasured in Pro too.
 
