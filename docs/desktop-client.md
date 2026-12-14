@@ -1606,6 +1606,24 @@ Inferred, unmeasured in Pro:
   meanwhile wait for it. If it does not come back within 120 frames
   (its record left the portal), or an alert comes up, those keys go to
   the field that still has the focus. That is OpenMaker's choice.
+- **Rapid Shift-Tab.** When a portal editor's OnObjectEnter script runs,
+  subsequent Shift-Tabs and typed characters wait in order until the
+  script finishes and the editor has its row back. Three quick moves
+  back through a new invoice line reach the description field
+  ([#1677](https://github.com/OpenMaker-Dev/openmaker/issues/1677)).
+  In Browse, if a portal Tab stop has an enter trigger, OpenMaker
+  queues every Tab from a focused stop, including portal checkboxes,
+  radio button sets and pop-up menus. Space, composed text and paste
+  events wait behind it. The macOS Edit menu targets a particular
+  editor, so its field commands are unavailable during the move.
+
+  When a portal trigger holds the destination editor, queued input
+  belongs to that editor. If a script redirects focus or an exit is
+  refused, input for an editor that lost focus is dropped. Without
+  that hold, input can follow the focus after the script, including
+  back to a field that refused exit. An exit script on a different
+  object can interrupt the hold. These choices, forward Tab and
+  OnObjectModify are unverified in FileMaker.
 - **Not handled:** a field whose "Go to next object using" has Tab turned
   off; that is unmeasured in Pro too.
 

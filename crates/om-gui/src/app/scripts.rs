@@ -2185,7 +2185,22 @@ impl OpenMakerApp {
                 self.w.globals = *globals;
                 self.apply_window(ctx, *window);
                 self.script.entered_during_exit = None;
-                self.w.document.release_related_focus();
+                // The field being left can run an exit script first.
+                // Its completion does not end the new portal editor's
+                // hold while OnObjectEnter is still waiting to run.
+                let entering = self.script.queued.iter().any(|(id, start)| {
+                    *id == self.w.id
+                        && matches!(
+                            start,
+                            Start::Trigger {
+                                event: TriggerEvent::ObjectEnter,
+                                ..
+                            }
+                        )
+                });
+                if !entering || !self.w.document.portal_trigger_holds_focus() {
+                    self.w.document.release_related_focus();
+                }
                 // The menus' New Record: while the focus is the step's own
                 // first field (no trigger moved it), the desktop's first
                 // field instead, which passes over one its hide condition

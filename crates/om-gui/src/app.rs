@@ -1747,7 +1747,17 @@ impl OpenMakerApp {
             if key || bar.has_choice_for(owner) {
                 let blocked = self.menus_blocked(ui);
                 let target = self.field_menu_target(&ctx);
-                let editor = if key && !egui::Popup::is_any_open(&ctx) {
+                // Native edits target the editor the menu was shown for.
+                // They cannot follow a queued Tab to another field.
+                let editor = if key
+                    && !egui::Popup::is_any_open(&ctx)
+                    && !self.keys_waiting()
+                    && !self.w.document.tab_in_progress()
+                    && !self
+                        .w
+                        .document
+                        .restoring_related_focus(self.current_layout_record())
+                {
                     self.current_layout_record()
                         .and_then(|(layout, record)| self.w.document.entered_editor(layout, record))
                         .filter(|id| target.focused == Some(*id))

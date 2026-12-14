@@ -3747,8 +3747,11 @@ fn a_row_begun_and_lost_before_its_data_went_is_kept_for_the_reconnect() {
 
 /// The Portals layout, its objects given places in the tab order: Task
 /// name 1, the portal's Body 2, Code 3, Setting 4.
-fn portals_with_tab_order(tag: &str) -> common::App {
+fn portals_with_tab_order(tag: &str, triggers: &[(TriggerEvent, u64)]) -> common::App {
     let hosted = host_with(tag, |root| {
+        if !triggers.is_empty() {
+            add_object_triggers(root, PORTAL_BODY, triggers);
+        }
         for (object, place) in [
             (TASK_NAME, 1u16),
             (PORTAL_BODY, 2),
@@ -3779,7 +3782,7 @@ fn portals_with_tab_order(tag: &str) -> common::App {
 /// and no row in between gets it (#859).
 #[test]
 fn a_tab_right_after_entering_a_row_starts_from_that_row() {
-    let mut app = portals_with_tab_order("tab-twice");
+    let mut app = portals_with_tab_order("tab-twice", &[]);
     let body = || {
         By::new()
             .role(egui::accesskit::Role::TextInput)
@@ -3828,6 +3831,66 @@ fn a_tab_right_after_entering_a_row_starts_from_that_row() {
     assert!(typed[2..].iter().any(|v| v == "X"), "{typed:?}");
 }
 
+/// Type through two more rows while the first one's OnObjectEnter runs.
+/// Losing either Shift-Tab would put the edit on a different record.
+#[test]
+fn shift_tab_waits_for_the_portal_fields_enter_trigger() {
+    let back = egui::Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    };
+    for together in [false, true] {
+        let mut triggers = vec![(TriggerEvent::ObjectEnter, BODY_ENTER)];
+        if together {
+            // Each move between rows queues the enter behind an exit.
+            triggers.push((TriggerEvent::ObjectExit, BODY_ENTER));
+        }
+        let mut app = portals_with_tab_order("tab-enter", &triggers);
+        common::text_field(&app, "Code").focus();
+        app.run_steps(2);
+        if together {
+            // All three key presses arrive before any trigger starts.
+            app.input_mut().events.push(back.clone());
+        } else {
+            // Send the remaining keys in the pass right after entry.
+            app.event(back.clone());
+            for _ in 0..20 {
+                app.step();
+                if app.state().script_running() {
+                    break;
+                }
+            }
+            assert!(
+                app.state().script_running(),
+                "the creation row's OnObjectEnter"
+            );
+        }
+        let edit = if together {
+            egui::Event::Paste("X".into())
+        } else {
+            egui::Event::Text("X".into())
+        };
+        app.input_mut()
+            .events
+            .extend([back.clone(), back.clone(), edit]);
+        common::wait_until(&mut app, "typing in the first row", |app| {
+            let mut rows = app.query_all(
+                By::new()
+                    .role(egui::accesskit::Role::TextInput)
+                    .label("Notes::Body"),
+            );
+            rows.next()
+                .is_some_and(|row| row.value().as_deref() == Some("firstX"))
+                && rows
+                    .next()
+                    .is_some_and(|row| row.value().as_deref() == Some("second"))
+        });
+    }
+}
+
 /// Tab goes through a portal row by row, at the portal's place in the
 /// layout's tab order, the creation row included, then on to the next
 /// field (#859), as FileMaker Pro 26.0.3 goes through the Tasks starter's
@@ -3835,7 +3898,7 @@ fn a_tab_right_after_entering_a_row_starts_from_that_row() {
 /// typed with a Tab goes to the field entered, after its text.
 #[test]
 fn tab_goes_through_a_portal_row_by_row() {
-    let mut app = portals_with_tab_order("tab-rows");
+    let mut app = portals_with_tab_order("tab-rows", &[]);
     let field = |label: &'static str| {
         By::new()
             .role(egui::accesskit::Role::TextInput)
