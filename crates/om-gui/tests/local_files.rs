@@ -3151,29 +3151,49 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     // A refused background save leaves a prepared line. The next
     // OnObjectSave sees 7 in the calculation and lists, but the first
     // sums and minimum still include 3 (script-runtime.md 13.24).
-    enter_new_price(&mut app);
-    type_value(&mut app, "3");
-    common::click_portal_background(&mut app);
-    common::wait_for_label(&mut app, "0|3|29|20/6/3|3|3|20/24/3|47|3");
-    common::click(&mut app, "OK");
-    common::wait_until(&mut app, "the refused price", |app| {
-        !app.state().script_running()
-            && app
-                .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
-                .any(|n| n.is_focused() && n.accesskit_node().value().as_deref() == Some("3"))
-    });
-    type_value(&mut app, "7");
-    // The input already says 7. The calculated label changes on Tab.
-    assert!(app.query_by_label("3").is_some());
-    app.key_press(egui::Key::Tab);
-    common::wait_for_label(&mut app, "0|3|29|20/6/7|7|7|20/24/7|47|3");
-    common::click(&mut app, "OK");
-    common::wait_until(&mut app, "the retried save", |app| {
-        !app.state().script_running()
-    });
-    assert!(app.query_by_label("7").is_some());
-    assert!(app.query_by_label("3").is_none());
+    let retry_price = |app: &mut App| {
+        enter_new_price(app);
+        type_value(app, "3");
+        common::click_portal_background(app);
+        common::wait_for_label(app, "0|3|29|20/6/3|3|3|20/24/3|47|3");
+        common::click(app, "OK");
+        common::wait_until(app, "the refused price", |app| {
+            !app.state().script_running()
+                && app
+                    .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+                    .any(|n| n.is_focused() && n.accesskit_node().value().as_deref() == Some("3"))
+        });
+        type_value(app, "7");
+        // The input already says 7. The calculated label changes on Tab.
+        assert!(app.query_by_label("3").is_some());
+        app.key_press(egui::Key::Tab);
+        common::wait_for_label(app, "0|3|29|20/6/7|7|7|20/24/7|47|3");
+        common::click(app, "OK");
+        common::wait_until(app, "the retried save", |app| !app.state().script_running());
+        assert!(app.query_by_label("7").is_some());
+        assert!(app.query_by_label("3").is_none());
+    };
+    retry_price(&mut app);
 
+    // Editing a description leaves the retried amount on screen and
+    // the first reading of 3 in the sum (script-runtime.md 13.24).
+    app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Body")
+        .nth(2)
+        .unwrap()
+        .click();
+    app.run_steps(3);
+    type_value(&mut app, "description");
+    assert!(app
+        .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Body")
+        .any(|n| n.is_focused() && n.accesskit_node().value().as_deref() == Some("description")));
+    assert!(app.query_by_label("7").is_some());
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Read saved amounts");
+    common::wait_for_label(&mut app, "sum 47");
+    common::click(&mut app, "OK");
+    common::revert_record(&mut app);
+
+    retry_price(&mut app);
     // Returning to the price keeps the last field save, even though
     // the background click originally prepared 3 (13.24).
     app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")

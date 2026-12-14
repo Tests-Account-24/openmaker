@@ -2487,7 +2487,8 @@ impl WorkerHost<'_> {
         draft.occurrence == related
             && draft.record.is_none()
             && draft.can_preview_line()
-            && !self.editing_line_default(draft, field)
+            // An edit after a prepared save is no longer first entry.
+            && draft.prepared.is_none()
             && !draft.saved.contains_key(&field)
             && !draft.assigned_inputs.contains_key(&field)
             && !draft.first_totals.get(&field).is_some_and(|r| r.assigned)
@@ -2499,6 +2500,15 @@ impl WorkerHost<'_> {
     }
 
     fn typed_line_number(&self, draft: &RelatedDraft, field: u64) -> bool {
+        self.typed_line_field(draft, field, om_data::calc::ValueType::Number)
+    }
+
+    fn typed_line_field(
+        &self,
+        draft: &RelatedDraft,
+        field: u64,
+        kind: om_data::calc::ValueType,
+    ) -> bool {
         let file = &self.s.file;
         let (Some(parent), Some(record)) = (file.occurrence, file.window.state.record) else {
             return false;
@@ -2513,7 +2523,7 @@ impl WorkerHost<'_> {
             && draft.typed.contains(&field)
             && schema
                 .field(draft.occurrence, field)
-                .is_some_and(|f| f.value_type == om_data::calc::ValueType::Number)
+                .is_some_and(|f| f.value_type == kind)
             && schema
                 .authenticated_account
                 .set_access
@@ -2530,7 +2540,7 @@ impl WorkerHost<'_> {
         draft
             .prepared
             .as_ref()
-            .is_some_and(|p| !p.over.contains_key(&field))
+            .is_some_and(|p| !p.over.contains_key(&field) && p.values.contains_key(&field))
             && draft.retyped_input().is_some()
             && self
                 .schema()
@@ -2544,6 +2554,7 @@ impl WorkerHost<'_> {
         draft.prepared.as_ref().is_none_or(|p| {
             draft.cells.keys().all(|&id| {
                 p.over.contains_key(&id)
+                    || self.typed_line_field(draft, id, om_data::calc::ValueType::Text)
                     || (self.editing_line_default(draft, id) && self.typed_line_number(draft, id))
             })
         })
