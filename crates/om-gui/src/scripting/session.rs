@@ -1485,7 +1485,8 @@ impl ScriptSession {
         seconds: Option<f64>,
         message: Option<String>,
     ) -> Option<String> {
-        let mut elapsed = None;
+        let mut window_prompt = None;
+        let mut cancel = false;
         // An unrepresentable duration waits for Continue too.
         let mut deadline = seconds
             .and_then(|s| Duration::try_from_secs_f64(s).ok())
@@ -1510,9 +1511,17 @@ impl ScriptSession {
                 // The run loop finds the session interrupted and ends it.
                 return None;
             }
-            if self.s.abort.swap(false, Ordering::SeqCst) {
-                self.cancel_pause(io);
-                return None;
+            if self.s.abort.swap(false, Ordering::SeqCst) || cancel {
+                let mut host = WorkerHost::new(io, &mut self.s);
+                if self.runtime.user_abort(&mut host) {
+                    host.send(ScriptEvent::Started);
+                    return None;
+                }
+                // With Allow User Abort off, Cancel resumes like a timeout.
+                // A timer racing Esc may already have asked for the edits.
+                cancel = false;
+                deadline = None;
+                window_prompt.get_or_insert_with(|| self.request_pause_window(io));
             }
             let wait = deadline.map_or(CALLBACK_POLL, |d| {
                 d.saturating_duration_since(Instant::now())
@@ -1537,9 +1546,9 @@ impl ScriptSession {
                     Request::Answer {
                         prompt,
                         answer: Answer::PauseWindow(window),
-                    } if elapsed == Some(prompt) => {
+                    } if window_prompt == Some(prompt) => {
                         // A click on Continue can change the active window.
-                        // A timeout must never redirect the next write.
+                        // Neither Cancel nor a timer should redirect a write.
                         let Some(window) = window.filter(|w| w.id == self.s.file.window.id())
                         else {
                             self.runtime.clear();
@@ -1552,10 +1561,7 @@ impl ScriptSession {
                     Request::Answer {
                         answer: Answer::CancelPause,
                         ..
-                    } => {
-                        self.cancel_pause(io);
-                        return None;
-                    }
+                    } => cancel = true,
                     Request::Answer { .. } => {}
                     Request::Script(script) => {
                         // A button or trigger while paused runs on top.
@@ -1646,14 +1652,8 @@ impl ScriptSession {
                 Ok(None) => {}
                 Err(RecvTimeoutError::Timeout) => {
                     if deadline.is_some_and(|d| Instant::now() >= d) {
-                        // The user can begin a row during the pause, so
-                        // even an empty worker draft can be out of date.
-                        // Request once, then keep serving window jobs.
                         deadline = None;
-                        self.s.next_prompt += 1;
-                        let id = self.s.next_prompt;
-                        elapsed = Some(id);
-                        WorkerHost::new(io, &mut self.s).send(ScriptEvent::PauseElapsed { id });
+                        window_prompt = Some(self.request_pause_window(io));
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {
@@ -1672,15 +1672,13 @@ impl ScriptSession {
         host.send(ScriptEvent::Started);
     }
 
-    /// Esc or Cancel while paused: halts with Allow User Abort On,
-    /// otherwise continues.
-    fn cancel_pause(&mut self, io: &mut Io<'_>) {
-        let ScriptSession { runtime, s, .. } = self;
-        let mut host = WorkerHost::new(io, s);
-        if !runtime.user_abort(&mut host) {
-            runtime.resume();
-        }
-        host.send(ScriptEvent::Started);
+    /// The user can begin a row during the pause, so even an empty
+    /// worker draft can be out of date. Keep serving jobs until the reply.
+    fn request_pause_window(&mut self, io: &mut Io<'_>) -> u64 {
+        self.s.next_prompt += 1;
+        let id = self.s.next_prompt;
+        WorkerHost::new(io, &mut self.s).send(ScriptEvent::RequestPauseWindow { id });
+        id
     }
 }
 
