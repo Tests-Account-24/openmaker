@@ -3832,10 +3832,17 @@ impl CalcHost for WorkerHost<'_> {
         };
         (portal == related || schema.path_through_portal(parent, portal, related))
             && schema.field(related, field).is_some_and(|def| {
-                def.class == FieldClass::Data
-                    && !def.global
+                !def.global
                     && def.repetitions == 1
-                    && matches!(def.value_type, ValueType::Number | ValueType::Text)
+                    && match def.class {
+                        FieldClass::Data => {
+                            matches!(def.value_type, ValueType::Number | ValueType::Text)
+                        }
+                        FieldClass::Calculation => {
+                            portal == related && def.stored && def.value_type == ValueType::Number
+                        }
+                        _ => false,
+                    }
             })
     }
 

@@ -1468,7 +1468,9 @@ editor can leave the parent with the previous total even after
 commit. A first Sum in the save script uses the new amount. Min
 and Max keep their own first readings. Average shares Sum and
 Count as for the first new row. Count across a change from empty
-and the exact sharing with Average are inferred.
+and the exact sharing with Average are inferred. A
+[Sum read before the first edit](https://github.com/OpenMaker-Dev/openmaker/issues/1590)
+can change after Set Field where FileMaker keeps the earlier total.
 
 This uses the same local relationship as the saved-row totals above.
 The account must be able to read the result and its inputs, all
@@ -1552,11 +1554,13 @@ an [item reached through it](re/script-runtime.md#a-related-item-beyond-the-port
 the same value as a direct reference. Selecting the row is enough.
 The creation row gives empty until the field has a value. After leaving
 the portal, Last searches the related set for the last nonempty value.
-Globals, calculated fields, other types and repeating fields keep their
-usual evaluation. On a blank row, Last of a
-[stored calculation](https://github.com/OpenMaker-Dev/openmaker/issues/1588)
-can therefore give the last saved line's amount where FileMaker gives
-empty. See the [portal trials](re/script-runtime.md#1324-portal-rows-s35-portals).
+
+On the portal line itself, [Last of a stored Number calculation](https://github.com/OpenMaker-Dev/openmaker/issues/1588)
+with one repetition also follows the selection. It reads the
+recalculated amount after Set Field and gives empty on the blank
+creation row. Other formulas are inferred. Globals, other calculated
+fields, other types and repeating fields keep their usual evaluation.
+See the [portal trials](re/script-runtime.md#1324-portal-rows-s35-portals).
 
 With several items per line Last reads the line's first related item
 (inferred). Other relationships, longer paths, unstored calculations on

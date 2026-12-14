@@ -2169,7 +2169,9 @@ creating Attachments; its option word is 257.
   `GetNthRecord ( Related::Value ; 1 )` kept giving the first value
   once it was saved, even on row 3.
   [I] Last reads the active row for that portal's occurrence.
-  [U] Repeating and calculated fields, unstored calculations on the
+  A [stored Number calculation](#a-stored-calculation-on-a-saved-portal-row)
+  also followed the active line.
+  [U] Repeating fields, other calculations, unstored calculations on the
   parent, IsValid on the creation row, other types, other relationships,
   sorted or filtered portals, transactions, hosted files and mobile clients.
 - [O] Revert Record without a dialog, with no record open, cleared the
@@ -2525,6 +2527,17 @@ another column, the direct amount and
 were empty. List, Sum and GetNthRecord at 1 gave 123.75.
 Last had given 123.75 in OnObjectSave on row 1.
 
+[O] Two scripts on a local copy in FileMaker Pro 26.1.1 on macOS
+read [Last of the calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1588).
+The two saved lines had amounts 33 and 17. With no row selected,
+Last gave 17. On rows 1, 2 and the blank creation row it gave
+33, 17 and empty. After Revert Record it gave 17 again. In the
+second script, Set Field changed quantity on row 1 from 1 to 2.
+Last on the three rows then gave 66, 17 and empty. GetNthRecord
+at 1 and 2 gave 66 and 17 on all three rows. Both scripts read
+[Sum before selecting a row](https://github.com/OpenMaker-Dev/openmaker/issues/1590).
+It stayed at 50 throughout. Revert restored the first amount to 33.
+
 [I] An entered input changes the stored calculation for readers
 at field save. A numeric aggregate can retain its earlier reading
 until commit. The Sum and Average readings fit the shared Sum
@@ -2532,8 +2545,8 @@ described under [first amounts](#replacing-the-first-amount-before-commit).
 
 [U] An empty result, Count across a change from empty, Average
 alone first, typing back to the stored or assigned value, keyboard
-entry before the assignment, other formulas and types, several
-lines, other edit sequences, a refused field save, the redraw
+entry before the assignment, other formulas and types, edits to
+several lines, other edit sequences, a refused field save, the redraw
 without a field save trigger, hosted files and mobile.
 
 #### A related item beyond the portal row
