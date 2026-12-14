@@ -3998,7 +3998,8 @@ impl CalcHost for WorkerHost<'_> {
             // preview above has checked the relationship and field access.
             let window = &self.s.file.window;
             let draft = window.state.uncommitted.related.get(index)?;
-            let prior = if window.early_line_totals.contains_key(&field)
+            let key = (context.record?, field);
+            let prior = if window.early_line_totals.contains_key(&key)
                 && !draft.first_totals.contains_key(&field.field)
             {
                 let stored = self.stored_values(draft.table, record)?;
@@ -4015,7 +4016,7 @@ impl CalcHost for WorkerHost<'_> {
             let draft = window.state.uncommitted.related.get_mut(index)?;
             let readings = draft.first_totals.entry(field.field).or_default();
             if let Some(old) = prior {
-                for &early in window.early_line_totals.get(&field)? {
+                for &early in window.early_line_totals.get(&key)? {
                     readings.read(early, &old);
                 }
             }

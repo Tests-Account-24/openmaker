@@ -2541,8 +2541,9 @@ It stayed at 50 throughout. Revert restored the first amount to 33.
 [O] In ten more local copies in FileMaker Pro 26.1.1 on macOS,
 the first line had quantity 1 and price 33. The second amount was 17.
 Two scripts tested [totals read before an assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1590).
-The first script read Sum in one copy and no total in the other
-nine. The second selected line 1 and assigned quantity 2 with
+Both scripts went to the last parent record. The first script read
+Sum in one copy and no total in the other nine. The second selected
+line 1 and assigned quantity 2 with
 Set Field, except in the Min trial where it assigned 0.5. The
 calculation read 66 or 16.5 on row 1 and 17 on row 2. The totals
 below were the same on both rows. Count was 2.

@@ -2426,6 +2426,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         enter,
     ];
     let edit_saved = vec![
+        fixture::go_to_record(1), // Revisit the parent that supplied the earlier Sum.
         first.clone(),
         read_last.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "21"),

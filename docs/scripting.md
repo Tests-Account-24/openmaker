@@ -1473,7 +1473,8 @@ lines have amounts 33 and 17, reading Sum and then doubling the
 first quantity gives 66 on the line but keeps Sum at 50 and
 Average at 25. With no earlier total they give 83 and 41.5.
 Min and Max keep their own readings. Commit or Revert with no edits
-keeps the readings. Saving or reverting an edit clears them.
+keeps the readings, as does going to the same record again.
+Saving or reverting an edit clears them.
 
 OpenMaker remembers which totals ran on the current parent. When
 a line changes it uses the stored value for those readings. A new
