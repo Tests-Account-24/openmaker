@@ -53,12 +53,14 @@
 //! `OM_FIELD_WORK_FILE` with a photo per record, as above), and reports
 //! the time the writes took.
 //!
-//! Reported: the time, the load average before it, the resident memory
-//! before op73 and its peak during it (the peak reset just before op73 by
-//! `/proc/self/clear_refs`), and a SHA-256 of the whole tree op73 left
-//! (every node in key order with its depth, key, kind and value), its
-//! verified-index marks, the bases of stored calculations and whether the
-//! tree counts as changed, so that two builds can be shown to leave the
+//! op73 draws from a seeded environment (a fixed clock, a counter for its
+//! random source), so that two builds store new container data under the
+//! same unique ids. Reported: the time, the load average before it, the
+//! resident memory before op73 and its peak during it (the peak reset just
+//! before op73 by `/proc/self/clear_refs`), and a SHA-256 of the whole tree
+//! op73 left (every node in key order with its depth, key, kind and value),
+//! its verified-index marks, the bases of stored calculations and whether
+//! the tree counts as changed, so that two builds can be shown to leave the
 //! same.
 
 use std::sync::Mutex;
@@ -180,6 +182,27 @@ fn with_photos(count: u64) -> OwnedNode {
     tree
 }
 
+/// The environment op73 draws from in the harness: a fixed clock and a
+/// counter for a random source, so that two builds draw the same unique ids
+/// for new container data and leave the same tree; the host's stopwatch.
+struct Seeded(std::sync::atomic::AtomicU64);
+
+impl Environment for Seeded {
+    fn now(&self) -> jiff::Zoned {
+        "2026-11-24T12:00:00[UTC]".parse().unwrap()
+    }
+
+    fn fill_random(&self, bytes: &mut [u8]) {
+        for byte in bytes {
+            *byte = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as u8;
+        }
+    }
+
+    fn stopwatch(&self) -> om_data::rules::Stopwatch {
+        HostEnvironment.stopwatch()
+    }
+}
+
 /// Run `operation` on `store` as `FileEngine::submit` runs it, to the point
 /// its save would write the file: the reply, and the time it took.
 fn ran(
@@ -196,7 +219,7 @@ fn ran(
         "Tasks",
         Hold::Transaction(&mut tx),
         &mut lock_table,
-        &HostEnvironment,
+        &Seeded(Default::default()),
     );
     tx.settle();
     let Transaction { mut journal, .. } = tx;
@@ -267,7 +290,9 @@ fn field_work_timings() {
     // A byte string of a field's definition `[T, 03, 05, F, 02]` set.
     let set_definition = |root: &mut OwnedNode, field: u64, at: usize, bytes: &[u8]| {
         let path: [&[u8]; 5] = [&table, &[3], &[5], &uint_segment(field), &[2]];
-        let mut value = root.at(&path).unwrap().value.clone().unwrap();
+        let Some(mut value) = root.at(&path).and_then(|node| node.value.clone()) else {
+            panic!("Tasks has no field {field}");
+        };
         value[at..at + bytes.len()].copy_from_slice(bytes);
         root.put(&path, OwnedNode::leaf(Vec::new(), value));
     };
