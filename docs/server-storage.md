@@ -2082,6 +2082,43 @@ state, the bases of stored calculations (`Transaction::set_basis`; "The
 basis of stored calculations", above), which the store engine's entry has
 to carry as well.
 
+**Its backing** (`engine::backing`). A transaction reads and writes
+through a backing, which holds the file and what a change keeps to be
+stored or taken back. The transaction keeps what is its own whatever holds
+the file:
+- the log lines waiting to be stored;
+- the libraries released or emptied;
+- the paths it wrote (`Changed`);
+- the upkeep scope;
+- the guard of a loan;
+- a debug build's checks.
+
+Through the backing go:
+- the reads of the tree as written so far;
+- the writes;
+- the change's own record (a write refused, whether the tree was written,
+  whether the file counts as changed);
+- the state beside the tree (the derived state with its marks and kept
+  counts, the bases);
+- savepoints (begun, then kept, taken back or left by an unwind);
+- the loan of a subtree.
+
+The file engine's backing (`FileBacking`) is its store and the change's
+journal, each call what the transaction made of them before the backing
+was drawn:
+- a write is `Store::write_in` under the journal;
+- a savepoint is a journal of its own, taken back or absorbed;
+- a loan is the node moved out of the tree and put back;
+- the file engine takes the journal back at the end of the operation to
+  save or take back.
+
+The store engine's backing is a draft of the file's tree (section 6.5,
+"The draft") with the version's state beside it. Its savepoint is a mark
+of the draft, its loan a frozen version of it. Debug builds run it as a
+shadow of the file engine's, every operation run on both and compared
+([#1600](https://github.com/OpenMaker-Dev/openmaker/issues/1600), not
+built yet).
+
 Three more things the transaction offers, for op73's field work and the
 deferred work a file is opened with (`engine::field_work`), each what the
 store's own work did beside its writes:
