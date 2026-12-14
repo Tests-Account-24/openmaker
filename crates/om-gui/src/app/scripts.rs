@@ -1821,21 +1821,50 @@ impl OpenMakerApp {
             let refresh = *event == TriggerEvent::ObjectSave
                 || (!modified && *event == TriggerEvent::ObjectExit);
             if refresh && !commits {
-                if let Some(draft) = related.and_then(|r| {
-                    self.related_draft(&r).filter(|d| {
-                        let field = r.field.field;
-                        d.can_preview_line()
-                            && (modified
-                                || d.assigned_inputs.contains_key(&field)
-                                || d.saved.contains_key(&field))
-                    })
-                }) {
-                    let request = Request::PreviewLine(Box::new(draft.clone()));
-                    self.request(ctx, request);
+                if let Some(preview) = related.and_then(|r| self.line_preview(r, modified)) {
+                    self.request(ctx, Request::PreviewLine(Box::new(preview)));
                 }
             }
         }
         false
+    }
+
+    pub(super) fn line_parent(&self) -> Option<crate::worker::LineParent> {
+        let session = self.w.session.as_ref()?;
+        let open = self.uncommitted()?;
+        if self.w.mode != Mode::Browse || session.target.local.is_none() || open.new {
+            return None;
+        }
+        Some(crate::worker::LineParent {
+            layout: session.layout?,
+            record: session.current_record()?.1.id,
+            session: open.session,
+            changed_names: self.w.document.changes(session).into_keys().collect(),
+            changed_ids: open.cells.keys().copied().collect(),
+        })
+    }
+
+    fn line_preview(
+        &mut self,
+        focus: crate::document::RelatedFocus,
+        modified: bool,
+    ) -> Option<crate::worker::LinePreview> {
+        let field = focus.field.field;
+        let draft = self.related_draft(&focus)?;
+        if draft.occurrence != focus.occurrence
+            || !draft.can_preview_line()
+            || !(modified
+                || draft.assigned_inputs.contains_key(&field)
+                || draft.saved.contains_key(&field))
+        {
+            return None;
+        }
+        let draft = draft.clone();
+        let parent = self.line_parent()?;
+        if u64::from(parent.layout) != focus.field.layout || parent.record != focus.field.parent {
+            return None;
+        }
+        Some(crate::worker::LinePreview { parent, draft })
     }
 
     /// The draft of the record related field `focus` shows, in what the
