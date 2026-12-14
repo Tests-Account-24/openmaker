@@ -712,6 +712,12 @@ impl View {
             .map(|(_, r)| *r)
     }
 
+    /// The page file the view reads, for a draft of one of its trees
+    /// (`crate::draft`), which reads through it and writes nothing there.
+    pub(crate) fn page_file(&self) -> &Arc<PageFile> {
+        &self.pages
+    }
+
     /// The store's own tree as the view holds it (`None` before entry 1).
     pub fn store_tree(&self) -> Result<Option<StoreTree<'_, PageFile>>, apply::Error> {
         match self.root(TreeId::Store) {
