@@ -2185,7 +2185,8 @@ creating Attachments; its option word is 257.
   [U] Manual Continue, a row button, running another script during the
   pause, selecting another row after the script ends, a change of order
   during the pause, a [selected record removed by another client](https://github.com/OpenMaker-Dev/openmaker/issues/1742),
-  unsaved rows, other windows and hosted files.
+  [Refresh Portal before a related write](https://github.com/OpenMaker-Dev/openmaker/issues/1745)
+  after that removal, unsaved rows, other windows and hosted files.
 - [O] In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
   in FileMaker Pro 26.1.1 on macOS, four scripts per copy read
   `Last ( Related::Value )` through an unsorted Text equality allowing
