@@ -137,6 +137,7 @@ pub(crate) enum Act {
         /// cannot apply it to the field being left.
         selection: Option<(u64, u64)>,
     },
+    Traverse(traversal::Destination),
     ClosePopover {
         window: u32,
         layout: u32,
@@ -176,6 +177,7 @@ mod refresh;
 mod related;
 pub(crate) mod transaction;
 mod transfer;
+mod traversal;
 mod web_viewers;
 mod windows;
 mod writes;
@@ -963,14 +965,18 @@ impl<'a> WorkerHost<'a> {
             .ok_or(ErrorCode::INVALID.into())
     }
 
-    fn tab_order(&mut self) -> Vec<String> {
+    fn tab_order(&mut self, visible_only: bool) -> Vec<String> {
         let Some(layout) = self.s.file.window.state.layout else {
             return Vec::new();
         };
         let Some(render) = self.render(layout) else {
             return Vec::new();
         };
-        super::tab_order(&render)
+        let shown =
+            visible_only.then(|| traversal::visible(&render.layout, &self.s.file.window.state));
+        super::tab_order(&render, |id| {
+            shown.as_ref().is_none_or(|visible| visible(id))
+        })
     }
 
     /// Perform Find, Constrain or Extend: a script's, or one run from the
@@ -1088,7 +1094,16 @@ impl<'a> WorkerHost<'a> {
     /// focus in.
     fn focused_object(&mut self) -> Option<u64> {
         match self.s.file.window.state.focus.clone() {
-            Some(field) => self.field_object(&field),
+            Some(field) => {
+                let render = self.render(self.s.file.window.state.layout?)?;
+                self.s
+                    .file
+                    .window
+                    .state
+                    .object
+                    .filter(|id| render.field_bindings.get(id) == Some(&field))
+                    .or_else(|| super::field_object(&render, &field))
+            }
             None => match self.s.file.window.state.portal.and_then(|r| r.field) {
                 Some(object) => Some(object),
                 // A later repetition of the record's own field (#185).
@@ -1313,6 +1328,38 @@ impl<'a> WorkerHost<'a> {
         }
     }
 
+    /// Traversal already knows the exact layout object. Looking up the
+    /// field by name again could reach a different instance without a tab stop.
+    fn focus_field_object(
+        &mut self,
+        field: Option<String>,
+        object: Option<u64>,
+        selection: Option<(u64, u64)>,
+    ) {
+        let state = &mut self.s.file.window.state;
+        if state.focus != field {
+            state.typing = None;
+            state.selection = None;
+        }
+        state.field_focus = field.is_some();
+        state.focus = field;
+        state.object = object;
+        if selection.is_some() {
+            state.select = false;
+            state.selection = selection;
+        }
+        if object.is_some() {
+            // A field of the layout's table is the active object
+            // now, as entering a portal row ends the field's focus:
+            // no portal row is active [I].
+            state.portal = None;
+        }
+        self.s.file.window.touch();
+        if let Some(object) = object {
+            self.after(TriggerEvent::ObjectEnter, Some(object));
+        }
+    }
+
     /// The pre-event triggers an action passes, in order.
     fn stages(&mut self, act: &Act) -> Vec<(TriggerEvent, Option<u64>)> {
         let focus = self.focused_object();
@@ -1361,7 +1408,9 @@ impl<'a> WorkerHost<'a> {
                 }
                 stages.push((TriggerEvent::ModeExit, None));
             }
-            Act::Portal { .. } | Act::InsertAssigned { .. } => leaving_object(&mut stages, true),
+            Act::Portal { .. } | Act::InsertAssigned { .. } | Act::Traverse(_) => {
+                leaving_object(&mut stages, true)
+            }
             Act::ClosePopover {
                 popover,
                 field,
@@ -1526,6 +1575,7 @@ impl<'a> WorkerHost<'a> {
                     self.after(TriggerEvent::RecordLoad, None);
                 }
             }
+            Act::Traverse(target) => return self.enter_destination(target),
             Act::InsertAssigned {
                 window,
                 layout,
@@ -1629,28 +1679,8 @@ impl<'a> WorkerHost<'a> {
                 if reveal_on.is_some() && reveal_on == self.s.file.window.state.layout {
                     self.reveal_field(object);
                 }
-                let state = &mut self.s.file.window.state;
-                if state.focus != field {
-                    state.typing = None;
-                    state.selection = None;
-                }
-                state.focus = field.clone();
-                state.object = object;
-                state.field_focus = field.is_some();
-                if selection.is_some() && reveal_on == state.layout {
-                    state.select = false;
-                    state.selection = selection;
-                }
-                if object.is_some() {
-                    // A field of the layout's table is the active object
-                    // now, as entering a portal row ends the field's focus:
-                    // no portal row is active [I].
-                    state.portal = None;
-                }
-                self.s.file.window.touch();
-                if let Some(object) = object {
-                    self.after(TriggerEvent::ObjectEnter, Some(object));
-                }
+                let range = selection.filter(|_| reveal_on == self.s.file.window.state.layout);
+                self.focus_field_object(field, object, range);
             }
             Act::NewRecord | Act::Duplicate => {
                 self.commit_window()?;
@@ -5245,7 +5275,7 @@ impl Navigation for WorkerHost<'_> {
         let name = match field {
             Some(field) => {
                 let name = self.field_name(field)?;
-                if self.field_object(&name).is_none() && !self.tab_order().is_empty() {
+                if self.field_object(&name).is_none() && !self.tab_order(false).is_empty() {
                     // Not on the layout.
                     return Err(ErrorCode::FIELD_MISSING.into());
                 }
@@ -5266,7 +5296,10 @@ impl Navigation for WorkerHost<'_> {
     }
 
     fn go_to_next_field(&mut self, forward: bool) -> HostResult {
-        let order = self.tab_order();
+        if self.s.file.window.state.mode == Mode::Browse && self.follow_tab_order(forward)? {
+            return Ok(());
+        }
+        let order = self.tab_order(self.s.file.window.state.mode == Mode::Browse);
         if order.is_empty() {
             return Ok(());
         }

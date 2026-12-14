@@ -3752,28 +3752,73 @@ fn portals_with_tab_order(tag: &str, triggers: &[(TriggerEvent, u64)]) -> common
         if !triggers.is_empty() {
             add_object_triggers(root, PORTAL_BODY, triggers);
         }
-        for (object, place) in [
-            (TASK_NAME, 1u16),
-            (PORTAL_BODY, 2),
-            (TASK_CODE, 3),
-            (TASK_SETTING, 4),
-        ] {
-            root.put(
-                &[
-                    &[4],
-                    &[5],
-                    &uint_segment(PORTALS),
-                    &[5],
-                    &serial::encode(object),
-                    &[7],
-                ],
-                OwnedNode::leaf(Vec::new(), place.to_be_bytes().to_vec()),
-            );
-        }
+        set_portal_tab_order(root);
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
     app
+}
+
+fn set_portal_tab_order(root: &mut OwnedNode) {
+    for (object, place) in [
+        (TASK_NAME, 1u16),
+        (PORTAL_BODY, 2),
+        (TASK_CODE, 3),
+        (TASK_SETTING, 4),
+    ] {
+        root.put(
+            &[
+                &[4],
+                &[5],
+                &uint_segment(PORTALS),
+                &[5],
+                &serial::encode(object),
+                &[7],
+            ],
+            OwnedNode::leaf(Vec::new(), place.to_be_bytes().to_vec()),
+        );
+    }
+}
+
+/// Next and Previous follow the selected panel and visit the saved rows
+/// and the creation row before leaving the portal (script-runtime.md 13.24).
+#[test]
+fn scripted_field_moves_skip_back_tabs_and_follow_the_portal_rows() {
+    let hosted = host_with("script-tabs", |root| {
+        tab_the_portal(root);
+        set_portal_tab_order(root);
+        let mut steps = vec![
+            go_to_field(OCCURRENCE, NAME),
+            ScriptStep::new(4),
+            note("$path", "Get ( ActiveFieldName )"),
+            go_to_field(NOTES_OCCURRENCE, BODY),
+        ];
+        for step in [5, 4, 4, 4, 4, 5] {
+            steps.push(ScriptStep::new(step));
+            steps.push(note(
+                "$path",
+                r#"$path & "/" & Get ( ActiveFieldName ) & Get ( ActivePortalRowNumber )"#,
+            ));
+        }
+        steps.push(show(r#""path " & $path"#));
+        add_script(root, &fixture::script(64, "Follow fields", steps));
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    expect(
+        &mut app,
+        "Follow fields",
+        "path Code/Name0/Body1/Body2/Body3/Setting0/Body3",
+    );
+    common::wait_until(&mut app, "the creation row editor", |app| {
+        app.query_all(
+            By::new()
+                .role(egui::accesskit::Role::TextInput)
+                .label("Notes::Body"),
+        )
+        .nth(2)
+        .is_some_and(|node| node.is_focused())
+    });
 }
 
 /// A Tab pressed in the very frame after a portal row's field took the

@@ -315,8 +315,20 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   selection than the editor shows. With start 0 and end 2 it selects
   the first two characters where Pro placed the caret at 3
   ([#1695](https://github.com/OpenMaker-Dev/openmaker/issues/1695)).
-  Go to Next Field and Go to Previous Field still use field positions
-  across panels and can miss the portal row that FileMaker enters.
+  In Browse, Go to Next Field and Go to Previous Field follow the
+  layout's stored field order on the front tabs. A parent field can
+  sit between two columns of a portal. Moving past the portal's last
+  column goes to its first column on the next row, including the
+  creation row. Previous reverses the route. At the end of the rows,
+  the step resumes the layout's order. These moves leave the selected
+  tab in front ([script-runtime.md 13.24](re/script-runtime.md#1324-portal-rows-s35-portals)).
+  Without stored positions OpenMaker uses field positions on the
+  visible panels, top to bottom and left to right (inferred). Other
+  modes still use field positions across panels. The steps do not
+  evaluate Hide Object When or visit buttons. Duplicate editors, a
+  field that cannot be entered, and exits that change panels are
+  unverified. Traversal through a portal of the layout's own occurrence
+  or with an unreadable sort or filter returns error 3.
   OpenMaker waits for exit triggers to allow a move by Go to Field
   or Set Selection. It also reveals the panel when Go to Portal Row enters
   a field and brings nested tabs forward together. The trigger timing,
