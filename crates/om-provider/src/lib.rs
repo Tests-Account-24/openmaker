@@ -4622,7 +4622,16 @@ impl DataProvider for NativeProvider {
                 set: records::CurrentSet::Step(write.privilege_set.clone()),
                 record_number: write.record_number,
                 prepared: write.prepared,
-                creation: if write.table.is_none() && write.record.is_none() {
+                creation: if write.record.is_none()
+                    && table != layout_table
+                    && self.plans_local_record_positions()
+                    && write.typed.iter().any(|id| cells.contains_key(id))
+                {
+                    om_data::RecordCreation::TypedRelated
+                } else if write.table.is_none()
+                    && write.record.is_none()
+                    && creation != om_data::RecordCreation::TypedRelated
+                {
                     creation
                 } else {
                     om_data::RecordCreation::Other

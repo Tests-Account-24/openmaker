@@ -985,6 +985,15 @@ test. OpenMaker keeps the values
 On a duplicate, other empty globals can still receive calculated defaults
 or advance a serial. FileMaker's behavior in that combination is unmeasured.
 
+On the local desktop, saving a new related row with typed input in
+another table keeps a nonempty plain global Text value for
+`If ( IsEmpty ( Self ) ; "Initial" ; Self )`. This requires option word
+`0x00010088`, one repetition and no validation. OpenMaker accepts other
+plain Text literals too. It keeps the session value without writing a
+global cell to the row. Creation by script alone and formulas that
+change nonempty text still return error 3
+([portal trial](re/auto-entry.md#self-in-a-calculated-global-text-auto-entry)).
+
 Other nonempty global auto-entries on Duplicate Record, hosted files,
 portal creation and routed writes still return error 3. The hosted test
 covered an empty global with constant auto-entry only. Import with
