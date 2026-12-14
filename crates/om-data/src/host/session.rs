@@ -800,7 +800,6 @@ impl SessionInfo {
             {
                 number(0)
             }
-            ALLOW_FORMATTING_BAR_STATE if desktop => number(1),
             // macOS's light appearance (FileMaker Pro on Windows says
             // `Light`; Linux has none).
             SYSTEM_APPEARANCE if desktop => text(if cfg!(target_os = "macos") {

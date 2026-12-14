@@ -140,6 +140,7 @@ pub(crate) struct WindowState {
     pub title: Option<String>,
     pub toolbar: bool,
     pub toolbar_locked: bool,
+    pub formatting_allowed: bool,
     pub menubar: bool,
     /// Set Zoom Level, in percent, and whether the user may change it.
     pub zoom: u16,
@@ -262,6 +263,7 @@ impl Default for WindowState {
             title: None,
             toolbar: true,
             toolbar_locked: false,
+            formatting_allowed: true,
             menubar: true,
             zoom: 100,
             zoom_locked: false,

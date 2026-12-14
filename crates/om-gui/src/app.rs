@@ -1893,7 +1893,7 @@ impl OpenMakerApp {
             find: &self.w.find,
             toolbar: self.w.show_toolbar,
             toolbar_toggle_available: self.toolbar_toggle_available(),
-            formatting: self.w.show_formatting,
+            formatting: self.w.formatting_allowed.then_some(self.w.show_formatting),
             inspector: self.w.inspector,
             objects: self.w.objects,
             window_title: &window_title,
@@ -2361,7 +2361,7 @@ impl OpenMakerApp {
                             session,
                             schema: self.w.calcs.schema().map(|schema| schema.as_ref()),
                             find: &self.w.find,
-                            formatting: self.w.show_formatting,
+                            formatting: self.w.formatting_allowed.then_some(self.w.show_formatting),
                             design: self.design_allowed(),
                             layouts: self.bars_usable(),
                             modes: self.full_menus(),
@@ -2372,7 +2372,8 @@ impl OpenMakerApp {
                 if self.w.show_toolbar {
                     bars = Some(ui.available_rect_before_wrap().top() - bars_top);
                 }
-                if self.w.show_formatting {
+                // Off masks the user's choice until the script allows the bar again.
+                if self.w.formatting_allowed && self.w.show_formatting {
                     layout_bar::formatting_bar(ui);
                 }
                 let frame = egui::Frame::new().fill(theme::CONTENT_BG);
@@ -2400,6 +2401,7 @@ impl OpenMakerApp {
                         &self.w.uuid,
                     );
                     window.toolbar_locked = self.w.toolbar_locked;
+                    window.formatting_allowed = self.w.formatting_allowed;
                     window.style = self.w.style.number();
                     window
                 });
@@ -5809,7 +5811,11 @@ impl OpenMakerApp {
                     }
                 }
             }
-            Action::ToggleFormattingBar => self.w.show_formatting = !self.w.show_formatting,
+            Action::ToggleFormattingBar => {
+                if self.w.formatting_allowed {
+                    self.w.show_formatting = !self.w.show_formatting;
+                }
+            }
             Action::RefuseTyping(refusal) => {
                 self.error = Some(refusal.message().into());
                 let record =

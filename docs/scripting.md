@@ -348,6 +348,15 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   formula sets or clears the flag. Editing only the value leaves it alone.
 - New Window opens an OS window with its own layout, found set, mode and
   record; Select Window and Close Window work by name.
+- [Allow Formatting Bar](https://github.com/OpenMaker-Dev/openmaker/issues/93)
+  controls whether the current window can show the bar. Off hides it
+  and disables the View menu item and layout bar toggle. On restores
+  the user's choice. A new window inherits the permission and can then
+  change it independently. `Get ( AllowFormattingBarState )` reads the
+  permission. This was measured in local Browse mode on macOS
+  ([13.25](re/script-runtime.md#1325-windows-s35-windows)). Other
+  modes and hosted files are inferred. The formatting controls on
+  the bar itself still do not style text.
 - New Window's Card style opens a card over its parent window's layout
   area (dimmed, and taking no input until the card closes; other windows
   stay usable), and Dialog a window in front that blocks every other one;
