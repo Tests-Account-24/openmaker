@@ -1921,6 +1921,16 @@ impl DocumentState {
         self.portal_click.is_some() || self.field_click.is_some()
     }
 
+    fn clear_seen_focus(&mut self) {
+        self.seen_active = None;
+        self.seen_object = None;
+        self.seen_related = None;
+        self.waiting_portal_set = false;
+        if let Some(editor) = &mut self.editor_selection {
+            editor.focused = false;
+        }
+    }
+
     /// A frame starts: focus and edits are seen again.
     pub fn begin_frame(&mut self) {
         self.row_clicked = false;
@@ -1938,13 +1948,7 @@ impl DocumentState {
         if let Some(wait) = &mut self.option_wait {
             wait.seen = false;
         }
-        self.seen_active = None;
-        self.seen_object = None;
-        self.seen_related = None;
-        self.waiting_portal_set = false;
-        if let Some(editor) = &mut self.editor_selection {
-            editor.focused = false;
-        }
+        self.clear_seen_focus();
         self.painted_stops = std::mem::take(&mut self.tab_stops);
         self.portal_tab_trigger = false;
         // Keys that waited for a Tab's field far longer than Browse would
@@ -5549,6 +5553,16 @@ fn paint_object_repetition(
                     (shown.selected, parent_id, occurrence, table)
                 {
                     if record_index == session.current {
+                        // AccessKit can activate a row without taking focus
+                        // from the editor. It may already have painted this
+                        // pass. Keep the previous focus for end_frame to
+                        // run the field's exit triggers.
+                        if !state.clicks_held
+                            && (state.active.is_some() || state.seen_active.is_some())
+                        {
+                            ui.memory_mut(|memory| memory.stop_text_input());
+                            state.clear_seen_focus();
+                        }
                         state.row_clicked = true;
                         state.selected_row = Some(SelectedRow {
                             layout: layout.id,

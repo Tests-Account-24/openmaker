@@ -2201,7 +2201,8 @@ creating Attachments; its option word is 257.
   Set Field left 77 and 7. Both steps (Set Field and Revert) returned 0
   in all four copies. RecordOpenState was 0 at script start and after
   Revert. [U] A preceding commit or scripted move, a different display
-  order and a click while an edited field is leaving.
+  order, a click while an edited field is leaving and activation by
+  assistive technology with an editor focused.
 - [O] In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
   in FileMaker Pro 26.1.1 on macOS, four scripts per copy read
   `Last ( Related::Value )` through an unsorted Text equality allowing
