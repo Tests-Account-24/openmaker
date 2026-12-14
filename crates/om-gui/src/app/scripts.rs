@@ -799,11 +799,11 @@ impl OpenMakerApp {
                     // A keystroke starts a new entry even when a total
                     // still uses the value read before typing (13.24).
                     if let Some(readings) = draft.first_totals.get_mut(&edit.field.field) {
-                        // A veto left the prepared price visible. Keep its
-                        // first totals, but run the next save stage anew.
+                        // A background save can stop in OnObjectSave or
+                        // in OnRecordCommit after the field was saved.
+                        // Both keep the prepared price and first totals.
                         readings.retyping |= readings.reached_save
                             && !draft.matched
-                            && !draft.saved.contains_key(&edit.field.field)
                             && draft
                                 .prepared
                                 .as_ref()
