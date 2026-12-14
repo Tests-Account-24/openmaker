@@ -2135,7 +2135,23 @@ impl OpenMakerApp {
             }
         }
         self.w.document.related_drafts = related_drafts;
-        self.w.document.scripted = scripted;
+        self.w.document.line_display.clear();
+        let baselines = &mut self.w.document.scripted;
+        baselines.clear();
+        baselines.extend(scripted);
+        for draft in &open.related {
+            if !draft.deleted && !draft.assigned_inputs.is_empty() {
+                if let Some(record) = draft.record {
+                    baselines.push((draft.table, record, draft.assigned_inputs.clone()));
+                    for (&field, text) in &draft.line_display {
+                        self.w
+                            .document
+                            .line_display
+                            .insert((draft.occurrence, record, field), text.clone());
+                    }
+                }
+            }
+        }
         let mut begun: std::collections::BTreeMap<u64, Vec<_>> = Default::default();
         // A begun row shows what was typed over what its rules entered,
         // once an ordinary commit's OnObjectSave previewed them (#1047).

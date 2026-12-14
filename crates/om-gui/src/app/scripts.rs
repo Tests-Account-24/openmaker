@@ -722,7 +722,12 @@ impl OpenMakerApp {
                         == (table, RelatedRow::Record(record), *cell)
                 });
                 if !kept {
-                    cells.remove(cell);
+                    if let Some(assigned) = draft.assigned_inputs.get(cell) {
+                        cells.insert(*cell, assigned.clone());
+                        draft.saved.remove(cell);
+                    } else {
+                        cells.remove(cell);
+                    }
                 }
                 kept
             });
@@ -762,6 +767,8 @@ impl OpenMakerApp {
                     open.related.push(RelatedDraft {
                         first_totals: Default::default(),
                         inserted_original: None,
+                        line_display: Default::default(),
+                        assigned_inputs: Default::default(),
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
                         matched_cells: Default::default(),
@@ -814,6 +821,8 @@ impl OpenMakerApp {
                 None => open.related.push(RelatedDraft {
                     first_totals: Default::default(),
                     inserted_original: None,
+                    line_display: Default::default(),
+                    assigned_inputs: Default::default(),
                     key: crate::scripting::DraftKey::fresh(),
                     reserved: None,
                     matched_cells: Default::default(),
@@ -932,6 +941,8 @@ impl OpenMakerApp {
         open.related.push(RelatedDraft {
             first_totals: Default::default(),
             inserted_original: None,
+            line_display: Default::default(),
+            assigned_inputs: Default::default(),
             key: crate::scripting::DraftKey::fresh(),
             reserved: None,
             matched_cells: Default::default(),

@@ -13,7 +13,7 @@ mod fixture;
 use std::path::{Path, PathBuf};
 
 use common::App;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;
 use om_data::{DataError, DataProvider};
 use om_gui::licensing::{LicenseKey, LicenseStore};
@@ -2358,7 +2358,19 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     names.add_field(NOTES, UNITS, "Units");
     let mut context = om_formula::Context::new(&names);
     context.occurrence = Some(OCCURRENCE);
-    let total = om_formula::compile(
+    let reading = |source| {
+        let expr = om_formula::compile(source, &context).unwrap();
+        let mut dialog = show("\"\"");
+        dialog.set_calculation(
+            1,
+            Some(&Calculation::new(
+                None,
+                om_formula::polish::encode(&expr.expr),
+            )),
+        );
+        dialog
+    };
+    let mut report = reading(
         r#"Get ( LastError ) & "|" & Count ( Notes::Amount ) & "|"
            & Sum ( Notes::Amount ) & "|"
            & Substitute ( List ( Notes::Amount ) ; Char ( 13 ) ; "/" ) & "|" & Notes::Amount
@@ -2366,17 +2378,9 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
              & Substitute ( List ( Notes::Extended ) ; Char ( 13 ) ; "/" )
              & "|" & Sum ( Notes::Extended )
              & If ( Get ( ScriptName ) = "Report on save" ; "|" & Min ( Notes::Extended ) ; "" ) ; "" )"#,
-        &context,
-    )
-    .unwrap();
-    let mut report = show("\"\"");
-    report.set_calculation(
-        1,
-        Some(&Calculation::new(
-            None,
-            om_formula::polish::encode(&total.expr),
-        )),
     );
+    let read_last = reading(r#""last [" & Last ( Notes::Extended ) & "]""#);
+    let sum = reading(r#""sum " & Sum ( Notes::Extended )"#);
     let mut revert = ScriptStep::new(51);
     revert.flags |= flag::NO_INTERACT;
     let mut commit = ScriptStep::new(75);
@@ -2412,7 +2416,35 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         five,
         report.clone(),
     ];
+    let mut enter = ScriptStep::new(17);
+    enter.set_field_spec(0, amount.field_spec());
+    enter.flags |= flag::SELECT_ALL;
+    let retype = vec![
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "6"),
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "4"),
+        enter,
+    ];
+    let body = |value| fixture::set_field_in(NOTES_OCCURRENCE, fixture::BODY, value);
+    let mut enter_body = ScriptStep::new(17);
+    enter_body.set_field_spec(0, body("0").field_spec());
+    enter_body.flags |= flag::SELECT_ALL;
+    let retype_body = vec![
+        second.clone(),
+        body(r#""original""#),
+        commit.clone(),
+        second.clone(),
+        body(r#""assigned""#),
+        enter_body,
+    ];
     let edit_saved = vec![
+        fixture::go_to_record(1), // Revisit the parent that supplied the earlier Sum.
+        first.clone(),
+        read_last.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "21"),
+        read_last.clone(),
+        sum.clone(),
+        revert.clone(),
         second.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
         commit.clone(),
@@ -2480,6 +2512,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         report.clone(),
         // Leave the next creation row entered for a user save after the script ends.
         last,
+        read_last,
         insert,
     ];
     report.set_calculation(
@@ -2493,6 +2526,9 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::script(2, "Report on save", vec![report]),
         fixture::script(3, "Edit saved amount", edit_saved),
         fixture::script(4, "Edit both inputs", edit_both),
+        fixture::script(5, "Enter assigned amount", retype),
+        fixture::script(6, "Read saved amounts", vec![sum]),
+        fixture::script(7, "Enter assigned text", retype_body),
     ]);
     fixture::add_field(
         &mut root,
@@ -2531,7 +2567,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         top: 60.0,
         left: 10.0,
         bottom: 140.0,
-        right: 310.0,
+        right: 410.0,
         ..Default::default()
     };
     let mut options = Vec::new();
@@ -2545,6 +2581,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     uint(6, 3, &mut portal);
     uint(6, 4, &mut portal);
     uint(6, 5, &mut portal);
+    uint(6, 6, &mut portal);
     bytes(15, &options, &mut portal);
     let editor = om_layout::encode::portal_field_object(
         3,
@@ -2578,13 +2615,28 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         occurrence,
         UNITS,
     );
+    let extended = om_layout::encode::portal_field_object(
+        6,
+        &om_layout::Rect {
+            left: 300.0,
+            bottom: 20.0,
+            right: 395.0,
+            ..Default::default()
+        },
+        occurrence,
+        EXTENDED,
+    );
     let store = root
         .at_mut(&[&[4], &[5], &layout, &[7]])
         .unwrap()
         .value
         .as_mut()
         .unwrap();
-    *store = om_layout::encode::append_to_store(store, &[2], &[portal, editor, body, units_editor]);
+    *store = om_layout::encode::append_to_store(
+        store,
+        &[2],
+        &[portal, editor, body, units_editor, extended],
+    );
     common::add_object_triggers(
         &mut root,
         fixture::LAYOUT,
@@ -2621,20 +2673,23 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         "0|1|20|20|20",
         "0|1|20||",
         "0|1|20|20|20",
+        "last []", // The blank row has no calculated amount.
     ] {
         common::wait_for_label(&mut app, expected);
         common::click(&mut app, "OK");
     }
-    let save = |app: &mut App, on_save: &str, stored: &str, units: &str, extended: &str| {
+    let save = |app: &mut App, on_save: Option<&str>, stored: &str, units: &str, extended: &str| {
         common::wait_until(app, "the related total script", |app| {
             !app.state().script_running()
         });
         assert!(app.state().error().is_none());
         common::save_record(app);
-        common::wait_for_label(app, on_save);
-        assert!(app.query_by_label("Saving in state 2").is_some());
-        common::click(app, "OK");
-        common::wait_until(app, "the user save after Insert Calculated Result", |app| {
+        if let Some(label) = on_save {
+            common::wait_for_label(app, label);
+            assert!(app.query_by_label("Saving in state 2").is_some());
+            common::click(app, "OK");
+        }
+        common::wait_until(app, "the user save of the related row", |app| {
             app.state().is_settled() && !app.state().script_running() && !common::unsaved(app)
         });
         let rows = om_hbam::HbamFile::open(folder.file())
@@ -2651,17 +2706,37 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             );
         }
     };
-    save(&mut app, "0|1|20|20/10|10", "10", "1", "10");
+    save(&mut app, Some("0|1|20|20/10|10"), "10", "1", "10");
+
+    // The first Sum of Extended can be in a separate script before any edit.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Read saved amounts");
+    common::wait_for_label(&mut app, "sum 30");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the clean total", |app| {
+        !app.state().script_running() && !common::unsaved(app)
+    });
 
     // Replace the saved Units default, then replace a saved 7 with 9.
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Edit saved amount");
+    // Last follows the first line through an edit. The second still holds 10.
+    for label in ["last [20]", "last [21]", "sum 30"] {
+        common::wait_for_label(&mut app, label);
+        common::click(&mut app, "OK");
+    }
     // Dismissing the script's dialog must leave the editor entered.
     // Extended changes from 14 to 18 in OnObjectSave. Sum stays at 34,
     // but Min, first read in the trigger, sees 18.
     common::wait_for_label(&mut app, "0|2|27|20/9|9|14|20/14|34");
     common::click(&mut app, "OK");
-    save(&mut app, "0|2|27|20/9|9|18|20/18|34|18", "9", "2", "18");
+    save(
+        &mut app,
+        Some("0|2|27|20/9|9|18|20/18|34|18"),
+        "9",
+        "2",
+        "18",
+    );
 
     // The earlier Units assignment survives entering Amount. Extended
     // sees 9 * 3 until field save, then 5 * 3. Sum keeps its first read.
@@ -2671,7 +2746,73 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         common::wait_for_label(&mut app, label);
         common::click(&mut app, "OK");
     }
-    save(&mut app, "0|2|29|20/5|5|15|20/15|47|15", "5", "3", "15");
+    save(
+        &mut app,
+        Some("0|2|29|20/5|5|15|20/15|47|15"),
+        "5",
+        "3",
+        "15",
+    );
+
+    // Typing the stored 5 over the assigned 6 is still a change.
+    let enter_amount = |app: &mut App| {
+        common::open_menu(app, "Scripts");
+        common::click(app, "Enter assigned amount");
+        common::wait_until(app, "the assigned amount in its editor", |app| {
+            !app.state().script_running()
+                && app
+                    .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+                    .any(|n| n.accesskit_node().value().as_deref() == Some("6"))
+        });
+    };
+    let type_value = |app: &mut App, value: &str| {
+        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        app.event(egui::Event::Text(value.into()));
+        app.run_steps(3);
+    };
+    enter_amount(&mut app);
+    // The portal shows the result of the two assignments until field save.
+    assert!(app.query_by_label("24").is_some());
+    type_value(&mut app, "5");
+    assert!(app.query_by_label("24").is_some());
+    save(
+        &mut app,
+        Some("0|2|25|20/5|5|20|20/20|40|20"),
+        "5",
+        "4",
+        "20",
+    );
+
+    // Typing back to 6 leaves the assignment to commit, with no field save.
+    enter_amount(&mut app);
+    type_value(&mut app, "5");
+    type_value(&mut app, "6");
+    save(&mut app, None, "6", "4", "24");
+
+    // Returning to the stored text must replace the uncommitted assignment.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Enter assigned text");
+    common::wait_until(&mut app, "the assigned text in its editor", |app| {
+        !app.state().script_running()
+            && app
+                .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Body")
+                .any(|n| n.accesskit_node().value().as_deref() == Some("assigned"))
+    });
+    type_value(&mut app, "original");
+    save(&mut app, None, "6", "4", "24");
+    let rows = om_hbam::HbamFile::open(folder.file())
+        .unwrap()
+        .records(NOTES)
+        .unwrap();
+    assert_eq!(
+        rows.last()
+            .unwrap()
+            .text(fixture::BODY)
+            .transpose()
+            .unwrap()
+            .as_deref(),
+        Some("original")
+    );
 }
 
 fn local_first_related(probe: RelatedProbe) {

@@ -2191,6 +2191,8 @@ mod tests {
         let draft = |deleted: bool| RelatedDraft {
             first_totals: Default::default(),
             inserted_original: None,
+            line_display: Default::default(),
+            assigned_inputs: Default::default(),
             key: crate::scripting::DraftKey::fresh(),
             reserved: None,
             matched_cells: Default::default(),

@@ -44,7 +44,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use om_data::calc::eval::{CalcHost, Context};
+use om_data::calc::eval::{CalcHost, Context, FieldId, NumericAggregate};
 use om_data::calc::Value;
 use om_data::formula::Expr;
 use om_data::host::session::selector;
@@ -60,7 +60,7 @@ use om_layout::ObjectKind;
 
 use super::super::window::{Cells, PreparedDraft, RelatedDraft, RelatedSelfPreview};
 use super::super::PortalRow;
-use super::writes::cell_of;
+use super::writes::{cell_of, Assignment};
 use super::{data_error, note_failure, Act, WorkerHost, BEGUN_RECORD};
 use crate::scripting::PortalIdentity as Row;
 
@@ -69,6 +69,7 @@ enum DraftUse {
     Number,
     List,
     InsertOnSavedRow,
+    Editor,
 }
 
 /// Match a pending related row against the same key as the saved rows.
@@ -1350,6 +1351,8 @@ impl WorkerHost<'_> {
                 related.push(RelatedDraft {
                     first_totals: Default::default(),
                     inserted_original: None,
+                    line_display: Default::default(),
+                    assigned_inputs: Default::default(),
                     key: crate::scripting::DraftKey::fresh(),
                     reserved: None,
                     matched_cells: Default::default(),
@@ -1427,10 +1430,10 @@ impl WorkerHost<'_> {
         table: u64,
         cell: u64,
         text: String,
-        direct_set_field: bool,
+        assignment: Assignment,
     ) -> HostResult {
         let target = self.related_target(occurrence)?;
-        self.set_related_target(target, occurrence, table, cell, text, direct_set_field)
+        self.set_related_target(target, occurrence, table, cell, text, assignment)
     }
 
     pub(super) fn set_related_target(
@@ -1440,8 +1443,9 @@ impl WorkerHost<'_> {
         table: u64,
         cell: u64,
         text: String,
-        direct_set_field: bool,
+        assignment: Assignment,
     ) -> HostResult {
+        let direct_set_field = assignment == Assignment::SetField;
         self.p()
             .check_related_entry(table, cell)
             .map_err(data_error)?;
@@ -1518,6 +1522,10 @@ impl WorkerHost<'_> {
                 } else {
                     None
                 };
+                let assigned = (assignment != Assignment::Other
+                    && related_self.is_none()
+                    && self.line_input(occurrence, cell))
+                .then(|| value.clone());
                 let related = &mut self.s.file.window.state.uncommitted.related;
                 match related
                     .iter_mut()
@@ -1533,12 +1541,20 @@ impl WorkerHost<'_> {
                         {
                             draft.related_self = related_self;
                         }
-                        // The script's value replaces what the user typed.
+                        // A replacement supersedes an earlier field save.
                         draft.typed.remove(&cell);
+                        draft.saved.remove(&cell);
+                        if let Some(baseline) = assigned {
+                            draft.assigned_inputs.insert(cell, baseline);
+                        } else {
+                            draft.assigned_inputs.remove(&cell);
+                        }
                     }
                     None => related.push(RelatedDraft {
                         first_totals: Default::default(),
                         inserted_original: None,
+                        line_display: Default::default(),
+                        assigned_inputs: assigned.into_iter().map(|v| (cell, v)).collect(),
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
                         matched_cells: Default::default(),
@@ -1581,6 +1597,8 @@ impl WorkerHost<'_> {
                     .push(RelatedDraft {
                         first_totals: Default::default(),
                         inserted_original: None,
+                        line_display: Default::default(),
+                        assigned_inputs: Default::default(),
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
                         matched_cells: Default::default(),
@@ -1954,7 +1972,7 @@ impl WorkerHost<'_> {
     }
 
     /// A saved local parent joined by a single stored Text key.
-    /// Only List also takes a Text result (script-runtime.md 13.24).
+    /// List and the saved-row editor also take Text (script-runtime.md 13.24).
     fn aggregate_key(
         &self,
         occurrence: u64,
@@ -1967,16 +1985,16 @@ impl WorkerHost<'_> {
         let result = self.schema()?.field(related, field)?;
         if result.class != FieldClass::Data
             || !(result.value_type == ValueType::Number
-                || matches!(usage, DraftUse::List) && result.value_type == ValueType::Text)
+                || matches!(usage, DraftUse::List | DraftUse::Editor)
+                    && result.value_type == ValueType::Text)
             || result.global
             || result.repetitions != 1
         {
             return None;
         }
-        // Only the saved-row insert was measured with a Number default.
-        // Creation rows and totals still require a plain field.
+        // Creation rows and totals still exclude auto-enter calculations.
         if result.auto_enter.is_some()
-            && !(matches!(usage, DraftUse::InsertOnSavedRow)
+            && !(matches!(usage, DraftUse::InsertOnSavedRow | DraftUse::Editor)
                 && om_data::rules::named_number_default(result))
         {
             return None;
@@ -2047,6 +2065,120 @@ impl WorkerHost<'_> {
         })
     }
 
+    /// Typing the stored value over either Set Field step still changes
+    /// the editor. Keep the assignment only for an editable line input.
+    fn line_input(&self, related: u64, cell: u64) -> bool {
+        let file = &self.s.file;
+        let (Some(parent), Some(record)) = (file.occurrence, file.window.state.record) else {
+            return false;
+        };
+        let Ok(record) = u64::try_from(record) else {
+            return false;
+        };
+        let Some(key) = self.aggregate_key(parent, record, related, cell, DraftUse::Editor) else {
+            return false;
+        };
+        self.schema()
+            .and_then(|s| s.authenticated_account.set_access.as_ref())
+            .is_some_and(|a| a.modifies_field_id(key.table, cell))
+    }
+
+    /// Paint the same pending values as a direct script read, without
+    /// taking a first aggregate reading or running rules on the UI thread.
+    pub(crate) fn preview_portal_lines(&self, update: &mut crate::scripting::WindowUpdate) {
+        let file = &self.s.file;
+        let state = &mut update.state;
+        let drafts = &mut state.uncommitted.related;
+        if file.context.local.is_none()
+            || self.elevated
+            || !drafts
+                .iter()
+                .any(|d| !d.deleted && !d.assigned_inputs.is_empty())
+        {
+            return;
+        }
+        let (Some(parent), Some(record), Some(layout), Some(schema)) = (
+            file.occurrence,
+            state.record.and_then(|id| u64::try_from(id).ok()),
+            state.layout,
+            self.schema(),
+        ) else {
+            return;
+        };
+        let Some(Some(render)) = file.rendered.get(&layout) else {
+            return;
+        };
+
+        let mut fields = BTreeMap::<u64, BTreeSet<u64>>::new();
+        for object in &render.layout.objects.objects {
+            let Some(spec) = object.field_spec() else {
+                continue;
+            };
+            let Some((related, field)) =
+                om_layout::occurrence_id(spec.table_key).zip(spec.field_id())
+            else {
+                continue;
+            };
+            if schema
+                .field(related, field)
+                .is_some_and(|f| f.class == FieldClass::Calculation && f.stored)
+                && crate::document::portals::enclosing(&render.layout, object.id).is_some()
+            {
+                fields.entry(related).or_default().insert(field);
+            }
+        }
+        for draft in drafts {
+            if draft.deleted || draft.assigned_inputs.is_empty() {
+                continue;
+            }
+            let Some(shown) = fields.get(&draft.occurrence) else {
+                continue;
+            };
+            for &field in shown {
+                if let Some(text) = self.line_result(parent, record, draft, field) {
+                    draft.line_display.insert(field, text);
+                }
+            }
+        }
+    }
+
+    /// A total can be read in a different script before there is any
+    /// draft (script-runtime.md 13.24). One marker covers the whole set.
+    pub(super) fn remember_line_total(
+        &mut self,
+        context: &Context,
+        field: FieldId,
+        function: NumericAggregate,
+    ) {
+        let file = &self.s.file;
+        if file.context.local.is_none() || self.elevated || self.report_record.is_some() {
+            return;
+        }
+        let Some((parent, record)) = context.occurrence.zip(context.record) else {
+            return;
+        };
+        if file
+            .window
+            .early_line_totals
+            .get(&(record, field))
+            .is_some_and(|seen| seen.contains(&function))
+            || !self
+                .schema()
+                .and_then(|s| s.field(field.occurrence, field.field))
+                .is_some_and(|f| f.class == FieldClass::Calculation && f.stored)
+            || self.related_key(parent, record, field.occurrence).is_none()
+        {
+            return;
+        }
+        self.s
+            .file
+            .window
+            .early_line_totals
+            .entry((record, field))
+            .or_default()
+            .push(function);
+    }
+
     /// A stored Number on a saved line keeps earlier assignments and
     /// saved inputs while another input is being entered. OnObjectSave
     /// sees that input too (script-runtime.md 13.24).
@@ -2057,16 +2189,34 @@ impl WorkerHost<'_> {
         record: u64,
         field: u64,
     ) -> Option<(usize, String)> {
-        use om_data::calc::ValueType;
-        use om_data::runtime::TriggerEvent;
-
-        let state = &self.s.file.window.state;
-        let (index, draft) = state
+        let (parent, current) = context.occurrence.zip(context.record)?;
+        let (index, draft) = self
+            .s
+            .file
+            .window
+            .state
             .uncommitted
             .related
             .iter()
             .enumerate()
             .find(|(_, d)| d.occurrence == related && d.record == Some(record) && !d.deleted)?;
+        self.line_result(parent, current, draft, field)
+            .map(|text| (index, text))
+    }
+
+    fn line_result(
+        &self,
+        parent: u64,
+        current: u64,
+        draft: &RelatedDraft,
+        field: u64,
+    ) -> Option<String> {
+        use om_data::calc::ValueType;
+        use om_data::runtime::TriggerEvent;
+
+        let state = &self.s.file.window.state;
+        let related = draft.occurrence;
+        let record = draft.record?;
         let schema = self.schema()?;
         let result = schema.field(related, field)?;
         if result.class != FieldClass::Calculation
@@ -2076,7 +2226,6 @@ impl WorkerHost<'_> {
         {
             return None;
         }
-        let (parent, current) = context.occurrence.zip(context.record)?;
         let key = self.related_key(parent, current, related)?;
         let access = schema.authenticated_account.set_access.as_ref()?;
         if !key.matches(draft) || access.hides_field_id(draft.table, field) {
@@ -2113,7 +2262,11 @@ impl WorkerHost<'_> {
             // Hide only the entry in progress. Other inputs may already
             // have been saved on field exit or assigned by Set Field.
             if !saving_row && draft.typed.contains(&input.id) {
-                if let Some(saved) = draft.saved.get(&input.id) {
+                if let Some(saved) = draft
+                    .saved
+                    .get(&input.id)
+                    .or_else(|| draft.assigned_inputs.get(&input.id))
+                {
                     cells.insert(input.id, saved.clone());
                 } else {
                     cells.remove(&input.id);
@@ -2132,7 +2285,7 @@ impl WorkerHost<'_> {
                 .get(field, 1)
                 .map(|value| self.text(value))
                 .unwrap_or_default();
-            return Some((index, text));
+            return Some(text);
         }
         let write = om_data::ScriptWrite {
             layout: state.layout?,
@@ -2153,7 +2306,7 @@ impl WorkerHost<'_> {
             .cloned()
             .flatten()
             .unwrap_or_default();
-        Some((index, text))
+        Some(text)
     }
 
     /// Pending first match for the window's current record. The current

@@ -1345,11 +1345,12 @@ second creation row does not add that amount to Count or Sum. See the
 This applies in Browse to a saved parent and another table in the same
 file, through one unsorted equality between single stored Text keys
 with creation enabled. The parent key must be nonempty, unchanged and
-single-valued. The child key has no auto-entry. The account must be able
-to view all child records. A different child key excludes the draft.
-The Number must have one repetition, no auto-entry and an explicit
-value in the draft. Transactions, mobile and hosted files keep their
-existing behavior.
+single-valued. The child key and Number must have no auto-enter
+calculation. The account must be able to view all child records.
+A different child key excludes the draft. The Number must have
+one repetition and an explicit value in the draft. Other auto-entry
+options are inferred. Transactions, mobile and hosted files keep
+their existing behavior.
 
 Under these conditions, select the creation row without entering a
 field, then use [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1533)
@@ -1435,8 +1436,8 @@ to be able to edit every child record and the target field.
 On the same saved row, [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1581)
 can follow a Set Field assignment to one other Number. That field
 must be editable, non-global and reached through the same occurrence.
-It must have one repetition, no validation and either no auto-entry
-or the default above.
+It must have one repetition, no validation and either no auto-enter
+calculation or the default above.
 Both edits commit or revert together. OpenMaker refuses other
 existing drafts, a changed match key, an empty result or a row
 whose position no longer matches its identity (3).
@@ -1465,22 +1466,81 @@ makes the result available immediately.
 
 When a save script copies Sum to the parent, an earlier Sum in the
 editor can leave the parent with the previous total even after
-commit. A first Sum in the save script uses the new amount. Min
-and Max keep their own first readings. Average shares Sum and
-Count as for the first new row. Count across a change from empty
-and the exact sharing with Average are inferred.
+commit. A first Sum in the save script uses the new amount.
+
+A [total read before the first related edit](https://github.com/OpenMaker-Dev/openmaker/issues/1590)
+can also come from an earlier script in the same window. If two
+lines have amounts 33 and 17, reading Sum and then doubling the
+first quantity gives 66 on the line but keeps Sum at 50 and
+Average at 25. With no earlier total they give 83 and 41.5.
+Min and Max keep their own readings. Commit or Revert with no edits
+keeps the readings, as does going to the same record again.
+Committing or reverting an edit in a script clears them.
+
+OpenMaker remembers which totals ran on the current parent. When
+a line changes it uses the stored value for those readings. A new
+window starts without them. The script worker clears them when it
+sees the record or layout change. [Between scripts](https://github.com/OpenMaker-Dev/openmaker/issues/1595),
+leaving and returning to the same record, layout or mode can keep
+an earlier total. So can a manual save of just the parent in Browse
+mode. Reports and full-access steps do not start these readings.
+A full-access step can use an earlier reading. These boundaries,
+Count across a change from empty and the exact sharing with Average
+are inferred.
 
 This uses the same local relationship as the saved-row totals above.
 The account must be able to read the result and its inputs, all
 single-repetition Numbers on that line. Inputs can include a data
 field with a calculated default, as in the quantity trial. While
 editing a second input, the preview keeps earlier assignments and
-values saved on field exit. When [typing over the same input](https://github.com/OpenMaker-Dev/openmaker/issues/1582)
-after Set Field, the preview can use an older saved value until
-field exit. If the provider cannot preview the calculation, scripts
-keep reading the stored result.
-Other formulas and auto-entry rules, keyboard entry, several lines
-and refused saves are inferred.
+values saved on field exit. If the provider cannot preview the
+calculation, scripts keep reading the stored result.
+
+For a Number that meets the field and relationship conditions of
+the saved-row insert above, the editor opens with the value assigned
+by Set Field or Set Field By Name if the account can modify the field.
+When the user [types over the assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1582),
+the field reads the typed value and RecordOpenState is 2 during
+entry. After Set Field By Name, RecordOpenState during entry,
+reads in OnObjectSave and Revert are inferred. The calculation
+uses the assignment until OnObjectSave, even if an earlier field
+save had a different value. Revert discards both changes.
+Typing the original stored value still replaces the
+assignment. Typing back to the assignment keeps that value for
+commit and can return RecordOpenState to 0. Both cases, other
+formulas and auto-entry rules, several lines and refused saves
+are inferred.
+
+On the same local relationship, a saved line's [Text editor](re/script-runtime.md#typing-over-a-text-assignment-on-a-saved-portal-row)
+also opens with the value from either Set Field step. This requires
+a single repetition, no auto-enter calculation and permission to
+modify the field. A lookup is allowed. If the stored text was "1"
+and the script assigned "2", typing "1" saves "1". Revert discards
+both edits. Typing back to the assignment, validation and other
+auto-entry options are inferred.
+
+With [other auto-enter calculations](https://github.com/OpenMaker-Dev/openmaker/issues/1597)
+or [outside these conditions](https://github.com/OpenMaker-Dev/openmaker/issues/1599),
+the editor can still open with the stored text. Retyping that
+text can leave the script's value in the record.
+
+When a script leaves a qualifying assignment on a saved row, the
+[portal displays the calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1585)
+using the same preview as a direct read. Assigning only a Text
+field also enables the preview when the user edits a Number on
+that line (inferred).
+Typing over a Number assignment keeps that amount until field
+save. Displaying it takes no first reading for Sum or the other
+totals. The preview applies to field objects in the current
+record's portal. It refreshes when a script
+updates its current window under the account's own access rights.
+Background updates and updates sent during a full-access step skip
+the preview. A later update can show it again under the account's
+own rights. [Leaving a field without running a script](https://github.com/OpenMaker-Dev/openmaker/issues/1591)
+can leave the previous amount visible until another update or commit.
+
+[RecordOpenState after typing without a prior assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1559)
+can differ between layout and script calculations.
 
 ## Portal focus between desktop scripts
 
@@ -1522,8 +1582,14 @@ an [item reached through it](re/script-runtime.md#a-related-item-beyond-the-port
 the same value as a direct reference. Selecting the row is enough.
 The creation row gives empty until the field has a value. After leaving
 the portal, Last searches the related set for the last nonempty value.
-Globals, calculated fields, other types and repeating fields keep their
-usual evaluation. See the [portal trials](re/script-runtime.md#1324-portal-rows-s35-portals).
+
+On the portal line itself, [Last of a stored Number calculation](https://github.com/OpenMaker-Dev/openmaker/issues/1588)
+with one repetition also follows the selection. It reads the
+recalculated amount after Set Field and gives empty on the blank
+creation row. Last on a newly entered line and other formulas are
+inferred. Globals, other calculated fields, other types and repeating
+fields keep their usual evaluation.
+See the [portal trials](re/script-runtime.md#1324-portal-rows-s35-portals).
 
 With several items per line Last reads the line's first related item
 (inferred). Other relationships, longer paths, unstored calculations on

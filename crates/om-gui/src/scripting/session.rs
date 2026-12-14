@@ -2016,7 +2016,8 @@ impl WorkerHost<'_> {
         let s = self.shared();
         s.held.clear();
         s.firing.clear();
-        let update = end_window(&mut s.file);
+        let mut update = end_window(&mut s.file);
+        self.preview_portal_lines(&mut update);
         self.thaw_others();
         for file in std::mem::take(&mut self.shared().closed_files) {
             runtime.close_file(file);
