@@ -1480,8 +1480,9 @@ Committing or reverting an edit in a script clears the readings
 for every parent in that window.
 
 OpenMaker remembers which totals ran for each parent record and
-table occurrence. When a line changes it uses the stored value for
-those readings. [Going to another record and back](https://github.com/OpenMaker-Dev/openmaker/issues/1595)
+table occurrence. For those readings it uses the stored amount of
+an edited line and omits a newly added line.
+[Going to another record and back](https://github.com/OpenMaker-Dev/openmaker/issues/1595)
 keeps the earlier Sum even if the script reads Sum on the other
 record. Switching layouts on the same occurrence or entering Find
 and returning to Browse in the script also keeps it.
@@ -1635,23 +1636,49 @@ saved amount of 33 and a new price of 3, Average in OnObjectSave
 gives 18 without an earlier read, 16.5 after an early Sum alone,
 and 36 after an early Count alone. List follows the current amount.
 
+When the user types a price on a new line and
+[clicks the layout background](https://github.com/OpenMaker-Dev/openmaker/issues/1649),
+OnObjectSave sees that price, the default quantity and the amount
+in totals and List. OpenMaker uses the values prepared for the
+save. If OnObjectSave refuses the save, the user stays on the line
+and the next script can still read those values until the line
+changes or the user reverts. Once the field exit
+succeeds, the background click clears the
+[active portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1519)
+before OnRecordCommit runs. If that trigger refuses the save,
+the record stays open with row 0. After a successful save a
+direct reference reads the first related record again. The same
+timing for a keyboard save or an existing line is inferred.
+
 When [Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1621)
 by assigning price 41.25, a script can read the default quantity 1
 and amount 41.25. While the user types 3, List includes the typed
 quantity. The amount stays at 41.25 until OnObjectSave starts, then
 direct reads, Last and List see 123.75. With a saved line of 33,
-Count includes both lines. Sum first read during entry keeps 74.25
-until commit or revert. Sum first read in OnObjectSave gives 156.75.
-Min and Max keep their own first readings. Average uses Sum and Count.
+Count first read during entry includes both lines. Sum first read
+during entry keeps 74.25 until commit or revert. Sum first read in
+OnObjectSave gives 156.75. Min and Max keep their own first readings.
+Average uses Sum and Count.
 
 On that line, [totals of the inputs](https://github.com/OpenMaker-Dev/openmaker/issues/1633)
-include the assigned price and default quantity immediately. With
+can include the assigned price and default quantity immediately. With
 saved quantity 1, Sum of quantity first read while typing 3 gives
 4. If read before typing, it keeps 2 through field exit even as
 List shows 1 and 3. Commit releases the reading and Sum gives 4.
 The rule covers the Number that started the line and fields with
 the named Number default. Other inputs and lines started by Set
 Field By Name stay out of these totals (unverified).
+
+A [total read before starting the line](https://github.com/OpenMaker-Dev/openmaker/issues/1632)
+omits it until commit or revert. This applies to the amount and
+both inputs, whether the user starts the line by typing or a script
+assigns the price. For example, if an earlier script reads Sum of
+the amount as 33, assigning price 41.25 leaves Sum at 33. A first
+Count then gives 2 and Average gives 16.5. Reading only Count
+before the assignment instead gives Count 1, Sum 74.25 and Average
+74.25 during quantity entry. Reading Average first keeps both Sum
+and Count for that field. The price and quantity each keep their
+own readings.
 
 This applies to script reads in local desktop Browse mode on a saved
 parent. The active portal must allow creation through the same simple

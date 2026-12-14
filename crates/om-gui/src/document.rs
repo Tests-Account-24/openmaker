@@ -1191,6 +1191,22 @@ impl DocumentState {
         }
     }
 
+    /// The portal paints its background before its fields. Look up the
+    /// focused widget among the last frame's fields (including option sets)
+    /// and follow the record if a re-read moved it to another row.
+    fn focused_portal_row(
+        &self,
+        ui: &Ui,
+        layout: u64,
+        parent: i64,
+        portal: u64,
+    ) -> Option<RelatedRow> {
+        let id = ui.memory(|memory| memory.focused())?;
+        let stop = self.painted_stops.iter().find(|stop| stop.widget == id)?;
+        let (field, _) = stop.key?;
+        ((field.layout, field.parent, stop.row?.0) == (layout, parent, portal)).then_some(field.row)
+    }
+
     /// A related field object of the current record, on `parent`, that
     /// this frame painted (#859): in portal row `row`, or on the layout.
     fn note_related_stop(
@@ -4321,12 +4337,41 @@ fn paint_template_box(
     }
 }
 
+/// The layout formats the text outside the editor. The editor and the
+/// draft keep the value in the file's locale (data-format.md).
+fn field_display<'a>(
+    value: &'a str,
+    object: &LayoutObject,
+    calc: Option<&Evaluator<'_>>,
+) -> Cow<'a, str> {
+    let Some((calc, spec)) = calc.zip(object.field_spec()) else {
+        return Cow::Borrowed(value);
+    };
+    let Some(kind) = calc.field_type(spec) else {
+        return Cow::Borrowed(value);
+    };
+    data_format::display(value, kind, object.data_format.as_ref(), &calc.context())
+}
+
+/// A click in a placeholder or a formatted value has no corresponding
+/// offset in the editor. Put the caret at the end of the actual value.
+fn field_click_cursor(
+    value: &str,
+    shown: &str,
+    cursor: Option<egui::text::CCursor>,
+) -> egui::text::CCursor {
+    if shown == value {
+        cursor.unwrap_or_default()
+    } else {
+        egui::text::CCursor::new(value.chars().count())
+    }
+}
+
 /// Object `id` of a portal row of a record the user began in the creation
 /// row (`row`) through record `parent`, or of the creation row itself: a
 /// field of the portal's occurrence the user may edit has an editor,
-/// which a click enters, or its value-list control, as in a saved row;
-/// everything else shows as the creation row does, outlines without
-/// values.
+/// which a click enters, or its value-list control, as in a saved row.
+/// Other objects see the pending record or the empty creation row.
 #[allow(clippy::too_many_arguments)]
 fn paint_new_row(
     ui: &mut Ui,
@@ -4570,13 +4615,14 @@ fn paint_new_row(
         calendar: is_calendar.then(|| calc.context()),
         with_arrow: drop_down::has_arrow(object),
     });
+    let formatted = field_display(&value, object, Some(calc));
     let Some(preview) = related_field(
         ui,
         state,
         (layout, object, rect),
         (field, Some(number as u64), record_index == session.current),
         &target,
-        (&value, placeholder.as_deref()),
+        (&formatted, placeholder.as_deref()),
         list.as_ref(),
     ) else {
         return;
@@ -4584,7 +4630,7 @@ fn paint_new_row(
     // An empty field shows its placeholder, in its placeholder style
     // (state 18), as in a saved row, beside its arrow or calendar icon.
     let placeholder = placeholder.as_deref().filter(|_| value.is_empty());
-    let shown = placeholder.unwrap_or(&value);
+    let shown = placeholder.unwrap_or(&formatted);
     let state_id = if placeholder.is_some() { 18 } else { 1 };
     let text_style = field_text_box(
         object,
@@ -4598,11 +4644,7 @@ fn paint_new_row(
     }
     let cursor = paint_rich_text(ui, text_rect, shown, &text_style, None, Some(&preview));
     if preview.clicked() && preview.interact_pointer_pos().is_some() {
-        state.pending_cursor = Some(if placeholder.is_some() {
-            egui::text::CCursor::default()
-        } else {
-            cursor.unwrap_or_default()
-        });
+        state.pending_cursor = Some(field_click_cursor(&value, shown, cursor));
     }
 }
 
@@ -5233,6 +5275,20 @@ fn paint_object_repetition(
                     }
                     kept
                 });
+                // Field focus uses the same style as a selected row, but
+                // must never give Delete Record a related record to delete.
+                let focused = draft_context.and_then(|((_, occurrence), parent)| {
+                    match state.focused_portal_row(ui, layout.id, parent, object.id)? {
+                        RelatedRow::Record(record) => Some(portals::ActiveRow::Record(record)),
+                        RelatedRow::New { occurrence: of, id } if of == occurrence => new_rows
+                            .binary_search(&id)
+                            .ok()
+                            .or_else(|| (can_create && id == next).then_some(new_rows.len()))
+                            .map(portals::ActiveRow::New),
+                        _ => None,
+                    }
+                });
+                let active = focused.or_else(|| selected.map(portals::ActiveRow::Record));
                 let outer_stale = state.painting_stale;
                 let shown = portals::show(
                     ui,
@@ -5241,7 +5297,7 @@ fn paint_object_repetition(
                     object,
                     rect,
                     (parent, new_rows.len()),
-                    (selected, &deleted),
+                    (active, &deleted),
                     calc,
                     (records, pending),
                     |ui, row| {
@@ -5670,14 +5726,7 @@ fn paint_object_repetition(
                 }
             }
             let value = value.as_str();
-            // Data formatting changes the text the field shows, never the
-            // value its editor opens with (data-format.md).
-            let formatted = calc
-                .zip(object.field_spec())
-                .and_then(|(calc, spec)| Some((calc.field_type(spec)?, calc.context())))
-                .map_or(Cow::Borrowed(value), |(kind, cx)| {
-                    data_format::display(value, kind, object.data_format.as_ref(), &cx)
-                });
+            let formatted = field_display(value, object, calc);
             let placeholder_text = calc_state
                 .placeholder
                 .clone()
@@ -6387,15 +6436,7 @@ fn paint_object_repetition(
                 if preview.as_ref().is_some_and(|response| {
                     response.clicked() && response.interact_pointer_pos().is_some()
                 }) {
-                    state.pending_cursor = Some(if placeholder.is_some() {
-                        egui::text::CCursor::default()
-                    } else if formatted != value {
-                        // No offset in the formatted text addresses the
-                        // value the editor opens with: start at its end.
-                        egui::text::CCursor::new(value.chars().count())
-                    } else {
-                        cursor.unwrap_or_default()
-                    });
+                    state.pending_cursor = Some(field_click_cursor(value, shown, cursor));
                 }
             }
         }
@@ -6686,6 +6727,11 @@ fn paint_related_option_set(
                 ui.ctx().request_repaint();
             }
         }
+    }
+    // A set handles its own focus instead of entering the text editor.
+    // Never leave Delete Record aimed at a previously selected row.
+    if current && (response.has_focus() || (enabled && shown.input.is_some())) {
+        state.selected_row = None;
     }
     // It keeps Tab from egui, as the record's own sets do (#859).
     if current && editable && response.has_focus() {

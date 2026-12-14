@@ -3235,22 +3235,6 @@ fn typing_into_the_creation_row_creates_a_related_record() {
     });
 }
 
-/// A click on the Portals layout's background, right of the Name field and
-/// above the portal.
-fn click_background(app: &mut common::App) {
-    let name = common::text_field(app, "Name").rect();
-    let background = egui::pos2(name.max.x + 200.0, name.center().y);
-    for pressed in [true, false] {
-        app.event(egui::Event::PointerButton {
-            pos: background,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::default(),
-        });
-    }
-    app.run_steps(2);
-}
-
 /// The OnObjectSave script of an ordinary commit (a click on the layout's
 /// background) reads a row begun in the portal's creation row with what
 /// its rules enter, as FileMaker Pro 26.0.3's did (#1047): Notes::Number
@@ -3288,7 +3272,7 @@ fn an_ordinary_commits_save_trigger_reads_a_new_rows_auto_entry() {
     common::wait_until(&mut app, "the creation row's editor", idle);
     app.query_all(body()).nth(2).unwrap().type_text("third");
     common::wait_until(&mut app, "unsaved record changes", common::unsaved);
-    click_background(&mut app);
+    common::click_portal_background(&mut app);
     common::wait_until(&mut app, "the commit", |app| {
         idle(app) && !common::unsaved(app)
     });
@@ -3318,7 +3302,7 @@ fn an_ordinary_commits_save_trigger_reads_a_new_rows_auto_entry() {
     common::wait_until(&mut app, "the creation row's editor", idle);
     app.query_all(body()).nth(2).unwrap().type_text("third");
     common::wait_until(&mut app, "unsaved record changes", common::unsaved);
-    click_background(&mut app);
+    common::click_portal_background(&mut app);
     common::wait_until(&mut app, "the refused save", |app| {
         idle(app)
             && app
@@ -3329,7 +3313,7 @@ fn an_ordinary_commits_save_trigger_reads_a_new_rows_auto_entry() {
     assert!(common::unsaved(&app));
     app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     app.query_all(body()).nth(2).unwrap().type_text("fourth");
-    click_background(&mut app);
+    common::click_portal_background(&mut app);
     common::wait_until(&mut app, "the commit", |app| {
         idle(app) && !common::unsaved(app)
     });
@@ -3384,7 +3368,7 @@ fn a_new_rows_preview_reads_its_parents_unsaved_value() {
     app.query_all(body()).nth(2).unwrap().focus();
     common::wait_until(&mut app, "the creation row's editor", idle);
     app.query_all(body()).nth(2).unwrap().type_text("third");
-    click_background(&mut app);
+    common::click_portal_background(&mut app);
     common::wait_until(&mut app, "the commit", |app| {
         idle(app) && !common::unsaved(app)
     });
@@ -3439,7 +3423,12 @@ fn a_background_click_commits_after_the_fields_exit_triggers() {
                     COUNT,
                     "Trace commit",
                     vec![
-                        set_field(OCCURRENCE, SETTING, 0, "Setting & \"|C\""),
+                        set_field(
+                            OCCURRENCE,
+                            SETTING,
+                            0,
+                            "Setting & \"|C\" & Get ( ActivePortalRowNumber )",
+                        ),
                         fixture::exit_with("True"),
                     ],
                 ),
@@ -3478,7 +3467,7 @@ fn a_background_click_commits_after_the_fields_exit_triggers() {
         if keys {
             common::save_record(&mut app);
         } else {
-            click_background(&mut app);
+            common::click_portal_background(&mut app);
         }
         common::wait_until(&mut app, &format!("{tag} commit"), |app| {
             assert!(
@@ -3495,7 +3484,7 @@ fn a_background_click_commits_after_the_fields_exit_triggers() {
                 .accesskit_node()
                 .value()
                 .as_deref(),
-            Some("|S|E|C"),
+            Some("|S|E|C0"),
             "{tag}: first settled trace"
         );
         assert!(
@@ -3657,7 +3646,7 @@ fn a_row_begun_and_lost_before_its_data_went_is_kept_for_the_reconnect() {
         common::wait_until(&mut app, "unsaved record changes", common::unsaved);
         // Saved by a click on the layout: the row's OnObjectSave previews
         // it, which issues its serial number, before the commit is lost.
-        click_background(&mut app);
+        common::click_portal_background(&mut app);
         common::wait_until(&mut app, "the lost connection", |app| {
             app.state().connection_lost().is_some() && !app.state().script_running()
         });
@@ -4095,7 +4084,7 @@ fn a_script_into_a_portal_rows_pop_up_menu_gives_it_the_keyboard() {
     let hosted = host_with("pop-up-focus", |root| {
         root.put(
             &[&[4], &[5], &uint_segment(PORTALS), &[7]],
-            OwnedNode::leaf(Vec::new(), portal_store_shown(PORTAL_FLAGS, 2)),
+            OwnedNode::leaf(Vec::new(), portal_store_shown(PORTAL_FLAGS | 0x4, 2)),
         );
         let steps = vec![go_to_object("\"Note body\""), ScriptStep::new(50)];
         add_script(root, &fixture::script(63, "Enter note body", steps));
@@ -4121,6 +4110,24 @@ fn a_script_into_a_portal_rows_pop_up_menu_gives_it_the_keyboard() {
     // "first", "second", then the creation row.
     assert_eq!(focused(&app), Some(2));
     assert!(!egui::Popup::is_any_open(&app.ctx));
+
+    // Focusing the first row's menu must not leave the second row
+    // selected for deletion behind the first row's highlight.
+    app.get_by_label("Portal Row 2").click_accesskit();
+    app.run_steps(2);
+    app.query_all(
+        By::new()
+            .role(egui::accesskit::Role::ComboBox)
+            .label("Notes::Body"),
+    )
+    .next()
+    .unwrap()
+    .focus();
+    app.run_steps(3);
+    assert_eq!(focused(&app), Some(0));
+    common::click(&mut app, "Delete Record");
+    common::wait_for_label(&mut app, "Permanently delete this ENTIRE record?");
+    common::click(&mut app, "Cancel");
 }
 
 /// The tabbed Portals layout's tab control, its first panel (in front at

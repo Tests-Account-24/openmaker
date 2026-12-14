@@ -188,6 +188,22 @@ pub fn save_record(app: &mut App) {
     app.run_steps(2);
 }
 
+/// A click on the Portals layout's background, right of the Name field and
+/// above the portal.
+pub fn click_portal_background(app: &mut App) {
+    let name = text_field(app, "Name").rect();
+    let background = egui::pos2(name.max.x + 200.0, name.center().y);
+    for pressed in [true, false] {
+        app.event(egui::Event::PointerButton {
+            pos: background,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+    }
+    app.run_steps(2);
+}
+
 /// Records > Revert Record..., confirmed in its dialog (#871), and
 /// waited for: the menu runs Revert Record/Request (51) as a script step,
 /// which reverts on the worker.

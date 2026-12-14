@@ -2503,6 +2503,20 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             & "|" & Sum ( Notes::Units ) & "|" & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" )"#,
         ),
         revert.clone(),
+        // Only the functions read before the new line existed omit it.
+        reading(
+            r#""prior " & Sum ( Notes::Extended ) & "|" & Count ( Notes::Amount )
+            & "|" & Sum ( Notes::Units )"#,
+        ),
+        last.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
+        reading(
+            r#""held " & Sum ( Notes::Extended ) & "|" & Count ( Notes::Extended )
+            & "|" & Round ( Average ( Notes::Extended ) ; 2 ) & "|" & Sum ( Notes::Amount )
+            & "|" & Count ( Notes::Amount ) & "|" & Average ( Notes::Amount )
+            & "|" & Sum ( Notes::Units ) & "|" & Count ( Notes::Units )"#,
+        ),
+        revert.clone(),
     ];
     let mut capture = ScriptStep::new(86);
     capture.flags |= flag::TURN_ON;
@@ -2647,6 +2661,13 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::script(11, "Enter new units", read_line),
         fixture::script(12, "Retry refused move", retry),
         fixture::script(13, "Enter new price", new_price),
+        fixture::script(
+            14,
+            "Read committed row",
+            vec![reading(
+                r#""row " & Get ( ActivePortalRowNumber ) & "|" & Notes::Amount"#,
+            )],
+        ),
     ]);
     fixture::add_field(
         &mut root,
@@ -2754,6 +2775,19 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         store,
         &[2],
         &[portal, editor, body, units_editor, extended],
+    );
+    let mut currency = om_layout::DataFormat::new_field();
+    currency.number.flags = 0x080c; // Leading symbol and two decimal places.
+    root.put(
+        &[
+            &[4],
+            &[5],
+            &layout,
+            &[5],
+            &om_hbam::serial::encode(3),
+            &[13],
+        ],
+        om_hbam::OwnedNode::leaf(Vec::new(), currency.encode().unwrap()),
     );
     common::add_object_triggers(
         &mut root,
@@ -3008,6 +3042,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             .any(|n| n.is_focused() && n.accesskit_node().value().as_deref() == Some("1"))
     });
     // The default supplies the amount until the new input is saved.
+    let shows_price = |app: &Harness<'_, OpenMakerApp>, price: &str| {
+        app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+            .any(|n| n.accesskit_node().value().as_deref() == Some(price))
+    };
+    assert!(shows_price(&app, "$7.00"));
     assert!(app.query_by_label("7").is_some());
     type_value(&mut app, "4");
     assert!(app.query_by_label("7").is_some());
@@ -3015,6 +3054,8 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     for expected in [
         "typing 4|7|51|6|33|3",
         "left 28|51|3|17|28|20/24/28|6|1/4/4",
+        "prior 44|2|5",
+        "held 44|3|14.67|33|2|16.5|5|3",
     ] {
         common::wait_for_label(&mut app, expected);
         if expected.starts_with("left ") {
@@ -3028,14 +3069,17 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
 
     // OnObjectSave already sees the price times the default quantity.
     // Sum and Min first read here include the new line.
-    common::open_menu(&mut app, "Scripts");
-    common::click(&mut app, "Enter new price");
-    common::wait_until(&mut app, "the new price editor", |app| {
-        !app.state().script_running()
-            && app
-                .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
-                .any(|n| n.is_focused())
-    });
+    let enter_new_price = |app: &mut App| {
+        common::open_menu(app, "Scripts");
+        common::click(app, "Enter new price");
+        common::wait_until(app, "the new price editor", |app| {
+            !app.state().script_running()
+                && app
+                    .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+                    .any(|n| n.is_focused())
+        });
+    };
+    enter_new_price(&mut app);
     let default_units = |app: &Harness<'_, OpenMakerApp>| {
         app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
             .filter(|n| n.accesskit_node().value().as_deref() == Some("1"))
@@ -3043,6 +3087,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     };
     let before = default_units(&app);
     type_value(&mut app, "8");
+    assert!(shows_price(&app, "8"));
     assert_eq!(default_units(&app), before);
     app.key_press(egui::Key::Tab);
     common::wait_for_label(&mut app, "0|3|34|20/6/8|8|8|20/24/8|52|8");
@@ -3051,6 +3096,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         !app.state().script_running()
     });
     assert_eq!(default_units(&app), before + 1);
+    assert!(shows_price(&app, "$8.00"));
     common::revert_record(&mut app);
 
     // The first Go to Field is refused. The same move without another
@@ -3103,6 +3149,36 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             .unwrap()
             .as_deref(),
         Some("original")
+    );
+
+    // A background click prepares the line before OnObjectSave.
+    // Its totals and lists must include the same row as on Tab.
+    enter_new_price(&mut app);
+    type_value(&mut app, "8");
+    common::click_portal_background(&mut app);
+    common::wait_for_label(&mut app, "0|3|34|20/6/8|8|8|20/24/8|52|8");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the new line commit", |app| {
+        !app.state().script_running() && !common::unsaved(app)
+    });
+    // The next script reads the first match again (script-runtime.md 13.24).
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Read committed row");
+    common::wait_for_label(&mut app, "row 0|20");
+    common::click(&mut app, "OK");
+    let rows = om_hbam::HbamFile::open(folder.file())
+        .unwrap()
+        .records(NOTES)
+        .unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(
+        rows.last()
+            .unwrap()
+            .text(EXTENDED)
+            .transpose()
+            .unwrap()
+            .as_deref(),
+        Some("8")
     );
 }
 

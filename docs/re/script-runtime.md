@@ -2698,17 +2698,19 @@ commit Count gave 2, Sum 156.75, Average 78.375, Min 33 and Max
 [O] Two local copies in FileMaker Pro 26.1.1 on macOS showed
 [the new portal line](https://github.com/OpenMaker-Dev/openmaker/issues/1631)
 after a script entered quantity with Select on. With the price set
-to 41.25 first, the editor selected 1. Cost and amount showed 0.00
-and 41.25. They stayed there while typing 3. Tab to the next row
-changed the amount to 123.75. Without the assignment, the editor,
-cost and amount started blank. The amounts remained blank while
-typing 3 and both showed 0.00 after Tab.
+to 41.25 first, the editor selected 1. The [unit price](https://github.com/OpenMaker-Dev/openmaker/issues/1639)
+showed `$41.25` with the same currency format as the saved line's
+`$33.00`. Cost and amount showed 0.00 and 41.25. They stayed
+there while typing 3. Tab to the next row changed the amount
+to 123.75. Without the assignment, the editor, cost and amount
+started blank. The amounts remained blank while typing 3 and
+both showed 0.00 after Tab.
 
 [O] In a third copy the script entered unit price on the blank
-line instead. While typing 3, quantity, cost and amount were blank.
-Tab to the next column showed quantity 1, cost 0.00 and amount
-3.00. In all three copies Revert removed the new line and left
-the stored records unchanged.
+line instead. The editor showed `3` while quantity, cost and amount
+were blank. Tab to the next column showed unit price `$3.00`,
+quantity 1, cost 0.00 and amount 3.00. In all three copies Revert
+removed the new line and left the stored records unchanged.
 
 [O] Six local copies in FileMaker Pro 26.1.1 on macOS tested
 [Last during entry](https://github.com/OpenMaker-Dev/openmaker/issues/1644).
@@ -2788,16 +2790,105 @@ user typed 3 in quantity and Go to Field moved to another column.
   Average gave 2. Both stored quantity 3, price 41.25 and amount
   123.75. All earlier records were unchanged.
 
+[O] Six more local copies in FileMaker Pro 26.1.1 on macOS tested
+[a total read before the new line existed](https://github.com/OpenMaker-Dev/openmaker/issues/1632).
+The only saved line had quantity 1, price 33 and amount 33. A script
+went to the parent record, read the indicated totals, then used Set
+Field to put price 41.25 on the blank second line. In one trial a
+separate script on the same record took the earlier reading. The
+user typed quantity 3. These totals of the calculated amount held
+during entry, inside OnObjectSave and in the next column.
+
+| Before starting the line | Sum | Count | Average | Min | Max |
+|---|---:|---:|---:|---:|---:|
+| None | 74.25 | 2 | 37.125 | 33 | 41.25 |
+| Sum, in the same or an earlier script | 33 | 2 | 16.5 | 33 | 41.25 |
+| Count | 74.25 | 1 | 74.25 | 33 | 41.25 |
+| All five | 33 | 1 | 33 | 33 | 33 |
+
+[O] The all-five trial also read all five totals of each input before
+starting the line. They included only the saved quantity and price
+throughout. Without those early input reads, quantity Sum was 4,
+price Sum was 74.25 and both counts were 2. Five copies reverted.
+A sixth repeated the early Sum in the same script and committed.
+Amount Sum became 156.75, Count 2 and Average 78.375. The new line
+stored quantity 3, price 41.25 and amount 123.75. All six files
+kept the earlier records unchanged.
+
+[O] Two more copies repeated the price assignment and quantity
+entry. Before the line started, the script read only Average of
+the calculated amount, plus one total of each input. During entry,
+inside OnObjectSave and in the next column, amount Sum stayed 33,
+Count 1 and Average 33. Min was 33 and Max was 41.25. Each input
+kept the earlier total independently.
+
+| Earlier input totals | Quantity Sum | Quantity Count | Quantity Average | Price Sum | Price Count | Price Average |
+|---|---:|---:|---:|---:|---:|---:|
+| Quantity Sum, price Count | 1 | 2 | 0.5 | 74.25 | 1 | 74.25 |
+| Quantity Count, price Sum | 4 | 1 | 4 | 33 | 2 | 16.5 |
+
+[O] Both copies reverted and kept all earlier records unchanged.
+
+[O] Three more copies used the same saved line. The user started
+the second line by typing price 3. With no earlier reading, the
+amount in OnObjectSave and in the next column gave Sum 36, Count
+2, Average 18, Min 3 and Max 33. Reading just Sum before starting
+the line changed Sum to 33 and Average to 16.5. Reading all five
+totals of the amount and both inputs beforehand kept all fifteen
+at their saved-line readings. Revert left all earlier records
+unchanged in each copy.
+
+[O] Two local copies in FileMaker Pro 26.1.1 on macOS tested a
+[click on the layout background](https://github.com/OpenMaker-Dev/openmaker/issues/1649)
+straight from the price input. With one saved line at quantity 1
+and price 33, the user typed price 3 on the blank second line.
+OnObjectSave took the first readings. For both price and amount,
+Sum was 36, Count 2, Average 18, Min 3 and Max 33. For quantity,
+Sum and Count were 2 and Average, Min and Max were 1. List gave
+33 followed by 3 for price and amount, and 1 followed by 1 for
+quantity. ActivePortalRowNumber and RecordOpenState were both 2.
+
+[O] A script after the click read the same totals and lists in
+both copies. When the trigger returned 0, the row and open state
+were still 2. Revert restored the single line. When the trigger
+allowed the save, the row and open state were both 0. Revert
+left the totals unchanged. The closed file had one more linked
+line at quantity 1, price 3 and amount 3. Both copies kept the
+earlier records unchanged.
+
+[O] With the field triggers removed, the same background click
+also left the [active portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1519)
+and open state at 0. On three further copies without field triggers
+a script left the price field on row 1 active. The user clicked
+the blank second row, typed price 3 and clicked the background.
+One copy had no OnRecordCommit trigger. In the other two,
+OnRecordCommit read row 0 and open state 2. The next script
+read row 0 in all three copies. The related key matched the parent
+and direct references gave the first line's price and amount, both
+33. With no trigger or an approving trigger, the open state was 0
+and the new line was stored. When OnRecordCommit returned 0,
+the open state stayed 2 and Revert removed the new line.
+
+[O] On a fourth copy without field or record triggers, the user
+made the same edit and ran a script that issued Commit Records
+instead of clicking the background. It read row 0, open state 0,
+a matching key and price and amount 33. All four copies kept the
+78 earlier records unchanged.
+
+[U] The active row in OnRecordCommit on a keyboard save, on a
+save of an existing line and when the trigger selects another row.
+
 [I] Alongside a saved match, a line begun by typing contributes its
 inputs from field save. A line begun by assigning price contributes
 its inputs immediately. Each total can keep its first reading until
-commit. Average uses the separate Sum and Count readings.
+commit, even when that reading predates the line. Average uses the
+separate Sum and Count readings.
 
-[U] Script reads of the default on leaving by Tab or click, without
-a field save trigger, after starting in a Text field or while
-retyping a price after refusal. Input totals on another edit, on
-several new lines, with another assignment order or after Set Field
-By Name.
+[U] Script reads of the default on leaving by Tab or clicking
+another field, without a field save trigger, after starting in a
+Text field or while retyping a price after refusal. Input totals
+on another edit, on several new lines, with another assignment
+order or after Set Field By Name.
 
 [O] Without the price assignment, the first [totals on Tab](https://github.com/OpenMaker-Dev/openmaker/issues/1637)
 inside OnObjectSave included the zero amount. Count gave 2,
@@ -2827,8 +2918,8 @@ calculation keeps its own first reading, including an empty amount
 during entry. Average divides the retained Sum by the retained
 Count. This also fits the line begun by assigning the price.
 
-[U] Reading a total before starting the new line, reading Min or
-Max alone during entry, and several new lines in one commit.
+[U] Reading Min or Max alone before or during entry, and several
+new lines in one commit.
 
 [O] Twelve local copies in FileMaker Pro 26.1.1 on macOS tested
 [replacing an input on a new line](https://github.com/OpenMaker-Dev/openmaker/issues/1618).

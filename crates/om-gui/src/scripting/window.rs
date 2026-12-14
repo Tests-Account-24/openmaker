@@ -195,10 +195,21 @@ impl RelatedDraft {
         if self.record.is_some() {
             return !self.assigned_inputs.is_empty() || !self.typed.is_empty();
         }
-        // Commit preparation and first-match creation have their own previews.
-        self.prepared.is_none()
-            && self.first_related_key.is_none()
-            && (self.initial_number.is_some() || (self.begun.is_some() && !self.typed.is_empty()))
+        self.prepared.is_none() && self.can_read_new_line()
+    }
+
+    /// A background click prepares the typed row before OnObjectSave.
+    /// Totals and List can read that preview through a refusal, until
+    /// the row changes. A script-created first match has its own rules.
+    pub(super) fn can_read_new_line(&self) -> bool {
+        if self.record.is_some() || self.deleted || self.first_related_key.is_some() {
+            return false;
+        }
+        let typed = self.begun.is_some() && !self.typed.is_empty();
+        match &self.prepared {
+            Some(p) => typed && !self.matched && p.over == self.cells && !p.values.is_empty(),
+            None => typed || self.initial_number.is_some(),
+        }
     }
 
     /// The record's cells as its commit would begin them: its own over

@@ -1831,19 +1831,26 @@ it showed last, so the row's editor keeps the keyboard, the caret and
 every key typed in between. Clicking a pop-up menu in a stale row opens
 the list once the same related record is ready. Using another ready
 related control cancels the waiting click
-([#288](https://github.com/OpenMaker-Dev/openmaker/issues/288)). Until the save,
-the begun record's row shows only what was typed: calculations and other
-objects of the row see no record, as a script's record to create is not
-seen. A value-list control there offers its list as in a saved row, except
-that a list of the values related to the row's record offers none until
-the record is saved (FileMaker Pro creates the record at once;
-unmeasured). The creation row and begun rows show the row's other objects
-too (buttons, icons, text), over no record (`NO_RECORD`): their fields
-read empty and hide conditions are decided on that, an editable field's
-too, so a hidden one takes nothing. A button there runs in that row, which
-the worker finds by its number (`enter_clicked_row` without a record
-identity): Set Field into the creation row creates a related record, and
-Delete Portal Row there deletes nothing (script-runtime.md 13.24).
+([#288](https://github.com/OpenMaker-Dev/openmaker/issues/288)).
+
+On a new row, an edit box uses the layout's [data format](re/data-format.md)
+outside the editor, as on a saved row. A [unit price](https://github.com/OpenMaker-Dev/openmaker/issues/1639)
+typed as `3` can show `$3.00` after Tab. The editor and the pending
+record keep `3`. When the displayed text differs, clicking it places
+the caret at the end of the editable value. That caret position and
+formats other than currency on new rows are inferred. The row can
+also show script assignments and [calculated amounts and defaults](scripting.md#stored-calculations-on-a-saved-portal-row).
+
+A value-list control there offers its list as in a saved row, except
+that a list of related values stays empty until the record is saved.
+What FileMaker Pro offers in that list before commit is unmeasured.
+The blank creation row shows buttons, icons and text over no record
+(`NO_RECORD`). Its fields read empty. Once the row has begun, its
+objects can read the pending record. Hide conditions use the row's
+context, so a hidden field takes no input. A [button](scripting.md#desktop-buttons-in-portal-rows)
+runs in its own row in either case. Set Field into the blank creation
+row creates a related record. Delete Portal Row there deletes nothing
+(script-runtime.md 13.24).
 
 A portal saved with FileMaker Pro 26.1's "Place row for new record at top"
 (portal option `0x400`, layout-model.md 5.3.2) draws the creation row,
@@ -1898,9 +1905,24 @@ record a step created through the creation row, as a row of its own,
 which keeps the match fields it was created with (a script's later Set
 Field of one too) rather than taking them again at the save.
 
-A click in a portal row outside its fields selects the row (the portal's
-active row style); a field's focus, a click on the layout, or another
-record or layout ends it. With a row selected, Records > Delete Record and
+When the portal uses its active row style, the highlight follows the
+focused field across saved rows, unsaved rows and the blank creation row.
+Tab to another field on the same row keeps the highlight. This was checked
+with Number fields and a checkbox in local Browse mode
+([#1640](https://github.com/OpenMaker-Dev/openmaker/issues/1640)).
+Other editable fields and portals with the creation row at the top use
+the same rule by inference. Clicking a checkbox item can change its
+value without giving the set keyboard focus. Neither that click nor
+selecting a container necessarily highlights the row. Both cases are
+unmeasured in FileMaker.
+
+A click in a portal row outside its fields selects the row for deletion
+and uses the same highlight. Entering a field, clicking the layout or
+changing record or layout ends that selection. OpenMaker also clears it
+when the user chooses an item in a related field. Field focus alone
+does not select a row for deletion in OpenMaker. Whether FileMaker
+uses the focused field's row for Delete Record is unmeasured.
+With a row selected, Records > Delete Record and
 the toolbar's Delete Record delete the row's record when the portal allows
 deleting its records (`kAllowDelete`, layout-model.md 5.3.2), and are
 unavailable when it does not, as FileMaker Pro disables them on the Tasks

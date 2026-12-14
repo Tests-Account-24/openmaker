@@ -955,6 +955,14 @@ and "Use active row state" are not flags: they set style properties 610
 portal's local style, component `self`, state `normal` (6.5) [O: bin;
 7 corpus portals store 610 = 1 there and 5 store 620 = 0].
 
+[O] In local Browse trials with FileMaker Pro 26.1.1 on macOS, entering
+the price field of a saved invoice line highlighted the whole row. Clicking
+the empty price field in the creation row moved the fill there before
+typing. It stayed while typing 3 and disappeared after a click on the
+layout background saved the line. In separate trials Tab to a checkbox
+in the same row kept the fill, and Tab to a field in the next row moved
+it there ([#1640](https://github.com/OpenMaker-Dev/openmaker/issues/1640)).
+
 Corroboration [O]: FileMaker's Database Design Report stylesheet
 (`en.lproj/DDR/Detail.xsl`) lists "Show vertical scroll bar" for bit 1,
 "Allow deletion of portal records" for bit 4 and "Reset scroll bar when
