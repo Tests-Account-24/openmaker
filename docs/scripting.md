@@ -1584,10 +1584,10 @@ even if the trigger refuses the exit.
 omits the new quantity or price during the first entry. It includes
 that Number when OnObjectSave starts and keeps it after a refused
 exit. The quantity had a named auto-enter calculation that supplies
-1 when empty. The trials used Go to Field. Tab, clicks and other
-qualifying Numbers are inferred. [List after another edit or an
-assignment during entry](https://github.com/OpenMaker-Dev/openmaker/issues/1635)
-is unverified.
+1 when empty. The first exits used Go to Field or a background
+click. The same timing for a first Tab and other qualifying Numbers
+is inferred. [Other edits and assignments during entry](https://github.com/OpenMaker-Dev/openmaker/issues/1635)
+remain unverified.
 
 When the user types price first, a script sees the
 [default quantity](https://github.com/OpenMaker-Dev/openmaker/issues/1642)
@@ -1595,9 +1595,10 @@ from the start of OnObjectSave. This requires a saved parent in
 local desktop Browse mode outside a transaction. Before the save,
 a direct reference and Last are empty and List omits the line.
 All three see 1 even if the trigger refuses Go to Field. The same
-timing on Tab, on click and without a save trigger is inferred.
-Typing again after a refusal can hide the default until the next
-save. A Text entry alone does not expose it. Both cases are unverified.
+timing on a first Tab and without a save trigger is inferred.
+Typing again after a refused Go to Field can hide the default until
+the next save. A Text entry alone does not expose it. Both cases
+are unverified.
 
 With saved matches, [input totals on a line begun by typing](https://github.com/OpenMaker-Dev/openmaker/issues/1643)
 include the typed Number and an untouched quantity default when
@@ -1641,14 +1642,22 @@ When the user types a price on a new line and
 OnObjectSave sees that price, the default quantity and the amount
 in totals and List. OpenMaker uses the values prepared for the
 save. If OnObjectSave refuses the save, the user stays on the line
-and the next script can still read those values until the line
-changes or the user reverts. Once the field exit
-succeeds, the background click clears the
+and the next script can still read those values. Once the field
+exit succeeds, the background click clears the
 [active portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1519)
 before OnRecordCommit runs. If that trigger refuses the save,
 the record stays open with row 0. After a successful save a
 direct reference reads the first related record again. The same
 timing for a keyboard save or an existing line is inferred.
+
+If the user [replaces price 3 with 7](https://github.com/OpenMaker-Dev/openmaker/issues/1658)
+after OnObjectSave refuses the background click, scripts and List
+see price 7 and quantity 1 during entry. The amount, Last of the
+amount and List of the amount still use 3. On Tab or Go to Field,
+OnObjectSave runs again and all three use 7. Each total keeps its
+first reading. With one saved line of 33, Sum first read during
+replacement gives 40 for price and 36 for amount. Sum first read
+in the second trigger gives 40 for both.
 
 When [Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1621)
 by assigning price 41.25, a script can read the default quantity 1
@@ -1721,9 +1730,11 @@ exit triggers and checks the row again before writing. These
 restrictions and the handling of exit triggers are inferred.
 
 The relationship, access and formula limits for saved lines apply.
-Rows already prepared for commit use their existing preview.
-Typing after a refusal can bring back the earlier amount. That case,
-totals without saved lines and other edit sequences are unverified. A
+On a prepared line, scripts can recalculate the amount after one
+typed Number changes. This leaves the reserved record and serial
+in place. Other Numbers follow the price rule by inference. Repeated
+refusals, edits to multiple inputs, totals without saved lines and
+other edit sequences are unverified. A
 [nonempty global with a calculated default](https://github.com/OpenMaker-Dev/openmaker/issues/1613)
 can still cause error 3 on commit. See [record writes](record-writes.md)
 for the supported global rules.
