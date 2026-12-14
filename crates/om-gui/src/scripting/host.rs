@@ -128,7 +128,12 @@ pub(crate) enum Act {
     Print(print::Request),
     Revert,
     Mode(Mode),
-    Focus(Option<String>),
+    Focus {
+        field: Option<String>,
+        /// Only Go to Field reveals the editor here. An exit trigger
+        /// can change layouts while the move is held.
+        reveal_on: Option<u32>,
+    },
     ClosePopover {
         window: u32,
         layout: u32,
@@ -1369,7 +1374,7 @@ impl<'a> WorkerHost<'a> {
                 }
                 stages.push((TriggerEvent::ObjectExit, Some(*popover)));
             }
-            Act::Focus(field) => {
+            Act::Focus { field, .. } => {
                 leaving_object(&mut stages, true);
                 // Go to Field [ ] leaves the field and commits (6.3 O2).
                 if field.is_none() && focus.is_some() && modified {
@@ -1560,14 +1565,10 @@ impl<'a> WorkerHost<'a> {
                         // its record (#192, `Portal::own_order`).
                         row.clicked =
                             portal.is_some_and(|portal| portal.own_order) && row.identity.is_some();
-                        // Go to Field reveals the portal editor (13.24). Wait
-                        // for the exit triggers and the row check above.
-                        if let Some((layout, field)) =
-                            self.s.file.window.state.layout.zip(row.field)
-                        {
-                            if let Some(render) = self.render(layout) {
-                                self.front_panels(u64::from(layout), &render.layout.objects, field);
-                            }
+                        // Reveal the editor only after the exit triggers
+                        // and the row check above (13.24).
+                        if portal.is_some() {
+                            self.reveal_field(row.field);
                         }
                         Some(row)
                     }
@@ -1609,7 +1610,7 @@ impl<'a> WorkerHost<'a> {
                     self.after(TriggerEvent::ObjectEnter, Some(button));
                 }
             }
-            Act::Focus(field) => {
+            Act::Focus { field, reveal_on } => {
                 // Leaving the field (a portal row's too) for none commits
                 // the record (calc-functions.md 6.3 O2, s33), which leaves
                 // the portal (13.24).
@@ -1618,6 +1619,9 @@ impl<'a> WorkerHost<'a> {
                     self.s.file.window.state.portal = None;
                 }
                 let object = field.as_deref().and_then(|f| self.field_object(f));
+                if reveal_on.is_some() && reveal_on == self.s.file.window.state.layout {
+                    self.reveal_field(object);
+                }
                 let state = &mut self.s.file.window.state;
                 if state.focus != field {
                     state.typing = None;
@@ -5223,7 +5227,14 @@ impl Navigation for WorkerHost<'_> {
             None => None,
         };
         self.s.file.window.state.select = select && name.is_some();
-        self.run_act(Act::Focus(name), 0)
+        let reveal_on = self.s.file.window.state.layout;
+        self.run_act(
+            Act::Focus {
+                field: name,
+                reveal_on,
+            },
+            0,
+        )
     }
 
     fn go_to_next_field(&mut self, forward: bool) -> HostResult {
@@ -5245,7 +5256,13 @@ impl Navigation for WorkerHost<'_> {
             (Some(i), true) => (i + 1) % order.len(),
             (Some(i), false) => (i + order.len() - 1) % order.len(),
         };
-        self.run_act(Act::Focus(Some(order[next].clone())), 0)
+        self.run_act(
+            Act::Focus {
+                field: Some(order[next].clone()),
+                reveal_on: None,
+            },
+            0,
+        )
     }
 
     fn go_to_portal_row(
@@ -6042,7 +6059,13 @@ impl Fields for WorkerHost<'_> {
     fn set_selection(&mut self, field: Option<FieldRef>, start: i64, end: i64) -> HostResult {
         if let Some(field) = field {
             let name = self.field_name(field)?;
-            self.run_act(Act::Focus(Some(name)), 0)?;
+            self.run_act(
+                Act::Focus {
+                    field: Some(name),
+                    reveal_on: None,
+                },
+                0,
+            )?;
         }
         let state = &mut self.s.file.window.state;
         if state.focus.is_some() {

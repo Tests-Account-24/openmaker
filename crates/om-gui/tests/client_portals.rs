@@ -4136,12 +4136,13 @@ const TABS: u64 = 20;
 const FIRST_TAB: u64 = 21;
 const NOTES_TAB: u64 = 22;
 
-/// The Notes portal on the back panel of a tab control, not at the
-/// layout's top level. Bounds are relative to the object's container.
+/// Code on the first tab and the Notes portal on the second.
+/// Bounds are relative to the object's container.
 fn tab_the_portal(root: &mut OwnedNode) {
     let layout = uint_segment(PORTALS);
-    let store = om_layout::encode::without_objects(&portal_store(PORTAL_FLAGS), &[PORTAL])
-        .expect("the portal at the top level");
+    let store =
+        om_layout::encode::without_objects(&portal_store(PORTAL_FLAGS), &[PORTAL, TASK_CODE])
+            .expect("the portal and Code at the top level");
     let mut tab = Vec::new();
     uint(3, 18, &mut tab);
     uint(5, FIRST_TAB, &mut tab);
@@ -4168,7 +4169,8 @@ fn tab_the_portal(root: &mut OwnedNode) {
     };
     let objects = [
         control,
-        panel(FIRST_TAB, 0, &[]),
+        panel(FIRST_TAB, 0, &[TASK_CODE]),
+        field_object(TASK_CODE, OCCURRENCE, CODE, rect(1.0, 5.0, 21.0, 105.0)),
         panel(NOTES_TAB, 100, &[PORTAL]),
         portal_object(NOTES_OCCURRENCE, PORTAL_FLAGS, rect(1.0, 5.0, 71.0, 405.0)),
     ];
@@ -4187,7 +4189,8 @@ fn tab_the_portal(root: &mut OwnedNode) {
 
 /// Go to Object brings the tab panel holding its object to the front, and
 /// a tab panel it names, as FileMaker Pro 26 does for Meetings' Topics
-/// portal and Inventory's Units on Hand panel (#866).
+/// portal and Inventory's Units on Hand panel (#866). Go to Field
+/// reveals its editor both in a portal and on the layout itself.
 #[test]
 fn go_to_object_brings_its_tab_panel_to_the_front() {
     let hosted = host_with("tab-panels", |root| {
@@ -4198,6 +4201,8 @@ fn go_to_object_brings_its_tab_panel_to_the_front() {
         add_script(root, &fixture::script(65, "Front first", first));
         let body = vec![go_to_field(NOTES_OCCURRENCE, BODY)];
         add_script(root, &fixture::script(66, "Enter note", body));
+        let code = vec![go_to_field(OCCURRENCE, CODE)];
+        add_script(root, &fixture::script(67, "Enter code", code));
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
@@ -4216,6 +4221,17 @@ fn go_to_object_brings_its_tab_panel_to_the_front() {
     run_without_dialog(&mut app, "Enter note");
     common::wait_until(&mut app, "the first note's editor", |app| {
         app.query_all(body()).next().is_some_and(|n| n.is_focused())
+    });
+    run_without_dialog(&mut app, "Enter code");
+    common::wait_until(&mut app, "the Code editor on the first panel", |app| {
+        bodies(app) == 0
+            && app
+                .query_all(
+                    By::new()
+                        .role(egui::accesskit::Role::TextInput)
+                        .label("Code"),
+                )
+                .any(|n| n.is_focused())
     });
 }
 
