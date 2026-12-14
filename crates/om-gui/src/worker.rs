@@ -160,7 +160,7 @@ pub(crate) enum Request {
     },
     /// The file's calculation schema.
     CalcSchema,
-    /// Refresh the previously displayed calculations after a field exit
+    /// Refresh the portal line calculations after a field exit
     /// that ran no save script.
     PreviewLine(Box<crate::scripting::RelatedDraft>),
     /// Data calculations found missing, stopped when `cancel` is (#987).

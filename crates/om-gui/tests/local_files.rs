@@ -2815,9 +2815,23 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         });
         type_value(&mut app, "7");
         assert!(app.query_by_label(amount).is_some());
+        assert!(app.query_by_label("42").is_none());
         app.key_press(egui::Key::Tab);
         common::wait_for_label(&mut app, "42");
         assert!(common::unsaved(&app));
+        if units == "4" {
+            // Typing the stored quantity back undoes the previous field save.
+            app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+                .find(|n| n.accesskit_node().value().as_deref() == Some("7"))
+                .unwrap()
+                .focus();
+            app.run_steps(3);
+            type_value(&mut app, "4");
+            app.key_press(egui::Key::Tab);
+            common::wait_for_label(&mut app, "24");
+            assert!(app.query_by_label("42").is_none());
+            assert!(common::unsaved(&app));
+        }
         common::revert_record(&mut app);
         common::wait_for_label(&mut app, "24");
     }

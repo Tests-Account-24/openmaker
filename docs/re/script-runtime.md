@@ -2630,7 +2630,8 @@ Average readings fit the shared Sum described under
 [first amounts](#replacing-the-first-amount-before-commit).
 
 [U] An empty result, Count across a change from empty, Average
-alone during entry, typing back to the stored or assigned value, keyboard
+alone during entry, typing back to the stored or assigned value,
+leaving by click or during a pause without a save trigger, keyboard
 entry before the assignment, other formulas and types, edits to
 several lines, Last on a new row begun by Set Field or Insert Calculated
 Result, changing windows, layouts, modes or records between the read
