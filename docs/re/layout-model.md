@@ -3468,6 +3468,20 @@ field object in the tab order adds `07` (its position) and usually `0d`
 without formatting `ff` ("First Name", object 5 of Contacts layout 2),
 with `0d` = `00 00`.
 
+[O, FileMaker Pro 26.1.1 on macOS, two local copies,
+[#1697](https://github.com/OpenMaker-Dev/openmaker/issues/1697)]
+On an invoice layout, 41 field objects at positions 78 through 118
+had entries in `15` but no `07` attribute. Each entry had a two-byte
+serial key and ended in `00 00 00 01`. With the panels containing
+the intervening fields hidden, Tab from position 64 entered the date
+at 78, Tab again entered 79 and Shift-Tab returned to 78. In the
+second copy, Shift-Tab from 78 reached 64, then two Tabs reached
+78 and 79. No record changed.
+
+[I] The index can supply a field's tab position when its attribute
+is absent. [U] Which takes precedence when the two disagree, including
+an explicit zero in `07`, and how repetitions without `07` are ordered.
+
 The templates' edit boxes are `LayoutObject` fields 1, 2, 3, 4, 5, 8 in
 that order. The style is `ObjectStyle {localStyles: {self, normal:
 {613: 0}}, objectTypeId: 61}`, the rotation only; `fieldObj` is `flags,

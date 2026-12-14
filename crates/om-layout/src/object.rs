@@ -676,7 +676,8 @@ pub struct LayoutObject {
     /// `GetLayoutObjectAttribute ( ... ; "UUID" )` shows.
     pub uuid: Option<[u8; 16]>,
     /// Its place in the layout's tab order (`4/5/<layout>/5/<object>/07`, a
-    /// big-endian number, 1 first; 0 when it is not in the tab order). New
+    /// big-endian number, or the layout's `15` index for a field without
+    /// that attribute, 1 first; 0 when it is not in the tab order). New
     /// Record and Find mode put the focus in the first field of it
     /// (calc-functions.md 6.1, s33).
     pub tab_order: u32,

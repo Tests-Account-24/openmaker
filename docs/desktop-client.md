@@ -1549,7 +1549,16 @@ the current record's field objects and the active panels of tab controls
 in the layout's stored tab order, by place and then paint order. Fields
 include edit boxes, drop-down lists, pop-up menus, and checkbox and radio
 button sets. A field's pending draft stays open when Tab focuses a panel.
-In Find mode they move through the request's criteria and wrap, as
+
+If a field has no tab position attribute, OpenMaker reads the
+[layout's tab index](re/layout-model.md#105-a-layout-members-indexes-and-a-new-objects-records).
+This covers a single repetition. An explicit attribute, including zero,
+takes precedence. OpenMaker skips ambiguous index positions and positions
+already taken by an attribute. These conflict rules are inferred.
+An iconless calendar can keep the next Tab in its date field
+([#1701](https://github.com/OpenMaker-Dev/openmaker/issues/1701)).
+
+In Find mode Tab and Shift-Tab move through the request's criteria and wrap, as
 FileMaker Pro does on the Tasks starter (client-ui.md, "Tab in Browse");
 a criterion entered has its insertion point after its text. In Table view
 they move across the current record's cells in column order and wrap
