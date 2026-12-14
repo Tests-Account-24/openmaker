@@ -2448,6 +2448,8 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
            & Substitute ( List ( Notes::Extended ) ; Char ( 13 ) ; "/" ) & "|"
            & Count ( Notes::Extended ) & "|" & Sum ( Notes::Extended )"#,
     );
+    let mut insert_units = units.clone();
+    insert_units.set_calculation(0, Some(&fixture::calc("7")));
     let read_line = vec![
         enter_body.clone(),
         new_amount.clone(),
@@ -2458,6 +2460,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         enter_units,
         ScriptStep::new(62),
         new_amount.clone(),
+        enter_body.clone(),
+        new_amount.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "2"),
+        insert_units,
+        reading(r#""inserted " & Get ( LastError ) & "|" & Notes::Units & "|" & Notes::Extended"#),
         enter_body.clone(),
         new_amount,
         revert.clone(),
@@ -2917,7 +2924,13 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     common::wait_for_label(&mut app, "Script paused");
     type_value(&mut app, "3");
     common::click(&mut app, "Continue");
-    for expected in ["new 10|10|20/24/10|2|44", "new 15|15|20/24/15|2|44"] {
+    for expected in [
+        "new 10|10|20/24/10|2|44",
+        "new 15|15|20/24/15|2|44",
+        // A scripted insert changes the input now and the product on exit.
+        "inserted 0|7|10",
+        "new 35|35|20/24/35|2|44",
+    ] {
         common::wait_for_label(&mut app, expected);
         common::click(&mut app, "OK");
     }

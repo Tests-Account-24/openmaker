@@ -2650,7 +2650,7 @@ Revert kept the original records.
   with the default gave 1 while typing, then 1 followed by 3 inside
   the trigger and after Go to Field returned 20.
 
-[O] Nine local copies in FileMaker Pro 26.1.1 on macOS tested
+[O] Twelve local copies in FileMaker Pro 26.1.1 on macOS tested
 [replacing an input on a new line](https://github.com/OpenMaker-Dev/openmaker/issues/1618).
 The parent had one saved line of 33. Three pairs of copies tested
 both inputs of the product. In each pair, one copy started with
@@ -2664,8 +2664,13 @@ Set Field assigned 5 to the other input. The amount was then 15.
   direct input of 7, but the amount and Last stayed 10 and List
   still gave 33 followed by 10. Go to Field left the input and
   changed all three readings of the new amount to 35.
-- After the same Set Field steps, Insert Calculated Result with
-  Select on inserted 7. The readings matched typing 7.
+- After the same Set Field steps, [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1622)
+  with Select on targeted the assigned input from another column.
+  LastError was 0, the active row stayed 2 and RecordOpenState
+  stayed 2. The input immediately read 7. As with typing, the
+  amount and Last stayed 10 and List gave 33 followed by 10.
+  Go to Field moved to the other column and all three readings
+  of the new amount changed to 35.
 
 [O] Count stayed 1 and Sum stayed 33. Revert kept the original
 records in all six copies. A seventh copy repeated the keyboard
@@ -2688,9 +2693,15 @@ values held on field exit. Count and Sum stayed 1 and 33 when
 typing started the line, 2 and 38 when price started it. Revert
 kept the original records.
 
+[O] The last copy repeated the Insert Calculated Result trial
+on quantity and used Commit Records after leaving the field.
+Count became 2 and Sum became 68. The closed file kept the
+earlier records and added one linked line with quantity 7,
+price 5 and amount 35.
+
 [U] On new lines, other assignment orders, typing again after a
-refusal, changing inputs inside the trigger and totals with no
-saved lines.
+refusal, a trigger refusing the move into the insert target,
+changing inputs inside the trigger and totals with no saved lines.
 
 [O] Two scripts on a local copy in FileMaker Pro 26.1.1 on macOS
 read [Last of the calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1588).

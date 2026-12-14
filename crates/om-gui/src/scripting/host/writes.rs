@@ -100,8 +100,8 @@ impl WorkerHost<'_> {
     }
 
     /// A field entered by Insert Calculated Result is saved on exit.
-    /// Reuse a saved row's draft when a prior assignment already made one.
-    /// Only the entered cell takes part in OnObjectSave as typed input.
+    /// Reuse an existing draft so the row keeps its identity and any
+    /// other assignments through field exit and commit.
     pub(super) fn insert_portal_value(
         &mut self,
         field: FieldRef,
@@ -133,8 +133,7 @@ impl WorkerHost<'_> {
                     .ok_or(HostError::Unsupported)?;
                 Some((field.field, self.text(&stored)))
             }
-            Target::Create => None,
-            Target::Draft(_) => return Err(HostError::Unsupported),
+            Target::Create | Target::Draft(_) => None,
         };
         self.write_field_to(field, value, Assignment::Other, Some(target))?;
         let state = &mut self.s.file.window.state;
@@ -145,6 +144,11 @@ impl WorkerHost<'_> {
             .ok_or(HostError::Unsupported)?;
         draft.inserted_original = original;
         draft.typed.insert(field.field);
+        if matches!(target, Target::Draft(_)) {
+            // Like typing over an assignment, keep the assigned value in
+            // the calculation until this entry reaches field save (13.24).
+            draft.first_totals.remove(&field.field);
+        }
         if matches!(target, Target::Create) {
             row.identity = Some(crate::scripting::PortalIdentity::New(draft.key));
         }
