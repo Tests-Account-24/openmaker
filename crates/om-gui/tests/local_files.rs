@@ -13,7 +13,7 @@ mod fixture;
 use std::path::{Path, PathBuf};
 
 use common::App;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;
 use om_data::{DataError, DataProvider};
 use om_gui::licensing::{LicenseKey, LicenseStore};
@@ -2412,6 +2412,15 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         five,
         report.clone(),
     ];
+    let mut enter = ScriptStep::new(17);
+    enter.set_field_spec(0, amount.field_spec());
+    enter.flags |= flag::SELECT_ALL;
+    let retype = vec![
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "6"),
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "4"),
+        enter,
+    ];
     let edit_saved = vec![
         second.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
@@ -2493,6 +2502,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::script(2, "Report on save", vec![report]),
         fixture::script(3, "Edit saved amount", edit_saved),
         fixture::script(4, "Edit both inputs", edit_both),
+        fixture::script(5, "Enter assigned amount", retype),
     ]);
     fixture::add_field(
         &mut root,
@@ -2672,6 +2682,20 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         common::click(&mut app, "OK");
     }
     save(&mut app, "0|2|29|20/5|5|15|20/15|47|15", "5", "3", "15");
+
+    // Typing the stored 5 over the assigned 6 is still a change.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Enter assigned amount");
+    common::wait_until(&mut app, "the assigned amount in its editor", |app| {
+        !app.state().script_running()
+            && app
+                .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+                .any(|n| n.accesskit_node().value().as_deref() == Some("6"))
+    });
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    app.event(egui::Event::Text("5".into()));
+    app.run_steps(3);
+    save(&mut app, "0|2|25|20/5|5|20|20/20|40|20", "5", "4", "20");
 }
 
 fn local_first_related(probe: RelatedProbe) {

@@ -233,10 +233,9 @@ pub(crate) struct DocumentState {
     /// occurrence, `(id, table, cells)`. Calculations see them, and begun
     /// records show as rows.
     pub related_drafts: RelatedDrafts,
-    /// The current record's later repetitions a script set and no commit
-    /// has kept: its base table, id and those cells (`related_drafts` shows
-    /// them too, under the user's typing). Their editors open with them.
-    pub scripted: Option<(u64, u64, crate::scripting::Cells)>,
+    /// Editor baselines for later repetitions of the current record
+    /// and Numbers assigned on saved lines, underneath any typing.
+    pub scripted: RelatedDrafts,
     pub begun_rows: BegunRows,
     /// The field of the current record that has the focus, as of the last
     /// frame, and what this frame saw (object triggers).
@@ -1969,14 +1968,15 @@ impl DocumentState {
         }
     }
 
-    /// What a script left uncommitted in `field`, a later repetition of
-    /// the current record (`scripted`): "" for one it cleared.
+    /// What a script left in this editor, including "" for a clear.
     fn scripted_value(&self, field: &RelatedField) -> Option<String> {
-        let (table, record, cells) = self.scripted.as_ref()?;
-        if field.table != *table || field.row != RelatedRow::Record(*record) {
+        let RelatedRow::Record(record) = field.row else {
             return None;
-        }
-        cells
+        };
+        self.scripted
+            .iter()
+            .find(|(t, r, _)| (*t, *r) == (field.table, record))?
+            .2
             .get(&field.field)
             .map(|value| value.clone().unwrap_or_default())
     }
@@ -6904,7 +6904,7 @@ fn related_field(
     let open = list.is_some() && drop_down::is_open(ui, id);
     // Entered: the list's items are read now.
     let refusal = list.and_then(|list| related_refusal(state, list.set, target, true));
-    // A later repetition a script set opens with the script's value.
+    // Open with the assignment the user saw before entering the field.
     let scripted = state.scripted_value(&field);
     let edit = state.related.entry(field).or_insert_with(|| {
         RelatedBuffer::new(target.occurrence, target.version, &target.stored, scripted)

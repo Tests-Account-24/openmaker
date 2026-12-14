@@ -2485,13 +2485,25 @@ After moving to another column, both the calculation and Sum gave
 82.5. The closed file held 82.5 on the line and its parent, with
 17 paid and 65.5 due.
 
+[O] On two fresh copies, Set Field assigned quantity 2 and price
+41.25 before Go to Field selected the quantity. The editor held 2.
+After [typing 3 over the assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1582),
+a second script read 3 directly and 82.5 for the calculated amount.
+The direct calculation, List, Last and GetNthRecord at 1 gave 123.75
+in OnObjectSave and the next column. Sum, Average, Min and Max first
+read during typing kept 82.5 at both points. RecordOpenState was 2
+at all three points. Commit stored 3, 41.25 and 123.75 on one copy.
+Revert restored 1, 33 and 33 on the other. The four totals then
+matched the stored amount and RecordOpenState was 0.
+
 [I] An entered input changes the stored calculation for readers
 at field save. A numeric aggregate can retain its earlier reading
 until commit. The Sum and Average readings fit the shared Sum
 described under [first amounts](#replacing-the-first-amount-before-commit).
 
 [U] An empty result, Count across a change from empty, Average
-alone first, typing, other formulas and types, several lines, other
+alone first, typing again after a field save and another assignment,
+other formulas and types, several lines, other
 edit sequences, a refused field save, hosted files and mobile.
 
 #### A related item beyond the portal row

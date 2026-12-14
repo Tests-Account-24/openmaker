@@ -1475,12 +1475,17 @@ The account must be able to read the result and its inputs, all
 single-repetition Numbers on that line. Inputs can include a data
 field with a calculated default, as in the quantity trial. While
 editing a second input, the preview keeps earlier assignments and
-values saved on field exit. When [typing over the same input](https://github.com/OpenMaker-Dev/openmaker/issues/1582)
-after Set Field, the preview can use an older saved value until
-field exit. If the provider cannot preview the calculation, scripts
-keep reading the stored result.
-Other formulas and auto-entry rules, keyboard entry, several lines
-and refused saves are inferred.
+values saved on field exit. If the provider cannot preview the
+calculation, scripts keep reading the stored result.
+
+For a Number eligible for the saved-row insert above, the editor
+opens with the value assigned by Set Field. When
+[typing over that assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1582),
+the field reads the typed value and RecordOpenState is 2. The
+calculation uses the assignment until OnObjectSave. Typing the
+original stored value still replaces the assignment. Revert discards
+both changes. Other formulas and auto-entry rules, typing again
+after a field save, several lines and refused saves are inferred.
 
 ## Portal focus between desktop scripts
 
