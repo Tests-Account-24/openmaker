@@ -3175,17 +3175,20 @@ changes nothing the store holds.
   D the draft wrote, and notes each child it reaches whose stamp is the
   view's (by number and hash): a subtree V and D share. It then reads the
   leaves of each version outside the shared subtrees, in key order, and
-  merges their items by the rule above. An item of a shared subtree is in
-  both versions, alike, and can be no edit: a node that differs, or that
-  one version lacks, is in a leaf the draft wrote or in one of V's that D
-  no longer reaches. Where the rule puts a node again, the walk reads the
+  merges their items by the rule above, comparing two items of the same
+  key where their pages hold them and reading a node whole only where the
+  bytes differ or spill (a path is decoded only for an edit). An item of a
+  shared subtree is in both versions, alike, and can be no edit: a node
+  that differs, or that one version lacks, is in a leaf the draft wrote or
+  in one of V's that D no longer reaches. Where the rule puts a node again, the walk reads the
   whole of that node's subtree in D, shared pages included, as the rule
   needs it; whether V's node had children it asks of V by one seek. The
   walk reads the pages the draft wrote, the pages of V they replaced, and
   the leaves of both, so its cost is what the operation changed (each
-  changed leaf and the index pages above it), not the file, with no bound
-  of its own and nothing kept between batches. `Net::walked` counts the
-  items it read.
+  changed leaf, its items compared, and the index pages above it), not
+  the file, with no bound of its own and nothing kept between batches. A
+  delete of a large subtree reads the leaves of V it removes. `Net::walked`
+  counts the items it compared.
 - **Bounds** (`draft::Bounds`). One entry holds at most `MAX_EDITS` edits
   and a payload of at most the log's largest (`log::Config::max_payload`,
   16 MiB by default, `MAX_PAYLOAD` at most), of which a change of edits
