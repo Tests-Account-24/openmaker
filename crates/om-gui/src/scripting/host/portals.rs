@@ -2086,27 +2086,41 @@ impl WorkerHost<'_> {
     /// Paint the same pending values as a direct script read, without
     /// taking a first aggregate reading or running rules on the UI thread.
     pub(crate) fn preview_portal_lines(&self, update: &mut crate::scripting::WindowUpdate) {
-        let file = &self.s.file;
         let state = &mut update.state;
-        let drafts = &mut state.uncommitted.related;
+        self.preview_lines(state.layout, state.record, &mut state.uncommitted.related);
+    }
+
+    pub(crate) fn refresh_line_display(&self, draft: &mut RelatedDraft) -> bool {
+        let state = &self.s.file.window.state;
+        state.uncommitted.related.iter().any(|d| d.key == draft.key)
+            && self.preview_lines(state.layout, state.record, std::slice::from_mut(draft))
+    }
+
+    /// A newly saved input can affect a different calculation than the
+    /// script's assignment. Check every displayed result on both paths.
+    fn preview_lines(
+        &self,
+        layout: Option<u32>,
+        record: Option<i64>,
+        drafts: &mut [RelatedDraft],
+    ) -> bool {
+        let file = &self.s.file;
         if file.context.local.is_none()
             || self.elevated
-            || !drafts
-                .iter()
-                .any(|d| !d.deleted && !d.assigned_inputs.is_empty())
+            || !drafts.iter().any(RelatedDraft::can_preview_line)
         {
-            return;
+            return false;
         }
         let (Some(parent), Some(record), Some(layout), Some(schema)) = (
             file.occurrence,
-            state.record.and_then(|id| u64::try_from(id).ok()),
-            state.layout,
+            record.and_then(|id| u64::try_from(id).ok()),
+            layout,
             self.schema(),
         ) else {
-            return;
+            return false;
         };
         let Some(Some(render)) = file.rendered.get(&layout) else {
-            return;
+            return false;
         };
 
         let mut fields = BTreeMap::<u64, BTreeSet<u64>>::new();
@@ -2127,10 +2141,8 @@ impl WorkerHost<'_> {
                 fields.entry(related).or_default().insert(field);
             }
         }
-        for draft in drafts {
-            if draft.deleted || draft.assigned_inputs.is_empty() {
-                continue;
-            }
+        for draft in drafts.iter_mut().filter(|d| d.can_preview_line()) {
+            draft.line_display.clear();
             let Some(shown) = fields.get(&draft.occurrence) else {
                 continue;
             };
@@ -2140,27 +2152,7 @@ impl WorkerHost<'_> {
                 }
             }
         }
-    }
-
-    /// Only revisit the fields previously previewed for this draft.
-    /// Recheck the relationship and account as for a direct read.
-    pub(crate) fn refresh_line_display(&self, draft: &mut RelatedDraft) {
-        let state = &self.s.file.window.state;
-        let fields = std::mem::take(&mut draft.line_display);
-        let (Some(parent), Some(record)) = (
-            self.s.file.occurrence,
-            state.record.and_then(|id| u64::try_from(id).ok()),
-        ) else {
-            return;
-        };
-        if !state.uncommitted.related.iter().any(|d| d.key == draft.key) {
-            return;
-        }
-        for field in fields.into_keys() {
-            if let Some(text) = self.line_result(parent, record, draft, field) {
-                draft.line_display.insert(field, text);
-            }
-        }
+        true
     }
 
     /// A total can be read in a different script before there is any

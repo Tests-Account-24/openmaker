@@ -8110,8 +8110,7 @@ impl OpenMakerApp {
                 if let (Some(preview), Some((_, _, open))) = (preview, &mut self.w.uncommitted) {
                     if let Some(draft) = open.related.iter_mut().find(|d| {
                         d.key == preview.key
-                            && !d.deleted
-                            && !d.line_display.is_empty()
+                            && d.can_preview_line()
                             && d.saved == preview.saved
                             && d.assigned_inputs == preview.assigned_inputs
                     }) {

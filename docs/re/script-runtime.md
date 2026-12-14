@@ -2571,8 +2571,15 @@ Last had given 123.75 in OnObjectSave on row 1.
 fields, the same assignments and typing 3 still showed cost 46 and
 price 82.50. [Tab without a save trigger](https://github.com/OpenMaker-Dev/openmaker/issues/1591)
 moved to the blank second row and changed the display to 69 and
-123.75 before any further script ran. RecordOpenState was 2.
-Revert restored quantity 1, unit price 33, cost 23 and price 33.
+123.75 before any further script ran. The next script read
+RecordOpenState 2. Revert restored quantity 1, unit price 33,
+cost 23 and price 33.
+
+[O] On another copy without those triggers, the script set only
+the unit price to 41.25. While typing 3 over the stored quantity
+of 1, cost and price stayed at 23 and 41.25. Tab changed both
+amounts to 69 and 123.75. The next script read RecordOpenState 2,
+then reverted the edit. All four stored values were restored.
 
 [O] Two scripts on a local copy in FileMaker Pro 26.1.1 on macOS
 read [Last of the calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1588).
