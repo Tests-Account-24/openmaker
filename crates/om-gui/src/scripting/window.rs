@@ -78,6 +78,9 @@ pub(crate) struct RelatedDraft {
     /// A saved field first edited by Insert Calculated Result, and the
     /// original text its editor needs if the script leaves the edit open.
     pub inserted_original: Option<(u64, String)>,
+    /// A saved line's Set Field values underneath keyboard edits. The
+    /// editor compares against these, while the commit takes `cells`.
+    pub assigned_numbers: Cells,
     /// For a record to create: the id the window's record session holds
     /// it under after a commit that wrote it was refused before any record
     /// data (`DataProvider::related_record_reserved`, #1095). The next
@@ -735,6 +738,7 @@ impl Window {
         for draft in related.iter_mut().filter(|d| own(d)) {
             draft.cells.remove(&cell);
             draft.typed.remove(&cell);
+            draft.assigned_numbers.remove(&cell);
             draft.saved.remove(&cell);
         }
         related.retain(|d| !own(d) || !d.cells.is_empty());

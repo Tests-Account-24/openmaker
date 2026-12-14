@@ -1430,11 +1430,19 @@ the edited value immediately.
 The parent's RecordOpenState becomes 2 and returns to 0 on commit or
 revert. OnObjectSave sees the inserted amount directly. For a plain
 Number it sees the saved amount in Sum. OpenMaker requires the account
-to be able to edit every child record and the target field. It refuses
-an empty result, an existing draft for that record or a row whose
-position no longer matches its identity (3). If the script ends in
-the field, the editor keeps the changed amount for the user to save
-or revert. After a
+to be able to edit every child record and the target field.
+
+On the same saved row, [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1581)
+can follow a Set Field assignment to one other Number. That field
+must be editable, non-global and reached through the same occurrence.
+It must have one repetition, no validation and either no auto-entry
+or the default above.
+Both edits commit or revert together. OpenMaker refuses other
+existing drafts, a changed match key, an empty result or a row
+whose position no longer matches its identity (3).
+
+If the script ends in the field, the editor keeps the changed amount
+for the user to save or revert. After a
 [custom dialog](https://github.com/OpenMaker-Dev/openmaker/issues/1556)
 the visible edit box takes focus once the dialog releases the keyboard.
 Saving by hand then runs OnObjectSave. The restrictions, focus after
@@ -1442,7 +1450,7 @@ a dialog and saving by hand are inferred.
 
 The child key must be untouched. With [Number keys or child creation off](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
 totals can still include the edit. Exact trigger timing with keyboard
-input, multiple edits in one commit and unindexed amounts are inferred.
+input, other combinations of edits and unindexed amounts are inferred.
 StDev, StDevP, Variance, VarianceP and a Sum with a second argument
 still see the edit. [Last](#last-in-a-desktop-portal) reads the selected
 row's value, even when the edit cleared it.
@@ -1467,11 +1475,31 @@ The account must be able to read the result and its inputs, all
 single-repetition Numbers on that line. Inputs can include a data
 field with a calculated default, as in the quantity trial. While
 editing a second input, the preview keeps earlier assignments and
-values saved on field exit. [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1581)
-still refuses an existing draft on that row. If the provider cannot
-preview the calculation, scripts keep reading the stored result.
-Other formulas and auto-entry rules, keyboard entry, several lines
-and refused saves are inferred.
+values saved on field exit. If the provider cannot preview the
+calculation, scripts keep reading the stored result.
+
+For a Number that meets the field and relationship conditions of
+the saved-row insert above, the editor opens with the value assigned
+by Set Field if the account can modify the field. When
+[typing over that assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1582),
+the field reads the typed value and RecordOpenState is 2. The
+calculation uses the assignment until OnObjectSave, even if an
+earlier field save had a different value. Revert discards both
+changes. Typing the original stored value still replaces the
+assignment. Typing back to the assignment keeps that value for
+commit and can return RecordOpenState to 0. Both cases, other
+formulas and auto-entry rules, several lines and refused saves
+are inferred.
+
+For [other assignments](https://github.com/OpenMaker-Dev/openmaker/issues/1586),
+including Text and Set Field by Name, the editor can open with the
+stored text. Retyping that text can leave the script's value in
+the record. A calculation can still use an earlier field save
+during entry for Number inputs outside these conditions.
+
+The portal can still [display the old calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1585)
+until commit. [RecordOpenState after typing without a prior assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1559)
+can differ between layout and script calculations.
 
 ## Portal focus between desktop scripts
 

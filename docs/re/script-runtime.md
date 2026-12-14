@@ -2419,15 +2419,18 @@ or relationship settings explain the different Sum reading.
 [U] Other defaults, inserting into a creation row with this default,
 empty results, inserting the stored value again, typing after
 insertion, timed pauses, ending the script in the field, a dialog
-before returning to Browse, an existing draft on the row, exact
-trigger reads during typing, other aggregates, unindexed fields,
-multiple edits in one commit, [other keys and creation settings](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
+before returning to Browse, exact trigger reads during typing,
+other aggregates, unindexed fields, drafts and edit sequences beyond
+the [two-input trial](#a-stored-calculation-on-a-saved-portal-row),
+[other keys and creation settings](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
 changed keys, sorted relationships, transactions, hosted and mobile use.
 
 #### A stored calculation on a saved portal row
 
 [O] FileMaker Pro 26.1.1 on macOS, one saved line of quantity 1 at
-unit price 33. Its [stored Number calculation](https://github.com/OpenMaker-Dev/openmaker/issues/1577)
+unit price 33. Quantity had a nonreplacing default
+`If ( IsEmpty ( Quantity ) ; 1 )` (options `0x80000008`, no validation).
+Its [stored Number calculation](https://github.com/OpenMaker-Dev/openmaker/issues/1577)
 multiplied quantity by price. On separate local copies, Insert Calculated
 Result with Select on changed quantity to 2 or price to 41.25. A direct
 read of the input gave the new value immediately. For the calculated
@@ -2461,7 +2464,8 @@ parents held 66 and 41.25. In a separate trial Set Field changed
 the price to 41.25. The calculation and all four totals gave 41.25
 immediately. Moving to another column did not run OnObjectSave.
 
-[O] On another copy Set Field changed quantity to 2. The direct
+[O] In a [two-input trial](https://github.com/OpenMaker-Dev/openmaker/issues/1581)
+on another copy, Set Field changed quantity to 2. The direct
 calculated amount was 66. Without committing, Insert Calculated
 Result with Select on changed price to 41.25 on the same line,
 with LastError 0. During entry the price read 41.25 and the
@@ -2469,6 +2473,41 @@ calculation still read 66. In OnObjectSave and the next column,
 the direct calculation, List, Last and GetNthRecord at 1 gave 82.5.
 Sum, Average, Min and Max first read during entry kept 66 until
 commit. They then gave 82.5, also stored in the closed file.
+Repeating the steps on a fresh copy with Revert Record instead of
+Commit Records gave the same readings through the next column.
+After Revert the price and all four totals were 33, the active row
+and RecordOpenState were 0, and the closed file still held quantity 1,
+price 33 and calculated amount 33.
+
+[O] With the original field save script and no early Sum, the
+calculated amount read 66 after Set Field and during price entry.
+After moving to another column, both the calculation and Sum gave
+82.5. The closed file held 82.5 on the line and its parent, with
+17 paid and 65.5 due.
+
+[O] On two fresh copies, Set Field assigned quantity 2 and price
+41.25 before Go to Field selected the quantity. The editor held 2.
+After [typing 3 over the assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1582),
+a second script read 3 directly and 82.5 for the calculated amount.
+The direct calculation, List, Last and GetNthRecord at 1 gave 123.75
+in OnObjectSave and the next column. Sum, Average, Min and Max first
+read during typing kept 82.5 at both points. RecordOpenState was 2
+at all three points. Commit stored 3, 41.25 and 123.75 on one copy.
+Revert restored 1, 33 and 33 on the other. The four totals then
+matched the stored amount and RecordOpenState was 0.
+
+[O] On a third copy, Insert Calculated Result first entered quantity
+5 at the original price 33. Moving to another column ran OnObjectSave
+and read 165 in Sum, Average, Min and Max. Without committing, the
+same assignments to 2 and 41.25 and keyboard change to 3 gave 82.5
+during entry and 123.75 in OnObjectSave for the direct calculation.
+The four totals kept 165 until commit, then gave 123.75.
+
+[O] On a fourth copy with no initial 5 or early Sum, the original
+field save script copied Sum to the parent. After the same assignments
+to 2 and 41.25 and typing 3 over 2, the direct calculation read 82.5
+during entry. Both the line and the parent stored 123.75, with 17
+paid and 106.75 due.
 
 [I] An entered input changes the stored calculation for readers
 at field save. A numeric aggregate can retain its earlier reading
@@ -2476,8 +2515,10 @@ until commit. The Sum and Average readings fit the shared Sum
 described under [first amounts](#replacing-the-first-amount-before-commit).
 
 [U] An empty result, Count across a change from empty, Average
-alone first, typing, other formulas and types, several lines, other
-edit sequences, a refused field save, hosted files and mobile.
+alone first, typing back to the stored or assigned value, keyboard
+entry before the assignment, other formulas and types, several
+lines, other edit sequences, a refused field save, hosted files
+and mobile.
 
 #### A related item beyond the portal row
 

@@ -133,6 +133,14 @@ pub(super) enum Target {
     Create,
 }
 
+/// The field object and the draft that will hold the inserted cell.
+/// Resolve them together so a reused draft keeps its accepted version.
+pub(super) struct InsertEditor {
+    pub object: u64,
+    pub target: Target,
+    pub index: usize,
+}
+
 struct CreationMatch {
     cells: Cells,
     parent: Option<(u64, u64)>,
@@ -241,7 +249,7 @@ impl WorkerHost<'_> {
 
     /// Resolve the selected row and its Number editor together
     /// (Insert Calculated Result, script-runtime.md 13.24).
-    pub(super) fn insert_editor(&mut self, field: FieldRef) -> Option<(u64, Target)> {
+    pub(super) fn insert_editor(&mut self, field: FieldRef) -> Option<InsertEditor> {
         let file = &self.s.file;
         let state = &file.window.state;
         let layout = state.layout?;
@@ -269,6 +277,8 @@ impl WorkerHost<'_> {
         if !access.modifies_field_id(key.table, field.field) {
             return None;
         }
+        let drafts = &state.uncommitted.related;
+        let mut index = drafts.len();
         let target = match identity {
             Row::Creation
                 if access.can_create_in_table(key.table)
@@ -276,16 +286,41 @@ impl WorkerHost<'_> {
             {
                 Target::Create
             }
-            // An existing draft could hold unsaved typing or a different
-            // match key. Only enter a saved row on its first edit.
-            Row::Record(id)
-                if access.edits_every_record_id(key.table)
-                    && !state
-                        .uncommitted
-                        .related
-                        .iter()
-                        .any(|d| d.table == key.table && d.record == Some(id)) =>
-            {
+            // A prior Set Field can supply a different Number on the
+            // same line. Preserve its draft, key and accepted version.
+            Row::Record(id) if access.edits_every_record_id(key.table) => {
+                if let Some((i, draft)) = drafts
+                    .iter()
+                    .enumerate()
+                    .find(|(_, d)| d.table == key.table && d.record == Some(id))
+                {
+                    index = i;
+                    if draft.deleted
+                        || draft.occurrence != field.occurrence
+                        || !key.matches(draft)
+                        || !draft.typed.is_empty()
+                        || !draft.saved.is_empty()
+                        || draft.inserted_original.is_some()
+                        || draft.related_self.is_some()
+                        || draft.cells.len() != 1
+                        || draft.cells.contains_key(&field.field)
+                    {
+                        return None;
+                    }
+                    let prior = *draft.cells.keys().next()?;
+                    let input = self.schema()?.field(field.occurrence, prior)?;
+                    if input.class != FieldClass::Data
+                        || input.global
+                        || input.repetitions != 1
+                        || input.value_type != om_data::calc::ValueType::Number
+                        || input.validation_options != 0
+                        || (input.auto_enter.is_some()
+                            && !om_data::rules::named_number_default(input))
+                        || !access.modifies_field_id(key.table, prior)
+                    {
+                        return None;
+                    }
+                }
                 Target::Record(id)
             }
             _ => return None,
@@ -312,7 +347,11 @@ impl WorkerHost<'_> {
                 })
         });
         let object = matching.next()?;
-        matching.next().is_none().then_some((object, target))
+        matching.next().is_none().then_some(InsertEditor {
+            object,
+            target,
+            index,
+        })
     }
 
     /// The field objects inside `portal`, top to bottom and left to right:
@@ -1311,6 +1350,7 @@ impl WorkerHost<'_> {
                 related.push(RelatedDraft {
                     first_totals: Default::default(),
                     inserted_original: None,
+                    assigned_numbers: Default::default(),
                     key: crate::scripting::DraftKey::fresh(),
                     reserved: None,
                     matched_cells: Default::default(),
@@ -1479,6 +1519,10 @@ impl WorkerHost<'_> {
                 } else {
                     None
                 };
+                let assigned = (direct_set_field
+                    && related_self.is_none()
+                    && self.line_input(occurrence, cell))
+                .then(|| value.clone());
                 let related = &mut self.s.file.window.state.uncommitted.related;
                 match related
                     .iter_mut()
@@ -1494,12 +1538,19 @@ impl WorkerHost<'_> {
                         {
                             draft.related_self = related_self;
                         }
-                        // The script's value replaces what the user typed.
+                        // A new assignment supersedes an earlier field save.
                         draft.typed.remove(&cell);
+                        if let Some(baseline) = assigned {
+                            draft.saved.remove(&cell);
+                            draft.assigned_numbers.insert(cell, baseline);
+                        } else {
+                            draft.assigned_numbers.remove(&cell);
+                        }
                     }
                     None => related.push(RelatedDraft {
                         first_totals: Default::default(),
                         inserted_original: None,
+                        assigned_numbers: assigned.into_iter().map(|v| (cell, v)).collect(),
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
                         matched_cells: Default::default(),
@@ -1542,6 +1593,7 @@ impl WorkerHost<'_> {
                     .push(RelatedDraft {
                         first_totals: Default::default(),
                         inserted_original: None,
+                        assigned_numbers: Default::default(),
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
                         matched_cells: Default::default(),
@@ -2008,10 +2060,29 @@ impl WorkerHost<'_> {
         })
     }
 
-    /// A stored Number computed from inputs on a saved line. While an
-    /// input is still being entered, the line gives its previous result.
-    /// OnObjectSave is the first reader to see the record preview
-    /// (script-runtime.md 13.24). Set Field needs no field save.
+    /// Use the saved-line insert's Number and relationship checks for
+    /// the editor baseline after Set Field (script-runtime.md 13.24).
+    fn line_input(&self, related: u64, cell: u64) -> bool {
+        let file = &self.s.file;
+        let (Some(parent), Some(record)) = (file.occurrence, file.window.state.record) else {
+            return false;
+        };
+        let Ok(record) = u64::try_from(record) else {
+            return false;
+        };
+        let Some(key) =
+            self.aggregate_key(parent, record, related, cell, DraftUse::InsertOnSavedRow)
+        else {
+            return false;
+        };
+        self.schema()
+            .and_then(|s| s.authenticated_account.set_access.as_ref())
+            .is_some_and(|a| a.modifies_field_id(key.table, cell))
+    }
+
+    /// A stored Number on a saved line keeps earlier assignments and
+    /// saved inputs while another input is being entered. OnObjectSave
+    /// sees that input too (script-runtime.md 13.24).
     pub(super) fn line_calculation(
         &self,
         context: &Context,
@@ -2075,7 +2146,11 @@ impl WorkerHost<'_> {
             // Hide only the entry in progress. Other inputs may already
             // have been saved on field exit or assigned by Set Field.
             if !saving_row && draft.typed.contains(&input.id) {
-                if let Some(saved) = draft.saved.get(&input.id) {
+                if let Some(saved) = draft
+                    .saved
+                    .get(&input.id)
+                    .or_else(|| draft.assigned_numbers.get(&input.id))
+                {
                     cells.insert(input.id, saved.clone());
                 } else {
                     cells.remove(&input.id);
