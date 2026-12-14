@@ -3156,19 +3156,22 @@ changes nothing the store holds.
   The record keeps at most 4,096 ranges: past that, the two nearest
   neighbours are joined into one range over the gap between them, which
   can only add keys that are the same in both, so the edits are the same.
-  A restored mark brings back its record.
+  A restore keeps the record: it only grows, and a range touched only by
+  writes the restore took back holds the same keys in both versions
+  again.
 - **Bounds** (`draft::Bounds`). One entry holds at most `MAX_EDITS` edits
   and a payload of at most the log's largest (`log::Config::max_payload`,
   16 MiB by default, `MAX_PAYLOAD` at most), of which a change of edits
   alone takes 26 bytes and each edit `entry::edit_size` (its tag and
   path, and for a put that is not a list, its value). `edits(bounds)`
-  refuses past either, typed (`TooLarge`: the edits, the bytes and the
-  bound passed), and past a number of pages to reserve when one is given
-  (the pages `pagefile::entry_bound` counts for the edits at the tree's
-  height). What a caller knows before the work: each path whose node the
-  operation will make differ from V's is one edit at least, of
-  `edit_size` bytes at least, so a caller that knows how many nodes it
-  will change (op73: the records of the table) can refuse before it
+  refuses past either as its walk passes them, typed (`TooLarge`: the
+  edits or bytes found so far and the bound), and past a number of pages
+  to reserve when one is given (the pages `pagefile::entry_bound` counts
+  for the edits at the tree's height). What a caller knows before the
+  work: each path whose node the operation will make differ from V's is
+  one edit at least, of `edit_size` bytes at least, so a caller that knows
+  how many nodes it will change (op73: the records of the table) asks
+  `Bounds::check` of that lower bound and can be refused before it
   begins. The bound on pages is no bound of the store's own, which
   admits an entry past its budget of pages waiting for a checkpoint; it
   is the caller's to set.

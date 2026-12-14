@@ -367,6 +367,28 @@ pub struct Bounds {
 }
 
 impl Bounds {
+    /// Whether `edits` edits of `bytes` bytes together (a change's payload,
+    /// [`CHANGE_OVERHEAD`] included) fit: what the walk asks as it goes, and
+    /// what a caller asks before the work of a lower bound it knows. Each
+    /// path whose node an operation will make differ from the view's is one
+    /// edit at least, of [`edit_size`] bytes at least, so op73, which knows
+    /// how many records it will change, can be refused before it begins.
+    pub fn check(&self, edits: usize, bytes: usize) -> Result<(), TooLarge> {
+        if edits > self.edits {
+            return Err(TooLarge::Edits {
+                at_least: edits,
+                bound: self.edits,
+            });
+        }
+        if bytes > self.bytes {
+            return Err(TooLarge::Bytes {
+                at_least: bytes,
+                bound: self.bytes,
+            });
+        }
+        Ok(())
+    }
+
     /// One entry of a log set up as `config`.
     pub fn of(config: log::Config) -> Bounds {
         Bounds {
@@ -719,18 +741,9 @@ impl<B: PageStore + ?Sized + 'static> Draft<B> {
                 let size = edit_size(&edit);
                 out.bytes = out.bytes.saturating_add(size);
                 out.edits.push(edit);
-                if out.edits.len() > bounds.edits {
-                    return Err(DraftError::TooLarge(TooLarge::Edits {
-                        at_least: out.edits.len(),
-                        bound: bounds.edits,
-                    }));
-                }
-                if out.bytes > bounds.bytes {
-                    return Err(DraftError::TooLarge(TooLarge::Bytes {
-                        at_least: out.bytes,
-                        bound: bounds.bytes,
-                    }));
-                }
+                bounds
+                    .check(out.edits.len(), out.bytes)
+                    .map_err(DraftError::TooLarge)?;
             }
         }
     }

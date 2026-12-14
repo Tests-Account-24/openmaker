@@ -164,7 +164,7 @@ fn caught(check: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
 /// work make of the same batches with the same entries (the same root hash,
 /// so the same pages), and as the model: every node, backward, by path,
 /// children, subtrees, and `changed_since` true wherever the model changed.
-fn check_reads(seed: u64, plant: Option<Plant>) -> Result<(), String> {
+fn check_reads(seed: u64, plant: Option<Plant>, batches: u64) -> Result<(), String> {
     let (store, root, mut model, mut gen, last) = base(seed);
     let (twin, twin_root, _, _, _) = base(seed);
     if twin_root != root {
@@ -174,7 +174,7 @@ fn check_reads(seed: u64, plant: Option<Plant>) -> Result<(), String> {
     draft.plant(plant);
     let mut reference = twin_root;
     let mut entry = last;
-    for _ in 0..batches() {
+    for _ in 0..batches {
         let batch = gen.entry(&model);
         entry += 1;
         draft.apply(&batch).map_err(fail)?;
@@ -251,7 +251,7 @@ fn check_reads(seed: u64, plant: Option<Plant>) -> Result<(), String> {
 /// applied in one unit of work to the view's version they make the draft's
 /// node for node; and a second draft that reaches the same version another
 /// way (everything deleted, then every node put) gives the same edits.
-fn check_edits(seed: u64, plant: Option<Plant>) -> Result<(), String> {
+fn check_edits(seed: u64, plant: Option<Plant>, batches: u64) -> Result<(), String> {
     let (store, root, mut model, mut gen, last) = base(seed);
     let (twin, twin_root, _, _, _) = base(seed);
     let v = listing(&Tree::open(&*store, root).map_err(fail)?)?;
@@ -260,14 +260,14 @@ fn check_edits(seed: u64, plant: Option<Plant>) -> Result<(), String> {
     draft.plant(plant);
     let mut entry = last;
     let mut probe = 1_000_000;
-    for b in 0..batches() {
+    for b in 0..batches {
         let batch = gen.entry(&model);
         entry += 1;
         draft.apply(&batch).map_err(fail)?;
         for edit in &batch {
             model.apply(entry, edit);
         }
-        if b % 4 != 3 && b + 1 != batches() {
+        if b % 4 != 3 && b + 1 != batches {
             continue;
         }
         let d = listing(&draft.tree().map_err(fail)?)?;
@@ -360,7 +360,7 @@ impl PageStore for Panicking {
 /// restores, frozen versions, a refused batch, a bound passed, a read that
 /// fails, a panic in a read, and being dropped), the store beneath holds and
 /// has done exactly what it did before the draft was made.
-fn check_beneath(seed: u64, plant: Option<Plant>) -> Result<(), String> {
+fn check_beneath(seed: u64, plant: Option<Plant>, batches: u64) -> Result<(), String> {
     let (store, root, mut model, mut gen, last) = base(seed);
     store.take_written();
     store.take_released();
@@ -377,7 +377,7 @@ fn check_beneath(seed: u64, plant: Option<Plant>) -> Result<(), String> {
         let mut entry = last;
         let mut marks = Vec::new();
         let mut frozen = Vec::new();
-        for b in 0..batches() {
+        for b in 0..batches {
             let batch = gen.entry(&model);
             entry += 1;
             draft.apply(&batch).map_err(fail)?;
@@ -465,7 +465,7 @@ fn check_beneath(seed: u64, plant: Option<Plant>) -> Result<(), String> {
 /// and more than once, give back the draft exactly as it read at the mark
 /// (and batches after a restore go on from it, as the model does); a frozen
 /// version reads as it did when it was taken, whatever came after.
-fn check_marks(seed: u64, plant: Option<Plant>) -> Result<(), String> {
+fn check_marks(seed: u64, plant: Option<Plant>, batches: u64) -> Result<(), String> {
     let (store, root, model, mut gen, last) = base(seed);
     let mut draft = Draft::over(store, root, last).map_err(fail)?;
     draft.plant(plant);
@@ -473,7 +473,7 @@ fn check_marks(seed: u64, plant: Option<Plant>) -> Result<(), String> {
     let mut marks: Vec<(Mark, Listing, Model)> = Vec::new();
     let mut frozen: Vec<(Frozen<MemStore>, Listing)> = Vec::new();
     let mut entry = last;
-    for b in 0..batches() * 2 {
+    for b in 0..batches * 2 {
         let batch = gen.entry(&model);
         entry += 1;
         draft.apply(&batch).map_err(fail)?;
@@ -507,12 +507,17 @@ fn check_marks(seed: u64, plant: Option<Plant>) -> Result<(), String> {
     Ok(())
 }
 
-/// One claim's check of one seed, with a defect planted or none.
-type Check = fn(u64, Option<Plant>) -> Result<(), String>;
+/// One claim's check of one seed, with a defect planted or none, over a
+/// number of batches.
+type Check = fn(u64, Option<Plant>, u64) -> Result<(), String>;
 
 fn run(check: Check, plant: Option<Plant>) -> Result<(), String> {
-    for seed in seeds() {
-        caught(|| check(seed, plant))?;
+    run_on(check, plant, &seeds(), batches())
+}
+
+fn run_on(check: Check, plant: Option<Plant>, seeds: &[u64], batches: u64) -> Result<(), String> {
+    for &seed in seeds {
+        caught(|| check(seed, plant, batches))?;
     }
     Ok(())
 }
@@ -537,7 +542,9 @@ fn marks_and_frozen_versions_stay_as_they_were() {
     run(check_marks, None).unwrap();
 }
 
-/// Each planted defect fails its own claim's check and no other's.
+/// Each planted defect fails its own claim's check and no other's, on
+/// fewer seeds and batches than the checks' own tests (a debug build runs
+/// every check under every defect).
 #[test]
 fn each_planted_defect_is_found_by_its_own_check_alone() {
     let checks: [(&str, Check); 4] = [
@@ -556,7 +563,7 @@ fn each_planted_defect_is_found_by_its_own_check_alone() {
     for (plant, own) in plants {
         let failed: Vec<&str> = checks
             .iter()
-            .filter(|(_, check)| run(*check, Some(plant)).is_err())
+            .filter(|(_, check)| run_on(*check, Some(plant), &[1, 7], 12).is_err())
             .map(|(name, _)| *name)
             .collect();
         assert_eq!(failed, vec![own], "{plant:?} failed these checks");
@@ -652,7 +659,14 @@ fn the_net_edits_appended_make_the_drafts_version_in_the_store() {
         let mut once = Draft::of(&view, id).unwrap();
         once.apply(&net.edits).unwrap();
         drop(draft);
-        assert_eq!(store.space(), space, "seed {seed}: the page file changed");
+        // The page cache may keep what the draft read: no change of what
+        // the store holds.
+        let unchanged = |s: crate::pagefile::Space| crate::pagefile::Space { cached: 0, ..s };
+        assert_eq!(
+            unchanged(store.space()),
+            unchanged(space),
+            "seed {seed}: the page file changed"
+        );
         assert_eq!(
             store.appended(),
             appended,
@@ -839,6 +853,14 @@ fn net_edits_past_one_entry_are_refused_as_the_walk_passes_the_bound() {
         Err(DraftError::TooLarge(TooLarge::Pages { .. }))
     ));
     assert_eq!(Bounds::of(log::Config::DEFAULT).bytes, 16 << 20);
+    // A caller's lower bound, asked before the work.
+    assert_eq!(
+        bounds().check(MAX_EDITS + 1, 0),
+        Err(TooLarge::Edits {
+            at_least: MAX_EDITS + 1,
+            bound: MAX_EDITS
+        })
+    );
 }
 
 /// A read beneath that fails, at each read of each batch in turn: the batch
