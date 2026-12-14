@@ -2852,9 +2852,34 @@ quantity. ActivePortalRowNumber and RecordOpenState were both 2.
 both copies. When the trigger returned 0, the row and open state
 were still 2. Revert restored the single line. When the trigger
 allowed the save, the row and open state were both 0. Revert
-left the totals unchanged. The closed file had one more linked
+had nothing to undo. The closed file had one more linked
 line at quantity 1, price 3 and amount 3. Both copies kept the
 earlier records unchanged.
+
+[O] In five further local copies on the same version, OnObjectSave
+refused the background click. The user
+[replaced price 3 with 7](https://github.com/OpenMaker-Dev/openmaker/issues/1658).
+In three copies a script read the line before Go to Field moved to
+another column. Price and its List already gave 7 and 33/7. The
+calculated amount and Last of it still gave 3, and List of the amount
+gave 33/3. In two copies the user pressed Tab instead. In all five
+the second OnObjectSave ran and allowed the move. In that trigger and
+in the next column the amount and Last gave 7, and its List gave
+33/7. Quantity stayed 1 and its List stayed 1/1.
+
+The first numeric reads determined the totals through the second
+field exit. Each cell gives Sum, Count, Average, Min and Max.
+
+| First read | Price | Amount |
+| --- | --- | --- |
+| Refused OnObjectSave | 36, 2, 18, 3, 33 | 36, 2, 18, 3, 33 |
+| During the replacement | 40, 2, 20, 7, 33 | 36, 2, 18, 3, 33 |
+| Second OnObjectSave (Go to Field or Tab) | 40, 2, 20, 7, 33 | 40, 2, 20, 7, 33 |
+
+[O] Four copies reverted to the one saved line. The other Tab copy
+committed after first reading totals in the second trigger. It added
+one linked line at quantity 1, price 7 and amount 7. All five kept
+the 78 earlier business records unchanged.
 
 [O] With the field triggers removed, the same background click
 also left the [active portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1519)
@@ -2884,10 +2909,11 @@ its inputs immediately. Each total can keep its first reading until
 commit, even when that reading predates the line. Average uses the
 separate Sum and Count readings.
 
-[U] Script reads of the default on leaving by Tab or clicking
-another field, without a field save trigger, after starting in a
-Text field or while retyping a price after refusal. Input totals
-on another edit, on several new lines, with another assignment
+[U] Script reads of the default on leaving by Tab without a prior
+refusal, clicking another field, leaving without a field save trigger
+or starting in a Text field. Repeated refusals, editing a different
+field after refusal, Last of the price during replacement, and input
+totals on other edits, on several new lines, with another assignment
 order or after Set Field By Name.
 
 [O] Without the price assignment, the first [totals on Tab](https://github.com/OpenMaker-Dev/openmaker/issues/1637)

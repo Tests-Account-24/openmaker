@@ -2048,7 +2048,7 @@ impl WorkerHost<'_> {
         {
             // List keeps the entered Number after a refused exit (13.24).
             // This does not mark it saved for triggers or change Sum.
-            if matches!(usage, DraftUse::List) && entry.is_some_and(|r| r.reached_save) {
+            if matches!(usage, DraftUse::List) && draft.input_visible(field, value) {
                 let schema = self.schema()?;
                 if schema.field(related, field)?.value_type == om_data::calc::ValueType::Number {
                     let access = schema.authenticated_account.set_access.as_ref()?;
@@ -2436,7 +2436,7 @@ impl WorkerHost<'_> {
             && draft
                 .cells
                 .get(&field)
-                .is_some_and(|v| !draft.input_reached_save(field, v))
+                .is_some_and(|v| !draft.input_visible(field, v))
             && self.typed_line_number(draft, field)
     }
 
@@ -2448,11 +2448,18 @@ impl WorkerHost<'_> {
         let Ok(record) = u64::try_from(record) else {
             return false;
         };
+        let Some(schema) = self.schema() else {
+            return false;
+        };
         !draft.matched
             && draft.typed.contains(&field)
-            && self
-                .schema()
-                .and_then(|s| s.authenticated_account.set_access.as_ref())
+            && schema
+                .field(draft.occurrence, field)
+                .is_some_and(|f| f.value_type == om_data::calc::ValueType::Number)
+            && schema
+                .authenticated_account
+                .set_access
+                .as_ref()
                 .is_some_and(|a| !a.hides_field_id(draft.table, field))
             && self
                 .aggregate_key(parent, record, draft.occurrence, field, DraftUse::Editor)
@@ -2481,7 +2488,7 @@ impl WorkerHost<'_> {
                 if !self.typed_line_number(draft, field) {
                     return None;
                 }
-                return Some(if draft.input_reached_save(field, value) {
+                return Some(if draft.input_visible(field, value) {
                     value.clone().unwrap_or_default()
                 } else {
                     String::new()
@@ -2522,9 +2529,9 @@ impl WorkerHost<'_> {
                 return None;
             }
         } else {
-            // On a line begun by typing, List sees the defaulted input
-            // only once this value has reached field save (13.24).
-            if !draft.typed.contains(&field) || !draft.input_reached_save(field, value) {
+            // List sees a typed input from the first save attempt,
+            // including a replacement after a refused click (13.24).
+            if !draft.typed.contains(&field) || !draft.input_visible(field, value) {
                 return None;
             }
         }
@@ -2561,7 +2568,10 @@ impl WorkerHost<'_> {
         };
         let reached_save = |id| {
             draft.saved.contains_key(&id)
-                || draft.first_totals.get(&id).is_some_and(|r| r.reached_save)
+                || draft
+                    .first_totals
+                    .get(&id)
+                    .is_some_and(|r| r.reached_save || r.retyping)
         };
         // Set Field shows the defaults immediately. A line begun by
         // typing a price shows them once it reaches field save (13.24).
@@ -2659,8 +2669,13 @@ impl WorkerHost<'_> {
                 continue;
             }
             changed = true;
-            let saved = draft.saved.get(&input.id);
             let entry = draft.first_totals.get(&input.id);
+            // The first refused save exposed this value to the calculation
+            // without marking it saved for the trigger's next invocation.
+            let saved = draft.saved.get(&input.id).or_else(|| {
+                entry.filter(|r| r.retyping)?;
+                draft.prepared.as_ref()?.over.get(&input.id)
+            });
             let show_entry = draft.record.is_none() && entry.is_some_and(|r| r.reached_save);
             contributing_input |= draft.typed.contains(&input.id)
                 && (show_entry
@@ -2713,10 +2728,14 @@ impl WorkerHost<'_> {
         // during a background save (13.24). Never prepare a second
         // record or reuse a preview over different inputs.
         if let Some(prepared) = &draft.prepared {
-            if prepared.over != cells {
+            if prepared.over == cells {
+                return prepared.values.get(&field)?.clone();
+            }
+            // Recompute only over a replacement input. pending_values is
+            // read-only and leaves the prepared id and serial in place.
+            if cells != draft.cells || !self.typed_line_number(draft, draft.retyped_input()?) {
                 return None;
             }
-            return prepared.values.get(&field)?.clone();
         }
         let state = &self.s.file.window.state;
         let write = om_data::ScriptWrite {

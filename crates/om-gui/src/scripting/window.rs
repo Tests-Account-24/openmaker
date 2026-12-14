@@ -30,6 +30,9 @@ pub(crate) struct FirstTotals {
     /// A new line exposes this entry to calculations even after a
     /// refused OnObjectSave. Editing the input clears this marker.
     pub reached_save: bool,
+    /// After a refused background save, List follows the replacement
+    /// input while the calculation waits for the next save stage (13.24).
+    pub retyping: bool,
     /// A total read alongside saved matches can keep the quantity
     /// default even after the user types over it (13.24).
     pub keep_on_entry: bool,
@@ -180,12 +183,12 @@ impl DraftKey {
 impl RelatedDraft {
     /// A refused save exposes the entry to List and numeric totals
     /// without marking it saved for the next exit (13.24).
-    pub(super) fn input_reached_save(&self, field: u64, value: &Option<String>) -> bool {
+    pub(super) fn input_visible(&self, field: u64, value: &Option<String>) -> bool {
         self.saved.get(&field) == Some(value)
             || self
                 .first_totals
                 .get(&field)
-                .is_some_and(|r| r.reached_save)
+                .is_some_and(|r| r.reached_save || r.retyping)
     }
 
     pub fn can_preview_line(&self) -> bool {
@@ -198,16 +201,36 @@ impl RelatedDraft {
         self.prepared.is_none() && self.can_read_new_line()
     }
 
+    /// The one retyped input on an otherwise unchanged prepared line.
+    /// A different edit or a change to the relationship is outside 13.24.
+    pub(super) fn retyped_input(&self) -> Option<u64> {
+        let p = self.prepared.as_ref()?;
+        if self.matched || p.values.is_empty() || p.over.len() != self.cells.len() {
+            return None;
+        }
+        let mut changed = self.cells.iter().filter(|(k, v)| p.over.get(k) != Some(v));
+        let (&field, _) = changed.next()?;
+        (changed.next().is_none()
+            && p.over.contains_key(&field)
+            && self.typed.contains(&field)
+            && self.first_totals.get(&field)?.retyping)
+            .then_some(field)
+    }
+
     /// A background click prepares the typed row before OnObjectSave.
-    /// Totals and List can read that preview through a refusal, until
-    /// the row changes. A script-created first match has its own rules.
+    /// A script-created first match has its own rules.
     pub(super) fn can_read_new_line(&self) -> bool {
         if self.record.is_some() || self.deleted || self.first_related_key.is_some() {
             return false;
         }
         let typed = self.begun.is_some() && !self.typed.is_empty();
         match &self.prepared {
-            Some(p) => typed && !self.matched && p.over == self.cells && !p.values.is_empty(),
+            Some(p) => {
+                typed
+                    && !self.matched
+                    && !p.values.is_empty()
+                    && (p.over == self.cells || self.retyped_input().is_some())
+            }
             None => typed || self.initial_number.is_some(),
         }
     }

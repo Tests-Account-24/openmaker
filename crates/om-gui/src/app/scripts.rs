@@ -799,7 +799,16 @@ impl OpenMakerApp {
                     // A keystroke starts a new entry even when a total
                     // still uses the value read before typing (13.24).
                     if let Some(readings) = draft.first_totals.get_mut(&edit.field.field) {
-                        if readings.keep_on_entry {
+                        // A veto left the prepared price visible. Keep its
+                        // first totals, but run the next save stage anew.
+                        readings.retyping |= readings.reached_save
+                            && !draft.matched
+                            && !draft.saved.contains_key(&edit.field.field)
+                            && draft
+                                .prepared
+                                .as_ref()
+                                .is_some_and(|p| !p.values.is_empty() && p.over == draft.cells);
+                        if readings.keep_on_entry || readings.retyping {
                             readings.assigned = false;
                             readings.reached_save = false;
                         } else {

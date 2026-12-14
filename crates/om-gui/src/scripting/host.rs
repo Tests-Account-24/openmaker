@@ -2586,7 +2586,10 @@ impl<'a> WorkerHost<'a> {
                 .get(&cell)
                 .or_else(|| prepared?.values.get(&cell))
         };
-        let calculated = if shown.is_none()
+        // After a refused background save the prepared amount is still
+        // correct during entry, then the replacement reaches OnObjectSave.
+        let retry = def.class == FieldClass::Calculation && draft.retyped_input().is_some();
+        let calculated = if (shown.is_none() || retry)
             && occurrence == draft.occurrence
             && repetition <= 1
             && (def.class == FieldClass::Calculation || om_data::rules::named_number_default(def))
@@ -2595,9 +2598,9 @@ impl<'a> WorkerHost<'a> {
         } else {
             None
         };
-        let text = shown
-            .and_then(|value| value.as_deref())
-            .or(calculated.as_deref())
+        let text = calculated
+            .as_deref()
+            .or_else(|| shown.and_then(|value| value.as_deref()))
             .unwrap_or_default();
         let cx = Ctx::new(&schema.locale, self.today);
         Some(Ok(stored_value(text, def.value_type, &cx)))

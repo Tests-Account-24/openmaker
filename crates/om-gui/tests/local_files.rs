@@ -2358,16 +2358,13 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     names.add_field(NOTES, UNITS, "Units");
     let mut context = om_formula::Context::new(&names);
     context.occurrence = Some(OCCURRENCE);
-    let reading = |source| {
+    let calculation = |source| {
         let expr = om_formula::compile(source, &context).unwrap();
+        Calculation::new(None, om_formula::polish::encode(&expr.expr))
+    };
+    let reading = |source| {
         let mut dialog = show("\"\"");
-        dialog.set_calculation(
-            1,
-            Some(&Calculation::new(
-                None,
-                om_formula::polish::encode(&expr.expr),
-            )),
-        );
+        dialog.set_calculation(1, Some(&calculation(source)));
         dialog
     };
     let mut report = reading(
@@ -2639,13 +2636,14 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             r#""Saving in state " & Get ( RecordOpenState )"#,
         )),
     );
+    let mut allow = ScriptStep::new(103);
+    allow.set_calculation(
+        0,
+        Some(&calculation("IsEmpty ( $$refuse ) and Notes::Amount <> 3")),
+    );
     let mut root = related_tree(&[
         fixture::script(1, "Related total", steps),
-        fixture::script(
-            2,
-            "Report on save",
-            vec![report, fixture::exit_with("IsEmpty ( $$refuse )")],
-        ),
+        fixture::script(2, "Report on save", vec![report, allow]),
         fixture::script(3, "Edit saved amount", edit_saved),
         fixture::script(4, "Edit both inputs", edit_both),
         fixture::script(5, "Enter assigned amount", retype),
@@ -3150,6 +3148,29 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             .as_deref(),
         Some("original")
     );
+
+    // A refused background save leaves a prepared line. The next
+    // OnObjectSave sees 7 in the calculation and lists, but the first
+    // sums and minimum still include 3 (script-runtime.md 13.24).
+    enter_new_price(&mut app);
+    type_value(&mut app, "3");
+    common::click_portal_background(&mut app);
+    common::wait_for_label(&mut app, "0|3|29|20/6/3|3|3|20/24/3|47|3");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the refused price", |app| {
+        !app.state().script_running()
+            && app
+                .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+                .any(|n| n.is_focused() && n.accesskit_node().value().as_deref() == Some("3"))
+    });
+    type_value(&mut app, "7");
+    app.key_press(egui::Key::Tab);
+    common::wait_for_label(&mut app, "0|3|29|20/6/7|7|7|20/24/7|47|3");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the retried save", |app| {
+        !app.state().script_running()
+    });
+    common::revert_record(&mut app);
 
     // A background click prepares the line before OnObjectSave.
     // Its totals and lists must include the same row as on Tab.
