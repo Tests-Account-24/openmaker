@@ -1558,8 +1558,9 @@ the portal, Last searches the related set for the last nonempty value.
 On the portal line itself, [Last of a stored Number calculation](https://github.com/OpenMaker-Dev/openmaker/issues/1588)
 with one repetition also follows the selection. It reads the
 recalculated amount after Set Field and gives empty on the blank
-creation row. Other formulas are inferred. Globals, other calculated
-fields, other types and repeating fields keep their usual evaluation.
+creation row. Last on a newly entered line and other formulas are
+inferred. Globals, other calculated fields, other types and repeating
+fields keep their usual evaluation.
 See the [portal trials](re/script-runtime.md#1324-portal-rows-s35-portals).
 
 With several items per line Last reads the line's first related item

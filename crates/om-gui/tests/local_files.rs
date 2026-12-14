@@ -2434,6 +2434,9 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     let edit_saved = vec![
         first.clone(),
         read_last.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "21"),
+        read_last.clone(),
+        revert.clone(),
         second.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
         commit.clone(),
@@ -2698,9 +2701,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     // Replace the saved Units default, then replace a saved 7 with 9.
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Edit saved amount");
-    // Last follows the first line even though the second has a saved 10.
-    common::wait_for_label(&mut app, "last [20]");
-    common::click(&mut app, "OK");
+    // Last follows the first line through an edit. The second still holds 10.
+    for label in ["last [20]", "last [21]"] {
+        common::wait_for_label(&mut app, label);
+        common::click(&mut app, "OK");
+    }
     // Dismissing the script's dialog must leave the editor entered.
     // Extended changes from 14 to 18 in OnObjectSave. Sum stays at 34,
     // but Min, first read in the trigger, sees 18.

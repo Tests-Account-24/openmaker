@@ -2168,9 +2168,9 @@ creating Attachments; its option word is 257.
   and Last gave the second value again. In both copies,
   `GetNthRecord ( Related::Value ; 1 )` kept giving the first value
   once it was saved, even on row 3.
-  [I] Last reads the active row for that portal's occurrence.
   A [stored Number calculation](#a-stored-calculation-on-a-saved-portal-row)
   also followed the active line.
+  [I] Last reads the active row for that portal's occurrence.
   [U] Repeating fields, other calculations, unstored calculations on the
   parent, IsValid on the creation row, other types, other relationships,
   sorted or filtered portals, transactions, hosted files and mobile clients.
@@ -2546,8 +2546,9 @@ described under [first amounts](#replacing-the-first-amount-before-commit).
 [U] An empty result, Count across a change from empty, Average
 alone first, typing back to the stored or assigned value, keyboard
 entry before the assignment, other formulas and types, edits to
-several lines, other edit sequences, a refused field save, the redraw
-without a field save trigger, hosted files and mobile.
+several lines, Last on a new row begun by Set Field or Insert Calculated
+Result, other edit sequences, a refused field save, the redraw without
+a field save trigger, hosted files and mobile.
 
 #### A related item beyond the portal row
 

@@ -3838,6 +3838,8 @@ impl CalcHost for WorkerHost<'_> {
                         FieldClass::Data => {
                             matches!(def.value_type, ValueType::Number | ValueType::Text)
                         }
+                        // Only stored Numbers on the line itself were measured.
+                        // Calculations on items beyond it keep the set search.
                         FieldClass::Calculation => {
                             portal == related && def.stored && def.value_type == ValueType::Number
                         }
