@@ -753,6 +753,7 @@ impl OpenMakerApp {
                     draft.typed.remove(&cell);
                     draft.cells.remove(&cell);
                     draft.first_totals.remove(&cell);
+                    draft.assigned_inputs.remove(&cell);
                 }
             }
         }
