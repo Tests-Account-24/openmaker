@@ -2181,7 +2181,7 @@ impl WorkerHost<'_> {
         if file
             .window
             .early_line_totals
-            .get(&(record, field))
+            .get(&(parent, record, field))
             .is_some_and(|seen| seen.contains(&function))
             || !self
                 .schema()
@@ -2195,7 +2195,7 @@ impl WorkerHost<'_> {
             .file
             .window
             .early_line_totals
-            .entry((record, field))
+            .entry((parent, record, field))
             .or_default()
             .push(function);
     }

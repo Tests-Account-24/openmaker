@@ -379,9 +379,9 @@ pub(crate) struct Window {
     table_sorts: HashMap<u64, TableSort>,
     /// The fields of the record last left (Insert from Last Visited).
     last_visited: HashMap<String, String>,
-    /// Totals read before any related edit on this parent. Remember only
-    /// which functions ran, not a copy of every line or an edit to save.
-    pub early_line_totals: HashMap<(u64, FieldId), Vec<NumericAggregate>>,
+    /// Totals read before any related edit, by parent occurrence, record
+    /// and line field. Record ids alone can repeat across layout contexts.
+    pub early_line_totals: HashMap<(u64, u64, FieldId), Vec<NumericAggregate>>,
     /// The record of the active portal row, by its occurrence, as the
     /// step's calculations read it (`Rel::Field` is that row's value;
     /// `None` on the creation row, where it reads empty).
@@ -564,9 +564,9 @@ impl Window {
             self.found = Some(page.total);
             if let Some(record) = page.records.into_iter().next() {
                 if self.state.record != Some(record.id) {
-                    self.early_line_totals
-                        .retain(|(parent, _), _| Some(*parent) == u64::try_from(record.id).ok());
                     if self.state.record.is_some() {
+                        // A different record arrived in place of the one requested.
+                        self.early_line_totals.clear();
                         self.state.drafts.clear();
                         self.stray_session |= self.state.uncommitted.session;
                         self.state.uncommitted = Uncommitted::default();
@@ -1490,11 +1490,14 @@ impl Window {
             self.touch();
             return;
         }
-        if index != self.state.index {
-            self.leave_record();
-        } else if self.record.is_none() {
-            // A second script can go to the same position before loading
-            // the record. Keep its readings until current checks the id.
+        if index != self.state.index || self.record.is_none() {
+            // Go to Record keeps each parent's earlier readings, even
+            // when the script reads a total on the way (13.24). Bound
+            // what a scan can carry from one record to the next.
+            const MAX_CARRIED_LINE_TOTALS: usize = 4096;
+            if self.early_line_totals.len() > MAX_CARRIED_LINE_TOTALS {
+                self.early_line_totals.clear();
+            }
             self.reset_record();
         }
         self.state.index = index;
@@ -1533,7 +1536,6 @@ impl Window {
         if Some(id) == self.state.layout {
             return;
         }
-        self.early_line_totals.clear();
         // Layouts whose table is unknown keep the record, as one table.
         let same_table = table == self.table;
         if let Some(previous) = self.table {

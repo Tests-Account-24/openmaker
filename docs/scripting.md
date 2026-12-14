@@ -1477,13 +1477,20 @@ Min and Max keep their own readings. Commit or Revert with no edits
 keeps the readings, as does going to the same record again.
 Committing or reverting an edit in a script clears them.
 
-OpenMaker remembers which totals ran on the current parent. When
-a line changes it uses the stored value for those readings. A new
-window starts without them. The script worker clears them when it
-sees the record or layout change. [Between scripts](https://github.com/OpenMaker-Dev/openmaker/issues/1595),
-leaving and returning to the same record, layout or mode can keep
-an earlier total. So can a manual save of just the parent in Browse
-mode. Reports and full-access steps do not start these readings.
+OpenMaker remembers which totals ran for each parent record and
+table occurrence. When a line changes it uses the stored value for
+those readings. [Going to another record and back](https://github.com/OpenMaker-Dev/openmaker/issues/1595)
+keeps the earlier Sum even if the script reads Sum on the other
+record. Switching layouts on the same occurrence or entering Find
+and returning to Browse in the script also keeps it.
+
+A new window starts without these readings. A script that changes
+base tables clears them. Starting the next script on a different
+record, layout or mode also clears them. A manual save or revert of
+just the parent in Browse can keep them. OpenMaker limits the memory
+used by scans. If a window has readings for more than 4,096 parent
+and field combinations, the next record change clears them.
+Reports and full-access steps do not start these readings.
 A full-access step can use an earlier reading. These boundaries,
 Count across a change from empty and the exact sharing with Average
 are inferred.
