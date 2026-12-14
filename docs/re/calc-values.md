@@ -890,7 +890,10 @@ related records and a relationship with none:
 - `Last(Rel::f)` gave the last nonempty related value in record context.
   With a [portal row active](script-runtime.md#1324-portal-rows-s35-portals),
   a Text or Number field with one repetition gave that row's value,
-  even when empty. The same held for a
+  even when empty. On a new line Last of the quantity or price being
+  typed stayed empty until OnObjectSave, though a direct reference
+  already gave the entry. On a saved line both gave the entry at once.
+  Last also followed the active row for a
   [stored Number calculation](script-runtime.md#a-stored-calculation-on-a-saved-portal-row)
   on the line. Last of an [item key](script-runtime.md#a-related-item-beyond-the-portal-row)
   also followed the active line. `GetNthRecord(Rel::f;n)` reads record n.
@@ -902,6 +905,13 @@ related records and a relationship with none:
 - Before commit, a new related row can supply Count and Sum when the
   saved set is empty. List also includes a second unsaved row in the
   [portal trials](script-runtime.md#aggregates-before-the-first-related-commit).
+- With a saved match, [typing price on a new line](script-runtime.md#1324-portal-rows-s35-portals)
+  added the price and default quantity to totals first read in
+  OnObjectSave. An earlier Sum or Count kept its own reading
+  through field exit. Average used those two readings separately.
+  When Set Field started the line by assigning price, both inputs
+  contributed immediately. Sum of quantity read before typing kept
+  the default through field exit. Commit released the reading.
 - With no related records: `Rel::f` is empty (`Rel::n + 1` = 1), `Count` is
   0, `Sum`, `Average`, `Max`, `List`, `Last` are empty (not 0;
   `Sum(Rel::n) + 1` = 1), `GetNthRecord(Rel::f;1)` is error 14.

@@ -1705,4 +1705,155 @@ mod tests {
             2
         );
     }
+
+    /// The review's record through the conversion itself (#1623): a record
+    /// without a modification count whose two cells' keys follow the
+    /// count's, the second cell's field changed to a date. The value is
+    /// rewritten in its own cell, the other cell is as it was, and the
+    /// record counts one change. With the place noted before the bump used
+    /// as it stood (`after_bump` left out at the call), the first cell
+    /// took the date and the second kept its text.
+    #[test]
+    fn a_date_conversion_rewrites_its_own_cell_in_a_record_without_a_count() {
+        let table: &[u8] = &[0x80, 0x01];
+        let first = [0xfc, 0, 0, 0, 0, 0, 0];
+        let second = [0xfc, 0, 0, 0, 0, 0, 1];
+        let record = serial::encode(1);
+        let mut root = OwnedNode::default();
+        for (cell, text) in [(&first, "unrelated"), (&second, "1/2/2003 13:00")] {
+            root.put(
+                &[table, &[keys::RECORDS], &record, cell],
+                om_scripts::text_node(&[], text),
+            );
+        }
+        let mut store = store_of(root);
+        let converted = crate::engine::written(&mut store, |tx| {
+            let derived = tx.derived();
+            tx.upkeep(|tx| {
+                super::convert_field_values(
+                    tx,
+                    &derived,
+                    table,
+                    &second,
+                    false,
+                    &BTreeSet::new(),
+                    &mut || crate::recalc::record_environment("", String::new()),
+                )
+            })
+        });
+        assert!(converted.unwrap(), "a value was rewritten");
+        let text = |cell: &[u8]| {
+            store
+                .node(&[table, &[keys::RECORDS], &record, cell])
+                .and_then(crate::derived::cell_text)
+        };
+        assert_eq!(text(&first).as_deref(), Some("unrelated"));
+        assert_eq!(text(&second).as_deref(), Some("1/2/2003"));
+        assert_eq!(
+            store.node(&[table, &[keys::RECORDS], &record, &[modcount::MOD_COUNT]]),
+            Some(&modcount::serial_leaf(modcount::MOD_COUNT, 1))
+        );
+    }
+
+    /// A record with two recomputed container values in a library whose
+    /// last issued id is behind its members (#1623): the first value's
+    /// data is member 1's, which counts one more reference; the second is
+    /// new data, whose member id names member 2, and the library refuses
+    /// it. The record's stores are taken back to their savepoint: member
+    /// 1's count, the record's cells and the library are as they were, and
+    /// the work goes on. With the header's id put right the same call
+    /// stores both, so the first store was made before the refusal.
+    #[test]
+    fn a_refused_store_takes_back_the_records_earlier_store() {
+        use om_data::calc::{Container, StreamType, Text};
+        use om_data::rules::recalc::ContainerResult;
+        let table: &[u8] = &[0x80, 0x01];
+        let path: [&[u8]; 2] = [table, &[LIBRARY]];
+        let value = |name: &str, bytes: &[u8]| Container {
+            text: Text::plain(name),
+            streams: vec![(StreamType(*b"FILE"), bytes.to_vec())],
+            ..Default::default()
+        };
+        let data = |value: &Container| {
+            let (keys, md5) = om_data::containers::tree(value).expect("data to store");
+            BinaryData::from_tree(keys, md5)
+        };
+        let (held, new) = (value("a.txt", b"a"), value("c.txt", b"c"));
+        let mut store = store_of(OwnedNode::default());
+        for stored in [data(&held), file_data(b"b")] {
+            crate::engine::written(&mut store, |tx| {
+                crate::containers::store_binary(tx, "", &path, stored, || [1; 16])
+            });
+        }
+        let record = serial::encode(1);
+        let mut root = store.node(&[]).unwrap().clone();
+        root.put(
+            &[table, &[keys::RECORDS], &record, &[2]],
+            om_scripts::text_node(&[], "old text"),
+        );
+        root.put(
+            &[table, &[keys::RECORDS], &record, &[4]],
+            om_scripts::text_node(
+                &[],
+                &om_data::containers::reference_text(&serial::encode(2)),
+            ),
+        );
+        let cells = BTreeMap::from([
+            (2u64, ContainerResult::Data(held)),
+            (3u64, ContainerResult::Data(new)),
+        ]);
+        let recomputed = |root: OwnedNode| {
+            let mut store = store_of(root);
+            let done = crate::engine::written(&mut store, |tx| {
+                let derived = tx.derived();
+                let mut naming = BTreeMap::from([(serial::encode(2), 1i64)]);
+                tx.upkeep(|tx| {
+                    super::store_recomputed_containers(
+                        tx,
+                        &derived,
+                        table,
+                        &record,
+                        &cells,
+                        "Tasks",
+                        &mut naming,
+                        &mut || [9; 16],
+                    )
+                })
+            });
+            done.expect("no read fails");
+            store
+        };
+        let count = |store: &Store, member: u64| {
+            library::reference_count(
+                store
+                    .library_member(&path, &serial::encode(member))
+                    .unwrap(),
+            )
+        };
+
+        // The header's last issued id (`[T, 1f, 01, 00]`) says 1, with
+        // members 1 and 2 there: the new data's member would be 2.
+        let mut stale = root.clone();
+        stale.put(
+            &[table, &[LIBRARY], &[0x01], &[0x00]],
+            modcount::serial_leaf(0x00, 1),
+        );
+        let store = recomputed(stale.clone());
+        assert_eq!(store.node(&[]), Some(&stale));
+        assert_eq!((count(&store, 1), count(&store, 2)), (1, 1));
+
+        // The id as the stores left it: both values are stored.
+        let store = recomputed(root);
+        assert_eq!((count(&store, 1), count(&store, 2)), (2, 1));
+        assert!(store.library_member(&path, &serial::encode(3)).is_some());
+        for cell in [2u8, 3] {
+            assert!(
+                store
+                    .node(&[table, &[keys::RECORDS], &record, &[cell]])
+                    .and_then(super::member_key)
+                    .is_some(),
+                "cell {cell} names a member"
+            );
+        }
+    }
 }

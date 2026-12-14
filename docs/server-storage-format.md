@@ -3110,8 +3110,12 @@ changes nothing the store holds.
   every read a tree offers (a node, a range, a walk, children,
   `changed_since` against the view's entry). Every page is checked by its
   parent's hash, as any. A read that reaches a page beneath that does not
-  read or check fails with that page's fault and gives nothing it read
-  before; the draft's own pages, in memory, cannot fail. A failed read
+  read or check fails with that page's fault; the draft's own pages, in
+  memory, cannot fail. A lookup then gives nothing. A range, a walk or a
+  listing gives its items as it reads them, as a tree's cursor does, so
+  one that fails has given the items before the fault, in order, then the
+  error, then nothing more: a caller that needs the whole of a read or
+  none of it collects the items and drops them on an error. A failed read
   changes nothing, so the draft stays usable: a later read gives the
   draft's tree or fails, never anything else.
 - **Marks.** `Draft::mark` returns a mark: a handle that keeps the
@@ -3201,11 +3205,16 @@ changes nothing the store holds.
   passes them, typed (`TooLarge`: the edits or bytes found so far and the
   bound), and past a number of pages to reserve when one is given (the
   pages `pagefile::entry_bound` counts for the edits at the tree's height).
-  What a caller knows before the work: each path whose node the operation
-  will make differ from V's is one edit at least, of `edit_size` bytes at
-  least, so a caller that knows how many nodes it will change (op73: the
-  records of the table) asks `Bounds::check` of that lower bound and can
-  be refused before it begins. The bound on pages is no bound of the
+  What a caller knows before the work: each node the operation will put
+  that V lacks, or holds with another kind or value, is one edit, of
+  `edit_size` bytes at least, so a caller that knows how many nodes it
+  will give a new value (op73: a cell at least in each record it
+  recomputes) asks `Bounds::check` of that lower bound and can be refused
+  before it begins. Paths that go give no such bound: a node deleted with
+  everything under it is one edit, however much it held. A change of no
+  edits is a payload too (26 bytes), which `edits(bounds)` checks before
+  anything else, so that what else the entry carries cannot pass the
+  bound behind an empty change. The bound on pages is no bound of the
   store's own, which admits an entry past its budget of pages waiting for
   a checkpoint; it is the caller's to set.
 - **Memory.** The pages its live versions reach (above): the page paths

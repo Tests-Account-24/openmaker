@@ -98,6 +98,15 @@ op73's cell shape.
 | op73's shape, a savepoint per record (a mark, one batch, the mark dropped) | 39.7 s, 199 µs a record; 7,862 pages held at the end and at most; resident 371 MB before and after | |
 | op73's shape: its net edits | 787 ms (200,000 edits); against one entry's bounds refused at 16,777,296 bytes | |
 
+The 1,000-record rows do not do the same index work at the two sizes. The
+example moves each record between two of Name's index entries, taken from a
+sample of every 997th entry: 1,003 entries at 1,000,000 records, a fresh one
+for each of the 1,000 records, but 201 at 200,000, so from the 202nd record
+on it comes back to an entry it has already moved and no posting moves (1,585
+net edits against 3,982). At 200,000 records those rows therefore measure
+about a fifth of a 1,000-record commit's index moves; the one-record rows and
+the scattered changes below are not affected.
+
 **Scattered changes**: k batches of one cell each, spread evenly over the
 table; the net edits unbounded.
 

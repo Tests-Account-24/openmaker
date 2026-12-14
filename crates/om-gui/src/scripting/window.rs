@@ -30,6 +30,9 @@ pub(crate) struct FirstTotals {
     /// A new line exposes this entry to calculations even after a
     /// refused OnObjectSave. Editing the input clears this marker.
     pub reached_save: bool,
+    /// A total read alongside saved matches can keep the quantity
+    /// default even after the user types over it (13.24).
+    pub keep_on_entry: bool,
     count: Option<Arc<str>>,
     sum: Option<Arc<str>>,
     min: Option<Arc<str>>,
@@ -76,7 +79,7 @@ pub(crate) struct RelatedDraft {
     /// Cells edited in Browse or entered by Insert Calculated Result on
     /// a portal row. These take entry validation (`ScriptWrite::typed`).
     pub typed: BTreeSet<u64>,
-    /// Numeric readings for the first new match or a line calculation.
+    /// Numeric readings for line inputs and calculated amounts.
     pub first_totals: BTreeMap<u64, FirstTotals>,
     /// A saved field first edited by Insert Calculated Result, and the
     /// original text its editor needs if the script leaves the edit open.
@@ -84,7 +87,7 @@ pub(crate) struct RelatedDraft {
     /// Editor baselines on a saved line. On a new line, the inputs
     /// visible to calculations at assignment. Commit takes `cells`.
     pub assigned_inputs: Cells,
-    /// Stored Number results for display in the portal. These never
+    /// Number defaults and results for display in the portal. These never
     /// enter the cells a commit writes or a script uses for a total.
     pub line_display: BTreeMap<u64, String>,
     /// For a record to create: the id the window's record session holds
@@ -112,8 +115,8 @@ pub(crate) struct RelatedDraft {
     /// a script's later Set Field of one too. The user's begun records
     /// take theirs at the save (`match_begun_records`).
     pub matched: bool,
-    /// Number assigned by the step that began this portal line. A line
-    /// begun by typing instead stays out of totals until commit (13.24).
+    /// Id of the Number field assigned by the step that began this line.
+    /// Its defaults can contribute before the first field save (13.24).
     pub initial_number: Option<u64>,
     /// The stored parent (base table and record) of a script-created
     /// draft reached through an intermediate occurrence.
@@ -175,10 +178,27 @@ impl DraftKey {
 }
 
 impl RelatedDraft {
+    /// A refused save exposes the entry to List and numeric totals
+    /// without marking it saved for the next exit (13.24).
+    pub(super) fn input_reached_save(&self, field: u64, value: &Option<String>) -> bool {
+        self.saved.get(&field) == Some(value)
+            || self
+                .first_totals
+                .get(&field)
+                .is_some_and(|r| r.reached_save)
+    }
+
     pub fn can_preview_line(&self) -> bool {
-        self.record.is_some()
-            && !self.deleted
-            && (!self.assigned_inputs.is_empty() || !self.typed.is_empty())
+        if self.deleted {
+            return false;
+        }
+        if self.record.is_some() {
+            return !self.assigned_inputs.is_empty() || !self.typed.is_empty();
+        }
+        // Commit preparation and first-match creation have their own previews.
+        self.prepared.is_none()
+            && self.first_related_key.is_none()
+            && (self.initial_number.is_some() || (self.begun.is_some() && !self.typed.is_empty()))
     }
 
     /// The record's cells as its commit would begin them: its own over
