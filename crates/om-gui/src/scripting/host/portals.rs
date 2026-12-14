@@ -64,6 +64,13 @@ use super::writes::cell_of;
 use super::{data_error, note_failure, Act, WorkerHost, BEGUN_RECORD};
 use crate::scripting::PortalIdentity as Row;
 
+/// The relationship checks are shared, but the field rules differ.
+enum DraftUse {
+    Number,
+    List,
+    InsertOnSavedRow,
+}
+
 /// Match a pending related row against the same key as the saved rows.
 struct AggregateKey {
     table: u64,
@@ -247,18 +254,21 @@ impl WorkerHost<'_> {
         {
             return None;
         }
+        let identity = row.identity?;
         let key = self.aggregate_key(
             file.occurrence?,
             u64::try_from(state.record?).ok()?,
             field.occurrence,
             field.field,
-            false,
+            match identity {
+                Row::Record(_) => DraftUse::InsertOnSavedRow,
+                _ => DraftUse::Number,
+            },
         )?;
         let access = self.schema()?.authenticated_account.set_access.as_ref()?;
         if !access.modifies_field_id(key.table, field.field) {
             return None;
         }
-        let identity = row.identity?;
         let target = match identity {
             Row::Creation
                 if access.can_create_in_table(key.table)
@@ -1833,7 +1843,8 @@ impl WorkerHost<'_> {
         if drafts.peek().is_none() {
             return;
         }
-        let Some(key) = self.aggregate_key(occurrence, record, related, field, true) else {
+        let Some(key) = self.aggregate_key(occurrence, record, related, field, DraftUse::List)
+        else {
             return;
         };
         // With no saved matches, a Number aggregate can already have
@@ -1899,7 +1910,7 @@ impl WorkerHost<'_> {
             .enumerate()
             .find(|(_, d)| d.occurrence == related && d.record == child && !d.deleted)?;
         draft.cells.get(&field)?;
-        let key = self.aggregate_key(occurrence, record, related, field, false)?;
+        let key = self.aggregate_key(occurrence, record, related, field, DraftUse::Number)?;
         key.matches(draft).then_some((index, draft))
     }
 
@@ -1911,16 +1922,23 @@ impl WorkerHost<'_> {
         record: u64,
         related: u64,
         field: u64,
-        list: bool,
+        usage: DraftUse,
     ) -> Option<AggregateKey> {
         use om_data::calc::ValueType;
         let result = self.schema()?.field(related, field)?;
         if result.class != FieldClass::Data
             || !(result.value_type == ValueType::Number
-                || list && result.value_type == ValueType::Text)
+                || matches!(usage, DraftUse::List) && result.value_type == ValueType::Text)
             || result.global
             || result.repetitions != 1
-            || result.auto_enter.is_some()
+        {
+            return None;
+        }
+        // Only the saved-row insert was measured with a Number default.
+        // Creation rows and totals still require a plain field.
+        if result.auto_enter.is_some()
+            && !(matches!(usage, DraftUse::InsertOnSavedRow)
+                && om_data::rules::named_number_default(result))
         {
             return None;
         }
