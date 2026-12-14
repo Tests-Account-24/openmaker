@@ -60,7 +60,7 @@ use om_layout::ObjectKind;
 
 use super::super::window::{Cells, PreparedDraft, RelatedDraft, RelatedSelfPreview};
 use super::super::PortalRow;
-use super::writes::cell_of;
+use super::writes::{cell_of, Assignment};
 use super::{data_error, note_failure, Act, WorkerHost, BEGUN_RECORD};
 use crate::scripting::PortalIdentity as Row;
 
@@ -69,6 +69,7 @@ enum DraftUse {
     Number,
     List,
     InsertOnSavedRow,
+    Editor,
 }
 
 /// Match a pending related row against the same key as the saved rows.
@@ -1351,7 +1352,7 @@ impl WorkerHost<'_> {
                     first_totals: Default::default(),
                     inserted_original: None,
                     line_display: Default::default(),
-                    assigned_numbers: Default::default(),
+                    assigned_inputs: Default::default(),
                     key: crate::scripting::DraftKey::fresh(),
                     reserved: None,
                     matched_cells: Default::default(),
@@ -1429,10 +1430,10 @@ impl WorkerHost<'_> {
         table: u64,
         cell: u64,
         text: String,
-        direct_set_field: bool,
+        assignment: Assignment,
     ) -> HostResult {
         let target = self.related_target(occurrence)?;
-        self.set_related_target(target, occurrence, table, cell, text, direct_set_field)
+        self.set_related_target(target, occurrence, table, cell, text, assignment)
     }
 
     pub(super) fn set_related_target(
@@ -1442,8 +1443,9 @@ impl WorkerHost<'_> {
         table: u64,
         cell: u64,
         text: String,
-        direct_set_field: bool,
+        assignment: Assignment,
     ) -> HostResult {
+        let direct_set_field = assignment == Assignment::SetField;
         self.p()
             .check_related_entry(table, cell)
             .map_err(data_error)?;
@@ -1520,7 +1522,7 @@ impl WorkerHost<'_> {
                 } else {
                     None
                 };
-                let assigned = (direct_set_field
+                let assigned = (assignment != Assignment::Other
                     && related_self.is_none()
                     && self.line_input(occurrence, cell))
                 .then(|| value.clone());
@@ -1539,20 +1541,20 @@ impl WorkerHost<'_> {
                         {
                             draft.related_self = related_self;
                         }
-                        // A new assignment supersedes an earlier field save.
+                        // A replacement supersedes an earlier field save.
                         draft.typed.remove(&cell);
+                        draft.saved.remove(&cell);
                         if let Some(baseline) = assigned {
-                            draft.saved.remove(&cell);
-                            draft.assigned_numbers.insert(cell, baseline);
+                            draft.assigned_inputs.insert(cell, baseline);
                         } else {
-                            draft.assigned_numbers.remove(&cell);
+                            draft.assigned_inputs.remove(&cell);
                         }
                     }
                     None => related.push(RelatedDraft {
                         first_totals: Default::default(),
                         inserted_original: None,
                         line_display: Default::default(),
-                        assigned_numbers: assigned.into_iter().map(|v| (cell, v)).collect(),
+                        assigned_inputs: assigned.into_iter().map(|v| (cell, v)).collect(),
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
                         matched_cells: Default::default(),
@@ -1596,7 +1598,7 @@ impl WorkerHost<'_> {
                         first_totals: Default::default(),
                         inserted_original: None,
                         line_display: Default::default(),
-                        assigned_numbers: Default::default(),
+                        assigned_inputs: Default::default(),
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
                         matched_cells: Default::default(),
@@ -1970,7 +1972,7 @@ impl WorkerHost<'_> {
     }
 
     /// A saved local parent joined by a single stored Text key.
-    /// Only List also takes a Text result (script-runtime.md 13.24).
+    /// List and the saved-row editor also take Text (script-runtime.md 13.24).
     fn aggregate_key(
         &self,
         occurrence: u64,
@@ -1983,16 +1985,16 @@ impl WorkerHost<'_> {
         let result = self.schema()?.field(related, field)?;
         if result.class != FieldClass::Data
             || !(result.value_type == ValueType::Number
-                || matches!(usage, DraftUse::List) && result.value_type == ValueType::Text)
+                || matches!(usage, DraftUse::List | DraftUse::Editor)
+                    && result.value_type == ValueType::Text)
             || result.global
             || result.repetitions != 1
         {
             return None;
         }
-        // Only the saved-row insert was measured with a Number default.
-        // Creation rows and totals still require a plain field.
+        // Creation rows and totals still exclude auto-enter calculations.
         if result.auto_enter.is_some()
-            && !(matches!(usage, DraftUse::InsertOnSavedRow)
+            && !(matches!(usage, DraftUse::InsertOnSavedRow | DraftUse::Editor)
                 && om_data::rules::named_number_default(result))
         {
             return None;
@@ -2063,8 +2065,8 @@ impl WorkerHost<'_> {
         })
     }
 
-    /// Use the saved-line insert's Number and relationship checks for
-    /// the editor baseline after Set Field (script-runtime.md 13.24).
+    /// Typing the stored value over either Set Field step still changes
+    /// the editor. Keep the assignment only for an editable line input.
     fn line_input(&self, related: u64, cell: u64) -> bool {
         let file = &self.s.file;
         let (Some(parent), Some(record)) = (file.occurrence, file.window.state.record) else {
@@ -2073,9 +2075,7 @@ impl WorkerHost<'_> {
         let Ok(record) = u64::try_from(record) else {
             return false;
         };
-        let Some(key) =
-            self.aggregate_key(parent, record, related, cell, DraftUse::InsertOnSavedRow)
-        else {
+        let Some(key) = self.aggregate_key(parent, record, related, cell, DraftUse::Editor) else {
             return false;
         };
         self.schema()
@@ -2093,7 +2093,7 @@ impl WorkerHost<'_> {
             || self.elevated
             || !drafts
                 .iter()
-                .any(|d| !d.deleted && !d.assigned_numbers.is_empty())
+                .any(|d| !d.deleted && !d.assigned_inputs.is_empty())
         {
             return;
         }
@@ -2128,7 +2128,7 @@ impl WorkerHost<'_> {
             }
         }
         for draft in drafts {
-            if draft.deleted || draft.assigned_numbers.is_empty() {
+            if draft.deleted || draft.assigned_inputs.is_empty() {
                 continue;
             }
             let Some(shown) = fields.get(&draft.occurrence) else {
@@ -2138,6 +2138,27 @@ impl WorkerHost<'_> {
                 if let Some(text) = self.line_result(parent, record, draft, field) {
                     draft.line_display.insert(field, text);
                 }
+            }
+        }
+    }
+
+    /// Only revisit the fields previously previewed for this draft.
+    /// Recheck the relationship and account as for a direct read.
+    pub(crate) fn refresh_line_display(&self, draft: &mut RelatedDraft) {
+        let state = &self.s.file.window.state;
+        let fields = std::mem::take(&mut draft.line_display);
+        let (Some(parent), Some(record)) = (
+            self.s.file.occurrence,
+            state.record.and_then(|id| u64::try_from(id).ok()),
+        ) else {
+            return;
+        };
+        if !state.uncommitted.related.iter().any(|d| d.key == draft.key) {
+            return;
+        }
+        for field in fields.into_keys() {
+            if let Some(text) = self.line_result(parent, record, draft, field) {
+                draft.line_display.insert(field, text);
             }
         }
     }
@@ -2265,7 +2286,7 @@ impl WorkerHost<'_> {
                 if let Some(saved) = draft
                     .saved
                     .get(&input.id)
-                    .or_else(|| draft.assigned_numbers.get(&input.id))
+                    .or_else(|| draft.assigned_inputs.get(&input.id))
                 {
                     cells.insert(input.id, saved.clone());
                 } else {

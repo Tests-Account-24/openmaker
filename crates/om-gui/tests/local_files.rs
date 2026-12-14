@@ -2419,11 +2419,30 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     let mut enter = ScriptStep::new(17);
     enter.set_field_spec(0, amount.field_spec());
     enter.flags |= flag::SELECT_ALL;
+    let mut enter_units = enter.clone();
+    enter_units.set_field_spec(0, units.field_spec());
     let retype = vec![
         second.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "6"),
         fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "4"),
         enter,
+    ];
+    let retype_units = vec![
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "5"),
+        enter_units,
+    ];
+    let body = |value| fixture::set_field_in(NOTES_OCCURRENCE, fixture::BODY, value);
+    let mut enter_body = ScriptStep::new(17);
+    enter_body.set_field_spec(0, body("0").field_spec());
+    enter_body.flags |= flag::SELECT_ALL;
+    let retype_body = vec![
+        second.clone(),
+        body(r#""original""#),
+        commit.clone(),
+        second.clone(),
+        body(r#""assigned""#),
+        enter_body,
     ];
     let edit_saved = vec![
         fixture::go_to_record(1), // Revisit the parent that supplied the earlier Sum.
@@ -2516,6 +2535,8 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::script(4, "Edit both inputs", edit_both),
         fixture::script(5, "Enter assigned amount", retype),
         fixture::script(6, "Read saved amounts", vec![sum]),
+        fixture::script(7, "Enter assigned text", retype_body),
+        fixture::script(8, "Enter assigned units", retype_units),
     ]);
     fixture::add_field(
         &mut root,
@@ -2752,7 +2773,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
                     .any(|n| n.accesskit_node().value().as_deref() == Some("6"))
         });
     };
-    let type_amount = |app: &mut App, value: &str| {
+    let type_value = |app: &mut App, value: &str| {
         app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         app.event(egui::Event::Text(value.into()));
         app.run_steps(3);
@@ -2760,7 +2781,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     enter_amount(&mut app);
     // The portal shows the result of the two assignments until field save.
     assert!(app.query_by_label("24").is_some());
-    type_amount(&mut app, "5");
+    type_value(&mut app, "5");
     assert!(app.query_by_label("24").is_some());
     save(
         &mut app,
@@ -2772,9 +2793,51 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
 
     // Typing back to 6 leaves the assignment to commit, with no field save.
     enter_amount(&mut app);
-    type_amount(&mut app, "5");
-    type_amount(&mut app, "6");
+    type_value(&mut app, "5");
+    type_value(&mut app, "6");
     save(&mut app, None, "6", "4", "24");
+
+    // Units has no save trigger. Tab alone must refresh the line amount.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Enter assigned units");
+    common::wait_until(&mut app, "the assigned units in their editor", |app| {
+        !app.state().script_running()
+            && app
+                .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+                .any(|n| n.accesskit_node().value().as_deref() == Some("5"))
+    });
+    type_value(&mut app, "7");
+    assert!(app.query_by_label("30").is_some());
+    app.key_press(egui::Key::Tab);
+    common::wait_for_label(&mut app, "42");
+    assert!(common::unsaved(&app));
+    common::revert_record(&mut app);
+    common::wait_for_label(&mut app, "24");
+
+    // Returning to the stored text must replace the uncommitted assignment.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Enter assigned text");
+    common::wait_until(&mut app, "the assigned text in its editor", |app| {
+        !app.state().script_running()
+            && app
+                .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Body")
+                .any(|n| n.accesskit_node().value().as_deref() == Some("assigned"))
+    });
+    type_value(&mut app, "original");
+    save(&mut app, None, "6", "4", "24");
+    let rows = om_hbam::HbamFile::open(folder.file())
+        .unwrap()
+        .records(NOTES)
+        .unwrap();
+    assert_eq!(
+        rows.last()
+            .unwrap()
+            .text(fixture::BODY)
+            .transpose()
+            .unwrap()
+            .as_deref(),
+        Some("original")
+    );
 }
 
 fn local_first_related(probe: RelatedProbe) {

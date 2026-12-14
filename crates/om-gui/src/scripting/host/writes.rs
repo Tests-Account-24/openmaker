@@ -302,11 +302,11 @@ impl WorkerHost<'_> {
                 table,
                 cell,
                 text,
-                direct_set_field,
+                assignment,
             );
         }
         if related {
-            return self.set_related(field.occurrence, table, cell, text, direct_set_field);
+            return self.set_related(field.occurrence, table, cell, text, assignment);
         }
         let (ordered, force_edit) = if assignment != Assignment::Other
             && Some(field.occurrence) == self.s.file.occurrence

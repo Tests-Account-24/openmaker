@@ -1345,11 +1345,12 @@ second creation row does not add that amount to Count or Sum. See the
 This applies in Browse to a saved parent and another table in the same
 file, through one unsorted equality between single stored Text keys
 with creation enabled. The parent key must be nonempty, unchanged and
-single-valued. The child key has no auto-entry. The account must be able
-to view all child records. A different child key excludes the draft.
-The Number must have one repetition, no auto-entry and an explicit
-value in the draft. Transactions, mobile and hosted files keep their
-existing behavior.
+single-valued. The child key and Number must have no auto-enter
+calculation. The account must be able to view all child records.
+A different child key excludes the draft. The Number must have
+one repetition and an explicit value in the draft. Other auto-entry
+options are inferred. Transactions, mobile and hosted files keep
+their existing behavior.
 
 Under these conditions, select the creation row without entering a
 field, then use [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1533)
@@ -1435,8 +1436,8 @@ to be able to edit every child record and the target field.
 On the same saved row, [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1581)
 can follow a Set Field assignment to one other Number. That field
 must be editable, non-global and reached through the same occurrence.
-It must have one repetition, no validation and either no auto-entry
-or the default above.
+It must have one repetition, no validation and either no auto-enter
+calculation or the default above.
 Both edits commit or revert together. OpenMaker refuses other
 existing drafts, a changed match key, an empty result or a row
 whose position no longer matches its identity (3).
@@ -1497,34 +1498,53 @@ calculation, scripts keep reading the stored result.
 
 For a Number that meets the field and relationship conditions of
 the saved-row insert above, the editor opens with the value assigned
-by Set Field if the account can modify the field. When
-[typing over that assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1582),
-the field reads the typed value and RecordOpenState is 2. The
-calculation uses the assignment until OnObjectSave, even if an
-earlier field save had a different value. Revert discards both
-changes. Typing the original stored value still replaces the
+by Set Field or Set Field By Name if the account can modify the field.
+When the user [types over the assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1582),
+the field reads the typed value and RecordOpenState is 2 during
+entry. After Set Field By Name, RecordOpenState during entry,
+reads in OnObjectSave and Revert are inferred. The calculation
+uses the assignment until OnObjectSave, even if an earlier field
+save had a different value. Revert discards both changes.
+Typing the original stored value still replaces the
 assignment. Typing back to the assignment keeps that value for
 commit and can return RecordOpenState to 0. Both cases, other
 formulas and auto-entry rules, several lines and refused saves
 are inferred.
 
-For [other assignments](https://github.com/OpenMaker-Dev/openmaker/issues/1586),
-including Text and Set Field by Name, the editor can open with the
-stored text. Retyping that text can leave the script's value in
-the record. A calculation can still use an earlier field save
-during entry for Number inputs outside these conditions.
+On the same local relationship, a saved line's [Text editor](re/script-runtime.md#typing-over-a-text-assignment-on-a-saved-portal-row)
+also opens with the value from either Set Field step. This requires
+a single repetition, no auto-enter calculation and permission to
+modify the field. A lookup is allowed. If the stored text was "1"
+and the script assigned "2", typing "1" saves "1". Revert discards
+both edits. Typing back to the assignment, validation and other
+auto-entry options are inferred.
 
-When a script leaves a Number assignment on a saved row, the
+With [other auto-enter calculations](https://github.com/OpenMaker-Dev/openmaker/issues/1597)
+or [outside these conditions](https://github.com/OpenMaker-Dev/openmaker/issues/1599),
+the editor can still open with the stored text. Retyping that
+text can leave the script's value in the record.
+
+When a script leaves a qualifying assignment on a saved row, the
 [portal displays the calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1585)
-using the same preview as a direct read. Typing over the assignment
-keeps that amount until field save. Displaying it takes no first
-reading for Sum or the other totals. The preview applies to field
-objects in the current record's portal. It refreshes when a script
-updates its current window under the account's own access rights.
+using the same preview as a direct read. Assigning only a Text
+field also enables the preview when the user edits a Number on
+that line (inferred).
+Typing over a Number assignment keeps that amount until field
+save. Displaying it takes no first reading for Sum or the other
+totals. The preview applies to field objects in the current
+record's portal. It refreshes when a script updates its current
+window under the account's own access rights.
 Background updates and updates sent during a full-access step skip
 the preview. A later update can show it again under the account's
-own rights. [Leaving a field without running a script](https://github.com/OpenMaker-Dev/openmaker/issues/1591)
-can leave the previous amount visible until another update or commit.
+own rights.
+
+[Tab without a save trigger](https://github.com/OpenMaker-Dev/openmaker/issues/1591)
+also refreshes amounts already previewed on that saved line.
+The previous amount can show briefly while the worker recalculates
+it. Revert restores the stored amounts. Leaving by click, returning
+to an assignment after an earlier field save and editing during a
+pause are inferred. Switching the script's window can delay the
+refresh until another script update or commit.
 
 [RecordOpenState after typing without a prior assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1559)
 can differ between layout and script calculations.
