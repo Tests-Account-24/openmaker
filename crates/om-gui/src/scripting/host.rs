@@ -1641,8 +1641,7 @@ impl<'a> WorkerHost<'a> {
                         };
                         // In a portal with an order of its own the row keeps
                         // its record (#192, `Portal::own_order`).
-                        row.clicked =
-                            portal.is_some_and(|portal| portal.own_order) && row.identity.is_some();
+                        row.bind_after_move(portal.is_some_and(|portal| portal.own_order));
                         // Reveal the editor only after the exit triggers
                         // and the row check above (13.24).
                         if portal.is_some() {

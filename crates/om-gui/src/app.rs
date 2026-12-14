@@ -576,6 +576,12 @@ pub(crate) enum Action {
         /// The portal row the button was clicked in, if any.
         portal: Option<PortalClick>,
     },
+    /// A protected field makes its portal row active without opening an editor.
+    ActivatePortalRow {
+        object_id: u64,
+        record_index: u64,
+        click: PortalClick,
+    },
     RunScript(u64),
     /// File > Export Records, after the current record's commit/veto flow.
     ExportRecords,
@@ -709,7 +715,7 @@ struct RelatedLogin {
     dialog: crate::open_file::LoginDialog,
 }
 
-/// A click on a button in a portal row (layout-model.md 5.3): the portal,
+/// A click on a button or protected field in a portal row (layout-model.md 5.3): the portal,
 /// the record whose portal it is, and the row's related record and number
 /// as the window showed them. The record identifies the row; its number is
 /// only what the user saw then.
@@ -727,7 +733,7 @@ pub(crate) struct PortalClick {
     /// The row, from 1, in the portal's own order.
     pub row: u64,
     /// The row's number was read from the rows the window showed in the
-    /// frame that runs the button. A click held for exit triggers or a
+    /// frame that handles the click. A click held for exit triggers or a
     /// save is not: its row is found again by its record first
     /// (portal_clicks.rs).
     pub current: bool,
@@ -758,21 +764,16 @@ impl Action {
     /// The action as it goes on after waiting (for field exit triggers or
     /// a save): a portal click must find its row again.
     pub(crate) fn held(self) -> Action {
-        match self {
-            Action::RunButton {
-                object_id,
-                record_index,
-                portal: Some(click),
-            } => Action::RunButton {
-                object_id,
-                record_index,
-                portal: Some(PortalClick {
-                    current: false,
-                    ..click
-                }),
-            },
-            action => action,
+        let mut action = self;
+        if let Action::RunButton {
+            portal: Some(click),
+            ..
         }
+        | Action::ActivatePortalRow { click, .. } = &mut action
+        {
+            click.current = false;
+        }
+        action
     }
 
     /// Whether the window can still do this once the connection to the
@@ -2112,9 +2113,19 @@ impl OpenMakerApp {
         if self.selected_portal_row().is_none() {
             self.w.document.selected_row = None;
         }
+        // A background selection or a move away ends a protected click.
+        // Its row must not come back when that selection is cleared.
+        if self.w.portal.is_some_and(|(layout, parent, row)| {
+            row.protected_click()
+                && (self.w.document.selected_row.is_some()
+                    || here.is_some_and(|at| at != (u64::from(layout), parent)))
+        }) {
+            self.w.portal = None;
+        }
         // Related records the record deletes with its next commit leave
         // their portals now; what it keeps uncommitted of the others shows.
         let open = self.uncommitted().cloned().unwrap_or_default();
+        self.w.document.show_clicked_row(self.w.portal, &open);
         self.w.document.deleted_related = open
             .related
             .iter()
@@ -2695,7 +2706,12 @@ impl OpenMakerApp {
                 .or_else(|| {
                     actions
                         .iter()
-                        .find(|action| matches!(action, Action::RunButton { .. }))
+                        .find(|action| {
+                            matches!(
+                                action,
+                                Action::RunButton { .. } | Action::ActivatePortalRow { .. }
+                            )
+                        })
                         .cloned()
                 })
                 .or_else(|| {
@@ -5273,6 +5289,11 @@ impl OpenMakerApp {
                 record_index,
                 portal: Some(click),
             } => self.portal_button(ctx, object_id, record_index, click),
+            Action::ActivatePortalRow {
+                object_id,
+                record_index,
+                click,
+            } => self.activate_portal_row(ctx, object_id, record_index, click),
             Action::RunScript(id) => self.start_script(ctx, Start::Script { id }),
             Action::ExportRecords => self.run_step(ctx, steps::EXPORT_RECORDS, 0),
             Action::SaveRecordsAs(format) => {

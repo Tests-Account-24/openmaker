@@ -731,7 +731,7 @@ impl WorkerHost<'_> {
                 occurrence: portal.occurrence,
                 row: clicked.row,
                 identity: Some(row),
-                clicked: true,
+                binding: crate::scripting::PortalBinding::Identity,
                 field: clicked.field,
                 repetition: 1,
             });
@@ -765,7 +765,7 @@ impl WorkerHost<'_> {
             occurrence: portal.occurrence,
             row,
             identity: Some(Row::Record(record)),
-            clicked: true,
+            binding: crate::scripting::PortalBinding::Identity,
             field: clicked.field,
             repetition: 1,
         });
@@ -783,7 +783,7 @@ impl WorkerHost<'_> {
             .window
             .state
             .portal
-            .filter(|r| r.object == portal.object && r.row > 0 && r.clicked)
+            .filter(|r| r.object == portal.object && r.row > 0 && r.uses_identity())
         else {
             return Ok(None);
         };
@@ -812,7 +812,7 @@ impl WorkerHost<'_> {
             .window
             .state
             .portal
-            .filter(|r| r.object == portal.object && r.row > 0 && r.clicked)
+            .filter(|r| r.object == portal.object && r.row > 0 && r.uses_identity())
             .and_then(|r| r.identity)
             .filter(|row| matches!(row, Row::New(_) | Row::Creation))
     }
@@ -995,7 +995,7 @@ impl WorkerHost<'_> {
                     occurrence: portal.occurrence,
                     row,
                     identity,
-                    clicked: false,
+                    binding: crate::scripting::PortalBinding::Position,
                     field,
                     repetition,
                 }),
@@ -1022,7 +1022,7 @@ impl WorkerHost<'_> {
             } else {
                 self.row_of(&portal, row.row)?
             };
-            row.clicked = portal.own_order && row.identity.is_some();
+            row.bind_after_move(portal.own_order);
             self.s.file.window.state.portal = Some(row);
             self.s.file.window.touch();
             return Ok(());
@@ -1094,7 +1094,7 @@ impl WorkerHost<'_> {
                         occurrence: portal.occurrence,
                         row,
                         identity: None,
-                        clicked: false,
+                        binding: crate::scripting::PortalBinding::Position,
                         field: None,
                         repetition: 1,
                     }),
@@ -1203,7 +1203,7 @@ impl WorkerHost<'_> {
                     occurrence: portal.occurrence,
                     row: if some { row.clamp(first, rows) } else { 0 },
                     identity: None,
-                    clicked: false,
+                    binding: crate::scripting::PortalBinding::Position,
                     field: some.then_some(object),
                     repetition: if some { repetition } else { 1 },
                 }),
@@ -1734,7 +1734,7 @@ impl WorkerHost<'_> {
                 let created = state.uncommitted.related.last().map(|d| d.key);
                 if let Some(active) = state.portal.as_mut().filter(|row| {
                     row.occurrence == occurrence
-                        && row.clicked
+                        && row.uses_identity()
                         && row.identity == Some(Row::Creation)
                 }) {
                     active.identity = created.map(Row::New);
