@@ -948,13 +948,13 @@ impl ScriptSession {
     /// A field can be left while no script runs or during a pause.
     /// Preview it against the script's window without adopting UI edits.
     fn window_request(&mut self, io: &mut Io<'_>, window: u32, request: Request) -> worker::Reply {
-        if let Request::PreviewLine(mut draft) = request {
-            if self.s.file.window.id() != window {
+        if let Request::PreviewLine(mut preview) = request {
+            if self.s.file.window.id() != window || io.provider.local_path().is_none() {
                 return worker::Reply::LinePreview(None);
             }
             io.provider.use_window(window);
-            let refreshed = WorkerHost::new(io, &mut self.s).refresh_line_display(&mut draft);
-            return worker::Reply::LinePreview(refreshed.then_some(draft));
+            let refreshed = WorkerHost::new(io, &mut self.s).refresh_line_display(&mut preview);
+            return worker::Reply::LinePreview(refreshed.then_some(preview));
         }
         self.s.observe(&request);
         worker::handle_in(io.provider.as_mut(), io.store, window, request)

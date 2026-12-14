@@ -2808,19 +2808,30 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     save(&mut app, None, "6", "4", "24");
 
     // Units has no save trigger. Tab alone must refresh the line amount.
-    // A Text assignment leaves Extended without an initial preview.
+    // Try a Number assignment, an unrelated Text assignment and
+    // typing in a saved row without starting a script at all.
     for (script, units, amount) in [
-        ("Enter assigned units", "5", "30"),
-        ("Enter units after text", "4", "24"),
+        (Some("Enter assigned units"), "5", "30"),
+        (Some("Enter units after text"), "4", "24"),
+        (None, "4", "24"),
     ] {
-        common::open_menu(&mut app, "Scripts");
-        common::click(&mut app, script);
+        if let Some(script) = script {
+            common::open_menu(&mut app, "Scripts");
+            common::click(&mut app, script);
+        }
         common::wait_until(&mut app, "the units in their editor", |app| {
             !app.state().script_running()
                 && app
                     .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
                     .any(|n| n.accesskit_node().value().as_deref() == Some(units))
         });
+        if script.is_none() {
+            app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+                .find(|n| n.accesskit_node().value().as_deref() == Some(units))
+                .unwrap()
+                .focus();
+            app.run_steps(3);
+        }
         type_value(&mut app, "7");
         assert!(app.query_by_label(amount).is_some());
         assert!(app.query_by_label("42").is_none());
@@ -2835,7 +2846,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         common::wait_until(&mut app, "the open state script", |app| {
             !app.state().script_running()
         });
-        if units == "4" {
+        if script == Some("Enter units after text") {
             // Typing the stored quantity back undoes the previous field save.
             app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
                 .find(|n| n.accesskit_node().value().as_deref() == Some("7"))
