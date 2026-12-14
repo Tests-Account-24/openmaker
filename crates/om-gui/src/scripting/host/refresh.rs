@@ -158,8 +158,15 @@ impl WorkerHost<'_> {
                 },
                 _ => None,
             };
-            row.row = number.unwrap_or(0);
-            if row.row == 0 {
+            if let Some(number) = number {
+                row.row = number;
+            } else {
+                // Zero would let Set Field fall back to the first match.
+                // Keep a missing clicked row for clicked_record to refuse.
+                // An unreadable order still has no known position.
+                if !row.uses_identity() || (p.ordered && previous.is_some()) {
+                    row.row = 0;
+                }
                 row.identity = None;
                 row.field = None;
                 row.repetition = 1;

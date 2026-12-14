@@ -5316,26 +5316,31 @@ fn a_selection_after_a_pause_replaces_the_resumed_row() {
 /// script must not update the first remaining record when it resumes.
 #[test]
 fn a_missing_paused_row_does_not_redirect_a_write() {
-    for (tag, reselect) in [("pause-missing-row", false), ("pause-reselect", true)] {
+    // Records 2 and 3 are the first and second related rows.
+    for (tag, removed, refresh, reselect) in [
+        ("pause-missing-row", 3, false, false),
+        ("pause-refresh-missing", 3, true, false),
+        ("pause-reselect", 3, true, true),
+        ("pause-refresh-moved", 2, true, false),
+    ] {
         let hosted = host_with(tag, |root| {
             let mut capture = ScriptStep::new(86);
             capture.flags |= flag::TURN_ON;
-            add_script(
-                root,
-                &fixture::script(
-                    90,
-                    "Pause before write",
-                    vec![
-                        capture,
-                        ScriptStep::new(62),
-                        note("$row", "Get ( ActivePortalRowNumber )"),
-                        set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
-                        note("$error", "Get ( LastError )"),
-                        without_dialog(75),
-                        show(r#""result " & $row & "/" & $error"#),
-                    ],
-                ),
-            );
+            let mut steps = vec![capture, ScriptStep::new(62)];
+            if refresh {
+                let mut portal = ScriptStep::new(180);
+                portal.set_calculation(0, Some(&calc(r#""Notes portal""#)));
+                steps.push(portal);
+            }
+            steps.extend([
+                note("$refresh", "Get ( LastError )"),
+                note("$row", "Get ( ActivePortalRowNumber )"),
+                set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                note("$error", "Get ( LastError )"),
+                without_dialog(75),
+                show(r#""result " & $row & "/" & $error & "/" & $refresh"#),
+            ]);
+            add_script(root, &fixture::script(90, "Pause before write", steps));
         });
         let mut app = open(&hosted);
         expect(&mut app, "Show portals", "on Portals");
@@ -5346,12 +5351,13 @@ fn a_missing_paused_row_does_not_redirect_a_write() {
         let mut other = hosted.opened();
         other.records(fixture::NOTES_LAYOUT as u32, 0, 10).unwrap();
         other
-            .delete_record(fixture::NOTES_LAYOUT as u32, 3)
+            .delete_record(fixture::NOTES_LAYOUT as u32, removed)
             .unwrap();
         other.close();
         assert_eq!(stored(&hosted, NOTES, &[]).len(), 2);
         common::open_menu(&mut app, "Records");
         common::click(&mut app, "Refresh Window");
+        let remaining = if removed == 2 { "second" } else { "first" };
         common::wait_until(&mut app, "deleted row to disappear", |app| {
             app.state().script_paused()
                 && app
@@ -5362,7 +5368,7 @@ fn a_missing_paused_row_does_not_redirect_a_write() {
                     )
                     .filter_map(|n| n.accesskit_node().value())
                     .collect::<Vec<_>>()
-                    == ["first", ""]
+                    == [remaining, ""]
         });
         app.run_steps(3);
         if reselect {
@@ -5375,12 +5381,12 @@ fn a_missing_paused_row_does_not_redirect_a_write() {
         });
         let rows = stored(&hosted, NOTES, &[(BODY, 1)]);
         assert_eq!(rows.len(), 2);
-        if reselect {
-            assert_eq!(rows[1].1, ["first!"]);
-            expect_shown(&mut app, "result 1/0");
+        if reselect || removed == 2 {
+            assert_eq!(rows[1].1, [format!("{remaining}!")]);
+            expect_shown(&mut app, "result 1/0/0");
         } else {
             assert_eq!(rows[1].1, ["first"]);
-            expect_shown(&mut app, "result 2/101");
+            expect_shown(&mut app, "result 2/101/0");
         }
     }
 }

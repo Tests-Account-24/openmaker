@@ -1915,16 +1915,19 @@ and parent record. This was measured with a
 a local file after a click on a View Only field.
 
 OpenMaker also passes that row to a script run during the pause.
-While the selection remains active, a later click on a saved row's
-background replaces it, even after the script ends. These choices,
+While the script row still follows that selection, a later click on a
+saved row's background replaces it, even after the script ends. A commit
+or scripted row move can [end that behavior](https://github.com/OpenMaker-Dev/openmaker/issues/1744)
+while a row remains highlighted. These choices,
 manual Continue, buttons, other windows and hosted files are inferred.
 OpenMaker ignores background clicks on unsaved rows, unmeasured in Pro.
 After a refresh the [row number](https://github.com/OpenMaker-Dev/openmaker/issues/1741)
 can be stale. If the [selected record disappears](https://github.com/OpenMaker-Dev/openmaker/issues/1742)
 on refresh during the pause, OpenMaker clears the visible selection
 and keeps the old row number with no record. A direct Set Field on
-that row returns 101 (record missing). This protects the first
-remaining record. Selecting another saved row during the pause gives
+that row returns 101 (record missing), even if the script first runs
+[Refresh Portal](https://github.com/OpenMaker-Dev/openmaker/issues/1745).
+Selecting another saved row during the pause gives
 the script a new target. This is OpenMaker's choice, unmeasured in Pro.
 
 Typing into a portal's creation row (shown when the relationship allows

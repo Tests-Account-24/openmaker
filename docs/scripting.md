@@ -1322,11 +1322,16 @@ in place; an independent provider change notification can still invalidate data.
 
 Targeted updates retain the record page. Refreshed stored field objects read
 fresh calculation data until the next page/data replacement. Pending replies
-from an older provider generation cannot reinstate pre-refresh inputs. A portal
-row carries the record/draft identity established on entry: refresh remaps that
-identity to its new position, or clears the selection when it disappears. The
-existing refusal of script actions on sorted/filtered portal rows remains;
-refresh clears their unknown row position instead of using an obsolete index.
+from an older provider generation cannot reinstate pre-refresh inputs.
+Refresh Portal looks up the active record or draft again. If it moved,
+the script sees its new row number. If it disappeared, a row addressed
+by position loses its selection. For a row addressed by identity, such
+as a [row selected during a pause](https://github.com/OpenMaker-Dev/openmaker/issues/1745),
+OpenMaker keeps the last number with no target. A direct related Set Field
+then returns 101, even after another refresh. This is a safety choice,
+unmeasured in FileMaker Pro. A scripted move can choose a new target by
+position. If OpenMaker cannot read the portal's sort or filter, refresh
+still clears the position of a record whose order it cannot determine.
 
 Limits are explicit: targeted refresh uses Browse Form/List layout painting.
 Table view and non-Browse screens report unsupported because their column,
