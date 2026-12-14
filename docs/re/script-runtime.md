@@ -2234,12 +2234,12 @@ creating Attachments; its option word is 257.
   size 2. In an empty Text field on the other tab the step returned
   5 with start 1 and size 0.
   [O] Two more copies tested [selection bounds](https://github.com/OpenMaker-Dev/openmaker/issues/1695)
-  in those fields. In the populated field, selecting 27 through 30
+  in those fields. All eleven ranges in the populated field returned
+  0, including the following cases. Selecting 27 through 30
   selected the last two characters. Both 29 through 29 and 30 through
   35 put the caret at 29. Selecting 2 through 1 put it at 2, and
-  0 through 2 put it at 3. All eleven ranges returned 0. The empty
-  field gave error 5, start 1 and size 0 for all eleven, including
-  1 through 0.
+  0 through 2 put it at 3. The empty field gave error 5, start 1
+  and size 0 for all eleven, including 1 through 0.
   [O] In two separate copies, Go to Field entered the populated
   field on the payments tab. Go to Next Field then selected the
   ten characters of the date in portal row 1. Go to Previous Field

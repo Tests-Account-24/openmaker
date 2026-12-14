@@ -312,7 +312,9 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   also reveals a field of the layout's own table and selects the
   requested text when the editor gets focus. For an empty field or
   a range past the end, the step can report success and a larger
-  selection than the editor shows ([#1695](https://github.com/OpenMaker-Dev/openmaker/issues/1695)).
+  selection than the editor shows. With start 0 and end 2 it selects
+  the first two characters where Pro placed the caret at 3
+  ([#1695](https://github.com/OpenMaker-Dev/openmaker/issues/1695)).
   Go to Next Field and Go to Previous Field still use field positions
   across panels and can miss the portal row that FileMaker enters.
   OpenMaker waits for exit triggers to allow a move by Go to Field
