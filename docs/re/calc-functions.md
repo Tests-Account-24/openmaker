@@ -1700,6 +1700,15 @@ and the record is open (`RecordOpenState` `2`). `ModifiedFields`,
 however, does not list the field. The trigger panels outside a trigger
 are `0¶`, as on FileMaker Server (`Code` gives `1300048`: CR then `0`).
 
+[O] FileMaker Pro 26.1.1 on macOS, three local invoice copies
+([#1734](https://github.com/OpenMaker-Dev/openmaker/issues/1734)).
+After OnObjectExit refused Tab, a script read
+`Get ( ActiveSelectionStart )` and `Get ( ActiveSelectionSize )` as
+1 and 2 in the first portal row's cost field, with both digits of
+23 selected. After typing 4 over the selection the answers were 2
+and 0. See [the refused move](script-runtime.md#1324-portal-rows-s35-portals).
+Partial selections and a move to another row were unmeasured here.
+
 #### O3 Found sets and records
 
 The view states come from `View As` on Contact List. The prologue's

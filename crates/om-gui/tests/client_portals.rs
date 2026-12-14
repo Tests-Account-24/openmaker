@@ -2728,6 +2728,41 @@ fn a_menu_command_waits_for_the_fields_validation_trigger() {
     assert_eq!(stored(&hosted, TABLE, &[(NAME, 1)]), before);
 }
 
+/// The range belongs to the focused editor, even when the same field
+/// appears in every row. A script moving to another row leaves it behind.
+#[test]
+fn a_script_reads_the_selection_in_the_active_portal_row() {
+    let hosted = host_with("portal-range", |root| {
+        add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectKeystroke, 90)]);
+        let range = r#"Get ( ActivePortalRowNumber ) & "/" &
+            Get ( ActiveSelectionStart ) & "/" & Get ( ActiveSelectionSize )"#;
+        add_script(
+            root,
+            &hidden(fixture::script(
+                90,
+                "Read range",
+                vec![
+                    note("$before", range),
+                    go_to_portal_row(1),
+                    show(&format!(r#""range " & $before & " " & {range}"#)),
+                    fixture::exit_with("0"),
+                ],
+            )),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    let body = By::new()
+        .role(egui::accesskit::Role::TextInput)
+        .label("Notes::Body");
+    app.query_all(body).nth(1).unwrap().focus();
+    app.run_steps(2);
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    app.run_steps(2);
+    app.input_mut().events.push(egui::Event::Text("X".into()));
+    expect_shown(&mut app, "range 2/1/6 1/6/0");
+}
+
 /// The user's focus and typing in a portal row's field run the field
 /// object's triggers (#1005), with its row and field active: OnObjectEnter
 /// as the field is entered, OnObjectModify as it is typed into, and

@@ -478,11 +478,11 @@ impl OpenMakerApp {
             zoom: self.w.document.zoom.percent(),
             zoom_locked: self.w.zoom_locked,
             // The user's selection in the field being typed in.
-            selection: (self.w.mode == Mode::Browse && !pending)
-                .then_some(self.w.document.active.as_deref())
-                .flatten()
-                .filter(|_| self.w.document.active_related.is_none())
-                .and_then(|field| self.w.document.selection(field)),
+            selection: if self.w.mode == Mode::Browse && !pending {
+                self.w.document.selection(layout, record)
+            } else {
+                None
+            },
             requests: self.w.requests,
             sorted: self.w.found_set.is_some_and(|f| f.sorted),
             // Where the window was last drawn (each window's own).

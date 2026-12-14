@@ -258,6 +258,8 @@ pub(crate) struct DocumentState {
     /// When `active` is a related field object's: which, and its row.
     pub active_related: Option<RelatedFocus>,
     seen_related: Option<RelatedFocus>,
+    /// The portal editor last drawn with focus and its two cursor positions.
+    portal_selection: Option<(RelatedFocus, (usize, usize))>,
     /// The related field object the focus last left (`end_frame`).
     pub left_related: Option<RelatedFocus>,
     /// The related field (and its name) a trigger of the user's edit
@@ -1983,6 +1985,10 @@ impl DocumentState {
             self.seen_active = Some(held.field.clone());
             self.seen_object = held.object;
         }
+        // A trigger can hold a row active without drawing its editor.
+        if self.seen_related.is_none() {
+            self.portal_selection = None;
+        }
         // A held field whose record its portal, read again, no longer
         // shows is left (its exit triggers run).
         if let Some(held) = &mut self.held_related {
@@ -2249,15 +2255,26 @@ impl DocumentState {
         }
     }
 
-    /// The active field `field`'s selection, 1-based start and length, as
-    /// a script reads it (`Get ( ActiveSelectionStart )`; the Insert steps
-    /// insert there).
-    pub(crate) fn selection(&self, field: &str) -> Option<(u64, u64)> {
-        let selection = self.editor_selection.as_ref()?;
-        if selection.field != field {
-            return None;
-        }
-        let (a, b) = selection.range;
+    /// The active editor's selection as a script reads it (1-based
+    /// start and length). An exit trigger can borrow the previous row's
+    /// focus while the user is in the next editor of the same field.
+    pub(crate) fn selection(&self, layout: Option<u32>, record: Option<i64>) -> Option<(u64, u64)> {
+        let (a, b) = if let Some(active) = self.active_related {
+            let (editor, range) = self.portal_selection?;
+            if editor != active
+                || editor.field.layout != u64::from(layout?)
+                || editor.field.parent != record?
+            {
+                return None;
+            }
+            range
+        } else {
+            let selection = self.editor_selection.as_ref()?;
+            if self.active.as_ref() != Some(&selection.field) {
+                return None;
+            }
+            selection.range
+        };
         Some((a.min(b) as u64 + 1, a.abs_diff(b) as u64))
     }
 
@@ -7360,6 +7377,14 @@ fn related_field(
         let open = drop_down::is_open(ui, id);
         ui.memory_mut(|memory| {
             memory.set_focus_lock_filter(id, related_keys(current, open));
+        });
+    }
+    if current && response.has_focus() {
+        state.portal_selection = state.seen_related.and_then(|focus| {
+            focus.portal?;
+            let editor = egui::TextEdit::load_state(ui.ctx(), id)?;
+            let range = editor.cursor.char_range()?;
+            Some((focus, (range.primary.index.0, range.secondary.index.0)))
         });
     }
     response.widget_info(|| {
