@@ -481,7 +481,7 @@ impl WorkerHost<'_> {
             table,
             cell,
             reference.clone(),
-            false,
+            super::writes::Assignment::Other,
         ) {
             let _ = self.p().adjust_related_container(table, &reference, -1);
             return Err(error);
