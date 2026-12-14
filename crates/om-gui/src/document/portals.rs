@@ -175,8 +175,8 @@ pub(super) struct Shown {
     pub clicked: bool,
     /// The related record of the row clicked, and the row's number.
     pub selected: Option<(u64, usize)>,
-    /// The previous selection's number in the refreshed rows, even offscreen.
-    pub selection_number: Option<usize>,
+    /// The selected or protected record's number, even offscreen.
+    pub tracked_number: Option<usize>,
     /// Its rows are not known yet (their data is being fetched).
     pub pending: bool,
 }
@@ -193,7 +193,7 @@ pub(super) fn show(
     object: &LayoutObject,
     rect: Rect,
     (parent, new_rows): (u64, usize),
-    (active, selected, deleted): (Option<ActiveRow>, Option<u64>, &[u64]),
+    (active, tracked, deleted): (Option<ActiveRow>, Option<u64>, &[u64]),
     calc: Option<&Evaluator<'_>>,
     (read, pending): (Option<Arc<[u64]>>, bool),
     paint: impl FnMut(&mut Ui, PortalPaintRow),
@@ -201,7 +201,7 @@ pub(super) fn show(
     let mut shown = Shown {
         clicked: false,
         selected: None,
-        selection_number: None,
+        tracked_number: None,
         pending: false,
     };
     let Some(geometry) = PortalGeometry::new(object, rect, &styles.frame) else {
@@ -231,9 +231,9 @@ pub(super) fn show(
         records.is_some() && calc.is_some_and(|calc| calc.portal_allows_creation(object));
     let known = records.is_some();
     let records = records.as_deref().unwrap_or_default();
-    if let Some(record) = selected.filter(|_| !pending) {
+    if let Some(record) = tracked.filter(|_| !pending) {
         let unsaved = new_rows.saturating_add(usize::from(creation_row));
-        shown.selection_number = geometry.record_number(records, record, unsaved);
+        shown.tracked_number = geometry.record_number(records, record, unsaved);
     }
     let clicked = paint_rows(
         ui,

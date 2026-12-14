@@ -2651,6 +2651,8 @@ impl OpenMakerApp {
         // follow what Browse painted, hidden where something covers them.
         self.reconcile_web_viewers(&ctx, parent);
 
+        self.w.document.renumber_clicked_row(&mut self.w.portal);
+
         // Field focus and edits, for object triggers.
         if self.w.session.is_some() {
             let existing = self.scroll_context().mode == om_data::runtime::Mode::Browse

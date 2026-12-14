@@ -5532,6 +5532,67 @@ fn a_selection_after_a_pause_replaces_the_resumed_row() {
     expect(&mut app, "Read selected row", "reading 1/first");
 }
 
+/// A protected field click keeps its record when a peer removes the
+/// preceding row. Next must start from the record's new position.
+#[test]
+fn a_protected_click_follows_the_record_before_next() {
+    let hosted = host_with("protected-next", |root| {
+        append_notes(root, &[(4, "third")]);
+        protect_extra_in_browse(root);
+        add_script(
+            root,
+            &fixture::script(
+                90,
+                "Pause before Next",
+                vec![
+                    fixture::on(86, true),
+                    note("$before", "Get ( ActivePortalRowNumber )"),
+                    ScriptStep::new(62),
+                    note(
+                        "$after",
+                        r#"Get ( ActivePortalRowNumber ) & "/" & Notes::Body"#,
+                    ),
+                    go_to_portal_row(4),
+                    note(
+                        "$next",
+                        r#"Get ( ActivePortalRowNumber ) & "/" & Notes::Body"#,
+                    ),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                    without_dialog(75),
+                    show(r#""rows " & $before & "/" & $after & "/" & $next"#),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    app.query_all(By::new().label("Notes::Extra"))
+        .nth(1)
+        .unwrap()
+        .click();
+    app.run_steps(3);
+    run_to_pause(&mut app, "Pause before Next");
+    let mut other = hosted.opened();
+    other.records(fixture::NOTES_LAYOUT as u32, 0, 10).unwrap();
+    other
+        .delete_record(fixture::NOTES_LAYOUT as u32, 2)
+        .unwrap();
+    other.close();
+    common::open_menu(&mut app, "Records");
+    common::click(&mut app, "Refresh Window");
+    common::wait_until(&mut app, "second record in row 1", |app| {
+        app.query_all(By::new().label("Notes::Body"))
+            .next()
+            .is_some_and(|node| node.value().as_deref() == Some("second"))
+    });
+    common::click(&mut app, "Continue");
+    expect_shown(&mut app, "rows 2/1/second/2/third");
+    let rows = stored(&hosted, NOTES, &[(BODY, 1)]);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1], (3, vec!["second".to_owned()]));
+    assert_eq!(rows[2], (4, vec!["third!".to_owned()]));
+}
+
 /// If another client deletes a selected record during a pause, the
 /// script must not update the first remaining record when it resumes.
 #[test]
