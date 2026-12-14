@@ -1670,9 +1670,10 @@ Inferred, unmeasured in Pro:
   the price trigger never ran. Typing 4 replaced the selected cost
   in both applications. OpenMaker returns queued typing to the
   original editor only if the window, record and editor still match.
-  Before typing, a script can report a caret after the cost even
-  though its two digits are selected
-  ([#1734](https://github.com/OpenMaker-Dev/openmaker/issues/1734)).
+  A script reads the [selection in the portal editor](https://github.com/OpenMaker-Dev/openmaker/issues/1734)
+  before typing (start 1, size 2) and the caret afterwards (2, 0).
+  This was measured on a local Number field. Other field types and
+  partial selections are inferred.
 
   If the destination has an OnObjectEnter script, an exit script
   that requests the original field keeps it active without running
