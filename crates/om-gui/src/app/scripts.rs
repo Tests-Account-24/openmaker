@@ -2610,6 +2610,14 @@ impl OpenMakerApp {
             RunMode::Preview => Mode::Preview,
             RunMode::Layout => Mode::Layout,
         };
+        // An exit runs with the old column active (as_active). Its window
+        // can still name that column while the next editor is waiting for
+        // OnObjectEnter. Keep that editor through the portal refresh.
+        let entered = self.w.document.active_related.filter(|active| {
+            self.script
+                .entered_during_exit
+                .is_some_and(|(window, entered)| window == self.w.id && entered.same_editor(active))
+        });
         // The user's related field a trigger held stays held only while
         // the script leaves the focus, the mode, the layout and the record
         // as they were.
@@ -2619,7 +2627,13 @@ impl OpenMakerApp {
                 && state.record == session.current_record().map(|(_, record)| record.id)
                 && state.focus.is_none()
                 && !state.field_focus
-                && state.portal.and_then(|row| row.field) == Some(object);
+                && state.portal.is_some_and(|row| {
+                    row.field == Some(object)
+                        || (row.field.is_some()
+                            && entered.is_some_and(|editor| {
+                                editor.portal == Some(row.object) && editor.object == object
+                            }))
+                });
             if !kept {
                 self.w.document.drop_related_hold();
             }
@@ -2789,15 +2803,10 @@ impl OpenMakerApp {
         let document = &mut self.w.document;
         document.portal_field_exit_pending = mode == Mode::Browse
             && state.portal.is_none_or(|row| row.field.is_none())
-            && document.active_related.is_some_and(|active| {
-                active.portal.is_some()
-                    && !self
-                        .script
-                        .entered_during_exit
-                        .is_some_and(|(window, entered)| {
-                            window == self.w.id && entered.same_editor(&active)
-                        })
-            });
+            && entered.is_none()
+            && document
+                .active_related
+                .is_some_and(|active| active.portal.is_some());
         document.active_object = state.object;
         document.script_focus(state.focus.as_deref());
         // A step moved the selection in the field it focuses: Set
