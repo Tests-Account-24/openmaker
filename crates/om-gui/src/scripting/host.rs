@@ -194,6 +194,7 @@ pub(crate) struct Held {
     /// The portal field's edit its OnObjectSave trigger saves, once the
     /// trigger lets the action go on (#1040).
     saving: Option<SavedCell>,
+    /// Keep the original move until the trigger accepts or refuses it.
     save_move: Option<Box<PortalMove>>,
 }
 
@@ -208,7 +209,7 @@ struct SavedCell {
 /// Snapshot before the trigger runs. The trigger itself can change the
 /// value, move focus or replace the draft before it refuses the move.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct PortalMove {
+pub(super) struct PortalMove {
     window: u32,
     layout: u32,
     from: PortalRow,
@@ -265,7 +266,7 @@ pub(crate) struct WorkerHost<'a> {
     /// Only commit_scope makes it available to the current step.
     last_locals: Option<Arc<Variables>>,
     /// A retry belongs to this uninterrupted run, not the window's edits.
-    refused_move: Option<Box<PortalMove>>,
+    pub(super) refused_move: Option<Box<PortalMove>>,
 }
 
 impl<'a> WorkerHost<'a> {

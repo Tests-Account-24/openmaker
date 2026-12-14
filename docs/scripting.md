@@ -1590,10 +1590,11 @@ is unverified.
 
 When OnObjectSave refuses Go to Field, the step returns error 20
 and the input keeps focus. [Repeating the move](https://github.com/OpenMaker-Dev/openmaker/issues/1630)
-to the same column with the same value runs validation and exit
-normally but skips OnObjectSave. This applies to the next save
-stage in the same uninterrupted script run on a new portal line
-in a local desktop file. The input must be a nonempty Number with
+to the same column with the same value skips OnObjectSave.
+OpenMaker still runs validation and exit normally (inferred).
+The exception applies to the next save stage in the same uninterrupted
+script run on a new portal line in a local desktop file. The
+input must be a nonempty Number with
 one repetition, outside a transaction, on a saved parent. Other
 steps that make the same field move are inferred. A different
 destination, a changed value, a user exit or Commit Records gets

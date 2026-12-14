@@ -1424,6 +1424,10 @@ impl ScriptSession {
     fn run(&mut self, io: &mut Io<'_>, mut message: Option<String>) {
         // The failure of a start on top of a paused script.
         let mut on_top = None;
+        // A new host serves each time slice. Carry a refused move only
+        // across a yield or a pending step, never across a pause, another
+        // queued script or the end of this run.
+        let mut refused_move = None;
         loop {
             let ScriptSession {
                 runtime,
@@ -1431,6 +1435,7 @@ impl ScriptSession {
                 told_timer,
             } = self;
             let mut host = WorkerHost::new(io, s);
+            host.refused_move = refused_move.take();
             host.sync_layout(false);
             let state = runtime.run(&mut host);
             // The steps check as they go; this catches a loss in the last.
@@ -1476,7 +1481,9 @@ impl ScriptSession {
                     host.finish(runtime, Some(stop.to_string()));
                     return;
                 }
-                RunState::Yielded | RunState::Waiting => {}
+                RunState::Yielded | RunState::Waiting => {
+                    refused_move = host.refused_move.take();
+                }
                 // The desktop does not open the Script Debugger yet
                 // ([#74](https://github.com/OpenMaker-Dev/openmaker/issues/74));
                 // a runtime that had it open runs on without it.
