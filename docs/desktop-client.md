@@ -1942,7 +1942,12 @@ while the old row remains highlighted. Clicking a saved row's
 background again selects that record for the next script. These
 cases, sorted rows, manual Continue, other windows and hosted files
 are inferred.
+
+If an editor still has focus, [activating a row through AccessKit](https://github.com/OpenMaker-Dev/openmaker/issues/1761)
+can leave no row selected. A subsequent Set Field can then change
+the first related record. This case is unmeasured in FileMaker Pro.
 OpenMaker ignores background clicks on unsaved rows, unmeasured in Pro.
+
 When a fresh portal read moves the selected record, OpenMaker updates
 the [row number](https://github.com/OpenMaker-Dev/openmaker/issues/1741)
 that the paused script reads on Continue. This includes rows scrolled
