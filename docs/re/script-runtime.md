@@ -2543,8 +2543,8 @@ the first line had quantity 1 and price 33. The second amount was 17.
 Two scripts tested [totals read before an assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1590).
 Both scripts went to the last parent record. The first script read
 Sum in one copy and no total in the other nine. The second selected
-line 1 and assigned quantity 2 with
-Set Field, except in the Min trial where it assigned 0.5. The
+line 1 and assigned quantity 2 with Set Field, except in the Min
+trial where it assigned 0.5. The
 calculation read 66 or 16.5 on row 1 and 17 on row 2. The totals
 below were the same on both rows. Count was 2.
 
@@ -2558,10 +2558,12 @@ below were the same on both rows. Count was 2.
 | Max | 83 | 41.5 | 17 | 33 |
 | Min, then quantity 0.5 | 33.5 | 16.75 | 17 | 17 |
 
-[O] Revert Record or Commit Records after the early Sum but
-before any edit kept the 50 and 25 readings on the next edit.
-On a separate copy with an early Sum, committing the quantity
-change gave Sum 83 and Average 41.5. The file held 66 on line 1.
+[O] Four of the ten copies tested Sum in the second script before
+selecting a row. In two of those four, the script ran Revert Record
+or Commit Records after Sum but before any edit. Both kept the 50
+and 25 readings on the next edit. In one of the ten copies, the
+script committed the quantity change after an early Sum. Sum then
+gave 83 and Average 41.5. The file held 66 on line 1.
 In the other nine copies, Revert Record after the edit, then
 setting quantity to 3 without another early read, gave 99 on the
 line, Sum 116, Average 58, Min 17 and Max 99. A final Revert
@@ -2577,7 +2579,8 @@ Average readings fit the shared Sum described under
 alone during entry, typing back to the stored or assigned value, keyboard
 entry before the assignment, other formulas and types, edits to
 several lines, Last on a new row begun by Set Field or Insert Calculated
-Result, changing windows or records between the read and the edit,
+Result, changing windows, layouts, modes or records between the read
+and the edit, reading a total after editing a different relationship,
 other edit sequences, a refused field save, the redraw without a field
 save trigger, hosted files and mobile.
 

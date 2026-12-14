@@ -1474,14 +1474,18 @@ first quantity gives 66 on the line but keeps Sum at 50 and
 Average at 25. With no earlier total they give 83 and 41.5.
 Min and Max keep their own readings. Commit or Revert with no edits
 keeps the readings, as does going to the same record again.
-Saving or reverting an edit clears them.
+Committing or reverting an edit in a script clears them.
 
 OpenMaker remembers which totals ran on the current parent. When
 a line changes it uses the stored value for those readings. A new
-window starts without them. Changing layout or leaving the record
-clears them. These boundaries, Count across a change from empty
-and the exact sharing with Average are inferred. Reports and
-full-access steps do not start these earlier readings.
+window starts without them. The script worker clears them when it
+sees the record or layout change. [Between scripts](https://github.com/OpenMaker-Dev/openmaker/issues/1595),
+leaving and returning to the same record, layout or mode can keep
+an earlier total. So can a manual save of just the parent in Browse
+mode. Reports and full-access steps do not start these readings.
+A full-access step can use an earlier reading. These boundaries,
+Count across a change from empty and the exact sharing with Average
+are inferred.
 
 This uses the same local relationship as the saved-row totals above.
 The account must be able to read the result and its inputs, all
