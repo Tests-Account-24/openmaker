@@ -44,7 +44,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use om_data::calc::eval::{CalcHost, Context};
+use om_data::calc::eval::{CalcHost, Context, FieldId, NumericAggregate};
 use om_data::calc::Value;
 use om_data::formula::Expr;
 use om_data::host::session::selector;
@@ -2140,6 +2140,43 @@ impl WorkerHost<'_> {
                 }
             }
         }
+    }
+
+    /// A total can be read in a different script before there is any
+    /// draft (script-runtime.md 13.24). One marker covers the whole set.
+    pub(super) fn remember_line_total(
+        &mut self,
+        context: &Context,
+        field: FieldId,
+        function: NumericAggregate,
+    ) {
+        let file = &self.s.file;
+        if file.context.local.is_none() || self.elevated || self.report_record.is_some() {
+            return;
+        }
+        let Some((parent, record)) = context.occurrence.zip(context.record) else {
+            return;
+        };
+        if file
+            .window
+            .early_line_totals
+            .get(&(record, field))
+            .is_some_and(|seen| seen.contains(&function))
+            || !self
+                .schema()
+                .and_then(|s| s.field(field.occurrence, field.field))
+                .is_some_and(|f| f.class == FieldClass::Calculation && f.stored)
+            || self.related_key(parent, record, field.occurrence).is_none()
+        {
+            return;
+        }
+        self.s
+            .file
+            .window
+            .early_line_totals
+            .entry((record, field))
+            .or_default()
+            .push(function);
     }
 
     /// A stored Number on a saved line keeps earlier assignments and

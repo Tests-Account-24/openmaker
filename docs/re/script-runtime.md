@@ -2538,17 +2538,51 @@ at 1 and 2 gave 66 and 17 on all three rows. Both scripts read
 [Sum before selecting a row](https://github.com/OpenMaker-Dev/openmaker/issues/1590).
 It stayed at 50 throughout. Revert restored the first amount to 33.
 
+[O] In ten more local copies in FileMaker Pro 26.1.1 on macOS,
+the first line had quantity 1 and price 33. The second amount was 17.
+Two scripts tested [totals read before an assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1590).
+Both scripts went to the last parent record. The first script read
+Sum in one copy and no total in the other nine. The second selected
+line 1 and assigned quantity 2 with Set Field, except in the Min
+trial where it assigned 0.5. The
+calculation read 66 or 16.5 on row 1 and 17 on row 2. The totals
+below were the same on both rows. Count was 2.
+
+| Before Set Field | Sum | Average | Min | Max |
+|---|---|---|---|---|
+| No total | 83 | 41.5 | 17 | 66 |
+| Sum in the first script | 50 | 25 | 17 | 66 |
+| Sum in the second script before selecting a row | 50 | 25 | 17 | 66 |
+| Sum on row 1 | 50 | 25 | 17 | 66 |
+| Average | 50 | 25 | 17 | 66 |
+| Max | 83 | 41.5 | 17 | 33 |
+| Min, then quantity 0.5 | 33.5 | 16.75 | 17 | 17 |
+
+[O] Four of the ten copies tested Sum in the second script before
+selecting a row. In two of those four, the script ran Revert Record
+or Commit Records after Sum but before any edit. Both kept the 50
+and 25 readings on the next edit. In one of the ten copies, the
+script committed the quantity change after an early Sum. Sum then
+gave 83 and Average 41.5. The file held 66 on line 1.
+In the other nine copies, Revert Record after the edit, then
+setting quantity to 3 without another early read, gave 99 on the
+line, Sum 116, Average 58, Min 17 and Max 99. A final Revert
+preserved all 80 business records on each copy.
+
 [I] An entered input changes the stored calculation for readers
 at field save. A numeric aggregate can retain its earlier reading
-until commit. The Sum and Average readings fit the shared Sum
-described under [first amounts](#replacing-the-first-amount-before-commit).
+across scripts until a change is committed or reverted. The Sum and
+Average readings fit the shared Sum described under
+[first amounts](#replacing-the-first-amount-before-commit).
 
 [U] An empty result, Count across a change from empty, Average
-alone first, typing back to the stored or assigned value, keyboard
+alone during entry, typing back to the stored or assigned value, keyboard
 entry before the assignment, other formulas and types, edits to
 several lines, Last on a new row begun by Set Field or Insert Calculated
-Result, other edit sequences, a refused field save, the redraw without
-a field save trigger, hosted files and mobile.
+Result, changing windows, layouts, modes or records between the read
+and the edit, reading a total after editing a different relationship,
+other edit sequences, a refused field save, the redraw without a field
+save trigger, hosted files and mobile.
 
 #### A related item beyond the portal row
 
