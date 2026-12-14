@@ -2492,6 +2492,21 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         ),
         revert.clone(),
     ];
+    let mut capture = ScriptStep::new(86);
+    capture.flags |= flag::TURN_ON;
+    let mut retry = new_price.clone();
+    let status = show(r#"Get ( LastError ) & "/" & Get ( ActiveFieldName )"#);
+    retry.extend([
+        ScriptStep::new(62),
+        capture,
+        fixture::set_variable("$$refuse", "1"),
+        enter_body.clone(),
+        status.clone(),
+        enter_body.clone(),
+        status,
+        fixture::set_variable("$$refuse", r#""""#),
+        revert.clone(),
+    ]);
     let retype_body = vec![
         second.clone(),
         body(r#""original""#),
@@ -2589,7 +2604,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     );
     let mut root = related_tree(&[
         fixture::script(1, "Related total", steps),
-        fixture::script(2, "Report on save", vec![report]),
+        fixture::script(
+            2,
+            "Report on save",
+            vec![report, fixture::exit_with("IsEmpty ( $$refuse )")],
+        ),
         fixture::script(3, "Edit saved amount", edit_saved),
         fixture::script(4, "Edit both inputs", edit_both),
         fixture::script(5, "Enter assigned amount", retype),
@@ -2603,6 +2622,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             vec![show(r#""state " & Get ( RecordOpenState )"#)],
         ),
         fixture::script(11, "Enter new units", read_line),
+        fixture::script(12, "Retry refused move", retry),
         fixture::script(13, "Enter new price", new_price),
     ]);
     fixture::add_field(
@@ -2990,6 +3010,26 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         !app.state().script_running()
     });
     common::revert_record(&mut app);
+
+    // The first Go to Field is refused. The same move without another
+    // edit succeeds without showing a second OnObjectSave dialog.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Retry refused move");
+    common::wait_for_label(&mut app, "Script paused");
+    type_value(&mut app, "8");
+    common::click(&mut app, "Continue");
+    common::wait_for_label(&mut app, "0|2|26|20/6/8|8|8|20/24/8|44|20");
+    common::click(&mut app, "OK");
+    common::wait_for_label(&mut app, "20/Amount");
+    // Keep the dialog open past the worker's 50 ms slice. Yielding
+    // between the two steps must not cause another save trigger.
+    std::thread::sleep(std::time::Duration::from_millis(75));
+    common::click(&mut app, "OK");
+    common::wait_for_label(&mut app, "0/Body");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the reverted retry", |app| {
+        !app.state().script_running() && !common::unsaved(app)
+    });
 
     // Returning to the stored text must replace the uncommitted assignment.
     common::open_menu(&mut app, "Scripts");
