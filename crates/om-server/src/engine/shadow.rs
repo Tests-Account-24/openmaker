@@ -26,8 +26,11 @@
 //! the read-only hold); what the transaction keeps beside its writes (a
 //! commit begun, ids reserved, member keys written, the log lines to write
 //! once stored, the libraries released or emptied); whether the change
-//! wrote the tree, has effects, or had a write refused; the lock table and
-//! what the operation keeps of it to release once stored or to take back;
+//! wrote the tree, has effects, or had a write refused; the calls it makes
+//! of the lock table (recorded on the file engine's run with their answers
+//! and given those answers on the twin's, which touches no table: the same
+//! calls, in the same order) and what the operation keeps of its locks to
+//! release once stored or to take back;
 //! the draws, the same in number, kind and order; and, once the file
 //! engine stored the change or took it back, the tree node for node and
 //! kind for kind (the twin's net edits applied in one unit, or the twin as
@@ -54,10 +57,13 @@
 //! tree) are compared as well.
 //!
 //! **Switched on** with the write check (`FileEngine::check_writes`, so
-//! `Server::checking_reads`) when `OM_STORE_SHADOW` is set to anything but
-//! `0`, and by default (unset) in om-server's own test binaries (`cargo
-//! test` sets `CARGO_PKG_NAME`); the oracles switch it on when
-//! `OM_STORE_SHADOW` is set. With `OM_STORE_SHADOW_LOG` set to a file, each
+//! `Server::checking_reads`), and in the oracles, when `OM_STORE_SHADOW` is
+//! set to anything but `0`. It is off otherwise: om-server's suite took
+//! 1.9 times as long with it (266 s against 141 s), past the 1.5 times it
+//! was to stay within to be on by default, mostly in one script commit of
+//! 50,000 new records on a small table, whose every record's checks read
+//! the records node's first page while the records before it wait to be
+//! applied (docs/performance/transaction-backings.md). With `OM_STORE_SHADOW_LOG` set to a file, each
 //! operation notes there its binary, test, kind and what became of it.
 
 use std::borrow::Cow;
@@ -72,7 +78,7 @@ use om_store::page::{MemStore, Numbering, Root, TreeName};
 use super::backing::store::{put_tree, Beneath, State, Stats, StoreBacking};
 use super::backing::Backing;
 use super::paged::{apply_unit, PagedView};
-use super::transaction::{Hold, Locks, LocksState, Transaction};
+use super::transaction::{Hold, LockAnswer, LockAsk, Locks, LocksState, Transaction};
 use super::view::{View, NO_LIMIT};
 use super::{run, Credentials, Environment, NoRandom, Operation, Outcome};
 use crate::hosting::Hosted;
@@ -82,16 +88,8 @@ use crate::store::Store;
 /// How many nodes a unit of a twin's making puts.
 const MAKING_BATCH: usize = 4_096;
 
-/// Whether the write check switches the shadow on (the module doc).
-pub(crate) fn by_default() -> bool {
-    match std::env::var("OM_STORE_SHADOW") {
-        Ok(value) => value != "0",
-        Err(_) => std::env::var("CARGO_PKG_NAME").is_ok_and(|name| name == "om-server"),
-    }
-}
-
-/// Whether `OM_STORE_SHADOW` asks for the shadow (the oracles').
-#[cfg(test)]
+/// Whether `OM_STORE_SHADOW` asks for the shadow (the module doc): set,
+/// and not to `0`.
 pub(crate) fn asked() -> bool {
     std::env::var("OM_STORE_SHADOW").is_ok_and(|value| value != "0")
 }
@@ -331,16 +329,14 @@ impl Shadow {
     }
 
     /// An operation of `file` begins on the file engine, `store` taken for
-    /// writing: the twin it will run on, the lock table as it is (taken
-    /// through `locks` now, for the file engine's run), the operation;
-    /// `None` when it is not run on the twin (counted).
+    /// writing: the twin it will run on and the operation; `None` when it
+    /// is not run on the twin (counted).
     pub(crate) fn begin(
         self: &Arc<Self>,
         file: &Hosted,
         store: &Store,
         operation: &Operation,
         credentials: &Credentials,
-        locks: &mut Locks<'_>,
     ) -> Option<Shadowed> {
         let kind = kind_of(operation);
         let skip = |why: &'static str| {
@@ -388,9 +384,6 @@ impl Shadow {
                 }
             }
         };
-        // Taken now and held through the file engine's run, so that no
-        // other request changes it between this copy and that run.
-        let locks = locks.held_table();
         Some(Shadowed {
             #[cfg(test)]
             fault: fault_now(),
@@ -398,7 +391,6 @@ impl Shadow {
             key,
             kind,
             operation: operation.clone(),
-            locks: Mutex::new(locks),
             version: store.version(),
             read_only: store.is_read_only(),
             twin,
@@ -417,8 +409,6 @@ pub(crate) struct Shadowed {
     key: (u32, u64),
     kind: String,
     operation: Operation,
-    /// The lock table as the operation found it.
-    locks: Mutex<LockTable>,
     version: u64,
     read_only: bool,
     twin: Twin,
@@ -428,6 +418,9 @@ pub(crate) struct Shadowed {
 pub(crate) struct FileRun {
     outcome: Outcome,
     beside: Beside,
+    /// The calls it made of the lock table, with their answers, for the
+    /// twin's run; and what it keeps to do once stored or to take back.
+    calls: Vec<(LockAsk, LockAnswer)>,
     locks: LocksState,
     /// The paths its writes changed.
     written: Vec<Vec<Vec<u8>>>,
@@ -468,10 +461,12 @@ impl FileRun {
     /// What the file engine's run of an operation gave: `outcome`, what
     /// `tx` keeps, and the lock table `locks` left.
     pub(crate) fn of(tx: &Transaction<'_>, outcome: &Outcome, locks: &mut Locks<'_>) -> FileRun {
+        let (calls, lists) = locks.calls_and_lists();
         FileRun {
             outcome: outcome.clone(),
             beside: Beside::of(tx),
-            locks: locks.state(),
+            calls: calls.unwrap_or_default(),
+            locks: lists,
             written: tx.written_paths(),
         }
     }
@@ -579,7 +574,6 @@ impl Shadowed {
             key,
             kind,
             operation,
-            locks,
             version,
             read_only,
             twin,
@@ -612,8 +606,12 @@ impl Shadowed {
         let mut tx = Transaction::over(Backing::store(backing));
         #[cfg(not(test))]
         let fault = ();
+        // The lock table is never touched: each call is given the file
+        // engine's answer.
+        let untouched = Mutex::new(LockTable::default());
         let ran = {
-            let mut twin_locks = Locks::new(&locks);
+            let mut twin_locks = Locks::new(&untouched);
+            twin_locks.replay_calls(theirs.calls.clone());
             let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 hooks_as_begun(fault, || {
                     let outcome = run(
@@ -628,7 +626,7 @@ impl Shadowed {
                     outcome
                 })
             }));
-            ran.map(|(outcome, faulted)| (outcome, faulted, twin_locks.state()))
+            ran.map(|(outcome, faulted)| (outcome, faulted, twin_locks.calls_and_lists()))
         };
         let (outcome, faulted, our_locks) = match ran {
             Ok(ran) => ran,
@@ -685,9 +683,14 @@ impl Shadowed {
                 theirs.beside
             ));
         }
+        let (calls, our_locks) = our_locks;
+        if let Err(difference) = calls {
+            differences.push(difference);
+        }
         if our_locks != theirs.locks {
             differences.push(format!(
-                "the lock table differs: the store backing's {}, the file engine's {}",
+                "what the operation keeps of its locks differs: the store backing's {}, the \
+                 file engine's {}",
                 shown(&our_locks),
                 shown(&theirs.locks)
             ));

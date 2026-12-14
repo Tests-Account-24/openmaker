@@ -24,10 +24,19 @@
 //!   [`WAITING_BYTES`] bytes, which bounds what they hold in memory.
 //!
 //! Any other read reads the draft as it is, which is the tree as written
-//! there. A put asks of each of its ancestors whether it is there as a
-//! list: a waiting put beneath one answers that it is (a put makes its
-//! ancestors lists, `om_store::tree::Edit::Put`), and only otherwise is it
-//! read, from the draft. So a commit's records, each written beneath the
+//! there. A read of a node's own kind and value (`View::node`) with waiting
+//! writes beneath it alone, none at or above it, is answered from the draft
+//! and the waiting writes without applying them: a waiting put beneath
+//! makes the node a list (a put makes its ancestors lists, a leaf's empty
+//! value gone, `om_store::tree::Edit::Put`), deletes beneath leave it as
+//! it is (but at the root, whose list flag is its children's). A put asks
+//! the same of each of its ancestors, whether it is there as a list. A
+//! listing or a count of a node's children with waiting writes deeper than
+//! its children alone, each child on their way a list in the draft
+//! already, is read from the draft too: writes beneath a list leave it as
+//! it is. So is a full forward page of children whose waiting writes among
+//! the node's children all come after its last child (a commit's new
+//! records, after the first page a check of the records node reads). So a commit's records, each written beneath the
 //! table's records node, wait together until something reads where one of
 //! them is.
 //!
@@ -274,6 +283,11 @@ struct Waiting {
     /// beneath it.
     paths: BTreeSet<Vec<Vec<u8>>>,
     puts_beneath: HashMap<Vec<Vec<u8>>, usize>,
+    /// For each node a waiting write is a child of, those children.
+    children: HashMap<Vec<Vec<u8>>, BTreeSet<Vec<u8>>>,
+    /// For each node with waiting writes deeper than its children, the
+    /// children on the way to them.
+    ways: HashMap<Vec<Vec<u8>>, BTreeSet<Vec<u8>>>,
 }
 
 impl Waiting {
@@ -308,6 +322,18 @@ impl Waiting {
             for n in 0..path.len() {
                 *self.puts_beneath.entry(path[..n].to_vec()).or_default() += 1;
             }
+        }
+        if let Some((child, parent)) = path.split_last() {
+            self.children
+                .entry(parent.to_vec())
+                .or_default()
+                .insert(child.clone());
+        }
+        for n in 0..path.len().saturating_sub(1) {
+            self.ways
+                .entry(path[..n].to_vec())
+                .or_default()
+                .insert(path[n].clone());
         }
         self.paths.insert(path.to_vec());
     }
@@ -379,6 +405,132 @@ impl Work {
             self.apply_waiting().map_err(|why| unreadable(path, why))?;
         }
         Ok(())
+    }
+
+    /// The node at `path`, without its children, when every waiting write
+    /// that reaches it is beneath it: read from the draft, and made a list
+    /// when a waiting put is beneath it (a put makes its ancestors lists, a
+    /// leaf's empty value gone, `om_store::tree::Edit::Put`), as it is when
+    /// only deletes are (a delete beneath a node leaves the node as it is);
+    /// `None` when the read must apply the waiting writes first: one is at
+    /// or above `path`, or `path` is the root with deletes alone beneath it
+    /// (whether the root lists anything is its children's).
+    fn head_above_waiting(
+        &mut self,
+        path: &[&[u8]],
+        version: Version,
+    ) -> Result<Option<Option<Head<'static>>>, ReadError> {
+        if self.broken.is_some() || self.waiting.is_empty() {
+            return Ok(None);
+        }
+        #[cfg(test)]
+        if self.plant == Some(Plant::ReadsBeforeApplying) {
+            return Ok(None);
+        }
+        let owned = owned_path(path);
+        let at_or_above = (0..=owned.len()).any(|n| self.waiting.paths.contains(&owned[..n]));
+        if at_or_above || !self.waiting.touches(&owned) {
+            return Ok(None);
+        }
+        let put = self.waiting.put_beneath(&owned);
+        if !put && path.is_empty() {
+            return Ok(None);
+        }
+        let head = self.view(version)?.node(path)?.map(Head::into_owned);
+        Ok(Some(if put { Some(ensured(head)) } else { head }))
+    }
+
+    /// Whether the children of the node at `path`, each with its own kind
+    /// and value, are the draft's whatever the waiting writes: no waiting
+    /// write is at or above `path` or at one of its children, and each child
+    /// on the way to one deeper is in the draft as a list already, which
+    /// writes beneath it leave as it is. Then a listing or a count of them
+    /// is read without applying the waiting writes.
+    fn children_above_waiting(&self, path: &[&[u8]], version: Version) -> Result<bool, ReadError> {
+        if self.broken.is_some() || self.waiting.is_empty() {
+            return Ok(false);
+        }
+        #[cfg(test)]
+        if self.plant == Some(Plant::ReadsBeforeApplying) {
+            return Ok(false);
+        }
+        let owned = owned_path(path);
+        let at_or_above = (0..=owned.len()).any(|n| self.waiting.paths.contains(&owned[..n]));
+        if at_or_above || self.waiting.children.contains_key(&owned) {
+            return Ok(false);
+        }
+        let Some(ways) = self.waiting.ways.get(&owned) else {
+            // Nothing waits beneath it.
+            return Ok(false);
+        };
+        let view = self.view(version)?;
+        for segment in ways {
+            let mut child = path.to_vec();
+            child.push(segment);
+            if !view.node(&child)?.is_some_and(|head| head.list) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// A forward page of the children of the node at `path` read from the
+    /// draft, when the waiting writes cannot change it: none is at or above
+    /// `path`; the page is full and more follow; every waiting write among
+    /// the node's children is after the page's last child, and each child
+    /// of the page with waiting writes deeper beneath it is a list, which
+    /// they leave as it is. `None` when the page must be read with them
+    /// applied (or nothing waits beneath `path`).
+    fn page_above_waiting(
+        &self,
+        path: &[&[u8]],
+        from: Bound<&[u8]>,
+        max: usize,
+        version: Version,
+    ) -> Result<Option<(Vec<Child<'static>>, bool)>, ReadError> {
+        if self.broken.is_some() || self.waiting.is_empty() || max == 0 {
+            return Ok(None);
+        }
+        #[cfg(test)]
+        if self.plant == Some(Plant::ReadsBeforeApplying) {
+            return Ok(None);
+        }
+        let owned = owned_path(path);
+        let at_or_above = (0..=owned.len()).any(|n| self.waiting.paths.contains(&owned[..n]));
+        let (children, ways) = (
+            self.waiting.children.get(&owned),
+            self.waiting.ways.get(&owned),
+        );
+        if at_or_above || (children.is_none() && ways.is_none()) {
+            return Ok(None);
+        }
+        let view = self.view(version)?;
+        let mut page = Vec::new();
+        let more = view.children_page(path, from, Direction::Forward, max, &mut page)?;
+        let Some(last) = page.last().filter(|_| more && page.len() == max) else {
+            return Ok(None);
+        };
+        let last = last.segment.as_ref();
+        if children.is_some_and(|children| children.iter().any(|s| s.as_slice() <= last)) {
+            return Ok(None);
+        }
+        let ways_kept = ways.is_none_or(|ways| {
+            ways.iter().filter(|s| s.as_slice() <= last).all(|way| {
+                page.iter()
+                    .any(|child| child.segment.as_ref() == way.as_slice() && child.head.list)
+            })
+        });
+        if !ways_kept {
+            return Ok(None);
+        }
+        let page = page
+            .into_iter()
+            .map(|child| Child {
+                segment: Cow::Owned(child.segment.into_owned()),
+                head: child.head.into_owned(),
+            })
+            .collect();
+        Ok(Some((page, more)))
     }
 
     /// The draft as it is, read at `version`.
@@ -589,6 +741,25 @@ pub(crate) fn diff(path: &[Vec<u8>], old: Option<&OwnedNode>, new: &OwnedNode) -
     out
 }
 
+/// A node `ensure` passed through on the way to a put beneath it
+/// (`OwnedNode::ensure`, `om_store::tree::Edit::Put`): there, a list, and a
+/// leaf's empty value gone.
+fn ensured(head: Option<Head<'static>>) -> Head<'static> {
+    match head {
+        None => Head {
+            list: true,
+            value: None,
+        },
+        Some(head) => Head {
+            value: match (head.list, head.value) {
+                (false, Some(value)) if value.is_empty() => None,
+                (_, value) => value,
+            },
+            list: true,
+        },
+    }
+}
+
 impl StoreBacking {
     /// A backing over the tree `root` names in `beneath`, read as version
     /// `version`, its draft's stamps above entry `since`, with the state
@@ -682,7 +853,14 @@ impl StoreBacking {
         read(&view)
     }
 
+    /// The node at `path`: above waiting writes alone, answered without
+    /// applying them ([`Work::head_above_waiting`]).
     pub(crate) fn head(&self, path: &[&[u8]]) -> Result<Option<Head<'static>>, ReadError> {
+        let mut work = self.work();
+        if let Some(head) = work.head_above_waiting(path, self.version)? {
+            return Ok(head);
+        }
+        drop(work);
         self.read(path, |view| Ok(view.node(path)?.map(Head::into_owned)))
     }
 
@@ -704,7 +882,18 @@ impl StoreBacking {
         max: usize,
         out: &mut Vec<Child<'v>>,
     ) -> Result<bool, ReadError> {
-        self.read(path, |view| {
+        let mut work = self.work();
+        if direction == Direction::Forward {
+            if let Some((page, more)) = work.page_above_waiting(path, from, max, self.version)? {
+                out.extend(page);
+                return Ok(more);
+            }
+        }
+        if !work.children_above_waiting(path, self.version)? {
+            work.reach(path)?;
+        }
+        let view = work.view(self.version)?;
+        {
             let mut page = Vec::new();
             let more = view.children_page(path, from, direction, max, &mut page)?;
             out.extend(page.into_iter().map(|child| Child {
@@ -712,7 +901,7 @@ impl StoreBacking {
                 head: child.head.into_owned(),
             }));
             Ok(more)
-        })
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -758,7 +947,11 @@ impl StoreBacking {
     }
 
     pub(crate) fn count_children(&self, path: &[&[u8]]) -> Result<usize, ReadError> {
-        self.read(path, |view| view.count_children(path))
+        let mut work = self.work();
+        if !work.children_above_waiting(path, self.version)? {
+            work.reach(path)?;
+        }
+        work.view(self.version)?.count_children(path)
     }
 
     // Writes.

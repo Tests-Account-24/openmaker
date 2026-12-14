@@ -260,7 +260,7 @@ impl FileEngine {
         {
             self.checking_writes
                 .store(true, std::sync::atomic::Ordering::Relaxed);
-            if super::shadow::by_default() {
+            if super::shadow::asked() {
                 self.shadow_writes();
             }
         }
@@ -446,14 +446,17 @@ impl FileEngine {
         self.record(&operation);
         let save = save(&operation);
         let mut locks = Locks::new(file.locks(&WRITER));
-        // The shadow's twin of the file, and the draws of this run recorded
-        // for it (`super::shadow`): the lock table is taken now, so that
-        // the twin's run starts from the table the file engine's run reads.
+        // The shadow's twin of the file, and the draws and the calls of the
+        // lock table of this run recorded for it (`super::shadow`).
         #[cfg(debug_assertions)]
         let shadowed = self
             .shadow
             .get()
-            .and_then(|shadow| shadow.begin(file, &store, &operation, &credentials, &mut locks));
+            .and_then(|shadow| shadow.begin(file, &store, &operation, &credentials));
+        #[cfg(debug_assertions)]
+        if shadowed.is_some() {
+            locks.record_calls();
+        }
         #[cfg(debug_assertions)]
         let recorder = shadowed
             .as_ref()

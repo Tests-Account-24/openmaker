@@ -345,8 +345,8 @@ fn batches(tx: &Transaction<'_>) -> u64 {
 /// The waiting writes are applied when a read reaches one (at, above or
 /// beneath its path), and not before: a read elsewhere reads the draft as
 /// it is, and puts beneath one node (a commit's records) wait together,
-/// their ancestors known to be lists without a read. The read that must
-/// see a waiting write does.
+/// their ancestors known to be lists without a read, and that node's own
+/// read without them. The read that must see a waiting write does.
 #[test]
 fn a_read_that_reaches_a_waiting_write_applies_it_and_no_other_does() {
     let mut start = OwnedNode::list(Vec::new(), Vec::new());
@@ -391,6 +391,14 @@ fn a_read_that_reaches_a_waiting_write_applies_it_and_no_other_does() {
             .unwrap();
     }
     assert_eq!(batches(&tx), 2, "puts beneath one node wait together");
+    // The table's own node, above them alone, is read without them.
+    let three = View::node(&tx, &[&[3][..]]).unwrap().unwrap();
+    assert!(three.list && three.value.is_none());
+    assert_eq!(
+        batches(&tx),
+        2,
+        "a node above waiting writes alone applies none"
+    );
     assert_eq!(head(&tx, &[3, 15]).as_deref(), Some(&b"r"[..]));
     assert_eq!(batches(&tx), 3);
 }

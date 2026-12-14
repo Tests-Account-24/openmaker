@@ -1239,6 +1239,10 @@ pub struct Locks<'a> {
     /// Locks held while the operation's changes are stored, released
     /// after ([`Self::lock_while_stored`]).
     while_stored: Vec<(KeyPath, LockUser, u16)>,
+    /// The calls the operation makes of the table, recorded or replayed
+    /// for the shadow (`super::shadow`); none otherwise.
+    #[cfg(debug_assertions)]
+    calls: Option<Calls>,
 }
 
 impl<'a> Locks<'a> {
@@ -1249,6 +1253,8 @@ impl<'a> Locks<'a> {
             taken: Vec::new(),
             releases: Vec::new(),
             while_stored: Vec::new(),
+            #[cfg(debug_assertions)]
+            calls: None,
         }
     }
 
@@ -1262,11 +1268,29 @@ impl<'a> Locks<'a> {
 
     /// `LockTable::holds`.
     pub fn holds(&mut self, path: &[Vec<u8>], user: LockUser, lock_type: u16) -> bool {
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            let ask = LockAsk::Holds(path.to_vec(), user, lock_type);
+            return self
+                .asked(ask, |locks| {
+                    LockAnswer::Bool(locks.table().holds(path, user, lock_type))
+                })
+                .bool();
+        }
         self.table().holds(path, user, lock_type)
     }
 
     /// `LockTable::held_by_other`.
     pub fn held_by_other(&mut self, path: &[Vec<u8>], user: LockUser) -> bool {
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            let ask = LockAsk::HeldByOther(path.to_vec(), user);
+            return self
+                .asked(ask, |locks| {
+                    LockAnswer::Bool(locks.table().held_by_other(path, user))
+                })
+                .bool();
+        }
         self.table().held_by_other(path, user)
     }
 
@@ -1278,7 +1302,19 @@ impl<'a> Locks<'a> {
         lock_type: u16,
         holder: &str,
     ) -> Result<(), Conflict> {
-        self.table().lock(path, user, lock_type, holder)?;
+        #[cfg(debug_assertions)]
+        let locked = if self.calls.is_some() {
+            let ask = LockAsk::Lock(path.to_vec(), user, lock_type, holder.to_owned());
+            self.asked(ask, |locks| {
+                LockAnswer::Locked(locks.table().lock(path, user, lock_type, holder))
+            })
+            .locked()
+        } else {
+            self.table().lock(path, user, lock_type, holder)
+        };
+        #[cfg(not(debug_assertions))]
+        let locked = self.table().lock(path, user, lock_type, holder);
+        locked?;
         self.taken.push((path.to_vec(), user, lock_type));
         Ok(())
     }
@@ -1292,11 +1328,29 @@ impl<'a> Locks<'a> {
         to: u16,
         holder: &str,
     ) -> Result<(), Conflict> {
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            let ask = LockAsk::Upgrade(path.to_vec(), user, from, to, holder.to_owned());
+            return self
+                .asked(ask, |locks| {
+                    LockAnswer::Locked(locks.table().upgrade(path, user, from, to, holder))
+                })
+                .locked();
+        }
         self.table().upgrade(path, user, from, to, holder)
     }
 
     /// `LockTable::unlock`, kept.
     pub fn unlock(&mut self, path: &[Vec<u8>], user: LockUser, lock_type: u16) -> bool {
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            let ask = LockAsk::Unlock(path.to_vec(), user, lock_type);
+            return self
+                .asked(ask, |locks| {
+                    LockAnswer::Bool(locks.table().unlock(path, user, lock_type))
+                })
+                .bool();
+        }
         self.table().unlock(path, user, lock_type)
     }
 
@@ -1304,21 +1358,53 @@ impl<'a> Locks<'a> {
     /// server script's commit held it from its start before the engine
     /// interface, so no lock request ran between its checks and its store.
     pub fn hold(&mut self) {
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            self.asked(LockAsk::Hold, |locks| {
+                locks.table();
+                LockAnswer::Done
+            });
+            return;
+        }
         self.table();
     }
 
     /// `LockTable::release_path`, kept.
     pub fn release_path(&mut self, path: &[Vec<u8>], user: LockUser) {
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            self.asked(LockAsk::ReleasePath(path.to_vec(), user), |locks| {
+                locks.table().release_path(path, user);
+                LockAnswer::Done
+            });
+            return;
+        }
         self.table().release_path(path, user);
     }
 
     /// `LockTable::release_txn`, kept.
     pub fn release_txn(&mut self, user: LockUser) {
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            self.asked(LockAsk::ReleaseTxn(user), |locks| {
+                locks.table().release_txn(user);
+                LockAnswer::Done
+            });
+            return;
+        }
         self.table().release_txn(user);
     }
 
     /// `LockTable::release_connection`, kept.
     pub fn release_connection(&mut self, connection: u32) {
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            self.asked(LockAsk::ReleaseConnection(connection), |locks| {
+                locks.table().release_connection(connection);
+                LockAnswer::Done
+            });
+            return;
+        }
         self.table().release_connection(connection);
     }
 
@@ -1331,6 +1417,30 @@ impl<'a> Locks<'a> {
     /// mutex taken only while it takes and releases them. An operation that
     /// takes these uses the table for nothing else.
     pub fn lock_while_stored(
+        &mut self,
+        user: LockUser,
+        holder: &str,
+        locks: &[(KeyPath, u16)],
+    ) -> Result<(), String> {
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            let ask = LockAsk::LockWhileStored(user, holder.to_owned(), locks.to_vec());
+            let replaying = matches!(self.calls, Some(Calls::Replaying(..)));
+            let stored = self
+                .asked(ask, |this| {
+                    LockAnswer::Stored(this.lock_while_stored_in_table(user, holder, locks))
+                })
+                .stored();
+            if replaying && stored.is_ok() {
+                let held = locks.iter().map(|(path, t)| (path.clone(), user, *t));
+                self.while_stored.extend(held);
+            }
+            return stored;
+        }
+        self.lock_while_stored_in_table(user, holder, locks)
+    }
+
+    fn lock_while_stored_in_table(
         &mut self,
         user: LockUser,
         holder: &str,
@@ -1358,6 +1468,24 @@ impl<'a> Locks<'a> {
     /// Release the locks [`Self::lock_while_stored`] took, now: the
     /// operation was refused after it took them.
     pub fn release_while_stored(&mut self) {
+        #[cfg(debug_assertions)]
+        if matches!(self.calls, Some(Calls::Replaying(..))) {
+            self.while_stored.clear();
+            self.asked(LockAsk::ReleaseWhileStored, |_| LockAnswer::Done);
+            return;
+        }
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            self.asked(LockAsk::ReleaseWhileStored, |locks| {
+                locks.release_while_stored_in_table();
+                LockAnswer::Done
+            });
+            return;
+        }
+        self.release_while_stored_in_table();
+    }
+
+    fn release_while_stored_in_table(&mut self) {
         let held = std::mem::take(&mut self.while_stored);
         let table = self.table();
         for (path, user, lock_type) in &held {
@@ -1379,32 +1507,71 @@ impl<'a> Locks<'a> {
         self.releases.push((path, user));
     }
 
-    /// The table, taken now and held, as it is (the shadow's copy for its
-    /// twin, `super::shadow`).
+    /// Record each call the operation makes of the table, with its answer
+    /// (the shadow's, of the file engine's run, `super::shadow`).
     #[cfg(debug_assertions)]
-    pub(super) fn held_table(&mut self) -> LockTable {
-        self.table().clone()
+    pub(super) fn record_calls(&mut self) {
+        self.calls = Some(Calls::Recording(Vec::new()));
     }
 
-    /// The lock table as the operation left it, with what it keeps to do
-    /// once stored or to take back (the shadow's comparison,
-    /// `super::shadow`).
+    /// Answer each call the operation makes from `calls`, the file engine's
+    /// run's, in order, without a table (the shadow's twin's run): a call
+    /// other than the one recorded there is a difference
+    /// ([`Self::calls_and_lists`]).
     #[cfg(debug_assertions)]
-    pub(super) fn state(&mut self) -> LocksState {
-        let table = match &self.held {
-            Some(held) => (**held).clone(),
-            None => self
-                .table
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
+    pub(super) fn replay_calls(&mut self, calls: Vec<(LockAsk, LockAnswer)>) {
+        self.calls = Some(Calls::Replaying(calls.into(), None));
+    }
+
+    /// `ask` of the table, answered as [`Self::record_calls`] or
+    /// [`Self::replay_calls`] says: on the file engine's run by `perform`,
+    /// recorded; on the twin's by the file engine's answer.
+    #[cfg(debug_assertions)]
+    fn asked(&mut self, ask: LockAsk, perform: impl FnOnce(&mut Self) -> LockAnswer) -> LockAnswer {
+        if let Some(Calls::Replaying(calls, differs)) = &mut self.calls {
+            return match calls.pop_front() {
+                Some((asked, answer)) if asked == ask => answer,
+                other => {
+                    differs.get_or_insert_with(|| {
+                        format!(
+                            "the store backing's run asked the lock table {ask:?} where the \
+                             file engine's asked {other:?}"
+                        )
+                    });
+                    LockAnswer::Done
+                }
+            };
+        }
+        let answer = perform(self);
+        if let Some(Calls::Recording(calls)) = &mut self.calls {
+            calls.push((ask, answer.clone()));
+        }
+        answer
+    }
+
+    /// The calls recorded, or the first difference of a replay with those
+    /// left unasked, and what the operation keeps to do once stored or to
+    /// take back (the shadow's comparison, `super::shadow`).
+    #[cfg(debug_assertions)]
+    pub(super) fn calls_and_lists(
+        &mut self,
+    ) -> (Result<Vec<(LockAsk, LockAnswer)>, String>, LocksState) {
+        let calls = match self.calls.take() {
+            Some(Calls::Recording(calls)) => Ok(calls),
+            Some(Calls::Replaying(_, Some(differs))) => Err(differs),
+            Some(Calls::Replaying(left, None)) if !left.is_empty() => Err(format!(
+                "the store backing's run left {} calls of the lock table unasked, the first {:?}",
+                left.len(),
+                left.front()
+            )),
+            Some(Calls::Replaying(..)) | None => Ok(Vec::new()),
         };
-        LocksState {
-            table,
+        let lists = LocksState {
             taken: self.taken.clone(),
             releases: self.releases.clone(),
             while_stored: self.while_stored.clone(),
-        }
+        };
+        (calls, lists)
     }
 
     /// The operation was stored: make the releases that waited for it.
@@ -1435,14 +1602,77 @@ impl<'a> Locks<'a> {
     }
 }
 
-/// What [`Locks::state`] gives.
+/// What an operation keeps of its lock table to do once stored or to take
+/// back ([`Locks::calls_and_lists`]).
 #[cfg(debug_assertions)]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct LocksState {
-    table: LockTable,
     taken: Vec<(KeyPath, LockUser, u16)>,
     releases: Vec<(KeyPath, LockUser)>,
     while_stored: Vec<(KeyPath, LockUser, u16)>,
+}
+
+/// A call an operation made of its lock table, without its answer
+/// ([`Locks::record_calls`]).
+#[cfg(debug_assertions)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum LockAsk {
+    Holds(KeyPath, LockUser, u16),
+    HeldByOther(KeyPath, LockUser),
+    Lock(KeyPath, LockUser, u16, String),
+    Upgrade(KeyPath, LockUser, u16, u16, String),
+    Unlock(KeyPath, LockUser, u16),
+    Hold,
+    ReleasePath(KeyPath, LockUser),
+    ReleaseTxn(LockUser),
+    ReleaseConnection(u32),
+    LockWhileStored(LockUser, String, Vec<(KeyPath, u16)>),
+    ReleaseWhileStored,
+}
+
+/// The answer a call of the lock table got.
+#[cfg(debug_assertions)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum LockAnswer {
+    Bool(bool),
+    Locked(Result<(), Conflict>),
+    Stored(Result<(), String>),
+    Done,
+}
+
+#[cfg(debug_assertions)]
+impl LockAnswer {
+    fn bool(self) -> bool {
+        matches!(self, LockAnswer::Bool(true))
+    }
+
+    fn locked(self) -> Result<(), Conflict> {
+        match self {
+            LockAnswer::Locked(locked) => locked,
+            _ => Ok(()),
+        }
+    }
+
+    fn stored(self) -> Result<(), String> {
+        match self {
+            LockAnswer::Stored(stored) => stored,
+            _ => Ok(()),
+        }
+    }
+}
+
+/// How [`Locks`] keeps the calls an operation makes of its table, for the
+/// shadow.
+#[cfg(debug_assertions)]
+enum Calls {
+    /// The file engine's run: each call made of the table, with its answer.
+    Recording(Vec<(LockAsk, LockAnswer)>),
+    /// The twin's run: the file engine's calls, given again in order, and
+    /// the first that differed.
+    Replaying(
+        std::collections::VecDeque<(LockAsk, LockAnswer)>,
+        Option<String>,
+    ),
 }
 
 /// Release `locks` of `table` ([`Locks::after_stored`]), taking the table's
