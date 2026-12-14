@@ -26,22 +26,19 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use log::{error, info, warn};
+use log::{error, warn};
 use om_calc::Locale;
 use om_collate::DateOrder;
 use om_data::containers::{self, MemberInfo};
-use om_data::rules::recalc::{ContainerResult, Recalculation};
-use om_data::rules::RecordEnvironment;
 use om_hbam::slot::{be_uint, uint_segment};
-use om_hbam::writer::{holds_value, put_refusals, unwritable_in_tree, Unwritable};
-use om_hbam::{serial, Catalog, DataType, HbamFile, KeyTree, OwnedNode, RidList};
-use om_query::keys::TextKeys;
+use om_hbam::writer::{put_refusals, unwritable_in_tree, Unwritable};
+use om_hbam::{serial, Catalog, DataType, HbamFile, OwnedNode, RidList};
 
 use crate::anchored::{FileAt, FileId, Folder};
-use crate::derived::{self, cell_text, counts_key, Counts, Derived, Marks};
+use crate::derived::{self, cell_text, Counts, Derived, Marks};
 use crate::engine::{OnDisk, Source, TreeView, Version, Waiting};
 use crate::filelock::FileLock;
-use crate::library::{self, BinaryData, Stored, LIBRARY};
+use crate::library::{self, LIBRARY};
 use crate::modcount;
 use crate::recalc::{self, TableBasis};
 
@@ -70,7 +67,7 @@ pub(crate) mod keys {
 }
 
 /// Deferred field work bits (schema-path.md 7.2).
-mod deferred {
+pub(crate) mod deferred {
     /// The field was deleted, or its storage changed: drop its values.
     pub const DELETE: u32 = 0x1;
     /// The old field was global: the work applies to the table's global
@@ -103,8 +100,8 @@ mod deferred {
 }
 
 /// Field option bits of the definition's `mOptionSet` (schema-path.md 5.5).
-const VALUE_INDEX_OPTION: u32 = 0x8000_0000;
-const WORD_INDEX_OPTION: u32 = 0x2000_0000;
+pub(crate) const VALUE_INDEX_OPTION: u32 = 0x8000_0000;
+pub(crate) const WORD_INDEX_OPTION: u32 = 0x2000_0000;
 
 /// `node` as a key tree [`om_hbam::Node`] borrowing its keys and values:
 /// what decoders that read a `Node` take (`Script::decode`, the security
@@ -220,7 +217,7 @@ pub enum ReadOnlyCause {
     /// It holds content the writer cannot write back.
     Unwritable,
     /// Its deferred field work cannot be done, or could not be saved, and
-    /// is kept (`Store::recover`, op73).
+    /// is kept (`engine::field_work`, op73).
     DeferredWork,
     /// The server's user may not write it, or its file system is
     /// read-only ([`save_refused`]): a save, which renames a new copy over
@@ -274,7 +271,7 @@ impl ReadOnlyCause {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkKept(pub &'static str);
 
-/// Why op73's field work was not done ([`Store::update_table`]).
+/// Why op73's field work was not done (`engine::field_work::update_table`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotUpdated {
     /// The file is hosted read-only: nothing is tried.
@@ -380,9 +377,10 @@ pub struct Journal {
     /// The bases of stored calculations before the change's first write of
     /// them ([`Store::set_basis_in`]): a roll-back puts them back.
     bases: Option<Arc<Bases>>,
-    /// Log lines that say what the change did, written once it is stored
-    /// ([`Journal::take_lines`]) and dropped when it is taken back.
-    lines: Vec<String>,
+    /// Whether the change counts the tree as changed whether or not a write
+    /// changed it ([`Store::count_as_changed`]): it has effects to store or
+    /// take back.
+    counted: bool,
 }
 
 /// Where a save failed, for a test that makes saves fail on purpose
@@ -457,16 +455,6 @@ impl From<std::io::Error> for SaveError {
     }
 }
 
-/// Pending field operations and the named cell keys used to resolve them.
-type DeferredFieldWork<'a> = (&'a [(Vec<u8>, u32)], &'a BTreeSet<Vec<u8>>);
-
-/// What a recalculation draws: each record's environment, and the unique
-/// ids of the container data it stores.
-type Draws<'a> = (
-    &'a mut dyn FnMut() -> RecordEnvironment,
-    &'a mut dyn FnMut() -> [u8; 16],
-);
-
 #[cfg(test)]
 thread_local! {
     /// Makes the journal's entry of this number on this thread panic, as an
@@ -500,16 +488,6 @@ impl Journal {
         entry();
         if self.schema.is_none() {
             self.schema = Some(derived.clone());
-        }
-    }
-
-    /// Keep the node at `path` of `root` as it is now, unless this commit
-    /// already kept it, and what a change there would create on its way
-    /// ([`Self::save_parents`]): a missing parent is kept as missing, so a
-    /// roll-back removes all the change created, the parent included.
-    fn save_node(&mut self, root: &OwnedNode, path: Vec<Vec<u8>>) {
-        if self.save_parents(root, &path) {
-            self.keep_node(root, path);
         }
     }
 
@@ -593,23 +571,35 @@ impl Journal {
         }
     }
 
-    /// Keep record `record` of `table` as it is now, before a change of its
-    /// own made in place (op73's field work), unless this commit already
-    /// kept it.
-    fn save_record(&mut self, table: &[u8], record: &OwnedNode) {
-        entry();
-        let path = vec![table.to_vec(), vec![keys::RECORDS], record.segment.clone()];
-        if self.saved.insert(path.clone()) {
-            self.undo.push(Undo::Node(path, Some(record.clone())));
-        }
-    }
-
     /// Take `inner`'s changes into this journal, after its own: a part of
-    /// the change that kept a journal of its own and was not taken back.
-    fn absorb(&mut self, inner: Journal) {
-        self.saved.extend(inner.saved);
-        self.undo.extend(inner.undo);
-        self.lines.extend(inner.lines);
+    /// the change that kept a journal of its own and was not taken back
+    /// (`engine::Transaction::savepoint`). Its entries keep each node as it
+    /// was when the inner journal began, so a node this journal kept
+    /// before is kept twice, and a roll-back, newest first, puts back the
+    /// older state last. What the inner journal kept of the derived state
+    /// and of the bases is this one's when it kept none (nothing changed
+    /// them before the inner journal began); a refusal recorded in it
+    /// stands.
+    pub(crate) fn absorb(&mut self, inner: Journal) {
+        // Taken over whole when this journal kept no node (op73's work,
+        // run whole from a savepoint), rather than moved entry by entry.
+        if self.undo.is_empty() {
+            self.saved = inner.saved;
+            self.undo = inner.undo;
+        } else {
+            self.saved.extend(inner.saved);
+            self.undo.extend(inner.undo);
+        }
+        if self.schema.is_none() {
+            self.schema = inner.schema;
+        }
+        if self.bases.is_none() {
+            self.bases = inner.bases;
+        }
+        if let Some(reason) = inner.refused {
+            self.refused.get_or_insert(reason);
+        }
+        self.counted |= inner.counted;
     }
 
     /// A write of the change was refused, `reason` for the log: the rest
@@ -617,18 +607,6 @@ impl Journal {
     /// ([`Store::save_commit`]).
     pub(crate) fn refuse(&mut self, reason: String) {
         self.refused.get_or_insert(reason);
-    }
-
-    /// Note a log line that says what the change did, written once it is
-    /// stored.
-    fn note(&mut self, line: String) {
-        self.lines.push(line);
-    }
-
-    /// The log lines that say what the change did ([`Self::note`]), for
-    /// the caller to write once it is stored.
-    pub fn take_lines(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.lines)
     }
 
     /// The derived state kept before the change's first change of it, for
@@ -651,6 +629,14 @@ impl Journal {
         self.refused.is_some()
     }
 
+    /// Whether the change kept anything beside the tree to put back: the
+    /// derived state, the bases, or that it counts as changed (a test's
+    /// count, `engine::transaction::READ_FAULT_BESIDE`).
+    #[cfg(test)]
+    pub(crate) fn kept_beside_tree(&self) -> bool {
+        self.schema.is_some() || self.bases.is_some() || self.counted
+    }
+
     /// Whether the change wrote the tree: a node put, replaced or removed,
     /// which a roll-back would put back.
     pub(crate) fn wrote_tree(&self) -> bool {
@@ -659,9 +645,10 @@ impl Journal {
 
     /// Whether the change has effects to store or take back: it changed
     /// the tree, a basis of stored calculations, or a write of it was
-    /// refused.
+    /// refused, or it counts the tree as changed all the same
+    /// ([`Store::count_as_changed`]).
     pub fn changed(&self) -> bool {
-        !self.undo.is_empty() || self.bases.is_some() || self.refused.is_some()
+        !self.undo.is_empty() || self.bases.is_some() || self.refused.is_some() || self.counted
     }
 }
 
@@ -781,16 +768,6 @@ pub(crate) struct Writing {
     /// the file cannot hold fails the commit's save, as before
     /// (`engine::records`).
     pub unchecked: bool,
-}
-
-/// Write `line` about the file named `name` into `journal`'s log lines, or
-/// now without one.
-fn note(name: &str, journal: Option<&mut Journal>, line: String) {
-    let line = format!("{name}: {line}");
-    match journal {
-        Some(journal) => journal.note(line),
-        None => info!("{line}"),
-    }
 }
 
 #[derive(Debug)]
@@ -1030,7 +1007,7 @@ impl Store {
             store.unwritable = true;
         }
         // Tables with deferred work pending (the server stopped between a
-        // client's op13 and its op73) get no basis: [`Store::recover`]
+        // client's op13 and its op73) get no basis: the deferred work at opening (`engine::field_work::recover`)
         // recomputes all their stored calculations. Nor does a table the
         // catalog names whose tree `[T]` the file does not hold (a
         // DeleteTable's physical delete saved before its catalog write): a
@@ -1054,124 +1031,6 @@ impl Store {
             &[keys::FIELD_CATALOG_INDEX],
             &[keys::DEFERRED],
         ]
-    }
-
-    /// Finish deferred field work the file was saved with: a server that
-    /// stopped during or before a client's op73 left the work list in the
-    /// file (the save that would have removed it never happened), so it
-    /// runs now, before the file is served, as op73 would have. Returns
-    /// whether anything changed, or the work of the first table that
-    /// cannot be done ([`WorkKept`]), decided for every pending table
-    /// before any changes, so that nothing changes then.
-    pub fn recover(
-        &mut self,
-        mut journal: Option<&mut Journal>,
-        environment: &mut dyn FnMut() -> RecordEnvironment,
-        unique_id: &mut dyn FnMut() -> [u8; 16],
-    ) -> Result<bool, WorkKept> {
-        if self.is_read_only() {
-            return Ok(false);
-        }
-        // A failed recovery must leave the file and the pending work intact:
-        // every pending table's work is planned before any is done, as op73
-        // plans its own ([`Store::planned_work`]).
-        let derived = Arc::clone(&self.derived);
-        let mut pending = Vec::new();
-        for definition in &derived.catalog().tables {
-            let table = uint_segment(definition.id);
-            if self.node(&Self::deferred_path(&table)).is_none() {
-                continue;
-            }
-            if let Err(reason) = self.planned_work(&table, definition) {
-                warn!(
-                    "{}: table {table:02x?}: deferred work kept, hosting read-only: {reason}",
-                    self.name
-                );
-                return Err(WorkKept(reason));
-            }
-            pending.push(table);
-        }
-        let mut changed = false;
-        for table in pending {
-            note(
-                &self.name,
-                journal.as_deref_mut(),
-                format!("finished the deferred field work of table {table:02x?}"),
-            );
-            // Planned above for every pending table before any changed.
-            changed |= self
-                .update_table(journal.as_deref_mut(), &table, environment, unique_id)
-                .unwrap_or(false);
-        }
-        Ok(changed)
-    }
-
-    /// What op73 is to do for `table`, whose definition is `definition`,
-    /// read from the version alone: the deferred work list, the basis the
-    /// work leaves, and the fields whose stored values a container
-    /// calculation replaces; or why the work cannot be done ([`WorkKept`]).
-    #[allow(clippy::type_complexity)]
-    fn planned_work(
-        &self,
-        table: &[u8],
-        definition: &om_hbam::catalog::Table,
-    ) -> Result<(Vec<(Vec<u8>, u32)>, TableBasis, BTreeSet<u64>), &'static str> {
-        let work = self.deferred_work(table)?;
-        let basis = recalc::table_basis(&self.root, definition);
-        let retyped = recalc::retyped_to_container(self.bases.get(table), &basis)?;
-        Ok((work, basis, retyped))
-    }
-
-    fn deferred_work(&self, table: &[u8]) -> Result<Vec<(Vec<u8>, u32)>, &'static str> {
-        let Some(list) = self.node(&Self::deferred_path(table)) else {
-            return Ok(Vec::new());
-        };
-        if holds_value(list) {
-            return Err("the deferred work list is not a list");
-        }
-        list.children
-            .iter()
-            .map(|entry| {
-                let field = be_uint(&entry.segment)
-                    .filter(|id| *id != 0 && uint_segment(*id) == entry.segment)
-                    .ok_or("a deferred field key does not decode")?;
-                let bits = entry
-                    .value
-                    .as_deref()
-                    .filter(|_| entry.children.is_empty())
-                    .and_then(|bytes| bytes.try_into().ok())
-                    .map(u32::from_be_bytes)
-                    .filter(|bits| bits & !deferred::KNOWN == 0)
-                    .ok_or("the deferred work uses unknown metadata")?;
-                if bits & (deferred::REMOVES_VALUES | deferred::TO_DATE | deferred::TO_TIMESTAMP)
-                    != 0
-                {
-                    let old = self.bases.get(table).and_then(|basis| basis.get(&field));
-                    let (container, global) =
-                        old.and_then(recalc::FieldBasis::known_storage).ok_or(
-                            "deferred value removal or conversion has no known old field type",
-                        )?;
-                    if bits & deferred::REMOVES_VALUES != 0
-                        && (container != (bits & deferred::CONTAINER != 0)
-                            || global != (bits & deferred::GLOBAL != 0))
-                    {
-                        return Err(
-                            "deferred value removal disagrees with the old field type or storage",
-                        );
-                    }
-                    if bits & deferred::FEWER != 0
-                        && !self
-                            .defined_repetitions(table, &entry.segment)
-                            .is_some_and(|n| n >= 1)
-                    {
-                        return Err(
-                            "deferred repetition removal has no known new repetition count",
-                        );
-                    }
-                }
-                Ok((entry.segment.clone(), bits))
-            })
-            .collect()
     }
 
     /// The file's own language (`Locale::Type`), which an index in
@@ -1580,156 +1439,7 @@ impl Store {
             schema: None,
             refused: None,
             bases: None,
-            lines: Vec::new(),
-        }
-    }
-
-    fn adjust_container_counts(
-        &mut self,
-        journal: &mut Journal,
-        table: &[u8],
-        deltas: BTreeMap<Vec<u8>, i32>,
-    ) {
-        let library: [&[u8]; 2] = [table, &[LIBRARY]];
-        for (member, delta) in deltas.into_iter().filter(|(_, d)| *d != 0) {
-            if let Some(reason) = self.library_refusal(&library, None, Some((&member, delta))) {
-                journal.refused.get_or_insert(reason);
-                continue;
-            }
-            // The member's counts, or the member with its entries in the
-            // header when it goes: the decision the adjustment makes.
-            let Some(changed) = self
-                .node(&library)
-                .and_then(|l| library::adjust_keys(l, &member, delta))
-            else {
-                continue;
-            };
-            let base = vec![table.to_vec(), vec![LIBRARY]];
-            for keys in changed {
-                let mut path = base.clone();
-                path.extend(keys);
-                journal.save_node(&self.root, path);
-            }
-            if let Some(library) = self.root.at_mut(&library) {
-                library::adjust(library, &member, delta);
-                self.dirty = true;
-            }
-        }
-    }
-
-    /// References that remain after deferred value removal, including
-    /// globals and cells kept when an old field's record cannot advance.
-    fn naming_cells(
-        &self,
-        table: &[u8],
-        work: &[(Vec<u8>, u32)],
-        named: &BTreeSet<Vec<u8>>,
-    ) -> BTreeMap<Vec<u8>, i64> {
-        let mut naming = BTreeMap::new();
-        for storage in [keys::RECORDS, keys::GLOBALS] {
-            let old: BTreeSet<_> = work
-                .iter()
-                .filter(|(_, bits)| {
-                    bits & deferred::CONTAINER != 0
-                        && (bits & deferred::GLOBAL != 0) == (storage == keys::GLOBALS)
-                })
-                .flat_map(|(field, _)| self.cells_from(table, field, 1, named))
-                .collect();
-            let Some(values) = self.node(&[table, &[storage]]) else {
-                continue;
-            };
-            let mut count = |cell: &OwnedNode| {
-                if old.contains(&cell.segment)
-                    || (self.container_cell(table, &cell.segment)
-                        && (!named.contains(&cell.segment)
-                            || self.field_type(table, &cell.segment) == Some(DataType::Container)))
-                {
-                    if let Some(member) = member_key(cell) {
-                        *naming.entry(member).or_default() += 1;
-                    }
-                }
-            };
-            if storage == keys::GLOBALS {
-                values.children.iter().for_each(&mut count);
-            } else {
-                for record in &values.children {
-                    record.children.iter().for_each(&mut count);
-                }
-            }
-        }
-        naming
-    }
-
-    /// Releases can spend only pre-existing references left after
-    /// protecting surviving names. Acquisitions from this change are
-    /// reserved for its new cells, even when old text named the same key.
-    fn guarded_container_release(
-        &self,
-        table: &[u8],
-        member: &[u8],
-        counted: i32,
-        surviving: i64,
-        removed: i32,
-    ) -> i32 {
-        let stored = self
-            .library_member(&[table, &[LIBRARY]], member)
-            .map_or(0, library::reference_count);
-        let available = i64::from(stored) - i64::from(counted) - surviving.max(0);
-        let release = available.clamp(0, i64::from(removed)) as i32;
-        if release < removed {
-            warn!(
-                "{}: table {table:02x?} member {member:02x?}: held {} container release(s)",
-                self.name,
-                removed - release
-            );
-        }
-        release
-    }
-
-    /// Store container data op73's recalculation made into a field of a
-    /// record of `table` in the table's library (containers.md 3.4, as op88
-    /// stores a client's upload): a member that already holds the data
-    /// counts one more reference, otherwise a new member holds it with
-    /// count 1, the library made on first use. Returns the member; what the
-    /// store changes goes into `journal`. A new member's unique id comes
-    /// from `unique_id`. (A commit's container data goes through the
-    /// transaction, `engine::records`.)
-    fn store_container_with(
-        &mut self,
-        journal: &mut Journal,
-        table: &[u8],
-        data: BinaryData,
-        unique_id: &mut dyn FnMut() -> [u8; 16],
-    ) -> Vec<u8> {
-        let base = vec![table.to_vec(), vec![LIBRARY]];
-        if let Some(reason) = self.library_refusal(&[table, &[LIBRARY]], Some(&data), None) {
-            journal.refused.get_or_insert(reason);
-            return Vec::new();
-        }
-        // One decision, which the journal keeps and the store carries out.
-        let library = self.node(&[table, &[LIBRARY]]);
-        let plan = library::store_plan(library, &data.md5);
-        match plan.keys(library) {
-            None => journal.save_node(&self.root, base),
-            Some(keys) => {
-                for keys in keys {
-                    let mut path = base.clone();
-                    path.extend(keys);
-                    journal.save_node(&self.root, path);
-                }
-            }
-        }
-        self.dirty = true;
-        let library = self.root.ensure(&[table, &[LIBRARY]]);
-        match library::store_as(library, data, &plan, unique_id) {
-            Some(Stored::New(member) | Stored::Existing(member)) => member,
-            // Not reached: `library_refusal` checked the same counters.
-            None => {
-                journal
-                    .refused
-                    .get_or_insert_with(|| "a library counter cannot advance".to_string());
-                Vec::new()
-            }
+            counted: false,
         }
     }
 
@@ -2018,16 +1728,6 @@ impl Store {
         self.derived.field_type(table, field)
     }
 
-    /// How many repetitions `field` of `table` has (1 when unknown).
-    fn repetitions(&self, table: &[u8], field: &[u8]) -> u16 {
-        self.derived.repetitions(table, field)
-    }
-
-    /// The repetitions `field` of `table`'s definition gives, if it reads.
-    fn defined_repetitions(&self, table: &[u8], field: &[u8]) -> Option<u16> {
-        self.derived.defined_repetitions(table, field)
-    }
-
     /// The value-index keys of `text` in `field` of `table`, a field of
     /// `data_type`, as this file's indexes hold them
     /// ([`Derived::value_keys`]).
@@ -2039,13 +1739,6 @@ impl Store {
         text: &str,
     ) -> Vec<Vec<u8>> {
         self.derived.value_keys(table, field, data_type, text)
-    }
-
-    /// The form `field` of `table`, of `data_type`, is written in when its
-    /// index is built and stored ([`derived::written_form`]).
-    fn written_form(&self, table: &[u8], field: &[u8], data_type: DataType) -> Option<TextKeys> {
-        derived::written_form(&self.tree_view(), &self.derived, table, field, data_type)
-            .expect("the file engine's tree never fails a read")
     }
 
     /// The last record id issued in `table` (`[T, 00]`, 0 when absent).
@@ -2112,20 +1805,6 @@ impl Store {
             }
         }
         Some(current)
-    }
-
-    /// Why a store of `data` into the library at `path` (or, with `member`,
-    /// an adjustment of that member's count by its delta) is refused in the
-    /// tree as it is ([`library::refusal`]), for a log line; `None` when
-    /// the write is safe.
-    fn library_refusal(
-        &self,
-        path: &[&[u8]],
-        data: Option<&BinaryData>,
-        member: Option<(&[u8], i32)>,
-    ) -> Option<String> {
-        library::refusal(&self.tree_view(), path, data, member)
-            .expect("the file engine's tree never fails a read")
     }
 
     /// A member of the library at `path`.
@@ -2420,6 +2099,38 @@ impl Store {
         self.derived = Arc::new(self.derived.with_counts(kept));
     }
 
+    /// What op73's field work does to the derived state once it changed the
+    /// file (`engine::Transaction::forget_marks`): the generation advanced,
+    /// so the accounts are decoded again after the operation, and every
+    /// verified-index mark and kept count of the file forgotten, the
+    /// derived state before it kept in `journal`.
+    pub(crate) fn forget_every_mark(&mut self, journal: &mut Journal) {
+        self.generation += 1;
+        self.forget_marks(Some(journal));
+    }
+
+    /// Count the tree as changed since its save, whether or not a write
+    /// changed it (`engine::Transaction::count_as_changed`), a change
+    /// `journal` keeps: its save is made, and a save that fails answers
+    /// that it was not stored and puts back what the tree counted before.
+    pub(crate) fn count_as_changed(&mut self, journal: &mut Journal) {
+        self.dirty = true;
+        journal.counted = true;
+    }
+
+    /// Lend the node at `path` (`engine::Transaction::lend`): taken out of
+    /// the tree, whole and uncopied, with nothing kept in a journal, for
+    /// [`Store::give_back`] to put back where it was.
+    pub(crate) fn lend(&mut self, path: &[&[u8]]) -> Option<OwnedNode> {
+        self.root.remove(path)
+    }
+
+    /// Put back `node` at `path`, lent by [`Store::lend`]: the tree is as it
+    /// was before the loan.
+    pub(crate) fn give_back(&mut self, path: &[&[u8]], node: OwnedNode) {
+        self.root.put(path, node);
+    }
+
     /// Forget every verified-index mark and every index's counts: a change
     /// of what the derived state reads, op73's field work.
     fn forget_marks(&mut self, journal: Option<&mut Journal>) {
@@ -2538,225 +2249,6 @@ impl Store {
         self.accounts_at = self.generation;
     }
 
-    /// op73: do the field work the client listed in `[T, 03, 01, fd]` and
-    /// clear the list (schema-path.md 7.2): drop the values of deleted
-    /// fields (releasing container data), recompute the stored calculations
-    /// the change made stale ([`recalc`]; `environment` gives what `Get`
-    /// answers, `unique_id` the unique ids of container data a calculation
-    /// made), and delete or build field indexes. A field defined as
-    /// indexed that has no index yet gets one too: how FileMaker Pro has a
-    /// new table's indexes built is not established (schema-path.md 12.1).
-    /// Everything happens in memory under the caller's write lock; the
-    /// caller's one save then writes it all or, if the server stops first,
-    /// nothing (the work list stays in the file for [`Store::recover`]).
-    /// With a `journal` (op73) every change goes into it, so a save that
-    /// fails takes it all back: each record as it was before its first
-    /// change, the work list, global values, indexes and library entries
-    /// replaced or removed, and the table's basis; the log lines that say
-    /// what changed wait in it too. Without one (a test's) the changes are
-    /// made in place.
-    /// Returns whether anything changed; or why nothing was done
-    /// ([`NotUpdated`]): on a file hosted read-only, or work that cannot be
-    /// done, which is kept, and which the engine then holds the file
-    /// read-only for ([`WorkKept`]).
-    pub fn update_table(
-        &mut self,
-        mut journal: Option<&mut Journal>,
-        table: &[u8],
-        environment: &mut dyn FnMut() -> RecordEnvironment,
-        unique_id: &mut dyn FnMut() -> [u8; 16],
-    ) -> Result<bool, NotUpdated> {
-        if self.is_read_only() {
-            return Err(NotUpdated::ReadOnly);
-        }
-        let Some(definition) = be_uint(table)
-            .and_then(|t| self.derived.catalog().table(t))
-            .cloned()
-        else {
-            return Ok(false);
-        };
-        let (work, basis, retyped) = match self.planned_work(table, &definition) {
-            Ok(planned) => planned,
-            Err(reason) => {
-                warn!(
-                    "{}: table {table:02x?}: deferred work kept, hosting read-only: {reason}",
-                    self.name
-                );
-                return Err(NotUpdated::Kept(WorkKept(reason)));
-            }
-        };
-        let stale = recalc::changed_fields(self.bases.get(table), &basis, &work);
-        let list = Self::deferred_path(table);
-        let mut changed = match journal.as_deref_mut() {
-            Some(journal) => {
-                let list = list.iter().map(|s| s.to_vec()).collect();
-                journal.take(&mut self.root, list)
-            }
-            None => self.root.remove(&list).is_some(),
-        };
-        // Every field the work names keeps its own cells: a field deleted in
-        // the same edit is no longer in the catalog, and its key may read as
-        // another's repetition (`repetition_cells`).
-        let mut named: BTreeSet<Vec<u8>> = work.iter().map(|(field, _)| field.clone()).collect();
-        if let Some(old) = self.bases.get(table) {
-            named.extend(old.keys().map(|id| uint_segment(*id)));
-        }
-        let mut removed = BTreeMap::new();
-        for (field, bits) in &work {
-            if bits & deferred::REMOVES_VALUES != 0 {
-                // For a repetition cut, the preflight checked the new
-                // maximum. A delete or type change removes all repetitions.
-                let from = if bits & deferred::FEWER != 0 && bits & deferred::DELETE == 0 {
-                    self.repetitions(table, field).saturating_add(1)
-                } else {
-                    1
-                };
-                let container = bits & deferred::CONTAINER != 0;
-                let values = (from, container);
-                if bits & deferred::GLOBAL != 0 {
-                    let journal = journal.as_deref_mut();
-                    self.drop_global_value(journal, table, field, values, &named, &mut removed);
-                } else {
-                    let journal = journal.as_deref_mut();
-                    self.drop_field_values(journal, table, field, values, &named, &mut removed);
-                }
-                changed = true;
-            }
-            // The values left are rewritten as dates or timestamps, after
-            // the repetitions above a reduced maximum went (7.2, step 3;
-            // 7.2.1): no deleted value, no container's, and not a global's,
-            // which is not in the records the rewrite walks.
-            let kept = bits & (deferred::DELETE | deferred::CONTAINER | deferred::GLOBAL) == 0;
-            if kept && bits & (deferred::TO_DATE | deferred::TO_TIMESTAMP) != 0 {
-                let timestamp = bits & deferred::TO_TIMESTAMP != 0;
-                let journal = journal.as_deref_mut();
-                changed |= self.convert_field_values(
-                    journal,
-                    table,
-                    field,
-                    timestamp,
-                    &named,
-                    environment,
-                );
-            }
-            if bits & (deferred::DELETE | deferred::DROP_INDEX) != 0 {
-                let index = [table, &[keys::INDEXES], field.as_slice()];
-                changed |= match journal.as_deref_mut() {
-                    Some(journal) => {
-                        let index = index.iter().map(|s| s.to_vec()).collect();
-                        journal.take(&mut self.root, index)
-                    }
-                    None => self.root.remove(&index).is_some(),
-                };
-            }
-        }
-        if journal.is_some() {
-            entry();
-        }
-        // A basis is only ever of a table the version holds: a table the
-        // catalog names without its tree `[T]` has none (`Store::load`).
-        let basis = self.node(&[table]).is_some().then_some(basis);
-        self.set_basis_in(journal.as_deref_mut(), table, basis);
-        for field in &retyped {
-            let journal = journal.as_deref_mut();
-            changed |= self.drop_retyped_cells(journal, table, *field, &named);
-        }
-        if !removed.is_empty() {
-            let naming = self.naming_cells(table, &work, &named);
-            self.release_containers(journal.as_deref_mut(), table, removed, &naming);
-        }
-        let recomputed = if stale.is_empty() {
-            Vec::new()
-        } else {
-            self.recalculate(
-                journal.as_deref_mut(),
-                table,
-                &definition,
-                &stale,
-                (&work, &named),
-                (environment, unique_id),
-            )
-        };
-        changed |= !recomputed.is_empty();
-        let mut rebuild: BTreeSet<Vec<u8>> = work
-            .iter()
-            .filter(|(_, bits)| bits & deferred::BUILD_INDEX != 0 && bits & deferred::DELETE == 0)
-            .map(|(field, _)| field.clone())
-            .collect();
-        // A field whose type changed is keyed anew in every index it has.
-        // `0x10` names an index the definition asks for; one a query built
-        // on demand (`store_indexes`) sets no option bit, so it
-        // would keep the old type's keys (#441).
-        rebuild.extend(
-            work.iter()
-                .filter(|(field, bits)| {
-                    bits & deferred::CONVERT != 0
-                        && bits & deferred::DELETE == 0
-                        && self.node(&[table, &[keys::INDEXES], field]).is_some()
-                })
-                .map(|(field, _)| field.clone()),
-        );
-        // A recomputed field's index follows its new values.
-        rebuild.extend(
-            recomputed
-                .iter()
-                .map(|f| uint_segment(*f))
-                .filter(|f| self.node(&[table, &[keys::INDEXES], f]).is_some()),
-        );
-        let fields: Vec<(Vec<u8>, DataType, u32)> = self
-            .node(&[table, &[keys::FIELDS], &[keys::FIELD_DEFINITIONS]])
-            .map(|n| {
-                n.children
-                    .iter()
-                    .filter_map(|member| {
-                        let field = definition.field(be_uint(&member.segment)?)?;
-                        let options = field.options.get(8..12)?.try_into().ok()?;
-                        Some((
-                            member.segment.clone(),
-                            field.data_type,
-                            u32::from_be_bytes(options),
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        for (field, data_type, options) in fields {
-            let index = self.node(&[table, &[keys::INDEXES], &field]);
-            // The indexes the field is defined with, and those it has (a
-            // query may have built one on demand).
-            let has = |a: u8, b: u8| {
-                index.is_some_and(|i| i.child(&[a]).is_some() || i.child(&[b]).is_some())
-            };
-            let value =
-                options & VALUE_INDEX_OPTION != 0 || has(keys::VALUE_INDEX, keys::VALUE_COUNTS);
-            let word = options & WORD_INDEX_OPTION != 0 || has(keys::WORD_INDEX, keys::WORD_COUNTS);
-            let missing = index.is_none();
-            if rebuild.contains(&field) || (missing && (value || word)) {
-                let journal = journal.as_deref_mut();
-                self.build_index(journal, table, &field, data_type, (value, word));
-                changed = true;
-            }
-        }
-        self.dirty |= changed;
-        if changed {
-            self.generation += 1;
-            self.forget_marks(journal);
-        }
-        Ok(changed)
-    }
-
-    /// `f` of the catalogs a calculation of `table` reads and of the file's
-    /// calculation schema ([`derived::with_calc_inputs`]); `None` when they
-    /// cannot be read.
-    fn with_calc_inputs<R>(
-        &self,
-        table: &[u8],
-        f: impl FnOnce(&KeyTree<'_>, &om_data::host::CalcSchema) -> R,
-    ) -> Option<R> {
-        derived::with_calc_inputs(&self.tree_view(), &self.derived, table, f)
-            .expect("the file engine's tree never fails a read")
-    }
-
     /// The evaluator of a custom privilege set's formula `code` limiting a
     /// record action on base table `table` ([`derived::record_limit`]), for
     /// a test (a commit reads it through its transaction).
@@ -2768,678 +2260,6 @@ impl Store {
     ) -> Result<om_data::rules::recalc::RecordLimit, String> {
         derived::record_limit(&self.tree_view(), &self.derived, table, code)
             .expect("the file engine's tree never fails a read")
-    }
-
-    /// Recompute the stored calculations of `table` that the fields in
-    /// `stale` make stale, on every record (schema-path.md "Implementation
-    /// notes (recalculation)"). A calculation this server cannot evaluate,
-    /// and a record on which one fails, keep their values; both are
-    /// logged. Returns the calculations recomputed.
-    fn recalculate(
-        &mut self,
-        mut journal: Option<&mut Journal>,
-        table: &[u8],
-        definition: &om_hbam::Table,
-        stale: &BTreeSet<u64>,
-        deferred: DeferredFieldWork<'_>,
-        (environment, unique_id): Draws<'_>,
-    ) -> Vec<u64> {
-        let Some(plan) = self.with_calc_inputs(table, |tree, calc| {
-            Recalculation::plan(definition, tree, calc, stale)
-        }) else {
-            warn!(
-                "{}: table {table:02x?}: the field catalog could not be read; \
-                 stored calculations were not recomputed",
-                self.name
-            );
-            return Vec::new();
-        };
-        for skipped in plan.skipped() {
-            warn!(
-                "{}: table {:?}: stored calculation {:?} was not recomputed, its values \
-                 are left as they were: {}",
-                self.name, definition.name, skipped.name, skipped.reason
-            );
-        }
-        if plan.is_empty() {
-            return Vec::new();
-        }
-        let fields = plan.fields();
-        // Calculations read container data from the table's library, set
-        // aside (not copied) while the records are rewritten, and put back
-        // whatever happens.
-        let library = self
-            .root
-            .remove(&[table, &[LIBRARY]])
-            .map(std::sync::Arc::new);
-        let reader = library.as_ref().map(|library| {
-            std::sync::Arc::new(LibraryContainers {
-                table: be_uint(table).unwrap_or(0),
-                library: std::sync::Arc::clone(library),
-            })
-        });
-        let mut with_containers = || {
-            let mut environment = environment();
-            if let Some(reader) = &reader {
-                environment.containers = Some(reader.clone());
-            }
-            environment
-        };
-        let mut before_change = |record: &OwnedNode| {
-            if let Some(journal) = journal.as_deref_mut() {
-                journal.save_record(table, record);
-            }
-        };
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            match self.root.at_mut(&[table, &[keys::RECORDS]]) {
-                Some(records) => recalc::recompute_records(
-                    records,
-                    &plan,
-                    &mut with_containers,
-                    &mut before_change,
-                ),
-                None => recalc::Outcome::default(),
-            }
-        }));
-        drop(reader);
-        if let Some(library) = library {
-            let node = std::sync::Arc::try_unwrap(library).unwrap_or_else(|l| (*l).clone());
-            self.root.put(&[table, &[LIBRARY]], node);
-        }
-        let outcome = outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        // The library is back: container results go into it, each release
-        // held to the references the table's cells make
-        // ([`Self::naming_cells`]).
-        if !outcome.containers.is_empty() {
-            let mut naming = self.naming_cells(table, deferred.0, deferred.1);
-            for (record, cells) in &outcome.containers {
-                self.store_recomputed_containers(
-                    journal.as_deref_mut(),
-                    table,
-                    record,
-                    cells,
-                    &definition.name,
-                    &mut naming,
-                    unique_id,
-                );
-            }
-        }
-        for (field, (records, first)) in &outcome.failed {
-            let name = definition.field(*field).map_or("", |f| f.name.as_str());
-            warn!(
-                "{}: table {:?}: stored calculation {name:?} failed on {records} record(s), \
-                 whose values are left as they were: {first}",
-                self.name, definition.name
-            );
-        }
-        if outcome.exhausted > 0 {
-            warn!(
-                "{}: table {:?}: {} record(s) keep their old stored calculation values: \
-                 their modification count is the largest a serial key holds",
-                self.name, definition.name, outcome.exhausted
-            );
-        }
-        let names: Vec<&str> = fields
-            .iter()
-            .filter_map(|f| definition.field(*f).map(|f| f.name.as_str()))
-            .collect();
-        note(
-            &self.name,
-            journal,
-            format!(
-                "table {:?}: recomputed {names:?} on {} record(s), {} changed",
-                definition.name, outcome.records, outcome.changed
-            ),
-        );
-        self.dirty |= outcome.changed > 0;
-        fields
-    }
-
-    /// Drop, in every record of `table`, the cells of `field`, whose type
-    /// changed to container in this change: they hold values of the old
-    /// type, which name no member they counted, so they are not counted
-    /// as references either (`recalc::retyped_to_container`). A record that
-    /// lost one counts one more modification; one whose count cannot
-    /// advance loses it too (it is not a container value), logged.
-    /// Returns whether a record changed.
-    fn drop_retyped_cells(
-        &mut self,
-        mut journal: Option<&mut Journal>,
-        table: &[u8],
-        field: u64,
-        named: &BTreeSet<Vec<u8>>,
-    ) -> bool {
-        let key = uint_segment(field);
-        let mut cells = self.repetition_cells(table, &key, named);
-        cells.insert(key);
-        let Some(records) = self.root.at_mut(&[table, &[keys::RECORDS]]) else {
-            return false;
-        };
-        let mut changed = false;
-        let mut exhausted = 0usize;
-        for record in &mut records.children {
-            if !record.children.iter().any(|c| cells.contains(&c.segment)) {
-                continue;
-            }
-            if let Some(journal) = journal.as_deref_mut() {
-                journal.save_record(table, record);
-            }
-            let before = record.children.len();
-            record
-                .children
-                .retain(|cell| !cells.contains(&cell.segment));
-            if record.children.len() != before {
-                changed = true;
-                if modcount::bump(record, 1).is_none() {
-                    exhausted += 1;
-                }
-            }
-        }
-        if exhausted > 0 {
-            warn!(
-                "{}: table {table:02x?} field {field}: {exhausted} record(s) lost the old \
-                 values of a field changed to container without counting the change: their \
-                 modification count is the largest a serial key holds",
-                self.name
-            );
-        }
-        self.dirty |= changed;
-        changed
-    }
-
-    /// Store the container results `cells` the recompute computed for
-    /// record `record` of `table` (its key under `[T, 05]`), as a server
-    /// script's commit stores container data (containers.md,
-    /// "Implementation notes (OpenMaker Server scripts)"): a member of the
-    /// table's library the value names takes one more reference, data
-    /// (another table's member's, or data a calculation made) is stored as
-    /// a member, or counts one more reference to a member with the same
-    /// data, and text is the cell's text; a member a cell no longer names
-    /// is released (deleted at 0). When the library would refuse a write,
-    /// the record keeps its container values, logged.
-    ///
-    /// `naming` tracks surviving cells, including retained text in the
-    /// form of a member reference. Releases cannot spend the references
-    /// reserved for those cells or for this record's new results.
-    /// `naming` follows the record's change only once storage succeeds.
-    #[allow(clippy::too_many_arguments)]
-    fn store_recomputed_containers(
-        &mut self,
-        outer: Option<&mut Journal>,
-        table: &[u8],
-        record: &[u8],
-        cells: &BTreeMap<u64, ContainerResult>,
-        name: &str,
-        naming: &mut BTreeMap<Vec<u8>, i64>,
-        unique_id: &mut dyn FnMut() -> [u8; 16],
-    ) {
-        let path: [&[u8]; 3] = [table, &[keys::RECORDS], record];
-        let Some(old) = self.node(&path).cloned() else {
-            return;
-        };
-        let mut new = old.clone();
-        let mut journal = self.begin_commit();
-        // Added cells, removed names, and additions already counted by storage.
-        let mut references: BTreeMap<Vec<u8>, (i32, i32, i32)> = BTreeMap::new();
-        // A panic part way (in a library write, or the draw of a new
-        // member's unique id) takes back what this record's own journal
-        // holds before it goes on, as the operation's does with its own.
-        self.guarded(&mut journal, |store, journal| {
-            for (cell, result) in cells {
-                let key = uint_segment(*cell);
-                if let Some(member) = old.child(&key).and_then(member_key) {
-                    references.entry(member).or_default().1 += 1;
-                }
-                let text = match result {
-                    ContainerResult::Empty => None,
-                    ContainerResult::Text(text) => Some(text.clone()),
-                    ContainerResult::Data(value) => {
-                        let Some((member, stored)) =
-                            store.recomputed_member(journal, table, value, unique_id)
-                        else {
-                            journal.refused.get_or_insert_with(|| {
-                                "the container value has no data to store".to_string()
-                            });
-                            break;
-                        };
-                        let (added, _, counted) = references.entry(member.clone()).or_default();
-                        *added += 1;
-                        if stored {
-                            *counted += 1;
-                        }
-                        Some(containers::reference_text(&member))
-                    }
-                };
-                match text {
-                    Some(text) => new.set_child(om_scripts::text_node(&key, &text)),
-                    None => {
-                        new.remove(&[&key]);
-                    }
-                }
-            }
-            if journal.refused.is_none() {
-                let deltas = references
-                    .iter()
-                    .map(|(member, &(added, removed, counted))| {
-                        let surviving =
-                            naming.get(member).copied().unwrap_or_default() - i64::from(removed);
-                        let release = store
-                            .guarded_container_release(table, member, counted, surviving, removed);
-                        (member.clone(), added - counted - release)
-                    })
-                    .collect();
-                store.adjust_container_counts(journal, table, deltas);
-            }
-        });
-        if let Some(reason) = journal.refused.take() {
-            warn!(
-                "{}: table {name:?}: record {record:02x?} keeps its container calculation \
-                 values: {reason}",
-                self.name
-            );
-            self.roll_back(journal);
-            return;
-        }
-        if let Some(outer) = outer {
-            outer.absorb(journal);
-            outer.save_record(table, &old);
-        }
-        if let Some(node) = self.root.at_mut(&path) {
-            for (member, (added, removed, _)) in references {
-                *naming.entry(member).or_default() += i64::from(added - removed);
-            }
-            *node = new;
-            self.dirty = true;
-        }
-    }
-
-    /// The member of `table`'s library a recomputed container value names
-    /// when it is one of that library's, with `false`; else the member
-    /// [`Self::store_container_with`] stores its data in, counted, with
-    /// `true`: another table's member's tree as stored there, or the tree
-    /// the field stores for data a calculation made
-    /// (`om_data::containers::tree`). `None` without data to store, or
-    /// when the library refused it (in `journal`).
-    fn recomputed_member(
-        &mut self,
-        journal: &mut Journal,
-        table: &[u8],
-        value: &om_calc::Container,
-        unique_id: &mut dyn FnMut() -> [u8; 16],
-    ) -> Option<(Vec<u8>, bool)> {
-        let mut data = None;
-        if let Some(r) = &value.library {
-            let library = [uint_segment(r.table), vec![LIBRARY]];
-            let segments: Vec<&[u8]> = library.iter().map(Vec::as_slice).collect();
-            let member = self
-                .library_member(&segments, &r.member)
-                .filter(|m| MemberInfo::read(m).is_some_and(|i| i.md5 == r.md5));
-            if let Some(member) = member {
-                if library[0] == table {
-                    return Some((r.member.clone(), false));
-                }
-                data = library::member_tree(member);
-            }
-        }
-        let data = match data {
-            Some(data) => data,
-            None if value.streams.is_empty() => return None,
-            None => {
-                let (keys, md5) = containers::tree(value)?;
-                BinaryData::from_tree(keys, md5)
-            }
-        };
-        let member = self.store_container_with(journal, table, data, unique_id);
-        (!member.is_empty()).then_some((member, true))
-    }
-
-    /// The cells holding repetitions 2 to 255 of `field`, in a record of
-    /// `table` or among its global values: `field` followed by the byte n
-    /// (calc-values.md, "Repetitions in records"), but none that is
-    /// another field's own key, in the catalog or in `others` (fields the
-    /// same work names, which may be gone from the catalog).
-    pub(crate) fn repetition_cells(
-        &self,
-        table: &[u8],
-        field: &[u8],
-        others: &BTreeSet<Vec<u8>>,
-    ) -> BTreeSet<Vec<u8>> {
-        self.derived.repetition_cells(table, field, others)
-    }
-
-    /// The cells holding `field`'s repetitions `from` and above: the field's
-    /// own cell (repetition 1) from 1, and those of [`Self::repetition_cells`]
-    /// whose repetition byte is at least `from`.
-    fn cells_from(
-        &self,
-        table: &[u8],
-        field: &[u8],
-        from: u16,
-        others: &BTreeSet<Vec<u8>>,
-    ) -> BTreeSet<Vec<u8>> {
-        let mut cells = self.repetition_cells(table, field, others);
-        cells.retain(|cell| cell.last().is_some_and(|n| u16::from(*n) >= from));
-        if from <= 1 {
-            cells.insert(field.to_vec());
-        }
-        cells
-    }
-
-    /// Release names removed by deferred work after protecting the names
-    /// that still appear in records and globals.
-    fn release_containers(
-        &mut self,
-        mut journal: Option<&mut Journal>,
-        table: &[u8],
-        removed: BTreeMap<Vec<u8>, i32>,
-        naming: &BTreeMap<Vec<u8>, i64>,
-    ) {
-        let path: [&[u8]; 2] = [table, &[LIBRARY]];
-        for (member, removed) in removed {
-            let surviving = naming.get(&member).copied().unwrap_or_default();
-            let release = self.guarded_container_release(table, &member, 0, surviving, removed);
-            if release == 0 {
-                continue;
-            }
-            if let Some(reason) = self.library_refusal(&path, None, Some((&member, -release))) {
-                warn!(
-                    "{}: container data {member:02x?} of table {table:02x?} not released: {reason}",
-                    self.name
-                );
-                continue;
-            }
-            if let Some(journal) = journal.as_deref_mut() {
-                let changed = self
-                    .node(&path)
-                    .and_then(|l| library::adjust_keys(l, &member, -release))
-                    .unwrap_or_default();
-                for keys in changed {
-                    let mut at = vec![table.to_vec(), vec![LIBRARY]];
-                    at.extend(keys);
-                    journal.save_node(&self.root, at);
-                }
-            }
-            if let Some(library) = self.root.at_mut(&path) {
-                library::adjust(library, &member, -release);
-            }
-        }
-    }
-
-    fn collect_removed_references(values: Vec<OwnedNode>, removed: &mut BTreeMap<Vec<u8>, i32>) {
-        for member in values.iter().filter_map(member_key) {
-            let count = removed.entry(member).or_default();
-            *count = count.saturating_add(1);
-        }
-    }
-
-    /// Delete global field `field`'s repetitions `from` and above (every
-    /// one from 1) from `table`'s global values `[T, 08, F]` (calc-values.md,
-    /// "Global values"), releasing a container's library members.
-    fn drop_global_value(
-        &mut self,
-        journal: Option<&mut Journal>,
-        table: &[u8],
-        field: &[u8],
-        (from, container): (u16, bool),
-        others: &BTreeSet<Vec<u8>>,
-        removed: &mut BTreeMap<Vec<u8>, i32>,
-    ) {
-        let cells = self.cells_from(table, field, from, others);
-        let globals = [table, &[keys::GLOBALS]];
-        let Some(values) = self.root.at(&globals) else {
-            return;
-        };
-        if !values.children.iter().any(|c| cells.contains(&c.segment)) {
-            return;
-        }
-        if let Some(journal) = journal {
-            journal.save_node(&self.root, vec![table.to_vec(), vec![keys::GLOBALS]]);
-        }
-        let Some(globals) = self.root.at_mut(&globals) else {
-            return;
-        };
-        let (gone, kept): (Vec<OwnedNode>, Vec<OwnedNode>) = std::mem::take(&mut globals.children)
-            .into_iter()
-            .partition(|c| cells.contains(&c.segment));
-        globals.children = kept;
-        if gone.is_empty() {
-            return;
-        }
-        if container {
-            Self::collect_removed_references(gone, removed);
-        }
-        self.dirty = true;
-    }
-
-    /// Rewrite `field`'s stored values as dates (or, with `timestamp`, as
-    /// timestamps) after its type changed to one (schema-path.md 7.2.1;
-    /// [`om_calc::datetime::type_change_text`]): every record and every
-    /// repetition it stores, read in the file's locale with the host's
-    /// current year, a value written only when its length changed. A
-    /// record whose values change counts one more modification, as a
-    /// deleted field's do; one whose count is the largest keeps its values.
-    /// A styled (nested) value stays as stored. Whether any changed.
-    fn convert_field_values(
-        &mut self,
-        mut journal: Option<&mut Journal>,
-        table: &[u8],
-        field: &[u8],
-        timestamp: bool,
-        others: &BTreeSet<Vec<u8>>,
-        environment: &mut dyn FnMut() -> RecordEnvironment,
-    ) -> bool {
-        let locale = self.locale();
-        let clock = environment().date;
-        let Ok(Some(today)) = om_calc::Date::parse(
-            &clock,
-            &Locale::en_us(),
-            om_calc::Date::from_ymd(2000, 1, 1).expect("a date"),
-        ) else {
-            warn!(
-                "{}: table {table:02x?} field {field:02x?}: stored values not converted: the \
-                 host's date {clock:?} does not read",
-                self.name
-            );
-            return false;
-        };
-        let cells = self.repetition_cells(table, field, others);
-        let is_value = |c: &OwnedNode| c.segment == field || cells.contains(&c.segment);
-        let (mut converted, mut kept) = (0usize, 0usize);
-        if let Some(records) = self.root.at_mut(&[table, &[keys::RECORDS]]) {
-            for record in &mut records.children {
-                let rewrites: Vec<(usize, String)> = record
-                    .children
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, cell)| is_value(cell))
-                    .filter_map(|(at, cell)| {
-                        let stored = cell_text(cell)?;
-                        let new = om_calc::datetime::type_change_text(
-                            &stored, timestamp, &locale, today,
-                        )?;
-                        Some((at, new))
-                    })
-                    .collect();
-                if rewrites.is_empty() {
-                    continue;
-                }
-                if let Some(journal) = journal.as_deref_mut() {
-                    journal.save_record(table, record);
-                }
-                if modcount::bump(record, 1).is_none() {
-                    kept += 1;
-                    continue;
-                }
-                for (at, new) in rewrites {
-                    let segment = record.children[at].segment.clone();
-                    record.children[at] = OwnedNode::leaf(segment, om_scsu::encode_scsu(&new));
-                }
-                converted += 1;
-            }
-        }
-        if kept > 0 {
-            warn!(
-                "{}: {kept} record(s) of table {table:02x?} keep field {field:02x?}'s values as \
-                 stored: their modification count is the largest a serial key holds",
-                self.name
-            );
-        }
-        if converted > 0 {
-            note(
-                &self.name,
-                journal,
-                format!(
-                    "{converted} record(s) of table {table:02x?}: field {field:02x?}'s values \
-                     rewritten as {}",
-                    if timestamp { "timestamps" } else { "dates" }
-                ),
-            );
-            self.dirty = true;
-        }
-        converted > 0
-    }
-
-    /// Remove a field's repetitions `from` and above (every one from 1)
-    /// from every record of `table`, counting a modification on each record
-    /// that had one (schema-path.md 7.3), and release container data the
-    /// values named. A record whose modification count is the largest a
-    /// serial key holds keeps the values and their container references:
-    /// removed without a new count, a client's copy would not show as stale
-    /// (#361).
-    fn drop_field_values(
-        &mut self,
-        mut journal: Option<&mut Journal>,
-        table: &[u8],
-        field: &[u8],
-        (from, container): (u16, bool),
-        others: &BTreeSet<Vec<u8>>,
-        removed: &mut BTreeMap<Vec<u8>, i32>,
-    ) {
-        let cells = self.cells_from(table, field, from, others);
-        let is_value = |c: &OwnedNode| cells.contains(&c.segment);
-        let mut kept = 0usize;
-        if let Some(records) = self.root.at_mut(&[table, &[keys::RECORDS]]) {
-            for record in &mut records.children {
-                if !record.children.iter().any(is_value) {
-                    continue;
-                }
-                if let Some(journal) = journal.as_deref_mut() {
-                    journal.save_record(table, record);
-                }
-                if modcount::bump(record, 1).is_none() {
-                    kept += 1;
-                    continue;
-                }
-                let (gone, others): (Vec<OwnedNode>, Vec<OwnedNode>) =
-                    std::mem::take(&mut record.children)
-                        .into_iter()
-                        .partition(is_value);
-                record.children = others;
-                if container {
-                    Self::collect_removed_references(gone, removed);
-                }
-            }
-        }
-        if kept > 0 {
-            warn!(
-                "{}: {kept} record(s) of table {table:02x?} keep the deleted values of field \
-                 {field:02x?}: their modification count is the largest a serial key holds",
-                self.name
-            );
-        }
-        self.dirty = true;
-    }
-
-    /// Build `field`'s value and word indexes from every record of `table`
-    /// (query-program.md 7.2, 7.3), replacing any it had. With neither, the
-    /// field is left without an index.
-    fn build_index(
-        &mut self,
-        mut journal: Option<&mut Journal>,
-        table: &[u8],
-        field: &[u8],
-        data_type: DataType,
-        (value, word): (bool, bool),
-    ) {
-        let word = word && data_type == DataType::Text;
-        match journal.as_deref_mut() {
-            Some(journal) => {
-                let index = vec![table.to_vec(), vec![keys::INDEXES], field.to_vec()];
-                journal.take(&mut self.root, index.clone());
-                let mut kind = index;
-                kind.push(vec![keys::VALUE_INDEX]);
-                journal.save_parents(&self.root, &kind);
-            }
-            None => {
-                self.root.remove(&[table, &[keys::INDEXES], field]);
-            }
-        }
-        self.dirty = true;
-        // An index language whose keys this server does not build leaves
-        // the field without an index rather than with English keys (#159):
-        // the one it had no longer matches what changed.
-        let Some(form) = self.written_form(table, field, data_type) else {
-            warn!(
-                "{}: table {table:02x?} field {field:02x?} left without an index: its records \
-                 hold text, and OpenMaker does not build the keys of its index language (#1279)",
-                self.name
-            );
-            return;
-        };
-        if value {
-            let index = self.index_keys(table, field, data_type, keys::VALUE_INDEX, form);
-            self.put_index(table, field, keys::VALUE_INDEX, index);
-        }
-        if word {
-            let index = self.index_keys(table, field, data_type, keys::WORD_INDEX, form);
-            self.put_index(table, field, keys::WORD_INDEX, index);
-        }
-        note(
-            &self.name,
-            journal,
-            format!(
-                "built the indexes of table {table:02x?} field {field:02x?} (value {value}, \
-                 word {word})"
-            ),
-        );
-        self.dirty = true;
-    }
-
-    /// The keys of `field`'s value or word index over every record of
-    /// `table`, each with the records holding it (query-program.md 7.2,
-    /// 7.3).
-    fn index_keys(
-        &self,
-        table: &[u8],
-        field: &[u8],
-        data_type: DataType,
-        kind: u8,
-        form: TextKeys,
-    ) -> BTreeMap<Vec<u8>, RidList> {
-        self.index_entries(table, field, data_type, kind, form, false)
-            .unwrap_or_default()
-    }
-
-    fn index_entries(
-        &self,
-        table: &[u8],
-        field: &[u8],
-        data_type: DataType,
-        kind: u8,
-        form: TextKeys,
-        accounted: bool,
-    ) -> Option<BTreeMap<Vec<u8>, RidList>> {
-        derived::index_entries(
-            &self.tree_view(),
-            &self.derived,
-            table,
-            field,
-            data_type,
-            kind,
-            form,
-            accounted,
-        )
-        .expect("the file engine's tree never fails a read")
     }
 
     /// Note the device and inode of the file on disk the store was read
@@ -3481,66 +2301,6 @@ impl Store {
     /// stored, so the next one stores them.
     pub fn put_back_indexes(&mut self, indexes: Vec<IndexId>) {
         self.waiting.put_back_indexes(indexes);
-    }
-
-    /// Write one index and its counts; an index without keys is its counts
-    /// alone, as [`Store::move_record`] leaves an emptied one. An index the
-    /// file cannot hold is not stored (its keys are cut to fit, so this
-    /// does not happen; logged if it does): the field stays without it, and
-    /// a find that reads it is answered from one built for that find.
-    /// Returns whether it was stored.
-    fn put_index(
-        &mut self,
-        table: &[u8],
-        field: &[u8],
-        index: u8,
-        keys: BTreeMap<Vec<u8>, RidList>,
-    ) -> bool {
-        let counts = counts_key(index);
-        let entries: usize = keys.values().map(RidList::len).sum();
-        let distinct = keys.len();
-        let parents: [&[u8]; 3] = [table, &[keys::INDEXES], field];
-        let refused = put_refusals(
-            &self.root,
-            &parents,
-            &OwnedNode::leaf(vec![counts], vec![0; 16]),
-            3,
-        );
-        if !refused.is_empty() {
-            error!(
-                "{}: index {index} of table {table:02x?} field {field:02x?} cannot be \
-                 stored: {}",
-                self.name,
-                describe(&refused)
-            );
-            return false;
-        }
-        if !keys.is_empty() {
-            let nodes = keys
-                .into_iter()
-                .map(|(key, ids)| ids.to_node(key))
-                .collect();
-            let node = OwnedNode::list(vec![index], nodes);
-            let refused = put_refusals(&self.root, &parents, &node, 3);
-            if !refused.is_empty() {
-                error!(
-                    "{}: index {index} of table {table:02x?} field {field:02x?} cannot be \
-                     stored: {}",
-                    self.name,
-                    describe(&refused)
-                );
-                return false;
-            }
-            self.root
-                .put(&[table, &[keys::INDEXES], field, &[index]], node);
-        }
-        let mut value = (entries as u64).to_be_bytes().to_vec();
-        value.extend((distinct as u64).to_be_bytes());
-        self.root.put(
-            &[table, &[keys::INDEXES], field, &[counts]],
-            OwnedNode::leaf(Vec::new(), value),
-        );
-        true
     }
 
     /// A store holding only `records` of `table` (and the table's field
@@ -3648,33 +2408,6 @@ impl om_query::Source for Store {
     }
 }
 
-/// A table's library for the calculations of a recompute
-/// ([`Store::recalculate`]).
-struct LibraryContainers {
-    table: u64,
-    library: std::sync::Arc<OwnedNode>,
-}
-
-impl LibraryContainers {
-    fn member(&self, table: u64, member: &[u8]) -> Option<&OwnedNode> {
-        (table == self.table)
-            .then(|| library::member(&self.library, member))
-            .flatten()
-    }
-}
-
-impl om_data::rules::ContainerReader for LibraryContainers {
-    fn value(&self, table: u64, text: &str) -> Option<om_calc::Container> {
-        let member = containers::reference(text)?;
-        let info = MemberInfo::read(self.member(table, &member)?)?;
-        Some(info.value(table, &member))
-    }
-
-    fn data(&self, table: u64, member: &[u8]) -> Option<om_calc::eval::StoredContainer> {
-        containers::read(self.member(table, member)?)
-    }
-}
-
 /// The record list an index entry holds, when the entry is nothing but a
 /// list of record-id runs written as [`RidList::entries`] writes them
 /// (FileMaker Server's form, write-path.md 5.3): no value of its own, each
@@ -3772,6 +2505,7 @@ impl Store {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::library::{BinaryData, Stored};
 
     /// The #137 fixture's `limited` set (FileMaker Pro 26.0.3, out of git):
     /// Contacts' edit limited by `First Name = "Allowed"`, stored at
@@ -3820,9 +2554,13 @@ pub(crate) mod tests {
             if desktop {
                 store.serve_desktop();
             }
-            let compiles = store.with_calc_inputs(&uint_segment(0x8001), |_, calc| {
-                calc.names().builtin_known(location)
-            });
+            let compiles = derived::with_calc_inputs(
+                &store.tree_view(),
+                store.derived(),
+                &uint_segment(0x8001),
+                |_, calc| calc.names().builtin_known(location),
+            )
+            .unwrap();
             assert_eq!(compiles, Some(known), "desktop={desktop}");
         }
     }
@@ -4132,11 +2870,14 @@ pub(crate) mod tests {
     fn repetitions_leave_other_fields_cells() {
         let store = store_of(OwnedNode::default());
         let others: BTreeSet<Vec<u8>> = [vec![1], vec![1, 2]].into();
-        let cells = store.repetition_cells(&[0x80, 0x02], &[1], &others);
+        let cells = store
+            .derived()
+            .repetition_cells(&[0x80, 0x02], &[1], &others);
         assert_eq!(cells.len(), 253);
         assert!(cells.contains(&vec![1, 3]) && !cells.contains(&vec![1, 2]));
         assert_eq!(
             store
+                .derived()
                 .repetition_cells(&[0x80, 0x02], &[1], &BTreeSet::new())
                 .len(),
             254
@@ -4243,59 +2984,6 @@ pub(crate) mod tests {
             stream_node(b"FILE", bytes),
         ];
         BinaryData::from_tree(keys, md5)
-    }
-
-    /// A container's repetitions cut (`0x4 | 0x8`, schema-path.md 7.2):
-    /// the repetitions above the new maximum go and release their library
-    /// references, while the first keeps its cell and the member it shares
-    /// with them keeps its one reference.
-    #[test]
-    fn a_cut_container_releases_only_the_repetitions_it_drops() {
-        let table: &[u8] = &[0x80, 0x01];
-        let path: [&[u8]; 2] = [table, &[LIBRARY]];
-        let mut store = store_of(OwnedNode::default());
-        for _ in 0..2 {
-            crate::engine::written(&mut store, |tx| {
-                crate::containers::store_binary(tx, "", &path, file_data(b"a"), || [1; 16])
-            });
-        }
-        let count =
-            |store: &Store| library::reference_count(store.library_member(&path, &[1]).unwrap());
-        assert_eq!(count(&store), 2);
-        let reference = om_scripts::text_node(
-            &[],
-            &om_data::containers::reference_text(&serial::encode(1)),
-        );
-        let record = serial::encode(1);
-        let (first, second) = (vec![2u8], vec![2u8, 2]);
-        for cell in [&first, &second] {
-            store
-                .root
-                .put(&[table, &[keys::RECORDS], &record, cell], reference.clone());
-        }
-        // Cut to one repetition: from repetition 2 up.
-        let mut removed = BTreeMap::new();
-        store.drop_field_values(
-            None,
-            table,
-            &first,
-            (2, true),
-            &BTreeSet::new(),
-            &mut removed,
-        );
-        let naming = store.naming_cells(
-            table,
-            &[(first.clone(), deferred::FEWER | deferred::CONTAINER)],
-            &BTreeSet::new(),
-        );
-        store.release_containers(None, table, removed, &naming);
-        let cell = |cell: &[u8]| {
-            store
-                .node(&[table, &[keys::RECORDS], &record, cell])
-                .is_some()
-        };
-        assert!(cell(&first) && !cell(&second));
-        assert_eq!(count(&store), 1);
     }
 
     /// Repetition n of field F is the cell `F * 256 + n`, F from the file

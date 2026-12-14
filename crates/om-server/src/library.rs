@@ -257,6 +257,7 @@ impl Reads for At<'_> {
 /// parents, as `OwnedNode::put`), or, with `None`, the node there removed.
 pub(crate) type Change = (Vec<Vec<u8>>, Option<OwnedNode>);
 
+#[cfg(test)]
 /// `changes` made to `library` in place.
 fn apply(library: &mut OwnedNode, changes: Vec<Change>) {
     for (path, node) in changes {
@@ -270,6 +271,7 @@ fn apply(library: &mut OwnedNode, changes: Vec<Change>) {
     }
 }
 
+#[cfg(test)]
 /// A library in memory never fails a read.
 fn read<T>(read: Result<T, ReadError>) -> T {
     read.expect("a library in memory never fails a read")
@@ -295,6 +297,7 @@ pub enum StorePlan {
     New,
 }
 
+#[cfg(test)]
 /// What a [`store`] of data with `md5` into `library` (`None`: there is no
 /// library yet) does. Members are named by serial keys (containers.md), and
 /// op88's reply names the one it reuses in a key of at most 255 bytes: a
@@ -314,6 +317,7 @@ pub(crate) fn plan(library: &dyn Reads, md5: &[u8; 16]) -> Result<StorePlan, Rea
 }
 
 impl StorePlan {
+    #[cfg(test)]
     /// The keys under `library` the store changes, for a caller that may
     /// have to put them back: the counts of the member it reuses, else the
     /// header and the new member. `None` when there is no library yet: all
@@ -346,6 +350,7 @@ pub fn store(
     store_as(library, data, &plan, unique_id)
 }
 
+#[cfg(test)]
 /// [`store`] as `plan` decided it ([`store_plan`], for this library and
 /// this data).
 pub fn store_as(
@@ -361,7 +366,8 @@ pub fn store_as(
 
 /// The changes a [`store`] of `data` into the library `library` reads
 /// makes, as `plan` decided it ([`plan`]), with what it stored. `None`
-/// when a counter the store advances cannot ([`store_counter_refusal`]).
+/// when a counter the store advances cannot, or the new member's id names
+/// a member the library holds ([`store_counter_refusal`]).
 pub(crate) fn store_changes(
     library: &dyn Reads,
     data: BinaryData,
@@ -381,6 +387,13 @@ pub(crate) fn store_changes(
     let Some(header_count) = serial_at(library, &[header, &[MOD_COUNT]])?.checked_add(2) else {
         return Ok(None);
     };
+    // Never over a member the library holds ([`store_counter_refusal`]).
+    if library
+        .value(&[&[keys::MEMBERS], &serial::encode(id)])?
+        .is_some()
+    {
+        return Ok(None);
+    }
     let mut changes: Vec<Change> = Vec::new();
     if library.value(&[header])?.is_none() {
         for list in [keys::GLYPHS, keys::MEMBER_LIST, keys::MD5_INDEX] {
@@ -531,6 +544,11 @@ pub(crate) fn refusal(
         .map(|refused| describe(&refused)))
 }
 
+/// Why a store of a new member is refused when the library holds a member
+/// under the key it would get ([`store_counter_refusal`]).
+const TAKEN: &str =
+    "the library's last member id is behind its members: the next id names a member it holds";
+
 /// The key [`store`] gives a new member of `library`: one more than the
 /// header's last issued id (3.4). `None` when that id is the largest a
 /// serial key holds.
@@ -544,7 +562,11 @@ pub(crate) fn next_member(library: &dyn Reads) -> Result<Option<Vec<u8>>, ReadEr
 /// for a new member the header's last issued id (by 1) and modification
 /// count (by 2). These come from the file, which a Full Access catalog
 /// upload can set; past the largest a serial key holds the store is
-/// refused rather than wrapped around. For a log line; `None` when it can.
+/// refused rather than wrapped around, and so is one whose next member id
+/// the library already holds a member under ([`TAKEN`]): a last issued id
+/// behind the members would give the new member that key, and its data and
+/// a count of 1 to a member cells still name. For a log line; `None` when
+/// it can.
 pub(crate) fn store_counter_refusal(
     library: &dyn Reads,
     md5: &[u8; 16],
@@ -552,10 +574,13 @@ pub(crate) fn store_counter_refusal(
     if let StorePlan::Existing(existing) = plan(library, md5)? {
         return adjust_counter_refusal(library, &existing, 1);
     }
-    if next_member(library)?.is_none() {
+    let Some(member) = next_member(library)? else {
         return Ok(Some(
             "the library's last member id is the largest a serial key holds",
         ));
+    };
+    if library.value(&[&[keys::MEMBERS], &member])?.is_some() {
+        return Ok(Some(TAKEN));
     }
     let count = serial_at(library, &[&[keys::HEADER], &[MOD_COUNT]])?;
     Ok(count
@@ -621,6 +646,7 @@ pub fn member<'a>(library: &'a OwnedNode, member: &[u8]) -> Option<&'a OwnedNode
     library.at(&[&[keys::MEMBERS], member])
 }
 
+#[cfg(test)]
 /// The keys under a library that an [`adjust`] of `member` changes while
 /// its count stays above 0 (its count and its modification count).
 fn count_keys(member: &[u8]) -> [Vec<Vec<u8>>; 2] {
@@ -648,34 +674,12 @@ pub fn member_tree(member: &OwnedNode) -> Option<BinaryData> {
     Some(BinaryData::from_tree(keys, md5))
 }
 
-/// The keys under `library` that an [`adjust`] of `member` by `delta`
-/// changes, by the decision it makes ([`deletes`]), for a caller that may
-/// have to put them back: the member's counts, or, when it goes, the
-/// member and the header that lists it; none for a delta of 0. `None` when
-/// the library has no such member.
-pub fn adjust_keys(library: &OwnedNode, member: &[u8], delta: i32) -> Option<Vec<Vec<Vec<u8>>>> {
-    let count = reference_count(library.at(&[&[keys::MEMBERS], member])?);
-    Some(match delta {
-        0 => Vec::new(),
-        _ if deletes(count, delta) => deletion_keys(member).into_iter().collect(),
-        _ => count_keys(member).into_iter().collect(),
-    })
-}
-
 /// Whether an [`adjust`] by `delta` of a member counted `count` deletes it.
 fn deletes(count: u32, delta: i32) -> bool {
     delta != 0 && adjusted(count, delta) == 0
 }
 
-/// The keys under a library that an [`adjust`] deleting `member` changes:
-/// the member and the header that lists it.
-fn deletion_keys(member: &[u8]) -> [Vec<Vec<u8>>; 2] {
-    [
-        vec![vec![keys::MEMBERS], member.to_vec()],
-        vec![vec![keys::HEADER]],
-    ]
-}
-
+#[cfg(test)]
 /// A member's reference count (`12`, missing = 0).
 pub fn reference_count(member: &OwnedNode) -> u32 {
     member
@@ -702,6 +706,7 @@ fn adjusted(count: u32, delta: i32) -> u32 {
     (i64::from(count) + i64::from(delta)).clamp(0, i64::from(u32::MAX - 1)) as u32
 }
 
+#[cfg(test)]
 /// Add `delta` to `member`'s reference count, clamped at 0, and delete the
 /// member when it reaches 0 (5.3). Returns the new count, or `None` when
 /// the library has no such member, or, changing nothing, when a
@@ -1178,5 +1183,59 @@ mod tests {
         refused(header(u64::MAX), None, -1);
         let mut kept = header(u64::MAX);
         assert_eq!(adjust(&mut kept, &[1], 1), Some(2));
+    }
+
+    /// A last issued id behind the library's members (the header says 1,
+    /// members 1 and 2 are there; the id comes from the file, and a Full
+    /// Access catalog upload can set it): a store of new data would take
+    /// id 2 and put its data, with a count of 1, where member 2 is, whose
+    /// bytes the cells that name it would then no longer find (the review
+    /// of #1513). It is refused and changes nothing; data the library
+    /// holds is still reused, and with the id put right a new member gets
+    /// the next one.
+    #[test]
+    fn a_new_member_never_takes_the_key_of_one_the_library_holds() {
+        let mut ids = ids();
+        let mut library = OwnedNode::default();
+        for (name, member) in [("a.png", 1u8), ("b.png", 2)] {
+            assert_eq!(
+                store(&mut library, picture(name), &mut ids),
+                Some(Stored::New(vec![member]))
+            );
+        }
+        let last_id: [&[u8]; 2] = [&[keys::HEADER], &[keys::LAST_ID]];
+        let mut stale = library.clone();
+        stale.put(&last_id, serial_leaf(keys::LAST_ID, 1));
+        assert_eq!(next_member(&stale).unwrap(), Some(vec![2]));
+        let before = stale.clone();
+        let other = picture("c.png");
+        assert_eq!(
+            store_counter_refusal(&stale, &other.md5).unwrap(),
+            Some(TAKEN)
+        );
+        assert_eq!(
+            store_changes(&stale, other.clone(), &StorePlan::New, || [7; 16]).unwrap(),
+            None
+        );
+        assert_eq!(store(&mut stale, other.clone(), || [7; 16]), None);
+        assert_eq!(
+            stale, before,
+            "member 2, its count and the header as before"
+        );
+        // Data the library holds is counted once more, as ever.
+        assert_eq!(
+            store(&mut stale, picture("b.png"), || [7; 16]),
+            Some(Stored::Existing(vec![2]))
+        );
+        assert_eq!(
+            reference_count(stale.at(&[&[keys::MEMBERS], &[2]]).unwrap()),
+            2
+        );
+        // The id as the stores left it: the next member is 3.
+        assert_eq!(store_counter_refusal(&library, &other.md5).unwrap(), None);
+        assert_eq!(
+            store(&mut library, other, || [7; 16]),
+            Some(Stored::New(vec![3]))
+        );
     }
 }
