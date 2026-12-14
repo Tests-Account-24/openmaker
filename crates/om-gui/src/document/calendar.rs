@@ -5,11 +5,11 @@
 //! format (`Date::format`); the change then goes the way a typed date goes.
 //!
 //! With "Include icon to show and hide calendar" (`HasIcon`), the icon at
-//! the right edge shows and hides the calendar. Without it, the calendar
-//! opens when the field is entered, as a drop-down list without its arrow
-//! does (`drop_down`), and Escape closes it. Claris's help describes both
-//! ("Setting up a field control"); neither, nor the calendar's look, is
-//! measured on FileMaker Pro.
+//! the right edge shows and hides the calendar. Without it, a click
+//! enters the field and opens the calendar. Tab and Shift-Tab select the
+//! date and leave the calendar closed (client-ui.md, Tab in Browse).
+//! Escape closes an open calendar. The pointer behavior follows Claris's
+//! help ("Setting up a field control") and is unverified in FileMaker Pro.
 //!
 //! The calendar opens on the month of the field's date, or of today when
 //! the field holds no date; its arrows go back and forward a month, its

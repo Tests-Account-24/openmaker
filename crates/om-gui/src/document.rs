@@ -6204,13 +6204,14 @@ fn paint_object_repetition(
                     }
                     edit.remember_version(session, record_index);
                     let buffer = &mut edit.value;
+                    let tab_entry = pending_focus && std::mem::take(&mut state.tab_entry);
                     if pending_focus {
                         ui.memory_mut(|memory| memory.request_focus(edit_id.unwrap()));
                         // Entered by Tab: the insertion point goes after
                         // the text, or a calendar's text is selected, before
                         // the editor takes this frame's keys, which the
                         // Tab's frame held for it.
-                        if std::mem::take(&mut state.tab_entry) {
+                        if tab_entry {
                             let mut edit = egui::TextEdit::load_state(ui.ctx(), edit_id.unwrap())
                                 .unwrap_or_default();
                             edit.cursor
@@ -6366,6 +6367,9 @@ fn paint_object_repetition(
                                 value,
                                 shift: false,
                             }),
+                            // Tab selects the date. Opening the calendar
+                            // here would trap the next Tab (client-ui.md).
+                            None if is_calendar && tab_entry => None,
                             // Without its arrow, the list opens as the
                             // field is entered other than through its
                             // preview above (Go to Field), or once the
