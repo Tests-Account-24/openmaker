@@ -1659,6 +1659,17 @@ first reading. With one saved line of 33, Sum first read during
 replacement gives 40 for price and 36 for amount. Sum first read
 in the second trigger gives 40 for both.
 
+After Tab accepts 7, the user can [edit the line again](https://github.com/OpenMaker-Dev/openmaker/issues/1667).
+Typing price 4 changes the input, Last of price and its List at
+once. The portal and scripts still show amount 7 during entry.
+OnObjectSave reads 4 and the portal shows 4 after Tab. With one
+saved line of 33, Sum first read during entry gives 37 for price
+and 40 for amount. Earlier sums still hold. Typing 4 over the
+default quantity instead leaves the amount at 7 during entry and
+gives 28 on field save. Last of quantity gives 4 and List includes
+4 while typing. [Editing a note or another kind of default](https://github.com/OpenMaker-Dev/openmaker/issues/1671)
+can still bring back the refused amount.
+
 When [Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1621)
 by assigning price 41.25, a script can read the default quantity 1
 and amount 41.25. While the user types 3, List includes the typed
@@ -1733,11 +1744,13 @@ exit triggers and checks the row again before writing. These
 restrictions and the handling of exit triggers are inferred.
 
 The relationship, access and formula limits for saved lines apply.
-On a prepared line, scripts can recalculate the amount after one
-typed Number changes. This leaves the reserved record and serial
-in place. Other Numbers follow the price rule by inference. Repeated
-refusals, edits to multiple inputs, totals without saved lines and
-other edit sequences are unverified. A
+After a refused background save, the calculation can use the last
+field save of the retyped Number and one newly edited Number with
+the named default. The reserved record and serial stay in place.
+Other qualifying Numbers and typing the original price back are
+inferred. Repeated refusals, [a refusal by OnRecordCommit](https://github.com/OpenMaker-Dev/openmaker/issues/1668),
+other combinations of inputs and totals without saved lines remain
+unverified. A
 [nonempty global with a calculated default](https://github.com/OpenMaker-Dev/openmaker/issues/1613)
 can still cause error 3 on commit. See [record writes](record-writes.md)
 for the supported global rules.

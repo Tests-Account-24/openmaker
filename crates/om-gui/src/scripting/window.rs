@@ -198,33 +198,50 @@ impl RelatedDraft {
         if self.record.is_some() {
             return !self.assigned_inputs.is_empty() || !self.typed.is_empty();
         }
-        // A refused click leaves the prepared amount on screen until
-        // the replacement reaches field save (script-runtime.md 13.24).
+        // After a refusal use the prepared amount until the replacement
+        // reaches field save. Keep that saved amount during later entry
+        // instead of falling back to the refused one (13.24).
         if self.prepared.is_some() {
             return self.first_related_key.is_none()
                 && self.begun.is_some()
                 && self.retyped_input().is_some_and(|id| {
-                    self.saved.get(&id) == self.cells.get(&id)
+                    self.saved.contains_key(&id)
                         || self.first_totals.get(&id).is_some_and(|r| r.reached_save)
                 });
         }
         self.can_read_new_line()
     }
 
-    /// The one retyped input on an otherwise unchanged prepared line.
-    /// A different edit or a change to the relationship is outside 13.24.
+    /// After the retry, the user can edit the same input again or
+    /// type over one default supplied by the preview (13.24). The
+    /// original input still identifies the retry even when the user
+    /// types the refused value again.
     pub(super) fn retyped_input(&self) -> Option<u64> {
         let p = self.prepared.as_ref()?;
-        if self.matched || p.values.is_empty() || p.over.len() != self.cells.len() {
+        if self.matched || p.values.is_empty() {
             return None;
         }
-        let mut changed = self.cells.iter().filter(|(k, v)| p.over.get(k) != Some(v));
-        let (&field, _) = changed.next()?;
-        (changed.next().is_none()
-            && p.over.contains_key(&field)
-            && self.typed.contains(&field)
-            && self.first_totals.get(&field)?.retyping)
-            .then_some(field)
+        let field = *p.over.keys().find(|id| {
+            self.typed.contains(id) && self.first_totals.get(id).is_some_and(|r| r.retyping)
+        })?;
+        if !self.cells.contains_key(&field)
+            || p.over
+                .iter()
+                .any(|(id, value)| *id != field && self.cells.get(id) != Some(value))
+        {
+            return None;
+        }
+        let mut added = self.cells.keys().filter(|id| !p.over.contains_key(id));
+        if let Some(id) = added.next() {
+            if added.next().is_some()
+                || !self.saved.contains_key(&field)
+                || !self.typed.contains(id)
+                || !p.values.contains_key(id)
+            {
+                return None;
+            }
+        }
+        Some(field)
     }
 
     /// A background click prepares the typed row before OnObjectSave.
