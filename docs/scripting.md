@@ -1672,8 +1672,10 @@ saved line of 33, Sum first read during entry gives 37 for price
 and 40 for amount. Earlier sums still hold. Typing 4 over the
 default quantity instead leaves the amount at 7 during entry and
 gives 28 on field save. Last of quantity gives 4 and List includes
-4 while typing. [Editing a note or another kind of default](https://github.com/OpenMaker-Dev/openmaker/issues/1671)
-can still bring back the refused amount.
+4 while typing. [Editing a Text field](https://github.com/OpenMaker-Dev/openmaker/issues/1671)
+instead keeps the amount at 7. List still gives 33/7. Sum keeps
+36 if read in the refused trigger or gives 40 if first read
+during the Text edit.
 
 When [Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1621)
 by assigning price 41.25, a script can read the default quantity 1
@@ -1750,10 +1752,13 @@ restrictions and the handling of exit triggers are inferred.
 
 The relationship, access and formula limits for saved lines apply.
 After a refused background save, the calculation can use the last
-field save of the retyped Number and one newly edited Number with
-the named default. The reserved record and serial stay in place.
-Other qualifying Numbers and typing the original price back are
-inferred. Repeated refusals, editing a different field after
+field save of the retyped Number while the user edits one more
+field, either a Number with the named default or a Text field
+that passes the same editor checks. The reserved record and serial
+stay in place. Editing a [constant Number default](https://github.com/OpenMaker-Dev/openmaker/issues/1676)
+can still bring back the refused amount and omit the line from
+totals. Other qualifying fields and typing the original price
+back are inferred. Repeated refusals, editing a different field after
 OnRecordCommit refuses the save, other combinations of inputs
 and totals without saved lines remain unverified. A
 [nonempty global with a calculated default](https://github.com/OpenMaker-Dev/openmaker/issues/1613)
@@ -1819,8 +1824,10 @@ if the trigger refuses Go to Field. This applies to the first entry
 of a Number under the saved-line editor checks, on a saved parent
 in local desktop Browse mode outside a transaction. The trials used
 a quantity with a named default and a price with a lookup. Other
-eligible Numbers and exits without triggers are inferred. Later
-edits and assignments during entry are unverified.
+eligible Numbers and exits without triggers are inferred. After
+a retry, Last follows the replacement of a default quantity at
+once. The same behavior for other Number defaults is inferred.
+Other later edits and assignments during entry are unverified.
 
 On the portal line itself, [Last of a stored Number calculation](https://github.com/OpenMaker-Dev/openmaker/issues/1588)
 with one repetition also follows the selection. It reads the

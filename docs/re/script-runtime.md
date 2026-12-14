@@ -2923,6 +2923,21 @@ gave 1 in both price triggers and 4 during quantity entry, in
 OnObjectSave and in the next column. Revert restored the original
 records.
 
+[O] In three local copies on macOS, FileMaker Pro 26.1.1 refused
+the background save of price 3 in OnObjectSave and accepted 7
+on Tab. Three presses of Shift-Tab went back through price and
+cost to a [Text field on the line](https://github.com/OpenMaker-Dev/openmaker/issues/1671).
+The user typed 4 there. During entry and after Go to Field the
+price, amount and Last of both gave 7. Both lists gave 33/7.
+Quantity and Last of quantity gave 1 and its list gave 1/1.
+In the first copy the refused trigger read Sum of price and Sum
+of amount. Both stayed at 36. In the second copy the first read
+during Text entry gave 40 for both. Both copies reverted. The
+third left the Text field by Tab and first read both sums there.
+Both gave 40. Commit added one linked line with the text 4,
+quantity 1, price 7 and amount 7. All three copies kept the 78
+earlier records unchanged.
+
 [O] With the field triggers removed, the same background click
 also left the [active portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1519)
 and open state at 0. On three further copies without field triggers
@@ -2982,9 +2997,9 @@ refusal, clicking another field, leaving without a field save trigger
 or starting in a Text field. Repeated refusals, editing a different
 field immediately after refusal, Last of price while replacing 3
 with 7 after OnObjectSave refuses the background click, retyping
-after a refused Go to Field, and input totals on other edits, on
-several new lines, with another assignment order or after Set
-Field By Name.
+after a refused Go to Field, replacing a constant Number default
+after a retry, and input totals on other edits, on several new
+lines, with another assignment order or after Set Field By Name.
 
 [O] Without the price assignment, the first [totals on Tab](https://github.com/OpenMaker-Dev/openmaker/issues/1637)
 inside OnObjectSave included the zero amount. Count gave 2,

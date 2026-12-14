@@ -212,10 +212,9 @@ impl RelatedDraft {
         self.can_read_new_line()
     }
 
-    /// After the retry, the user can edit the same input again or
-    /// type over one default supplied by the preview (13.24). The
-    /// original input still identifies the retry even when the user
-    /// types the refused value again.
+    /// The retried input still identifies the line when the user
+    /// edits one more field after saving it (13.24). The host checks
+    /// the added field's type and access before reading the line.
     pub(super) fn retyped_input(&self) -> Option<u64> {
         let p = self.prepared.as_ref()?;
         if self.matched || p.values.is_empty() {
@@ -236,7 +235,6 @@ impl RelatedDraft {
             if added.next().is_some()
                 || !self.saved.contains_key(&field)
                 || !self.typed.contains(id)
-                || !p.values.contains_key(id)
             {
                 return None;
             }
