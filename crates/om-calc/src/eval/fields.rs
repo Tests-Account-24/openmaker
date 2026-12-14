@@ -489,7 +489,7 @@ impl Solver<'_> {
         let Some(t) = self.field_operand(arg(args, 0))? else {
             return Ok(Value::invalid());
         };
-        match self.host.last_source(&self.context, t.occurrence, t.field) {
+        let source = match self.host.last_source(&self.context, t.occurrence, t.field) {
             LastSource::ActiveRow => return self.read(&t),
             LastSource::Empty => {
                 let Some(info) = self.info(&t) else {
@@ -499,9 +499,10 @@ impl Solver<'_> {
                 self.observe(&t, &info, &value);
                 return Ok(value);
             }
-            LastSource::RelatedSet => {}
-        }
-        let Some(values) = self.expand(&t, opc::LAST, &mut 0)? else {
+            LastSource::RelatedSet => opc::LAST,
+            LastSource::RelatedSetWithDrafts => opc::LIST,
+        };
+        let Some(values) = self.expand(&t, source, &mut 0)? else {
             return Ok(Value::invalid());
         };
         let ty = values.first().map_or(ValueType::Text, Value::value_type);

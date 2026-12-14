@@ -2641,6 +2641,14 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         0,
         Some(&calculation("IsEmpty ( $$refuse ) and Notes::Amount <> 3")),
     );
+    let mut remember_line = fixture::set_variable("$$line", "0");
+    remember_line.set_calculation(
+        1,
+        Some(&calculation(
+            r#"Get ( ActivePortalRowNumber ) & "|" & Notes::Amount
+               & "|" & Last ( Notes::Amount ) & "|" & Last ( Notes::Extended )"#,
+        )),
+    );
     let mut root = related_tree(&[
         fixture::script(1, "Related total", steps),
         fixture::script(2, "Report on save", vec![report, allow]),
@@ -2663,7 +2671,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             14,
             "Read committed row",
             vec![reading(
-                r#""row " & Get ( ActivePortalRowNumber ) & "|" & Notes::Amount"#,
+                r#""row " & Get ( ActivePortalRowNumber ) & "|" & Notes::Amount & " commit " & $$line"#,
             )],
         ),
         fixture::script(
@@ -2671,6 +2679,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             "Read pending units",
             vec![ScriptStep::new(62), listed_units, enter_body],
         ),
+        fixture::script(16, "Remember line on commit", vec![remember_line]),
     ]);
     fixture::add_field(
         &mut root,
@@ -2784,6 +2793,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::LAYOUT,
         3,
         &[(om_data::runtime::TriggerEvent::ObjectSave, 2)],
+    );
+    common::add_layout_triggers(
+        &mut root,
+        fixture::LAYOUT,
+        &[(om_data::runtime::TriggerEvent::RecordCommit, 16)],
     );
     let folder = Folder::new("first-related-amount");
     fixture::write_tree(&folder.file(), &root);
@@ -3211,10 +3225,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     common::wait_until(&mut app, "the new line commit", |app| {
         !app.state().script_running() && !common::unsaved(app)
     });
-    // The next script reads the first match again (script-runtime.md 13.24).
+    // The row is already clear in OnRecordCommit. A direct reference
+    // reads the first match but Last includes the pending line (13.24).
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Read committed row");
-    common::wait_for_label(&mut app, "row 0|20");
+    common::wait_for_label(&mut app, "row 0|20 commit 0|20|8|8");
     common::click(&mut app, "OK");
     let rows = om_hbam::HbamFile::open(folder.file())
         .unwrap()
