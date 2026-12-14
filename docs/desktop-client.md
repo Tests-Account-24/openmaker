@@ -1611,12 +1611,12 @@ Inferred, unmeasured in Pro:
   script finishes and the editor has its row back. Three quick moves
   back through a new invoice line reach the description field
   ([#1677](https://github.com/OpenMaker-Dev/openmaker/issues/1677)).
-  If several Tabs arrive together while a Tab stop has focus and a
-  portal field has an enter trigger, OpenMaker queues them before
-  the first move. This also works from a checkbox. That timing,
-  forward Tab and OnObjectModify are inferred. The queue checks the
-  window, record and editor before delivering each key. Keyboard
-  shortcuts bypass it.
+  From a Tab stop, including a checkbox, OpenMaker queues Tab and
+  subsequent edits if a portal field has an enter trigger. Paste and
+  composed text also wait. If a script moves the focus or a refused
+  exit returns it to the previous field, keys queued for the field
+  that lost focus are dropped. This ordering, forward Tab and
+  OnObjectModify are OpenMaker's choices, unmeasured in FileMaker.
 - **Not handled:** a field whose "Go to next object using" has Tab turned
   off; that is unmeasured in Pro too.
 

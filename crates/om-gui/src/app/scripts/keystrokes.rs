@@ -98,6 +98,9 @@ pub(in crate::app) fn keystroke(
 ) -> Option<Keystroke> {
     let (text, modifiers) = match event {
         Event::Text(text) if !text.is_empty() => (Some(text.clone()), modifiers),
+        // Composition and clipboard edits must not pass an earlier
+        // Backspace or Tab. They have no TriggerKeystroke character.
+        Event::Ime(_) | Event::Paste(_) | Event::Cut | Event::Copy if all => (None, modifiers),
         Event::Key {
             key,
             pressed: true,
@@ -147,9 +150,9 @@ enum Capture {
     Triggers,
     /// Every editing key waits behind the earlier keys or the trigger.
     Waiting,
-    /// Two Tabs can arrive together before the first starts a trigger.
-    /// Leave single moves and ordinary typing to the document as usual.
-    MultipleTabs,
+    /// A Tab and later keys may arrive before the enter trigger starts.
+    /// Leave ordinary typing to the document as usual.
+    PortalTab,
 }
 
 /// The window whose triggers see the viewport's next keys.
@@ -180,13 +183,11 @@ impl egui::plugin::Plugin for KeyGate {
         let mac = ctx.os() == egui::os::OperatingSystem::Mac;
         let arm = self.armed.remove(&viewport).filter(|arm| {
             fresh(arm.pass)
-                && (arm.capture != Capture::MultipleTabs
+                && (arm.capture != Capture::PortalTab
                     || input
                         .events
                         .iter()
-                        .filter_map(crate::document::tab_key)
-                        .nth(1)
-                        .is_some())
+                        .any(|e| crate::document::tab_key(e).is_some()))
         });
         let mut modifiers = self.modifiers.get(&viewport).copied().unwrap_or_default();
         let mut taken = Vec::new();
@@ -215,7 +216,12 @@ impl egui::plugin::Plugin for KeyGate {
                     text: Some(" ".into()),
                     modifiers: super::modifier_keys(*modifiers),
                 }),
-                _ => keystroke(event, modifiers, mac, arm.capture != Capture::Triggers),
+                _ => keystroke(
+                    event,
+                    modifiers,
+                    mac,
+                    arm.capture != Capture::Triggers || !taken.is_empty(),
+                ),
             };
             if arm.option_set
                 && matches!(
@@ -415,6 +421,7 @@ impl OpenMakerApp {
         !keys.ahead.is_empty()
             || keys.approved.is_some()
             || keys.released
+            || (keys.navigation.is_some() && self.w.document.tab_in_progress())
             || self.script.held.values().any(|(w, h)| key(*w, h))
             || self.script.resumes.iter().any(|(w, h, ..)| key(*w, h))
     }
@@ -505,6 +512,21 @@ impl OpenMakerApp {
             self.w.keys = Keys::default();
             return;
         }
+        // A mode or record change can leave the old document's Tab
+        // unfinished. Its queue must not keep taking the new page's keys.
+        if !self.w.keys.ahead.is_empty() || self.w.keys.navigation.is_some() {
+            let owner = self.key_owner();
+            self.w.keys.ahead.retain(|(o, ..)| *o == owner);
+            if self
+                .w
+                .keys
+                .navigation
+                .as_ref()
+                .is_some_and(|(o, _)| *o != owner)
+            {
+                self.w.keys.navigation = None;
+            }
+        }
         if ctx.input(|i| {
             i.events.iter().any(|event| {
                 matches!(
@@ -566,7 +588,7 @@ impl OpenMakerApp {
             } else if self.w.mode == Mode::Browse
                 && self.w.document.tab_can_start_portal_trigger(ctx)
             {
-                Capture::MultipleTabs
+                Capture::PortalTab
             } else {
                 return;
             };
@@ -848,6 +870,21 @@ mod tests {
         assert_eq!(
             raw.events,
             [Event::Text("a".into()), Event::Text("b".into())]
+        );
+        // An edit can arrive while Tab is still finding its portal row.
+        let edits = [
+            key(Key::Backspace, Modifiers::NONE),
+            Event::Ime(egui::ImeEvent::Commit("é".into())),
+            Event::Paste("more".into()),
+        ];
+        gate.arm(root, 7, false, Capture::Waiting, false);
+        let mut raw = input(root, edits.to_vec());
+        gate.input_hook(&ctx, &mut raw);
+        assert!(raw.events.is_empty());
+        let taken = gate.take(root, 7);
+        assert_eq!(
+            taken.into_iter().map(|k| k.event).collect::<Vec<_>>(),
+            edits
         );
     }
 

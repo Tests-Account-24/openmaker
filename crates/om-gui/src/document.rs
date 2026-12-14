@@ -1673,8 +1673,8 @@ impl DocumentState {
         self.held_related.as_ref().map(|held| held.focus.object)
     }
 
-    /// The portal editor is still the one whose enter or modify trigger
-    /// is running. A refused exit can also restore focus, after the fact.
+    /// The portal editor whose enter or modify trigger is queued or
+    /// running. A refused exit can also restore focus, after the fact.
     pub(crate) fn portal_trigger_holds_focus(&self) -> bool {
         self.held_related.as_ref().is_some_and(|held| {
             !held.released

@@ -3148,10 +3148,12 @@ files and mobile.
 
 [O] FileMaker Pro 26.1.1 on macOS, local invoice copies
 ([#1677](https://github.com/OpenMaker-Dev/openmaker/issues/1677)).
-On a new line, OnObjectSave refused price 3 on a background click.
-The user replaced it with 7 and pressed Tab. Three Shift-Tab presses
-50 ms apart then reached the same description field as three separate
-moves back through price and cost. Typing 4 changed the description.
+The price, cost and description fields had OnObjectEnter triggers.
+On a new line, the price field's OnObjectSave refused 3 on a background
+click. Replacing it with 7 and pressing Tab moved to a checkbox.
+From there, three Shift-Tab presses posted to the application 50 ms
+apart reached the description field. With time between moves the
+stops were price, cost and description. Typing 4 changed the description.
 Price remained 7 and the price save trigger had run twice in all.
 Both copies reverted and kept the earlier records.
 
