@@ -461,6 +461,7 @@ impl OpenMakerApp {
             title: self.w.title.clone(),
             toolbar: self.w.show_toolbar,
             toolbar_locked: self.w.toolbar_locked,
+            formatting_allowed: self.w.formatting_allowed,
             menubar: self.w.menubar,
             zoom: self.w.document.zoom.percent(),
             zoom_locked: self.w.zoom_locked,
@@ -2944,6 +2945,7 @@ impl OpenMakerApp {
         self.w.title = state.title;
         self.w.show_toolbar = state.toolbar;
         self.w.toolbar_locked = state.toolbar_locked;
+        self.w.formatting_allowed = state.formatting_allowed;
         self.w.menubar = state.menubar;
         self.w.document.zoom.set_percent(state.zoom);
         self.w.zoom_locked = state.zoom_locked;

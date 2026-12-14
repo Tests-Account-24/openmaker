@@ -3218,6 +3218,7 @@ impl<'a> WorkerHost<'a> {
             window: state.placement.as_ref().map(|p| {
                 let mut info = p.window_info(state.toolbar, state.menubar, state.zoom, &state.uuid);
                 info.toolbar_locked = state.toolbar_locked;
+                info.formatting_allowed = state.formatting_allowed;
                 info.style = state.style.number();
                 info
             }),
@@ -4542,6 +4543,12 @@ impl CalcHost for WorkerHost<'_> {
     }
 
     fn get(&mut self, selector: u8, context: &Context) -> Result<Value, CalcError> {
+        // A newly opened window can be queried before its first paint.
+        if selector == om_data::host::session::selector::ALLOW_FORMATTING_BAR_STATE {
+            return Ok(Value::number(i64::from(
+                self.s.file.window.state.formatting_allowed,
+            )));
+        }
         if selector == om_data::host::session::selector::STATUS_AREA_STATE {
             let window = &self.s.file.window.state;
             return Ok(om_data::host::window::status_area_state(
@@ -7222,6 +7229,12 @@ impl Network for WorkerHost<'_> {
 impl Accounts for WorkerHost<'_> {}
 
 impl Platform for WorkerHost<'_> {
+    fn allow_formatting_bar(&mut self, on: bool) -> HostResult {
+        self.s.file.window.state.formatting_allowed = on;
+        self.s.file.window.touch();
+        Ok(())
+    }
+
     fn install_menu_set(&mut self, menu_set: Option<u64>, file_default: bool) -> HostResult {
         if standard_menu_install(menu_set.unwrap_or(1), file_default, || {
             self.p().standard_menu_default().unwrap_or(false)

@@ -1342,7 +1342,7 @@ impl Uses {
 /// The script host capabilities the desktop host (`WorkerHost`) leaves to
 /// the runtime's default, error 3 "Command is unavailable". [`Desktop::read`]
 /// checks this list against the sources it was built from.
-const PROBED: [&str; 14] = [
+const PROBED: [&str; 13] = [
     "undo_redo",
     "set_multi_user",
     "set_use_system_formats",
@@ -1355,7 +1355,6 @@ const PROBED: [&str; 14] = [
     "change_password",
     "re_login",
     "dial_phone",
-    "allow_formatting_bar",
     "install_plugin_file",
 ];
 
@@ -1725,9 +1724,6 @@ impl Accounts for Probe {
 impl Platform for Probe {
     fn dial_phone(&mut self, _number: &str, _with_dialog: bool) -> HostResult {
         self.reach("dial_phone")
-    }
-    fn allow_formatting_bar(&mut self, _on: bool) -> HostResult {
-        self.reach("allow_formatting_bar")
     }
     fn install_plugin_file(&mut self, _field: Option<FieldRef>) -> HostResult {
         self.reach("install_plugin_file")

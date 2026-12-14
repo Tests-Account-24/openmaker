@@ -40,7 +40,8 @@ pub(crate) struct LayoutBarContext<'a> {
     pub session: &'a Session,
     pub schema: Option<&'a om_data::host::CalcSchema>,
     pub find: &'a FindState,
-    pub formatting: bool,
+    /// Visible, or None when Allow Formatting Bar is off.
+    pub formatting: Option<bool>,
     /// The account may enter Layout mode (`App::design_allowed`).
     pub design: bool,
     /// The layout menu can be used: not under Minimum menus
@@ -216,7 +217,13 @@ fn right(ui: &mut Ui, context: &LayoutBarContext<'_>, actions: &mut Vec<Action>)
         actions.push(Action::SetMode(exit.1));
     }
     ui.add_space(4.0);
-    if formatting_toggle(ui, context.formatting, context.modes).clicked() {
+    if formatting_toggle(
+        ui,
+        context.formatting == Some(true),
+        context.modes && context.formatting.is_some(),
+    )
+    .clicked()
+    {
         actions.push(Action::ToggleFormattingBar);
     }
     if context.mode == Mode::Layout {
@@ -259,7 +266,7 @@ fn formatting_toggle(ui: &mut Ui, on: bool, enabled: bool) -> egui::Response {
         color,
     );
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, true, on, "Show/Hide Text Formatting")
+        egui::WidgetInfo::selected(egui::Role::Button, enabled, on, "Show/Hide Text Formatting")
     });
     response
 }
