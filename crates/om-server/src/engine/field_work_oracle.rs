@@ -1637,3 +1637,112 @@ fn field_work_oracle() {
     }
     println!("all seeds: {}", hex(all.finish()));
 }
+
+/// What [`field_work_over_pages`] leaves on `main`'s side, where the
+/// store's helpers did the work: the digest it prints there.
+const OVER_PAGES: &str = "e35c5797ee10229b5c79091f";
+
+/// op73 over a table of 1,025 records, three of field work's pages of 512
+/// (`field_work::each_record`), with unusual records either side of the
+/// first page's end: record 512 held as a value, record 513 at the largest
+/// modification count a serial key holds (review of #1513, P2). Doubled's
+/// formula changed (every record recomputed, its value index rebuilt), Code
+/// deleted (its values dropped) and Count's value index built, as FileMaker
+/// Pro's op13 lists the work. What op73 leaves (its reply, the tree, the
+/// marks, the kept counts, the bases, the flags and the file on disk, as
+/// the oracle folds a step) is what `main`'s store helpers left, by the
+/// digest recorded from them ([`OVER_PAGES`]), and the records either side
+/// of each page's end are as an ordinary record, record 512 a value and
+/// record 513 unchanged.
+#[test]
+fn field_work_over_pages() {
+    let t = uint_segment(fixture::TABLE);
+    let record = |id: u64| serial::encode(id);
+    let mut tree = fixture::tree(&[], true);
+    fixture::add_tasks(&mut tree, 1..=1_025);
+    for id in 1..=1_025u64 {
+        tree.put(
+            &[&t, &[5], &record(id), &uint_segment(fixture::CODE)],
+            text_node(&[], &format!("code {id}")),
+        );
+    }
+    tree.put(
+        &[&t, &[5], &record(512)],
+        OwnedNode::leaf(Vec::new(), b"a record held as a value".to_vec()),
+    );
+    tree.put(
+        &[&t, &[5], &record(513), &[MOD_COUNT]],
+        serial_leaf(MOD_COUNT, u64::MAX),
+    );
+    let mut changed = tree.clone();
+    set_formula(
+        changed.at_mut(&[&t, &[3]]).unwrap(),
+        fixture::DOUBLED,
+        "Count * 3",
+    );
+    changed.remove(&[&t, &[3], &[5], &uint_segment(fixture::CODE)]);
+    set_options(&mut changed, fixture::COUNT, VALUE_INDEX);
+    for (field, bits) in [
+        (fixture::DOUBLED, 0xd0u32),
+        (fixture::CODE, 0x1e1),
+        (fixture::COUNT, 0x10),
+    ] {
+        changed.put(
+            &[&t, &[3], &[1], &[0xfd], &uint_segment(field)],
+            OwnedNode::leaf(Vec::new(), bits.to_be_bytes().to_vec()),
+        );
+    }
+    let drawn = Arc::new(AtomicU64::new(0));
+    let engine = FileEngine::new(Box::new(Rewound(Arc::clone(&drawn))));
+    let disk = fixture::TempFile::from_tree("field-work-over-pages", &tree);
+    let file = load_with(&disk, &engine);
+    let indexes = [(fixture::NAME, 0), (fixture::DOUBLED, 0)]
+        .map(|(field, kind)| (t.clone(), uint_segment(field), kind))
+        .to_vec();
+    engine.submit(&file, Operation::StoreIndexes(StoreIndexes { indexes }));
+    let upload = Operation::UploadToCatalog(UploadToCatalog {
+        path: vec![t.clone(), vec![3]],
+        node: changed.at(&[&t, &[3]]).unwrap().clone(),
+    });
+    assert_eq!(
+        engine.submit(&file, upload).reply,
+        Reply::UploadToCatalog(Ok(true))
+    );
+    let outcome = engine.submit(&file, update(t.clone()));
+    assert_eq!(outcome.reply, Reply::UpdateTable(Ok(true)));
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    digest.update(normalised(&format!("{outcome:?}"), &disk).as_bytes());
+    fold_state(&mut digest, &file, &disk);
+    digest.update(&drawn.load(Ordering::Relaxed).to_be_bytes());
+    let digest = hex(digest.finish());
+    println!("field work over pages: {digest}");
+    let cell = |id: u64, field: u64| -> Option<String> {
+        let node = node_at(
+            &file,
+            &[t.clone(), vec![5], record(id), uint_segment(field)],
+        )?;
+        Some(String::from_utf8_lossy(node.value.as_deref().unwrap_or_default()).into_owned())
+    };
+    // Recomputed as the first page's record with the same Count (`id %
+    // 10`), the deleted field's value gone.
+    assert_ne!(cell(11, fixture::DOUBLED).as_deref(), Some("2"));
+    for id in [1, 511, 514, 515, 1_024, 1_025] {
+        let first_page = 10 + id % 10;
+        assert_eq!(
+            cell(id, fixture::DOUBLED),
+            cell(first_page, fixture::DOUBLED),
+            "record {id}"
+        );
+        assert_eq!(cell(id, fixture::CODE), None, "record {id}");
+    }
+    assert_eq!(
+        node_at(&file, &[t.clone(), vec![5], record(512)]).map(|node| node.value),
+        Some(Some(b"a record held as a value".to_vec()))
+    );
+    // At the largest count, record 513 keeps its values, as before.
+    assert_eq!(
+        node_at(&file, &[t.clone(), vec![5], record(513)]).as_ref(),
+        tree.at(&[&t, &[5], &record(513)])
+    );
+    assert_eq!(digest, OVER_PAGES, "what main's store helpers left");
+}
