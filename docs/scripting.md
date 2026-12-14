@@ -1779,7 +1779,14 @@ Sum and Count ignore readings taken before typing starts. Each keeps
 its first reading during entry or at field save. With 10 paid on an
 invoice for 33, a script can read Sum before the user types 7 and
 presses Tab. OnObjectSave then reads 17 and the saved balance is 16.
-Reading Sum again during entry keeps it at 10 through field exit.
+Reading Sum during entry keeps it at 10 through field exit.
+
+**A saved invoice can show too much due.** In the local desktop
+test, the save script copied that Sum into two stored fields. Both
+payments were saved. After reopening, Count was 2 and Sum was 17,
+but both fields still held 10 and the invoice showed 23 due.
+Reading only Count or the amount itself during entry left 17 paid
+and 16 due, as did typing the payment without a probe script.
 
 This rule covers script reads of typed Number inputs without
 auto-entry under the same local desktop and relationship checks.
