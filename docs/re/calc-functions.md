@@ -1014,7 +1014,7 @@ s33)", says otherwise. Answers that only a hosted file gives are marked
 | 80 | ScriptResult | runtime | empty [runtime] | empty | runtime; server s31 |
 | 81 | SystemDrive | `/Macintosh HD/` (the boot volume) | empty [=] | empty | FileMaker Pro 6.3 (O1); server s31 |
 | 82 | TextRulerVisible | `0` | `0` [=] | empty | FileMaker Pro 6.3 (O1); server s31 |
-| 83 | AllowFormattingBarState | `1` | `0` [=] | empty | FileMaker Pro 6.3 (O1); server s31 |
+| 83 | AllowFormattingBarState | `1` allowed, `0` after Allow Formatting Bar [Off] in that window | `0` [=] | empty | FileMaker Pro 6.3 (O1), [26.1.1 window comparison](script-runtime.md#1325-windows-s35-windows), server s31 |
 | 84 | UseSystemFormatsState | `1` in the Contacts probe [U: the setting behind it] | `0` [=] | empty | Claris reference / spec, FileMaker Pro 6.3 (O1); server s31 |
 | 85 | WindowZoomLevel | `100`, `150` | `100` [=] | `100` | FileMaker Pro 6.3 (O1, O5); server s31 |
 | 86 | CustomMenuSetName | empty | empty [=] | empty | FileMaker Pro 6.3 (O1); server s31 |

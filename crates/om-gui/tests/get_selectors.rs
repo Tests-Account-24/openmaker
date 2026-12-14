@@ -830,6 +830,15 @@ fn allow_formatting_bar_follows_the_window_and_restores_the_users_choice() {
     ]);
     common::click(&mut app, "Show/Hide Text Formatting");
     app.get_by_label("Font Size");
+    common::open_menu(&mut app, "View");
+    assert_eq!(
+        app.get_by_label("Formatting Bar")
+            .accesskit_node()
+            .toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    app.key_press(egui::Key::Escape);
+    app.run_steps(2);
     assert_eq!(
         answers(&mut app, &state, "Disallow"),
         [["0", "1"], ["0", "0"]]
@@ -840,10 +849,9 @@ fn allow_formatting_bar_follows_the_window_and_restores_the_users_choice() {
         .accesskit_node()
         .is_disabled());
     common::open_menu(&mut app, "View");
-    assert!(app
-        .get_by_label("Formatting Bar")
-        .accesskit_node()
-        .is_disabled());
+    let item = app.get_by_label("Formatting Bar");
+    assert!(item.accesskit_node().is_disabled());
+    assert_eq!(item.accesskit_node().toggled(), None);
     app.key_press(egui::Key::Escape);
     app.run_steps(2);
     assert_eq!(
