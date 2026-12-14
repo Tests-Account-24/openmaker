@@ -80,7 +80,12 @@ fn navigation(key: Key) -> Option<char> {
 /// wait, they wait their turn too, and then go to the editor without a
 /// trigger.
 fn untriggered(key: Key) -> bool {
-    matches!(key, Key::Home | Key::End | Key::PageUp | Key::PageDown)
+    // A portal checkbox uses the Space key, a text editor its companion
+    // text event. Keep both behind Tab until we know which has focus.
+    matches!(
+        key,
+        Key::Space | Key::Home | Key::End | Key::PageUp | Key::PageDown
+    )
 }
 
 /// The keystroke `event` is, when the window's keystroke triggers see it:
@@ -885,6 +890,23 @@ mod tests {
         assert_eq!(
             taken.into_iter().map(|k| k.event).collect::<Vec<_>>(),
             edits
+        );
+        // Do not let Space toggle the portal checkbox we are leaving.
+        let grouped = [
+            key(Key::Tab, Modifiers::SHIFT),
+            key(Key::Tab, Modifiers::SHIFT),
+            key(Key::Space, Modifiers::NONE),
+            Event::Text(" ".into()),
+        ];
+        gate.arm(root, 7, false, Capture::PortalTab, false);
+        let mut raw = input(root, grouped.to_vec());
+        gate.input_hook(&ctx, &mut raw);
+        assert!(raw.events.is_empty());
+        let taken = gate.take(root, 7);
+        assert_eq!(taken[2].text, None);
+        assert_eq!(
+            taken.into_iter().map(|k| k.event).collect::<Vec<_>>(),
+            grouped
         );
     }
 
