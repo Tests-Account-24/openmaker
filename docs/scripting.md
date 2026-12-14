@@ -308,6 +308,12 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   brings the editor's tab panel forward when it enters a portal field
   or a [field of the layout's own table](https://github.com/OpenMaker-Dev/openmaker/issues/1687),
   with or without Select/perform (inferred without it for a portal).
+  In Browse, Go to Field selects a [calendar date](https://github.com/OpenMaker-Dev/openmaker/issues/1702)
+  of the layout's own table when it enters the field. The script sees
+  the selection before the editor is drawn. The trials used calendars
+  without icons and Select/perform off. The same result with an icon
+  or Select/perform on is inferred. The selection belongs to that field.
+  A later move to an edit box does not carry it over (inferred).
   [Set Selection](https://github.com/OpenMaker-Dev/openmaker/issues/1691)
   also reveals a field of the layout's own table and selects the
   requested text when the editor gets focus. For an empty field or

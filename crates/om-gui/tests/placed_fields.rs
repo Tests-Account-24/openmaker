@@ -365,11 +365,39 @@ fn a_placed_date_field_stores_a_typed_date_and_refuses_other_text() {
     assert_eq!(stored.as_deref(), Some("1/2/2026"));
 }
 
-/// An open calendar would keep the next Tab in Due (client-ui.md, Tab in Browse).
+/// Tab and Go to Field select Due. An open calendar would keep the
+/// next Tab there (client-ui.md, Tab in Browse).
 #[test]
 fn tab_selects_the_date_without_opening_an_iconless_calendar() {
+    use om_scripts::{FieldSpec, ScriptStep, StoredKey};
+
+    // Go to Field without Select/perform also selects the date.
+    let mut enter = ScriptStep::new(17);
+    enter.set_field_spec(
+        0,
+        Some(FieldSpec::new(
+            StoredKey::from_id(OCCURRENCE).unwrap(),
+            StoredKey::from_id(fixture::DUE).unwrap(),
+            1,
+        )),
+    );
+    // Insert both selection sizes at the next field's caret. Carrying
+    // the date's select-all flag into Name would replace its value.
+    let append = fixture::script(
+        2,
+        "Append sizes",
+        vec![
+            enter.clone(),
+            fixture::set_variable("$dateSize", "Get ( ActiveSelectionSize )"),
+            ScriptStep::new(4), // Go to Next Field
+            fixture::with_calc(77, r#"$dateSize & "/" & Get ( ActiveSelectionSize )"#),
+        ],
+    );
+    let mut tree = form_tree_scripts(
+        calendar_object(fixture::DUE, false),
+        &[fixture::script(1, "Enter due", vec![enter]), append],
+    );
     // Give Tab somewhere to go after Due.
-    let mut tree = form_tree(calendar_object(fixture::DUE, false));
     let layout = tree
         .at_mut(&[&[4], &[5], &uint_segment(fixture::LAYOUT)])
         .unwrap();
@@ -400,6 +428,29 @@ fn tab_selects_the_date_without_opening_an_iconless_calendar() {
     common::wait_until(&mut app, "Tab out of Due", |app| {
         common::text_field(app, "Name").is_focused()
     });
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Enter due");
+    common::wait_until(&mut app, "Go to Field into Due", |app| {
+        !app.state().script_running() && common::text_field(app, "Due").is_focused()
+    });
+    app.run_steps(4);
+    let due = common::text_field(&app, "Due");
+    let node = due.accesskit_node();
+    let selected = node.text_selection().unwrap();
+    assert_eq!(selected.start().to_global_usv_index(), 0);
+    assert_eq!(selected.end().to_global_usv_index(), "10/1/2026".len());
+    assert!(app.query_by_label("Next Month").is_none());
+    app.key_press(egui::Key::Tab);
+    common::wait_until(&mut app, "Tab out of the scripted date", |app| {
+        common::text_field(app, "Name").is_focused()
+    });
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Append sizes");
+    common::wait_until(&mut app, "Insert into Name", |app| {
+        !app.state().script_running()
+            && editor(app, "Name").is_some_and(|name| name != "Write tests")
+    });
+    assert_eq!(editor(&app, "Name").as_deref(), Some("Write tests9/0"));
     app.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
     app.run_steps(4);
     assert!(common::text_field(&app, "Due").is_focused());
@@ -408,7 +459,9 @@ fn tab_selects_the_date_without_opening_an_iconless_calendar() {
     app.run_steps(2);
     assert_eq!(editor(&app, "Due").as_deref(), Some("3/1/2026"));
     app.key_press(egui::Key::Tab);
-    app.run_steps(4);
+    common::wait_until(&mut app, "Tab after replacing Due", |app| {
+        common::text_field(app, "Name").is_focused()
+    });
     let date = common::text_field(&app, "Due").rect().center();
     click_at(&mut app, date);
     common::wait_until(&mut app, "a click opens the calendar", |app| {

@@ -6135,8 +6135,8 @@ fn paint_object_repetition(
                 }
                 // A click on a drop-down list's arrow enters the field as a
                 // click on its text does, and opens the list once it is
-                // entered. Without the arrow, entering it by a click or Tab
-                // opens the list.
+                // entered. Without the arrow, a click into the field
+                // opens the list or calendar.
                 if let (Some(set), Some((layout_id, record_id, object_id))) =
                     (&list_control, target)
                 {
@@ -6281,9 +6281,11 @@ fn paint_object_repetition(
                         info.label = Some(name.clone());
                         info
                     });
+                    let named_focus = state.focus.as_deref() == Some(name);
+                    let select_on_entry = named_focus && state.select_all;
                     if record_index == session.current
                         && !session.is_loading_records()
-                        && (state.focus.as_deref() == Some(name) || pending_focus)
+                        && (named_focus || pending_focus)
                     {
                         response.request_focus();
                         state.scroll.resolve_focus(name, response.id);
@@ -6386,9 +6388,10 @@ fn paint_object_repetition(
                                 value,
                                 shift: false,
                             }),
-                            // Tab selects the date. Opening the calendar
-                            // here would trap the next Tab (client-ui.md).
-                            None if is_calendar && tab_entry => None,
+                            // Go to Field and Tab select the date with
+                            // the calendar closed (client-ui.md). An open
+                            // calendar would trap the next Tab.
+                            None if is_calendar && (tab_entry || select_on_entry) => None,
                             // Without its arrow, the list opens as the
                             // field is entered other than through its
                             // preview above (Go to Field), or once the

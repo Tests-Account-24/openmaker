@@ -130,6 +130,8 @@ pub(crate) enum Act {
     Mode(Mode),
     Focus {
         field: Option<String>,
+        /// Select/perform belongs to this move, even across an exit trigger.
+        select: bool,
         /// Reveal the editor only on the layout that requested it.
         /// An exit trigger can change layouts while the move is held.
         reveal_on: Option<u32>,
@@ -896,6 +898,29 @@ impl<'a> WorkerHost<'a> {
         let layout = self.s.file.window.state.layout?;
         let render = self.render(layout)?;
         super::field_object(&render, field)
+    }
+
+    /// Go to Field selects a calendar date even without Select/perform
+    /// (client-ui.md, Tab in Browse). A calendar on a non-date field
+    /// behaves as an ordinary edit box.
+    fn calendar_date(&mut self, layout: u32, object: u64) -> bool {
+        let Some(render) = self.render(layout) else {
+            return false;
+        };
+        let Some(editor) = render.layout.objects.get(object) else {
+            return false;
+        };
+        editor
+            .field_obj
+            .as_ref()
+            .is_some_and(om_layout::FieldObject::tab_selects_content)
+            && editor
+                .field_spec()
+                .and_then(|spec| {
+                    self.schema()?
+                        .field(om_layout::occurrence_id(spec.table_key)?, spec.field_id()?)
+                })
+                .is_some_and(|field| field.value_type == ValueType::Date)
     }
 
     /// New Record and Enter Find Mode put the focus in the first field of
@@ -1665,6 +1690,7 @@ impl<'a> WorkerHost<'a> {
             }
             Act::Focus {
                 field,
+                select,
                 reveal_on,
                 selection,
             } => {
@@ -1675,9 +1701,23 @@ impl<'a> WorkerHost<'a> {
                     self.commit_window()?;
                     self.s.file.window.state.portal = None;
                 }
+                // A later Insert must never inherit the previous editor's
+                // select-all flag. Only change it once the move is allowed.
+                self.s.file.window.state.select = select;
                 let object = field.as_deref().and_then(|f| self.field_object(f));
-                if reveal_on.is_some() && reveal_on == self.s.file.window.state.layout {
+                if let Some(layout) =
+                    reveal_on.filter(|id| Some(*id) == self.s.file.window.state.layout)
+                {
                     self.reveal_field(object);
+                    // Wait for the exit triggers to accept the move. Set
+                    // Selection supplies its own range instead.
+                    if selection.is_none()
+                        && self.s.file.window.state.mode == Mode::Browse
+                        && self.s.file.window.state.focus != field
+                        && object.is_some_and(|id| self.calendar_date(layout, id))
+                    {
+                        self.s.file.window.state.select = true;
+                    }
                 }
                 let range = selection.filter(|_| reveal_on == self.s.file.window.state.layout);
                 self.focus_field_object(field, object, range);
@@ -5283,10 +5323,10 @@ impl Navigation for WorkerHost<'_> {
             }
             None => None,
         };
-        self.s.file.window.state.select = select && name.is_some();
         let reveal_on = self.s.file.window.state.layout;
         self.run_act(
             Act::Focus {
+                select: select && name.is_some(),
                 field: name,
                 reveal_on,
                 selection: None,
@@ -5320,6 +5360,7 @@ impl Navigation for WorkerHost<'_> {
         self.run_act(
             Act::Focus {
                 field: Some(order[next].clone()),
+                select: false,
                 reveal_on: None,
                 selection: None,
             },
@@ -6127,6 +6168,7 @@ impl Fields for WorkerHost<'_> {
             return self.run_act(
                 Act::Focus {
                     field: Some(name),
+                    select: false,
                     reveal_on: self.s.file.window.state.layout,
                     selection,
                 },
