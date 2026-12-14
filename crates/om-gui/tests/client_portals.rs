@@ -435,10 +435,14 @@ fn allow_creation(root: &mut OwnedNode) {
 
 /// Relationship `id` allows creating its right occurrence's records.
 fn allow_creation_through(root: &mut OwnedNode, id: u8) {
+    relationship_options(root, id, 0x10);
+}
+
+fn relationship_options(root: &mut OwnedNode, id: u8, options: u32) {
     let path: [&[u8]; 5] = [&[3], &[0xfb], &[5], &[id], &[2]];
     let mut definition = root.at(&path).and_then(|n| n.value.clone()).unwrap();
     let at = definition.len() - 4;
-    definition[at..].copy_from_slice(&0x10u32.to_be_bytes());
+    definition[at..].copy_from_slice(&options.to_be_bytes());
     root.put(&path, OwnedNode::leaf(Vec::new(), definition));
 }
 
@@ -5559,6 +5563,64 @@ fn a_paused_row_button_keeps_its_record_after_another_row_was_selected() {
     assert_eq!(rows[1].1, ["first"]);
     assert_eq!(rows[2].1, ["second!"]);
     expect_shown(&mut app, "wrote 2|0");
+}
+
+/// A portal position can outlive its record while the script is paused.
+/// An unresolved position must not send Set Field to the first match.
+#[test]
+fn a_missing_portal_position_refuses_a_related_write() {
+    let hosted = host_with("missing-position", |root| {
+        // No blank creation row can take the deleted record's place.
+        relationship_options(root, 1, 0);
+        let mut capture = ScriptStep::new(86);
+        capture.flags |= flag::TURN_ON;
+        add_script(
+            root,
+            &fixture::script(
+                90,
+                "Pause on second",
+                vec![
+                    capture,
+                    go_to_object(r#""Notes portal""#),
+                    go_to_portal_row_number("2"),
+                    note("$before", "Get ( ActivePortalRowNumber )"),
+                    ScriptStep::new(62),
+                    go_to_object(r#""Notes portal""#),
+                    note("$row", "Get ( ActivePortalRowNumber )"),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                    note("$error", "Get ( LastError )"),
+                    without_dialog(75),
+                    show(r#""position " & $before & "/" & $row & "/" & $error"#),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    common::wait_for_label(&mut app, "Portal Row 2");
+    run_to_pause(&mut app, "Pause on second");
+    let mut other = hosted.opened();
+    other.records(fixture::NOTES_LAYOUT as u32, 0, 10).unwrap();
+    other
+        .delete_record(fixture::NOTES_LAYOUT as u32, 3)
+        .unwrap();
+    other.close();
+    let before = stored(&hosted, NOTES, &[(BODY, 1)]);
+    assert_eq!(before.len(), 2);
+    assert_eq!(before[1].1, ["first"]);
+    common::open_menu(&mut app, "Records");
+    common::click(&mut app, "Refresh Window");
+    common::wait_until(&mut app, "only one saved row", |app| {
+        app.state().script_paused()
+            && app.query_by_label("Portal Row 1").is_some()
+            && app.query_by_label("Portal Row 2").is_none()
+    });
+    common::click(&mut app, "Continue");
+    common::wait_until(&mut app, "position result", |app| {
+        app.query(By::new().label_contains("position ")).is_some()
+    });
+    assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), before);
+    expect_shown(&mut app, "position 2/2/101");
 }
 
 /// A row button's click that the focused field's OnObjectExit holds goes
