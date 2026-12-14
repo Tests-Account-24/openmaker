@@ -5452,6 +5452,7 @@ fn a_missing_paused_row_does_not_redirect_a_write() {
         ("pause-refresh-missing", 3, true, false),
         ("pause-reselect", 3, true, true),
         ("pause-refresh-moved", 2, true, false),
+        ("pause-window-moved", 2, false, false),
     ] {
         let hosted = host_with(tag, |root| {
             let mut capture = ScriptStep::new(86);
