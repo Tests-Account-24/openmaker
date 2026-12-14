@@ -1502,7 +1502,11 @@ impl ScriptSession {
             host.thaw_others();
             host.reveal_window();
             host.flush();
-            host.send(ScriptEvent::Paused { seconds, message });
+            host.send(ScriptEvent::Paused {
+                seconds,
+                allow_abort: self.runtime.allow_abort(),
+                message,
+            });
         }
         loop {
             self.s
@@ -1559,9 +1563,19 @@ impl ScriptSession {
                         return None;
                     }
                     Request::Answer {
-                        answer: Answer::CancelPause,
+                        answer: Answer::CancelPause(window),
                         ..
-                    } => cancel = true,
+                    } => {
+                        // A permitted abort halts immediately. It cannot ask
+                        // for the paused window after the script has ended.
+                        if self.runtime.allow_abort() {
+                            if let Some(window) = window.filter(|w| w.id == self.s.file.window.id())
+                            {
+                                self.s.adopt_current(*window);
+                            }
+                        }
+                        cancel = true;
+                    }
                     Request::Answer { .. } => {}
                     Request::Script(script) => {
                         // A button or trigger while paused runs on top.

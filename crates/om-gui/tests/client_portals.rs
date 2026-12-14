@@ -3951,16 +3951,26 @@ fn a_script_into_the_creation_row_gives_its_field_the_keyboard() {
     );
 }
 
-/// When a pause ends, Commit Records must use what the user just
-/// typed in the new row, even if the script started that row itself.
+/// A paused edit must reach the script's next commit, or the user's
+/// own save if Cancel or Esc stops the script before it commits.
 #[test]
-fn a_resumed_pause_keeps_typing_in_a_new_portal_row() {
-    for (tag, prefill, cancel) in [
-        ("pause-cancel", true, true),
-        ("pause-prefill", true, false),
-        ("pause-create", false, false),
+fn a_pause_keeps_typing_in_a_new_portal_row() {
+    enum End {
+        Timer,
+        CancelAndResume,
+        Stop,
+    }
+    for (tag, prefill, end) in [
+        ("pause-stop", true, End::Stop),
+        ("pause-escape", false, End::Stop),
+        ("pause-cancel", true, End::CancelAndResume),
+        ("pause-prefill", true, End::Timer),
+        ("pause-create", false, End::Timer),
     ] {
         let hosted = host_with(tag, |root| {
+            if matches!(end, End::Stop) {
+                add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectSave, BODY_LOG)]);
+            }
             let mut pause = ScriptStep::new(62);
             pause.set_calculation(0, Some(&calc("2")));
             let mut commit = ScriptStep::new(75);
@@ -3975,11 +3985,11 @@ fn a_resumed_pause_keeps_typing_in_a_new_portal_row() {
                 steps.push(zero);
             }
             steps.push(go_to_field(NOTES_OCCURRENCE, BODY));
-            if cancel {
+            if matches!(end, End::CancelAndResume) {
                 steps.push(ScriptStep::new(85)); // Allow User Abort Off.
             }
             steps.push(ScriptStep::new(62));
-            if !cancel {
+            if matches!(end, End::Timer) {
                 steps.push(pause);
             }
             steps.push(commit);
@@ -4005,7 +4015,7 @@ fn a_resumed_pause_keeps_typing_in_a_new_portal_row() {
                 }
             })
         });
-        if !cancel {
+        if matches!(end, End::Timer) {
             common::click(&mut app, "Continue");
             common::wait_for_label(&mut app, "Script paused for 2 seconds");
         }
@@ -4024,10 +4034,39 @@ fn a_resumed_pause_keeps_typing_in_a_new_portal_row() {
             Some("edited")
         );
         assert!(app.state().script_paused());
-        if cancel {
-            common::click(&mut app, "Cancel");
+        match end {
+            End::Timer => {}
+            End::CancelAndResume => common::click(&mut app, "Cancel"),
+            End::Stop => {
+                if prefill {
+                    common::click(&mut app, "Cancel");
+                } else {
+                    app.key_press(egui::Key::Escape);
+                }
+                common::wait_until(&mut app, "the script stopped", |app| {
+                    !app.state().script_running()
+                });
+                common::wait_until(&mut app, "the edited note after stopping", |app| {
+                    app.query_all(body()).nth(2).is_some_and(|n| {
+                        n.is_focused() && n.accesskit_node().value().as_deref() == Some("edited")
+                    })
+                });
+                assert_eq!(
+                    stored(&hosted, NOTES, &[(BODY, 1), (TASK, 1)]),
+                    before,
+                    "{tag}"
+                );
+                common::save_record(&mut app);
+            }
         }
         wait_saved(&mut app);
+        if matches!(end, End::Stop) {
+            assert_eq!(
+                stored(&hosted, TABLE, &[(fixture::COUNT, 1)])[0].1[0],
+                "77",
+                "{tag}"
+            );
+        }
         let notes = stored(&hosted, NOTES, &[(BODY, 1), (TASK, 1)]);
         assert_eq!(notes.len(), before.len() + 1, "{tag}");
         assert_eq!(
@@ -6430,6 +6469,63 @@ fn wait_paused_on(app: &mut common::App, number: &str) {
             && !common::unsaved(app)
     });
     assert!(app.state().error().is_none(), "{:?}", app.state().error());
+}
+
+/// Esc here or in another window must keep the paused window's cleared
+/// field as an edit, including its OnObjectSave on the user's later save.
+#[test]
+fn a_field_cleared_during_a_pause_stays_cleared_after_cancel_and_save() {
+    for (tag, switch) in [("pause-clear", false), ("pause-other", true)] {
+        let hosted = host_with(tag, |root| {
+            add_script(root, &two_windows());
+            add_object_triggers(root, TASK_NAME, &[(TriggerEvent::ObjectSave, BODY_LOG)]);
+        });
+        let mut app = open(&hosted);
+        if switch {
+            run_without_dialog(&mut app, "Two windows");
+        }
+        run_to_pause(&mut app, "Pause here");
+        let owner = app.state_mut().window_titles()[0].clone();
+        let fields = &[(NAME, 1), (fixture::COUNT, 1)];
+        let mut expected = stored(&hosted, TABLE, fields);
+        assert_eq!(expected[0].1[0], "Write tests");
+        let name = || {
+            By::new()
+                .role(egui::accesskit::Role::TextInput)
+                .label("Name")
+        };
+        common::wait_until(&mut app, "the first task", |app| {
+            app.query_all(name())
+                .any(|field| field.value().as_deref() == Some("Write tests"))
+        });
+        app.query_all(name())
+            .find(|field| field.value().as_deref() == Some("Write tests"))
+            .unwrap()
+            .focus();
+        app.step();
+        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        app.key_press(egui::Key::Backspace);
+        common::wait_until(&mut app, "the field cleared", common::unsaved);
+        if switch {
+            open_root_menu(&mut app, "Window");
+            app.get_by_role_and_label(egui::accesskit::Role::Button, "W2")
+                .click();
+            app.run_steps(3);
+            assert_eq!(app.state_mut().window_titles()[0], "W2");
+        }
+        app.key_press(egui::Key::Escape);
+        common::wait_until(&mut app, "the script stopped", |app| {
+            !app.state().script_running()
+        });
+        assert_eq!(stored(&hosted, TABLE, fields), expected);
+        assert_eq!(app.state_mut().window_titles()[0], owner);
+        assert!(common::unsaved(&app));
+        common::save_record(&mut app);
+        wait_saved(&mut app);
+        expected[0].1[0].clear();
+        expected[0].1[1] = "77".into(); // BODY_LOG ran.
+        assert_eq!(stored(&hosted, TABLE, fields), expected, "{tag}");
+    }
 }
 
 /// What a paused script left on the record is saved by the user's Next

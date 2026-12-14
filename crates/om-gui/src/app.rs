@@ -9691,12 +9691,17 @@ mod tests {
             let ctx = egui::Context::default();
             let mut app = two_record_windows();
             app.script.running = true;
-            app.script.paused = paused.then_some(None);
+            let pause = paused.then_some(scripts::PausedScript {
+                owner: app.w.id,
+                seconds: None,
+                allow_abort: true,
+            });
+            app.script.paused = pause;
             app.error = alert();
             ctx.run_ui(key(Key::Escape, false, Modifiers::NONE), |ui| app.show(ui))
                 .drop_without_applying_deltas();
             assert_eq!(app.error, None, "paused={paused}");
-            assert_eq!(app.script.paused, paused.then_some(None), "paused={paused}");
+            assert_eq!(app.script.paused, pause, "paused={paused}");
         }
         let ctx = egui::Context::default();
         let mut app = two_record_windows();

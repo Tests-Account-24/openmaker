@@ -919,17 +919,7 @@ impl OpenMakerApp {
                 // Always answer, even if the window closed before its
                 // pause bar appeared. The worker ignores a late reply if
                 // Continue, Cancel or another script got there first.
-                self.script.paused = None;
-                let state = self.with_window(window, |app| Box::new(app.window_state()));
-                // A different front window may have lost its connection.
-                // Route the reply to the paused window regardless.
-                let request = crate::worker::Request::Answer {
-                    prompt: id,
-                    answer: crate::scripting::Answer::PauseWindow(state),
-                };
-                if let Err(err) = self.worker.send(ctx, self.epoch, window, request) {
-                    self.fail(&err);
-                }
+                self.answer_pause_window(ctx, window, Some(id));
             }
             Reply::Script(event @ ScriptEvent::Paused { .. }) => {
                 // The pause bar is the front window's, and Continue goes on
