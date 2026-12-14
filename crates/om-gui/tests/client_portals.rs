@@ -3026,6 +3026,101 @@ fn a_refused_exit_gives_a_portal_rows_field_the_focus_back() {
     }
 }
 
+/// Tab must not start another exit when a script asks for one of the
+/// two fields. Only an approved move into the next column runs its enter.
+#[test]
+fn a_portal_tab_runs_only_the_triggers_for_the_move() {
+    for (request, approve) in [
+        (None, false),
+        (Some(PORTAL_EXTRA), false),
+        (Some(PORTAL_BODY), false),
+        (Some(PORTAL_EXTRA), true),
+        (Some(PORTAL_BODY), true),
+    ] {
+        let redirect = request == Some(PORTAL_EXTRA);
+        let hosted = host_with("tab-refused", |root| {
+            let mut steps = Vec::new();
+            if redirect {
+                steps.push(go_to_object("\"Note extra\""));
+            } else if request == Some(PORTAL_BODY) {
+                let mut select = go_to_field(NOTES_OCCURRENCE, BODY);
+                select.set_flag(flag::SELECT_ALL, true);
+                steps.push(select);
+            }
+            steps.push(fixture::exit_with(if approve { "1" } else { "0" }));
+            add_script(root, &hidden(fixture::script(90, "Check Tab", steps)));
+            add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectExit, 90)]);
+            add_object_triggers(
+                root,
+                PORTAL_EXTRA,
+                &[
+                    (TriggerEvent::ObjectEnter, BODY_ENTER),
+                    (TriggerEvent::ObjectExit, BODY_ENTER),
+                ],
+            );
+            tab_places(root, &[(PORTAL_BODY, 1), (PORTAL_EXTRA, 2)]);
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        let column =
+            |name: &'static str| By::new().role(egui::accesskit::Role::TextInput).label(name);
+        let body = "Notes::Body";
+        let extra = "Notes::Extra";
+        app.query_all(column(body)).next().unwrap().focus();
+        app.run_steps(2);
+        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        app.run_steps(2);
+        let started = app.state().scripts_started().len();
+        app.input_mut().events.extend([
+            egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("X".into()),
+        ]);
+        let target = if redirect { extra } else { body };
+        let expected: &[&str] = if approve && redirect {
+            &["ObjectExit 90", "ObjectEnter 71"]
+        } else {
+            &["ObjectExit 90"]
+        };
+        common::wait_until(&mut app, "the portal move", |app| {
+            let scripts = &app.state().scripts_started()[started..];
+            assert!(
+                scripts.len() <= expected.len(),
+                "{request:?} {approve} {scripts:?}"
+            );
+            !scripts.is_empty()
+                && !app.state().script_running()
+                && app.state().is_settled()
+                && app
+                    .query_all(column(target))
+                    .next()
+                    .is_some_and(|node| node.is_focused())
+        });
+        app.run_steps(4);
+        assert_eq!(
+            &app.state().scripts_started()[started..],
+            expected,
+            "{request:?} {approve}"
+        );
+        let value = |name| {
+            app.query_all(column(name))
+                .next()
+                .unwrap()
+                .value()
+                .unwrap_or_default()
+        };
+        if !approve {
+            assert_eq!(value(body), if redirect { "first" } else { "X" });
+            assert_eq!(value(extra), "");
+        }
+    }
+}
+
 /// A portal field's edit is saved once (#1040): after a step or the user
 /// left the field and its OnObjectSave ran, returning to it and leaving it
 /// again while it holds the saved value does not run OnObjectSave again; a

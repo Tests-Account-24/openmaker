@@ -638,6 +638,15 @@ pub(crate) struct PortalFocus {
     pub select: bool,
 }
 
+impl PortalFocus {
+    pub(crate) fn targets(self, editor: RelatedFocus) -> bool {
+        self.layout == editor.field.layout
+            && self.parent == editor.field.parent
+            && self.field == editor.object
+            && Some(self.row) == editor.row
+    }
+}
+
 /// A portal row the user selected: of portal `portal` (of `occurrence`,
 /// base table `table`) on record `parent` of `layout`, showing `record` as
 /// row `number`. `deletes`: the portal allows deleting its records
@@ -1683,11 +1692,26 @@ impl DocumentState {
         }
     }
 
-    /// A trigger refused the exit from portal row field `focus` (named
+    /// An exit leaves the user in the original portal field `focus` (named
     /// `name`): the editor showing its record takes the focus back, in
     /// whichever row shows it now, as a held field does once its script
     /// ended (#1050). It is let go when no frame paints that portal.
     pub(crate) fn refocus_related(&mut self, name: String, focus: RelatedFocus) {
+        // A redirect to another editor wins, or the exit could run again.
+        if self.focus.is_some() || self.portal_focus.is_some_and(|r| !r.targets(focus)) {
+            return;
+        }
+        // The field never lost the focus. Restoring its editor must
+        // not start another exit and enter in the opposite direction.
+        if self
+            .active_related
+            .is_some_and(|active| active.portal == focus.portal)
+        {
+            self.active = Some(name.clone());
+            self.active_object = Some(focus.object);
+            self.painted_object = Some(focus.object);
+            self.active_related = Some(focus);
+        }
         self.held_related = Some(HeldRelated {
             name,
             focus,
