@@ -1477,8 +1477,10 @@ and `GetField`.
 **Lookup.** With no related record: the fail expression, evaluated only
 then (`EvaluationError ( Lookup ( Assignees::Name ; 1/0 ) )` → 15), else
 `?`, 401; a field of the context's own table → 103 or the fail
-expression; `LookupNext` with nothing related and no index → 401. `Lower`
-= 0, `Higher` = 1. Unexplained: through the sample's cartesian self-join,
+expression; `LookupNext` with nothing related and no index → 401. With a
+[portal row active in a script](script-runtime.md#a-related-item-beyond-the-portal-row),
+both functions gave 103 on the line key and followed the line to its
+item. `Lower` = 0, `Higher` = 1. Unexplained: through the sample's cartesian self-join,
 where every record is related, `Lookup ( ${Related Tasks}::Task )`, with
 a fail expression too, and `LookupNext ( ${Related Tasks}::Task ; Lower )`
 are empty without error.

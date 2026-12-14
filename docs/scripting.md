@@ -1576,10 +1576,14 @@ Only positions 1 and 2 on stored Text keys were compared for
 the two-hop path. Other fields, more items per line and pending edits are
 inferred.
 
-[Lookup](https://github.com/OpenMaker-Dev/openmaker/issues/1546) still
-reads the selected line or the parent's first match for other occurrences.
-FileMaker used the fallback on the line key and followed the selected
-line to the item key.
+In desktop scripts [Lookup](https://github.com/OpenMaker-Dev/openmaker/issues/1546)
+and LookupNext treat the active portal line as the current table.
+A field on the line gives error 103, even on the blank creation row.
+An item field reads the selected line's first related item. A blank
+line has no item (401). Lookup uses its fallback when supplied for
+either error. Without an active row the search starts at the parent.
+Other field types, draft lines and multiple matches are inferred.
+LookupNext still needs an exact match in the desktop script host.
 
 [FileMaker Pro trials](re/script-runtime.md#a-related-item-beyond-the-portal-row)
 covered one item per line, two relationships in a local file and "Show

@@ -2411,7 +2411,11 @@ fn follow_the_active_portal_row_to_its_related_item() {
            GetNthRecord ( Bare note tasks::Name ; 1 ) & "/" &
            GetNthRecord ( Bare note tasks::Name ; 2 ) & "/" &
            Count ( Notes::Body ) & "/" & Count ( Bare note tasks::Name ) & "/" &
-           List ( Bare note tasks::Name )"#,
+           List ( Bare note tasks::Name ) & "/" &
+           EvaluationError ( Lookup ( Notes::Body ) ) & "/" &
+           Lookup ( Notes::Body ; "none" ) & "/" &
+           Lookup ( Bare note tasks::Name ; "none" ) & "/" &
+           EvaluationError ( LookupNext ( Bare note tasks::Name ; Lower ) )"#,
         &context,
     )
     .unwrap();
@@ -2473,8 +2477,8 @@ fn follow_the_active_portal_row_to_its_related_item() {
     expect(
         &mut app,
         "Follow",
-        "items draft|//Write tests/?/?/2/0/:101:101:Portals:1:2|\
-         Ship/Ship/Write tests/Ship/?/2/1/Ship:0:0:Tasks:2:2|",
+        "items draft|//Write tests/?/?/2/0//103/none/none/401:101:101:Portals:1:2|\
+         Ship/Ship/Write tests/Ship/?/2/1/Ship/103/none/Ship/0:0:0:Tasks:2:2|",
     );
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Create item");

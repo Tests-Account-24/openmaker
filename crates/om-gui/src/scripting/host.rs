@@ -4061,15 +4061,16 @@ impl CalcHost for WorkerHost<'_> {
         related: u64,
         _direction: Option<LookupDirection>,
     ) -> Result<Option<u64>, CalcError> {
-        // Lookup has not been measured through an active line. Keep its
-        // selected line and first parent match for other occurrences.
-        if let Some((portal, row)) = self.calculation_row(occurrence, record) {
-            if portal == related {
-                return Ok(row);
-            }
+        // Lookup treats the active line as its own table, even on the
+        // blank row. Beyond it the search starts at the selected line,
+        // as for GetNthRecord (script-runtime.md 13.24).
+        if self
+            .calculation_row(occurrence, record)
+            .is_some_and(|(portal, _)| portal == related)
+        {
+            return Err(CalcError::from_code(103).expect("nonzero"));
         }
-        self.related_records(occurrence, record, related)
-            .map(|records| records.first().copied())
+        self.related_record(occurrence, record, related, 0)
     }
 
     fn summary(

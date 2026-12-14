@@ -2472,12 +2472,30 @@ are in the calculation spec.
 | 2 | none | B |
 | 3, also after requesting 4 | none | none |
 
-[I] The active line selects the current item. The parent determines the
+[O] Two further local copies in FileMaker Pro 26.1.1 on macOS used
+EvaluationError with no fallback. On both saved rows and the blank row,
+Lookup on the line key or a Number field of that line gave 103. Lookup
+on the item's key or a Number field of the item gave error 0 on a saved
+line and 401 on the blank row. LookupNext on the Text keys (Lower on
+one copy, Higher on the other) gave the same errors. It returned `?`
+on the line, and A, B and `?` on the item for rows 1, 2 and 3.
+
+[O] With Commit Records before each of the four requests, the initial
+row was 0 and Lookup returned A for both keys. Requesting row 4 gave
+101 and left row 1 active after entering the field. Without those
+commits, the previous script's row remained active. Requesting row 4
+gave 101 and left row 3 active. Lookup followed the active row in both
+runs.
+
+[I] For Lookup and LookupNext the active portal occurrence acts as the
+current table (103 for a field of that occurrence, as in the
+[calculation rules](calc-values.md)). The active line selects the
+current item. The parent determines the
 found set for Go to Related Record. GetNthRecord numbers lines from the
 parent and items from the active line. [Count and List](calc-values.md#portal-rows-on-an-intermediate-relationship-hop)
 of item keys use only the active line's items.
 
-[U] Why Lookup on the line key used its fallback, other aggregate functions
+[U] LookupNext on a saved line without an exact match, other aggregate functions
 on the item, numbering multiple unsaved lines, an unselected first draft,
 creation of an item through an active line when allowed,
 several items per line, a saved line without an item,
