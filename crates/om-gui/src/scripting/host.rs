@@ -2878,7 +2878,7 @@ impl<'a> WorkerHost<'a> {
             || state.uncommitted.related.iter().any(|d| {
                 !d.deleted && ((d.matched && d.record.is_none() && !d.typed.is_empty())
                     || d.inserted_original.as_ref().is_some_and(|(cell, _)| d.typed.contains(cell))
-                    || d.typed.iter().any(|cell| d.assigned_numbers.contains_key(cell)))
+                    || d.typed.iter().any(|cell| d.assigned_inputs.contains_key(cell)))
             })
         {
             2

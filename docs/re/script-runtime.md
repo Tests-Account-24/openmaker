@@ -2427,6 +2427,29 @@ the [two-input trial](#a-stored-calculation-on-a-saved-portal-row),
 [other keys and creation settings](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
 changed keys, sorted relationships, transactions, hosted and mobile use.
 
+#### Typing over a Text assignment on a saved portal row
+
+[O] FileMaker Pro 26.1.1 on macOS, local file, one saved line.
+A script set a Text field to "1" and committed, then selected the
+same line, used Set Field to assign "2" and entered the field with
+Go to Field and Select on. The field read "2" before and after
+entry and the editor showed "2". RecordOpenState was 0.
+After [typing the stored "1" over the assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1586),
+a second script read "1" during entry and in another column on
+the line. RecordOpenState was 2 at both points. Commit Records
+returned it to 0. The closed file held "1".
+On a second copy, Set Field By Name instead of Set Field for the
+assignment of "2" gave the same readings and stored text.
+On a third copy with Set Field, typing "3" gave "3" during entry
+and in the other column. Revert Record restored "1" and cleared
+RecordOpenState. The closed file still held "1".
+
+[I] An edit is relative to the assignment, even when the user
+returns the field to its stored text.
+
+[U] Typing back to the assignment, empty text, repeating fields,
+validation, auto-entry, other relationships, hosted files and mobile.
+
 #### A stored calculation on a saved portal row
 
 [O] FileMaker Pro 26.1.1 on macOS, one saved line of quantity 1 at
