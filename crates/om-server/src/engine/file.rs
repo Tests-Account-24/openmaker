@@ -437,14 +437,14 @@ impl FileEngine {
         let mut outcome = match ran {
             Ok(outcome) => outcome,
             Err(panic) => {
-                let journal = tx.journal;
+                let journal = tx.backing.into_journal();
                 unwound(file, &mut store, journal, taken, locks, panic)
             }
         };
         #[cfg(debug_assertions)]
         let check = tx.check.take();
         let Transaction {
-            mut journal,
+            backing,
             committing,
             reserved,
             stored_lines,
@@ -452,6 +452,7 @@ impl FileEngine {
             emptied_libraries,
             ..
         } = tx;
+        let mut journal = backing.into_journal();
         // The accounts follow the change in the same step, before its save
         // (an account edit's, an op13 upload of the security catalog's):
         // a save that is not written puts back those from before with it.

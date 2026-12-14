@@ -180,6 +180,7 @@
 //! storing the indexes panicked. The store engine will have to make
 //! issuing a member key and building an index operations of their own.
 
+mod backing;
 #[cfg(debug_assertions)]
 mod checking;
 #[cfg(test)]

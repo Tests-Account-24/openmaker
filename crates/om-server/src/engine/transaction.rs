@@ -12,11 +12,12 @@ use om_hbam::slot::be_uint;
 use om_hbam::OwnedNode;
 use om_protocol::write::{Conflict, KeyPath};
 
+use super::backing::{Backing, SavepointEnd};
 use super::view::{Child, Direction, Head, ReadError, Step, Version, View};
 use crate::derived::Derived;
 use crate::locks::{LockTable, LockUser};
 use crate::recalc::TableBasis;
-use crate::store::{IndexId, Journal, Store, Writing, Written};
+use crate::store::{IndexId, Store, Writing, Written};
 
 /// How many paths a transaction keeps for [`View::changed_since`] before it
 /// keeps an ancestor of some in their stead ([`Changed`]).
@@ -164,10 +165,9 @@ pub enum Hold<'h, 'a> {
 /// values, indexes, library entries and basis, which the deferred field
 /// work finished at opening keeps the same way.
 pub struct Transaction<'a> {
-    pub(super) store: &'a mut Store,
-    /// Every change the operation made to the tree, which the engine
-    /// stores or takes back.
-    pub(super) journal: Journal,
+    /// What it reads and writes through: the file engine's store and the
+    /// journal of the change ([`Backing`]).
+    pub(super) backing: Backing<'a>,
     /// Whether the operation began a commit ([`Self::begin_commit`]), which
     /// is saved even if it writes nothing.
     pub(super) committing: bool,
@@ -227,7 +227,7 @@ pub(crate) fn written<T>(store: &mut Store, write: impl FnOnce(&mut Transaction<
     // Read by the debug-only check alone; held to the end in either build,
     // so the journal is dropped where it always was.
     #[cfg_attr(not(debug_assertions), allow(unused_variables))]
-    let journal = std::mem::replace(&mut tx.journal, tx.store.begin_commit());
+    let journal = tx.backing.take_journal();
     drop(tx);
     #[cfg(debug_assertions)]
     if let Some(check) = check {
@@ -248,7 +248,7 @@ pub(crate) fn taken_back<T>(store: &mut Store, write: impl FnOnce(&mut Transacti
     tx.settle();
     #[cfg(debug_assertions)]
     let check = tx.check.take();
-    let journal = std::mem::replace(&mut tx.journal, tx.store.begin_commit());
+    let journal = tx.backing.take_journal();
     drop(tx);
     #[cfg(debug_assertions)]
     let settled = check.map(|check| check.finish(store, &journal));
@@ -262,10 +262,8 @@ pub(crate) fn taken_back<T>(store: &mut Store, write: impl FnOnce(&mut Transacti
 
 impl<'a> Transaction<'a> {
     pub(super) fn new(store: &'a mut Store) -> Self {
-        let journal = store.begin_commit();
         Transaction {
-            store,
-            journal,
+            backing: Backing::file(store),
             committing: false,
             reserved: false,
             stored_lines: Vec::new(),
@@ -287,7 +285,9 @@ impl<'a> Transaction<'a> {
     /// Check the operation's reads and writes (`super::checking`).
     #[cfg(debug_assertions)]
     pub(super) fn checked(&mut self) {
-        self.check = Some(Box::new(super::checking::Check::new(self.store)));
+        if let Some(store) = self.backing.file_store() {
+            self.check = Some(Box::new(super::checking::Check::new(store)));
+        }
     }
 
     /// Put `node` (with its children) at `path`, replacing whatever is
@@ -364,10 +364,7 @@ impl<'a> Transaction<'a> {
         self.assert_not_lent(&path);
         #[cfg(debug_assertions)]
         let recorded = self.check.as_ref().map(|_| node.clone());
-        let Some(written) = self
-            .store
-            .write_in(&mut self.journal, &path, Some(node), how)?
-        else {
+        let Some(written) = self.backing.write(&path, Some(node), how)? else {
             return Ok(());
         };
         #[cfg(debug_assertions)]
@@ -397,7 +394,7 @@ impl<'a> Transaction<'a> {
             counted: false,
             unchecked: false,
         };
-        let Some(written) = self.store.write_in(&mut self.journal, &path, None, how)? else {
+        let Some(written) = self.backing.write(&path, None, how)? else {
             return Ok(());
         };
         #[cfg(debug_assertions)]
@@ -489,18 +486,17 @@ impl<'a> Transaction<'a> {
     ) -> T {
         assert!(self.lent.is_none(), "a loan while another lasts");
         let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
-        let taken = self.store.lend(&segments).map(|node| Lent(Arc::new(node)));
+        let taken = self.backing.lend(&segments);
         #[cfg(debug_assertions)]
         if let Some(check) = &mut self.check {
             check.lend(path);
         }
         self.lent = Some(path.to_vec());
-        let back = taken.as_ref().map(|lent| Arc::clone(&lent.0));
+        let back = taken.clone();
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(self, taken)));
         self.lent = None;
-        if let Some(node) = back {
-            let node = Arc::try_unwrap(node).unwrap_or_else(|node| (*node).clone());
-            self.store.give_back(&segments, node);
+        if let Some(lent) = back {
+            self.backing.give_back(&segments, lent);
         }
         #[cfg(debug_assertions)]
         if let Some(check) = &mut self.check {
@@ -573,14 +569,12 @@ impl<'a> Transaction<'a> {
             self.schema_pending,
             self.wrote_member_keys,
         );
-        let inner = self.store.begin_commit();
-        let outer = std::mem::replace(&mut self.journal, inner);
+        let begun = self.backing.begin_savepoint();
         #[cfg(debug_assertions)]
-        if let Some(check) = &mut self.check {
-            check.savepoint(self.store);
+        if let (Some(check), Some(store)) = (&mut self.check, self.backing.file_store()) {
+            check.savepoint(store);
         }
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(self)));
-        let inner = std::mem::replace(&mut self.journal, outer);
         self.written_before_savepoint = before;
         #[cfg(test)]
         {
@@ -588,7 +582,7 @@ impl<'a> Transaction<'a> {
         }
         match done {
             Ok(Ok(value)) => {
-                self.journal.absorb(inner);
+                self.backing.end_savepoint(begun, SavepointEnd::Kept);
                 #[cfg(debug_assertions)]
                 if let Some(check) = &mut self.check {
                     check.kept();
@@ -596,7 +590,7 @@ impl<'a> Transaction<'a> {
                 Ok(value)
             }
             Ok(Err(error)) => {
-                self.store.roll_back(inner);
+                self.backing.end_savepoint(begun, SavepointEnd::TakenBack);
                 let (lines, released, emptied, pending, member_keys) = at;
                 self.stored_lines.truncate(lines);
                 self.released_libraries.truncate(released);
@@ -604,13 +598,13 @@ impl<'a> Transaction<'a> {
                 self.schema_pending = pending;
                 self.wrote_member_keys = member_keys;
                 #[cfg(debug_assertions)]
-                if let Some(check) = &mut self.check {
-                    check.taken_back(self.store);
+                if let (Some(check), Some(store)) = (&mut self.check, self.backing.file_store()) {
+                    check.taken_back(store);
                 }
                 Err(error)
             }
             Err(panic) => {
-                self.store.roll_back_unwound(inner);
+                self.backing.end_savepoint(begun, SavepointEnd::Unwound);
                 std::panic::resume_unwind(panic)
             }
         }
@@ -625,7 +619,7 @@ impl<'a> Transaction<'a> {
     /// puts back what the file counted before. The store engine keeps no
     /// such count: its change is the entry, empty or not.
     pub(super) fn count_as_changed(&mut self) {
-        self.store.count_as_changed(&mut self.journal);
+        self.backing.count_as_changed();
     }
 
     /// op73's field work changed the file: every verified-index mark and
@@ -636,7 +630,7 @@ impl<'a> Transaction<'a> {
     /// journal keeps to take back; the store engine keeps the marks and
     /// counts as each server's cache, never logged, and has no generation.
     pub(super) fn forget_marks(&mut self) {
-        self.store.forget_every_mark(&mut self.journal);
+        self.backing.forget_every_mark();
     }
 
     /// Keep the verified-index mark of index `id`, that it agrees with its
@@ -646,7 +640,7 @@ impl<'a> Transaction<'a> {
     /// with a version and never logged (docs/server-storage.md 5, "The
     /// verified-index marks").
     pub(super) fn mark_index(&mut self, id: IndexId, agrees: bool) {
-        self.store.keep_mark(&mut self.journal, id, agrees);
+        self.backing.keep_mark(id, agrees);
     }
 
     /// Keep `counts` as index `id`'s counts (its entries' records together
@@ -656,7 +650,7 @@ impl<'a> Transaction<'a> {
     /// an index it counted whole or whose entries it changed itself from
     /// counts it knew (`engine::records`).
     pub(super) fn keep_counts(&mut self, id: IndexId, counts: (u64, u64)) {
-        self.store.keep_counts(&mut self.journal, id, counts);
+        self.backing.keep_counts(id, counts);
     }
 
     /// A write of a table's own node `[T]`, its delete or its subtree
@@ -694,7 +688,7 @@ impl<'a> Transaction<'a> {
     /// reach it: an account the operation wrote reads as written.
     pub fn derived(&mut self) -> Arc<Derived> {
         self.settle();
-        self.store.derived().clone()
+        self.backing.derived().clone()
     }
 
     /// Read the derived state again after writes that reached it, the
@@ -703,21 +697,20 @@ impl<'a> Transaction<'a> {
     /// (`FileEngine::submit`).
     pub(super) fn settle(&mut self) {
         if std::mem::take(&mut self.schema_pending) {
-            self.store.schema_changed_in(&mut self.journal);
-            self.store.follow_accounts(Some(&mut self.journal));
+            self.backing.settle_schema();
         }
     }
 
     /// Whether the file may not be written.
     pub fn is_read_only(&self) -> bool {
-        self.store.is_read_only()
+        self.backing.is_read_only()
     }
 
     /// A write the operation needed was refused ([`Self::replace`]): the
     /// engine takes back the rest of its commit and fails its save, as
     /// content the file cannot hold.
     pub fn refuse(&mut self, reason: String) {
-        self.journal.refuse(reason);
+        self.backing.refuse(reason);
     }
 
     /// GenerateMemberKey's issued keys are being written (op86).
@@ -756,7 +749,7 @@ impl<'a> Transaction<'a> {
     /// field work and the deferred work at opening do not ask: a read that
     /// fails takes them back whole wherever it came (`schema::update_table`).
     pub fn past_first_write(&self) -> bool {
-        self.written_before_savepoint || self.journal.wrote_tree() || self.journal.is_refused()
+        self.written_before_savepoint || self.backing.wrote_tree() || self.backing.is_refused()
     }
 
     /// The commit begun ([`Self::begin_commit`]) is refused before its
@@ -778,11 +771,11 @@ impl<'a> Transaction<'a> {
         );
         #[cfg(debug_assertions)]
         assert!(
-            !self.journal.changed()
+            !self.backing.changed()
                 && self
-                    .journal
+                    .backing
                     .kept_schema()
-                    .is_none_or(|kept| kept.counts() == self.store.derived().counts()),
+                    .is_none_or(|kept| kept.counts() == self.backing.derived().counts()),
             "a commit withdrawn with a change beside the tree to put back"
         );
         self.committing = false;
@@ -798,11 +791,7 @@ impl<'a> Transaction<'a> {
         match done {
             Ok(value) => value,
             Err(panic) => {
-                let journal = std::mem::replace(&mut self.journal, self.store.begin_commit());
-                self.store.roll_back_unwound(journal);
-                // Begun again from the store as it was put back, so that the
-                // engine, rolling this one back, leaves it so.
-                self.journal = self.store.begin_commit();
+                self.backing.unwind();
                 std::panic::resume_unwind(panic)
             }
         }
@@ -817,7 +806,7 @@ impl<'a> Transaction<'a> {
     /// version (`Store::set_basis_in`; docs/server-storage.md 5, "The
     /// basis of stored calculations").
     pub fn basis(&self, table: &[u8]) -> Option<&TableBasis> {
-        self.store.bases().get(table)
+        self.backing.bases().get(table)
     }
 
     /// Set `table`'s basis (`None`: it has none), a write of the version's
@@ -825,10 +814,7 @@ impl<'a> Transaction<'a> {
     pub fn set_basis(&mut self, table: &[u8], basis: Option<TableBasis>) {
         #[cfg(debug_assertions)]
         let recorded = self.check.as_ref().map(|_| basis.clone());
-        if self
-            .store
-            .set_basis_in(Some(&mut self.journal), table, basis)
-        {
+        if self.backing.set_basis(table, basis) {
             #[cfg(debug_assertions)]
             if let (Some(check), Some(basis)) = (&mut self.check, recorded) {
                 check.wrote_basis(table, basis);
@@ -867,6 +853,17 @@ impl<'a> Transaction<'a> {
 pub(crate) struct Lent(Arc<OwnedNode>);
 
 impl Lent {
+    /// The file engine's loan: the node moved out of its tree.
+    pub(crate) fn file(node: OwnedNode) -> Lent {
+        Lent(Arc::new(node))
+    }
+
+    /// The lent node, to put back where it was: uncopied when the loan is
+    /// its last holder.
+    pub(crate) fn into_node(self) -> OwnedNode {
+        Arc::try_unwrap(self.0).unwrap_or_else(|node| (*node).clone())
+    }
+
     /// The node at `path` below the lent one, if it is there.
     pub(crate) fn at(&self, path: &[&[u8]]) -> Option<Cow<'_, OwnedNode>> {
         self.0.at(path).map(Cow::Borrowed)
@@ -878,14 +875,14 @@ impl Lent {
 /// the starting tree with the writes applied in order (`super::checking`).
 impl View for Transaction<'_> {
     fn version(&self) -> Version {
-        self.store.version()
+        self.backing.version()
     }
 
     fn node(&self, path: &[&[u8]]) -> Result<Option<Head<'_>>, ReadError> {
         self.assert_not_lent(path);
         #[cfg(test)]
         self.read_fault(path)?;
-        let ours = self.store.tree_view().head(path);
+        let ours = self.backing.head(path)?;
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
             let owned = ours.clone().map(Head::into_owned);
@@ -904,16 +901,16 @@ impl View for Transaction<'_> {
         self.assert_not_lent(path);
         #[cfg(test)]
         self.read_fault(path)?;
-        let ours = self.store.tree_view().lend(path, limit);
+        let ours = self.backing.subtree(path, limit);
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
-            let owned = ours.clone().map(|node| node.cloned());
+            let owned = ours.clone().map(|node| node.map(Cow::into_owned));
             check.read("subtree", path, &owned, |view| {
                 view.subtree(path, limit)
                     .map(|node| node.map(Cow::into_owned))
             });
         }
-        Ok(ours?.map(Cow::Borrowed))
+        ours
     }
 
     fn children_page<'v>(
@@ -929,9 +926,8 @@ impl View for Transaction<'_> {
         self.read_fault(path)?;
         let given = out.len();
         let more = self
-            .store
-            .tree_view()
-            .children_into(path, from, direction, max, out)?;
+            .backing
+            .children_page(path, from, direction, max, out)?;
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
             let owned = (owned_children(&out[given..]), more);
@@ -962,9 +958,8 @@ impl View for Transaction<'_> {
         self.read_fault(path)?;
         let given = out.len();
         let more = self
-            .store
-            .tree_view()
-            .subtrees_into(path, from, direction, max, limit, out);
+            .backing
+            .subtrees_page(path, from, direction, max, limit, out);
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
             let owned = more.clone().map(|more| {
@@ -996,7 +991,7 @@ impl View for Transaction<'_> {
         #[cfg(test)]
         self.read_fault(path)?;
         let given = out.len();
-        let resume = self.store.tree_view().walk_into(path, after, max, out);
+        let resume = self.backing.walk_page(path, after, max, out)?;
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
             let owned = (owned_steps(&out[given..]), resume.clone());
@@ -1016,14 +1011,14 @@ impl View for Transaction<'_> {
     /// besides what changed between versions.
     fn changed_since(&self, path: &[&[u8]], since: Version) -> Result<bool, ReadError> {
         let owned: Vec<Vec<u8>> = path.iter().map(|segment| segment.to_vec()).collect();
-        Ok(self.written.touches(&owned) || self.store.tree_view().changed_since(path, since)?)
+        Ok(self.written.touches(&owned) || self.backing.changed_since(path, since)?)
     }
 
     fn count_children(&self, path: &[&[u8]]) -> Result<usize, ReadError> {
         self.assert_not_lent(path);
         #[cfg(test)]
         self.read_fault(path)?;
-        let ours = self.store.tree_view().count_children(path)?;
+        let ours = self.backing.count_children(path)?;
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
             check.read("count", path, &ours, |view| {
@@ -1118,7 +1113,7 @@ impl Transaction<'_> {
     /// released or emptied; in the journal in use or in those it nests in.
     fn changed_beside_tree(&self) -> bool {
         self.beside_before_savepoint
-            || self.journal.kept_beside_tree()
+            || self.backing.kept_beside_tree()
             || !self.stored_lines.is_empty()
             || !self.released_libraries.is_empty()
             || !self.emptied_libraries.is_empty()
