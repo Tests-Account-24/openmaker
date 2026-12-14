@@ -495,6 +495,16 @@ impl DataProvider for DocumentProvider {
                 .unwrap();
             document.layout.objects.root.insert(index + 1, 7);
             document.field_bindings.insert(7, "Given".into());
+
+            // A third placement of the same writable field is View Only in Browse.
+            let mut protected = document.layout.objects.get(7).unwrap().clone();
+            protected.id = 8;
+            protected.field_obj.as_mut().unwrap().flags |= 0x4;
+            protected.bounds.as_mut().unwrap().left += 200.0;
+            protected.bounds.as_mut().unwrap().right += 200.0;
+            document.layout.objects.objects.push(protected);
+            document.layout.objects.root.push(8);
+            document.field_bindings.insert(8, "Given".into());
         }
         if self
             .replacement
@@ -1614,8 +1624,19 @@ fn clicking_and_tabbing_between_duplicate_field_objects_keeps_the_specific_edito
     common::wait_until(&mut app, "duplicate field controls", |app| {
         app.get_all_by_role_and_label(Role::TextInput, "Given")
             .count()
-            == 2
+            == 3
     });
+    app.get_all_by_role_and_label(Role::TextInput, "Given")
+        .nth(2)
+        .unwrap()
+        .click();
+    app.run_steps(3);
+    app.event(egui::Event::Text("x".into()));
+    app.run_steps(3);
+    assert!(!common::editing(&app));
+    assert!(app
+        .get_all_by_role_and_label(Role::TextInput, "Given")
+        .all(|node| !node.is_focused()));
     app.get_all_by_role_and_label(Role::TextInput, "Given")
         .nth(1)
         .unwrap()

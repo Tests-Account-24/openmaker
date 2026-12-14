@@ -6112,11 +6112,23 @@ fn paint_object_repetition(
                 }
             }
             if editable && !editing {
-                let response = ui.interact(rect, edit_id.unwrap(), Sense::click());
+                // The table can allow edits while this placement refuses
+                // entry. Consume its click without focusing an editor or
+                // passing the click to the background to commit the record.
+                let enters = object
+                    .field_obj
+                    .as_ref()
+                    .is_some_and(|field| field.field_entry(false) == om_layout::FieldEntry::Edit);
+                let id = edit_id.unwrap();
+                let response = if enters {
+                    ui.interact(rect, id, Sense::click())
+                } else {
+                    ui.interact(rect, id.with("protected"), Sense::CLICK)
+                };
                 let name = &document.field_bindings[&object.id];
                 response.widget_info(|| {
                     let mut info = egui::WidgetInfo::text_edit(
-                        !state.pending,
+                        enters && !state.pending,
                         &*formatted,
                         &*formatted,
                         placeholder_text.as_deref().unwrap_or(""),
@@ -6124,7 +6136,7 @@ fn paint_object_repetition(
                     info.label = Some(name.clone());
                     info
                 });
-                if response.clicked() || response.gained_focus() {
+                if enters && (response.clicked() || response.gained_focus()) {
                     response.request_focus();
                     state.pending_focus = target;
                     state.pending_cursor = None;
@@ -6138,7 +6150,7 @@ fn paint_object_repetition(
                 // entered. Without the arrow, a click into the field
                 // opens the list or calendar.
                 if let (Some(set), Some((layout_id, record_id, object_id))) =
-                    (&list_control, target)
+                    (list_control.as_ref().filter(|_| enters), target)
                 {
                     let opens = if with_arrow {
                         response.clicked()
@@ -6166,12 +6178,16 @@ fn paint_object_repetition(
                         });
                     }
                 }
-                state.saw(
-                    &response,
-                    name,
-                    record_index == session.current,
-                    Some(object.id),
-                );
+                if enters {
+                    state.saw(
+                        &response,
+                        name,
+                        record_index == session.current,
+                        Some(object.id),
+                    );
+                } else if response.clicked() {
+                    state.selected_row = None;
+                }
                 preview = Some(response);
             }
             // A related field's list is the related editor's
@@ -6500,7 +6516,9 @@ fn paint_object_repetition(
                     )
                 };
                 if preview.as_ref().is_some_and(|response| {
-                    response.clicked() && response.interact_pointer_pos().is_some()
+                    response.sense.is_focusable()
+                        && response.clicked()
+                        && response.interact_pointer_pos().is_some()
                 }) {
                     state.pending_cursor = Some(field_click_cursor(value, shown, cursor));
                 }

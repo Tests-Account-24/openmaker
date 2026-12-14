@@ -728,6 +728,8 @@ fn field_card(
         choice()
     } else if row_container {
         Ok(())
+    } else if !portal && !related_spec && field_obj.field_entry(false) != FieldEntry::Edit {
+        Err("field entry off in Browse".to_owned())
     } else if container && !portal && !related_spec {
         // A container takes no typing: Browse selects a bound one outside
         // a portal (`select_container`) and the Insert menu fills it when

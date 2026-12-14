@@ -1556,6 +1556,17 @@ input, into text, number, date, time and timestamp fields: the number as
 typed, a date or time as data entry reads it in the file's locale, text
 that is not one refused when the record is saved. Merge text, and
 protected or calculated fields are display only.
+
+On the layout's own record in Form and List view, a click opens a text
+editor only on a field object set to Edit in Browse. Other placements
+of the same field keep their own settings. This was checked on text
+boxes in a local form
+([#1721](https://github.com/OpenMaker-Dev/openmaker/issues/1721)).
+List view and editors with a drop-down list or calendar are inferred.
+Select Only does not yet allow copying here. Set by Calculation prevents
+pointer entry without evaluating the calculation. A script may still
+focus a field directly.
+
 In Form and List view, New Record focuses the first object of the
 layout's stored tab order among the field objects the window draws for
 the new record that the user may enter, as FileMaker does
