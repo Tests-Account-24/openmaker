@@ -1328,7 +1328,8 @@ the script sees its new row number. If a related record disappeared,
 OpenMaker keeps the last number with no target. This covers a
 [row selected during a pause](https://github.com/OpenMaker-Dev/openmaker/issues/1745)
 and a [scripted position that no longer resolves](https://github.com/OpenMaker-Dev/openmaker/issues/1755).
-A direct related Set Field then returns 101, even after another refresh.
+A direct related Set Field then returns 101 when the order is known,
+even after another refresh.
 A scripted move can choose a new target by position. A portal showing
 the layout's own occurrence still drops a missing position. These are
 OpenMaker safety choices, unmeasured in FileMaker Pro.

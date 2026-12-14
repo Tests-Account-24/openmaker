@@ -689,7 +689,7 @@ through error 116, even when a field has focus. Matching ASCII letters
 without regard to case on other objects is inferred.
 [U] Non-ASCII case differences, duplicate names, other modes, buttons
 and Refresh Portal, including writes after a [scripted position disappears](https://github.com/OpenMaker-Dev/openmaker/issues/1755)
-or through a [row whose sort cannot be decoded](https://github.com/OpenMaker-Dev/openmaker/issues/1748).
+or through a [portal with a malformed stored sort](https://github.com/OpenMaker-Dev/openmaker/issues/1758).
 These trials did not measure which cached values a successful refresh invalidates.
 
 ### 4.5 MapError (0xa6ec20)

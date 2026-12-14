@@ -133,8 +133,8 @@ impl WorkerHost<'_> {
             .state
             .portal
             .filter(|r| portal.is_some_and(|p| p.object == r.object));
-        // Unordered rows have stable record/draft identities. The existing
-        // sorted/filtered-row refusal remains; never reuse its old row index.
+        // Remap by identity when the order is known. The old number
+        // alone cannot identify a record after the refresh.
         let previous = active.and_then(|row| row.identity);
         let join = portal.and_then(|p| {
             Some((

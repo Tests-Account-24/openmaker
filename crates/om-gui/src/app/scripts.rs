@@ -909,7 +909,7 @@ impl OpenMakerApp {
             }
             // The refreshed portal dropped the row from Delete Record's
             // selection. Keep the script's target missing until it moves
-            // or ends. clicked_record refuses this with error 101.
+            // or ends. A write must fail even if the order is unknown.
             (None, Some((layout, parent, mut row)))
                 if (self.w.document.selected_record_gone || row.identity.is_none())
                     && self.script.running
