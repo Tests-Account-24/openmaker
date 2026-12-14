@@ -2142,6 +2142,27 @@ impl WorkerHost<'_> {
         }
     }
 
+    /// Only revisit the fields previously previewed for this draft.
+    /// Recheck the relationship and account as for a direct read.
+    pub(crate) fn refresh_line_display(&self, draft: &mut RelatedDraft) {
+        let state = &self.s.file.window.state;
+        let fields = std::mem::take(&mut draft.line_display);
+        let (Some(parent), Some(record)) = (
+            self.s.file.occurrence,
+            state.record.and_then(|id| u64::try_from(id).ok()),
+        ) else {
+            return;
+        };
+        if !state.uncommitted.related.iter().any(|d| d.key == draft.key) {
+            return;
+        }
+        for field in fields.into_keys() {
+            if let Some(text) = self.line_result(parent, record, draft, field) {
+                draft.line_display.insert(field, text);
+            }
+        }
+    }
+
     /// A total can be read in a different script before there is any
     /// draft (script-runtime.md 13.24). One marker covers the whole set.
     pub(super) fn remember_line_total(
