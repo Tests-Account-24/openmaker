@@ -63,6 +63,7 @@ use super::super::PortalRow;
 use super::writes::{cell_of, Assignment};
 use super::{data_error, note_failure, Act, WorkerHost, BEGUN_RECORD};
 use crate::scripting::PortalIdentity as Row;
+use crate::worker::{LineParent, LinePreview};
 
 /// The relationship checks are shared, but the field rules differ.
 enum DraftUse {
@@ -2003,18 +2004,29 @@ impl WorkerHost<'_> {
     }
 
     fn related_key(&self, occurrence: u64, record: u64, related: u64) -> Option<AggregateKey> {
+        self.line_key(occurrence, record, related, None)
+    }
+
+    fn line_key(
+        &self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        ui: Option<&LineParent>,
+    ) -> Option<AggregateKey> {
         use om_data::calc::ValueType;
         use om_data::runtime::Mode;
 
         let file = &self.s.file;
         let state = &file.window.state;
         if cfg!(any(target_os = "ios", target_os = "android"))
-            || file.context.local.is_none()
             || file.transaction.is_some()
-            || state.mode != Mode::Browse
-            || state.uncommitted.new
-            || file.occurrence != Some(occurrence)
-            || u64::try_from(state.record?).ok()? != record
+            || (ui.is_none()
+                && (file.context.local.is_none()
+                    || state.mode != Mode::Browse
+                    || state.uncommitted.new
+                    || file.occurrence != Some(occurrence)
+                    || u64::try_from(state.record?).ok()? != record))
         {
             return None;
         }
@@ -2044,15 +2056,39 @@ impl WorkerHost<'_> {
                 || key.repetitions != 1
                 || key.value_type != ValueType::Text
         }) || target.auto_enter.is_some()
-            || state.drafts.contains_key(&source.name)
-            || state.uncommitted.cells.contains_key(&source.id)
         {
             return None;
         }
-        let Value::Text(key) = self
-            .file(|f| f.field_value(occurrence, record, source.id, 1))?
-            .ok()?
-        else {
+        // Browse can have moved or edited the parent since any script
+        // ran. Only the requesting window knows which keys it changed.
+        let value = if let Some(ui) = ui {
+            let access = schema.authenticated_account.set_access.as_ref()?;
+            if ui.changed_names.contains(&source.name)
+                || ui.changed_ids.contains(&source.id)
+                || access.hides_field_id(parent, source.id)
+            {
+                return None;
+            }
+            let stored = self.stored_values(parent, record)?;
+            if stored.no_access
+                || stored
+                    .unavailable_fields
+                    .as_ref()
+                    .is_some_and(|fields| fields.contains(&source.id))
+            {
+                return None;
+            }
+            stored.get(source.id, 1)?.clone()
+        } else {
+            if state.drafts.contains_key(&source.name)
+                || state.uncommitted.cells.contains_key(&source.id)
+            {
+                return None;
+            }
+            self.file(|f| f.field_value(occurrence, record, source.id, 1))?
+                .ok()?
+        };
+        let Value::Text(key) = value else {
             return None;
         };
         if key.as_str().is_empty() || key.as_str().contains(VALUE_SEPARATORS) {
@@ -2087,13 +2123,27 @@ impl WorkerHost<'_> {
     /// taking a first aggregate reading or running rules on the UI thread.
     pub(crate) fn preview_portal_lines(&self, update: &mut crate::scripting::WindowUpdate) {
         let state = &mut update.state;
-        self.preview_lines(state.layout, state.record, &mut state.uncommitted.related);
+        self.preview_lines(
+            state.layout,
+            state.record,
+            &mut state.uncommitted.related,
+            None,
+        );
     }
 
-    pub(crate) fn refresh_line_display(&self, draft: &mut RelatedDraft) -> bool {
-        let state = &self.s.file.window.state;
-        state.uncommitted.related.iter().any(|d| d.key == draft.key)
-            && self.preview_lines(state.layout, state.record, std::slice::from_mut(draft))
+    pub(crate) fn refresh_line_display(&mut self, preview: &mut LinePreview) -> bool {
+        // The first edit can come entirely from the keyboard. The
+        // script window need never have visited this layout or row.
+        let parent = &preview.parent;
+        if self.render_layout(parent.layout).is_none() {
+            return false;
+        }
+        self.preview_lines(
+            Some(parent.layout),
+            Some(parent.record),
+            std::slice::from_mut(&mut preview.draft),
+            Some(parent),
+        )
     }
 
     /// A newly saved input can affect a different calculation than the
@@ -2103,16 +2153,16 @@ impl WorkerHost<'_> {
         layout: Option<u32>,
         record: Option<i64>,
         drafts: &mut [RelatedDraft],
+        ui: Option<&LineParent>,
     ) -> bool {
         let file = &self.s.file;
-        if file.context.local.is_none()
+        if (ui.is_none() && file.context.local.is_none())
             || self.elevated
             || !drafts.iter().any(RelatedDraft::can_preview_line)
         {
             return false;
         }
-        let (Some(parent), Some(record), Some(layout), Some(schema)) = (
-            file.occurrence,
+        let (Some(record), Some(layout), Some(schema)) = (
             record.and_then(|id| u64::try_from(id).ok()),
             layout,
             self.schema(),
@@ -2123,6 +2173,14 @@ impl WorkerHost<'_> {
             return false;
         };
 
+        let Some(parent) = render
+            .layout
+            .def
+            .as_ref()
+            .and_then(|d| om_layout::occurrence_id(d.table_alias_key))
+        else {
+            return false;
+        };
         let mut fields = BTreeMap::<u64, BTreeSet<u64>>::new();
         for object in &render.layout.objects.objects {
             let Some(spec) = object.field_spec() else {
@@ -2147,7 +2205,7 @@ impl WorkerHost<'_> {
                 continue;
             };
             for &field in shown {
-                if let Some(text) = self.line_result(parent, record, draft, field) {
+                if let Some(text) = self.line_result(parent, record, draft, field, ui) {
                     draft.line_display.insert(field, text);
                 }
             }
@@ -2213,7 +2271,7 @@ impl WorkerHost<'_> {
             .iter()
             .enumerate()
             .find(|(_, d)| d.occurrence == related && d.record == Some(record) && !d.deleted)?;
-        self.line_result(parent, current, draft, field)
+        self.line_result(parent, current, draft, field, None)
             .map(|text| (index, text))
     }
 
@@ -2223,6 +2281,7 @@ impl WorkerHost<'_> {
         current: u64,
         draft: &RelatedDraft,
         field: u64,
+        ui: Option<&LineParent>,
     ) -> Option<String> {
         use om_data::calc::ValueType;
         use om_data::runtime::TriggerEvent;
@@ -2239,7 +2298,7 @@ impl WorkerHost<'_> {
         {
             return None;
         }
-        let key = self.related_key(parent, current, related)?;
+        let key = self.line_key(parent, current, related, ui)?;
         let access = schema.authenticated_account.set_access.as_ref()?;
         if !key.matches(draft) || access.hides_field_id(draft.table, field) {
             return None;
@@ -2250,7 +2309,8 @@ impl WorkerHost<'_> {
             return None;
         }
         let saving = (self.s.file.window.id(), TriggerEvent::ObjectSave.id());
-        let saving_row = self.s.firing.values().any(|f| *f == saving)
+        let saving_row = ui.is_none()
+            && self.s.firing.values().any(|f| *f == saving)
             && self.calculation_row(parent, current) == Some((related, Some(record)));
         let mut cells = draft.cells.clone();
         let mut typed = draft.typed.clone();
@@ -2301,7 +2361,7 @@ impl WorkerHost<'_> {
             return Some(text);
         }
         let write = om_data::ScriptWrite {
-            layout: state.layout?,
+            layout: ui.map(|p| p.layout).or(state.layout)?,
             table: Some(draft.table),
             record: Some(i64::try_from(record).ok()?),
             cells,
@@ -2309,7 +2369,8 @@ impl WorkerHost<'_> {
             privilege_set: self.privilege_set_name(),
             ..Default::default()
         };
-        let pending = self.pending_values(write, Vec::new(), state.uncommitted.session)?;
+        let session = ui.map_or(state.uncommitted.session, |p| p.session);
+        let pending = self.pending_values(write, Vec::new(), session)?;
         if pending.unknown.contains(&field) || pending.unavailable.contains(&field) {
             return None;
         }

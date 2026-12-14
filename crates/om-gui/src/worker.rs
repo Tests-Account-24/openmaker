@@ -32,6 +32,23 @@ use om_data::{
     RecordCapabilities, RecordPage, RenderLayout, SchemaChange, Script, ScriptCatalog,
 };
 
+/// The current parent can differ from the last script's window.
+/// Only the identities of changed parent fields matter for the join.
+#[derive(Debug, PartialEq)]
+pub(crate) struct LineParent {
+    pub layout: u32,
+    pub record: i64,
+    pub session: bool,
+    pub changed_names: std::collections::BTreeSet<String>,
+    pub changed_ids: std::collections::BTreeSet<u64>,
+}
+
+#[derive(Debug)]
+pub(crate) struct LinePreview {
+    pub parent: LineParent,
+    pub draft: crate::scripting::RelatedDraft,
+}
+
 /// A provider call the UI wants made.
 #[derive(Debug)]
 pub(crate) enum Request {
@@ -162,7 +179,7 @@ pub(crate) enum Request {
     CalcSchema,
     /// Refresh the portal line calculations after a field exit
     /// that ran no save script.
-    PreviewLine(Box<crate::scripting::RelatedDraft>),
+    PreviewLine(Box<LinePreview>),
     /// Data calculations found missing, stopped when `cancel` is (#987).
     CalcData {
         needs: Vec<CalcNeed>,
@@ -431,7 +448,7 @@ pub(crate) struct Listed {
 #[derive(Debug)]
 pub(crate) enum Reply {
     /// Only the display values are taken back, never the edits themselves.
-    LinePreview(Option<Box<crate::scripting::RelatedDraft>>),
+    LinePreview(Option<Box<LinePreview>>),
     RecordEditPrepared(
         u64,
         om_data::RecordEditRequest,

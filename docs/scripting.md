@@ -1539,17 +1539,17 @@ the preview. A later update can show it again under the account's
 own rights.
 
 [Tab without a save trigger](https://github.com/OpenMaker-Dev/openmaker/issues/1591)
-refreshes the displayed amounts on that saved line, including
-calculations first affected by typing. For example, if the script
-sets only unit price and the user types a quantity, Tab refreshes
-both cost and price.
+refreshes the displayed amounts on a saved line
+[even without a script assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1604).
+For example, typing a quantity leaves cost and price unchanged
+until Tab. Both then reflect the new quantity, whether the unit
+price was stored or set by a script. The preview requires a
+readable, unchanged parent match key.
 The previous amount can show briefly while the worker recalculates
 it. Revert restores the stored amounts. Leaving by click, typing
 back to the stored or assigned value after an earlier field save
 and editing during a pause are inferred. Switching the script's
 window can delay the refresh until another script update or commit.
-[Without a script assignment on the line](https://github.com/OpenMaker-Dev/openmaker/issues/1604),
-Tab can still leave the stored amounts on screen.
 
 [Typing in a portal](https://github.com/OpenMaker-Dev/openmaker/issues/1559)
 opens the saved parent for script calculations even without a
