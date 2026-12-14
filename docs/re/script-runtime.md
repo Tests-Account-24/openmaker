@@ -2695,6 +2695,30 @@ The stored quantity was 3, price 41.25 and amount 123.75. After
 commit Count gave 2, Sum 156.75, Average 78.375, Min 33 and Max
 123.75. The earlier records were unchanged.
 
+[O] Two local copies in FileMaker Pro 26.1.1 on macOS showed
+[the new portal line](https://github.com/OpenMaker-Dev/openmaker/issues/1631)
+after a script entered quantity with Select on. With the price set
+to 41.25 first, the editor selected 1. Cost and amount showed 0.00
+and 41.25. They stayed there while typing 3. Tab to the next row
+changed the amount to 123.75. Without the assignment, the editor,
+cost and amount started blank. The amounts remained blank while
+typing 3 and both showed 0.00 after Tab.
+
+[O] In a third copy the script entered unit price on the blank
+line instead. While typing 3, quantity, cost and amount were blank.
+Tab to the next column showed quantity 1, cost 0.00 and amount
+3.00. In all three copies Revert removed the new line and left
+the stored records unchanged.
+
+[O] Without the price assignment, the first [totals on Tab](https://github.com/OpenMaker-Dev/openmaker/issues/1637)
+inside OnObjectSave included the zero amount. Count gave 2,
+Average 16.5 and Min 0, also in a script after Tab. List gave
+33 followed by 0. In the earlier trial that read totals during
+entry before Go to Field, Count stayed 1.
+
+[U] Whether the time of the first read or the way the user leaves
+the field explains the different totals.
+
 [I] A line begun by assigning the price contributes its calculated
 amount alongside saved lines. Each numeric function keeps its first
 reading, with Average sharing Sum and Count. A line begun by typing

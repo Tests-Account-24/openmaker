@@ -84,7 +84,7 @@ pub(crate) struct RelatedDraft {
     /// Editor baselines on a saved line. On a new line, the inputs
     /// visible to calculations at assignment. Commit takes `cells`.
     pub assigned_inputs: Cells,
-    /// Stored Number results for display in the portal. These never
+    /// Number defaults and results for display in the portal. These never
     /// enter the cells a commit writes or a script uses for a total.
     pub line_display: BTreeMap<u64, String>,
     /// For a record to create: the id the window's record session holds
@@ -176,9 +176,16 @@ impl DraftKey {
 
 impl RelatedDraft {
     pub fn can_preview_line(&self) -> bool {
-        self.record.is_some()
-            && !self.deleted
-            && (!self.assigned_inputs.is_empty() || !self.typed.is_empty())
+        if self.deleted {
+            return false;
+        }
+        if self.record.is_some() {
+            return !self.assigned_inputs.is_empty() || !self.typed.is_empty();
+        }
+        // Commit preparation and first-match creation have their own previews.
+        self.prepared.is_none()
+            && self.first_related_key.is_none()
+            && (self.initial_number.is_some() || (self.begun.is_some() && !self.typed.is_empty()))
     }
 
     /// The record's cells as its commit would begin them: its own over

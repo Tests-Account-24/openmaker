@@ -2980,12 +2980,18 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     common::wait_for_label(&mut app, "Script paused");
     common::wait_until(&mut app, "the defaulted units editor", |app| {
         app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
-            .any(|n| n.is_focused())
+            .any(|n| n.is_focused() && n.accesskit_node().value().as_deref() == Some("1"))
     });
+    // The default supplies the amount until the new input is saved.
+    assert!(app.query_by_label("7").is_some());
     type_value(&mut app, "4");
+    assert!(app.query_by_label("7").is_some());
     common::click(&mut app, "Continue");
     for expected in ["typing 4|7|51", "left 28|51|3|17|28|20/24/28"] {
         common::wait_for_label(&mut app, expected);
+        if expected.starts_with("left ") {
+            assert!(app.query_by_label("28").is_some());
+        }
         common::click(&mut app, "OK");
     }
     common::wait_until(&mut app, "the reverted line", |app| {
@@ -3002,13 +3008,21 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
                 .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
                 .any(|n| n.is_focused())
     });
+    let default_units = |app: &Harness<'_, OpenMakerApp>| {
+        app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+            .filter(|n| n.accesskit_node().value().as_deref() == Some("1"))
+            .count()
+    };
+    let before = default_units(&app);
     type_value(&mut app, "8");
+    assert_eq!(default_units(&app), before);
     app.key_press(egui::Key::Tab);
     common::wait_for_label(&mut app, "0|2|26|20/6/8|8|8|20/24/8|44|20");
     common::click(&mut app, "OK");
     common::wait_until(&mut app, "the field save", |app| {
         !app.state().script_running()
     });
+    assert_eq!(default_units(&app), before + 1);
     common::revert_record(&mut app);
 
     // The first Go to Field is refused. The same move without another

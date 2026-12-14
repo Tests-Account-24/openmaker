@@ -236,7 +236,7 @@ pub(crate) struct DocumentState {
     /// Editor baselines underneath typing in later repetitions of the
     /// current record and in Text and Number fields assigned on saved lines.
     pub scripted: RelatedDrafts,
-    /// Calculation text by portal occurrence, saved record and field.
+    /// Display text by portal occurrence, saved or begun record and field.
     pub line_display: BTreeMap<(u64, u64, u64), String>,
     pub begun_rows: BegunRows,
     /// The field of the current record that has the focus, as of the last
@@ -4501,7 +4501,14 @@ fn paint_new_row(
     // starts from it.
     let mut target = target;
     if let (true, Some(spec), Some(parent_id)) = (begun, object.field_spec(), parent_id) {
-        if let Some(stored) =
+        // A default is the editor's starting text, not a user edit.
+        // Never put it in the draft just because the row was painted.
+        if let Some(text) = state
+            .line_display
+            .get(&(occurrence, portal_row.record, target.cell))
+        {
+            target.stored.clone_from(text);
+        } else if let Some(stored) =
             calc.field_value_in_portal(object.id, spec, parent_id, Some(portal_row))
         {
             target.stored = calc.display(&stored);
