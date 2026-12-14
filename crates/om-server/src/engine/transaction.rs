@@ -696,6 +696,14 @@ impl<'a> Transaction<'a> {
         self.written.add(path);
     }
 
+    /// The paths the transaction's writes changed, each standing for itself
+    /// and everything beneath it ([`Changed`]): where the shadow compares
+    /// its twin's tree (`super::shadow`).
+    #[cfg(debug_assertions)]
+    pub(super) fn written_paths(&self) -> Vec<Vec<Vec<u8>>> {
+        self.written.kept.iter().cloned().collect()
+    }
+
     /// How many paths the transaction keeps for [`View::changed_since`] (a
     /// test's, `checking::tests`).
     #[cfg(all(test, debug_assertions))]

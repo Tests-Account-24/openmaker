@@ -13,12 +13,14 @@
 //! After each operation the net edits of the twin's draft
 //! (`Draft::edits`) are applied to it in one unit, the entry the store
 //! engine's log will hold, or nothing when the file engine took the change
-//! back. It is made again from the file engine's tree when that tree may
-//! have changed outside a shadowed operation (the file engine's version is
-//! not the one after the twin's last operation: a write the engine made
-//! outside an operation, an operation left by a panic), when a save that
-//! failed took out an index (`Store::drop_unwritable_indexes`), and after
-//! a counted difference.
+//! back. It is made again from the file engine's tree when that tree
+//! changed outside a shadowed operation (the file engine counts its tree's
+//! changes in a debug build, `Store::tree_changes`: a write the engine made
+//! outside an operation, a serial value issued, an operation left by a
+//! panic), when a save that failed took out an index
+//! (`Store::drop_unwritable_indexes`), and after a counted difference.
+//! Each operation starts from the file engine's state beside the tree, as
+//! it is then: after the last operation it was the twin's, compared.
 //!
 //! **Compared**, for each operation: its outcome (the reply, the notices,
 //! the read-only hold); what the transaction keeps beside its writes (a
@@ -29,9 +31,12 @@
 //! the draws, the same in number, kind and order; and, once the file
 //! engine stored the change or took it back, the tree node for node and
 //! kind for kind (the twin's net edits applied in one unit, or the twin as
-//! it was), the derived state (catalog, accounts, locale), the
-//! verified-index marks, the kept counts and the bases of stored
-//! calculations.
+//! it was) at and beneath every path either backing changed (the paths the
+//! file engine's writes changed, `Transaction`'s `Changed`, and those of
+//! the twin's net edits), the two trees being equal elsewhere since the
+//! twin was made, compared whole, and the derived state (catalog, accounts,
+//! locale), the verified-index marks, the kept counts and the bases of
+//! stored calculations.
 //!
 //! **Not run on the twin**, counted by operation and why: an account edit
 //! that carries passwords (they are never copied, `super::Password`); a
@@ -137,8 +142,9 @@ struct Twin {
     root: Root,
     /// The last entry applied to it.
     entry: u64,
-    /// The file engine's version after the twin's last operation.
-    version: u64,
+    /// How many times the file engine's tree had changed after the twin's
+    /// last operation (`Store::tree_changes`).
+    tree_changes: u64,
     state: State,
     /// How many indexes failed saves had taken out of the file engine's
     /// tree then (`Store::dropped_indexes`).
@@ -180,7 +186,7 @@ impl Twin {
             name,
             root,
             entry,
-            version: store.version(),
+            tree_changes: store.tree_changes(),
             state: State {
                 derived: store.derived().clone(),
                 bases: store.bases().clone(),
@@ -216,6 +222,48 @@ impl Twin {
                     .map(|path| format!("the tree differs, first at {path:02x?}"))
             }
         }
+    }
+
+    /// Where the twin's tree first differs from `store`'s at or beneath one
+    /// of `paths`, node for node and kind for kind: the subtrees an
+    /// operation changed on either backing, everything else of the two
+    /// trees being as it was on both.
+    fn subtrees_differ(&self, store: &Store, mut paths: Vec<Vec<Vec<u8>>>) -> Option<String> {
+        paths.sort();
+        paths.dedup();
+        let mut tops: Vec<Vec<Vec<u8>>> = Vec::new();
+        for path in paths {
+            if !tops.last().is_some_and(|top| path.starts_with(top)) {
+                tops.push(path);
+            }
+        }
+        if tops.first().is_some_and(Vec::is_empty) {
+            return self.tree_differs(store);
+        }
+        let view = match PagedView::open(&*self.pages, self.root) {
+            Ok(view) => view,
+            Err(error) => return Some(format!("the twin's tree could not be read: {error}")),
+        };
+        for path in tops {
+            let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+            let ours = match view.subtree(&segments, NO_LIMIT) {
+                Ok(ours) => ours.map(Cow::into_owned),
+                Err(error) => {
+                    return Some(format!("the twin's {path:02x?} could not be read: {error}"))
+                }
+            };
+            let theirs = store.tree().at(&segments);
+            let differs = match (&ours, theirs) {
+                (None, None) => None,
+                (Some(ours), Some(theirs)) => super::checking::first_difference(ours, theirs)
+                    .map(|below| [path.clone(), below].concat()),
+                _ => Some(path.clone()),
+            };
+            if let Some(at) = differs {
+                return Some(format!("the tree differs, first at {at:02x?}"));
+            }
+        }
+        None
     }
 
     /// What of the state beside the tree differs from `store`'s.
@@ -313,11 +361,20 @@ impl Shadow {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&key);
         let twin = match kept {
-            Some(twin) if twin.version + 1 == store.version() => twin,
+            Some(mut twin) if twin.tree_changes == store.tree_changes() => {
+                // The state beside the tree as the file engine has it now:
+                // it was the twin's after the last operation, compared, and
+                // anything outside the operations that changed it since
+                // (the accounts followed, a test's switch) is not the
+                // operation's.
+                twin.state.derived = store.derived().clone();
+                twin.state.bases = store.bases().clone();
+                twin
+            }
             kept => {
                 let why = match kept {
                     None => "the first operation of a load",
-                    Some(_) => "the tree may have changed outside a shadowed operation",
+                    Some(_) => "the tree changed outside a shadowed operation",
                 };
                 match Twin::of(store) {
                     Ok(twin) => {
@@ -372,6 +429,8 @@ pub(crate) struct FileRun {
     outcome: Outcome,
     beside: Beside,
     locks: LocksState,
+    /// The paths its writes changed.
+    written: Vec<Vec<Vec<u8>>>,
 }
 
 /// What a transaction keeps beside its writes, and what its backing says
@@ -413,6 +472,7 @@ impl FileRun {
             outcome: outcome.clone(),
             beside: Beside::of(tx),
             locks: locks.state(),
+            written: tx.written_paths(),
         }
     }
 }
@@ -544,6 +604,7 @@ impl Shadowed {
                     backing: None,
                     differences,
                     stated: None,
+                    written: theirs.written.clone(),
                 };
             }
         };
@@ -584,6 +645,7 @@ impl Shadowed {
                     backing: None,
                     differences,
                     stated: None,
+                    written: theirs.written.clone(),
                 };
             }
         };
@@ -602,6 +664,7 @@ impl Shadowed {
                 backing: None,
                 differences,
                 stated: Some("a write past what the store holds"),
+                written: theirs.written.clone(),
             };
         }
         backing.follow_accounts();
@@ -640,6 +703,7 @@ impl Shadowed {
             backing: Some(backing),
             differences,
             stated: None,
+            written: theirs.written.clone(),
         }
     }
 }
@@ -656,6 +720,8 @@ pub(crate) struct TwinRun {
     differences: Vec<String>,
     /// A counted difference, after which the twin is made again.
     stated: Option<&'static str>,
+    /// The paths the file engine's writes changed.
+    written: Vec<Vec<Vec<u8>>>,
 }
 
 impl TwinRun {
@@ -672,6 +738,7 @@ impl TwinRun {
             backing,
             mut differences,
             stated,
+            mut written,
         } = self;
         if let Some(what) = stated {
             shadow.count(
@@ -705,6 +772,10 @@ impl TwinRun {
                             "net edits past one entry's bounds",
                         );
                     }
+                    written.extend(net.edits.iter().map(|edit| match edit {
+                        om_store::tree::Edit::Put { path, .. }
+                        | om_store::tree::Edit::Delete { path } => path.clone(),
+                    }));
                     if !net.edits.is_empty() {
                         match apply_unit(
                             &*twin.pages,
@@ -733,11 +804,11 @@ impl TwinRun {
             twin.state.accounts_at = twin.state.generation;
         }
         drop(backing);
-        twin.version = store.version();
+        twin.tree_changes = store.tree_changes();
         let dropped = store.dropped_indexes().len();
         let remade = dropped != twin.dropped;
         if !remade {
-            if let Some(difference) = twin.tree_differs(store) {
+            if let Some(difference) = twin.subtrees_differ(store, written) {
                 differences.push(difference);
             }
             if let Some(difference) = twin.state_differs(store) {

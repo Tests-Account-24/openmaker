@@ -170,6 +170,12 @@ pub struct Store {
     /// (`engine::checking`). Only in debug builds.
     #[cfg(debug_assertions)]
     dropped_indexes: Vec<(Vec<u8>, Vec<u8>)>,
+    /// How many times the tree was changed (a write, a roll-back, a save
+    /// that took out an index, a serial value issued): the shadow's twin
+    /// is made again only when the tree changed outside its operations
+    /// (`engine::shadow`). Only in debug builds.
+    #[cfg(debug_assertions)]
+    tree_changes: u64,
     /// Why the file takes no more changes: a save renamed its new copy over
     /// the file and could not flush the folder, so whether the file on disk
     /// keeps the change is unknown ([`SaveError::Unknown`]). Every later
@@ -1026,6 +1032,8 @@ impl Store {
             save_fault: None,
             #[cfg(debug_assertions)]
             dropped_indexes: Vec::new(),
+            #[cfg(debug_assertions)]
+            tree_changes: 0,
             unknown: None,
             generation: 0,
             accounts_at: 0,
@@ -1061,6 +1069,8 @@ impl Store {
             save_fault: None,
             #[cfg(debug_assertions)]
             dropped_indexes: Vec::new(),
+            #[cfg(debug_assertions)]
+            tree_changes: 0,
             unknown: None,
             generation: 0,
             accounts_at: 0,
@@ -1629,6 +1639,7 @@ impl Store {
                 node.path.truncate(3);
                 let segments: Vec<&[u8]> = node.path.iter().map(Vec::as_slice).collect();
                 if self.root.remove(&segments).is_some() {
+                    self.changed_tree();
                     removed = true;
                     self.forget_verified(None, &node.path);
                     #[cfg(debug_assertions)]
@@ -1711,6 +1722,9 @@ impl Store {
     /// `put_record`, which makes a record a list and refuses one that
     /// holds a value), which could refuse it or put back something else.
     pub(crate) fn roll_back(&mut self, journal: Journal) {
+        if !journal.undo.is_empty() {
+            self.changed_tree();
+        }
         // The record lists, the index entries a record moved between and
         // the counts are nodes the journal kept before the record's own
         // undo, so they are put back after it, as they were.
@@ -1762,6 +1776,21 @@ impl Store {
     #[cfg(debug_assertions)]
     pub(crate) fn tree(&self) -> &OwnedNode {
         &self.root
+    }
+
+    /// How many times the tree was changed, for the shadow
+    /// (`engine::shadow`).
+    #[cfg(debug_assertions)]
+    pub(crate) fn tree_changes(&self) -> u64 {
+        self.tree_changes
+    }
+
+    /// The tree was changed: counted in a debug build, for the shadow.
+    fn changed_tree(&mut self) {
+        #[cfg(debug_assertions)]
+        {
+            self.tree_changes += 1;
+        }
     }
 
     /// The store's version, which views of it read at.
@@ -1878,6 +1907,7 @@ impl Store {
                     &path,
                     OwnedNode::leaf(Vec::new(), om_scsu::encode_scsu(&next)),
                 );
+                self.changed_tree();
                 self.dirty = true;
             }
         }
@@ -2043,12 +2073,14 @@ impl Store {
                     from = depth;
                 }
                 journal.replace(&mut self.root, path.to_vec(), placed);
+                self.changed_tree();
             }
             None => {
                 if self.root.at(&segments).is_none() {
                     return Ok(None);
                 }
                 journal.take(&mut self.root, path.to_vec());
+                self.changed_tree();
             }
         }
         self.dirty = true;
@@ -2379,6 +2411,8 @@ impl Store {
             save_fault: None,
             #[cfg(debug_assertions)]
             dropped_indexes: Vec::new(),
+            #[cfg(debug_assertions)]
+            tree_changes: 0,
             unknown: None,
             generation: 0,
             accounts_at: 0,
@@ -2706,6 +2740,8 @@ pub(crate) mod tests {
             save_fault: None,
             #[cfg(debug_assertions)]
             dropped_indexes: Vec::new(),
+            #[cfg(debug_assertions)]
+            tree_changes: 0,
             unknown: None,
             generation: 0,
             accounts_at: 0,
