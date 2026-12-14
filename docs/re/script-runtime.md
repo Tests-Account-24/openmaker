@@ -2854,6 +2854,28 @@ left the totals unchanged. The closed file had one more linked
 line at quantity 1, price 3 and amount 3. Both copies kept the
 earlier records unchanged.
 
+[O] With the field triggers removed, the same background click
+also left the [active portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1519)
+and open state at 0. On three further copies without field triggers
+a script left the price field on row 1 active. The user clicked
+the blank second row, typed price 3 and clicked the background.
+One copy had no OnRecordCommit trigger. In the other two,
+OnRecordCommit read row 0 and open state 2. The next script
+read row 0 in all three copies. The related key matched the parent
+and direct references gave the first line's price and amount, both
+33. With no trigger or an approving trigger, the open state was 0
+and the new line was stored. When OnRecordCommit returned 0,
+the open state stayed 2 and Revert removed the new line.
+
+[O] On a fourth copy without field or record triggers, the user
+made the same edit and ran a script that issued Commit Records
+instead of clicking the background. It read row 0, open state 0,
+a matching key and price and amount 33. All four copies kept the
+78 earlier records unchanged.
+
+[U] The active row in OnRecordCommit on a keyboard save, on a
+save of an existing line and when the trigger selects another row.
+
 [I] Alongside a saved match, a line begun by typing contributes its
 inputs from field save. A line begun by assigning price contributes
 its inputs immediately. Each total can keep its first reading until

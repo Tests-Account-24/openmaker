@@ -2661,6 +2661,13 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::script(11, "Enter new units", read_line),
         fixture::script(12, "Retry refused move", retry),
         fixture::script(13, "Enter new price", new_price),
+        fixture::script(
+            14,
+            "Read committed row",
+            vec![reading(
+                r#""row " & Get ( ActivePortalRowNumber ) & "|" & Notes::Amount"#,
+            )],
+        ),
     ]);
     fixture::add_field(
         &mut root,
@@ -3134,6 +3141,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     common::wait_until(&mut app, "the new line commit", |app| {
         !app.state().script_running() && !common::unsaved(app)
     });
+    // The next script reads the first match again (script-runtime.md 13.24).
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Read committed row");
+    common::wait_for_label(&mut app, "row 0|20");
+    common::click(&mut app, "OK");
     let rows = om_hbam::HbamFile::open(folder.file())
         .unwrap()
         .records(NOTES)
