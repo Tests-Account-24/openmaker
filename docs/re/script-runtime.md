@@ -2427,6 +2427,35 @@ the [two-input trial](#a-stored-calculation-on-a-saved-portal-row),
 [other keys and creation settings](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
 changed keys, sorted relationships, transactions, hosted and mobile use.
 
+#### Typing over a Text assignment on a saved portal row
+
+[O] FileMaker Pro 26.1.1 on macOS, local file, one saved line.
+The relationship allowed creation and used one unsorted Text
+equality. The Text field's option word `0x20000400` included lookup
+(`0x400`) and no auto-enter calculation. It had no validation.
+The trial did not change the lookup key.
+A script set a Text field to "1" and committed, then selected the
+same line, used Set Field to assign "2" and entered the field with
+Go to Field and Select on. The field read "2" before and after
+entry and the editor showed "2". RecordOpenState was 0.
+After [typing the stored "1" over the assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1586),
+a second script read "1" directly during entry and again after
+Go to Field moved to another column on the same line.
+RecordOpenState was 2 at both points. Commit Records
+returned it to 0. The closed file held "1".
+On a second copy, Set Field By Name instead of Set Field for the
+assignment of "2" gave the same readings and stored text.
+On a third copy with Set Field, typing "3" gave "3" during entry
+and in the other column. Revert Record restored "1" and cleared
+RecordOpenState. The closed file still held "1".
+
+[I] An edit is relative to the assignment, even when the user
+returns the field to its stored text.
+
+[U] Typing back to the assignment, empty text, repeating fields,
+validation, retriggering the lookup, other auto-entry rules,
+other relationships, hosted files and mobile.
+
 #### A stored calculation on a saved portal row
 
 [O] FileMaker Pro 26.1.1 on macOS, one saved line of quantity 1 at
@@ -2506,10 +2535,21 @@ during entry and 123.75 in OnObjectSave for the direct calculation.
 The four totals kept 165 until commit, then gave 123.75.
 
 [O] On a fourth copy with no initial 5 or early Sum, the original
-field save script copied Sum to the parent. After the same assignments
+field save script copied Sum to the parent and ran Commit Records.
+After the same assignments
 to 2 and 41.25 and typing 3 over 2, the direct calculation read 82.5
 during entry. Both the line and the parent stored 123.75, with 17
 paid and 106.75 due.
+
+[O] On a fresh copy with the same field save script and no early
+Sum, Set Field By Name for both assignments also left 2 in the
+quantity editor. After typing 3, a script read the calculation
+directly during entry (82.5) and in the next column (123.75).
+By then the field save script had committed. The quantity read 3
+and RecordOpenState was 0 both there and after the calling script's
+Commit Records. ActivePortalRowNumber was 1 and then 0.
+The closed file held the same line amount, parent total, paid
+amount and balance due.
 
 [O] On another local copy in FileMaker Pro 26.1.1 on macOS, the
 [portal display](https://github.com/OpenMaker-Dev/openmaker/issues/1585)

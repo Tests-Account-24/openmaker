@@ -2140,9 +2140,9 @@ impl OpenMakerApp {
         baselines.clear();
         baselines.extend(scripted);
         for draft in &open.related {
-            if !draft.deleted && !draft.assigned_numbers.is_empty() {
+            if !draft.deleted && !draft.assigned_inputs.is_empty() {
                 if let Some(record) = draft.record {
-                    baselines.push((draft.table, record, draft.assigned_numbers.clone()));
+                    baselines.push((draft.table, record, draft.assigned_inputs.clone()));
                     for (&field, text) in &draft.line_display {
                         self.w
                             .document
