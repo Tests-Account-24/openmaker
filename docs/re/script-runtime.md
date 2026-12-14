@@ -2406,6 +2406,52 @@ trigger reads during typing, other aggregates, unindexed fields,
 multiple edits in one commit, [other keys and creation settings](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
 changed keys, sorted relationships, transactions, hosted and mobile use.
 
+#### A stored calculation on a saved portal row
+
+[O] FileMaker Pro 26.1.1 on macOS, one saved line of quantity 1 at
+unit price 33. Its [stored Number calculation](https://github.com/OpenMaker-Dev/openmaker/issues/1577)
+multiplied quantity by price. On separate local copies, Insert Calculated
+Result with Select on changed quantity to 2 or price to 41.25. A direct
+read of the input gave the new value immediately. For the calculated
+field, each cell below gives the direct read, List and Sum in that order.
+
+| When read | Quantity to 2 | Price to 41.25 |
+|---|---|---|
+| Still in the input field | 33 / 33 / 33 | 33 / 33 / 33 |
+| In OnObjectSave | 66 / 66 / 33 | 41.25 / 41.25 / 33 |
+| In another column | 66 / 66 / 33 | 41.25 / 41.25 / 33 |
+| After Commit Records | 66 / 66 / 66 | 41.25 / 41.25 / 41.25 |
+
+[O] Six more price inserts on fresh copies varied what the script
+read before leaving the input. In OnObjectSave and the next column,
+the direct reference, List, Last and GetNthRecord at 1 gave 41.25.
+Count was 1 throughout. All four totals below gave 41.25 after commit.
+
+| Early read of the calculation | Sum | Average | Min | Max |
+|---|---|---|---|---|
+| None | 41.25 | 41.25 | 41.25 | 41.25 |
+| Direct reference alone | 41.25 | 41.25 | 41.25 | 41.25 |
+| List alone | 41.25 | 41.25 | 41.25 | 41.25 |
+| Sum alone | 33 | 33 | 41.25 | 41.25 |
+| Min alone | 41.25 | 41.25 | 33 | 41.25 |
+| All four, Count and the four other reads | 33 | 33 | 33 | 33 |
+
+[O] On four more copies the save script copied Sum to the parent.
+With an early Sum, the files held 66 and 41.25 on the respective
+lines after commit but 33 on both parents. Without that read the
+parents held 66 and 41.25. In a separate trial Set Field changed
+the price to 41.25. The calculation and all four totals gave 41.25
+immediately. Moving to another column did not run OnObjectSave.
+
+[I] An entered input changes the stored calculation for readers
+at field save. A numeric aggregate can retain its earlier reading
+until commit. The Sum and Average readings fit the shared Sum
+described under [first amounts](#replacing-the-first-amount-before-commit).
+
+[U] An empty result, Count across a change from empty, Average
+alone first, typing, other formulas and types, several lines or
+edits, a refused field save, hosted files and mobile.
+
 #### A related item beyond the portal row
 
 [O] FileMaker Pro 26.1.1, two local copies

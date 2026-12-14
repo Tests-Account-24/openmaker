@@ -2349,15 +2349,21 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     use fixture::{NOTES, NOTES_OCCURRENCE, OCCURRENCE};
     use om_scripts::{flag, Calculation, ScriptStep};
 
+    const EXTENDED: u64 = 5;
     const AMOUNT: u64 = 3;
     let mut names = fixture::calculated_names();
+    names.add_field(NOTES, EXTENDED, "Extended");
     names.add_field(NOTES, AMOUNT, "Amount");
     let mut context = om_formula::Context::new(&names);
     context.occurrence = Some(OCCURRENCE);
     let total = om_formula::compile(
         r#"Get ( LastError ) & "|" & Count ( Notes::Amount ) & "|"
            & Sum ( Notes::Amount ) & "|"
-           & Substitute ( List ( Notes::Amount ) ; Char ( 13 ) ; "/" ) & "|" & Notes::Amount"#,
+           & Substitute ( List ( Notes::Amount ) ; Char ( 13 ) ; "/" ) & "|" & Notes::Amount
+           & If ( Count ( Notes::Amount ) = 2 ; "|" & Notes::Extended & "|"
+             & Substitute ( List ( Notes::Extended ) ; Char ( 13 ) ; "/" )
+             & "|" & Sum ( Notes::Extended )
+             & If ( Get ( ScriptName ) = "Report on save" ; "|" & Min ( Notes::Extended ) ; "" ) ; "" )"#,
         &context,
     )
     .unwrap();
@@ -2466,6 +2472,25 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::script(2, "Report on save", vec![report]),
         fixture::script(3, "Edit saved amount", edit_saved),
     ]);
+    fixture::add_field(
+        &mut root,
+        NOTES,
+        EXTENDED,
+        "Extended",
+        2,
+        2,
+        0,
+        0x8000_0000,
+        0,
+    );
+    fixture::add_formula(
+        &mut root,
+        &names,
+        (NOTES, NOTES_OCCURRENCE),
+        EXTENDED,
+        5,
+        "Amount * 2",
+    );
     fixture::add_field(&mut root, NOTES, AMOUNT, "Amount", 1, 2, 0, 0x8000_0000, 0);
     // Scrolling makes the creation row available after each new note.
     use om_layout::encode::{bytes, double, rect, uint, PORTAL};
@@ -2592,10 +2617,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Edit saved amount");
     // Dismissing the script's dialog must leave the editor entered.
-    // The user save then reports the same amounts from OnObjectSave.
-    common::wait_for_label(&mut app, "0|2|27|20/9|9");
+    // Extended changes from 14 to 18 in OnObjectSave. Sum stays at 54,
+    // but Min, first read in the trigger, sees 18.
+    common::wait_for_label(&mut app, "0|2|27|20/9|9|14|40/14|54");
     common::click(&mut app, "OK");
-    save(&mut app, "0|2|27|20/9|9", "9");
+    save(&mut app, "0|2|27|20/9|9|18|40/18|54|18", "9");
 }
 
 fn local_first_related(probe: RelatedProbe) {

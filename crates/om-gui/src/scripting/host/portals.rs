@@ -1914,6 +1914,21 @@ impl WorkerHost<'_> {
         list: bool,
     ) -> Option<AggregateKey> {
         use om_data::calc::ValueType;
+        let result = self.schema()?.field(related, field)?;
+        if result.class != FieldClass::Data
+            || !(result.value_type == ValueType::Number
+                || list && result.value_type == ValueType::Text)
+            || result.global
+            || result.repetitions != 1
+            || result.auto_enter.is_some()
+        {
+            return None;
+        }
+        self.related_key(occurrence, record, related)
+    }
+
+    fn related_key(&self, occurrence: u64, record: u64, related: u64) -> Option<AggregateKey> {
+        use om_data::calc::ValueType;
         use om_data::runtime::Mode;
 
         let file = &self.s.file;
@@ -1931,17 +1946,10 @@ impl WorkerHost<'_> {
         let schema = self.schema()?;
         let parent = schema.table_of(occurrence)?.id;
         let child = schema.table_of(related)?.id;
-        let result = schema.field(related, field)?;
         if parent == child
             || schema.table_file(parent).unwrap_or(0) != 0
             || schema.table_file(child).unwrap_or(0) != 0
             || self.limits_viewing(child)
-            || result.class != FieldClass::Data
-            || !(result.value_type == ValueType::Number
-                || list && result.value_type == ValueType::Text)
-            || result.global
-            || result.repetitions != 1
-            || result.auto_enter.is_some()
         {
             return None;
         }
@@ -1980,6 +1988,105 @@ impl WorkerHost<'_> {
             field: target.id,
             value: key,
         })
+    }
+
+    /// A stored Number computed from inputs on a saved line. While an
+    /// input is still being entered, the line gives its previous result.
+    /// OnObjectSave is the first reader to see the record preview
+    /// (script-runtime.md 13.24). Set Field needs no field save.
+    pub(super) fn line_calculation(
+        &self,
+        context: &Context,
+        related: u64,
+        record: u64,
+        field: u64,
+    ) -> Option<(usize, String)> {
+        use om_data::calc::ValueType;
+        use om_data::runtime::TriggerEvent;
+
+        let state = &self.s.file.window.state;
+        let (index, draft) = state
+            .uncommitted
+            .related
+            .iter()
+            .enumerate()
+            .find(|(_, d)| d.occurrence == related && d.record == Some(record) && !d.deleted)?;
+        let schema = self.schema()?;
+        let result = schema.field(related, field)?;
+        if result.class != FieldClass::Calculation
+            || !result.stored
+            || result.value_type != ValueType::Number
+            || result.repetitions != 1
+        {
+            return None;
+        }
+        let (parent, current) = context.occurrence.zip(context.record)?;
+        let key = self.related_key(parent, current, related)?;
+        let access = schema.authenticated_account.set_access.as_ref()?;
+        if !key.matches(draft) || access.hides_field_id(draft.table, field) {
+            return None;
+        }
+        let formula = result.formula.as_ref()?;
+        let origin = formula.occurrence()?;
+        if schema.table_of(origin)?.id != draft.table {
+            return None;
+        }
+        let mut changed = false;
+        let mut entering = false;
+        for reference in formula.polish.field_references() {
+            let input = schema.field(origin, reference.field.id()?)?;
+            if reference.occurrence.id()? != origin
+                || reference.repetition != 1
+                || input.class != FieldClass::Data
+                || input.global
+                || input.repetitions != 1
+                || input.value_type != ValueType::Number
+                || access.hides_field_id(draft.table, input.id)
+            {
+                return None;
+            }
+            if let Some(value) = draft.cells.get(&input.id) {
+                changed = true;
+                entering |=
+                    draft.typed.contains(&input.id) && draft.saved.get(&input.id) != Some(value);
+            }
+        }
+        if !changed {
+            return None;
+        }
+        if entering {
+            let saving = (self.s.file.window.id(), TriggerEvent::ObjectSave.id());
+            if !self.s.firing.values().any(|f| *f == saving)
+                || self.calculation_row(parent, current) != Some((related, Some(record)))
+            {
+                let stored = self.stored_values(draft.table, record)?;
+                let text = stored
+                    .get(field, 1)
+                    .map(|value| self.text(value))
+                    .unwrap_or_default();
+                return Some((index, text));
+            }
+        }
+        let write = om_data::ScriptWrite {
+            layout: state.layout?,
+            table: Some(draft.table),
+            record: Some(i64::try_from(record).ok()?),
+            cells: draft.cells.clone(),
+            typed: draft.typed.clone(),
+            privilege_set: self.privilege_set_name(),
+            ..Default::default()
+        };
+        let pending = self.pending_values(write, Vec::new(), state.uncommitted.session)?;
+        if pending.unknown.contains(&field) || pending.unavailable.contains(&field) {
+            return None;
+        }
+        let text = pending
+            .values
+            .get(&field)
+            .cloned()
+            .flatten()
+            .unwrap_or_default();
+        Some((index, text))
     }
 
     /// Pending first match for the window's current record. The current
