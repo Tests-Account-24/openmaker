@@ -81,6 +81,9 @@ pub(crate) struct RelatedDraft {
     /// A saved line's Set Field values underneath keyboard edits. The
     /// editor compares against these, while the commit takes `cells`.
     pub assigned_numbers: Cells,
+    /// Stored Number results for display in the portal. These never
+    /// enter the cells a commit writes or a script uses for a total.
+    pub line_display: BTreeMap<u64, String>,
     /// For a record to create: the id the window's record session holds
     /// it under after a commit that wrote it was refused before any record
     /// data (`DataProvider::related_record_reserved`, #1095). The next

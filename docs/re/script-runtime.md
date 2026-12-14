@@ -2509,6 +2509,22 @@ to 2 and 41.25 and typing 3 over 2, the direct calculation read 82.5
 during entry. Both the line and the parent stored 123.75, with 17
 paid and 106.75 due.
 
+[O] On another local copy in FileMaker Pro 26.1.1 on macOS, the
+[portal display](https://github.com/OpenMaker-Dev/openmaker/issues/1585)
+showed unit cost 23, unit price 41.25, cost 46 and price 82.50
+with quantity 2 selected after the same assignments. While typing
+3 over 2, cost and price still showed 46 and 82.50. After commit
+they showed 69 and 123.75. On a fresh copy with the logging
+trigger, Tab moved to the next row. Cost and price already showed
+69 and 123.75 before commit. Revert Record restored quantity 1,
+unit price 33, cost 23 and price 33.
+
+[O] On that blank second row, before and after Go to Field in
+another column, the direct amount and
+[Last](https://github.com/OpenMaker-Dev/openmaker/issues/1588)
+were empty. List, Sum and GetNthRecord at 1 gave 123.75.
+Last had given 123.75 in OnObjectSave on row 1.
+
 [I] An entered input changes the stored calculation for readers
 at field save. A numeric aggregate can retain its earlier reading
 until commit. The Sum and Average readings fit the shared Sum
@@ -2517,8 +2533,8 @@ described under [first amounts](#replacing-the-first-amount-before-commit).
 [U] An empty result, Count across a change from empty, Average
 alone first, typing back to the stored or assigned value, keyboard
 entry before the assignment, other formulas and types, several
-lines, other edit sequences, a refused field save, hosted files
-and mobile.
+lines, other edit sequences, a refused field save, the redraw
+without a field save trigger, hosted files and mobile.
 
 #### A related item beyond the portal row
 

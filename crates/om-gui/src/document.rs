@@ -236,6 +236,8 @@ pub(crate) struct DocumentState {
     /// Editor baselines for later repetitions of the current record
     /// and Numbers assigned on saved lines, underneath any typing.
     pub scripted: RelatedDrafts,
+    /// Calculation text by portal occurrence, saved record and field.
+    pub line_display: BTreeMap<(u64, u64, u64), String>,
     pub begun_rows: BegunRows,
     /// The field of the current record that has the focus, as of the last
     /// frame, and what this frame saw (object triggers).
@@ -5550,7 +5552,7 @@ fn paint_object_repetition(
                 actions.push(Action::ClickEmptyField(layout.id));
             }
             let (mut value, mut rich_value, data) =
-                field_content(session, document, calc, object, record_index, portal);
+                field_content(session, document, calc, object, record_index, portal, state);
             // The value the editor begins from: a Refresh Object's, or a
             // global's, the session's value, as calculations read it, not
             // the one the record's page holds.
@@ -9072,6 +9074,7 @@ fn field_content(
     object: &LayoutObject,
     record_index: u64,
     portal: Option<PortalRow>,
+    state: &DocumentState,
 ) -> (
     String,
     Option<om_layout::StyledText>,
@@ -9125,6 +9128,18 @@ fn field_content(
     else {
         return (page.to_owned(), None, None);
     };
+    if let Some(row) = portal.filter(|row| {
+        record_index == session.current
+            && spec.repetition <= 1
+            && om_layout::occurrence_id(spec.table_key) == Some(row.occurrence)
+    }) {
+        if let Some(text) = spec
+            .field_id()
+            .and_then(|id| state.line_display.get(&(row.occurrence, row.record, id)))
+        {
+            return (text.clone(), None, None);
+        }
+    }
     match calc.field_value_in_portal(object.id, spec, record, portal) {
         // Its file name stays the field's value for assistive technology.
         Some(Value::Container(data)) if !data.streams.is_empty() || data.library.is_some() => {
