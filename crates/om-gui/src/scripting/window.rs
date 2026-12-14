@@ -1495,13 +1495,8 @@ impl Window {
             return;
         }
         if index != self.state.index || self.record.is_none() {
-            // Go to Record keeps each parent's earlier readings, even
-            // when the script reads a total on the way (13.24). Bound
-            // what a scan can carry from one record to the next.
-            const MAX_CARRIED_LINE_TOTALS: usize = 4096;
-            if self.early_line_totals.len() > MAX_CARRIED_LINE_TOTALS {
-                self.early_line_totals.clear();
-            }
+            // Going to another record and back keeps the earlier
+            // readings on each parent (script-runtime.md 13.24).
             self.reset_record();
         }
         self.state.index = index;

@@ -2183,13 +2183,15 @@ impl WorkerHost<'_> {
         {
             return;
         }
-        self.s
-            .file
-            .window
-            .early_line_totals
-            .entry((parent, record, field))
-            .or_default()
-            .push(function);
+        // Bound the readings a scan can carry in this window, even
+        // when a calculation reaches other records without navigation.
+        const MAX_LINE_TOTALS: usize = 4096;
+        let totals = &mut self.s.file.window.early_line_totals;
+        let key = (parent, record, field);
+        if totals.len() >= MAX_LINE_TOTALS && !totals.contains_key(&key) {
+            totals.clear();
+        }
+        totals.entry(key).or_default().push(function);
     }
 
     /// A stored Number on a saved line keeps earlier assignments and

@@ -2649,8 +2649,9 @@ Average readings fit the shared Sum described under
 alone during entry, typing back to the stored or assigned value, keyboard
 entry before the assignment, other formulas and types, edits to
 several lines, Last on a new row begun by Set Field or Insert Calculated
-Result, changing windows or table occurrences, a manual save or
-revert of just the parent, reading a total after editing a different
+Result, changing windows, table occurrences or found sets, entering
+Preview, committing or reverting an edit on another parent, a manual
+save or revert of just the parent, reading a total after editing a different
 relationship, other edit sequences, a refused field save, hosted
 files and mobile.
 
