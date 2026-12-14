@@ -2377,6 +2377,16 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             om_formula::polish::encode(&total.expr),
         )),
     );
+    let last_amount =
+        om_formula::compile(r#""last [" & Last ( Notes::Extended ) & "]""#, &context).unwrap();
+    let mut read_last = report.clone();
+    read_last.set_calculation(
+        1,
+        Some(&Calculation::new(
+            None,
+            om_formula::polish::encode(&last_amount.expr),
+        )),
+    );
     let mut revert = ScriptStep::new(51);
     revert.flags |= flag::NO_INTERACT;
     let mut commit = ScriptStep::new(75);
@@ -2422,6 +2432,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         enter,
     ];
     let edit_saved = vec![
+        first.clone(),
+        read_last.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "21"),
+        read_last.clone(),
+        revert.clone(),
         second.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
         commit.clone(),
@@ -2489,6 +2504,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         report.clone(),
         // Leave the next creation row entered for a user save after the script ends.
         last,
+        read_last,
         insert,
     ];
     report.set_calculation(
@@ -2647,6 +2663,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         "0|1|20|20|20",
         "0|1|20||",
         "0|1|20|20|20",
+        "last []", // The blank row has no calculated amount.
     ] {
         common::wait_for_label(&mut app, expected);
         common::click(&mut app, "OK");
@@ -2684,6 +2701,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     // Replace the saved Units default, then replace a saved 7 with 9.
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Edit saved amount");
+    // Last follows the first line through an edit. The second still holds 10.
+    for label in ["last [20]", "last [21]"] {
+        common::wait_for_label(&mut app, label);
+        common::click(&mut app, "OK");
+    }
     // Dismissing the script's dialog must leave the editor entered.
     // Extended changes from 14 to 18 in OnObjectSave. Sum stays at 34,
     // but Min, first read in the trigger, sees 18.
