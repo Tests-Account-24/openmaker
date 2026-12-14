@@ -37,6 +37,17 @@ pub enum Storage {
     Summary,
 }
 
+/// What `Last` can read from a portal selection (script-runtime.md 13.24).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LastSource {
+    /// Search the related records or repetitions from the end.
+    RelatedSet,
+    /// Use the active row's direct reference, even when empty.
+    ActiveRow,
+    /// The selected row's input has not yet reached field save.
+    Empty,
+}
+
 /// Single-field functions that can see a different related Number
 /// from a direct read (script-runtime.md 13.24).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +57,14 @@ pub enum NumericAggregate {
     Max,
     Min,
     Sum,
+}
+
+/// One unsaved line's contribution to a numeric aggregate. For Average
+/// the sum and the count can have been read at different times (script
+/// runtime 13.24), so an empty summand can still count, or vice versa.
+pub struct DraftNumber {
+    pub value: Value,
+    pub counted: bool,
 }
 
 /// What the evaluator needs to know about a field.
@@ -305,11 +324,9 @@ pub trait CalcHost {
         context.occurrence.zip(context.record)
     }
 
-    /// Whether `Last ( Related::Field )` reads the active portal row like
-    /// a direct reference, including when the creation row is empty.
-    /// Without a selection it searches the related set (calc-values.md 8.7).
-    fn last_uses_active_row(&self, _context: &Context, _related: u64, _field: u64) -> bool {
-        false
+    /// Without a portal selection, Last searches the related set (calc-values.md 8.7).
+    fn last_source(&self, _context: &Context, _related: u64, _field: u64) -> LastSource {
+        LastSource::RelatedSet
     }
 
     /// The records of `related` related to `record` of `occurrence` through
@@ -351,8 +368,17 @@ pub trait CalcHost {
     }
 
     /// Include uncommitted lines that contribute to a numeric aggregate
-    /// alongside saved matches. List can see a different set of lines.
-    fn append_number_drafts(&self, _context: &Context, _field: FieldId, _records: &mut Vec<u64>) {}
+    /// alongside saved matches. The first record identifies sets where
+    /// the host already supplied a draft in place of a saved match.
+    fn number_drafts(
+        &mut self,
+        _function: NumericAggregate,
+        _context: &Context,
+        _field: FieldId,
+        _first: u64,
+    ) -> Vec<DraftNumber> {
+        Vec::new()
+    }
 
     /// A new related row seen by a direct field reference when no saved row matched.
     fn pending_reference(&self, _occurrence: u64, _record: u64, _field: FieldId) -> Option<u64> {

@@ -759,7 +759,7 @@ impl<'h> Solver<'h> {
         // arguments stand for, in order.
         let values = if is_aggregate(op) {
             match self.aggregate_arguments(op, args)? {
-                Some(lists) => lists.into_iter().flatten().collect(),
+                Some(args) => args.lists.into_iter().flatten().collect(),
                 None => return Ok(Value::invalid()),
             }
         } else if name.eq_ignore_ascii_case("ExecuteSQL")
@@ -837,7 +837,12 @@ impl<'h> Solver<'h> {
                 pure(&values, &self.cx())
             }
             Implementation::Aggregate(f) => match self.aggregate_arguments(op, args)? {
-                Some(lists) => f(&lists, &self.cx()),
+                Some(args) if args.average_adjustment != 0 => functions::average_with_adjustment(
+                    &args.lists,
+                    &self.cx(),
+                    args.average_adjustment,
+                ),
+                Some(args) => f(&args.lists, &self.cx()),
                 None => return Ok(Value::invalid()),
             },
         };

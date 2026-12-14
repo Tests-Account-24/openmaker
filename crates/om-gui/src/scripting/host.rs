@@ -19,8 +19,9 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use om_data::calc::eval::{
-    default_call, display, qualified_field_name, CalcHost, Context, CustomFunction, FieldId,
-    FieldInfo, HostFunction, LookupDirection, NumericAggregate, VarScope, Variables,
+    default_call, display, qualified_field_name, CalcHost, Context, CustomFunction, DraftNumber,
+    FieldId, FieldInfo, HostFunction, LastSource, LookupDirection, NumericAggregate, VarScope,
+    Variables,
 };
 use om_data::calc::{CalcError, Ctx, Date, Locale, Value, ValueType};
 use om_data::formula::Names;
@@ -194,6 +195,8 @@ pub(crate) struct Held {
     /// The portal field's edit its OnObjectSave trigger saves, once the
     /// trigger lets the action go on (#1040).
     saving: Option<SavedCell>,
+    /// Keep the original move until the trigger accepts or refuses it.
+    save_move: Option<Box<PortalMove>>,
 }
 
 /// The field being saved across a trigger. Several script-created rows
@@ -202,6 +205,19 @@ pub(crate) struct Held {
 struct SavedCell {
     key: super::DraftKey,
     cell: u64,
+}
+
+/// Snapshot before the trigger runs. The trigger itself can change the
+/// value, move focus or replace the draft before it refuses the move.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PortalMove {
+    window: u32,
+    layout: u32,
+    from: PortalRow,
+    to: PortalRow,
+    select: bool,
+    saving: SavedCell,
+    value: String,
 }
 
 /// Where a pre-event trigger stands in FileMaker's order of an action's
@@ -250,6 +266,8 @@ pub(crate) struct WorkerHost<'a> {
     /// Reuse a snapshot while a script runs steps without assigning locals.
     /// Only commit_scope makes it available to the current step.
     last_locals: Option<Arc<Variables>>,
+    /// A retry belongs to this uninterrupted run, not the window's edits.
+    pub(super) refused_move: Option<Box<PortalMove>>,
 }
 
 impl<'a> WorkerHost<'a> {
@@ -276,6 +294,7 @@ impl<'a> WorkerHost<'a> {
             lent: None,
             commit_scope: None,
             last_locals: None,
+            refused_move: None,
         }
     }
 
@@ -1185,7 +1204,7 @@ impl<'a> WorkerHost<'a> {
 
     /// Make the input visible to new-line calculations at the start
     /// of OnObjectSave (script-runtime.md 13.24). Only a successful
-    /// exit may mark the cell saved and suppress the next trigger.
+    /// save stage may mark the cell saved.
     fn begin_related_save(&mut self) -> Option<SavedCell> {
         let (index, cell) = self.focused_related_cell()?;
         let draft = self
@@ -1206,6 +1225,64 @@ impl<'a> WorkerHost<'a> {
             key: draft.key,
             cell,
         })
+    }
+
+    /// Only the measured move between columns of a new line qualifies
+    /// (script-runtime.md 13.24). In particular, a refusal never lets a
+    /// subsequent Commit Records bypass its save trigger.
+    fn portal_save_move(&self, act: &Act, saving: SavedCell) -> Option<Box<PortalMove>> {
+        let Act::Portal {
+            row: Some(to),
+            select,
+        } = act
+        else {
+            return None;
+        };
+        let file = &self.s.file;
+        let state = &file.window.state;
+        let from = state.portal?;
+        if cfg!(any(target_os = "ios", target_os = "android"))
+            || file.context.local.is_none()
+            || file.transaction.is_some()
+            || state.mode != Mode::Browse
+            || state.uncommitted.new
+            || from.object != to.object
+            || from.occurrence != to.occurrence
+            || from.row != to.row
+            || from.field? == to.field?
+            || from.repetition != 1
+        {
+            return None;
+        }
+        let field = self.schema()?.field(from.occurrence, saving.cell)?;
+        if field.class != FieldClass::Data
+            || field.value_type != ValueType::Number
+            || field.repetitions != 1
+        {
+            return None;
+        }
+        let draft = state
+            .uncommitted
+            .related
+            .iter()
+            .find(|d| d.key == saving.key)?;
+        if draft.begun.is_none() || draft.record.is_some() || draft.deleted {
+            return None;
+        }
+        let value = draft
+            .cells
+            .get(&saving.cell)?
+            .as_ref()
+            .filter(|v| !v.is_empty())?;
+        Some(Box::new(PortalMove {
+            window: file.window.id(),
+            layout: state.layout?,
+            from,
+            to: *to,
+            select: *select,
+            saving,
+            value: value.clone(),
+        }))
     }
 
     /// A step passed the OnObjectSave stage of portal field `saving`, its
@@ -1350,7 +1427,17 @@ impl<'a> WorkerHost<'a> {
                 .values()
                 .any(|f| *f == (self.s.file.window.id(), event.id()))
                 && self.trigger_record(*event, *object).is_some();
-            if fires {
+            // Repeat validation and exit normally. Only the next save
+            // stage can consume the refusal, and only for the same move.
+            let save_move = saving
+                .filter(|_| fires)
+                .and_then(|cell| self.portal_save_move(&act, cell));
+            let retry = *event == TriggerEvent::ObjectSave
+                && self
+                    .refused_move
+                    .take()
+                    .is_some_and(|previous| Some(previous) == save_move);
+            if fires && !retry {
                 self.s.next_token += 1;
                 let token = self.s.next_token;
                 if let Some(trigger) = self.trigger(*event, *object, Some(token)) {
@@ -1363,6 +1450,7 @@ impl<'a> WorkerHost<'a> {
                             fired: *event,
                             window: self.s.file.window.id(),
                             saving,
+                            save_move,
                         },
                     );
                     self.s
@@ -2501,7 +2589,7 @@ impl<'a> WorkerHost<'a> {
         let calculated = if shown.is_none()
             && occurrence == draft.occurrence
             && repetition <= 1
-            && (def.class == FieldClass::Calculation || draft.initial_number.is_some())
+            && (def.class == FieldClass::Calculation || om_data::rules::named_number_default(def))
         {
             self.new_line_value(draft, field)
         } else {
@@ -3877,33 +3965,39 @@ impl CalcHost for WorkerHost<'_> {
         )
     }
 
-    fn last_uses_active_row(&self, context: &Context, related: u64, field: u64) -> bool {
+    fn last_source(&self, context: &Context, related: u64, field: u64) -> LastSource {
         let Some((parent, record)) = context.occurrence.zip(context.record) else {
-            return false;
+            return LastSource::RelatedSet;
         };
-        // Selection matters even before the row has a record (script-runtime.md 13.24).
-        let Some((portal, _)) = self.calculation_row(parent, record) else {
-            return false;
+        let Some((portal, row)) = self.calculation_row(parent, record) else {
+            return LastSource::RelatedSet;
         };
         let Some(schema) = self.current_schema() else {
-            return false;
+            return LastSource::RelatedSet;
         };
-        (portal == related || schema.path_through_portal(parent, portal, related))
-            && schema.field(related, field).is_some_and(|def| {
-                !def.global
-                    && def.repetitions == 1
-                    && match def.class {
-                        FieldClass::Data => {
-                            matches!(def.value_type, ValueType::Number | ValueType::Text)
-                        }
-                        // Only stored Numbers on the line itself were measured.
-                        // Calculations on items beyond it keep the set search.
-                        FieldClass::Calculation => {
-                            portal == related && def.stored && def.value_type == ValueType::Number
-                        }
-                        _ => false,
-                    }
-            })
+        let Some(def) = schema.field(related, field) else {
+            return LastSource::RelatedSet;
+        };
+        if def.global
+            || def.repetitions != 1
+            || !(portal == related || schema.path_through_portal(parent, portal, related))
+        {
+            return LastSource::RelatedSet;
+        }
+        match (def.class, def.value_type) {
+            (FieldClass::Data, ValueType::Number)
+                if portal == related
+                    && row.is_some_and(|r| self.entering_line_number(related, r, field)) =>
+            {
+                LastSource::Empty
+            }
+            (FieldClass::Data, ValueType::Number | ValueType::Text) => LastSource::ActiveRow,
+            // Calculations on items beyond the line keep the set search.
+            (FieldClass::Calculation, ValueType::Number) if portal == related && def.stored => {
+                LastSource::ActiveRow
+            }
+            _ => LastSource::RelatedSet,
+        }
     }
 
     fn related_records(
@@ -4016,29 +4110,57 @@ impl CalcHost for WorkerHost<'_> {
         self.list_drafts(occurrence, record, field.occurrence, field.field, records);
     }
 
-    fn append_number_drafts(&self, context: &Context, field: FieldId, records: &mut Vec<u64>) {
+    fn number_drafts(
+        &mut self,
+        function: NumericAggregate,
+        context: &Context,
+        field: FieldId,
+        first: u64,
+    ) -> Vec<DraftNumber> {
         let file = &self.s.file;
         let state = &file.window.state;
-        if state.uncommitted.related.is_empty()
+        let mut values = Vec::new();
+        // With no saved matches, aggregate_records can supply a single
+        // draft. That first match already contributed in aggregate_number.
+        if is_begun(first)
+            || state.uncommitted.related.is_empty()
             || context.occurrence != file.occurrence
             || context.record != state.record.and_then(|r| u64::try_from(r).ok())
-            || !self
-                .schema()
-                .and_then(|s| s.field(field.occurrence, field.field))
-                .is_some_and(|f| f.class == FieldClass::Calculation)
         {
-            return;
+            return values;
         }
-        for (index, draft) in state.uncommitted.related.iter().enumerate() {
-            if draft.occurrence == field.occurrence
-                && draft.initial_number.is_some()
-                && self.new_line_value(draft, field.field).is_some()
-            {
-                if let Some(id) = BEGUN_RECORD.checked_add(index as u64) {
-                    records.push(id);
-                }
+        let Some(schema) = self.schema().cloned() else {
+            return values;
+        };
+        let cx = Ctx::new(&schema.locale, self.today);
+        for index in 0..state.uncommitted.related.len() {
+            let draft = &self.s.file.window.state.uncommitted.related[index];
+            if draft.occurrence != field.occurrence {
+                continue;
             }
+            let Some(current) = self.new_line_total(draft, field.field) else {
+                continue;
+            };
+            let draft = &mut self.s.file.window.state.uncommitted.related[index];
+            let readings = draft.first_totals.entry(field.field).or_default();
+            readings.keep_on_entry = draft.initial_number.is_some();
+            // A read during entry can omit the line from just one
+            // component of Average, even after the field saves (13.24).
+            let (text, counted) = if function == NumericAggregate::Average {
+                let sum = readings.read(NumericAggregate::Sum, &current);
+                let count = readings.read(NumericAggregate::Count, &current);
+                (sum, !count.is_empty())
+            } else {
+                let text = readings.read(function, &current);
+                let counted = !text.is_empty();
+                (text, counted)
+            };
+            values.push(DraftNumber {
+                value: stored_value(&text, ValueType::Number, &cx),
+                counted,
+            });
         }
+        values
     }
 
     fn aggregate_number(
@@ -4053,10 +4175,8 @@ impl CalcHost for WorkerHost<'_> {
             return None;
         }
         if is_begun(record) {
-            // A line begun by Set Field can contribute a calculation
-            // even alongside saved rows. Data fields keep the first
-            // matching draft rule. A global-key preview can also have
-            // a begun record id.
+            // Data fields keep the first matching draft rule. A
+            // global-key preview can also have a begun record id.
             let state = &self.s.file.window.state;
             if context.occurrence? != self.s.file.occurrence?
                 || context.record? != u64::try_from(state.record?).ok()?
@@ -4064,25 +4184,19 @@ impl CalcHost for WorkerHost<'_> {
                 return None;
             }
             let index = usize::try_from(record.checked_sub(BEGUN_RECORD)?).ok()?;
-            let draft = state.uncommitted.related.get(index)?;
             let cell = field.field;
-            let calculated = if draft.occurrence == field.occurrence
-                && draft.initial_number.is_some()
-                && self.schema()?.field(field.occurrence, cell)?.class == FieldClass::Calculation
-            {
-                Some(self.new_line_value(draft, cell)?)
-            } else {
-                if self.first_total_index(field.occurrence, cell)? != index {
-                    return None;
-                }
-                None
-            };
-            let open = &mut self.s.file.window.state.uncommitted;
-            let draft = open.related.get_mut(index)?;
-            let current = calculated
-                .as_deref()
-                .or_else(|| draft.cells.get(&cell)?.as_deref())
-                .unwrap_or_default();
+            if self.first_total_index(field.occurrence, cell)? != index {
+                return None;
+            }
+            let draft = self
+                .s
+                .file
+                .window
+                .state
+                .uncommitted
+                .related
+                .get_mut(index)?;
+            let current = draft.cells.get(&cell)?.as_deref().unwrap_or_default();
             let readings = draft.first_totals.entry(cell).or_default();
             let text = readings.read(function, current);
             let cx = Ctx::new(&self.schema()?.locale, self.today);
@@ -4777,6 +4891,7 @@ impl ScriptHost for WorkerHost<'_> {
         };
         self.s.firing.remove(&action.action);
         if !action.proceed {
+            self.refused_move = held.save_move;
             return Ok(());
         }
         // An external trigger finished in its own file. Resume the held

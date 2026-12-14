@@ -2374,7 +2374,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         r#"Get ( LastError ) & "|" & Count ( Notes::Amount ) & "|"
            & Sum ( Notes::Amount ) & "|"
            & Substitute ( List ( Notes::Amount ) ; Char ( 13 ) ; "/" ) & "|" & Notes::Amount
-           & If ( Count ( Notes::Amount ) = 2 ; "|" & Notes::Extended & "|"
+           & If ( Count ( Notes::Amount ) >= 2 ; "|" & Notes::Extended & "|"
              & Substitute ( List ( Notes::Extended ) ; Char ( 13 ) ; "/" )
              & "|" & Sum ( Notes::Extended )
              & If ( Get ( ScriptName ) = "Report on save" ; "|" & Min ( Notes::Extended ) ; "" ) ; "" )"#,
@@ -2449,15 +2449,22 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     );
     let mut insert_units = units.clone();
     insert_units.set_calculation(0, Some(&fixture::calc("7")));
-    let listed_units =
-        reading(r#""units " & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" )"#);
+    let listed_units = reading(
+        r#""units " & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" )
+            & "|" & Notes::Units & "|" & Last ( Notes::Units )"#,
+    );
     let read_line = vec![
         last.clone(),
         enter_units.clone(),
         ScriptStep::new(62),
         listed_units.clone(),
+        reading(r#""early sum " & Sum ( Notes::Extended )"#),
         enter_body.clone(),
         listed_units,
+        reading(
+            r#""average " & Round ( Average ( Notes::Extended ) ; 2 )
+               & "|" & Count ( Notes::Units ) & "|" & Sum ( Notes::Units )"#,
+        ),
         new_amount.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "5"),
         new_amount.clone(),
@@ -2475,23 +2482,54 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         new_amount,
         revert.clone(),
         // A line begun by Set Field contributes to the total even
-        // before the user leaves Units. Only Sum is read early.
+        // before the user leaves Units. Sum of Units keeps the default
+        // it saw before typing. The price contributes immediately.
         last.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
-        reading(r#""initial " & Notes::Units & "|" & Notes::Extended"#),
+        reading(
+            r#""initial " & Notes::Units & "|" & Notes::Extended & "|" & Sum ( Notes::Units )"#,
+        ),
         enter_units,
         ScriptStep::new(62),
         reading(
-            r#""typing " & Notes::Units & "|" & Notes::Extended & "|" & Sum ( Notes::Extended )"#,
+            r#""typing " & Notes::Units & "|" & Notes::Extended & "|" & Sum ( Notes::Extended )
+            & "|" & Sum ( Notes::Units ) & "|" & Sum ( Notes::Amount ) & "|" & Count ( Notes::Units )"#,
         ),
         enter_body.clone(),
         reading(
             r#""left " & Notes::Extended & "|" & Sum ( Notes::Extended ) & "|"
             & Count ( Notes::Extended ) & "|" & Average ( Notes::Extended ) & "|"
-            & Max ( Notes::Extended ) & "|" & Substitute ( List ( Notes::Extended ) ; Char ( 13 ) ; "/" )"#,
+            & Max ( Notes::Extended ) & "|" & Substitute ( List ( Notes::Extended ) ; Char ( 13 ) ; "/" )
+            & "|" & Sum ( Notes::Units ) & "|" & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" )"#,
         ),
         revert.clone(),
     ];
+    let mut capture = ScriptStep::new(86);
+    capture.flags |= flag::TURN_ON;
+    let mut retry = new_price.clone();
+    let status = reading(
+        r#"Get ( LastError ) & "/" & Get ( ActiveFieldName ) & "|" & Notes::Units
+           & "|" & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" ) & "|" & Last ( Notes::Units )
+           & "|" & Count ( Notes::Units ) & "|" & Sum ( Notes::Units ) & "|" & Last ( Notes::Amount )"#,
+    );
+    retry.extend([
+        ScriptStep::new(62),
+        capture,
+        fixture::set_variable("$$refuse", "1"),
+        reading(
+            r#""early count " & Count ( Notes::Extended ) & "|" & Notes::Units
+               & "|" & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" ) & "|" & Last ( Notes::Units )
+               & "|" & Count ( Notes::Units ) & "|" & Sum ( Notes::Amount )
+               & "|" & Notes::Amount & "|" & Last ( Notes::Amount )"#,
+        ),
+        enter_body.clone(),
+        status.clone(),
+        enter_body.clone(),
+        status,
+        reading(r#""average " & Average ( Notes::Extended )"#),
+        fixture::set_variable("$$refuse", r#""""#),
+        revert.clone(),
+    ]);
     let retype_body = vec![
         second.clone(),
         body(r#""original""#),
@@ -2589,7 +2627,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     );
     let mut root = related_tree(&[
         fixture::script(1, "Related total", steps),
-        fixture::script(2, "Report on save", vec![report]),
+        fixture::script(
+            2,
+            "Report on save",
+            vec![report, fixture::exit_with("IsEmpty ( $$refuse )")],
+        ),
         fixture::script(3, "Edit saved amount", edit_saved),
         fixture::script(4, "Edit both inputs", edit_both),
         fixture::script(5, "Enter assigned amount", retype),
@@ -2603,6 +2645,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             vec![show(r#""state " & Get ( RecordOpenState )"#)],
         ),
         fixture::script(11, "Enter new units", read_line),
+        fixture::script(12, "Retry refused move", retry),
         fixture::script(13, "Enter new price", new_price),
     ]);
     fixture::add_field(
@@ -2920,8 +2963,8 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         common::wait_for_label(&mut app, "24");
     }
 
-    // No amount on the new line. Leaving Units makes the product zero,
-    // visible to direct reads, Last and List, but excluded from the totals.
+    // An early Sum omits the blank product. Count first sees it as
+    // zero on field exit, so Average divides 44 by three.
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Enter new units");
     common::wait_for_label(&mut app, "Script paused");
@@ -2932,11 +2975,13 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     type_value(&mut app, "3");
     common::click(&mut app, "Continue");
     for expected in [
-        "units 1/4",
-        "units 1/4/3",
-        "new 0|0|20/24/0|2|44",
-        "new 15|15|20/24/15|2|44",
-        "new 10|10|20/24/10|2|44",
+        "units 1/4|3|",
+        "early sum 44",
+        "units 1/4/3|3|3",
+        "average 14.67|3|8",
+        "new 0|0|20/24/0|3|44",
+        "new 15|15|20/24/15|3|44",
+        "new 10|10|20/24/10|3|44",
     ] {
         common::wait_for_label(&mut app, expected);
         common::click(&mut app, "OK");
@@ -2947,12 +2992,12 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     type_value(&mut app, "3");
     common::click(&mut app, "Continue");
     for expected in [
-        "new 10|10|20/24/10|2|44",
-        "new 15|15|20/24/15|2|44",
+        "new 10|10|20/24/10|3|44",
+        "new 15|15|20/24/15|3|44",
         // A scripted insert changes the input now and the product on exit.
         "inserted 0|7|10",
-        "new 35|35|20/24/35|2|44",
-        "initial 1|7",
+        "new 35|35|20/24/35|3|44",
+        "initial 1|7|6",
     ] {
         common::wait_for_label(&mut app, expected);
         common::click(&mut app, "OK");
@@ -2960,12 +3005,21 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     common::wait_for_label(&mut app, "Script paused");
     common::wait_until(&mut app, "the defaulted units editor", |app| {
         app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
-            .any(|n| n.is_focused())
+            .any(|n| n.is_focused() && n.accesskit_node().value().as_deref() == Some("1"))
     });
+    // The default supplies the amount until the new input is saved.
+    assert!(app.query_by_label("7").is_some());
     type_value(&mut app, "4");
+    assert!(app.query_by_label("7").is_some());
     common::click(&mut app, "Continue");
-    for expected in ["typing 4|7|51", "left 28|51|3|17|28|20/24/28"] {
+    for expected in [
+        "typing 4|7|51|6|33|3",
+        "left 28|51|3|17|28|20/24/28|6|1/4/4",
+    ] {
         common::wait_for_label(&mut app, expected);
+        if expected.starts_with("left ") {
+            assert!(app.query_by_label("28").is_some());
+        }
         common::click(&mut app, "OK");
     }
     common::wait_until(&mut app, "the reverted line", |app| {
@@ -2973,7 +3027,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     });
 
     // OnObjectSave already sees the price times the default quantity.
-    // Sum and Min still read the two committed lines.
+    // Sum and Min first read here include the new line.
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Enter new price");
     common::wait_until(&mut app, "the new price editor", |app| {
@@ -2982,14 +3036,49 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
                 .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
                 .any(|n| n.is_focused())
     });
+    let default_units = |app: &Harness<'_, OpenMakerApp>| {
+        app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+            .filter(|n| n.accesskit_node().value().as_deref() == Some("1"))
+            .count()
+    };
+    let before = default_units(&app);
     type_value(&mut app, "8");
+    assert_eq!(default_units(&app), before);
     app.key_press(egui::Key::Tab);
-    common::wait_for_label(&mut app, "0|2|26|20/6/8|8|8|20/24/8|44|20");
+    common::wait_for_label(&mut app, "0|3|34|20/6/8|8|8|20/24/8|52|8");
     common::click(&mut app, "OK");
     common::wait_until(&mut app, "the field save", |app| {
         !app.state().script_running()
     });
+    assert_eq!(default_units(&app), before + 1);
     common::revert_record(&mut app);
+
+    // The first Go to Field is refused. The same move without another
+    // edit succeeds without showing a second OnObjectSave dialog.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Retry refused move");
+    common::wait_for_label(&mut app, "Script paused");
+    type_value(&mut app, "8");
+    common::click(&mut app, "Continue");
+    common::wait_for_label(&mut app, "early count 2||1/4||2|26|8|");
+    common::click(&mut app, "OK");
+    // Sum of Amount was read early. Count first sees the entered 8 here.
+    common::wait_for_label(&mut app, "0|3|26|20/6/8|8|8|20/24/8|52|8");
+    common::click(&mut app, "OK");
+    // The default quantity is visible once save starts, even after refusal.
+    common::wait_for_label(&mut app, "20/Amount|1|1/4/1|1|2|6|8");
+    // Keep the dialog open past the worker's 50 ms slice. Yielding
+    // between the two steps must not cause another save trigger.
+    std::thread::sleep(std::time::Duration::from_millis(75));
+    common::click(&mut app, "OK");
+    common::wait_for_label(&mut app, "0/Body|1|1/4/1|1|2|6|8");
+    common::click(&mut app, "OK");
+    // The early Count omits the line but the later Sum includes it.
+    common::wait_for_label(&mut app, "average 26");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the reverted retry", |app| {
+        !app.state().script_running() && !common::unsaved(app)
+    });
 
     // Returning to the stored text must replace the uncommitted assignment.
     common::open_menu(&mut app, "Scripts");
