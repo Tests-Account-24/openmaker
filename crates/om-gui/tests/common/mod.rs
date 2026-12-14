@@ -464,9 +464,28 @@ pub fn add_object_triggers(
     object: u64,
     triggers: &[(om_data::runtime::TriggerEvent, u64)],
 ) {
-    use om_hbam::{serial, slot::uint_segment, OwnedNode};
+    use om_hbam::{serial, slot::uint_segment};
     let (layout, object) = (uint_segment(layout), serial::encode(object));
     let cache: [&[u8]; 6] = [&[4], &[5], &layout, &[5], &object, &[0x30]];
+    bind_triggers(root, &cache, triggers);
+}
+
+/// Bind layout events using the same trigger records as object events.
+pub fn add_layout_triggers(
+    root: &mut om_hbam::OwnedNode,
+    layout: u64,
+    triggers: &[(om_data::runtime::TriggerEvent, u64)],
+) {
+    let layout = om_hbam::slot::uint_segment(layout);
+    bind_triggers(root, &[&[4], &[5], &layout, &[0x30]], triggers);
+}
+
+fn bind_triggers(
+    root: &mut om_hbam::OwnedNode,
+    cache: &[&[u8]],
+    triggers: &[(om_data::runtime::TriggerEvent, u64)],
+) {
+    use om_hbam::{slot::uint_segment, OwnedNode};
     let mut count = cache.to_vec();
     count.push(&[4]);
     root.put(

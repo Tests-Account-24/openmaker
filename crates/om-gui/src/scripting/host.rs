@@ -3973,7 +3973,11 @@ impl CalcHost for WorkerHost<'_> {
             return LastSource::RelatedSet;
         };
         let Some((portal, row)) = self.calculation_row(parent, record) else {
-            return LastSource::RelatedSet;
+            return if self.committing_line_number(parent, record, related, field) {
+                LastSource::RelatedSetWithDrafts
+            } else {
+                LastSource::RelatedSet
+            };
         };
         let Some(schema) = self.current_schema() else {
             return LastSource::RelatedSet;

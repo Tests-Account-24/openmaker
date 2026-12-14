@@ -1662,8 +1662,7 @@ in the second trigger gives 40 for both.
 The same readings apply if OnObjectSave accepts 3 but
 [OnRecordCommit refuses the save](https://github.com/OpenMaker-Dev/openmaker/issues/1668).
 Clicking the price again and typing 7 keeps the amount at 3 until
-the next field save. In OnRecordCommit itself, [Last can miss the
-pending line](https://github.com/OpenMaker-Dev/openmaker/issues/1672).
+the next field save. See [Last in OnRecordCommit](#last-in-a-desktop-portal).
 
 After Tab accepts 7, the user can [edit the line again](https://github.com/OpenMaker-Dev/openmaker/issues/1667).
 Typing price 4 changes the input, Last of price and its List at
@@ -1801,6 +1800,16 @@ an [item reached through it](re/script-runtime.md#a-related-item-beyond-the-port
 the active row. Selecting the row is enough. A blank creation row
 gives empty. After leaving the portal, Last searches the related set
 for the last nonempty value.
+
+When a background click leaves a new line, [Last in OnRecordCommit](https://github.com/OpenMaker-Dev/openmaker/issues/1672)
+includes the pending price and stored amount even though the active
+row is 0. A direct reference reads the first saved line. Last
+uses the relationship and field checks for List in local desktop
+Browse mode. It requires a single new line for that occurrence,
+prepared for commit with its inputs unchanged after field save.
+Other eligible Numbers and the search past an empty value are
+inferred. Reports and full-access scripts keep the ordinary
+related set.
 
 On a saved line, Last and a direct reference both see the typed
 quantity or price immediately. On a line begun by typing, only the
