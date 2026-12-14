@@ -2140,9 +2140,11 @@ impl OpenMakerApp {
         baselines.clear();
         baselines.extend(scripted);
         for draft in &open.related {
-            if !draft.deleted && !draft.assigned_inputs.is_empty() {
+            if draft.can_preview_line() {
                 if let Some(record) = draft.record {
-                    baselines.push((draft.table, record, draft.assigned_inputs.clone()));
+                    if !draft.assigned_inputs.is_empty() {
+                        baselines.push((draft.table, record, draft.assigned_inputs.clone()));
+                    }
                     for (&field, text) in &draft.line_display {
                         self.w
                             .document
@@ -8103,6 +8105,22 @@ impl OpenMakerApp {
                     calcs.accept_built_list(list, ticket, result, retry_after);
                 }
                 ctx.request_repaint();
+            }
+            Reply::LinePreview(preview) => {
+                // A later field save, script, commit or revert can overtake
+                // the preview. Never put its edits back into the window.
+                let preview = preview.filter(|p| self.line_parent().as_ref() == Some(&p.parent));
+                if let (Some(preview), Some((_, _, open))) = (preview, &mut self.w.uncommitted) {
+                    let preview = preview.draft;
+                    if let Some(draft) = open.related.iter_mut().find(|d| {
+                        d.key == preview.key
+                            && d.can_preview_line()
+                            && d.saved == preview.saved
+                            && d.assigned_inputs == preview.assigned_inputs
+                    }) {
+                        draft.line_display = preview.line_display;
+                    }
+                }
             }
             Reply::CalcData { needs, result } => {
                 // A lost connection has its own banner; its calculation

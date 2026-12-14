@@ -1532,15 +1532,36 @@ that line (inferred).
 Typing over a Number assignment keeps that amount until field
 save. Displaying it takes no first reading for Sum or the other
 totals. The preview applies to field objects in the current
-record's portal. It refreshes when a script
-updates its current window under the account's own access rights.
+record's portal. It refreshes when a script updates its current
+window under the account's own access rights.
 Background updates and updates sent during a full-access step skip
 the preview. A later update can show it again under the account's
-own rights. [Leaving a field without running a script](https://github.com/OpenMaker-Dev/openmaker/issues/1591)
-can leave the previous amount visible until another update or commit.
+own rights.
 
-[RecordOpenState after typing without a prior assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1559)
-can differ between layout and script calculations.
+[Tab without a save trigger](https://github.com/OpenMaker-Dev/openmaker/issues/1591)
+refreshes the displayed amounts on a saved line
+[even without a script assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1604).
+For example, typing a quantity leaves cost and price unchanged
+until Tab. Both then reflect the new quantity, whether the unit
+price was stored or set by a script. The preview requires a
+readable, unchanged parent match key.
+The previous amount can show briefly while the worker recalculates
+it. Revert restores the stored amounts. Leaving by click, typing
+back to the stored or assigned value after an earlier field save
+and editing during a pause are inferred. Switching the script's
+window can delay the refresh until another script update or commit.
+
+[Typing in a portal](https://github.com/OpenMaker-Dev/openmaker/issues/1559)
+opens the saved parent for script calculations even without a
+prior assignment. RecordOpenState is 2 while a saved or new
+related row has a typed change, including after leaving the field.
+Set Field alone does not count as typing. If it replaces the last
+typed change, the state can return to 0 before commit (inferred).
+Revert returns it to 0. The trials used a Number in a local portal.
+Other field types, related fields outside a portal, hosted files,
+transactions and mobile are inferred. On a [new line without a price](https://github.com/OpenMaker-Dev/openmaker/issues/1606),
+the calculated amount can still read empty instead of zero after
+leaving quantity.
 
 ## Portal focus between desktop scripts
 

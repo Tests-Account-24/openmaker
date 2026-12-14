@@ -169,6 +169,12 @@ impl DraftKey {
 }
 
 impl RelatedDraft {
+    pub fn can_preview_line(&self) -> bool {
+        self.record.is_some()
+            && !self.deleted
+            && (!self.assigned_inputs.is_empty() || !self.typed.is_empty())
+    }
+
     /// The record's cells as its commit would begin them: its own over
     /// what the preview of its rules entered (#1047).
     pub fn previewed_cells(&self) -> Cells {

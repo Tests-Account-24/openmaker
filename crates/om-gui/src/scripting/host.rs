@@ -2872,14 +2872,9 @@ impl<'a> WorkerHost<'a> {
         } else if window.is_new() {
             1
         } else if !state.drafts.is_empty() || !window.cells().is_empty()
-            // Insert Calculated Result opens the parent for both a new
-            // and a saved row. Typing over a Set Field assignment opens
-            // it too, though Set Field alone does not (13.24).
-            || state.uncommitted.related.iter().any(|d| {
-                !d.deleted && ((d.matched && d.record.is_none() && !d.typed.is_empty())
-                    || d.inserted_original.as_ref().is_some_and(|(cell, _)| d.typed.contains(cell))
-                    || d.typed.iter().any(|cell| d.assigned_inputs.contains_key(cell)))
-            })
+            // Entering a change on either kind of portal row opens
+            // the parent. Set Field alone leaves it closed (13.24).
+            || state.uncommitted.related.iter().any(|d| !d.deleted && !d.typed.is_empty())
         {
             2
         } else {

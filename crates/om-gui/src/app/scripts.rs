@@ -1786,7 +1786,7 @@ impl OpenMakerApp {
         // background): its OnObjectSave script reads the records begun in
         // portals' creation rows with what their rules enter (#1047), as
         // FileMaker Pro 26.0.3's did. A Tab or a click into another field
-        // previews nothing [I: unmeasured].
+        // does not prepare a creation row [I: unmeasured].
         let commits = after.as_ref().is_some_and(ButtonAfterExit::commits);
         for (i, event) in stages.iter().enumerate().skip(from) {
             let held = Some(Held::Exit(
@@ -1814,8 +1814,57 @@ impl OpenMakerApp {
             if let (TriggerEvent::ObjectSave, Some(related)) = (event, related) {
                 self.mark_related_saved(&related);
             }
+            // No save script will publish a window update. Tab still
+            // refreshes the amount before commit (script-runtime 13.24).
+            // Returning to the stored or assigned value can undo an
+            // earlier field save without counting as another change.
+            let refresh = *event == TriggerEvent::ObjectSave
+                || (!modified && *event == TriggerEvent::ObjectExit);
+            if refresh && !commits {
+                if let Some(preview) = related.and_then(|r| self.line_preview(r, modified)) {
+                    self.request(ctx, Request::PreviewLine(Box::new(preview)));
+                }
+            }
         }
         false
+    }
+
+    pub(super) fn line_parent(&self) -> Option<crate::worker::LineParent> {
+        let session = self.w.session.as_ref()?;
+        let open = self.uncommitted()?;
+        if self.w.mode != Mode::Browse || session.target.local.is_none() || open.new {
+            return None;
+        }
+        Some(crate::worker::LineParent {
+            layout: session.layout?,
+            record: session.current_record()?.1.id,
+            session: open.session,
+            changed_names: self.w.document.changes(session).into_keys().collect(),
+            changed_ids: open.cells.keys().copied().collect(),
+        })
+    }
+
+    fn line_preview(
+        &mut self,
+        focus: crate::document::RelatedFocus,
+        modified: bool,
+    ) -> Option<crate::worker::LinePreview> {
+        let field = focus.field.field;
+        let draft = self.related_draft(&focus)?;
+        if draft.occurrence != focus.occurrence
+            || !draft.can_preview_line()
+            || !(modified
+                || draft.assigned_inputs.contains_key(&field)
+                || draft.saved.contains_key(&field))
+        {
+            return None;
+        }
+        let draft = draft.clone();
+        let parent = self.line_parent()?;
+        if u64::from(parent.layout) != focus.field.layout || parent.record != focus.field.parent {
+            return None;
+        }
+        Some(crate::worker::LinePreview { parent, draft })
     }
 
     /// The draft of the record related field `focus` shows, in what the
