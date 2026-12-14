@@ -1920,8 +1920,12 @@ background replaces it, even after the script ends. These choices,
 manual Continue, buttons, other windows and hosted files are inferred.
 OpenMaker ignores background clicks on unsaved rows, unmeasured in Pro.
 After a refresh the [row number](https://github.com/OpenMaker-Dev/openmaker/issues/1741)
-can be stale. If the [selected record disappears](https://github.com/OpenMaker-Dev/openmaker/issues/1742),
-a related write may fall back to the first match.
+can be stale. If the [selected record disappears](https://github.com/OpenMaker-Dev/openmaker/issues/1742)
+on refresh during the pause, OpenMaker clears the visible selection
+and keeps the old row number with no record. A direct Set Field on
+that row returns 101 (record missing). This protects the first
+remaining record. Selecting another saved row during the pause gives
+the script a new target. This is OpenMaker's choice, unmeasured in Pro.
 
 Typing into a portal's creation row (shown when the relationship allows
 creating records from the layout's side, file-metadata.md 4.1), or

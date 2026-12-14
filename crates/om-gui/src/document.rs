@@ -206,6 +206,8 @@ pub(crate) struct DocumentState {
     /// The row background took a click in this frame, even if the row
     /// was already selected.
     pub row_clicked: bool,
+    /// The refreshed portal no longer contains the selected record.
+    pub selected_record_gone: bool,
     /// This frame's highlight for a click that entered no editor. Unlike
     /// selected_row, it has no bearing on Delete Record.
     clicked_row: Option<(u64, i64, u64, RelatedRow)>,
@@ -1896,6 +1898,7 @@ impl DocumentState {
     /// A frame starts: focus and edits are seen again.
     pub fn begin_frame(&mut self) {
         self.row_clicked = false;
+        self.selected_record_gone = false;
         self.edit_preparations
             .retain(|key, _| self.buffers.contains_key(key));
 
@@ -5406,6 +5409,7 @@ fn paint_object_repetition(
                 let selected = selected.filter(|record| {
                     let kept = pending || records.as_ref().is_some_and(|r| r.contains(record));
                     if !kept {
+                        state.selected_record_gone = true;
                         state.selected_row = None;
                     }
                     kept

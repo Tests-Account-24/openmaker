@@ -5312,6 +5312,79 @@ fn a_selection_after_a_pause_replaces_the_resumed_row() {
     expect(&mut app, "Read selected row", "reading 1/first");
 }
 
+/// If another client deletes a selected record during a pause, the
+/// script must not update the first remaining record when it resumes.
+#[test]
+fn a_missing_paused_row_does_not_redirect_a_write() {
+    for (tag, reselect) in [("pause-missing-row", false), ("pause-reselect", true)] {
+        let hosted = host_with(tag, |root| {
+            let mut capture = ScriptStep::new(86);
+            capture.flags |= flag::TURN_ON;
+            add_script(
+                root,
+                &fixture::script(
+                    90,
+                    "Pause before write",
+                    vec![
+                        capture,
+                        ScriptStep::new(62),
+                        note("$row", "Get ( ActivePortalRowNumber )"),
+                        set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                        note("$error", "Get ( LastError )"),
+                        without_dialog(75),
+                        show(r#""result " & $row & "/" & $error"#),
+                    ],
+                ),
+            );
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        common::wait_for_label(&mut app, "Portal Row 3");
+        run_to_pause(&mut app, "Pause before write");
+        app.get_by_label("Portal Row 2").click_accesskit();
+        app.run_steps(3);
+        let mut other = hosted.opened();
+        other.records(fixture::NOTES_LAYOUT as u32, 0, 10).unwrap();
+        other
+            .delete_record(fixture::NOTES_LAYOUT as u32, 3)
+            .unwrap();
+        other.close();
+        assert_eq!(stored(&hosted, NOTES, &[]).len(), 2);
+        common::open_menu(&mut app, "Records");
+        common::click(&mut app, "Refresh Window");
+        common::wait_until(&mut app, "deleted row to disappear", |app| {
+            app.state().script_paused()
+                && app
+                    .query_all(
+                        By::new()
+                            .role(egui::accesskit::Role::TextInput)
+                            .label("Notes::Body"),
+                    )
+                    .filter_map(|n| n.accesskit_node().value())
+                    .collect::<Vec<_>>()
+                    == ["first", ""]
+        });
+        app.run_steps(3);
+        if reselect {
+            app.get_by_label("Portal Row 1").click_accesskit();
+            app.run_steps(3);
+        }
+        common::click(&mut app, "Continue");
+        common::wait_until(&mut app, "result of the write", |app| {
+            app.query(By::new().label_contains("result ")).is_some()
+        });
+        let rows = stored(&hosted, NOTES, &[(BODY, 1)]);
+        assert_eq!(rows.len(), 2);
+        if reselect {
+            assert_eq!(rows[1].1, ["first!"]);
+            expect_shown(&mut app, "result 1/0");
+        } else {
+            assert_eq!(rows[1].1, ["first"]);
+            expect_shown(&mut app, "result 2/101");
+        }
+    }
+}
+
 /// Continue sends the window's row back to the worker. An earlier row
 /// selection for Delete Record must not reset the button's write target.
 #[test]
