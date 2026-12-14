@@ -3026,54 +3026,74 @@ fn a_refused_exit_gives_a_portal_rows_field_the_focus_back() {
     }
 }
 
-/// A refused Tab must not run the destination row's OnObjectEnter.
+/// A refused Tab does not enter the next column. If the exit script
+/// itself chooses that column, restoring the original editor must not
+/// start the same exit again.
 #[test]
-fn a_refused_tab_does_not_enter_the_next_portal_row() {
-    let mut app = portals_with_tab_order(
-        "tab-refused",
-        &[
-            (TriggerEvent::ObjectExit, COMMIT_VETO),
-            (TriggerEvent::ObjectEnter, BODY_ENTER),
-        ],
-    );
-    let row = || {
-        By::new()
-            .role(egui::accesskit::Role::TextInput)
-            .label("Notes::Body")
-    };
-    let first = |app: &common::App| {
-        !app.state().script_running()
-            && app.state().is_settled()
-            && app
-                .query_all(row())
+fn a_refused_tab_does_not_repeat_the_portal_exit() {
+    for redirect in [false, true] {
+        let hosted = host_with("tab-refused", |root| {
+            let mut steps = Vec::new();
+            if redirect {
+                steps.push(go_to_object("\"Note extra\""));
+            }
+            steps.push(fixture::exit_with("0"));
+            add_script(root, &hidden(fixture::script(90, "Refuse Tab", steps)));
+            add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectExit, 90)]);
+            add_object_triggers(
+                root,
+                PORTAL_EXTRA,
+                &[(TriggerEvent::ObjectEnter, BODY_ENTER)],
+            );
+            tab_places(root, &[(PORTAL_BODY, 1), (PORTAL_EXTRA, 2)]);
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        let column =
+            |name: &'static str| By::new().role(egui::accesskit::Role::TextInput).label(name);
+        let body = "Notes::Body";
+        let extra = "Notes::Extra";
+        app.query_all(column(body)).next().unwrap().focus();
+        app.run_steps(2);
+        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        app.run_steps(2);
+        let started = app.state().scripts_started().len();
+        app.input_mut().events.extend([
+            egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("X".into()),
+        ]);
+        let target = if redirect { extra } else { body };
+        common::wait_until(&mut app, "the refused Tab", |app| {
+            let scripts = &app.state().scripts_started()[started..];
+            assert!(scripts.len() <= 1, "{scripts:?}");
+            !scripts.is_empty()
+                && !app.state().script_running()
+                && app.state().is_settled()
+                && app
+                    .query_all(column(target))
+                    .next()
+                    .is_some_and(|node| node.is_focused())
+        });
+        assert_eq!(
+            &app.state().scripts_started()[started..],
+            &["ObjectExit 90"]
+        );
+        let value = |name| {
+            app.query_all(column(name))
                 .next()
-                .is_some_and(|node| node.is_focused())
-    };
-    app.query_all(row()).next().unwrap().focus();
-    common::wait_until(&mut app, "first row entered", first);
-    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    app.run_steps(2);
-    let started = app.state().scripts_started().len();
-    app.input_mut().events.extend([
-        egui::Event::Key {
-            key: egui::Key::Tab,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        },
-        egui::Event::Text("X".into()),
-    ]);
-    common::wait_until(&mut app, "the refused Tab", |app| {
-        app.state().scripts_started().len() > started && first(app)
-    });
-    assert_eq!(
-        &app.state().scripts_started()[started..],
-        &[format!("ObjectExit {COMMIT_VETO}")]
-    );
-    let mut fields = app.query_all(row());
-    assert_eq!(fields.next().unwrap().value().as_deref(), Some("X"));
-    assert_eq!(fields.next().unwrap().value().as_deref(), Some("second"));
+                .unwrap()
+                .value()
+                .unwrap_or_default()
+        };
+        assert_eq!(value(body), if redirect { "first" } else { "X" });
+        assert_eq!(value(extra), "");
+    }
 }
 
 /// A portal field's edit is saved once (#1040): after a step or the user
