@@ -634,6 +634,51 @@ mod tests {
         assert_eq!(answers, [true, true, true, true, true, true, false, false]);
     }
 
+    /// What a transaction keeps of its writes for `changed_since` is
+    /// bounded however they spread, and still answers true for each path it
+    /// wrote (review of #1513, P1): two counts beneath each of 3,000 members
+    /// of a library, which never filled a parent with paths, and 2,000
+    /// records.
+    #[test]
+    fn a_transaction_keeps_a_bounded_record_of_its_writes() {
+        let (members, records, beside): (&[u8], &[u8], &[u8]) = (&[0x0a], &[0x0b], &[0x0c]);
+        let key = |n: u32| n.to_be_bytes().to_vec();
+        let mut start = OwnedNode::default();
+        for n in 0..3_000 {
+            start.put(&[members, &key(n), &[0x01]], leaf(b"0"));
+        }
+        start.put(&[records, &key(0)], leaf(b"0"));
+        start.put(&[beside, &key(0)], leaf(b"0"));
+        let mut store = crate::store::tests::store_of(start);
+        let (answers, kept) = crate::engine::written(&mut store, |tx| {
+            let since = tx.version();
+            let mut written = Vec::new();
+            for n in 0..3_000 {
+                for count in [0x12, 0x13] {
+                    written.push(path(&[members, &key(n), &[count]]));
+                }
+            }
+            written.extend((1..=2_000).map(|n| path(&[records, &key(n)])));
+            for at in &written {
+                tx.put(at.clone(), leaf(b"1")).unwrap();
+            }
+            let answers: Vec<bool> = written
+                .iter()
+                .map(|at| {
+                    let at: Vec<&[u8]> = at.iter().map(Vec::as_slice).collect();
+                    View::changed_since(tx, &at, since).unwrap()
+                })
+                .collect();
+            let unchanged = View::changed_since(tx, &[beside], since).unwrap();
+            (
+                (answers.iter().all(|changed| *changed), unchanged),
+                tx.paths_kept(),
+            )
+        });
+        assert_eq!(answers, (true, false));
+        assert!(kept <= 1_024, "{kept} paths kept");
+    }
+
     /// A savepoint (`Transaction::savepoint`) taken back leaves every node
     /// as it was there, a node written before it and again after it
     /// included, and a parent a write after it created gone; one kept stays

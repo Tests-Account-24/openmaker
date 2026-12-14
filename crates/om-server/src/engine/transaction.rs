@@ -4,6 +4,7 @@
 //! effects back when they cannot be stored.
 
 use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Bound;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -17,10 +18,100 @@ use crate::locks::{LockTable, LockUser};
 use crate::recalc::TableBasis;
 use crate::store::{IndexId, Journal, Store, Writing, Written};
 
-/// How many paths written beneath one parent a transaction keeps for
-/// [`View::changed_since`] before it keeps the parent instead
-/// (`Transaction::wrote`).
-const SIBLINGS_KEPT: usize = 64;
+/// How many paths a transaction keeps for [`View::changed_since`] before it
+/// keeps an ancestor of some in their stead ([`Changed`]).
+const PATHS_KEPT: usize = 1_024;
+
+/// The paths a transaction's writes changed, for [`View::changed_since`]:
+/// kept paths in path order, each standing for itself and everything
+/// beneath it, none beneath another, and for each proper prefix of a kept
+/// path how many kept paths are beneath it. Recording a path looks up its
+/// prefixes, so it costs O(d log n) for a path d keys long among n kept
+/// paths, whatever the number of writes before it, and the paths it takes
+/// in place of are taken out once each. At most [`PATHS_KEPT`] paths are
+/// kept, with at most d counts each: past that, the paths beneath the
+/// deepest ancestor of the newest path that has two or more beneath it are
+/// kept as that ancestor, until the bound holds again (the records of a
+/// table op73 or a large commit writes as its records node `[T, 05]`, the
+/// counts of a library's members as `[T, 1f, 05]`; at worst, writes spread
+/// over more than that many tables, the root). So an answer may be true
+/// where nothing changed, never false where something did.
+#[derive(Default)]
+struct Changed {
+    kept: BTreeSet<Vec<Vec<u8>>>,
+    beneath: HashMap<Vec<Vec<u8>>, usize>,
+}
+
+impl Changed {
+    /// Whether `path` or an ancestor of it is kept.
+    fn covers(&self, path: &[Vec<u8>]) -> bool {
+        (0..=path.len()).any(|n| self.kept.contains(&path[..n]))
+    }
+
+    /// Whether `path` is at, above or beneath a kept path.
+    fn touches(&self, path: &[Vec<u8>]) -> bool {
+        self.covers(path)
+            || self
+                .kept
+                .range::<[Vec<u8>], _>((Bound::Excluded(path), Bound::Unbounded))
+                .next()
+                .is_some_and(|next| next.starts_with(path))
+    }
+
+    /// `path` changed.
+    fn add(&mut self, path: Vec<Vec<u8>>) {
+        if self.covers(&path) {
+            return;
+        }
+        self.keep(&path);
+        let mut at = path;
+        while self.kept.len() > PATHS_KEPT {
+            let crowded = (0..at.len())
+                .rev()
+                .find(|&n| self.beneath.get(&at[..n]).is_some_and(|&count| count >= 2));
+            let Some(n) = crowded else { break };
+            at.truncate(n);
+            self.keep(&at);
+        }
+    }
+
+    /// Keep `path`, which no kept path covers, in place of the kept paths
+    /// beneath it.
+    fn keep(&mut self, path: &[Vec<u8>]) {
+        let below: Vec<Vec<Vec<u8>>> = self
+            .kept
+            .range::<[Vec<u8>], _>((Bound::Excluded(path), Bound::Unbounded))
+            .take_while(|kept| kept.starts_with(path))
+            .cloned()
+            .collect();
+        for kept in below {
+            for n in 0..kept.len() {
+                if let Some(count) = self.beneath.get_mut(&kept[..n]) {
+                    *count -= 1;
+                    if *count == 0 {
+                        self.beneath.remove(&kept[..n]);
+                    }
+                }
+            }
+            self.kept.remove(&kept);
+        }
+        for n in 0..path.len() {
+            match self.beneath.get_mut(&path[..n]) {
+                Some(count) => *count += 1,
+                None => {
+                    self.beneath.insert(path[..n].to_vec(), 1);
+                }
+            }
+        }
+        self.kept.insert(path.to_vec());
+    }
+
+    /// How many paths are kept (a test's).
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.kept.len()
+    }
+}
 
 /// What the engine holds of a file for an operation: what the operation
 /// needs, and no more (`FileEngine::submit`).
@@ -101,7 +192,7 @@ pub struct Transaction<'a> {
     /// The paths the transaction's writes changed, each the shortest
     /// prefix of a written path whose node changed, for
     /// [`View::changed_since`].
-    written: Vec<Vec<Vec<u8>>>,
+    written: Changed,
     /// Whether the writes are made in the upkeep scope ([`Self::upkeep`]).
     upkeep: bool,
     /// The path of the subtree lent out ([`Self::lend`]), for as long as
@@ -182,7 +273,7 @@ impl<'a> Transaction<'a> {
             emptied_libraries: Vec::new(),
             wrote_member_keys: false,
             schema_pending: false,
-            written: Vec::new(),
+            written: Changed::default(),
             upkeep: false,
             lent: None,
             written_before_savepoint: false,
@@ -583,32 +674,19 @@ impl<'a> Transaction<'a> {
 
     /// What a write at `path` changed: the derived state to read again, and
     /// for [`View::changed_since`] the shortest prefix of `path` it changed
-    /// (a parent the put created or turned into a list included). A path
-    /// at or beneath one kept already adds nothing, and more than
-    /// [`SIBLINGS_KEPT`] paths beneath one parent are kept as that parent:
-    /// `changed_since` may answer true where nothing changed, never false
-    /// where something did, and an operation that writes every record of a
-    /// table (op73's field work, a commit of many records) would otherwise
-    /// keep a path for each.
+    /// (a parent the put created or turned into a list included), kept as
+    /// [`Changed`] keeps it.
     fn wrote(&mut self, mut path: Vec<Vec<u8>>, written: Written) {
         self.schema_pending |= written.feeds;
         path.truncate(written.from);
-        if self.written.iter().any(|kept| path.starts_with(kept)) {
-            return;
-        }
-        if let Some((_, parent)) = path.split_last() {
-            let siblings = self
-                .written
-                .iter()
-                .filter(|kept| kept.len() == path.len() && kept.starts_with(parent))
-                .count();
-            if siblings >= SIBLINGS_KEPT {
-                self.written.retain(|kept| !kept.starts_with(parent));
-                self.written.push(parent.to_vec());
-                return;
-            }
-        }
-        self.written.push(path);
+        self.written.add(path);
+    }
+
+    /// How many paths the transaction keeps for [`View::changed_since`] (a
+    /// test's).
+    #[cfg(test)]
+    pub(super) fn paths_kept(&self) -> usize {
+        self.written.len()
     }
 
     /// The state derived from the tree as the transaction has it (the
@@ -937,15 +1015,8 @@ impl View for Transaction<'_> {
     /// changed (a parent a put created or turned into a list included),
     /// besides what changed between versions.
     fn changed_since(&self, path: &[&[u8]], since: Version) -> Result<bool, ReadError> {
-        let wrote = self.written.iter().any(|written| {
-            written.len().min(path.len())
-                == written
-                    .iter()
-                    .zip(path)
-                    .take_while(|(w, p)| w.as_slice() == **p)
-                    .count()
-        });
-        Ok(wrote || self.store.tree_view().changed_since(path, since)?)
+        let owned: Vec<Vec<u8>> = path.iter().map(|segment| segment.to_vec()).collect();
+        Ok(self.written.touches(&owned) || self.store.tree_view().changed_since(path, since)?)
     }
 
     fn count_children(&self, path: &[&[u8]]) -> Result<usize, ReadError> {
