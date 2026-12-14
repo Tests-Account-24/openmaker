@@ -1701,10 +1701,8 @@ The rule covers the Number that started the line and fields with
 the named Number default. Other inputs and lines started by Set
 Field By Name stay out of these totals (unverified).
 
-A [total read before starting the line](https://github.com/OpenMaker-Dev/openmaker/issues/1632)
-omits it until commit or revert. This applies to the amount and
-both inputs, whether the user starts the line by typing or a script
-assigns the price. For example, if an earlier script reads Sum of
+A [total read before Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1632)
+omits it until commit or revert. If an earlier script reads Sum of
 the amount as 33, assigning price 41.25 leaves Sum at 33. A first
 Count then gives 2 and Average gives 16.5. Reading only Count
 before the assignment instead gives Count 1, Sum 74.25 and Average
@@ -1719,6 +1717,23 @@ Number editor checks. The quantity uses the nonreplacing Number
 default described above. Other qualifying inputs are inferred.
 Several new lines, other defaults and totals without saved lines
 remain unverified.
+
+On a [new payment begun by typing](https://github.com/OpenMaker-Dev/openmaker/issues/1686),
+Sum and Count ignore readings taken before typing starts. Each keeps
+its first reading during entry or at field save. With 10 paid on an
+invoice for 33, a script can read Sum before the user types 7 and
+presses Tab. OnObjectSave then reads 17 and the saved balance is 16.
+Reading Sum again during entry keeps it at 10 through field exit.
+
+This rule covers script reads of typed Number inputs without
+auto-entry under the same local desktop and relationship checks.
+[FileMaker results varied](https://github.com/OpenMaker-Dev/openmaker/issues/1693).
+OpenMaker keeps earlier totals for calculations and auto-entered
+fields, including lookup prices. This distinction is inferred.
+A prior Average still holds both Sum and Count. Earlier Min and
+Max also stay in effect. If Set Field replaces the typed input,
+a total first requested after the replacement can again use the
+reading from before entry. That case is unverified.
 
 The [new portal line](https://github.com/OpenMaker-Dev/openmaker/issues/1631)
 shows the default quantity and the calculated amounts. With price

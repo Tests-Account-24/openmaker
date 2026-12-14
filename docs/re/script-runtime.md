@@ -2852,6 +2852,49 @@ totals of the amount and both inputs beforehand kept all fifteen
 at their saved-line readings. Revert left all earlier records
 unchanged in each copy.
 
+[O] A [second payment](https://github.com/OpenMaker-Dev/openmaker/issues/1686)
+in FileMaker Pro 26.1.1 on macOS gave a different result. A local
+invoice for 33 had one payment of 10. A script read Sum and Count
+of the payment amount (a Number without auto-entry) before the user
+typed 7 in row 2. In four copies, two leaving by Tab and two by Go
+to Field, OnObjectSave read 17 and 2. The active row and record open
+state were both 2. Revert left the earlier records unchanged.
+
+[O] In another copy the script read both totals again while 7 was
+being entered, before Go to Field. The amount read 7 directly but
+Sum and Count stayed at 10 and 1 through OnObjectSave. Reading just
+the amount during entry in a separate copy gave 17 and 2 at save.
+Both copies reverted.
+
+[O] Four more copies repeated the read before typing and read just
+one total during entry. Reading Count during entry gave 1 and kept
+it at 1 in OnObjectSave, where Sum was 17 in both copies. Reading
+Sum during entry gave 10 and kept it at 10 in OnObjectSave, where
+Count was 2 in one copy and 1 in the other. All four reverted.
+
+[O] With the invoice's own save script, reading Sum alone before
+typing left both stored payment totals on the invoice at 17 and
+the balance at 16 in two closed copies. With Sum and Count read
+beforehand, eight copies of the same input all saved both payments.
+Five stored 17 paid and 16 due. Three stored 10 paid and 23 due.
+
+[O] On invoice lines, typing 7 into the price field with a lookup
+after reading Sum and Count of price and calculated amount gave
+40 and 2 for both fields in three copies and 33 and 1 in a fourth.
+
+[O] On those invoice lines, a direct price read alone during entry
+gave 7, then both totals included the line in OnObjectSave. Reading
+both totals of both fields during entry kept all four unchanged at
+save. In two copies reading only price Sum during entry, price Sum
+stayed at 33 and Count was 2 at save. The calculated amount gave
+40 and 2. Reading only price Count during entry held Count at 1 in
+two more copies. One gave price Sum 40 and amount Sum 40, Count 2.
+The other kept all four earlier totals. All six copies reverted.
+
+[U] What makes the earlier totals persist in some runs, including
+whether the price lookup matters. The payment trials did not test
+Average, Min or Max, or Set Field replacing the typed amount.
+
 [O] Two local copies in FileMaker Pro 26.1.1 on macOS tested a
 [click on the layout background](https://github.com/OpenMaker-Dev/openmaker/issues/1649)
 straight from the price input. With one saved line at quantity 1

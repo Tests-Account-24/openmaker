@@ -4174,10 +4174,26 @@ impl CalcHost for WorkerHost<'_> {
             let draft = &mut window.state.uncommitted.related[index];
             let readings = draft.first_totals.entry(field.field).or_default();
             readings.keep_on_entry = draft.initial_number.is_some();
-            // The new line contributed nothing to totals read before
-            // it existed. Other functions can still see it (13.24).
             if let Some(prior) = window.early_line_totals.get(&key) {
+                // For a plain typed Number, start tracking Sum and
+                // Count when entry begins. Earlier totals can persist
+                // for auto-entered fields and rows begun by a script.
+                // The distinction is inferred (13.24, issue 1693).
+                let typed_input = !draft.matched
+                    && draft.typed.contains(&field.field)
+                    && !draft.assigned_inputs.contains_key(&field.field)
+                    && schema
+                        .field(field.occurrence, field.field)
+                        .is_some_and(|f| {
+                            f.class == FieldClass::Data
+                                && f.options & om_data::field_options::AUTO_SOURCES == 0
+                        });
                 for &early in prior {
+                    if typed_input
+                        && matches!(early, NumericAggregate::Sum | NumericAggregate::Count)
+                    {
+                        continue;
+                    }
                     readings.read(early, "");
                 }
             }
