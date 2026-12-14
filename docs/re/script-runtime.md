@@ -2211,9 +2211,17 @@ creating Attachments; its option word is 257.
   focuses the portal as a whole (`AXGroup` "Portal View"), no row or field.
   A pop-up menu in a portal row that a script enters (Go to Object on its
   name: row 1; Go to Portal Row [Last] then Go to Field [Select/perform]:
-  the creation row) takes the focus with its list closed. Slide panels,
-  panels inside panels, and Go to Field into a field on a back panel were
-  not measured.
+  the creation row) takes the focus with its list closed.
+- [O] FileMaker Pro 26.1.1 on macOS, local copies with one saved
+  payment of 10. [Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1685)
+  with Select/perform on the amount in a portal on a back tab panel
+  brought that panel forward. The step returned 0, the active row was
+  1 and the editor had 10 selected. In separate copies a script entered
+  another column of the portal, selected row 2 and entered the amount.
+  The creation row took the typed 7. Tab and closing the file left two
+  payments, 10 and 7.
+  [U] Slide panels, nested controls, a field outside a portal on a back
+  panel, and a refused field exit during the move.
 - Set Field into a related field writes the active row's record, else the
   first related record, else (the creation row, or no related record)
   creates one when the relationship allows it, its match field set to the

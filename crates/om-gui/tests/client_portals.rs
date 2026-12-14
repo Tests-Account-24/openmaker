@@ -4259,23 +4259,27 @@ fn go_to_object_brings_its_tab_panel_to_the_front() {
         add_script(root, &fixture::script(64, "Front notes", notes));
         let first = vec![go_to_object("\"First tab\"")];
         add_script(root, &fixture::script(65, "Front first", first));
+        let body = vec![go_to_field(NOTES_OCCURRENCE, BODY)];
+        add_script(root, &fixture::script(66, "Enter note", body));
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
-    let bodies = |app: &common::App| {
-        app.query_all(
-            By::new()
-                .role(egui::accesskit::Role::TextInput)
-                .label("Notes::Body"),
-        )
-        .count()
+    let body = || {
+        By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .label("Notes::Body")
     };
+    let bodies = |app: &common::App| app.query_all(body()).count();
     assert_eq!(bodies(&app), 0);
     run_without_dialog(&mut app, "Front notes");
     // "first", "second" and the creation row.
     common::wait_until(&mut app, "the notes panel", |app| bodies(app) == 3);
     run_without_dialog(&mut app, "Front first");
     common::wait_until(&mut app, "the first panel", |app| bodies(app) == 0);
+    run_without_dialog(&mut app, "Enter note");
+    common::wait_until(&mut app, "the first note's editor", |app| {
+        app.query_all(body()).next().is_some_and(|n| n.is_focused())
+    });
 }
 
 /// A click in a portal row outside its fields selects the row; Delete

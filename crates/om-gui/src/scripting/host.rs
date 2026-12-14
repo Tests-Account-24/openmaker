@@ -1560,6 +1560,15 @@ impl<'a> WorkerHost<'a> {
                         // its record (#192, `Portal::own_order`).
                         row.clicked =
                             portal.is_some_and(|portal| portal.own_order) && row.identity.is_some();
+                        // Go to Field reveals the portal editor (13.24). Wait
+                        // for the exit triggers and the row check above.
+                        if let Some((layout, field)) =
+                            self.s.file.window.state.layout.zip(row.field)
+                        {
+                            if let Some(render) = self.render(layout) {
+                                self.front_panels(u64::from(layout), &render.layout.objects, field);
+                            }
+                        }
                         Some(row)
                     }
                     None => None,
