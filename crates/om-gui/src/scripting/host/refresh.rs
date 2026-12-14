@@ -161,10 +161,10 @@ impl WorkerHost<'_> {
             if let Some(number) = number {
                 row.row = number;
             } else {
-                // Zero would let Set Field fall back to the first match.
-                // Keep a missing clicked row for clicked_record to refuse.
-                // An unreadable order still has no known position.
-                if !row.uses_identity() || (p.ordered && previous.is_some()) {
+                // Keep an unresolved click or an unreadable sort on its
+                // last row. Zero would let a write through this portal
+                // fall back to the first line's item.
+                if !row.uses_identity() && !p.ordered {
                     row.row = 0;
                 }
                 row.identity = None;

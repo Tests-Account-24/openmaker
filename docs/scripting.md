@@ -1330,8 +1330,15 @@ as a [row selected during a pause](https://github.com/OpenMaker-Dev/openmaker/is
 OpenMaker keeps the last number with no target. A direct related Set Field
 then returns 101, even after another refresh. This is a safety choice,
 unmeasured in FileMaker Pro. A scripted move can choose a new target by
-position. If OpenMaker cannot read the portal's sort or filter, refresh
-still clears the position of a record whose order it cannot determine.
+position.
+
+If OpenMaker cannot decode the [portal sort](https://github.com/OpenMaker-Dev/openmaker/issues/1748),
+Refresh Portal keeps the last active row number but clears its target.
+The number may be stale. A field on that row reads empty. Set Field and
+Go to Related Record return error 3 for the line and for an item reached
+through it. A portal with no active row still has row number zero.
+An undecodable filter prevents the refresh itself. These are OpenMaker
+safety choices, unmeasured in FileMaker Pro.
 
 Limits are explicit: targeted refresh uses Browse Form/List layout painting.
 Table view and non-Browse screens report unsupported because their column,
