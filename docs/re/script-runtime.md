@@ -2431,8 +2431,9 @@ changed keys, sorted relationships, transactions, hosted and mobile use.
 
 [O] FileMaker Pro 26.1.1 on macOS, local file, one saved line.
 The relationship allowed creation and used one unsorted Text
-equality. The Text field had the lookup option set (`0x20000400`)
-and no validation. The trial did not change the lookup key.
+equality. The Text field's option word `0x20000400` included lookup
+(`0x400`) and no auto-enter calculation. It had no validation.
+The trial did not change the lookup key.
 A script set a Text field to "1" and committed, then selected the
 same line, used Set Field to assign "2" and entered the field with
 Go to Field and Select on. The field read "2" before and after
@@ -2534,16 +2535,19 @@ during entry and 123.75 in OnObjectSave for the direct calculation.
 The four totals kept 165 until commit, then gave 123.75.
 
 [O] On a fourth copy with no initial 5 or early Sum, the original
-field save script copied Sum to the parent. After the same assignments
+field save script copied Sum to the parent and ran Commit Records.
+After the same assignments
 to 2 and 41.25 and typing 3 over 2, the direct calculation read 82.5
 during entry. Both the line and the parent stored 123.75, with 17
 paid and 106.75 due.
 
 [O] On a fresh copy with the same field save script and no early
 Sum, Set Field By Name for both assignments also left 2 in the
-quantity editor. After typing 3, the direct calculation read 82.5
-during entry and 123.75 in the next column. The quantity read 3
-and RecordOpenState was 0 in that column and after Commit Records.
+quantity editor. After typing 3, a script read the calculation
+directly during entry (82.5) and in the next column (123.75).
+By then the field save script had committed. The quantity read 3
+and RecordOpenState was 0 both there and after the calling script's
+Commit Records. ActivePortalRowNumber was 1 and then 0.
 The closed file held the same line amount, parent total, paid
 amount and balance due.
 
