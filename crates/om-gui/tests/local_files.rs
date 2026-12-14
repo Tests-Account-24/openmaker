@@ -2539,6 +2539,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::script(7, "Enter assigned text", retype_body),
         fixture::script(8, "Enter assigned units", retype_units),
         fixture::script(9, "Enter units after text", units_after_text),
+        fixture::script(
+            10,
+            "Read open state",
+            vec![show(r#""state " & Get ( RecordOpenState )"#)],
+        ),
     ]);
     fixture::add_field(
         &mut root,
@@ -2819,6 +2824,14 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         app.key_press(egui::Key::Tab);
         common::wait_for_label(&mut app, "42");
         assert!(common::unsaved(&app));
+        // Typing opens the parent even when only Text was assigned.
+        common::open_menu(&mut app, "Scripts");
+        common::click(&mut app, "Read open state");
+        common::wait_for_label(&mut app, "state 2");
+        common::click(&mut app, "OK");
+        common::wait_until(&mut app, "the open state script", |app| {
+            !app.state().script_running()
+        });
         if units == "4" {
             // Typing the stored quantity back undoes the previous field save.
             app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")

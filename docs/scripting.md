@@ -1551,8 +1551,17 @@ window can delay the refresh until another script update or commit.
 [Without a script assignment on the line](https://github.com/OpenMaker-Dev/openmaker/issues/1604),
 Tab can still leave the stored amounts on screen.
 
-[RecordOpenState after typing without a prior assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1559)
-can differ between layout and script calculations.
+[Typing in a portal](https://github.com/OpenMaker-Dev/openmaker/issues/1559)
+opens the saved parent for script calculations even without a
+prior assignment. RecordOpenState is 2 while a saved or new
+related row has a typed change, including after leaving the field.
+Set Field alone does not count as typing. If it replaces the last
+typed change, the state can return to 0 before commit (inferred).
+Revert returns it to 0. The trials used a Number in a local portal.
+Other field types, related fields outside a portal, hosted files,
+transactions and mobile are inferred. On a [new line without a price](https://github.com/OpenMaker-Dev/openmaker/issues/1606),
+the calculated amount can still read empty instead of zero after
+leaving quantity.
 
 ## Portal focus between desktop scripts
 
