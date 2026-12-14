@@ -2650,9 +2650,47 @@ Revert kept the original records.
   with the default gave 1 while typing, then 1 followed by 3 inside
   the trigger and after Go to Field returned 20.
 
-[U] On new lines, other assignment orders, replacing the typed
-quantity with Set Field, typing again after a refusal, changing
-inputs inside the trigger and totals with no saved lines.
+[O] Nine local copies in FileMaker Pro 26.1.1 on macOS tested
+[replacing an input on a new line](https://github.com/OpenMaker-Dev/openmaker/issues/1618).
+The parent had one saved line of 33. Three pairs of copies tested
+both inputs of the product. In each pair, one copy started with
+the quantity, which had a default of 1. The other started with the
+price, which had no default. After typing 3 and leaving that field,
+Set Field assigned 5 to the other input. The amount was then 15.
+
+- Set Field By Name replaced the 3 with 2. The amount and Last
+  gave 10 and List gave 33 followed by 10.
+- Set Field replaced the 3 with 2. Typing 7 over the 2 gave a
+  direct input of 7, but the amount and Last stayed 10 and List
+  still gave 33 followed by 10. Go to Field left the input and
+  changed all three readings of the new amount to 35.
+- After the same Set Field steps, Insert Calculated Result with
+  Select on inserted 7. The readings matched typing 7.
+
+[O] Count stayed 1 and Sum stayed 33. Revert kept the original
+records in all six copies. A seventh copy repeated the keyboard
+change to quantity and committed. Count became 2 and Sum became
+68. The closed file kept the earlier records and added one linked
+line with quantity 7, price 5 and amount 35.
+
+[O] Two more copies used quantity 3 and price 5. Typing 7 after
+Set Field By Name assigned 2 gave the same readings as typing
+after Set Field. Typing the original 3 after Set Field assigned
+2 gave an amount of 10 during entry and 15 on leaving the field.
+Both copies kept their original records after Revert.
+
+[O] In two further copies, Set Field replaced quantity 3 with 9
+before the first field exit. Setting price to 5 after typing 3
+gave 15 before the replacement. Setting price first gave 5 while
+typing 3. In both orders the replacement immediately gave 45
+for the amount and Last, and List gave 33 followed by 45. Those
+values held on field exit. Count and Sum stayed 1 and 33 when
+typing started the line, 2 and 38 when price started it. Revert
+kept the original records.
+
+[U] On new lines, other assignment orders, typing again after a
+refusal, changing inputs inside the trigger and totals with no
+saved lines.
 
 [O] Two scripts on a local copy in FileMaker Pro 26.1.1 on macOS
 read [Last of the calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1588).

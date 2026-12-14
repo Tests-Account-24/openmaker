@@ -1478,10 +1478,15 @@ impl WorkerHost<'_> {
                             .schema()
                             .and_then(|s| s.field(occurrence, cell))
                             .is_some_and(|f| f.value_type == om_data::calc::ValueType::Number);
-                    let saved_number = begun_number && draft.saved.contains_key(&cell);
-                    let replacing = direct_set_field
+                    let assigned_input = assignment != Assignment::Other
+                        && begun_number
                         && draft.typed.contains(&cell)
-                        && (saved_number || self.first_total_index(occurrence, cell) == Some(i));
+                        && self.line_input(occurrence, cell);
+                    let replacing = assigned_input
+                        || (direct_set_field
+                            && draft.typed.contains(&cell)
+                            && ((begun_number && draft.saved.contains_key(&cell))
+                                || self.first_total_index(occurrence, cell) == Some(i)));
                     // Assigning a second input exposes the value currently
                     // being entered. Later keystrokes must not replace
                     // that value in the calculation until field save.
@@ -1497,6 +1502,15 @@ impl WorkerHost<'_> {
                     let draft = &mut self.s.file.window.state.uncommitted.related[i];
                     if replacing {
                         draft.first_totals.entry(cell).or_default().assigned = true;
+                    }
+                    if assigned_input {
+                        // Keep the assignment visible during later typing.
+                        // Typing back to an older field save must still
+                        // pass through OnObjectSave (script-runtime 13.24).
+                        if draft.saved.get(&cell) != Some(&value) {
+                            draft.saved.remove(&cell);
+                        }
+                        draft.assigned_inputs.insert(cell, value.clone());
                     }
                     if let Some((_, input)) = entering.filter(|(_, input)| {
                         draft.typed.contains(input) && !draft.saved.contains_key(input)
@@ -2409,7 +2423,10 @@ impl WorkerHost<'_> {
             let entry = draft.first_totals.get(&input.id);
             let show_entry = draft.record.is_none() && entry.is_some_and(|r| r.reached_save);
             contributing_input |= draft.typed.contains(&input.id)
-                && (show_entry || assigned_input || saved.is_some());
+                && (show_entry
+                    || assigned_input
+                    || saved.is_some()
+                    || draft.assigned_inputs.contains_key(&input.id));
             // Hide only the entry in progress. Other inputs may already
             // have been saved on field exit or assigned by Set Field.
             let assigned = draft.record.is_none() && entry.is_some_and(|r| r.assigned);

@@ -2435,7 +2435,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     ];
     let body = |value| fixture::set_field_in(NOTES_OCCURRENCE, fixture::BODY, value);
     let start_line = vec![last.clone(), enter_units.clone()];
-    let units_after_text = vec![second.clone(), body(r#""description""#), enter_units];
+    let units_after_text = vec![
+        second.clone(),
+        body(r#""description""#),
+        enter_units.clone(),
+    ];
     let mut enter_body = ScriptStep::new(17);
     enter_body.set_field_spec(0, body("0").field_spec());
     enter_body.flags |= flag::SELECT_ALL;
@@ -2450,6 +2454,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "5"),
         new_amount.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "2"),
+        new_amount.clone(),
+        enter_units,
+        ScriptStep::new(62),
+        new_amount.clone(),
+        enter_body.clone(),
         new_amount,
         revert.clone(),
     ];
@@ -2900,6 +2909,15 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         "new 15|15|20/24/15|2|44",
         "new 10|10|20/24/10|2|44",
     ] {
+        common::wait_for_label(&mut app, expected);
+        common::click(&mut app, "OK");
+    }
+    // Typing back the earlier 3 keeps the assigned 2 in the product
+    // until field exit. The earlier save must not suppress that exit.
+    common::wait_for_label(&mut app, "Script paused");
+    type_value(&mut app, "3");
+    common::click(&mut app, "Continue");
+    for expected in ["new 10|10|20/24/10|2|44", "new 15|15|20/24/15|2|44"] {
         common::wait_for_label(&mut app, expected);
         common::click(&mut app, "OK");
     }
