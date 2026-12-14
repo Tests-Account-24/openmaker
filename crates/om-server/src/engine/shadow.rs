@@ -1,0 +1,976 @@
+//! The store engine's backing run as a shadow of the file engine's, for
+//! tests only (debug builds; docs/server-storage.md 5, "The operations'
+//! transaction"). Each operation the file engine runs over a transaction
+//! is run again, on a twin of the file in a page store in memory, over the
+//! store engine's backing (`super::backing::store`), with the same draws
+//! of the clock and the random source, and what the two runs give is
+//! compared. A difference panics, once the file engine's operation is done
+//! (stored or taken back, its locks let go), failing the test that made it.
+//!
+//! **The twin** of a load of a file is made from the file engine's tree
+//! at its first operation, each node put in key order, a batch of them a
+//! unit of the store's; it is one tree of an `om_store::page::MemStore`.
+//! After each operation the net edits of the twin's draft
+//! (`Draft::edits`) are applied to it in one unit, the entry the store
+//! engine's log will hold, or nothing when the file engine took the change
+//! back. It is made again from the file engine's tree when that tree may
+//! have changed outside a shadowed operation (the file engine's version is
+//! not the one after the twin's last operation: a write the engine made
+//! outside an operation, an operation left by a panic), when a save that
+//! failed took out an index (`Store::drop_unwritable_indexes`), and after
+//! a counted difference.
+//!
+//! **Compared**, for each operation: its outcome (the reply, the notices,
+//! the read-only hold); what the transaction keeps beside its writes (a
+//! commit begun, ids reserved, member keys written, the log lines to write
+//! once stored, the libraries released or emptied); whether the change
+//! wrote the tree, has effects, or had a write refused; the lock table and
+//! what the operation keeps of it to release once stored or to take back;
+//! the draws, the same in number, kind and order; and, once the file
+//! engine stored the change or took it back, the tree node for node and
+//! kind for kind (the twin's net edits applied in one unit, or the twin as
+//! it was), the derived state (catalog, accounts, locale), the
+//! verified-index marks, the kept counts and the bases of stored
+//! calculations.
+//!
+//! **Not run on the twin**, counted by operation and why: an account edit
+//! that carries passwords (they are never copied, `super::Password`); an
+//! operation while a test fails reads of the file engine's transaction
+//! (`READ_FAULT`), whose failure the twin would not share; a file whose
+//! tree the store cannot hold. **Counted differences**: a write past what
+//! the store holds (`super::backing::store`'s "Bounds"), which the file
+//! engine holds in memory and refuses to save, after which the twin is
+//! made again; net edits past one entry's bounds (`Bounds::of` the default
+//! log), which this pull request's store logs nothing of. While the twin
+//! runs, the tests' hooks that fail a read or panic on this thread are
+//! switched off, so that they act on the file engine's run alone.
+//!
+//! **Switched on** with the write check (`FileEngine::check_writes`, so
+//! `Server::checking_reads`) when `OM_STORE_SHADOW` is set to anything but
+//! `0`, and by default (unset) in om-server's own test binaries (`cargo
+//! test` sets `CARGO_PKG_NAME`); the oracles switch it on when
+//! `OM_STORE_SHADOW` is set. With `OM_STORE_SHADOW_LOG` set to a file, each
+//! operation notes there its binary, test, kind and what became of it.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use om_hbam::OwnedNode;
+use om_store::draft::Bounds;
+use om_store::page::{MemStore, Numbering, Root, TreeName};
+
+use super::backing::store::{put_tree, Beneath, State, Stats, StoreBacking};
+use super::backing::Backing;
+use super::paged::{apply_unit, PagedView};
+use super::transaction::{Hold, Locks, LocksState, Transaction};
+use super::view::{View, NO_LIMIT};
+use super::{run, Credentials, Environment, NoRandom, Operation, Outcome};
+use crate::hosting::Hosted;
+use crate::locks::LockTable;
+use crate::store::Store;
+
+/// How many nodes a unit of a twin's making puts.
+const MAKING_BATCH: usize = 4_096;
+
+/// Whether the write check switches the shadow on (the module doc).
+pub(crate) fn by_default() -> bool {
+    match std::env::var("OM_STORE_SHADOW") {
+        Ok(value) => value != "0",
+        Err(_) => std::env::var("CARGO_PKG_NAME").is_ok_and(|name| name == "om-server"),
+    }
+}
+
+/// Whether `OM_STORE_SHADOW` asks for the shadow (the oracles').
+#[cfg(test)]
+pub(crate) fn asked() -> bool {
+    std::env::var("OM_STORE_SHADOW").is_ok_and(|value| value != "0")
+}
+
+/// A server's shadow: the twins of its files and what it compared.
+pub(crate) struct Shadow {
+    /// By file id and load (`Derived::instance`): the twin, taken out while
+    /// an operation runs on it; `None` while it is made again.
+    twins: Mutex<HashMap<(u32, u64), Twin>>,
+    counts: Mutex<ShadowCounts>,
+    /// The test that switched it on (its thread's name).
+    test: Option<String>,
+}
+
+impl Default for Shadow {
+    fn default() -> Self {
+        Shadow {
+            twins: Default::default(),
+            counts: Default::default(),
+            test: std::thread::current().name().map(str::to_owned),
+        }
+    }
+}
+
+/// What a shadow compared and did not (the module doc).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShadowCounts {
+    /// Operations run on both engines' backings and compared, by kind.
+    pub compared: BTreeMap<String, u64>,
+    /// Operations not run on the twin, by kind and why.
+    pub skipped: BTreeMap<(String, &'static str), u64>,
+    /// Twins made from the file engine's tree, by why.
+    pub made: BTreeMap<&'static str, u64>,
+    /// Counted differences, by kind and what.
+    pub stated: BTreeMap<(String, &'static str), u64>,
+    /// The store backing's batches, the edits they held, and those a read
+    /// made.
+    pub batches: u64,
+    pub batch_edits: u64,
+    pub forced_by_reads: u64,
+}
+
+/// One file's twin (the module doc).
+struct Twin {
+    pages: Arc<MemStore>,
+    beneath: Arc<Beneath>,
+    name: TreeName,
+    root: Root,
+    /// The last entry applied to it.
+    entry: u64,
+    /// The file engine's version after the twin's last operation.
+    version: u64,
+    state: State,
+    /// How many indexes failed saves had taken out of the file engine's
+    /// tree then (`Store::dropped_indexes`).
+    dropped: usize,
+}
+
+/// The name of `operation`'s kind: its variant, the start of its `Debug`
+/// (written only that far: a commit's records can be many).
+fn kind_of(operation: &Operation) -> String {
+    use std::fmt::Write;
+    struct Variant(String);
+    impl Write for Variant {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            for c in text.chars() {
+                if matches!(c, '(' | ' ' | '{') {
+                    return Err(std::fmt::Error);
+                }
+                self.0.push(c);
+            }
+            Ok(())
+        }
+    }
+    let mut variant = Variant(String::new());
+    let _ = write!(variant, "{operation:?}");
+    variant.0
+}
+
+impl Twin {
+    /// The twin of `store`'s tree and state: `Err` with why when the store
+    /// cannot hold the tree as the file engine holds it.
+    fn of(store: &Store) -> Result<Twin, &'static str> {
+        let pages = Arc::new(MemStore::trusting(Numbering::Sequential));
+        let name = TreeName::new(b"twin".to_vec()).ok_or("no tree name")?;
+        let (root, entry) = put_tree(&*pages, &name, store.tree(), MAKING_BATCH)
+            .map_err(|_| "the store does not hold the file engine's tree")?;
+        let twin = Twin {
+            beneath: Arc::new(Beneath::new(Arc::clone(&pages))),
+            pages,
+            name,
+            root,
+            entry,
+            version: store.version(),
+            state: State {
+                derived: store.derived().clone(),
+                bases: store.bases().clone(),
+                generation: 0,
+                accounts_at: 0,
+            },
+            dropped: store.dropped_indexes().len(),
+        };
+        if twin.tree_differs(store).is_some() {
+            return Err("the store holds the file engine's tree otherwise");
+        }
+        Ok(twin)
+    }
+
+    /// The twin's tree, owned.
+    fn tree(&self) -> Result<OwnedNode, String> {
+        let view = PagedView::open(&*self.pages, self.root).map_err(|e| e.to_string())?;
+        let tree = view.subtree(&[], NO_LIMIT).map_err(|e| e.to_string())?;
+        Ok(tree.map(Cow::into_owned).unwrap_or_default())
+    }
+
+    /// Where the twin's tree first differs from `store`'s, node for node
+    /// and kind for kind (the root's own flags are no content).
+    fn tree_differs(&self, store: &Store) -> Option<String> {
+        let theirs = store.tree();
+        match self.tree() {
+            Err(error) => Some(format!("the twin's tree could not be read: {error}")),
+            Ok(mut ours) => {
+                ours.segment = theirs.segment.clone();
+                ours.value = theirs.value.clone();
+                ours.push = theirs.push;
+                super::checking::first_difference(&ours, theirs)
+                    .map(|path| format!("the tree differs, first at {path:02x?}"))
+            }
+        }
+    }
+
+    /// What of the state beside the tree differs from `store`'s.
+    fn state_differs(&self, store: &Store) -> Option<&'static str> {
+        let (ours, theirs) = (&self.state.derived, store.derived());
+        if !ours.same_as(theirs, true) {
+            Some("the derived state differs")
+        } else if ours.marks() != theirs.marks() {
+            Some("the verified-index marks differ")
+        } else if ours.counts() != theirs.counts() {
+            Some("the kept counts differ")
+        } else if *self.state.bases != **store.bases() {
+            Some("the bases of stored calculations differ")
+        } else {
+            None
+        }
+    }
+}
+
+impl Shadow {
+    fn count(&self, what: impl FnOnce(&mut ShadowCounts), kind: &str, note: &str) {
+        what(&mut self.counts.lock().unwrap_or_else(PoisonError::into_inner));
+        self.note(kind, note);
+    }
+
+    /// Note `kind` and `what` in `OM_STORE_SHADOW_LOG`, with the test's
+    /// name.
+    fn note(&self, kind: &str, what: &str) {
+        use std::io::Write;
+        let Some(log) = std::env::var_os("OM_STORE_SHADOW_LOG") else {
+            return;
+        };
+        let test = self.test.as_deref().unwrap_or("?");
+        let binary = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.file_stem()?.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        let line = format!("{binary}\t{test}\t{kind}\t{what}\n");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+        {
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+
+    /// What the shadow compared so far.
+    pub(crate) fn counts(&self) -> ShadowCounts {
+        self.counts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Let go of the twin of the load of a file under `key`, whose close
+    /// completed.
+    pub(crate) fn release(&self, key: (u32, u64)) {
+        let twin = self
+            .twins
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key);
+        drop(twin);
+    }
+
+    /// An operation of `file` begins on the file engine, `store` taken for
+    /// writing: the twin it will run on, the lock table as it is (taken
+    /// through `locks` now, for the file engine's run), the operation;
+    /// `None` when it is not run on the twin (counted).
+    pub(crate) fn begin(
+        self: &Arc<Self>,
+        file: &Hosted,
+        store: &Store,
+        operation: &Operation,
+        credentials: &Credentials,
+        locks: &mut Locks<'_>,
+    ) -> Option<Shadowed> {
+        let kind = kind_of(operation);
+        let skip = |why: &'static str| {
+            self.count(
+                |c| *c.skipped.entry((kind.clone(), why)).or_default() += 1,
+                &kind,
+                why,
+            );
+        };
+        if !matches!(credentials, Credentials::None) {
+            skip("carries passwords, which are never copied");
+            return None;
+        }
+        #[cfg(test)]
+        if super::transaction::READ_FAULT.with(|fault| fault.get().1 != 0) {
+            skip("a test fails a read of the file engine's transaction");
+            return None;
+        }
+        let key = (file.id, store.derived().instance());
+        let kept = self
+            .twins
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key);
+        let twin = match kept {
+            Some(twin) if twin.version + 1 == store.version() => twin,
+            kept => {
+                let why = match kept {
+                    None => "the first operation of a load",
+                    Some(_) => "the tree may have changed outside a shadowed operation",
+                };
+                match Twin::of(store) {
+                    Ok(twin) => {
+                        self.count(|c| *c.made.entry(why).or_default() += 1, &kind, why);
+                        twin
+                    }
+                    Err(no) => {
+                        skip(no);
+                        return None;
+                    }
+                }
+            }
+        };
+        // Taken now and held through the file engine's run, so that no
+        // other request changes it between this copy and that run.
+        let locks = locks.held_table();
+        Some(Shadowed {
+            shadow: Arc::clone(self),
+            key,
+            kind,
+            operation: operation.clone(),
+            locks: Mutex::new(locks),
+            version: store.version(),
+            read_only: store.is_read_only(),
+            twin,
+        })
+    }
+}
+
+/// An operation begun on the file engine and to be run on its twin
+/// ([`Shadow::begin`]).
+pub(crate) struct Shadowed {
+    shadow: Arc<Shadow>,
+    key: (u32, u64),
+    kind: String,
+    operation: Operation,
+    /// The lock table as the operation found it.
+    locks: Mutex<LockTable>,
+    version: u64,
+    read_only: bool,
+    twin: Twin,
+}
+
+/// What the file engine's run gave, to compare ([`FileRun::of`]).
+pub(crate) struct FileRun {
+    outcome: Outcome,
+    beside: Beside,
+    locks: LocksState,
+}
+
+/// What a transaction keeps beside its writes, and what its backing says
+/// of the change.
+#[derive(Debug, PartialEq, Eq)]
+struct Beside {
+    committing: bool,
+    reserved: bool,
+    wrote_member_keys: bool,
+    stored_lines: Vec<String>,
+    released_libraries: Vec<Vec<Vec<u8>>>,
+    emptied_libraries: Vec<Vec<Vec<u8>>>,
+    changed: bool,
+    refused: bool,
+    wrote: bool,
+}
+
+impl Beside {
+    fn of(tx: &Transaction<'_>) -> Beside {
+        Beside {
+            committing: tx.committing,
+            reserved: tx.reserved,
+            wrote_member_keys: tx.wrote_member_keys,
+            stored_lines: tx.stored_lines.clone(),
+            released_libraries: tx.released_libraries.clone(),
+            emptied_libraries: tx.emptied_libraries.clone(),
+            changed: tx.backing.changed(),
+            refused: tx.backing.is_refused(),
+            wrote: tx.backing.wrote_tree(),
+        }
+    }
+}
+
+impl FileRun {
+    /// What the file engine's run of an operation gave: `outcome`, what
+    /// `tx` keeps, and the lock table `locks` left.
+    pub(crate) fn of(tx: &Transaction<'_>, outcome: &Outcome, locks: &mut Locks<'_>) -> FileRun {
+        FileRun {
+            outcome: outcome.clone(),
+            beside: Beside::of(tx),
+            locks: locks.state(),
+        }
+    }
+}
+
+/// `value`'s `Debug`, cut short for a panic's message.
+fn shown(value: &dyn std::fmt::Debug) -> String {
+    let debug = format!("{value:?}");
+    match debug.char_indices().nth(1_500) {
+        Some((at, _)) => format!("{}...", &debug[..at]),
+        None => debug,
+    }
+}
+
+/// The text of a panic's payload.
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic".into())
+}
+
+/// `work`, with the tests' hooks that fail a read or panic on this thread
+/// switched off, and its counter of decoded accounts as it was (the module
+/// doc).
+#[cfg(test)]
+fn hooks_off<T>(work: impl FnOnce() -> T) -> T {
+    use super::transaction::{
+        PANIC_RECOVERING, PANIC_STORING_INDEXES, PANIC_WRITING_RECORDS, READ_FAULT,
+    };
+    let fault = READ_FAULT.with(|f| f.replace((0, 0)));
+    let panics = (
+        PANIC_STORING_INDEXES.with(|p| p.replace(false)),
+        PANIC_WRITING_RECORDS.with(|p| p.replace(false)),
+        PANIC_RECOVERING.with(|p| p.replace(false)),
+    );
+    let decoded = crate::hosting::DECODED_ACCOUNTS.with(std::cell::Cell::get);
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    READ_FAULT.with(|f| f.set(fault));
+    PANIC_STORING_INDEXES.with(|p| p.set(panics.0));
+    PANIC_WRITING_RECORDS.with(|p| p.set(panics.1));
+    PANIC_RECOVERING.with(|p| p.set(panics.2));
+    crate::hosting::DECODED_ACCOUNTS.with(|d| d.set(decoded));
+    done.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+#[cfg(not(test))]
+fn hooks_off<T>(work: impl FnOnce() -> T) -> T {
+    work()
+}
+
+impl Shadowed {
+    /// Run the operation on the twin, as the file engine ran it on
+    /// `file`'s: over the store backing, with the lock table as the file
+    /// engine's run found it and `draws` replayed, the derived state
+    /// settled and the accounts followed at its end. What it gave is
+    /// compared with `theirs`.
+    pub(crate) fn run(self, file: &str, draws: Draws, theirs: FileRun) -> TwinRun {
+        let Shadowed {
+            shadow,
+            key,
+            kind,
+            operation,
+            locks,
+            version,
+            read_only,
+            twin,
+        } = self;
+        let mut differences = Vec::new();
+        let backing = match StoreBacking::over(
+            Arc::clone(&twin.beneath),
+            twin.root,
+            twin.entry,
+            version,
+            twin.state.clone(),
+            read_only,
+        ) {
+            Ok(backing) => backing,
+            Err(error) => {
+                differences.push(format!("the twin's draft could not be made: {error}"));
+                return TwinRun {
+                    shadow,
+                    key,
+                    kind,
+                    twin: Some(twin),
+                    backing: None,
+                    differences,
+                    stated: None,
+                };
+            }
+        };
+        let replay = Replayer::new(draws);
+        let mut tx = Transaction::over(Backing::store(backing));
+        let ran = {
+            let mut twin_locks = Locks::new(&locks);
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                hooks_off(|| {
+                    let outcome = run(
+                        operation,
+                        Credentials::None,
+                        file,
+                        Hold::Transaction(&mut tx),
+                        &mut twin_locks,
+                        &replay,
+                    );
+                    tx.settle();
+                    outcome
+                })
+            }));
+            ran.map(|outcome| (outcome, twin_locks.state()))
+        };
+        let (outcome, our_locks) = match ran {
+            Ok(ran) => ran,
+            Err(panic) => {
+                differences.push(format!(
+                    "the store backing's run panicked: {}",
+                    panic_text(&*panic)
+                ));
+                return TwinRun {
+                    shadow,
+                    key,
+                    kind,
+                    twin: None,
+                    backing: None,
+                    differences,
+                    stated: None,
+                };
+            }
+        };
+        let beside = Beside::of(&tx);
+        let Transaction { backing, .. } = tx;
+        let Some(mut backing) = backing.into_store() else {
+            unreachable!("the twin's transaction is over the store backing");
+        };
+        if backing.beyond().is_some() {
+            // A counted difference: the twin is made again.
+            return TwinRun {
+                shadow,
+                key,
+                kind,
+                twin: None,
+                backing: None,
+                differences,
+                stated: Some("a write past what the store holds"),
+            };
+        }
+        backing.follow_accounts();
+        if outcome != theirs.outcome {
+            differences.push(format!(
+                "the outcome differs: the store backing's {}, the file engine's {}",
+                shown(&outcome),
+                shown(&theirs.outcome)
+            ));
+        }
+        if beside != theirs.beside {
+            differences.push(format!(
+                "what the transaction keeps beside its writes differs: the store backing's \
+                 {beside:?}, the file engine's {:?}",
+                theirs.beside
+            ));
+        }
+        if our_locks != theirs.locks {
+            differences.push(format!(
+                "the lock table differs: the store backing's {}, the file engine's {}",
+                shown(&our_locks),
+                shown(&theirs.locks)
+            ));
+        }
+        if let Err(why) = replay.finish() {
+            differences.push(format!("the draws differ: {why}"));
+        }
+        TwinRun {
+            shadow,
+            key,
+            kind,
+            twin: Some(twin),
+            backing: Some(backing),
+            differences,
+            stated: None,
+        }
+    }
+}
+
+/// An operation run on the twin, to finish once the file engine stored its
+/// change or took it back ([`TwinRun::finish`]).
+pub(crate) struct TwinRun {
+    shadow: Arc<Shadow>,
+    key: (u32, u64),
+    kind: String,
+    /// The twin; `None` when it is to be made again.
+    twin: Option<Twin>,
+    backing: Option<Box<StoreBacking>>,
+    differences: Vec<String>,
+    /// A counted difference, after which the twin is made again.
+    stated: Option<&'static str>,
+}
+
+impl TwinRun {
+    /// The file engine's change was stored (or kept without a save), when
+    /// `kept`, or taken back: the twin follows, and its tree and state
+    /// must be `store`'s. A difference is returned, for the engine to
+    /// panic with once the operation is done.
+    pub(crate) fn finish(self, store: &Store, kept: bool) -> Result<(), String> {
+        let TwinRun {
+            shadow,
+            key,
+            kind,
+            twin,
+            backing,
+            mut differences,
+            stated,
+        } = self;
+        if let Some(what) = stated {
+            shadow.count(
+                |c| *c.stated.entry((kind.clone(), what)).or_default() += 1,
+                &kind,
+                what,
+            );
+            return Ok(());
+        }
+        let (Some(mut twin), Some(mut backing)) = (twin, backing) else {
+            return Err(differences.join("; "));
+        };
+        let stats: Stats = backing.stats();
+        if kept {
+            let unbounded = Bounds {
+                edits: usize::MAX,
+                bytes: usize::MAX,
+                pages: None,
+            };
+            match backing.net(&unbounded) {
+                Ok(net) => {
+                    let entry = Bounds::of(om_store::log::Config::default());
+                    if entry.check(net.edits.len(), net.bytes).is_err() {
+                        shadow.count(
+                            |c| {
+                                *c.stated
+                                    .entry((kind.clone(), "net edits past one entry's bounds"))
+                                    .or_default() += 1
+                            },
+                            &kind,
+                            "net edits past one entry's bounds",
+                        );
+                    }
+                    if !net.edits.is_empty() {
+                        match apply_unit(
+                            &*twin.pages,
+                            &twin.name,
+                            Some(twin.root),
+                            twin.entry + 1,
+                            &net.edits,
+                        ) {
+                            Ok(root) => {
+                                twin.root = root;
+                                twin.entry += 1;
+                            }
+                            Err(error) => differences.push(format!(
+                                "the twin's net edits could not be applied in one unit: {error}"
+                            )),
+                        }
+                    }
+                }
+                Err(error) => differences.push(format!("the twin's net edits: {error}")),
+            }
+            twin.state = backing.state().clone();
+        } else {
+            // As a roll-back leaves the store: the accounts those of the
+            // tree put back.
+            twin.state.generation += 1;
+            twin.state.accounts_at = twin.state.generation;
+        }
+        drop(backing);
+        twin.version = store.version();
+        let dropped = store.dropped_indexes().len();
+        let remade = dropped != twin.dropped;
+        if !remade {
+            if let Some(difference) = twin.tree_differs(store) {
+                differences.push(difference);
+            }
+            if let Some(difference) = twin.state_differs(store) {
+                differences.push(difference.into());
+            }
+        }
+        {
+            let mut counts = shadow.counts.lock().unwrap_or_else(PoisonError::into_inner);
+            counts.batches += stats.batches;
+            counts.batch_edits += stats.batch_edits;
+            counts.forced_by_reads += stats.forced_by_reads;
+        }
+        if !differences.is_empty() {
+            shadow.note(&kind, "different");
+            return Err(differences.join("; "));
+        }
+        shadow.count(
+            |c| *c.compared.entry(kind.clone()).or_default() += 1,
+            &kind,
+            if kept {
+                "compared"
+            } else {
+                "compared, taken back"
+            },
+        );
+        if remade {
+            // A save that failed took out indexes the twin still holds: it
+            // is made again at the next operation.
+            shadow.note(&kind, "a failed save took out indexes");
+            return Ok(());
+        }
+        shadow
+            .twins
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, twin);
+        Ok(())
+    }
+}
+
+/// One draw of an environment ([`Environment`]).
+#[derive(Clone, Debug)]
+enum Draw {
+    Now(jiff::Zoned),
+    Random(Vec<u8>),
+    TryRandom(Option<Vec<u8>>),
+    /// A stopwatch, by its number among the run's.
+    Stopwatch(usize),
+}
+
+/// The draws of a run and its stopwatches' readings ([`Recorder`]).
+pub(crate) struct Draws {
+    draws: Vec<Draw>,
+    readings: Vec<Vec<Duration>>,
+}
+
+/// The engine's environment, each draw recorded for the twin's run.
+pub(crate) struct Recorder<'e> {
+    inner: &'e dyn Environment,
+    draws: Mutex<Vec<Draw>>,
+    readings: Arc<Mutex<Vec<Vec<Duration>>>>,
+}
+
+impl<'e> Recorder<'e> {
+    pub(crate) fn new(inner: &'e dyn Environment) -> Self {
+        Recorder {
+            inner,
+            draws: Mutex::default(),
+            readings: Arc::default(),
+        }
+    }
+
+    fn push(&self, draw: Draw) {
+        self.draws
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(draw);
+    }
+
+    /// The draws made, and the readings of each stopwatch so far.
+    pub(crate) fn into_draws(self) -> Draws {
+        Draws {
+            draws: self
+                .draws
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner),
+            readings: self
+                .readings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        }
+    }
+}
+
+impl Environment for Recorder<'_> {
+    fn now(&self) -> jiff::Zoned {
+        let now = self.inner.now();
+        self.push(Draw::Now(now.clone()));
+        now
+    }
+
+    fn fill_random(&self, bytes: &mut [u8]) {
+        self.inner.fill_random(bytes);
+        self.push(Draw::Random(bytes.to_vec()));
+    }
+
+    fn try_fill_random(&self, bytes: &mut [u8]) -> Result<(), NoRandom> {
+        let filled = self.inner.try_fill_random(bytes);
+        self.push(Draw::TryRandom(filled.ok().map(|()| bytes.to_vec())));
+        filled
+    }
+
+    fn stopwatch(&self) -> om_data::rules::Stopwatch {
+        let inner = self.inner.stopwatch();
+        let number = {
+            let mut readings = self.readings.lock().unwrap_or_else(PoisonError::into_inner);
+            readings.push(Vec::new());
+            readings.len() - 1
+        };
+        self.push(Draw::Stopwatch(number));
+        let readings = Arc::clone(&self.readings);
+        Arc::new(move || {
+            let reading = inner();
+            readings.lock().unwrap_or_else(PoisonError::into_inner)[number].push(reading);
+            reading
+        })
+    }
+}
+
+/// A run's draws given again, in order, to the twin's run; a draw of
+/// another kind, or one more than were made, is a difference
+/// ([`Replayer::finish`]).
+struct Replayer {
+    draws: Vec<Draw>,
+    next: Mutex<usize>,
+    readings: Arc<Vec<Vec<Duration>>>,
+    /// Each stopwatch's next reading.
+    read: Arc<Mutex<Vec<usize>>>,
+    differs: Arc<Mutex<Option<String>>>,
+}
+
+impl Replayer {
+    fn new(draws: Draws) -> Self {
+        let read = vec![0; draws.readings.len()];
+        Replayer {
+            draws: draws.draws,
+            next: Mutex::new(0),
+            readings: Arc::new(draws.readings),
+            read: Arc::new(Mutex::new(read)),
+            differs: Arc::default(),
+        }
+    }
+
+    fn take(&self, asked: &str) -> Option<Draw> {
+        let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
+        let draw = self.draws.get(*next).cloned();
+        *next += 1;
+        if draw.is_none() {
+            self.differ(format!(
+                "the twin drew {asked} after the file engine's last draw"
+            ));
+        }
+        draw
+    }
+
+    fn differ(&self, why: String) {
+        self.differs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(why);
+    }
+
+    /// Whether the twin drew what the file engine drew, all of it.
+    fn finish(&self) -> Result<(), String> {
+        if let Some(why) = self
+            .differs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            return Err(why);
+        }
+        let next = *self.next.lock().unwrap_or_else(PoisonError::into_inner);
+        if next != self.draws.len() {
+            return Err(format!(
+                "the twin made {next} draws, the file engine {}",
+                self.draws.len()
+            ));
+        }
+        let read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        for (number, (read, made)) in read.iter().zip(self.readings.iter()).enumerate() {
+            if *read != made.len() {
+                return Err(format!(
+                    "the twin read stopwatch {number} {read} times, the file engine {}",
+                    made.len()
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Environment for Replayer {
+    fn now(&self) -> jiff::Zoned {
+        match self.take("the time") {
+            Some(Draw::Now(now)) => now,
+            other => {
+                self.differ(format!(
+                    "the twin drew the time where the file engine drew {other:?}"
+                ));
+                jiff::Zoned::now()
+            }
+        }
+    }
+
+    fn fill_random(&self, bytes: &mut [u8]) {
+        match self.take("random bytes") {
+            Some(Draw::Random(drawn)) if drawn.len() == bytes.len() => {
+                bytes.copy_from_slice(&drawn)
+            }
+            other => {
+                self.differ(format!(
+                    "the twin drew {} random bytes where the file engine drew {other:?}",
+                    bytes.len()
+                ));
+                bytes.fill(0);
+            }
+        }
+    }
+
+    fn try_fill_random(&self, bytes: &mut [u8]) -> Result<(), NoRandom> {
+        match self.take("random bytes that may fail") {
+            Some(Draw::TryRandom(Some(drawn))) if drawn.len() == bytes.len() => {
+                bytes.copy_from_slice(&drawn);
+                Ok(())
+            }
+            Some(Draw::TryRandom(None)) => Err(NoRandom),
+            other => {
+                self.differ(format!(
+                    "the twin drew {} random bytes that may fail where the file engine drew {other:?}",
+                    bytes.len()
+                ));
+                bytes.fill(0);
+                Ok(())
+            }
+        }
+    }
+
+    fn stopwatch(&self) -> om_data::rules::Stopwatch {
+        let number = match self.take("a stopwatch") {
+            Some(Draw::Stopwatch(number)) => Some(number),
+            other => {
+                self.differ(format!(
+                    "the twin drew a stopwatch where the file engine drew {other:?}"
+                ));
+                None
+            }
+        };
+        let (readings, read, differs) = (
+            Arc::clone(&self.readings),
+            Arc::clone(&self.read),
+            Arc::clone(&self.differs),
+        );
+        Arc::new(move || {
+            let Some(number) = number else {
+                return Duration::ZERO;
+            };
+            let mut read = read.lock().unwrap_or_else(PoisonError::into_inner);
+            let at = read[number];
+            read[number] += 1;
+            match readings[number].get(at) {
+                Some(reading) => *reading,
+                None => {
+                    differs
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get_or_insert_with(|| {
+                            format!(
+                                "the twin read stopwatch {number} more often than the file engine"
+                            )
+                        });
+                    readings[number].last().copied().unwrap_or_default()
+                }
+            }
+        })
+    }
+}

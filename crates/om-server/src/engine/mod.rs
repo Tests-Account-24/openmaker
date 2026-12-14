@@ -183,6 +183,10 @@
 mod backing;
 #[cfg(debug_assertions)]
 mod checking;
+#[cfg(debug_assertions)]
+mod shadow;
+#[cfg(debug_assertions)]
+pub use shadow::ShadowCounts;
 #[cfg(test)]
 mod commit_timings;
 #[cfg(debug_assertions)]

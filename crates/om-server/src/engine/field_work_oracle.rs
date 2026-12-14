@@ -14,8 +14,9 @@
 //!
 //! `OM_ORACLE_FIRST` sets the first seed (0), `OM_ORACLE_SEEDS` the number
 //! of seeds (96), `OM_ORACLE_VERBOSE` prints the start of each reply,
-//! and `OM_ORACLE_CHECK` runs every operation under the checking
-//! transaction (`FileEngine::check_writes`).
+//! `OM_ORACLE_CHECK` runs every operation under the checking transaction
+//! (`FileEngine::check_writes`), and `OM_STORE_SHADOW` runs every operation
+//! again on the store engine's backing and compares (`engine::shadow`).
 //!
 //! Each seed hosts a file of its own. Its tree is, by the seed's remainder
 //! by 5, one of #751's shaped trees (4: `shaped_tree`, records, record list,
@@ -1225,6 +1226,10 @@ impl Side {
         let engine = FileEngine::new(Box::new(Rewound(Arc::clone(&drawn))));
         if check {
             engine.check_writes();
+        }
+        // The store engine's backing run as a shadow, when asked.
+        if super::super::shadow::asked() {
+            engine.shadow_writes();
         }
         Side {
             engine,

@@ -24,6 +24,10 @@ pub struct FileEngine {
     /// are checked (`super::checking`), when a test asked for it.
     #[cfg(debug_assertions)]
     checking_writes: std::sync::atomic::AtomicBool,
+    /// The store engine's backing run as a shadow of each operation over a
+    /// transaction (`super::shadow`), when a test asked for it.
+    #[cfg(debug_assertions)]
+    shadow: std::sync::OnceLock<std::sync::Arc<super::shadow::Shadow>>,
 }
 
 /// What the engine offers each operation to, by reference, completed and
@@ -242,6 +246,8 @@ impl FileEngine {
             copies: Default::default(),
             #[cfg(debug_assertions)]
             checking_writes: Default::default(),
+            #[cfg(debug_assertions)]
+            shadow: Default::default(),
         }
     }
 
@@ -251,8 +257,35 @@ impl FileEngine {
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub(crate) fn check_writes(&self) {
         #[cfg(debug_assertions)]
-        self.checking_writes
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+        {
+            self.checking_writes
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            if super::shadow::by_default() {
+                self.shadow_writes();
+            }
+        }
+    }
+
+    /// Run each operation over a transaction again on the store engine's
+    /// backing and compare (`super::shadow`).
+    #[cfg(debug_assertions)]
+    pub(crate) fn shadow_writes(&self) {
+        self.shadow.get_or_init(Default::default);
+    }
+
+    /// What the shadow compared so far, when it is on.
+    #[cfg(debug_assertions)]
+    pub(crate) fn shadow_counts(&self) -> Option<super::ShadowCounts> {
+        self.shadow.get().map(|shadow| shadow.counts())
+    }
+
+    /// Let go of the twin of `file`'s load, whose close completed.
+    #[cfg(debug_assertions)]
+    pub(crate) fn release_twin(&self, file: &Hosted) {
+        if let Some(shadow) = self.shadow.get() {
+            let instance = file.read_store().derived().instance();
+            shadow.release((file.id, instance));
+        }
     }
 
     /// This engine, offering each operation it runs to `recorder` first
@@ -413,6 +446,25 @@ impl FileEngine {
         self.record(&operation);
         let save = save(&operation);
         let mut locks = Locks::new(file.locks(&WRITER));
+        // The shadow's twin of the file, and the draws of this run recorded
+        // for it (`super::shadow`): the lock table is taken now, so that
+        // the twin's run starts from the table the file engine's run reads.
+        #[cfg(debug_assertions)]
+        let shadowed = self
+            .shadow
+            .get()
+            .and_then(|shadow| shadow.begin(file, &store, &operation, &credentials, &mut locks));
+        #[cfg(debug_assertions)]
+        let recorder = shadowed
+            .as_ref()
+            .map(|_| super::shadow::Recorder::new(&*self.environment));
+        #[cfg(debug_assertions)]
+        let environment: &dyn Environment = match &recorder {
+            Some(recorder) => recorder,
+            None => &*self.environment,
+        };
+        #[cfg(not(debug_assertions))]
+        let environment: &dyn Environment = &*self.environment;
         let mut tx = Transaction::new(&mut store);
         #[cfg(debug_assertions)]
         if self
@@ -428,7 +480,7 @@ impl FileEngine {
                 &file.name,
                 Hold::Transaction(&mut tx),
                 &mut locks,
-                &*self.environment,
+                environment,
             );
             // The derived state follows the operation's last writes.
             tx.settle();
@@ -443,6 +495,10 @@ impl FileEngine {
         };
         #[cfg(debug_assertions)]
         let check = tx.check.take();
+        #[cfg(debug_assertions)]
+        let file_run = shadowed
+            .as_ref()
+            .map(|_| super::shadow::FileRun::of(&tx, &outcome, &mut locks));
         let Transaction {
             backing,
             committing,
@@ -478,6 +534,14 @@ impl FileEngine {
             }
             None => None,
         };
+        // The operation run again on the shadow's twin, its run compared.
+        #[cfg(debug_assertions)]
+        let twin = match (shadowed, recorder, file_run) {
+            (Some(shadowed), Some(recorder), Some(file_run)) => {
+                Some(shadowed.run(&file.name, recorder.into_draws(), file_run))
+            }
+            _ => None,
+        };
         // An authoring edit's locks, released once the store is let go.
         let held = locks.after_stored();
         let effects = journal.changed();
@@ -512,6 +576,13 @@ impl FileEngine {
                 _ => Saving::Change,
             };
             file.save_change(&mut store, journal, saving)
+        };
+        // Whether the change stays: stored, kept without a save, or written
+        // with an unknown outcome.
+        #[cfg(debug_assertions)]
+        let kept = match &saved {
+            Ok(()) => true,
+            Err(error) => error.is_unknown(),
         };
         let outcome = match saved {
             Ok(()) => {
@@ -604,8 +675,19 @@ impl FileEngine {
         if let Some(cause) = outcome.holds_read_only {
             store.set_read_only(cause);
         }
+        // The twin follows, and must hold what the file engine holds.
+        #[cfg(debug_assertions)]
+        let differs = twin.and_then(|twin| twin.finish(&store, kept).err());
         drop(store);
         transaction::release(file.locks(&WRITER), held);
+        #[cfg(debug_assertions)]
+        if let Some(difference) = differs {
+            panic!(
+                "{:?}: the store engine's backing answered otherwise than the file engine's: \
+                 {difference}",
+                file.name
+            );
+        }
         outcome
     }
 }

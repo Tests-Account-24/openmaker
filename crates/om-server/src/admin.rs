@@ -752,6 +752,15 @@ impl ServerHandle {
         self.shared.engine.store_comparisons()
     }
 
+    /// What the shadow of the store engine's backing compared and did not
+    /// (`engine::shadow`): for a test that claims its operations were run
+    /// on both backings. None when the shadow is off. Only in debug builds.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn shadow_counts(&self) -> Option<crate::engine::ShadowCounts> {
+        self.shared.engine.shadow_counts()
+    }
+
     /// The bytes clients' uploads hold now (parts of uploads in progress,
     /// staged records), on the whole server: for tests that a refusal
     /// leaves what it should. Only in debug builds.

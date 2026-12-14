@@ -34,7 +34,7 @@ pub struct LockUser {
     pub txn: u32,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Held {
     user: LockUser,
     lock_type: u16,
@@ -48,7 +48,7 @@ struct Held {
 /// lock, a release and a check cost the logarithm of the locks held, so a
 /// script holding the records of a large import does not make every other
 /// request scan them.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LockTable {
     held: BTreeMap<KeyPath, Vec<Held>>,
     by_connection: HashMap<u32, BTreeSet<KeyPath>>,

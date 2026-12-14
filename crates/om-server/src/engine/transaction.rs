@@ -1371,6 +1371,34 @@ impl<'a> Locks<'a> {
         self.releases.push((path, user));
     }
 
+    /// The table, taken now and held, as it is (the shadow's copy for its
+    /// twin, `super::shadow`).
+    #[cfg(debug_assertions)]
+    pub(super) fn held_table(&mut self) -> LockTable {
+        self.table().clone()
+    }
+
+    /// The lock table as the operation left it, with what it keeps to do
+    /// once stored or to take back (the shadow's comparison,
+    /// `super::shadow`).
+    #[cfg(debug_assertions)]
+    pub(super) fn state(&mut self) -> LocksState {
+        let table = match &self.held {
+            Some(held) => (**held).clone(),
+            None => self
+                .table
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        };
+        LocksState {
+            table,
+            taken: self.taken.clone(),
+            releases: self.releases.clone(),
+            while_stored: self.while_stored.clone(),
+        }
+    }
+
     /// The operation was stored: make the releases that waited for it.
     pub(super) fn keep(mut self) {
         let releases = std::mem::take(&mut self.releases);
@@ -1397,6 +1425,16 @@ impl<'a> Locks<'a> {
             table.unlock(&path, user, lock_type);
         }
     }
+}
+
+/// What [`Locks::state`] gives.
+#[cfg(debug_assertions)]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct LocksState {
+    table: LockTable,
+    taken: Vec<(KeyPath, LockUser, u16)>,
+    releases: Vec<(KeyPath, LockUser)>,
+    while_stored: Vec<(KeyPath, LockUser, u16)>,
 }
 
 /// Release `locks` of `table` ([`Locks::after_stored`]), taking the table's
