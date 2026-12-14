@@ -3857,12 +3857,19 @@ fn portals_with_tab_order(tag: &str, triggers: &[(TriggerEvent, u64)]) -> common
 }
 
 fn set_portal_tab_order(root: &mut OwnedNode) {
-    for (object, place) in [
-        (TASK_NAME, 1u16),
-        (PORTAL_BODY, 2),
-        (TASK_CODE, 3),
-        (TASK_SETTING, 4),
-    ] {
+    tab_places(
+        root,
+        &[
+            (TASK_NAME, 1),
+            (PORTAL_BODY, 2),
+            (TASK_CODE, 3),
+            (TASK_SETTING, 4),
+        ],
+    );
+}
+
+fn tab_places(root: &mut OwnedNode, places: &[(u64, u16)]) {
+    for &(object, place) in places {
         root.put(
             &[
                 &[4],
@@ -3971,6 +3978,50 @@ fn a_tab_right_after_entering_a_row_starts_from_that_row() {
         .collect();
     assert_eq!(typed[..2], ["first", "second"], "{typed:?}");
     assert!(typed[2..].iter().any(|v| v == "X"), "{typed:?}");
+}
+
+/// An exit can read the portal again before the next column's enter
+/// script starts. The key sent with Tab belongs to that column.
+#[test]
+fn typing_through_a_portal_exit_reaches_the_next_column() {
+    let hosted = host_with("tab-columns", |root| {
+        add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectExit, BODY_ENTER)]);
+        add_object_triggers(
+            root,
+            PORTAL_EXTRA,
+            &[(TriggerEvent::ObjectEnter, BODY_ENTER)],
+        );
+        tab_places(root, &[(PORTAL_BODY, 1), (PORTAL_EXTRA, 2)]);
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    let column = |label: &'static str| {
+        By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .label(label)
+    };
+    app.query_all(column("Notes::Body")).next().unwrap().focus();
+    app.run_steps(2);
+    app.input_mut().events.extend([
+        egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::Text("X".into()),
+    ]);
+    common::wait_until(&mut app, "typing in Extra", |app| {
+        app.query_all(column("Notes::Extra"))
+            .next()
+            .is_some_and(|node| node.is_focused() && node.value().as_deref() == Some("X"))
+    });
+    expect(
+        &mut app,
+        "Object triggers",
+        "objects [Body:1:first][Extra:1:]||",
+    );
 }
 
 /// Type through two more rows while the first one's OnObjectEnter runs.
