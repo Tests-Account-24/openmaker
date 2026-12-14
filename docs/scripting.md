@@ -304,9 +304,12 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   Assets starter's Used By menu (#866). What Pro does with keys typed
   into the closed pop-up menu then was not measured. Go to Object brings
   the tab panel holding its object to the front, and a tab panel it names,
-  as Pro does (#903); a panel inside another one fronts both (not
-  compared). Slide panels and Go to Field into a field on a back panel are
-  left as they are (unmeasured in Pro). Go to Object on a portal leaves no
+  as Pro does (#903). [Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1685)
+  brings the tab panel containing a portal editor forward when it enters
+  the field. OpenMaker does the same when Go to Portal Row enters a
+  field and brings nested tab panels forward together (both inferred).
+  Slide panels and Go to Field outside a portal leave the panel selection
+  unchanged (unmeasured). Go to Object on a portal leaves no
   visible focus, where Pro focuses the portal as a whole ([#259](https://github.com/OpenMaker-Dev/openmaker/issues/259)).
 - Set Field fails on the rules checked at entry, only for fields validated
   Always. Typing into a global and Set Field By Name into one work.

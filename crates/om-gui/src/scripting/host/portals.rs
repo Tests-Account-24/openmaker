@@ -1124,7 +1124,7 @@ impl WorkerHost<'_> {
     /// left as they are (unmeasured). Print and Save Records as PDF print
     /// the panels this leaves in `panels`; the window shows them with its
     /// next update (`fronted`), which Freeze Window holds.
-    fn front_panels(&mut self, layout: u64, objects: &om_layout::ObjectStore, id: u64) {
+    pub(super) fn front_panels(&mut self, layout: u64, objects: &om_layout::ObjectStore, id: u64) {
         let mut next = Some(id);
         // A malformed store's parents could loop: no chain is longer than
         // the store.
@@ -1134,9 +1134,10 @@ impl WorkerHost<'_> {
             };
             if let (ObjectKind::TabPanel, Some(control)) = (object.kind(), object.parent) {
                 let window = &mut self.s.file.window;
-                window.state.panels.insert((layout, control), object.id);
-                window.fronted.push((layout, control, object.id));
-                window.touch();
+                if window.state.panels.insert((layout, control), object.id) != Some(object.id) {
+                    window.fronted.push((layout, control, object.id));
+                    window.touch();
+                }
             }
             next = object.parent;
         }
