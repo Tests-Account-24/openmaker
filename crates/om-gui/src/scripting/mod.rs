@@ -280,14 +280,16 @@ impl Default for WindowState {
     }
 }
 
-/// How the active row is addressed. Both kinds of identified row keep
-/// their record even when a portal displays a different order. Only a
-/// protected field click gives the window a highlight without an editor.
+/// How the active row is addressed. Identified rows keep their record
+/// even when a portal displays a different order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PortalBinding {
     Position,
     Identity,
+    /// A click on a protected field highlights the row without selecting it.
     ProtectedClick,
+    /// A row background selected during a pause follows the window's selection.
+    Selection,
 }
 
 /// A portal's active row (script-steps.md, Go to Portal Row): the row

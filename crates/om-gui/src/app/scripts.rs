@@ -882,6 +882,39 @@ impl OpenMakerApp {
         self.w.uncommitted = (!open.is_empty()).then_some((layout, parent, open));
     }
 
+    /// A saved row selected during a pause belongs to this window.
+    /// A script run on top and the script that resumes must both see it,
+    /// or Set Field can silently use the first match (script-runtime.md 13.24).
+    /// Follow subsequent clicks only while this selection is active. A
+    /// row button or a scripted move has its own target.
+    pub(super) fn sync_paused_row(&mut self) {
+        use crate::scripting::{PortalBinding, PortalIdentity, PortalRow};
+
+        let selected = self
+            .w
+            .portal
+            .is_some_and(|(_, _, row)| row.binding == PortalBinding::Selection);
+        if !(selected || self.script_paused() && self.w.document.row_clicked) {
+            return;
+        }
+        let selection = self
+            .selected_portal_row()
+            .filter(|_| self.w.mode == Mode::Browse);
+        self.w.portal = selection.and_then(|row| {
+            let layout = self.w.session.as_ref()?.layout?;
+            let active = PortalRow {
+                object: row.portal,
+                occurrence: row.occurrence,
+                row: row.number as u64,
+                identity: Some(PortalIdentity::Record(row.record)),
+                binding: PortalBinding::Selection,
+                field: None,
+                repetition: 1,
+            };
+            Some((layout, row.parent, active))
+        });
+    }
+
     /// The portal row the user selected on the current record, if any.
     pub(super) fn selected_portal_row(&self) -> Option<SelectedRow> {
         let session = self.w.session.as_ref()?;
