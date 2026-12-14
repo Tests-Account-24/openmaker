@@ -5,7 +5,7 @@ use om_data::runtime::{ErrorCode, HostError, HostResult, Mode};
 use om_layout::ObjectKind;
 
 use super::{data_error, note_failure, WorkerHost};
-use crate::scripting::ObjectRefresh;
+use crate::scripting::{ObjectRefresh, PortalBinding};
 
 impl WorkerHost<'_> {
     pub(super) fn refresh_named_object(
@@ -161,11 +161,15 @@ impl WorkerHost<'_> {
             if let Some(number) = number {
                 row.row = number;
             } else {
-                // Keep an unresolved click or an unreadable sort on its
-                // last row. Zero would let a write through this portal
-                // fall back to the first line's item.
-                if !row.uses_identity() && !p.ordered {
-                    row.row = 0;
+                // An unresolved related position is a missing target,
+                // just like a click whose record disappeared. Zero would
+                // let a write fall back to the first related record.
+                if row.row > 0 && !row.uses_identity() && !p.ordered {
+                    if Some(p.occurrence) == self.s.file.occurrence {
+                        row.row = 0;
+                    } else {
+                        row.binding = PortalBinding::Identity;
+                    }
                 }
                 row.identity = None;
                 row.field = None;
