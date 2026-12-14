@@ -2973,6 +2973,31 @@ the balance at 16 in two closed copies. With Sum and Count read
 beforehand, eight copies of the same input all saved both payments.
 Five stored 17 paid and 16 due. Three stored 10 paid and 23 due.
 
+[O] A [second series](https://github.com/OpenMaker-Dev/openmaker/issues/1693)
+used 13 local copies in FileMaker Pro 26.1.1 on macOS with the
+invoice's OnObjectSave script in place. After typing 7
+and pressing Tab, both payment records were present in each closed
+copy. Two copies ran no script during entry. One read no payment
+aggregate before typing and one read only Count. Both stored 17
+paid and 16 due. In a third copy the first aggregate read came
+during entry. Sum gave 10. The invoice stored 10 in both paid
+fields and 23 due.
+
+[O] Four copies of the same prepared input read Sum alone before
+typing and ran no script during entry. The interval between sending
+7 and Tab was about 0.7 seconds in one copy, 1.5 seconds in two
+and 6.5 seconds in one. All four stored 10 paid and 23 due,
+unlike the two earlier copies that read Sum alone before typing.
+
+[O] Six more copies read Count and Sum before typing. During entry
+the script read Sum alone in two copies, both totals in one,
+Count alone in one and the amount directly in one. The sixth copy
+ran no script during entry. The amount read 7, Count read 1 and
+Sum read 10 when requested. All six stored 10 paid and 23 due.
+In the earlier trials that reverted, reading Count alone or the
+amount directly during entry gave Sum 17 in OnObjectSave. No
+invoice was saved in those trials.
+
 [O] On invoice lines, typing 7 into the price field with a lookup
 after reading Sum and Count of price and calculated amount gave
 40 and 2 for both fields in three copies and 33 and 1 in a fourth.
@@ -2987,7 +3012,9 @@ two more copies. One gave price Sum 40 and amount Sum 40, Count 2.
 The other kept all four earlier totals. All six copies reverted.
 
 [U] What makes the earlier totals persist in some runs, including
-whether the price lookup matters. The payment trials did not test
+whether the price lookup matters. Varying the delay from 0.7 to
+6.5 seconds did not explain the different balances after an early
+Sum alone. The payment trials did not test
 Average, Min or Max, or Set Field replacing the typed amount.
 
 [O] Two local copies in FileMaker Pro 26.1.1 on macOS tested a

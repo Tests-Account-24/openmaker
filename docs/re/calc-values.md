@@ -924,6 +924,9 @@ related records and a relationship with none:
 - With a [payment begun by typing](script-runtime.md#1324-portal-rows-s35-portals),
   Sum and Count read before entry could include the new payment
   in OnObjectSave. Some runs kept the earlier totals instead.
+  A first Sum during entry returned 10. After Tab the invoice
+  still stored 10 paid, though the closed file held payments
+  of 10 and 7.
 - With no related records: `Rel::f` is empty (`Rel::n + 1` = 1), `Count` is
   0, `Sum`, `Average`, `Max`, `List`, `Last` are empty (not 0;
   `Sum(Rel::n) + 1` = 1), `GetNthRecord(Rel::f;1)` is error 14.
