@@ -350,6 +350,10 @@ pub trait CalcHost {
     ) {
     }
 
+    /// Include uncommitted lines that contribute to a numeric aggregate
+    /// alongside saved matches. List can see a different set of lines.
+    fn append_number_drafts(&self, _context: &Context, _field: FieldId, _records: &mut Vec<u64>) {}
+
     /// A new related row seen by a direct field reference when no saved row matched.
     fn pending_reference(&self, _occurrence: u64, _record: u64, _field: FieldId) -> Option<u64> {
         None

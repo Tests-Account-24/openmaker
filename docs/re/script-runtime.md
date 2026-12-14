@@ -2650,6 +2650,45 @@ Revert kept the original records.
   with the default gave 1 while typing, then 1 followed by 3 inside
   the trigger and after Go to Field returned 20.
 
+[O] In four more local copies on FileMaker Pro 26.1.1 on macOS,
+[List of the input](https://github.com/OpenMaker-Dev/openmaker/issues/1620)
+included only the saved line while typing 3 on the creation row.
+It included 3 as the second value inside OnObjectSave and after
+Go to Field, whether the trigger allowed the move or returned 0.
+This held for quantity (saved 1, option word `0x80000008`, the
+named Number default) and price (saved 33, lookup `0x80000400`).
+Revert restored the single value in each copy.
+
+[O] In the quantity copy where the first move returned 20, the
+trigger incremented a counter and returned whether it exceeded 1.
+A second Go to Field to the same destination without another edit
+returned 0 as its error code. The counter was still 1.
+
+[O] Three more local copies in FileMaker Pro 26.1.1 on macOS tested
+[setting price before typing](https://github.com/OpenMaker-Dev/openmaker/issues/1621).
+Set Field put 41.25 on the creation row. Quantity and amount read
+1 and 41.25. While typing 3, List of quantity gave 1 followed by 3.
+The amount still read 41.25. Inside OnObjectSave and in the next
+column the amount read 123.75. Count gave 2, Min 33 and Max 123.75
+when first read at either of those points.
+
+| First numeric reading of the amount | Sum in the next column | Average in the next column |
+| --- | ---: | ---: |
+| Inside OnObjectSave | 156.75 | 78.375 |
+| In the next column | 156.75 | 78.375 |
+| Only Sum during entry | 74.25 | 37.125 |
+
+[O] Revert restored the single line in all three copies. A fourth
+copy also read only Sum during entry, then committed the new line.
+The stored quantity was 3, price 41.25 and amount 123.75. After
+commit Count gave 2, Sum 156.75, Average 78.375, Min 33 and Max
+123.75. The earlier records were unchanged.
+
+[I] A line begun by assigning the price contributes its calculated
+amount alongside saved lines. Each numeric function keeps its first
+reading, with Average sharing Sum and Count. A line begun by typing
+does not contribute to those totals before commit.
+
 [O] Twelve local copies in FileMaker Pro 26.1.1 on macOS tested
 [replacing an input on a new line](https://github.com/OpenMaker-Dev/openmaker/issues/1618).
 The parent had one saved line of 33. Three pairs of copies tested
@@ -4470,14 +4509,13 @@ Triggers (7)
   OnObjectSave's script writes joins the step's own commit. An edit is saved
   once: after its OnObjectSave stage has passed, through a step or the
   user's own exit, leaving the field again without another edit does not
-  run it again (#1040). The stage passes when its trigger lets the action
-  go on, or when no trigger runs; an OnObjectSave that refuses saved
-  nothing, so the next exit runs it again. This is
+  run it again (#1040). A refused exit need not run OnObjectSave
+  again either. See the new portal line trial in section 13.24.
+  The general order is
   inferred from Claris ("Script triggers can be activated by user actions
   or by scripts"; OnObjectSave "Performs a script after object data has
-  been validated and saved, but before the field is exited"), not measured
-  on FileMaker Pro;
-  the action happens when the last one lets it, then the delayed triggers
+  been validated and saved, but before the field is exited").
+  The action happens when the last one lets it, then the delayed triggers
   queue. For the user's own actions the window holds the action under a
   token, with the id of the window it belongs to, until the worker reports
   the trigger's outcome; the action goes on (or a cancelled field exit

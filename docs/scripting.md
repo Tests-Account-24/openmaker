@@ -1384,15 +1384,15 @@ field as its argument, [List](https://github.com/OpenMaker-Dev/openmaker/issues/
 includes each matching draft after any saved rows, in creation order.
 This includes the first and second [Text values](https://github.com/OpenMaker-Dev/openmaker/issues/1547)
 under the same conditions as Numbers. The first Number appears only
-once. More than two rows, two unsaved Text rows together and List during
-typing are inferred.
+once. The new-line trials below cover List while typing quantity
+or price. More than two rows, two unsaved Text rows together and
+other input types during entry are inferred.
 
 Other functions that expand a related field use the same rows as the
 numeric aggregates (inferred). Deleting the only saved match can let
 the first draft supply a direct read or an aggregate before commit.
-FileMaker's behavior in that case is unmeasured. Field save timing for
-typing, unindexed fields, Set Field by Name and sorted or filtered
-portals are inferred.
+FileMaker's behavior in that case is unmeasured. Timing for unindexed
+fields, Set Field by Name and sorted or filtered portals is inferred.
 
 When Set Field [replaces the first visible amount](https://github.com/OpenMaker-Dev/openmaker/issues/1535)
 before commit, List shows the replacement immediately. Count, Sum,
@@ -1577,19 +1577,39 @@ the stored Number calculation starts empty. Direct reads, Last and
 List see the result by the start of the input's
 [OnObjectSave](https://github.com/OpenMaker-Dev/openmaker/issues/1617).
 Quantity 3 with an empty price gives 0. The result stays visible
-even if the trigger refuses the exit. The field remains unsaved
-and leaving it again can run the trigger again. The refusal was
-measured with Go to Field. A refusal on Tab or click is inferred.
-[List of the quantity](https://github.com/OpenMaker-Dev/openmaker/issues/1620)
-can omit the defaulted input even when the calculated amount appears.
+even if the trigger refuses the exit.
+
+[List of the input](https://github.com/OpenMaker-Dev/openmaker/issues/1620)
+omits the new quantity or price during the first entry. It includes
+that Number when OnObjectSave starts and keeps it after a refused
+exit. This includes the named quantity default above. The trials
+used Go to Field. Tab, clicks and other qualifying Numbers are
+inferred. OpenMaker can [run the trigger again](https://github.com/OpenMaker-Dev/openmaker/issues/1630)
+on a second move without an edit. FileMaker ran it only once in
+the quantity trial.
 
 If Set Field assigns price 41.25 while quantity 3 is still entered,
 the amount already reads 123.75 before the trigger runs. Further
 typing keeps that amount until OnObjectSave starts. With a saved
-line, Count and Sum omit the new line until commit. When
-[Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1621)
-instead, the initial default and amount can be missing and the
-totals can still omit a line FileMaker includes.
+line, Count and Sum omit the line begun by typing until commit.
+
+When [Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1621)
+by assigning price 41.25, a script can read the default quantity 1
+and amount 41.25. While the user types 3, List includes the typed
+quantity. The amount stays at 41.25 until OnObjectSave starts, then
+direct reads, Last and List see 123.75. With a saved line of 33,
+Count includes both lines. Sum first read during entry keeps 74.25
+until commit or revert. Sum first read in OnObjectSave gives 156.75.
+Min and Max keep their own first readings. Average uses Sum and Count.
+
+This applies to script reads in local desktop Browse mode on a saved
+parent. The active portal must allow creation through the same simple
+Text match as above. The first assignment must meet the saved-line
+Number editor checks. The quantity uses the nonreplacing Number
+default described above. The calculation preview neither writes the
+default nor redraws the new row. Other qualifying inputs are inferred.
+Several new lines, other defaults and totals without saved lines
+remain unverified.
 
 On a new line, [Set Field or Set Field By Name](https://github.com/OpenMaker-Dev/openmaker/issues/1618)
 can replace a typed input. Under the same relationship and Number

@@ -2501,9 +2501,9 @@ impl<'a> WorkerHost<'a> {
         let calculated = if shown.is_none()
             && occurrence == draft.occurrence
             && repetition <= 1
-            && def.class == om_data::host::FieldClass::Calculation
+            && (def.class == FieldClass::Calculation || draft.initial_number.is_some())
         {
-            self.new_line_calculation(draft, field)
+            self.new_line_value(draft, field)
         } else {
             None
         };
@@ -4016,6 +4016,31 @@ impl CalcHost for WorkerHost<'_> {
         self.list_drafts(occurrence, record, field.occurrence, field.field, records);
     }
 
+    fn append_number_drafts(&self, context: &Context, field: FieldId, records: &mut Vec<u64>) {
+        let file = &self.s.file;
+        let state = &file.window.state;
+        if state.uncommitted.related.is_empty()
+            || context.occurrence != file.occurrence
+            || context.record != state.record.and_then(|r| u64::try_from(r).ok())
+            || !self
+                .schema()
+                .and_then(|s| s.field(field.occurrence, field.field))
+                .is_some_and(|f| f.class == FieldClass::Calculation)
+        {
+            return;
+        }
+        for (index, draft) in state.uncommitted.related.iter().enumerate() {
+            if draft.occurrence == field.occurrence
+                && draft.initial_number.is_some()
+                && self.new_line_value(draft, field.field).is_some()
+            {
+                if let Some(id) = BEGUN_RECORD.checked_add(index as u64) {
+                    records.push(id);
+                }
+            }
+        }
+    }
+
     fn aggregate_number(
         &mut self,
         function: NumericAggregate,
@@ -4028,22 +4053,36 @@ impl CalcHost for WorkerHost<'_> {
             return None;
         }
         if is_begun(record) {
-            // Only the first local creation draft can supply a Number.
-            // A global-key preview can also carry a begun record id.
+            // A line begun by Set Field can contribute a calculation
+            // even alongside saved rows. Data fields keep the first
+            // matching draft rule. A global-key preview can also have
+            // a begun record id.
             let state = &self.s.file.window.state;
             if context.occurrence? != self.s.file.occurrence?
                 || context.record? != u64::try_from(state.record?).ok()?
             {
                 return None;
             }
-            let index = self.first_total_index(field.occurrence, field.field)?;
-            if BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)? != record {
-                return None;
-            }
+            let index = usize::try_from(record.checked_sub(BEGUN_RECORD)?).ok()?;
+            let draft = state.uncommitted.related.get(index)?;
+            let cell = field.field;
+            let calculated = if draft.occurrence == field.occurrence
+                && draft.initial_number.is_some()
+                && self.schema()?.field(field.occurrence, cell)?.class == FieldClass::Calculation
+            {
+                Some(self.new_line_value(draft, cell)?)
+            } else {
+                if self.first_total_index(field.occurrence, cell)? != index {
+                    return None;
+                }
+                None
+            };
             let open = &mut self.s.file.window.state.uncommitted;
             let draft = open.related.get_mut(index)?;
-            let cell = field.field;
-            let current = draft.cells.get(&cell)?.as_deref().unwrap_or_default();
+            let current = calculated
+                .as_deref()
+                .or_else(|| draft.cells.get(&cell)?.as_deref())
+                .unwrap_or_default();
             let readings = draft.first_totals.entry(cell).or_default();
             let text = readings.read(function, current);
             let cx = Ctx::new(&self.schema()?.locale, self.today);

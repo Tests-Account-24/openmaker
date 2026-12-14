@@ -1390,6 +1390,7 @@ impl WorkerHost<'_> {
                     version: None,
                     begun: None,
                     matched: false,
+                    initial_number: None,
                     creation_parent: None,
                     first_related_key: None,
                     related_self: None,
@@ -1632,6 +1633,7 @@ impl WorkerHost<'_> {
                         version: accepted,
                         begun: None,
                         matched: false,
+                        initial_number: None,
                         creation_parent: None,
                         first_related_key: None,
                         related_self,
@@ -1652,6 +1654,21 @@ impl WorkerHost<'_> {
                 let prepared = first_related
                     .map(|(_, position)| self.preview_first_related(table, &cells, None, position))
                     .transpose()?;
+                let initial_number = (direct_set_field
+                    && prepared.is_none()
+                    && self
+                        .s
+                        .file
+                        .window
+                        .state
+                        .portal
+                        .is_some_and(|row| row.occurrence == occurrence && row.row > 0)
+                    && self
+                        .schema()
+                        .and_then(|s| s.field(occurrence, cell))
+                        .is_some_and(|f| f.value_type == om_data::calc::ValueType::Number)
+                    && self.line_input(occurrence, cell))
+                .then_some(cell);
                 // An active creation row is now the new record's (a new
                 // creation row follows it).
                 self.s
@@ -1676,6 +1693,7 @@ impl WorkerHost<'_> {
                         version: None,
                         begun: None,
                         matched: true,
+                        initial_number,
                         creation_parent: parent,
                         first_related_key: first_related.map(|(key, _)| key),
                         related_self: None,
@@ -1934,7 +1952,7 @@ impl WorkerHost<'_> {
         field: u64,
     ) -> Option<u64> {
         let (index, draft) = self.aggregate_draft(occurrence, record, related, field, None)?;
-        self.visible_draft_row(occurrence, record, field, index, draft)
+        self.visible_draft_row(occurrence, record, field, index, draft, DraftUse::Number)
     }
 
     /// List sees later unsaved matches too. Append matching creation
@@ -1955,18 +1973,21 @@ impl WorkerHost<'_> {
             .iter()
             .enumerate()
             .filter(|(_, d)| d.occurrence == related && d.record.is_none() && !d.deleted);
-        // A calculated cell is absent from the typed cells. List reads it
-        // after field save even though Count and Sum omit the new row.
+        // List follows the current calculation, even when a total has
+        // retained an earlier reading. On a line begun by assignment it
+        // also sees the defaulted Number while the user is typing.
         if self
             .schema()
             .and_then(|s| s.field(related, field))
-            .is_some_and(|f| f.class == FieldClass::Calculation)
+            .is_some_and(|f| {
+                f.class == FieldClass::Calculation || om_data::rules::named_number_default(f)
+            })
         {
             if file.occurrence == Some(occurrence)
                 && state.record.and_then(|id| u64::try_from(id).ok()) == Some(record)
             {
                 records.extend(drafts.filter_map(|(index, draft)| {
-                    self.new_line_calculation(draft, field)?;
+                    self.new_line_value(draft, field)?;
                     BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)
                 }));
             }
@@ -1989,7 +2010,9 @@ impl WorkerHost<'_> {
             if !key.matches(draft) {
                 continue;
             }
-            if let Some(row) = self.visible_draft_row(occurrence, record, field, index, draft) {
+            if let Some(row) =
+                self.visible_draft_row(occurrence, record, field, index, draft, DraftUse::List)
+            {
                 if Some(row) != first {
                     records.push(row);
                 }
@@ -2004,18 +2027,26 @@ impl WorkerHost<'_> {
         field: u64,
         index: usize,
         draft: &RelatedDraft,
+        usage: DraftUse,
     ) -> Option<u64> {
         use om_data::runtime::TriggerEvent;
         let related = draft.occurrence;
         let value = draft.cells.get(&field)?;
         let row = BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)?;
+        let entry = draft.first_totals.get(&field);
         if draft.typed.contains(&field)
             && draft.saved.get(&field) != Some(value)
-            && !draft
-                .first_totals
-                .get(&field)
-                .is_some_and(|reads| reads.assigned)
+            && !entry.is_some_and(|r| r.assigned)
         {
+            // List keeps the entered Number after a refused exit (13.24).
+            // This does not mark it saved for triggers or change Sum.
+            if matches!(usage, DraftUse::List) && entry.is_some_and(|r| r.reached_save) {
+                let schema = self.schema()?;
+                if schema.field(related, field)?.value_type == om_data::calc::ValueType::Number {
+                    let access = schema.authenticated_account.set_access.as_ref()?;
+                    return (!access.hides_field_id(draft.table, field)).then_some(row);
+                }
+            }
             // OnObjectSave reads the new value before its stage completes.
             let saving = (self.s.file.window.id(), TriggerEvent::ObjectSave.id());
             if !self.s.firing.values().any(|f| *f == saving)
@@ -2357,24 +2388,52 @@ impl WorkerHost<'_> {
     /// A new line has no stored result to fall back to during entry.
     /// Preview it for script reads without reserving a record or
     /// interfering with commit preparation.
-    pub(super) fn new_line_calculation(&self, draft: &RelatedDraft, field: u64) -> Option<String> {
+    pub(super) fn new_line_value(&self, draft: &RelatedDraft, field: u64) -> Option<String> {
         if draft.record.is_some()
-            || draft.begun.is_none()
             || draft.deleted
             || draft.prepared.is_some()
             || draft.first_related_key.is_some()
-            || draft.typed.is_empty()
+            || (draft.initial_number.is_none() && (draft.begun.is_none() || draft.typed.is_empty()))
         {
             return None;
         }
         let file = &self.s.file;
-        self.line_result(
-            file.occurrence?,
-            u64::try_from(file.window.state.record?).ok()?,
-            draft,
-            field,
-            None,
-        )
+        let parent = file.occurrence?;
+        let record = u64::try_from(file.window.state.record?).ok()?;
+        let schema = self.schema()?;
+        let result = schema.field(draft.occurrence, field)?;
+        if result.class == FieldClass::Calculation {
+            return self.line_result(parent, record, draft, field, None);
+        }
+        let access = schema.authenticated_account.set_access.as_ref()?;
+        if !om_data::rules::named_number_default(result)
+            || access.hides_field_id(draft.table, field)
+            || !self
+                .related_key(parent, record, draft.occurrence)?
+                .matches(draft)
+        {
+            return None;
+        }
+        if let Some(initial) = draft.initial_number {
+            if access.hides_field_id(draft.table, initial) {
+                return None;
+            }
+        } else {
+            // On a line begun by typing, List sees the defaulted input
+            // only once this value has reached field save (13.24).
+            let value = draft.cells.get(&field)?;
+            let visible = draft.saved.get(&field) == Some(value)
+                || draft
+                    .first_totals
+                    .get(&field)
+                    .is_some_and(|r| r.reached_save);
+            return (draft.typed.contains(&field) && visible)
+                .then(|| value.clone().unwrap_or_default());
+        }
+        if let Some(value) = draft.cells.get(&field) {
+            return Some(value.clone().unwrap_or_default());
+        }
+        self.pending_line_value(draft, field, draft.cells.clone(), draft.typed.clone(), None)
     }
 
     fn line_result(
@@ -2388,7 +2447,6 @@ impl WorkerHost<'_> {
         use om_data::calc::ValueType;
         use om_data::runtime::TriggerEvent;
 
-        let state = &self.s.file.window.state;
         let related = draft.occurrence;
         let schema = self.schema()?;
         let result = schema.field(related, field)?;
@@ -2466,7 +2524,9 @@ impl WorkerHost<'_> {
             }
             visible = true;
         }
-        if !changed || (draft.record.is_none() && !contributing_input) {
+        if !changed
+            || (draft.record.is_none() && !contributing_input && draft.initial_number.is_none())
+        {
             return None;
         }
         if !visible {
@@ -2477,6 +2537,18 @@ impl WorkerHost<'_> {
                 .unwrap_or_default();
             return Some(text);
         }
+        self.pending_line_value(draft, field, cells, typed, ui)
+    }
+
+    fn pending_line_value(
+        &self,
+        draft: &RelatedDraft,
+        field: u64,
+        cells: Cells,
+        typed: BTreeSet<u64>,
+        ui: Option<&LineParent>,
+    ) -> Option<String> {
+        let state = &self.s.file.window.state;
         let write = om_data::ScriptWrite {
             layout: ui.map(|p| p.layout).or(state.layout)?,
             table: Some(draft.table),
