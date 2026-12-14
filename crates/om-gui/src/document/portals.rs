@@ -145,6 +145,14 @@ pub(crate) fn enclosing(layout: &Layout, object: u64) -> Option<u64> {
     None
 }
 
+/// Which row gets the active style. Only a background click can select
+/// a record for deletion. New rows are indexed as in `PortalPaintRow::new`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ActiveRow {
+    Record(u64),
+    New(usize),
+}
+
 /// What painting a portal found.
 pub(super) struct Shown {
     /// A row was clicked: the row takes the click from the record behind
@@ -168,7 +176,7 @@ pub(super) fn show(
     object: &LayoutObject,
     rect: Rect,
     (parent, new_rows): (u64, usize),
-    (selected, deleted): (Option<u64>, &[u64]),
+    (active, deleted): (Option<ActiveRow>, &[u64]),
     calc: Option<&Evaluator<'_>>,
     (read, pending): (Option<Arc<[u64]>>, bool),
     paint: impl FnMut(&mut Ui, PortalPaintRow),
@@ -218,7 +226,7 @@ pub(super) fn show(
             records,
             new_rows: if known { new_rows } else { 0 },
             creation_row,
-            selected,
+            active,
             stale: shown.pending,
         },
         paint,
@@ -238,8 +246,7 @@ struct PortalRecords<'a> {
     records: &'a [u64],
     new_rows: usize,
     creation_row: bool,
-    /// The related record of the row the user selected.
-    selected: Option<u64>,
+    active: Option<ActiveRow>,
     stale: bool,
 }
 
@@ -259,7 +266,7 @@ fn paint_rows(
         records,
         new_rows,
         creation_row,
-        selected,
+        active,
         stale,
     } = rows;
     let records = records.get(geometry.first_record..).unwrap_or_default();
@@ -298,15 +305,6 @@ fn paint_rows(
         if styles.use_alternate && record_index % 2 == 1 {
             style.overlay(&styles.alternate);
         }
-        let record = records.get(place).copied();
-        if styles.use_active && record.is_some() && record == selected {
-            style.overlay(&styles.active);
-        }
-        let mut fill = style.clone();
-        fill.border_width = [None; 4];
-        super::paint_box(ui, row_rect, &fill, om_layout::ObjectKind::Rectangle);
-        style.background = None;
-        borders.push((row_rect, style));
         // At the top only the first rows are without a record: the slots
         // past the records stay empty.
         let new = if top {
@@ -316,7 +314,19 @@ fn paint_rows(
                 .checked_sub(records.len())
                 .filter(|new| *new < unsaved)
         };
-        if record.is_none() && new.is_none() {
+        let record = records.get(place).copied();
+        let row = record
+            .map(ActiveRow::Record)
+            .or_else(|| new.map(ActiveRow::New));
+        if styles.use_active && row.is_some() && row == active {
+            style.overlay(&styles.active);
+        }
+        let mut fill = style.clone();
+        fill.border_width = [None; 4];
+        super::paint_box(ui, row_rect, &fill, om_layout::ObjectKind::Rectangle);
+        style.background = None;
+        borders.push((row_rect, style));
+        if row.is_none() {
             return;
         }
         // FileMaker's tab order does not stop on portal rows, so a row only
@@ -476,7 +486,7 @@ mod tests {
                             records: &[10, 20, 30],
                             new_rows: 0,
                             creation_row: false,
-                            selected: None,
+                            active: None,
                             stale: false,
                         },
                         |ui, row| painted.push((row, ui.clip_rect())),
@@ -519,7 +529,7 @@ mod tests {
                             records: &[],
                             new_rows: 0,
                             creation_row: false,
-                            selected: None,
+                            active: None,
                             stale: false,
                         },
                         |ui, row| painted.push((row, ui.clip_rect())),
@@ -558,7 +568,7 @@ mod tests {
                                 records: &[10, 20],
                                 new_rows: 0,
                                 creation_row,
-                                selected: None,
+                                active: None,
                                 stale: false,
                             },
                             |_, row| painted.push(row.context),
@@ -611,7 +621,7 @@ mod tests {
                                 records: &[10, 20],
                                 new_rows: 0,
                                 creation_row: true,
-                                selected: None,
+                                active: None,
                                 stale: false,
                             },
                             |_, row| {
@@ -662,7 +672,7 @@ mod tests {
                         records: &[10, 20],
                         new_rows: 0,
                         creation_row: false,
-                        selected: None,
+                        active: None,
                         stale: false,
                     },
                     |ui, row| {
@@ -730,7 +740,7 @@ mod tests {
                                 records: &records,
                                 new_rows: 0,
                                 creation_row: false,
-                                selected: None,
+                                active: None,
                                 stale: false,
                             },
                             |_, row| painted.push(row.context.unwrap().record),
@@ -778,7 +788,7 @@ mod tests {
             records: &records,
             new_rows: 0,
             creation_row: false,
-            selected: None,
+            active: None,
             stale: false,
         };
         let (mut covered_first, mut inside_first) = (0, 0);
@@ -863,7 +873,7 @@ mod tests {
                                     records: &[10, 20],
                                     new_rows: 0,
                                     creation_row: true,
-                                    selected: None,
+                                    active: None,
                                     stale: false,
                                 },
                                 |_, _| {},
