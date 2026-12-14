@@ -37,6 +37,9 @@ use crate::app::{Mode, OpenMakerApp};
 pub(in crate::app) struct Keystroke {
     /// The event as egui delivered it, given back when the triggers let it.
     event: Event,
+    /// A Space press and its text share one trigger decision. A portal
+    /// checkbox uses the key, a text editor the accompanying text.
+    space_text: bool,
     /// `Get ( TriggerKeystroke )`: `None` for keys without a code in the
     /// Claris reference, which reach the editor without a trigger.
     text: Option<String>,
@@ -76,6 +79,17 @@ fn navigation(key: Key) -> Option<char> {
     })
 }
 
+fn space_key(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Key {
+            key: Key::Space,
+            pressed: true,
+            ..
+        }
+    )
+}
+
 /// Editing keys the reference gives no code for. Typed while earlier keys
 /// wait, they wait their turn too, and then go to the editor without a
 /// trigger.
@@ -98,6 +112,9 @@ pub(in crate::app) fn keystroke(
 ) -> Option<Keystroke> {
     let (text, modifiers) = match event {
         Event::Text(text) if !text.is_empty() => (Some(text.clone()), modifiers),
+        // Composition and clipboard edits must not pass an earlier
+        // Backspace or Tab. They have no TriggerKeystroke character.
+        Event::Ime(_) | Event::Paste(_) | Event::Cut | Event::Copy if all => (None, modifiers),
         Event::Key {
             key,
             pressed: true,
@@ -114,6 +131,7 @@ pub(in crate::app) fn keystroke(
             match navigation(*key) {
                 Some(_) if crate::keypad::is_enter(event) => (Some("\n".into()), *modifiers),
                 Some(c) => (Some(c.to_string()), *modifiers),
+                None if all && *key == Key::Space => (Some(" ".into()), *modifiers),
                 None if all && untriggered(*key) => (None, *modifiers),
                 None => return None,
             }
@@ -122,6 +140,7 @@ pub(in crate::app) fn keystroke(
     };
     Some(Keystroke {
         event: event.clone(),
+        space_text: false,
         text,
         modifiers: super::modifier_keys(modifiers),
     })
@@ -142,14 +161,23 @@ pub(in crate::app) struct KeyGate {
     modifiers: HashMap<ViewportId, Modifiers>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Capture {
+    Triggers,
+    /// Every editing key waits behind the earlier keys or the trigger.
+    Waiting,
+    /// A Tab and later keys may arrive before the enter trigger starts.
+    /// Leave ordinary typing to the document as usual.
+    PortalTab,
+}
+
 /// The window whose triggers see the viewport's next keys.
 #[derive(Clone, Copy)]
 struct Arm {
     window: u32,
     /// Escape too (no script runs, which Escape would stop).
     escape: bool,
-    /// Keys waiting: every editing key waits its turn.
-    all: bool,
+    capture: Capture,
     /// An option set uses a Space key event and keeps arrow navigation
     /// inside the set. Preserve those events through the same owner gate.
     option_set: bool,
@@ -169,9 +197,16 @@ impl egui::plugin::Plugin for KeyGate {
         let pass = self.pass;
         let fresh = move |set: u64| set + 1 >= pass;
         let mac = ctx.os() == egui::os::OperatingSystem::Mac;
-        let arm = self.armed.remove(&viewport).filter(|arm| fresh(arm.pass));
+        let arm = self.armed.remove(&viewport).filter(|arm| {
+            fresh(arm.pass)
+                && (arm.capture != Capture::PortalTab
+                    || input
+                        .events
+                        .iter()
+                        .any(|e| crate::document::tab_key(e).is_some()))
+        });
         let mut modifiers = self.modifiers.get(&viewport).copied().unwrap_or_default();
-        let mut taken = Vec::new();
+        let mut taken: Vec<Keystroke> = Vec::new();
         input.events.retain(|event| {
             match event {
                 Event::ModifiersChanged(now) => modifiers = *now,
@@ -181,24 +216,21 @@ impl egui::plugin::Plugin for KeyGate {
             let Some(arm) = arm else {
                 return true;
             };
-            if arm.option_set && matches!(event, Event::Text(text) if text == " ") {
-                // Space's key event is the action; its accompanying text
-                // event must not enter the item a second time.
-                return false;
+            // Tab can land on a layout set. It must receive just one
+            // option key, and only if its trigger lets Space through.
+            if matches!(event, Event::Text(text) if text == " ") {
+                if let Some(last) = taken
+                    .last_mut()
+                    .filter(|k| !k.space_text && space_key(&k.event))
+                {
+                    last.space_text = true;
+                    return false;
+                }
             }
-            let mut key = match event {
-                Event::Key {
-                    key: Key::Space,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if arm.option_set && modifiers.is_none() => Some(Keystroke {
-                    event: event.clone(),
-                    text: Some(" ".into()),
-                    modifiers: super::modifier_keys(*modifiers),
-                }),
-                _ => keystroke(event, modifiers, mac, arm.all),
-            };
+            let all = arm.capture != Capture::Triggers
+                || !taken.is_empty()
+                || (arm.option_set && space_key(event));
+            let mut key = keystroke(event, modifiers, mac, all);
             if arm.option_set
                 && matches!(
                     event,
@@ -253,7 +285,7 @@ impl KeyGate {
         viewport: ViewportId,
         window: u32,
         escape: bool,
-        all: bool,
+        capture: Capture,
         option_set: bool,
     ) {
         let pass = self.pass;
@@ -262,7 +294,7 @@ impl KeyGate {
             Arm {
                 window,
                 escape,
-                all,
+                capture,
                 option_set,
                 pass,
             },
@@ -390,13 +422,14 @@ impl OpenMakerApp {
 
     /// Whether keys typed into the window wait: for their triggers, for
     /// the editor, or behind another key.
-    fn keys_waiting(&self) -> bool {
+    pub(in crate::app) fn keys_waiting(&self) -> bool {
         let id = self.w.id;
         let keys = &self.w.keys;
         let key = |window: u32, held: &Held| window == id && matches!(held, Held::Key(_));
         !keys.ahead.is_empty()
             || keys.approved.is_some()
             || keys.released
+            || (keys.navigation.is_some() && self.w.document.tab_in_progress())
             || self.script.held.values().any(|(w, h)| key(*w, h))
             || self.script.resumes.iter().any(|(w, h, ..)| key(*w, h))
     }
@@ -487,6 +520,23 @@ impl OpenMakerApp {
             self.w.keys = Keys::default();
             return;
         }
+        // A mode or record change can leave the old document's Tab
+        // unfinished. Its queue must not keep taking the new page's keys.
+        if !self.script.busy()
+            && (!self.w.keys.ahead.is_empty() || self.w.keys.navigation.is_some())
+        {
+            let owner = self.key_owner();
+            self.w.keys.ahead.retain(|(o, ..)| *o == owner);
+            if self
+                .w
+                .keys
+                .navigation
+                .as_ref()
+                .is_some_and(|(o, _)| *o != owner)
+            {
+                self.w.keys.navigation = None;
+            }
+        }
         if ctx.input(|i| {
             i.events.iter().any(|event| {
                 matches!(
@@ -497,10 +547,24 @@ impl OpenMakerApp {
         }) {
             self.w.keys.navigation = None;
         }
+        // A portal editor's own trigger can outlast several Shift-Tabs
+        // (script-runtime 13.24). Keep them in order with the text that
+        // follows. Bind the keys to the editor Tab reached before its
+        // trigger can redirect focus, but wait for it to finish to type.
+        let portal_trigger = self.script.busy() && self.w.document.portal_trigger_holds_focus();
         // A key given back last pass was applied in this one; the next
         // waits for the focus it moved to settle.
         if !std::mem::take(&mut self.w.keys.released) {
-            if self.w.keys.approved.is_none() && self.may_dispatch_key() {
+            // The trigger can finish before the new read of the portal.
+            // Until the editor is back it isn't a Tab stop.
+            let dispatch = self.w.keys.approved.is_none()
+                && self.may_dispatch_key()
+                && !self.w.document.tab_in_progress()
+                && !self
+                    .w
+                    .document
+                    .restoring_related_focus(self.current_layout_record());
+            if dispatch || portal_trigger {
                 if let Some((owner, from)) = self.w.keys.navigation.take() {
                     if owner == self.key_owner() && !self.keyboard_elsewhere(ctx) {
                         let target = self.key_target(ctx);
@@ -511,6 +575,8 @@ impl OpenMakerApp {
                         }
                     }
                 }
+            }
+            if dispatch {
                 self.dispatch_keystroke(ctx);
             }
             self.release_keystroke(ctx);
@@ -521,15 +587,24 @@ impl OpenMakerApp {
         if keys.released || (!keys.ahead.is_empty() && self.may_dispatch_key()) {
             ctx.request_repaint();
         }
-        let waiting = self.keys_waiting();
         let gated = self.w.session.is_some()
             && self.w.connection_lost.is_none()
             && !self.recovery_holds()
-            && !self.keyboard_elsewhere(ctx)
-            && (waiting
-                || (!self.script.busy()
-                    && !self.keystroke_stages(&self.key_target(ctx)).is_empty()));
+            && !self.keyboard_elsewhere(ctx);
         if gated {
+            let capture = if self.keys_waiting() || portal_trigger {
+                Capture::Waiting
+            } else if self.script.busy() {
+                return;
+            } else if !self.keystroke_stages(&self.key_target(ctx)).is_empty() {
+                Capture::Triggers
+            } else if self.w.mode == Mode::Browse
+                && self.w.document.tab_can_start_portal_trigger(ctx)
+            {
+                Capture::PortalTab
+            } else {
+                return;
+            };
             // Esc stops a running script (`abort_keys`).
             let escape = !self.script.running;
             let viewport = ctx.viewport_id();
@@ -539,7 +614,7 @@ impl OpenMakerApp {
                 .and_then(|object| self.option_set_keys(object))
                 .is_some();
             ctx.with_plugin(|gate: &mut KeyGate| {
-                gate.arm(viewport, id, escape, waiting, option_set)
+                gate.arm(viewport, id, escape, capture, option_set)
             });
         }
     }
@@ -661,7 +736,12 @@ impl OpenMakerApp {
         .then_some((held.owner, held.target));
         let event = held.key.event;
         if ctx
-            .with_plugin(|gate: &mut KeyGate| gate.release(viewport, event))
+            .with_plugin(|gate: &mut KeyGate| {
+                gate.release(viewport, event);
+                if held.key.space_text {
+                    gate.release(viewport, Event::Text(" ".into()));
+                }
+            })
             .is_some()
         {
             self.w.keys.released = true;
@@ -789,7 +869,7 @@ mod tests {
         let mut raw = input(root, vec![key(Key::Backspace, Modifiers::NONE)]);
         gate.input_hook(&ctx, &mut raw);
         assert_eq!(raw.events.len(), 1);
-        gate.arm(root, 7, false, false, false);
+        gate.arm(root, 7, false, Capture::Triggers, false);
         let typed = vec![
             Event::Text("a".into()),
             key(Key::Escape, Modifiers::NONE),
@@ -809,6 +889,50 @@ mod tests {
             raw.events,
             [Event::Text("a".into()), Event::Text("b".into())]
         );
+        // An edit can arrive while Tab is still finding its portal row.
+        let edits = [
+            key(Key::Backspace, Modifiers::NONE),
+            Event::Ime(egui::ImeEvent::Commit("é".into())),
+            Event::Paste("more".into()),
+        ];
+        gate.arm(root, 7, false, Capture::Waiting, false);
+        let mut raw = input(root, edits.to_vec());
+        gate.input_hook(&ctx, &mut raw);
+        assert!(raw.events.is_empty());
+        let taken = gate.take(root, 7);
+        assert_eq!(
+            taken.into_iter().map(|k| k.event).collect::<Vec<_>>(),
+            edits
+        );
+        // Do not let Space toggle the portal checkbox we are leaving.
+        let grouped = [
+            key(Key::Tab, Modifiers::SHIFT),
+            key(Key::Tab, Modifiers::SHIFT),
+            key(Key::Space, Modifiers::NONE),
+            Event::Text(" ".into()),
+        ];
+        ctx.add_plugin(KeyGate::default());
+        for (set, allow) in [(false, false), (true, true)] {
+            gate.arm(root, 7, false, Capture::PortalTab, set);
+            let mut raw = input(root, grouped.to_vec());
+            gate.input_hook(&ctx, &mut raw);
+            assert!(raw.events.is_empty());
+            let mut taken = gate.take(root, 7);
+            // The destination's trigger decides Space once. A refusal
+            // must hold back the raw key as well as its text.
+            assert_eq!(taken.len(), 3);
+            let space = taken.pop().unwrap();
+            assert_eq!(space.text.as_deref(), Some(" "));
+            let mut app = crate::app::tests::two_record_windows();
+            let mut held = held_in_window_2(&mut app, &ctx, egui::Id::unique("Name"));
+            let Held::Key(ref mut k) = held else {
+                unreachable!()
+            };
+            k.key = space;
+            app.resume_held(&ctx, 2, held, allow, None);
+            app.with_window(2, |app| app.settle_keystrokes(&ctx, true));
+            assert_eq!(released(&ctx), if allow { &grouped[2..] } else { &[] });
+        }
     }
 
     /// Window 2 (behind window 1) had "!" typed into its Name editor
@@ -902,7 +1026,7 @@ mod tests {
         let other = ViewportId::from_hash_of("window 2");
         gate.input_hook(&ctx, &mut input(ViewportId::ROOT, Vec::new()));
         gate.release(other, Event::Text("a".into()));
-        gate.arm(other, 2, true, false, false);
+        gate.arm(other, 2, true, Capture::Triggers, false);
         // Two root passes go by without the window's viewport.
         gate.input_hook(&ctx, &mut input(ViewportId::ROOT, Vec::new()));
         gate.input_hook(&ctx, &mut input(ViewportId::ROOT, Vec::new()));

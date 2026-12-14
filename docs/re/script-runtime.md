@@ -2852,8 +2852,90 @@ quantity. ActivePortalRowNumber and RecordOpenState were both 2.
 both copies. When the trigger returned 0, the row and open state
 were still 2. Revert restored the single line. When the trigger
 allowed the save, the row and open state were both 0. Revert
-left the totals unchanged. The closed file had one more linked
+had nothing to undo. The closed file had one more linked
 line at quantity 1, price 3 and amount 3. Both copies kept the
+earlier records unchanged.
+
+[O] In five further local copies on the same version, OnObjectSave
+refused the background click. The user
+[replaced price 3 with 7](https://github.com/OpenMaker-Dev/openmaker/issues/1658).
+In three copies a script read the line before Go to Field moved to
+another column. Price and its List already gave 7 and 33/7. The
+calculated amount and Last of it still gave 3, and List of the amount
+gave 33/3. In two copies the user pressed Tab instead. In all five
+the second OnObjectSave ran and allowed the move. In that trigger and
+in the next column the amount and Last gave 7, and its List gave
+33/7. Quantity stayed 1 and its List stayed 1/1.
+
+[O] In the three copies photographed during replacement, the
+[portal amount](https://github.com/OpenMaker-Dev/openmaker/issues/1665)
+still showed $3.00 while the price editor held 7. In both copies
+photographed after Tab the amount showed $7.00 in the next column,
+before the user ran another script. The saved line showed $33.00.
+
+The first numeric reads determined the totals through the second
+field exit. Each cell gives Sum, Count, Average, Min and Max.
+
+| First read | Price | Amount |
+| --- | --- | --- |
+| Refused OnObjectSave | 36, 2, 18, 3, 33 | 36, 2, 18, 3, 33 |
+| During the replacement | 40, 2, 20, 7, 33 | 36, 2, 18, 3, 33 |
+| Second OnObjectSave (Go to Field or Tab) | 40, 2, 20, 7, 33 | 40, 2, 20, 7, 33 |
+
+[O] Four copies reverted to the one saved line. The other Tab copy
+committed after first reading totals in the second trigger. It added
+one linked line at quantity 1, price 7 and amount 7. All five kept
+the 78 earlier business records unchanged.
+
+[O] Four more local copies in FileMaker Pro 26.1.1 on macOS tested
+[a further edit](https://github.com/OpenMaker-Dev/openmaker/issues/1667).
+After the background refusal at 3, Tab saved price 7 on the line.
+The user pressed Shift-Tab and replaced 7 with 4. During entry a
+direct reference and Last of price gave 4 and its List gave 33/4.
+The portal, a direct reference and Last of the amount still gave
+7 and its List gave 33/7. In the third OnObjectSave and the next
+column the amount and Last gave 4 and its List gave 33/4.
+
+The first Sum of price and amount held through that third exit.
+With the first read in the refused trigger both gave 36. With it
+in the second trigger both gave 40. During the third entry a first
+Sum gave 37 for price and 40 for amount. Count stayed 2. Average
+gave half the corresponding Sum, Min kept the new line's first
+contribution and Max stayed 33. These three copies left by Go to
+Field and reverted. The fourth used Tab and first read the totals
+in the third trigger. Both sums gave 37. Commit added one linked
+line at quantity 1, price 4 and amount 4. All four kept the earlier
+78 business records unchanged.
+
+[O] In another copy the user clicked the default quantity after Tab
+saved price 7. Typing 4 gave quantity 4 and List 1/4. The portal
+and the direct amount still showed 7. The first Sum of quantity
+gave 5 and the first Sum of amount gave 40. Go to Field ran
+OnObjectSave. In the trigger and the next column the amount and
+Last gave 28, List gave 33/28 and both sums held. Revert restored
+the original records. A second copy used Tab and first read totals
+in OnObjectSave. Sum of amount was 61 and Average was 30.5. Tab
+entered the blank third line. List of amount still gave 33/28.
+Commit added one linked line at quantity 4, price 7 and amount 28,
+leaving all 78 earlier business records unchanged. A third copy
+repeated the Go to Field trial and also read Last of quantity. It
+gave 1 in both price triggers and 4 during quantity entry, in
+OnObjectSave and in the next column. Revert restored the original
+records.
+
+[O] In three local copies on macOS, FileMaker Pro 26.1.1 refused
+the background save of price 3 in OnObjectSave and accepted 7
+on Tab. Three presses of Shift-Tab went back through price and
+cost to a [Text field on the line](https://github.com/OpenMaker-Dev/openmaker/issues/1671).
+The user typed 4 there. During entry and after Go to Field the
+price, amount and Last of both gave 7. Both lists gave 33/7.
+Quantity and Last of quantity gave 1 and its list gave 1/1.
+In the first copy the refused trigger read Sum of price and Sum
+of amount. Both stayed at 36. In the second copy the first read
+during Text entry gave 40 for both. Both copies reverted. The
+third left the Text field by Tab and first read both sums there.
+Both gave 40. Commit added one linked line with the text 4,
+quantity 1, price 7 and amount 7. All three copies kept the 78
 earlier records unchanged.
 
 [O] With the field triggers removed, the same background click
@@ -2875,8 +2957,34 @@ instead of clicking the background. It read row 0, open state 0,
 a matching key and price and amount 33. All four copies kept the
 78 earlier records unchanged.
 
+[O] In three more local copies on macOS, FileMaker Pro 26.1.1 ran
+both triggers on a background click. OnObjectSave accepted price
+3 on row 2. [OnRecordCommit refused the save](https://github.com/OpenMaker-Dev/openmaker/issues/1668).
+It read row 0 and open state 2. Direct references to price and
+amount gave 33, [Last gave 3](https://github.com/OpenMaker-Dev/openmaker/issues/1672)
+and List gave 33/3 for both.
+
+The user clicked the second price and replaced 3 with 7. In the
+two copies read during entry, price and Last of price gave 7 and
+List gave 33/7. Quantity and Last of quantity gave 1. The amount,
+Last of amount and the portal still gave 3 and List of amount
+gave 33/3. Go to Field ran OnObjectSave again. In that trigger
+and the next column price and amount gave 7, Last gave 7 and
+both lists gave 33/7. When first read in the initial OnObjectSave,
+both sums stayed at 36.
+With the first Sum during replacement, price gave 40 and amount
+gave 36 through field exit. Both copies reverted.
+
+The third copy used Tab. The portal showed $7.00 for the amount.
+Both sums first read in the second OnObjectSave gave 40.
+Commit Records added one linked line at quantity 1, price 7 and
+amount 7. All three copies kept the 78 earlier records unchanged.
+
 [U] The active row in OnRecordCommit on a keyboard save, on a
 save of an existing line and when the trigger selects another row.
+Last in OnRecordCommit with an empty final value, several pending
+lines or no saved match. A second refusal by OnRecordCommit and
+editing another field after that trigger refuses the save.
 
 [I] Alongside a saved match, a line begun by typing contributes its
 inputs from field save. A line begun by assigning price contributes
@@ -2884,11 +2992,14 @@ its inputs immediately. Each total can keep its first reading until
 commit, even when that reading predates the line. Average uses the
 separate Sum and Count readings.
 
-[U] Script reads of the default on leaving by Tab or clicking
-another field, without a field save trigger, after starting in a
-Text field or while retyping a price after refusal. Input totals
-on another edit, on several new lines, with another assignment
-order or after Set Field By Name.
+[U] Script reads of the default on leaving by Tab without a prior
+refusal, clicking another field, leaving without a field save trigger
+or starting in a Text field. Repeated refusals, editing a different
+field immediately after refusal, Last of price while replacing 3
+with 7 after OnObjectSave refuses the background click, retyping
+after a refused Go to Field, replacing a constant Number default
+after a retry, and input totals on other edits, on several new
+lines, with another assignment order or after Set Field By Name.
 
 [O] Without the price assignment, the first [totals on Tab](https://github.com/OpenMaker-Dev/openmaker/issues/1637)
 inside OnObjectSave included the zero amount. Count gave 2,
@@ -3050,6 +3161,22 @@ Preview, committing or reverting an edit on another parent, a manual
 save or revert of just the parent, reading a total after editing a different
 relationship, other edit sequences, a refused field save on a saved line, hosted
 files and mobile.
+
+#### Rapid Shift-Tab in a portal row
+
+[O] FileMaker Pro 26.1.1 on macOS, local invoice copies
+([#1677](https://github.com/OpenMaker-Dev/openmaker/issues/1677)).
+The price, cost and description fields had OnObjectEnter triggers.
+On a new line, the price field's OnObjectSave refused 3 on a background
+click. Replacing it with 7 and pressing Tab moved to a checkbox.
+From there, three Shift-Tab presses posted to the application 50 ms
+apart reached the description field. With time between moves the
+stops were price, cost and description. Typing 4 changed the description.
+Price remained 7 and the price save trigger had run twice in all.
+Both copies reverted and kept the earlier records.
+
+[U] Whether the later keys arrived during an OnObjectEnter script in
+FileMaker, other key intervals and scripts that move the focus.
 
 #### A related item beyond the portal row
 

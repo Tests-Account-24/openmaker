@@ -121,6 +121,8 @@ pub(crate) struct DocumentState {
     /// painted, as `first_candidates` (place, paint order, target): the
     /// stops Tab and Shift-Tab move through (#848).
     tab_stops: Vec<TabStop>,
+    /// Tab can start an enter trigger in a portal this frame.
+    portal_tab_trigger: bool,
     /// `tab_stops` as the last frame painted them.
     painted_stops: Vec<TabStop>,
     /// A Tab or Shift-Tab taken in the last frame (`resolve_tab`): its
@@ -1224,6 +1226,13 @@ impl DocumentState {
         // the keyboard is one; a Tab enters a row only once it is fresh
         // (`tab_goal`).
         if enters {
+            if row.is_some() && !self.portal_tab_trigger {
+                self.portal_tab_trigger = object.triggers.iter().any(|trigger| {
+                    trigger.event == om_data::runtime::TriggerEvent::ObjectEnter.id()
+                        && trigger.script.is_some()
+                        && trigger.modes & 1 != 0
+                });
+            }
             let order = self.tab_stops.len();
             self.tab_stops.push(TabStop {
                 place: object.tab_order,
@@ -1409,6 +1418,15 @@ impl DocumentState {
 
     pub(crate) fn tab_in_progress(&self) -> bool {
         self.tab_held.is_some() || self.tab_goal.is_some()
+    }
+
+    /// A portal option set can have the keyboard without entering a text
+    /// editor. Check the actual Tab stop, as resolve_tab does.
+    pub(crate) fn tab_can_start_portal_trigger(&self, ctx: &egui::Context) -> bool {
+        self.portal_tab_trigger
+            && ctx
+                .memory(|m| m.focused())
+                .is_some_and(|id| self.tab_stops.iter().any(|stop| stop.widget == id))
     }
 
     /// The second frame of [`Self::resolve_tab`]: `from`, the stop that had
@@ -1655,6 +1673,27 @@ impl DocumentState {
         self.held_related.as_ref().map(|held| held.focus.object)
     }
 
+    /// The portal editor whose enter or modify trigger is queued or
+    /// running. A refused exit can also restore focus, after the fact.
+    pub(crate) fn portal_trigger_holds_focus(&self) -> bool {
+        self.held_related.as_ref().is_some_and(|held| {
+            !held.released
+                && held.focus.portal.is_some()
+                && self
+                    .active_related
+                    .is_some_and(|f| held.focus.same_editor(&f))
+        })
+    }
+
+    /// Only the current record's editor can take back the keyboard.
+    /// List view can still be drawing a previous record's portal.
+    pub(crate) fn restoring_related_focus(&self, current: Option<(u64, i64)>) -> bool {
+        self.held_related.as_ref().is_some_and(|held| {
+            let field = held.focus.field;
+            held.released && current == Some((field.layout, field.parent))
+        })
+    }
+
     /// Restore the exact object's editor after its exit trigger refuses
     /// a focus move. The caller has checked the original window context.
     pub(crate) fn restore_object_focus(&mut self, layout: u64, record: i64, object: u64) {
@@ -1800,6 +1839,7 @@ impl DocumentState {
         self.seen_object = None;
         self.seen_related = None;
         self.painted_stops = std::mem::take(&mut self.tab_stops);
+        self.portal_tab_trigger = false;
         // Keys that waited for a Tab's field far longer than Browse would
         // let them (it is not drawn) are dropped rather than typed later.
         if self.tab_goal.is_some() || !self.tab_goal_keys.is_empty() {

@@ -30,6 +30,9 @@ pub(crate) struct FirstTotals {
     /// A new line exposes this entry to calculations even after a
     /// refused OnObjectSave. Editing the input clears this marker.
     pub reached_save: bool,
+    /// After a refused background save, List follows the replacement
+    /// input while the calculation waits for the next save stage (13.24).
+    pub retyping: bool,
     /// A total read alongside saved matches can keep the quantity
     /// default even after the user types over it (13.24).
     pub keep_on_entry: bool,
@@ -180,12 +183,12 @@ impl DraftKey {
 impl RelatedDraft {
     /// A refused save exposes the entry to List and numeric totals
     /// without marking it saved for the next exit (13.24).
-    pub(super) fn input_reached_save(&self, field: u64, value: &Option<String>) -> bool {
+    pub(super) fn input_visible(&self, field: u64, value: &Option<String>) -> bool {
         self.saved.get(&field) == Some(value)
             || self
                 .first_totals
                 .get(&field)
-                .is_some_and(|r| r.reached_save)
+                .is_some_and(|r| r.reached_save || r.retyping)
     }
 
     pub fn can_preview_line(&self) -> bool {
@@ -195,19 +198,64 @@ impl RelatedDraft {
         if self.record.is_some() {
             return !self.assigned_inputs.is_empty() || !self.typed.is_empty();
         }
-        self.prepared.is_none() && self.can_read_new_line()
+        // After a refusal use the prepared amount until the replacement
+        // reaches field save. Keep that saved amount during later entry
+        // instead of falling back to the refused one (13.24).
+        if self.prepared.is_some() {
+            return self.first_related_key.is_none()
+                && self.begun.is_some()
+                && self.retyped_input().is_some_and(|id| {
+                    self.saved.contains_key(&id)
+                        || self.first_totals.get(&id).is_some_and(|r| r.reached_save)
+                });
+        }
+        self.can_read_new_line()
+    }
+
+    /// The retried input still identifies the line when the user
+    /// edits one more field after saving it (13.24). The host checks
+    /// the added field's type and access before reading the line.
+    pub(super) fn retyped_input(&self) -> Option<u64> {
+        let p = self.prepared.as_ref()?;
+        if self.matched || p.values.is_empty() {
+            return None;
+        }
+        let field = *p.over.keys().find(|id| {
+            self.typed.contains(id) && self.first_totals.get(id).is_some_and(|r| r.retyping)
+        })?;
+        if !self.cells.contains_key(&field)
+            || p.over
+                .iter()
+                .any(|(id, value)| *id != field && self.cells.get(id) != Some(value))
+        {
+            return None;
+        }
+        let mut added = self.cells.keys().filter(|id| !p.over.contains_key(id));
+        if let Some(id) = added.next() {
+            if added.next().is_some()
+                || !self.saved.contains_key(&field)
+                || !self.typed.contains(id)
+            {
+                return None;
+            }
+        }
+        Some(field)
     }
 
     /// A background click prepares the typed row before OnObjectSave.
-    /// Totals and List can read that preview through a refusal, until
-    /// the row changes. A script-created first match has its own rules.
+    /// A script-created first match has its own rules.
     pub(super) fn can_read_new_line(&self) -> bool {
         if self.record.is_some() || self.deleted || self.first_related_key.is_some() {
             return false;
         }
         let typed = self.begun.is_some() && !self.typed.is_empty();
         match &self.prepared {
-            Some(p) => typed && !self.matched && p.over == self.cells && !p.values.is_empty(),
+            Some(p) => {
+                typed
+                    && !self.matched
+                    && !p.values.is_empty()
+                    && (p.over == self.cells || self.retyped_input().is_some())
+            }
             None => typed || self.initial_number.is_some(),
         }
     }

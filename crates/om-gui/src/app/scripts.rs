@@ -799,7 +799,16 @@ impl OpenMakerApp {
                     // A keystroke starts a new entry even when a total
                     // still uses the value read before typing (13.24).
                     if let Some(readings) = draft.first_totals.get_mut(&edit.field.field) {
-                        if readings.keep_on_entry {
+                        // A background save can stop in OnObjectSave or
+                        // in OnRecordCommit after the field was saved.
+                        // Both keep the prepared price and first totals.
+                        readings.retyping |= readings.reached_save
+                            && !draft.matched
+                            && draft
+                                .prepared
+                                .as_ref()
+                                .is_some_and(|p| !p.values.is_empty() && p.over == draft.cells);
+                        if readings.keep_on_entry || readings.retyping {
                             readings.assigned = false;
                             readings.reached_save = false;
                         } else {
@@ -2176,7 +2185,22 @@ impl OpenMakerApp {
                 self.w.globals = *globals;
                 self.apply_window(ctx, *window);
                 self.script.entered_during_exit = None;
-                self.w.document.release_related_focus();
+                // The field being left can run an exit script first.
+                // Its completion does not end the new portal editor's
+                // hold while OnObjectEnter is still waiting to run.
+                let entering = self.script.queued.iter().any(|(id, start)| {
+                    *id == self.w.id
+                        && matches!(
+                            start,
+                            Start::Trigger {
+                                event: TriggerEvent::ObjectEnter,
+                                ..
+                            }
+                        )
+                });
+                if !entering || !self.w.document.portal_trigger_holds_focus() {
+                    self.w.document.release_related_focus();
+                }
                 // The menus' New Record: while the focus is the step's own
                 // first field (no trigger moved it), the desktop's first
                 // field instead, which passes over one its hide condition

@@ -2048,7 +2048,7 @@ impl WorkerHost<'_> {
         {
             // List keeps the entered Number after a refused exit (13.24).
             // This does not mark it saved for triggers or change Sum.
-            if matches!(usage, DraftUse::List) && entry.is_some_and(|r| r.reached_save) {
+            if matches!(usage, DraftUse::List) && draft.input_visible(field, value) {
                 let schema = self.schema()?;
                 if schema.field(related, field)?.value_type == om_data::calc::ValueType::Number {
                     let access = schema.authenticated_account.set_access.as_ref()?;
@@ -2414,6 +2414,63 @@ impl WorkerHost<'_> {
             .map(|text| (index, text))
     }
 
+    // A background save leaves the row before OnRecordCommit. Last
+    // can still see the prepared line through List's checks (13.24).
+    pub(super) fn committing_line_number(
+        &self,
+        parent: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+    ) -> bool {
+        let window = &self.s.file.window;
+        let event = (
+            window.id(),
+            om_data::runtime::TriggerEvent::RecordCommit.id(),
+        );
+        if self.elevated
+            || self.report_record.is_some()
+            || !self.s.firing.values().any(|f| *f == event)
+        {
+            return false;
+        }
+        let mut lines = window
+            .state
+            .uncommitted
+            .related
+            .iter()
+            .filter(|d| d.occurrence == related && d.record.is_none() && !d.deleted);
+        let Some(line) = lines.next() else {
+            return false;
+        };
+        if lines.next().is_some()
+            || line.saved.is_empty()
+            || !line.prepared.as_ref().is_some_and(|p| p.over == line.cells)
+            || !line.can_read_new_line()
+        {
+            return false;
+        }
+        let Some(schema) = self.schema() else {
+            return false;
+        };
+        let Some(def) = schema.field(related, field) else {
+            return false;
+        };
+        def.value_type == om_data::calc::ValueType::Number
+            && def.stored
+            && !def.global
+            && def.repetitions == 1
+            && matches!(def.class, FieldClass::Data | FieldClass::Calculation)
+            && schema
+                .authenticated_account
+                .set_access
+                .as_ref()
+                .is_some_and(|a| !a.hides_field_id(line.table, field))
+            && self
+                .related_key(parent, record, related)
+                .is_some_and(|key| key.matches(line))
+    }
+
     /// On the creation row Last waits for field save even though a
     /// direct reference already reads the keystrokes (13.24). Keep
     /// the direct read for later edits and script assignments.
@@ -2430,17 +2487,28 @@ impl WorkerHost<'_> {
         draft.occurrence == related
             && draft.record.is_none()
             && draft.can_preview_line()
+            // An edit after a prepared save is no longer first entry.
+            && draft.prepared.is_none()
             && !draft.saved.contains_key(&field)
             && !draft.assigned_inputs.contains_key(&field)
             && !draft.first_totals.get(&field).is_some_and(|r| r.assigned)
             && draft
                 .cells
                 .get(&field)
-                .is_some_and(|v| !draft.input_reached_save(field, v))
+                .is_some_and(|v| !draft.input_visible(field, v))
             && self.typed_line_number(draft, field)
     }
 
     fn typed_line_number(&self, draft: &RelatedDraft, field: u64) -> bool {
+        self.typed_line_field(draft, field, om_data::calc::ValueType::Number)
+    }
+
+    fn typed_line_field(
+        &self,
+        draft: &RelatedDraft,
+        field: u64,
+        kind: om_data::calc::ValueType,
+    ) -> bool {
         let file = &self.s.file;
         let (Some(parent), Some(record)) = (file.occurrence, file.window.state.record) else {
             return false;
@@ -2448,19 +2516,52 @@ impl WorkerHost<'_> {
         let Ok(record) = u64::try_from(record) else {
             return false;
         };
+        let Some(schema) = self.schema() else {
+            return false;
+        };
         !draft.matched
             && draft.typed.contains(&field)
-            && self
-                .schema()
-                .and_then(|s| s.authenticated_account.set_access.as_ref())
+            && schema
+                .field(draft.occurrence, field)
+                .is_some_and(|f| f.value_type == kind)
+            && schema
+                .authenticated_account
+                .set_access
+                .as_ref()
                 .is_some_and(|a| !a.hides_field_id(draft.table, field))
             && self
                 .aggregate_key(parent, record, draft.occurrence, field, DraftUse::Editor)
                 .is_some_and(|key| key.matches(draft))
     }
 
+    // A default entered by the refused save is already part of the
+    // line. Last, List and totals see its replacement before field exit.
+    fn editing_line_default(&self, draft: &RelatedDraft, field: u64) -> bool {
+        draft
+            .prepared
+            .as_ref()
+            .is_some_and(|p| !p.over.contains_key(&field) && p.values.contains_key(&field))
+            && draft.retyped_input().is_some()
+            && self
+                .schema()
+                .and_then(|s| s.field(draft.occurrence, field))
+                .is_some_and(om_data::rules::named_number_default)
+    }
+
+    // Use the same schema check for totals and the calculation. An
+    // unsupported extra input must not leave a blank first reading.
+    fn supported_line_inputs(&self, draft: &RelatedDraft) -> bool {
+        draft.prepared.as_ref().is_none_or(|p| {
+            draft.cells.keys().all(|&id| {
+                p.over.contains_key(&id)
+                    || self.typed_line_field(draft, id, om_data::calc::ValueType::Text)
+                    || (self.editing_line_default(draft, id) && self.typed_line_number(draft, id))
+            })
+        })
+    }
+
     pub(super) fn new_line_total(&self, draft: &RelatedDraft, field: u64) -> Option<String> {
-        if !draft.can_read_new_line() {
+        if !draft.can_read_new_line() || !self.supported_line_inputs(draft) {
             return None;
         }
         let file = &self.s.file;
@@ -2481,11 +2582,14 @@ impl WorkerHost<'_> {
                 if !self.typed_line_number(draft, field) {
                     return None;
                 }
-                return Some(if draft.input_reached_save(field, value) {
-                    value.clone().unwrap_or_default()
-                } else {
-                    String::new()
-                });
+                return Some(
+                    if draft.input_visible(field, value) || self.editing_line_default(draft, field)
+                    {
+                        value.clone().unwrap_or_default()
+                    } else {
+                        String::new()
+                    },
+                );
             }
         }
         self.line_result(parent, record, draft, field, LineRead::Total)
@@ -2495,7 +2599,7 @@ impl WorkerHost<'_> {
     /// Preview it for script reads without reserving a record or
     /// interfering with commit preparation.
     pub(super) fn new_line_value(&self, draft: &RelatedDraft, field: u64) -> Option<String> {
-        if !draft.can_read_new_line() {
+        if !draft.can_read_new_line() || !self.supported_line_inputs(draft) {
             return None;
         }
         let file = &self.s.file;
@@ -2522,9 +2626,11 @@ impl WorkerHost<'_> {
                 return None;
             }
         } else {
-            // On a line begun by typing, List sees the defaulted input
-            // only once this value has reached field save (13.24).
-            if !draft.typed.contains(&field) || !draft.input_reached_save(field, value) {
+            // List sees a typed input from the first save attempt,
+            // including a replacement after a refused click (13.24).
+            if !draft.typed.contains(&field)
+                || !(draft.input_visible(field, value) || self.editing_line_default(draft, field))
+            {
                 return None;
             }
         }
@@ -2561,7 +2667,10 @@ impl WorkerHost<'_> {
         };
         let reached_save = |id| {
             draft.saved.contains_key(&id)
-                || draft.first_totals.get(&id).is_some_and(|r| r.reached_save)
+                || draft
+                    .first_totals
+                    .get(&id)
+                    .is_some_and(|r| r.reached_save || r.retyping)
         };
         // Set Field shows the defaults immediately. A line begun by
         // typing a price shows them once it reaches field save (13.24).
@@ -2659,8 +2768,13 @@ impl WorkerHost<'_> {
                 continue;
             }
             changed = true;
-            let saved = draft.saved.get(&input.id);
             let entry = draft.first_totals.get(&input.id);
+            // The first refused save exposed this value to the calculation
+            // without marking it saved for the trigger's next invocation.
+            let saved = draft.saved.get(&input.id).or_else(|| {
+                entry.filter(|r| r.retyping)?;
+                draft.prepared.as_ref()?.over.get(&input.id)
+            });
             let show_entry = draft.record.is_none() && entry.is_some_and(|r| r.reached_save);
             contributing_input |= draft.typed.contains(&input.id)
                 && (show_entry
@@ -2713,10 +2827,16 @@ impl WorkerHost<'_> {
         // during a background save (13.24). Never prepare a second
         // record or reuse a preview over different inputs.
         if let Some(prepared) = &draft.prepared {
-            if prepared.over != cells {
+            if prepared.over == cells {
+                return prepared.values.get(&field)?.clone();
+            }
+            // line_result has put back the last field save or omitted
+            // the default still being edited. Check both inputs before
+            // computing over that copy, without reserving another record.
+            let input = draft.retyped_input()?;
+            if !self.typed_line_number(draft, input) || !self.supported_line_inputs(draft) {
                 return None;
             }
-            return prepared.values.get(&field)?.clone();
         }
         let state = &self.s.file.window.state;
         let write = om_data::ScriptWrite {

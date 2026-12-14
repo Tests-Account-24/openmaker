@@ -1584,10 +1584,10 @@ even if the trigger refuses the exit.
 omits the new quantity or price during the first entry. It includes
 that Number when OnObjectSave starts and keeps it after a refused
 exit. The quantity had a named auto-enter calculation that supplies
-1 when empty. The trials used Go to Field. Tab, clicks and other
-qualifying Numbers are inferred. [List after another edit or an
-assignment during entry](https://github.com/OpenMaker-Dev/openmaker/issues/1635)
-is unverified.
+1 when empty. The first exits used Go to Field or a background
+click. The same timing for a first Tab and other qualifying Numbers
+is inferred. [Other edits and assignments during entry](https://github.com/OpenMaker-Dev/openmaker/issues/1635)
+remain unverified.
 
 When the user types price first, a script sees the
 [default quantity](https://github.com/OpenMaker-Dev/openmaker/issues/1642)
@@ -1595,9 +1595,10 @@ from the start of OnObjectSave. This requires a saved parent in
 local desktop Browse mode outside a transaction. Before the save,
 a direct reference and Last are empty and List omits the line.
 All three see 1 even if the trigger refuses Go to Field. The same
-timing on Tab, on click and without a save trigger is inferred.
-Typing again after a refusal can hide the default until the next
-save. A Text entry alone does not expose it. Both cases are unverified.
+timing on a first Tab and without a save trigger is inferred.
+Typing again after a refused Go to Field can hide the default until
+the next save. A Text entry alone does not expose it. Both cases
+are unverified.
 
 With saved matches, [input totals on a line begun by typing](https://github.com/OpenMaker-Dev/openmaker/issues/1643)
 include the typed Number and an untouched quantity default when
@@ -1641,14 +1642,40 @@ When the user types a price on a new line and
 OnObjectSave sees that price, the default quantity and the amount
 in totals and List. OpenMaker uses the values prepared for the
 save. If OnObjectSave refuses the save, the user stays on the line
-and the next script can still read those values until the line
-changes or the user reverts. Once the field exit
-succeeds, the background click clears the
+and the next script can still read those values. Once the field
+exit succeeds, the background click clears the
 [active portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1519)
 before OnRecordCommit runs. If that trigger refuses the save,
 the record stays open with row 0. After a successful save a
 direct reference reads the first related record again. The same
 timing for a keyboard save or an existing line is inferred.
+
+If the user [replaces price 3 with 7](https://github.com/OpenMaker-Dev/openmaker/issues/1658)
+after OnObjectSave refuses the background click, scripts and List
+see price 7 and quantity 1 during entry. The amount, Last of the
+amount and List of the amount still use 3. On Tab or Go to Field,
+OnObjectSave runs again and all three use 7. Each total keeps its
+first reading. With one saved line of 33, Sum first read during
+replacement gives 40 for price and 36 for amount. Sum first read
+in the second trigger gives 40 for both.
+
+The same readings apply if OnObjectSave accepts 3 but
+[OnRecordCommit refuses the save](https://github.com/OpenMaker-Dev/openmaker/issues/1668).
+Clicking the price again and typing 7 keeps the amount at 3 until
+the next field save. See [Last in OnRecordCommit](#last-in-a-desktop-portal).
+
+After Tab accepts 7, the user can [edit the line again](https://github.com/OpenMaker-Dev/openmaker/issues/1667).
+Typing price 4 changes the input, Last of price and its List at
+once. The portal and scripts still show amount 7 during entry.
+OnObjectSave reads 4 and the portal shows 4 after Tab. With one
+saved line of 33, Sum first read during entry gives 37 for price
+and 40 for amount. Earlier sums still hold. Typing 4 over the
+default quantity instead leaves the amount at 7 during entry and
+gives 28 on field save. Last of quantity gives 4 and List includes
+4 while typing. [Editing a Text field](https://github.com/OpenMaker-Dev/openmaker/issues/1671)
+instead keeps the amount at 7. List still gives 33/7. Sum keeps
+36 if read in the refused trigger or gives 40 if first read
+during the Text edit.
 
 When [Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1621)
 by assigning price 41.25, a script can read the default quantity 1
@@ -1694,7 +1721,10 @@ shows the default quantity and the calculated amounts. With price
 while typing 3 and changes to 123.75 on Tab. Typing quantity 3 on
 a blank line leaves cost and amount blank until Tab, then both
 show 0.00. Typing unit price 3 instead reveals quantity 1, cost
-0.00 and amount 3.00 on Tab. Revert clears the line.
+0.00 and amount 3.00 on Tab. If OnObjectSave refuses a background
+click, [replacing the price](https://github.com/OpenMaker-Dev/openmaker/issues/1665)
+with 7 leaves the amount at 3.00 until Tab. After the second save
+the portal shows 7.00. Revert clears the line.
 Displaying these values neither writes them to the draft
 nor takes a first aggregate reading. The same timing for other
 qualifying Numbers and leaving by click is inferred.
@@ -1721,9 +1751,16 @@ exit triggers and checks the row again before writing. These
 restrictions and the handling of exit triggers are inferred.
 
 The relationship, access and formula limits for saved lines apply.
-Rows already prepared for commit use their existing preview.
-Typing after a refusal can bring back the earlier amount. That case,
-totals without saved lines and other edit sequences are unverified. A
+After a refused background save, the calculation can use the last
+field save of the retyped Number while the user edits one more
+field, either a Number with the named default or a Text field
+that passes the same editor checks. The reserved record and serial
+stay in place. Editing a [constant Number default](https://github.com/OpenMaker-Dev/openmaker/issues/1676)
+can still bring back the refused amount and omit the line from
+totals. Other qualifying fields and typing the original price
+back are inferred. Repeated refusals, editing a different field after
+OnRecordCommit refuses the save, other combinations of inputs
+and totals without saved lines remain unverified. A
 [nonempty global with a calculated default](https://github.com/OpenMaker-Dev/openmaker/issues/1613)
 can still cause error 3 on commit. See [record writes](record-writes.md)
 for the supported global rules.
@@ -1769,6 +1806,16 @@ the active row. Selecting the row is enough. A blank creation row
 gives empty. After leaving the portal, Last searches the related set
 for the last nonempty value.
 
+When a background click leaves a new line, [Last in OnRecordCommit](https://github.com/OpenMaker-Dev/openmaker/issues/1672)
+includes the pending price and stored amount even though the active
+row is 0. A direct reference reads the first saved line. Last
+uses the relationship and field checks for List in local desktop
+Browse mode. It requires a single new line for that occurrence,
+prepared for commit with its inputs unchanged after field save.
+Other eligible Numbers and the search past an empty value are
+inferred. Reports and full-access scripts keep the ordinary
+related set.
+
 On a saved line, Last and a direct reference both see the typed
 quantity or price immediately. On a line begun by typing, only the
 direct reference does. [Last of that input](https://github.com/OpenMaker-Dev/openmaker/issues/1644)
@@ -1777,8 +1824,10 @@ if the trigger refuses Go to Field. This applies to the first entry
 of a Number under the saved-line editor checks, on a saved parent
 in local desktop Browse mode outside a transaction. The trials used
 a quantity with a named default and a price with a lookup. Other
-eligible Numbers and exits without triggers are inferred. Later
-edits and assignments during entry are unverified.
+eligible Numbers and exits without triggers are inferred. After
+a retry, Last follows the replacement of a default quantity at
+once. The same behavior for other Number defaults is inferred.
+Other later edits and assignments during entry are unverified.
 
 On the portal line itself, [Last of a stored Number calculation](https://github.com/OpenMaker-Dev/openmaker/issues/1588)
 with one repetition also follows the selection. It reads the
