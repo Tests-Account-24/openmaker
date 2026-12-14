@@ -4143,6 +4143,7 @@ impl CalcHost for WorkerHost<'_> {
             };
             let draft = &mut self.s.file.window.state.uncommitted.related[index];
             let readings = draft.first_totals.entry(field.field).or_default();
+            readings.keep_on_entry = draft.initial_number.is_some();
             // A read during entry can omit the line from just one
             // component of Average, even after the field saves (13.24).
             let (text, counted) = if function == NumericAggregate::Average {

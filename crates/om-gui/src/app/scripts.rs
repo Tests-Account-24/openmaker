@@ -796,7 +796,16 @@ impl OpenMakerApp {
             for edit in edits {
                 let value = (!edit.value.is_empty()).then(|| edit.value.clone());
                 if draft.cells.get(&edit.field.field) != Some(&value) {
-                    draft.first_totals.remove(&edit.field.field);
+                    // A keystroke starts a new entry even when a total
+                    // still uses the value read before typing (13.24).
+                    if let Some(readings) = draft.first_totals.get_mut(&edit.field.field) {
+                        if readings.keep_on_entry {
+                            readings.assigned = false;
+                            readings.reached_save = false;
+                        } else {
+                            draft.first_totals.remove(&edit.field.field);
+                        }
+                    }
                 }
                 draft.cells.insert(edit.field.field, value);
                 draft.typed.insert(edit.field.field);

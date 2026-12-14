@@ -909,6 +909,9 @@ related records and a relationship with none:
   added the price and default quantity to totals first read in
   OnObjectSave. An earlier Sum or Count kept its own reading
   through field exit. Average used those two readings separately.
+  When Set Field started the line by assigning price, both inputs
+  contributed immediately. Sum of quantity read before typing kept
+  the default through field exit. Commit released the reading.
 - With no related records: `Rel::f` is empty (`Rel::n + 1` = 1), `Count` is
   0, `Sum`, `Average`, `Max`, `List`, `Last` are empty (not 0;
   `Sum(Rel::n) + 1` = 1), `GetNthRecord(Rel::f;1)` is error 14.

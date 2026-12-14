@@ -2482,20 +2482,25 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         new_amount,
         revert.clone(),
         // A line begun by Set Field contributes to the total even
-        // before the user leaves Units. Only Sum is read early.
+        // before the user leaves Units. Sum of Units keeps the default
+        // it saw before typing. The price contributes immediately.
         last.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
-        reading(r#""initial " & Notes::Units & "|" & Notes::Extended"#),
+        reading(
+            r#""initial " & Notes::Units & "|" & Notes::Extended & "|" & Sum ( Notes::Units )"#,
+        ),
         enter_units,
         ScriptStep::new(62),
         reading(
-            r#""typing " & Notes::Units & "|" & Notes::Extended & "|" & Sum ( Notes::Extended )"#,
+            r#""typing " & Notes::Units & "|" & Notes::Extended & "|" & Sum ( Notes::Extended )
+            & "|" & Sum ( Notes::Units ) & "|" & Sum ( Notes::Amount ) & "|" & Count ( Notes::Units )"#,
         ),
         enter_body.clone(),
         reading(
             r#""left " & Notes::Extended & "|" & Sum ( Notes::Extended ) & "|"
             & Count ( Notes::Extended ) & "|" & Average ( Notes::Extended ) & "|"
-            & Max ( Notes::Extended ) & "|" & Substitute ( List ( Notes::Extended ) ; Char ( 13 ) ; "/" )"#,
+            & Max ( Notes::Extended ) & "|" & Substitute ( List ( Notes::Extended ) ; Char ( 13 ) ; "/" )
+            & "|" & Sum ( Notes::Units ) & "|" & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" )"#,
         ),
         revert.clone(),
     ];
@@ -2992,7 +2997,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         // A scripted insert changes the input now and the product on exit.
         "inserted 0|7|10",
         "new 35|35|20/24/35|3|44",
-        "initial 1|7",
+        "initial 1|7|6",
     ] {
         common::wait_for_label(&mut app, expected);
         common::click(&mut app, "OK");
@@ -3007,7 +3012,10 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     type_value(&mut app, "4");
     assert!(app.query_by_label("7").is_some());
     common::click(&mut app, "Continue");
-    for expected in ["typing 4|7|51", "left 28|51|3|17|28|20/24/28"] {
+    for expected in [
+        "typing 4|7|51|6|33|3",
+        "left 28|51|3|17|28|20/24/28|6|1/4/4",
+    ] {
         common::wait_for_label(&mut app, expected);
         if expected.starts_with("left ") {
             assert!(app.query_by_label("28").is_some());

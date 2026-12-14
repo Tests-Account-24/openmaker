@@ -2452,8 +2452,11 @@ impl WorkerHost<'_> {
         let schema = self.schema()?;
         let result = schema.field(draft.occurrence, field)?;
         if result.class == FieldClass::Data {
-            // Only lines begun by typing contribute their inputs alongside
-            // saved matches. Script-created lines have other rules (13.24).
+            // When Set Field started the line, the initial assignment
+            // and the defaulted input contribute even during entry (13.24).
+            if draft.initial_number.is_some() {
+                return self.new_line_value(draft, field);
+            }
             if draft.matched || result.value_type != om_data::calc::ValueType::Number {
                 return None;
             }
@@ -2489,7 +2492,7 @@ impl WorkerHost<'_> {
             return self.line_result(parent, record, draft, field, LineRead::Script);
         };
         let access = schema.authenticated_account.set_access.as_ref()?;
-        if !om_data::rules::named_number_default(result)
+        if (draft.initial_number != Some(field) && !om_data::rules::named_number_default(result))
             || access.hides_field_id(draft.table, field)
             || !self
                 .related_key(parent, record, draft.occurrence)?

@@ -2766,15 +2766,38 @@ was still 33 and Average 16.5. After Commit Records they were 36
 and 18. Quantity Sum changed from 1 to 2 and Average from 0.5 to 1.
 The new line stored quantity 1, price 3 and amount 3.
 
-[I] Alongside a saved match, the first reading of each input
-total can omit the line during entry. The default and typed
-value contribute from the start of field save. Average uses the
-separate Sum and Count readings.
+[O] Seven local copies in FileMaker Pro 26.1.1 on macOS tested
+[input totals after Set Field](https://github.com/OpenMaker-Dev/openmaker/issues/1633).
+The saved line had quantity 1 and price 33. Set Field put price
+41.25 on the blank second line. Its quantity defaulted to 1. The
+user typed 3 in quantity and Go to Field moved to another column.
 
-[U] Script reads of this default on leaving by Tab or click, without
+- In four copies the first numeric reads were all five functions,
+  Sum alone or Count alone during entry, or all five in OnObjectSave.
+  During entry Sum already gave 4 for quantity and 74.25 for price
+  when read, and Count gave 2 for each. In OnObjectSave and the
+  next column, Count, Sum, Average, Min and Max gave 2, 4, 2, 1, 3
+  for quantity and 2, 74.25, 37.125, 33, 41.25 for price.
+- A fifth copy read all five after Set Field but before typing.
+  Quantity gave 2, 2, 1, 1, 1. These readings held in OnObjectSave
+  and the next column even though List changed from 1 and 1 to 1
+  and 3. The price readings were the same as above. Revert restored
+  the single saved line in all five copies.
+- Two further copies read all five during entry or before typing,
+  then committed. In both, quantity Sum gave 4 after commit and
+  Average gave 2. Both stored quantity 3, price 41.25 and amount
+  123.75. All earlier records were unchanged.
+
+[I] Alongside a saved match, a line begun by typing contributes its
+inputs from field save. A line begun by assigning price contributes
+its inputs immediately. Each total can keep its first reading until
+commit. Average uses the separate Sum and Count readings.
+
+[U] Script reads of the default on leaving by Tab or click, without
 a field save trigger, after starting in a Text field or while
 retyping a price after refusal. Input totals on another edit, on
-several new lines or after starting the line with Set Field.
+several new lines, with another assignment order or after Set Field
+By Name.
 
 [O] Without the price assignment, the first [totals on Tab](https://github.com/OpenMaker-Dev/openmaker/issues/1637)
 inside OnObjectSave included the zero amount. Count gave 2,
