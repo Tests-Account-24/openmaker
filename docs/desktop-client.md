@@ -1960,8 +1960,11 @@ rules are inferred.
 If the [selected record disappears](https://github.com/OpenMaker-Dev/openmaker/issues/1742)
 on refresh during the pause, OpenMaker clears the visible selection
 and keeps the old row number with no record. A direct Set Field on
-that row returns 101 (record missing), even if the script first runs
+that row returns 101 (record missing) when the order is known, even
+if the script first runs
 [Refresh Portal](https://github.com/OpenMaker-Dev/openmaker/issues/1745).
+An [unreadable order](https://github.com/OpenMaker-Dev/openmaker/issues/1757)
+can give error 3 instead. Both errors leave the other rows unchanged.
 Selecting another saved row during the pause gives
 the script a new target. This is OpenMaker's choice, unmeasured in Pro.
 
