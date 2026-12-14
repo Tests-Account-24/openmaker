@@ -2189,6 +2189,8 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let draft = |deleted: bool| RelatedDraft {
+            first_totals: Default::default(),
+            inserted_original: None,
             key: crate::scripting::DraftKey::fresh(),
             reserved: None,
             matched_cells: Default::default(),

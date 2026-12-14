@@ -3947,6 +3947,93 @@ fn a_script_into_the_creation_row_gives_its_field_the_keyboard() {
     );
 }
 
+/// When a pause ends, Commit Records must use what the user just
+/// typed in the new row, even if the script started that row itself.
+#[test]
+fn a_resumed_pause_keeps_typing_in_a_new_portal_row() {
+    for (tag, prefill, cancel) in [
+        ("pause-cancel", true, true),
+        ("pause-prefill", true, false),
+        ("pause-create", false, false),
+    ] {
+        let hosted = host_with(tag, |root| {
+            let mut pause = ScriptStep::new(62);
+            pause.set_calculation(0, Some(&calc("2")));
+            let mut commit = ScriptStep::new(75);
+            commit.flags |= flag::NO_INTERACT;
+            let mut steps = vec![go_to_object(r#""Notes portal""#), go_to_portal_row(2)];
+            if prefill {
+                // Pause must first reveal what the script did while frozen.
+                steps.push(ScriptStep::new(79));
+                steps.push(set_field(NOTES_OCCURRENCE, BODY, 0, r#""draft""#));
+                let mut zero = ScriptStep::new(62);
+                zero.set_calculation(0, Some(&calc("0")));
+                steps.push(zero);
+            }
+            steps.push(go_to_field(NOTES_OCCURRENCE, BODY));
+            if cancel {
+                steps.push(ScriptStep::new(85)); // Allow User Abort Off.
+            }
+            steps.push(ScriptStep::new(62));
+            if !cancel {
+                steps.push(pause);
+            }
+            steps.push(commit);
+            add_script(root, &fixture::script(63, "Pause in note", steps));
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        let before = stored(&hosted, NOTES, &[(BODY, 1), (TASK, 1)]);
+        run_to_pause(&mut app, "Pause in note");
+        // Let the portal load during the indefinite pause.
+        common::wait_for_label(&mut app, "Script paused");
+        let body = || {
+            By::new()
+                .role(egui::accesskit::Role::TextInput)
+                .label("Notes::Body")
+        };
+        common::wait_until(&mut app, "the new note", |app| {
+            app.query_all(body()).nth(2).is_some_and(|n| {
+                if prefill {
+                    n.accesskit_node().value().as_deref() == Some("draft")
+                } else {
+                    n.is_focused()
+                }
+            })
+        });
+        if !cancel {
+            common::click(&mut app, "Continue");
+            common::wait_for_label(&mut app, "Script paused for 2 seconds");
+        }
+        app.query_all(body()).nth(2).unwrap().focus();
+        app.run_steps(2);
+        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        app.event(egui::Event::Text("edited".into()));
+        app.run_steps(3);
+        assert_eq!(
+            app.query_all(body())
+                .nth(2)
+                .unwrap()
+                .accesskit_node()
+                .value()
+                .as_deref(),
+            Some("edited")
+        );
+        assert!(app.state().script_paused());
+        if cancel {
+            common::click(&mut app, "Cancel");
+        }
+        wait_saved(&mut app);
+        let notes = stored(&hosted, NOTES, &[(BODY, 1), (TASK, 1)]);
+        assert_eq!(notes.len(), before.len() + 1, "{tag}");
+        assert_eq!(
+            notes.last().map(|(_, v)| v.clone()),
+            Some(vec!["edited".to_owned(), "Write tests".to_owned()]),
+            "{tag}"
+        );
+    }
+}
+
 /// Add `script` to the file.
 fn add_script(root: &mut OwnedNode, script: &Script) {
     let node = script.encode();

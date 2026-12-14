@@ -2707,10 +2707,7 @@ fn save_records_as_pdf_appends_and_refuses_what_it_would_not_keep() {
         step.set_slot_child(
             0,
             0x82,
-            Some(om_data::text_node(
-                &[0x82],
-                &format!("file:{}", path(name).display()),
-            )),
+            Some(om_data::text_node(&[0x82], &common::file_line(&path(name)))),
         );
         step
     };

@@ -1360,14 +1360,14 @@ script moves to another field or commits directly. Revert discards it.
 
 This requires one matching field object in a portal without its own
 sort or filter. OpenMaker checks that the account can create the row
-and change both the Number and the copied key. A locked field returns
-201. An empty result is refused (3) to avoid creating a row with only
-the key. If the script ends in the field, the editor keeps the amount
+and change both the Number and the copied key. An empty result is
+refused (3) to avoid creating a row with only the key. If the layout
+does not permit editing the related field, a nonempty insert returns
+201. If the script ends in the field, the editor keeps the amount
 for the user's save. The step does not fire OnObjectEnter or
 OnObjectModify. These choices and validation as typed input are inferred.
-Select off, an already entered
-field and [a saved row in another table](https://github.com/OpenMaker-Dev/openmaker/issues/1555)
-remain unsupported (3).
+Select off and an already entered field remain unsupported for this
+step in another table (3).
 
 With no portal row selected, a [direct reference](https://github.com/OpenMaker-Dev/openmaker/issues/1530)
 to the Number also sees the first match created by Set Field before
@@ -1392,8 +1392,19 @@ FileMaker's behavior in that case is unmeasured. Field save timing for
 typing, unindexed fields, Set Field by Name and sorted or filtered
 portals are inferred.
 
-After [typing in the same new field](https://github.com/OpenMaker-Dev/openmaker/issues/1535),
-a Set Field assignment can still be missing from the total or list.
+When Set Field [replaces the first visible amount](https://github.com/OpenMaker-Dev/openmaker/issues/1535)
+before commit, List shows the replacement immediately. Count, Sum,
+Min and Max each keep their first reading of the amount until commit
+or revert. Average uses Count and Sum. For example, if OnObjectSave
+reads only Sum at 10 and the script then sets 7, Sum and Average
+give 10 while Min and Max give 7. A read before the inserted amount
+contributes does not keep a result. Setting 7 before leaving the
+field makes 7 available immediately and still runs OnObjectSave on
+exit. See the [replacement trials](re/script-runtime.md#replacing-the-first-amount-before-commit).
+
+The trials used script steps. A new keyboard edit discards the previous
+readings for that cell. Keyboard input, further replacements, multiple
+new matches and carrying readings across scripts are inferred.
 
 ## Aggregates on a saved related row
 
@@ -1404,6 +1415,21 @@ clears that amount. Direct references and List see the change immediately.
 If a field save script copies Sum into a stored field before commit,
 that field can keep the previous total even after the edit is saved.
 See the [saved-row readings](re/script-runtime.md#aggregates-while-editing-a-saved-portal-row).
+
+[Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1555)
+with Select on can enter the Number on a selected saved row. The
+same portal and editor conditions apply as on the creation row. The
+parent's RecordOpenState becomes 2 and returns to 0 on commit or
+revert. OnObjectSave sees the inserted amount directly and the saved
+amount in Sum. OpenMaker requires the account to be able to edit every
+child record and the target field. It refuses an empty result, an
+existing draft for that record or a row whose position no longer
+matches its identity (3). If the script ends in the field, the editor
+keeps the changed amount for the user to save or revert. After a
+[custom dialog](https://github.com/OpenMaker-Dev/openmaker/issues/1556)
+the visible edit box takes focus once the dialog releases the keyboard.
+Saving by hand then runs OnObjectSave. The restrictions, focus after
+a dialog and saving by hand are inferred.
 
 The child key must be untouched. With [Number keys or child creation off](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
 totals can still include the edit. Exact trigger timing with keyboard

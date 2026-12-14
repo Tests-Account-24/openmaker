@@ -1485,12 +1485,21 @@ impl ScriptSession {
         seconds: Option<f64>,
         message: Option<String>,
     ) -> Option<String> {
-        let deadline = seconds
-            .filter(|s| s.is_finite() && *s >= 0.0)
-            .map(|s| Instant::now() + Duration::from_secs_f64(s));
+        let mut window_prompt = None;
+        let mut cancel = false;
+        // An unrepresentable duration waits for Continue too.
+        let mut deadline = seconds
+            .and_then(|s| Duration::try_from_secs_f64(s).ok())
+            .and_then(|duration| Instant::now().checked_add(duration));
+        let seconds = seconds.filter(|_| deadline.is_some());
         {
             let ScriptSession { s, .. } = self;
+            // Pause releases Freeze Window (script-runtime.md 6.3).
+            // Publish the script's edits before a timer or Continue can
+            // replace them with the state of the window the user sees.
+            s.file.window.frozen = false;
             let mut host = WorkerHost::new(io, s);
+            host.thaw_others();
             host.reveal_window();
             host.flush();
             host.send(ScriptEvent::Paused { seconds, message });
@@ -1502,9 +1511,17 @@ impl ScriptSession {
                 // The run loop finds the session interrupted and ends it.
                 return None;
             }
-            if self.s.abort.swap(false, Ordering::SeqCst) {
-                self.cancel_pause(io);
-                return None;
+            if self.s.abort.swap(false, Ordering::SeqCst) || cancel {
+                let mut host = WorkerHost::new(io, &mut self.s);
+                if self.runtime.user_abort(&mut host) {
+                    host.send(ScriptEvent::Started);
+                    return None;
+                }
+                // With Allow User Abort off, Cancel resumes like a timeout.
+                // A timer racing Esc may already have asked for the edits.
+                cancel = false;
+                deadline = None;
+                window_prompt.get_or_insert_with(|| self.request_pause_window(io));
             }
             let wait = deadline.map_or(CALLBACK_POLL, |d| {
                 d.saturating_duration_since(Instant::now())
@@ -1527,12 +1544,24 @@ impl ScriptSession {
                         return None;
                     }
                     Request::Answer {
-                        answer: Answer::CancelPause,
-                        ..
-                    } => {
-                        self.cancel_pause(io);
+                        prompt,
+                        answer: Answer::PauseWindow(window),
+                    } if window_prompt == Some(prompt) => {
+                        // A click on Continue can change the active window.
+                        // Neither Cancel nor a timer should redirect a write.
+                        let Some(window) = window.filter(|w| w.id == self.s.file.window.id())
+                        else {
+                            self.runtime.clear();
+                            return Some("The paused script's window closed.".into());
+                        };
+                        self.s.adopt_current(*window);
+                        self.resume(io);
                         return None;
                     }
+                    Request::Answer {
+                        answer: Answer::CancelPause,
+                        ..
+                    } => cancel = true,
                     Request::Answer { .. } => {}
                     Request::Script(script) => {
                         // A button or trigger while paused runs on top.
@@ -1623,8 +1652,8 @@ impl ScriptSession {
                 Ok(None) => {}
                 Err(RecvTimeoutError::Timeout) => {
                     if deadline.is_some_and(|d| Instant::now() >= d) {
-                        self.resume(io);
-                        return None;
+                        deadline = None;
+                        window_prompt = Some(self.request_pause_window(io));
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {
@@ -1643,15 +1672,13 @@ impl ScriptSession {
         host.send(ScriptEvent::Started);
     }
 
-    /// Esc or Cancel while paused: halts with Allow User Abort On,
-    /// otherwise continues.
-    fn cancel_pause(&mut self, io: &mut Io<'_>) {
-        let ScriptSession { runtime, s, .. } = self;
-        let mut host = WorkerHost::new(io, s);
-        if !runtime.user_abort(&mut host) {
-            runtime.resume();
-        }
-        host.send(ScriptEvent::Started);
+    /// The user can begin a row during the pause, so even an empty
+    /// worker draft can be out of date. Keep serving jobs until the reply.
+    fn request_pause_window(&mut self, io: &mut Io<'_>) -> u64 {
+        self.s.next_prompt += 1;
+        let id = self.s.next_prompt;
+        WorkerHost::new(io, &mut self.s).send(ScriptEvent::RequestPauseWindow { id });
+        id
     }
 }
 
@@ -1955,16 +1982,9 @@ impl WorkerHost<'_> {
         !held(self.p()) && !self.files.peers.values().any(|f| held(f.provider.as_ref()))
     }
 
-    /// Every script ended: the UI gets the window and the `$$` variables.
-    pub(crate) fn finish(&mut self, runtime: &mut Runtime, message: Option<String>) {
-        // A lost connection is told before the window (see `flush`).
-        self.connection_lost();
-        let s = self.shared();
-        s.held.clear();
-        s.firing.clear();
-        let update = end_window(&mut s.file);
-        // A script may finish in a different file/window from the one it
-        // froze. Deliver those deferred effects to their owners as well.
+    /// A script can pause or end in a different window or file from
+    /// the one it froze. Continue can run in any of those windows.
+    fn thaw_others(&mut self) {
         let mut thawed = Vec::new();
         thaw(&mut self.shared().file, false, &mut thawed);
         for file in self.files.peers.values_mut() {
@@ -1973,6 +1993,17 @@ impl WorkerHost<'_> {
         for update in thawed {
             self.send_for(update.state.id, ScriptEvent::Window(Box::new(update)));
         }
+    }
+
+    /// Every script ended: the UI gets the window and the `$$` variables.
+    pub(crate) fn finish(&mut self, runtime: &mut Runtime, message: Option<String>) {
+        // A lost connection is told before the window (see `flush`).
+        self.connection_lost();
+        let s = self.shared();
+        s.held.clear();
+        s.firing.clear();
+        let update = end_window(&mut s.file);
+        self.thaw_others();
         for file in std::mem::take(&mut self.shared().closed_files) {
             runtime.close_file(file);
         }
@@ -2020,7 +2051,7 @@ fn end_window(file: &mut FileState) -> super::WindowUpdate {
 }
 
 /// The frozen windows of `file` (its current one with `include_current`)
-/// thawed at a run's end: what they hold, for the UI to show behind.
+/// thawed on pause or at the end of a run, to show in the background.
 fn thaw(file: &mut FileState, include_current: bool, updates: &mut Vec<super::WindowUpdate>) {
     for window in file
         .others

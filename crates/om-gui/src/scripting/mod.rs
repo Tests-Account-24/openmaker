@@ -684,6 +684,8 @@ pub(crate) enum Answer {
     CloseFile(Result<(), String>),
     /// Continue a paused script from the window as the user left it.
     Resume(Box<WindowState>),
+    /// The script's window when a pause ends, if still open.
+    PauseWindow(Option<Box<WindowState>>),
     /// Cancel a paused script (Esc while paused).
     CancelPause,
 }
@@ -756,6 +758,10 @@ pub(crate) enum ScriptEvent {
     Paused {
         seconds: Option<f64>,
         message: Option<String>,
+    },
+    /// Ask for edits when a timer expires or a refused abort resumes the script.
+    RequestPauseWindow {
+        id: u64,
     },
     /// Every script ended. `globals` are the file's `$$` variables (layout
     /// calculations read them); `message` explains a halt the user must
