@@ -1503,6 +1503,18 @@ Outside a pause the Records menu can still
 offer Show All Records and Unsort on a full, unsorted set
 ([#1487](https://github.com/OpenMaker-Dev/openmaker/issues/1487)).
 
+[Pausing releases Freeze Window](re/script-runtime.md#63-freeze-window-animation)
+so the user sees the script's changes. OpenMaker also releases other
+windows the script froze, since Continue can resume in the window
+where the user clicks it.
+
+When the timer expires, the next step waits for the paused window's
+current edits. Commit Records then saves [typing in a new portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1558)
+whether Set Field started the row or the user did. Even a zero-second
+pause waits for the window to respond. A closed window stops the
+script. A duration beyond the clock's range waits for Continue.
+These choices, including the behavior across windows, are inferred.
+
 ## Editing records
 
 Creating, editing and deleting records use per-layout operation capabilities

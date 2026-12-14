@@ -334,7 +334,7 @@ pub(crate) struct Window {
     pub sorted: bool,
     /// The found set a find, omit or sort left, for the UI.
     found_set: Option<FoundSet>,
-    /// Freeze Window: the UI is not told until Refresh Window or the end.
+    /// Freeze Window defers updates until refresh, a pause or the end.
     pub frozen: bool,
     dirty: bool,
     data_changed: bool,
