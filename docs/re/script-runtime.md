@@ -3315,9 +3315,23 @@ two trials with Refresh Window in both triggers gave the same result.
 In all four, the record was open for editing (state 2). Revert returned
 0 and left the record closed. The earlier records were unchanged.
 
-[U] Whether the later keys arrived during an OnObjectEnter script in
-FileMaker, other key intervals, a refused exit and scripts that move
-the focus.
+[O] FileMaker Pro 26.1.1 on macOS, three more local invoice copies
+([#1679](https://github.com/OpenMaker-Dev/openmaker/issues/1679)).
+On row 1, cost held 23, selected, and price held 33. Tab ran
+OnObjectExit in cost. It returned False. OnObjectEnter in price
+did not run. Cost kept the focus on row 1 and the selection
+(start 1, size 2). The record remained closed.
+
+[O] Posting 4 to the application 50 ms or one second after Tab replaced
+the selected cost with 4. The caret was at 2 with no selection. In
+both trials only the exit ran, price stayed 33 and the record state
+was 2. In all three trials Revert returned 0 and the earlier records
+were unchanged.
+
+[U] Whether the later keys arrived during a trigger in FileMaker,
+other key intervals and selection ranges, refusal during validation
+or field save, clicks, moves between rows or portals and scripts that
+move the focus.
 
 #### A related item beyond the portal row
 

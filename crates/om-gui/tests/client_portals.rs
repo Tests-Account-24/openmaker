@@ -3026,6 +3026,56 @@ fn a_refused_exit_gives_a_portal_rows_field_the_focus_back() {
     }
 }
 
+/// A refused Tab must not run the destination row's OnObjectEnter.
+#[test]
+fn a_refused_tab_does_not_enter_the_next_portal_row() {
+    let mut app = portals_with_tab_order(
+        "tab-refused",
+        &[
+            (TriggerEvent::ObjectExit, COMMIT_VETO),
+            (TriggerEvent::ObjectEnter, BODY_ENTER),
+        ],
+    );
+    let row = || {
+        By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .label("Notes::Body")
+    };
+    let first = |app: &common::App| {
+        !app.state().script_running()
+            && app.state().is_settled()
+            && app
+                .query_all(row())
+                .next()
+                .is_some_and(|node| node.is_focused())
+    };
+    app.query_all(row()).next().unwrap().focus();
+    common::wait_until(&mut app, "first row entered", first);
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    app.run_steps(2);
+    let started = app.state().scripts_started().len();
+    app.input_mut().events.extend([
+        egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::Text("X".into()),
+    ]);
+    common::wait_until(&mut app, "the refused Tab", |app| {
+        app.state().scripts_started().len() > started && first(app)
+    });
+    assert_eq!(
+        &app.state().scripts_started()[started..],
+        &[format!("ObjectExit {COMMIT_VETO}")]
+    );
+    let mut fields = app.query_all(row());
+    assert_eq!(fields.next().unwrap().value().as_deref(), Some("X"));
+    assert_eq!(fields.next().unwrap().value().as_deref(), Some("second"));
+}
+
 /// A portal field's edit is saved once (#1040): after a step or the user
 /// left the field and its OnObjectSave ran, returning to it and leaving it
 /// again while it holds the saved value does not run OnObjectSave again; a

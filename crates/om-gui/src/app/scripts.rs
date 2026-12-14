@@ -58,10 +58,20 @@ pub(super) enum Held {
         keystrokes::KeyOwner,
         // The portal row or related field the exit left, as it began: the
         // user may leave another row of the same object meanwhile.
-        Option<Box<crate::document::RelatedFocus>>,
+        Option<Box<RelatedExit>>,
     ),
     /// Let the keystroke through to its original editor after triggers.
     Key(Box<keystrokes::HeldKey>),
+}
+
+/// OnObjectEnter in the next portal editor depends on the exit being
+/// approved. Keep it with that exit through every stage, including a
+/// pause, instead of starting it with the next queued job.
+#[derive(Clone, Debug)]
+pub(super) struct RelatedExit {
+    left: crate::document::RelatedFocus,
+    enter: Option<crate::document::RelatedFocus>,
+    keys: Option<keystrokes::PortalNavigation>,
 }
 
 /// The click that caused a field to lose focus, run once the field's exit
@@ -1749,24 +1759,58 @@ impl OpenMakerApp {
             self.w.portal = None;
         }
         let mut button_held = false;
+        let target = to.as_ref().and_then(|field| self.focused_object(field));
         if let Some(from) = from {
             let after = button.map(|action| ButtonAfterExit::capture(self, action));
+            let left = self.w.document.left_related.map(|left| {
+                let enter = self.w.document.active_related.filter(|next| {
+                    left.portal.is_some()
+                        && left.portal == next.portal
+                        && !left.same_editor(next)
+                        && target == Some(next.object)
+                        && self
+                            .trigger_record(TriggerEvent::ObjectEnter, target)
+                            .is_some_and(|trigger| trigger.script.is_some())
+                });
+                let keys = enter.and_then(|_| self.portal_navigation(ctx, left.object));
+                RelatedExit { left, enter, keys }
+            });
             let has_button = after.is_some();
-            let left = self.w.document.left_related;
-            button_held = self.exit_stages(ctx, from, modified, 0, after, left) && has_button;
-        }
-        if let Some(to) = &to {
-            if let Some(object) = self.focused_object(to) {
-                self.fire(
-                    ctx,
-                    TriggerEvent::ObjectEnter,
-                    Some(object),
-                    None,
-                    TriggerInfo::default(),
-                );
+            if self.exit_stages(ctx, from, modified, 0, after, left.as_ref()) {
+                if left.is_some_and(|exit| exit.enter.is_some()) {
+                    return has_button;
+                }
+                button_held = has_button;
             }
         }
+        if let Some(object) = target {
+            self.enter_object(ctx, object);
+        }
         button_held
+    }
+
+    /// An exit script can redirect the focus or leave a different
+    /// editor active. Only enter the original destination.
+    fn enter_after_exit(&mut self, ctx: &egui::Context, next: crate::document::RelatedFocus) {
+        let doc = &self.w.document;
+        if doc
+            .active_related
+            .is_some_and(|active| next.same_editor(&active))
+            && doc.portal_focus.is_none()
+            && doc.focus.is_none()
+        {
+            self.enter_object(ctx, next.object);
+        }
+    }
+
+    fn enter_object(&mut self, ctx: &egui::Context, object: u64) {
+        self.fire(
+            ctx,
+            TriggerEvent::ObjectEnter,
+            Some(object),
+            None,
+            TriggerInfo::default(),
+        );
     }
 
     /// The exit triggers of the field the focus left, from stage `from`;
@@ -1778,14 +1822,15 @@ impl OpenMakerApp {
         modified: bool,
         from: usize,
         after: Option<ButtonAfterExit>,
-        left: Option<crate::document::RelatedFocus>,
+        left: Option<&RelatedExit>,
     ) -> bool {
         let Some(object) = self.focused_object(&field) else {
             return false;
         };
         // A related field's exit triggers see it active in its row, as
         // its enter and modify triggers do (#1005).
-        let related = left.filter(|related| related.object == object);
+        let left = left.filter(|exit| exit.left.object == object);
+        let related = left.map(|exit| exit.left);
         // Later stages run for this object, whichever shows the field first.
         let field = (field.0, Some(object));
         let stages: &[TriggerEvent] = if modified {
@@ -1818,7 +1863,7 @@ impl OpenMakerApp {
                 i + 1,
                 after.clone(),
                 self.key_owner(),
-                related.map(Box::new),
+                left.cloned().map(Box::new),
             ));
             let prepare = commits && *event == TriggerEvent::ObjectSave;
             let fired = self.as_active(related, &field.0, |app| {
@@ -1832,6 +1877,9 @@ impl OpenMakerApp {
                 )
             });
             if fired {
+                if left.is_some_and(|exit| exit.enter.is_some()) {
+                    self.w.document.hold_related_focus();
+                }
                 return true;
             }
             if let (TriggerEvent::ObjectSave, Some(related)) = (event, related) {
@@ -2461,64 +2509,70 @@ impl OpenMakerApp {
         }
         let closes =
             proceed && matches!(&held, Held::Action(action, _) if action.is_close_window());
-        let resumed =
-            self.with_window(origin, |app| match (held, proceed) {
-                (Held::Action(Action::ContinueCloseCommit(id), _), _)
-                    if !app.commit_is_for_close(id) => {}
-                (Held::Action(action, stage), true) => {
-                    if !app.action_stages(ctx, &action, stage) {
-                        app.script.bypass = true;
-                        app.apply(ctx, action);
-                        app.script.bypass = false;
+        let resumed = self.with_window(origin, |app| match (held, proceed) {
+            (Held::Action(Action::ContinueCloseCommit(id), _), _)
+                if !app.commit_is_for_close(id) => {}
+            (Held::Action(action, stage), true) => {
+                if !app.action_stages(ctx, &action, stage) {
+                    app.script.bypass = true;
+                    app.apply(ctx, action);
+                    app.script.bypass = false;
+                }
+            }
+            // Stopped: so is closing the file, the click that began
+            // the action, and what a save it vetoed was for (a later
+            // save must not run it).
+            (Held::Action(..), false) => {
+                app.w.document.cancel_pending_focus();
+                let deferred = app.w.deferred_action.take();
+                // A close a trigger's Close File or Exit Application
+                // took over is that script's now, not this action's.
+                if !app.script.taken_over {
+                    app.cancel_close(close_id);
+                    app.cancel_close(deferred.as_ref().and_then(Action::close_id));
+                }
+            }
+            (Held::Exit(_, _, _, _, owner, _), _) if owner != app.key_owner() => {
+                app.w.document.cancel_pending_focus();
+            }
+            (Held::Exit(field, modified, stage, after, _, left), true) => {
+                let left = left.as_deref();
+                if !app.exit_stages(ctx, field, modified, stage, after.clone(), left) {
+                    if let Some(next) = left.and_then(|exit| exit.enter) {
+                        app.enter_after_exit(ctx, next);
+                    }
+                    if let Some(after) = after.filter(|after| after.is_current(app)) {
+                        app.apply(ctx, after.action);
                     }
                 }
-                // Stopped: so is closing the file, the click that began
-                // the action, and what a save it vetoed was for (a later
-                // save must not run it).
-                (Held::Action(..), false) => {
-                    app.w.document.cancel_pending_focus();
-                    let deferred = app.w.deferred_action.take();
-                    // A close a trigger's Close File or Exit Application
-                    // took over is that script's now, not this action's.
-                    if !app.script.taken_over {
-                        app.cancel_close(close_id);
-                        app.cancel_close(deferred.as_ref().and_then(Action::close_id));
+            }
+            (Held::Exit((field, object), .., left), false) => {
+                app.w.document.cancel_pending_focus();
+                // A portal row's field: the editor of the row it left
+                // (#1050).
+                let related = left
+                    .filter(|exit| exit.left.portal.is_some() && Some(exit.left.object) == object);
+                if let Some(exit) = related {
+                    if let Some(keys) = exit.keys {
+                        app.undo_portal_navigation(keys);
                     }
-                }
-                (Held::Exit(_, _, _, _, owner, _), _) if owner != app.key_owner() => {
-                    app.w.document.cancel_pending_focus();
-                }
-                (Held::Exit(field, modified, stage, after, _, left), true) => {
-                    let left = left.map(|left| *left);
-                    if !app.exit_stages(ctx, field, modified, stage, after.clone(), left) {
-                        if let Some(after) = after.filter(|after| after.is_current(app)) {
-                            app.apply(ctx, after.action);
-                        }
-                    }
-                }
-                (Held::Exit((field, object), .., left), false) => {
-                    app.w.document.cancel_pending_focus();
-                    // A portal row's field: the editor of the row it left
-                    // (#1050).
-                    let related = left.map(|left| *left).filter(|related| {
-                        related.portal.is_some() && Some(related.object) == object
-                    });
-                    if let Some(related) = related {
-                        app.w.document.refocus_related(field, related);
-                    } else if let Some(object) = object {
-                        if let Some((layout, record)) = app.w.session.as_ref().and_then(|session| {
+                    app.w.document.refocus_related(field, exit.left);
+                } else if let Some(object) = object {
+                    if let Some((layout, record)) =
+                        app.w.session.as_ref().and_then(|session| {
                             Some((session.layout?, session.current_record()?.1.id))
-                        }) {
-                            app.w
-                                .document
-                                .restore_object_focus(u64::from(layout), record, object);
-                        }
-                    } else {
-                        app.w.document.focus = Some(field);
+                        })
+                    {
+                        app.w
+                            .document
+                            .restore_object_focus(u64::from(layout), record, object);
                     }
+                } else {
+                    app.w.document.focus = Some(field);
                 }
-                (Held::Key(key), proceed) => app.resume_keystroke(ctx, *key, proceed),
-            });
+            }
+            (Held::Key(key), proceed) => app.resume_keystroke(ctx, *key, proceed),
+        });
         if resumed.is_none() && close_id.is_some() {
             // Its window closed meanwhile. A close of it its triggers let
             // go on (their script's Close Window closed it) goes on with

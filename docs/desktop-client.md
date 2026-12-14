@@ -1660,18 +1660,26 @@ Inferred, unmeasured in Pro:
   events wait behind it. The macOS Edit menu targets a particular
   editor, so its field commands are unavailable during the move.
 
-  When Tab queues OnObjectEnter behind another column's OnObjectExit
-  in the same portal, typing waits for the new editor through a portal
-  refresh. In the [invoice comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1680),
-  pressing Tab in cost and typing 4 appended it to the price, even
-  when both triggers refreshed the window.
+  Between editors in the same portal, OnObjectEnter waits until the
+  previous field's exit triggers approve the move. In the
+  [invoice comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1680),
+  pressing Tab in cost and typing 4 appended it to the price in both
+  Pro and OpenMaker, even when both triggers refreshed the window.
 
-  When a portal trigger holds the destination editor, queued input
-  belongs to that editor. If a script redirects focus or an exit is
-  refused, input for an editor that lost focus is dropped. Without
-  that hold, input can follow the focus after the script, including
-  back to a field that refused exit. Redirects, refusals, moves between
-  portals and OnObjectModify are unverified in FileMaker.
+  When [OnObjectExit refused](https://github.com/OpenMaker-Dev/openmaker/issues/1679),
+  the price trigger never ran. Typing 4 replaced the selected cost
+  in both applications. OpenMaker returns queued typing to the
+  original editor only if the window, record and editor still match.
+  Before typing, a script can report a caret after the cost even
+  though its two digits are selected
+  ([#1734](https://github.com/OpenMaker-Dev/openmaker/issues/1734)).
+
+  If a script redirects focus, input held for the editor that lost
+  focus is dropped. Without a hold, input can follow the new focus.
+  An exit can interrupt the hold on a move to
+  [another portal](https://github.com/OpenMaker-Dev/openmaker/issues/1733).
+  Redirects, moves between rows or portals, refusal during validation
+  or save and OnObjectModify are unverified in Pro.
 - **Not handled:** a field whose "Go to next object using" has Tab turned
   off; that is unmeasured in Pro too.
 
