@@ -424,6 +424,36 @@ fn removed_in_upkeep(tx: &mut Transaction<'_>, path: Vec<Vec<u8>>) {
     }
 }
 
+/// One more modification of `record` counted ([`modcount::bump`]), with
+/// where the count went when the record held none: a record without a
+/// modification count gets one, put among its children in key order, and
+/// every child whose key follows it then lies one place further than
+/// before. `None`, the record as it was, when the count is the largest a
+/// serial key holds.
+fn bump_noting_place(record: &mut OwnedNode) -> Option<Option<usize>> {
+    let children = record.children.len();
+    modcount::bump(record, 1)?;
+    if record.children.len() == children {
+        return Some(None);
+    }
+    Some(
+        record
+            .children
+            .iter()
+            .position(|child| child.segment == [modcount::MOD_COUNT]),
+    )
+}
+
+/// Where the child of a record that lay at `at` before its count was
+/// bumped lies after it, `inserted` being where the bump put a count the
+/// record did not hold ([`bump_noting_place`]). A rewrite noted by its
+/// place before the bump and made at that place after it wrote over
+/// another cell when the count went in before it (a record without a
+/// count whose cells' keys follow the count's; the review of #1513).
+fn after_bump(at: usize, inserted: Option<usize>) -> usize {
+    at + usize::from(inserted.is_some_and(|count| at >= count))
+}
+
 /// Put `node` at `path` within the upkeep, where a put is not asked what
 /// the file can hold (its question was asked before, where the store's work
 /// asked it).
@@ -633,11 +663,12 @@ fn convert_field_values(
             return Ok(None);
         }
         let mut record = record.clone();
-        if modcount::bump(&mut record, 1).is_none() {
+        let Some(inserted) = bump_noting_place(&mut record) else {
             kept += 1;
             return Ok(None);
-        }
+        };
         for (at, new) in rewrites {
+            let at = after_bump(at, inserted);
             let segment = record.children[at].segment.clone();
             record.children[at] = OwnedNode::leaf(segment, om_scsu::encode_scsu(&new));
         }
@@ -1460,7 +1491,9 @@ mod tests {
 
     use om_hbam::{serial, OwnedNode};
 
+    use super::{after_bump, bump_noting_place};
     use crate::library::{self, BinaryData, LIBRARY};
+    use crate::modcount;
     use crate::store::tests::store_of;
     use crate::store::{deferred, keys, Store};
 
@@ -1540,5 +1573,136 @@ mod tests {
         };
         assert!(cell(&first) && !cell(&second));
         assert_eq!(count(&store), 1);
+    }
+
+    /// A rewrite noted by its place before a record's count is bumped is
+    /// made where that cell lies afterwards (the review of #1513): a record
+    /// without a modification count whose cells' keys follow the count's
+    /// (`fc 00 .. 00`, `fc 00 .. 01`) gets its count before them, and the
+    /// second cell, noted at place 1, is then at place 2. Written at place
+    /// 1, the rewrite replaced the first cell and left the second as it
+    /// was. A record that holds a count, or whose cells come before it, is
+    /// written where it was noted.
+    #[test]
+    fn a_rewrite_noted_before_the_bump_is_made_where_its_cell_lies_after_it() {
+        let cell = |key: &[u8], text: &str| OwnedNode::leaf(key.to_vec(), text.as_bytes().to_vec());
+        let first = [0xfc, 0, 0, 0, 0, 0, 0];
+        let second = [0xfc, 0, 0, 0, 0, 0, 1];
+        let rewrite = |record: &mut OwnedNode, at: usize, text: &str| {
+            let inserted = bump_noting_place(record).expect("a count that can advance");
+            let at = after_bump(at, inserted);
+            let segment = record.children[at].segment.clone();
+            record.children[at] = OwnedNode::leaf(segment, text.as_bytes().to_vec());
+            inserted
+        };
+
+        // No count yet: it goes in before both cells.
+        let mut record = OwnedNode::list(
+            vec![1],
+            vec![cell(&first, "unrelated"), cell(&second, "1/2/2003 13:00")],
+        );
+        assert_eq!(rewrite(&mut record, 1, "1/2/2003"), Some(0));
+        assert_eq!(
+            record.children,
+            vec![
+                modcount::serial_leaf(modcount::MOD_COUNT, 1),
+                cell(&first, "unrelated"),
+                cell(&second, "1/2/2003"),
+            ]
+        );
+
+        // A count held already: nothing moves.
+        let mut counted = record.clone();
+        assert_eq!(rewrite(&mut counted, 2, "again"), None);
+        assert_eq!(counted.children[2], cell(&second, "again"));
+        assert_eq!(counted.children[1], cell(&first, "unrelated"));
+        assert_eq!(
+            counted.children[0],
+            modcount::serial_leaf(modcount::MOD_COUNT, 2)
+        );
+
+        // No count, and a cell whose key comes before the count's: it stays
+        // where it was noted; one after it moves on.
+        let mut mixed = OwnedNode::list(
+            vec![2],
+            vec![cell(&[0x07], "before"), cell(&second, "after")],
+        );
+        assert_eq!(bump_noting_place(&mut mixed), Some(Some(1)));
+        assert_eq!(after_bump(0, Some(1)), 0);
+        assert_eq!(after_bump(1, Some(1)), 2);
+        assert_eq!(mixed.children[2], cell(&second, "after"));
+
+        // A count at the largest a serial key holds: the record is left as
+        // it was, and nothing is rewritten.
+        let mut full = OwnedNode::list(
+            vec![3],
+            vec![
+                modcount::serial_leaf(modcount::MOD_COUNT, u64::MAX),
+                cell(&second, "kept"),
+            ],
+        );
+        let before = full.clone();
+        assert_eq!(bump_noting_place(&mut full), None);
+        assert_eq!(full, before);
+    }
+
+    /// A recomputed container value that needs a new member, in a library
+    /// whose last issued id is behind its members (the review of #1513):
+    /// field work's store is refused by the library's rules, and from a
+    /// savepoint, as a record's stores run, nothing of it stays. The member
+    /// the new one would have replaced keeps its data and its count, and
+    /// the cell that names it is as it was.
+    #[test]
+    fn a_store_that_would_take_a_members_key_is_refused_and_taken_back() {
+        let table: &[u8] = &[0x80, 0x01];
+        let path: [&[u8]; 2] = [table, &[LIBRARY]];
+        let mut store = store_of(OwnedNode::default());
+        for bytes in [&b"a"[..], b"b"] {
+            crate::engine::written(&mut store, |tx| {
+                crate::containers::store_binary(tx, "", &path, file_data(bytes), || [1; 16])
+            });
+        }
+        let mut root = store.node(&[]).unwrap().clone();
+        let second = serial::encode(2);
+        let reference = om_scripts::text_node(&[2], &om_data::containers::reference_text(&second));
+        root.put(
+            &[table, &[keys::RECORDS], &serial::encode(1), &[2]],
+            reference,
+        );
+        // The header's last issued id (`[T, 1f, 01, 00]`, containers.md 3.4)
+        // says 1, with members 1 and 2 there.
+        root.put(
+            &[table, &[LIBRARY], &[0x01], &[0x00]],
+            modcount::serial_leaf(0x00, 1),
+        );
+        let before = root.clone();
+        let mut store = store_of(root);
+        let stored = crate::engine::written(&mut store, |tx| {
+            tx.upkeep(|tx| {
+                tx.savepoint(|tx| {
+                    match super::store_container(tx, table, file_data(b"c"), &mut || [9; 16]) {
+                        Ok(Ok(member)) => Ok(member),
+                        Ok(Err(reason)) => Err(reason),
+                        Err(error) => Err(format!("{error:?}")),
+                    }
+                })
+            })
+        });
+        let reason = stored.expect_err("a store over member 2");
+        assert!(reason.contains("names a member it holds"), "{reason}");
+        assert_eq!(store.node(&[]), Some(&before));
+        assert_eq!(
+            library::reference_count(store.library_member(&path, &second).unwrap()),
+            1
+        );
+        // Data the library holds is still counted once more.
+        let again = crate::engine::written(&mut store, |tx| {
+            tx.upkeep(|tx| super::store_container(tx, table, file_data(b"b"), &mut || [9; 16]))
+        });
+        assert_eq!(again.unwrap(), Ok((second.clone(), true)));
+        assert_eq!(
+            library::reference_count(store.library_member(&path, &second).unwrap()),
+            2
+        );
     }
 }

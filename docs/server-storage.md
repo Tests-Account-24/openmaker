@@ -2487,7 +2487,17 @@ first, each with the test view's runs of its tests:
    index removed, whether its counts leaf and then its node can go beneath
    the field's node (`put_refusals`, read through the transaction), a
    refusal logged and nothing written. A record whose modification count
-   is the largest a serial key holds keeps its values, as before. The
+   is the largest a serial key holds keeps its values, as before, with
+   one exception, also as before: where a field's type changed to
+   container, its cells hold values of the old type, which are no
+   container values, and such a record loses them without counting the
+   change, logged (`field_work::drop_retyped_cells`). A value rewritten
+   as a date or a timestamp is written to the cell it was read from: a
+   record that held no modification count gets one, before the cells
+   whose keys follow the count's, and the rewrite is made where its cell
+   then lies (written at the place noted before, it replaced another
+   cell: the review of
+   [#1513](https://github.com/OpenMaker-Dev/openmaker/pull/1513)). The
    calculations read their table's library lent to them for the whole of
    the recomputation (`Transaction::lend`), as it stands before any of the
    recomputation's stores: a calculation reads a member by its key,
