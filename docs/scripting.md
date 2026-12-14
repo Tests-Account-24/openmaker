@@ -1659,6 +1659,12 @@ first reading. With one saved line of 33, Sum first read during
 replacement gives 40 for price and 36 for amount. Sum first read
 in the second trigger gives 40 for both.
 
+The same readings apply if OnObjectSave accepts 3 but
+[OnRecordCommit refuses the save](https://github.com/OpenMaker-Dev/openmaker/issues/1668).
+Clicking the price again and typing 7 keeps the amount at 3 until
+the next field save. In OnRecordCommit itself, [Last can miss the
+pending line](https://github.com/OpenMaker-Dev/openmaker/issues/1672).
+
 After Tab accepts 7, the user can [edit the line again](https://github.com/OpenMaker-Dev/openmaker/issues/1667).
 Typing price 4 changes the input, Last of price and its List at
 once. The portal and scripts still show amount 7 during entry.
@@ -1748,9 +1754,9 @@ After a refused background save, the calculation can use the last
 field save of the retyped Number and one newly edited Number with
 the named default. The reserved record and serial stay in place.
 Other qualifying Numbers and typing the original price back are
-inferred. Repeated refusals, [a refusal by OnRecordCommit](https://github.com/OpenMaker-Dev/openmaker/issues/1668),
-other combinations of inputs and totals without saved lines remain
-unverified. A
+inferred. Repeated refusals, editing a different field after
+OnRecordCommit refuses the save, other combinations of inputs
+and totals without saved lines remain unverified. A
 [nonempty global with a calculated default](https://github.com/OpenMaker-Dev/openmaker/issues/1613)
 can still cause error 3 on commit. See [record writes](record-writes.md)
 for the supported global rules.

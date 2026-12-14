@@ -2942,8 +2942,32 @@ instead of clicking the background. It read row 0, open state 0,
 a matching key and price and amount 33. All four copies kept the
 78 earlier records unchanged.
 
+[O] In three more local copies on macOS, FileMaker Pro 26.1.1 ran
+both triggers on a background click. OnObjectSave accepted price
+3 on row 2. [OnRecordCommit refused the save](https://github.com/OpenMaker-Dev/openmaker/issues/1668).
+It read row 0 and open state 2. Direct references to price and
+amount gave 33, [Last gave 3](https://github.com/OpenMaker-Dev/openmaker/issues/1672)
+and List gave 33/3 for both.
+
+The user clicked the second price and replaced 3 with 7. In the
+two copies read during entry, price and Last of price gave 7 and
+List gave 33/7. The amount, Last of amount and the portal still
+gave 3 and List of amount gave 33/3. Go to Field ran OnObjectSave
+again. In that trigger and the next column price and amount
+gave 7, Last gave 7 and both lists gave 33/7.
+With the first Sum in the first field save both sums stayed at 36.
+With the first Sum during replacement, price gave 40 and amount
+gave 36 through field exit. Both copies reverted.
+
+The third copy used Tab. The portal showed $7.00 for the amount.
+Both sums first read in the second OnObjectSave gave 40.
+Commit Records added one linked line at quantity 1, price 7 and
+amount 7. All three copies kept the 78 earlier records unchanged.
+
 [U] The active row in OnRecordCommit on a keyboard save, on a
 save of an existing line and when the trigger selects another row.
+A second refusal by OnRecordCommit and editing another field
+after that trigger refuses the save.
 
 [I] Alongside a saved match, a line begun by typing contributes its
 inputs from field save. A line begun by assigning price contributes
