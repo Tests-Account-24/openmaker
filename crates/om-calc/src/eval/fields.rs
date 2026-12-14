@@ -304,7 +304,7 @@ impl Solver<'_> {
         let Some(info) = self.info(t) else {
             return Ok(None);
         };
-        let records = match self.place(t.occurrence)? {
+        let mut records = match self.place(t.occurrence)? {
             Place::Context(r) => vec![r],
             Place::Portal(_) | Place::Related { .. } => {
                 let before = self.dependency_mark();
@@ -340,6 +340,14 @@ impl Solver<'_> {
         } else {
             None
         };
+        if aggregate.is_some() && !records.is_empty() {
+            let field = FieldId {
+                occurrence: t.occurrence,
+                field: t.field,
+            };
+            self.host
+                .append_number_drafts(&self.context, field, &mut records);
+        }
         let mut values = Vec::with_capacity(records.len() * info.repetitions as usize);
         for record in records {
             if let Some(function) = aggregate {

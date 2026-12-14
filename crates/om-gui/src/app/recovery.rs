@@ -2212,6 +2212,7 @@ mod tests {
             version: Some(4),
             begun: None,
             matched: false,
+            initial_number: None,
             creation_parent: None,
             first_related_key: None,
             related_self: None,
