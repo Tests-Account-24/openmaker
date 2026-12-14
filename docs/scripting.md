@@ -1588,15 +1588,31 @@ qualifying Numbers are inferred. [List after another edit or an
 assignment during entry](https://github.com/OpenMaker-Dev/openmaker/issues/1635)
 is unverified.
 
-When the user types price first, a script sees the
+In local desktop Browse mode this rule needs a saved parent and
+no open transaction. When the user types price first, a script sees the
 [default quantity](https://github.com/OpenMaker-Dev/openmaker/issues/1642)
 from the start of OnObjectSave. Until then, a direct reference
 and Last are empty and List omits the line. All three see 1 even
 if the trigger refuses Go to Field. The same timing on Tab, on
-click and without a save trigger is inferred. [Count and Sum of
-the inputs](https://github.com/OpenMaker-Dev/openmaker/issues/1643)
-can still omit the line. [Last on a quantity the user is typing](https://github.com/OpenMaker-Dev/openmaker/issues/1644)
+click and without a save trigger is inferred. Typing again after a
+refusal can hide the default until the next save. A Text entry alone
+does not expose it. Both cases are unverified.
+[Last on a quantity the user is typing](https://github.com/OpenMaker-Dev/openmaker/issues/1644)
 can show the entry too early.
+
+With saved matches, [totals of the inputs](https://github.com/OpenMaker-Dev/openmaker/issues/1643)
+include the typed Number and an untouched quantity default when
+first read in OnObjectSave. Count, Sum, Min and Max read during
+entry omit the line and keep that reading through field exit.
+Average uses Sum and Count independently. With saved price 33
+and typed price 3, an early Sum alone gives Average 16.5 at field
+save and 18 after commit. An early Count alone gives 36 at field
+save. The same rule applies to other eligible Numbers under the
+same relationship and field checks
+(inferred). A further edit of the input can reset its readings.
+Lines [started by Set Field](https://github.com/OpenMaker-Dev/openmaker/issues/1633)
+still stay out of these input totals. With no saved matches the
+[first new row](#aggregates-on-the-first-new-related-row) rule applies.
 
 When OnObjectSave refuses Go to Field, the step returns error 20
 and the input keeps focus. [Repeating the move](https://github.com/OpenMaker-Dev/openmaker/issues/1630)

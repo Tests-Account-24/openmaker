@@ -359,12 +359,14 @@ pub trait CalcHost {
     }
 
     /// Include uncommitted lines that contribute to a numeric aggregate
-    /// alongside saved matches. List can see a different set of lines.
+    /// alongside saved matches. The first record identifies sets where
+    /// the host already supplied a draft in place of a saved match.
     fn number_drafts(
         &mut self,
         _function: NumericAggregate,
         _context: &Context,
         _field: FieldId,
+        _first: u64,
     ) -> Vec<DraftNumber> {
         Vec::new()
     }

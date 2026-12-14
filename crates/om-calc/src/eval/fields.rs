@@ -357,7 +357,7 @@ impl Solver<'_> {
             field: t.field,
         };
         let mut values = Vec::with_capacity(records.len() * info.repetitions as usize);
-        for record in records {
+        for &record in &records {
             if let Some(function) = aggregate {
                 if let Some(result) =
                     self.host
@@ -373,10 +373,10 @@ impl Solver<'_> {
                 values.push(self.fetch(&info, t, record, rep)?);
             }
         }
-        // The extra calculated amounts were measured alongside saved
-        // matches. Keep the host's first-match rule for an empty set.
-        if let Some(function) = aggregate.filter(|_| !values.is_empty()) {
-            let drafts = self.host.number_drafts(function, &self.context, field);
+        if let (Some(function), Some(&first)) = (aggregate, records.first()) {
+            let drafts = self
+                .host
+                .number_drafts(function, &self.context, field, first);
             for draft in drafts {
                 if function == NumericAggregate::Average {
                     // Only adjust for drafts. Ordinary values still use

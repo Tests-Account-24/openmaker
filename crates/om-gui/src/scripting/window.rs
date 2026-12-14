@@ -76,7 +76,7 @@ pub(crate) struct RelatedDraft {
     /// Cells edited in Browse or entered by Insert Calculated Result on
     /// a portal row. These take entry validation (`ScriptWrite::typed`).
     pub typed: BTreeSet<u64>,
-    /// Numeric readings for the first new match or a line calculation.
+    /// Numeric readings for line inputs and calculated amounts.
     pub first_totals: BTreeMap<u64, FirstTotals>,
     /// A saved field first edited by Insert Calculated Result, and the
     /// original text its editor needs if the script leaves the edit open.
@@ -175,6 +175,16 @@ impl DraftKey {
 }
 
 impl RelatedDraft {
+    /// A refused save exposes the entry to List and numeric totals
+    /// without marking it saved for the next exit (13.24).
+    pub(super) fn input_reached_save(&self, field: u64, value: &Option<String>) -> bool {
+        self.saved.get(&field) == Some(value)
+            || self
+                .first_totals
+                .get(&field)
+                .is_some_and(|r| r.reached_save)
+    }
+
     pub fn can_preview_line(&self) -> bool {
         if self.deleted {
             return false;

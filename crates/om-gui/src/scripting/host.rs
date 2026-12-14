@@ -4108,11 +4108,15 @@ impl CalcHost for WorkerHost<'_> {
         function: NumericAggregate,
         context: &Context,
         field: FieldId,
+        first: u64,
     ) -> Vec<DraftNumber> {
         let file = &self.s.file;
         let state = &file.window.state;
         let mut values = Vec::new();
-        if state.uncommitted.related.is_empty()
+        // With no saved matches, aggregate_records can supply a single
+        // draft. That first match already contributed in aggregate_number.
+        if is_begun(first)
+            || state.uncommitted.related.is_empty()
             || context.occurrence != file.occurrence
             || context.record != state.record.and_then(|r| u64::try_from(r).ok())
         {
