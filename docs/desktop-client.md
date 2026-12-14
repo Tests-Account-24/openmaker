@@ -2228,15 +2228,15 @@ drop-down lists (layout-model.md 5.4) read their items through
   a calendar the way a drop-down list offers its list. With its icon
   (`HasIcon`, "Include icon to show and hide calendar"), a click on the
   icon enters the field and opens the calendar, and a second click closes
-  it. Without the icon, a click into the field opens the calendar.
-  In Browse, Tab and Shift-Tab into the current record's calendar field
-  select the date and leave the calendar closed, so the next Tab moves
-  on ([#1701](https://github.com/OpenMaker-Dev/openmaker/issues/1701)).
-  This was measured on populated dates in a local form. Empty dates and
-  List view are inferred. Go to Field can leave the caret at the end
-  instead of selecting the date
-  ([#1702](https://github.com/OpenMaker-Dev/openmaker/issues/1702)).
-  Escape closes an open calendar and keeps the field entered. It opens on the
+  it. Without the icon, a click that enters the field opens the calendar.
+  In Browse, [Tab and Shift-Tab](https://github.com/OpenMaker-Dev/openmaker/issues/1701)
+  into a date field of the layout's own table select the date and
+  leave its calendar closed. [Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1702)
+  into the same kind of field does this even without Select/perform.
+  The next Tab moves on. This was measured on local forms. For Go to
+  Field a calendar with an icon is inferred. List view, a click inside
+  an already active field and returning to the same field are unverified.
+  Escape closes an open calendar and keeps the field entered. The calendar opens on the
   month of the field's date, or of today; its arrows go back and forward
   a month, and Today picks today. A picked day replaces the value with
   that date in the file's date format (`Date::format`: `11/20/2026` in

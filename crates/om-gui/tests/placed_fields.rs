@@ -368,8 +368,23 @@ fn a_placed_date_field_stores_a_typed_date_and_refuses_other_text() {
 /// An open calendar would keep the next Tab in Due (client-ui.md, Tab in Browse).
 #[test]
 fn tab_selects_the_date_without_opening_an_iconless_calendar() {
+    use om_scripts::{FieldSpec, ScriptStep, StoredKey};
+
+    // Go to Field without Select/perform also selects the date.
+    let mut enter = ScriptStep::new(17);
+    enter.set_field_spec(
+        0,
+        Some(FieldSpec::new(
+            StoredKey::from_id(OCCURRENCE).unwrap(),
+            StoredKey::from_id(fixture::DUE).unwrap(),
+            1,
+        )),
+    );
+    let mut tree = form_tree_scripts(
+        calendar_object(fixture::DUE, false),
+        &[fixture::script(1, "Enter due", vec![enter])],
+    );
     // Give Tab somewhere to go after Due.
-    let mut tree = form_tree(calendar_object(fixture::DUE, false));
     let layout = tree
         .at_mut(&[&[4], &[5], &uint_segment(fixture::LAYOUT)])
         .unwrap();
@@ -398,6 +413,22 @@ fn tab_selects_the_date_without_opening_an_iconless_calendar() {
     assert!(app.query_by_label("Next Month").is_none());
     app.key_press(egui::Key::Tab);
     common::wait_until(&mut app, "Tab out of Due", |app| {
+        common::text_field(app, "Name").is_focused()
+    });
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Enter due");
+    common::wait_until(&mut app, "Go to Field into Due", |app| {
+        !app.state().script_running() && common::text_field(app, "Due").is_focused()
+    });
+    app.run_steps(4);
+    let due = common::text_field(&app, "Due");
+    let node = due.accesskit_node();
+    let selected = node.text_selection().unwrap();
+    assert_eq!(selected.start().to_global_usv_index(), 0);
+    assert_eq!(selected.end().to_global_usv_index(), "10/1/2026".len());
+    assert!(app.query_by_label("Next Month").is_none());
+    app.key_press(egui::Key::Tab);
+    common::wait_until(&mut app, "Tab out of the scripted date", |app| {
         common::text_field(app, "Name").is_focused()
     });
     app.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);

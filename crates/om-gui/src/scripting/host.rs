@@ -896,6 +896,29 @@ impl<'a> WorkerHost<'a> {
         super::field_object(&render, field)
     }
 
+    /// Go to Field selects a calendar date even without Select/perform
+    /// (client-ui.md, Tab in Browse). A calendar on a non-date field
+    /// behaves as an ordinary edit box.
+    fn calendar_date(&mut self, layout: u32, object: u64) -> bool {
+        let Some(render) = self.render(layout) else {
+            return false;
+        };
+        let Some(editor) = render.layout.objects.get(object) else {
+            return false;
+        };
+        editor
+            .field_obj
+            .as_ref()
+            .is_some_and(om_layout::FieldObject::tab_selects_content)
+            && editor
+                .field_spec()
+                .and_then(|spec| {
+                    self.schema()?
+                        .field(om_layout::occurrence_id(spec.table_key)?, spec.field_id()?)
+                })
+                .is_some_and(|field| field.value_type == ValueType::Date)
+    }
+
     /// New Record and Enter Find Mode put the focus in the first field of
     /// the layout's stored tab order (FileMaker Server's script engine,
     /// s33; calc-functions.md 6.1), a field of the window's table.
@@ -1626,8 +1649,19 @@ impl<'a> WorkerHost<'a> {
                     self.s.file.window.state.portal = None;
                 }
                 let object = field.as_deref().and_then(|f| self.field_object(f));
-                if reveal_on.is_some() && reveal_on == self.s.file.window.state.layout {
+                if let Some(layout) =
+                    reveal_on.filter(|id| Some(*id) == self.s.file.window.state.layout)
+                {
                     self.reveal_field(object);
+                    // Wait for the exit triggers to accept the move. Set
+                    // Selection supplies its own range instead.
+                    if selection.is_none()
+                        && self.s.file.window.state.mode == Mode::Browse
+                        && self.s.file.window.state.focus != field
+                        && object.is_some_and(|id| self.calendar_date(layout, id))
+                    {
+                        self.s.file.window.state.select = true;
+                    }
                 }
                 let state = &mut self.s.file.window.state;
                 if state.focus != field {

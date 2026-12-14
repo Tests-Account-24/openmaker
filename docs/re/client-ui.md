@@ -181,7 +181,7 @@ the background click. Portal and List view cases were not measured.
 - **Table view.** From the first record's Task cell: the main Description cell of the same row, then the attachment Description cell, then the Completion Date cell. It wraps backward within the row and never goes to the record before.
 - **Find mode.** From the attachment Description criterion: the Add Assignee button, the Assignee delete button, then the Assignee Email criterion. From the Task criterion: the Tasks navigation button, then a wrap to the main Description criterion. That is the Tab order reversed, buttons included, wrapping at the start.
 
-**A drop-down calendar** [O, #964, the Meetings starter, a local copy]. On Meeting Details, after New Record, a title typed and Tab, a location typed and Tab, the focus is in Date, a drop-down calendar with its icon holding the auto-entered current date. Typing `11/20/2026` there leaves `11/20/2026`: the date was selected, unlike an edit box's text above. The two readings differ in the control (calendar or edit box), the field's type (date or text) and how its value came (auto-entered or typed), so which of these decides is [U].
+**A drop-down calendar** [O, #964, the Meetings starter, a local copy]. On Meeting Details, after New Record, a title typed and Tab, a location typed and Tab, the focus is in Date, a drop-down calendar with its icon holding the auto-entered current date. Typing `11/20/2026` there leaves `11/20/2026`: the date was selected, unlike an edit box's text above. Stored dates also select on entry in the trials below. Whether the field type or the control determines this is [U].
 
 **Calendars without icons** [O, FileMaker Pro 26.1.1 on macOS, two local
 invoice copies, [#1701](https://github.com/OpenMaker-Dev/openmaker/issues/1701)].
@@ -192,6 +192,18 @@ Go to Field entered the first date with all ten characters selected and
 the calendar closed. Shift-Tab returned to the ordinary field. Two Tabs
 reached the dates in order, again with both calendars closed. See
 [the stored positions](layout-model.md#105-a-layout-members-indexes-and-a-new-objects-records).
+
+**Go to Field without Select/perform** [O, FileMaker Pro 26.1.1 on
+macOS, [#1702](https://github.com/OpenMaker-Dev/openmaker/issues/1702)].
+In the two copies above and three more, each step targeted a field
+of the layout's own table in Browse. Get ( ActiveSelectionStart )
+and Get ( ActiveSelectionSize ) gave 1 and 10 for the first date,
+1 and 9 for the next and 1 and 0 for an empty date. All three had
+drop-down calendars without icons. Ordinary edit boxes gave 2 and 0
+for a one-digit Number and 29 and 0 for 28 characters of Text. The
+step returned 0 and left the record closed in all five copies.
+[U] Go to Field on a date in an ordinary edit box, a calendar with an
+icon, a field already active, or a portal date.
 
 **Not measured:** a portal row with several fields; a custom tab order's effect in Table view; a field whose "Go to next object using" has Tab turned off; Tab with no field focused; Tab into a drop-down list, pop-up menu or checkbox set that holds a value, or into a calendar in Find mode or in a portal row.
 
