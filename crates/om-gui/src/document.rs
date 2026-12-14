@@ -2284,7 +2284,11 @@ impl DocumentState {
         let Some(editor) = self
             .editor_selection
             .as_mut()
-            .filter(|selection| selection.field == field)
+            // An editor on a hidden tab can still have a cached range.
+            // TextEdit collapses it if drawn before it gets focus back.
+            .filter(|selection| {
+                selection.field == field && ctx.memory(|m| m.has_focus(selection.editor))
+            })
         else {
             // Its editor takes it as it gets the focus.
             self.pending_selection = Some((layout, record, field.to_owned(), selection));

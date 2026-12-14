@@ -4254,6 +4254,7 @@ fn tab_the_portal(root: &mut OwnedNode) {
 /// a tab panel it names, as FileMaker Pro 26 does for Meetings' Topics
 /// portal and Inventory's Units on Hand panel (#866). Go to Field
 /// reveals its editor both in a portal and on the layout itself.
+/// Set Selection reveals the field and selects the requested text.
 #[test]
 fn go_to_object_brings_its_tab_panel_to_the_front() {
     let hosted = host_with("tab-panels", |root| {
@@ -4266,6 +4267,12 @@ fn go_to_object_brings_its_tab_panel_to_the_front() {
         add_script(root, &fixture::script(66, "Enter note", body));
         let code = vec![go_to_field(OCCURRENCE, CODE)];
         add_script(root, &fixture::script(67, "Enter code", code));
+        let mut select = ScriptStep::new(130);
+        select.set_field_spec(0, Some(field_spec(OCCURRENCE, CODE, 0)));
+        select.set_calculation(0, Some(&calc("1")));
+        select.set_calculation(1, Some(&calc("2")));
+        let steps = vec![set_field(OCCURRENCE, CODE, 0, "\"abc\""), select];
+        add_script(root, &fixture::script(68, "Select code", steps));
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
@@ -4286,15 +4293,26 @@ fn go_to_object_brings_its_tab_panel_to_the_front() {
         app.query_all(body()).next().is_some_and(|n| n.is_focused())
     });
     run_without_dialog(&mut app, "Enter code");
+    let code = || {
+        By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .label("Code")
+    };
     common::wait_until(&mut app, "the Code editor on the first panel", |app| {
-        bodies(app) == 0
-            && app
-                .query_all(
-                    By::new()
-                        .role(egui::accesskit::Role::TextInput)
-                        .label("Code"),
-                )
-                .any(|n| n.is_focused())
+        bodies(app) == 0 && app.query_all(code()).any(|n| n.is_focused())
+    });
+    run_without_dialog(&mut app, "Front notes");
+    common::wait_until(&mut app, "the notes panel again", |app| bodies(app) == 3);
+    run_without_dialog(&mut app, "Select code");
+    common::wait_until(&mut app, "Code focus after selecting", |app| {
+        bodies(app) == 0 && app.query_all(code()).any(|n| n.is_focused())
+    });
+    // Re-entering a previously focused editor used to collapse the
+    // range to a caret after "ab", so typing produced "abxc".
+    app.event(egui::Event::Text("x".into()));
+    common::wait_until(&mut app, "the selected text replaced", |app| {
+        app.query_all(code())
+            .any(|n| n.is_focused() && n.accesskit_node().value().as_deref() == Some("xc"))
     });
 }
 

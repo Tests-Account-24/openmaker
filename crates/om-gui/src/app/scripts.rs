@@ -2801,7 +2801,9 @@ impl OpenMakerApp {
         // length is the text's as the step left it, a draft's or else the
         // editor's; a field whose editor does not have the focus yet takes
         // it when it does.
-        if state.selection != previous.selection {
+        if state.selection != previous.selection
+            || (state.selection.is_some() && state.focus != previous.focus)
+        {
             let at = state
                 .layout
                 .zip(state.record)

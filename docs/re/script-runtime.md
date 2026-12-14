@@ -2226,8 +2226,30 @@ creating Attachments; its option word is 257.
   the other. The fields were on different back tabs. Each step brought
   its tab forward and returned 0. Get ( ActiveFieldName ) matched the
   target, ActivePortalRowNumber was 0 and RecordOpenState was 0.
+  [O] In two further copies, [Set Selection](https://github.com/OpenMaker-Dev/openmaker/issues/1691)
+  requested characters 1 through 2 of those fields. Both times the
+  target's tab came forward, the field became active and the portal
+  row and record open state stayed at 0. In a 28-character Text
+  field the step returned 0 and the selection started at 1 with
+  size 2. In an empty Text field on the other tab the step returned
+  5 with start 1 and size 0.
+  [O] Two more copies tested [selection bounds](https://github.com/OpenMaker-Dev/openmaker/issues/1695)
+  in those fields. In the populated field, selecting 27 through 30
+  selected the last two characters. Both 29 through 29 and 30 through
+  35 put the caret at 29. Selecting 2 through 1 put it at 2, and
+  0 through 2 put it at 3. All eleven ranges returned 0. The empty
+  field gave error 5, start 1 and size 0 for all eleven, including
+  1 through 0.
+  [O] In two separate copies, Go to Field entered the populated
+  field on the payments tab. Go to Next Field then selected the
+  ten characters of the date in portal row 1. Go to Previous Field
+  from the same starting field entered the empty amount in the
+  creation row (row 2, selection start 1, size 0). Both steps
+  returned 0 and left the payments tab visible and the record closed.
   [U] Slide panels, nested controls, duplicate field objects, a related
   field outside a portal, Find mode and a refused exit during the move.
+  Whether the empty field's options affected error 5 and how traversal
+  skips fields on hidden panels in other tab orders.
 - Set Field into a related field writes the active row's record, else the
   first related record, else (the creation row, or no related record)
   creates one when the relationship allows it, its match field set to the
