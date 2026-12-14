@@ -6187,6 +6187,11 @@ fn paint_object_repetition(
                     );
                 } else if response.clicked() {
                     state.selected_row = None;
+                    // This placement took the click over the List row's
+                    // body. It still makes that record current.
+                    if record_index != session.current {
+                        actions.push(Action::GoToRecord(record_index));
+                    }
                 }
                 preview = Some(response);
             }

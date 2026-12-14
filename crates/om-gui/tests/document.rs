@@ -1662,6 +1662,20 @@ fn clicking_and_tabbing_between_duplicate_field_objects_keeps_the_specific_edito
     app.key_press(egui::Key::Tab);
     app.run_steps(3);
     assert!(common::text_field(&app, "Family").is_focused());
+
+    // A protected placement still selects its record in List view.
+    common::click(&mut app, "List View");
+    app.get_all_by_role_and_label(Role::TextInput, "Given")
+        .filter(|field| field.value().as_deref() == Some("Emery"))
+        .nth(2)
+        .expect("second record's View Only placement")
+        .click();
+    app.run_steps(3);
+    assert_eq!(common::record_number(&app), "2");
+    assert!(!common::editing(&app));
+    assert!(app
+        .get_all_by_role_and_label(Role::TextInput, "Given")
+        .all(|node| !node.is_focused()));
 }
 
 #[test]

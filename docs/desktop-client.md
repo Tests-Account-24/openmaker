@@ -1562,7 +1562,10 @@ editor only on a field object set to Edit in Browse. Other placements
 of the same field keep their own settings. This was checked on text
 boxes in a local form
 ([#1721](https://github.com/OpenMaker-Dev/openmaker/issues/1721)).
-List view and editors with a drop-down list or calendar are inferred.
+In List view, clicking a View Only box on another record makes that
+record current without entering the box. List view and editors with
+a drop-down list or calendar are inferred. A click while another
+field has an unsaved edit is unmeasured.
 Select Only does not yet allow copying here. Set by Calculation prevents
 pointer entry without evaluating the calculation. A script may still
 focus a field directly.
