@@ -497,10 +497,21 @@ impl OpenMakerApp {
         }) {
             self.w.keys.navigation = None;
         }
+        // A portal editor's own trigger can outlast several Shift-Tabs
+        // (script-runtime 13.24). Keep them in order with the text that
+        // follows. Bind the keys to the editor Tab reached before its
+        // trigger can redirect focus, but wait for it to finish to type.
+        let portal_trigger = self.script.busy() && self.w.document.portal_trigger_holds_focus();
         // A key given back last pass was applied in this one; the next
         // waits for the focus it moved to settle.
         if !std::mem::take(&mut self.w.keys.released) {
-            if self.w.keys.approved.is_none() && self.may_dispatch_key() {
+            // The trigger can finish before the new read of the portal.
+            // Until the editor is back it isn't a Tab stop.
+            let dispatch = self.w.keys.approved.is_none()
+                && self.may_dispatch_key()
+                && !self.w.document.tab_in_progress()
+                && !self.w.document.restoring_related_focus();
+            if dispatch || portal_trigger {
                 if let Some((owner, from)) = self.w.keys.navigation.take() {
                     if owner == self.key_owner() && !self.keyboard_elsewhere(ctx) {
                         let target = self.key_target(ctx);
@@ -511,6 +522,8 @@ impl OpenMakerApp {
                         }
                     }
                 }
+            }
+            if dispatch {
                 self.dispatch_keystroke(ctx);
             }
             self.release_keystroke(ctx);
@@ -527,6 +540,7 @@ impl OpenMakerApp {
             && !self.recovery_holds()
             && !self.keyboard_elsewhere(ctx)
             && (waiting
+                || portal_trigger
                 || (!self.script.busy()
                     && !self.keystroke_stages(&self.key_target(ctx)).is_empty()));
         if gated {
@@ -539,7 +553,7 @@ impl OpenMakerApp {
                 .and_then(|object| self.option_set_keys(object))
                 .is_some();
             ctx.with_plugin(|gate: &mut KeyGate| {
-                gate.arm(viewport, id, escape, waiting, option_set)
+                gate.arm(viewport, id, escape, waiting || portal_trigger, option_set)
             });
         }
     }

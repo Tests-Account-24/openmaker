@@ -3144,6 +3144,20 @@ save or revert of just the parent, reading a total after editing a different
 relationship, other edit sequences, a refused field save on a saved line, hosted
 files and mobile.
 
+#### Rapid Shift-Tab in a portal row
+
+[O] FileMaker Pro 26.1.1 on macOS, local invoice copies
+([#1677](https://github.com/OpenMaker-Dev/openmaker/issues/1677)).
+On a new line, OnObjectSave refused price 3 on a background click.
+The user replaced it with 7 and pressed Tab. Three Shift-Tab presses
+50 ms apart then reached the same description field as three separate
+moves back through price and cost. Typing 4 changed the description.
+Price remained 7 and the price save trigger had run twice in all.
+Both copies reverted and kept the earlier records.
+
+[U] Whether the later keys arrived during an OnObjectEnter script in
+FileMaker, other key intervals and scripts that move the focus.
+
 #### A related item beyond the portal row
 
 [O] FileMaker Pro 26.1.1, two local copies

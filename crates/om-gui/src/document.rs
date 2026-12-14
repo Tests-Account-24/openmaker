@@ -1655,6 +1655,23 @@ impl DocumentState {
         self.held_related.as_ref().map(|held| held.focus.object)
     }
 
+    /// The portal editor is still the one whose enter or modify trigger
+    /// is running. A refused exit can also restore focus, after the fact.
+    pub(crate) fn portal_trigger_holds_focus(&self) -> bool {
+        self.held_related.as_ref().is_some_and(|held| {
+            !held.released
+                && held.focus.portal.is_some()
+                && self
+                    .active_related
+                    .is_some_and(|f| held.focus.same_editor(&f))
+        })
+    }
+
+    /// A portal editor is taking back the keyboard after a trigger.
+    pub(crate) fn restoring_related_focus(&self) -> bool {
+        self.held_related.as_ref().is_some_and(|held| held.released)
+    }
+
     /// Restore the exact object's editor after its exit trigger refuses
     /// a focus move. The caller has checked the original window context.
     pub(crate) fn restore_object_focus(&mut self, layout: u64, record: i64, object: u64) {

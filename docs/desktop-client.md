@@ -1606,6 +1606,14 @@ Inferred, unmeasured in Pro:
   meanwhile wait for it. If it does not come back within 120 frames
   (its record left the portal), or an alert comes up, those keys go to
   the field that still has the focus. That is OpenMaker's choice.
+- **Rapid Shift-Tab.** When a portal editor's OnObjectEnter script runs,
+  subsequent Shift-Tabs and typed characters wait in order until the
+  script finishes and the editor has its row back. Three quick moves
+  back through a new invoice line reach the description field
+  ([#1677](https://github.com/OpenMaker-Dev/openmaker/issues/1677)).
+  OpenMaker uses the same queue for forward Tab and OnObjectModify
+  (inferred). The queue checks the window, record and editor before
+  delivering each key. Keyboard shortcuts bypass it.
 - **Not handled:** a field whose "Go to next object using" has Tab turned
   off; that is unmeasured in Pro too.
 
