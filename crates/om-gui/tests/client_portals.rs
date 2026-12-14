@@ -5179,6 +5179,45 @@ fn a_portal_row_button_runs_in_its_row_after_the_users_save() {
     }
 }
 
+/// Continue sends the window's row back to the worker. An earlier row
+/// selection for Delete Record must not reset the button's write target.
+#[test]
+fn a_paused_row_button_keeps_its_record_after_another_row_was_selected() {
+    let hosted = host_with("paused-row-button", |root| {
+        add_script(
+            root,
+            &fixture::script(
+                ROW_BUTTON_SCRIPT,
+                "Paused row button",
+                vec![
+                    ScriptStep::new(62),
+                    note("$row", "Get ( ActivePortalRowNumber )"),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                    without_dialog(75),
+                    show(r#""wrote " & $row & "|" & Get ( LastError )"#),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    common::wait_for_label(&mut app, "Portal Row 1");
+    app.get_by_label("Portal Row 1").click_accesskit();
+    app.run_steps(2);
+    click_row_button(&mut app, 2);
+    common::wait_until(&mut app, "paused row button", |app| {
+        app.state().script_paused()
+    });
+    common::click(&mut app, "Continue");
+    common::wait_until(&mut app, "button commit", |app| {
+        app.query(By::new().label_contains("wrote ")).is_some()
+    });
+    let rows = stored(&hosted, NOTES, &[(BODY, 1)]);
+    assert_eq!(rows[1].1, ["first"]);
+    assert_eq!(rows[2].1, ["second!"]);
+    expect_shown(&mut app, "wrote 2|0");
+}
+
 /// A row button's click that the focused field's OnObjectExit holds goes
 /// on only when the trigger lets it, in the row of the record it was
 /// clicked on even when the trigger moved that record to another row,

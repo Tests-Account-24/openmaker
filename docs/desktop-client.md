@@ -1878,10 +1878,13 @@ Clicking a View Only text box in a portal makes its row active without
 entering the field. The active row style follows the click and scripts
 read that row number, including on the blank creation row
 ([#1720](https://github.com/OpenMaker-Dev/openmaker/issues/1720)).
-OpenMaker clears any earlier row selection for Delete Record. It waits
-for exit triggers to approve and finds the row again by identity after
-a delay. These choices and the target of Delete Record are unmeasured
-in FileMaker Pro.
+OpenMaker clears any earlier row selection for Delete Record, so the
+command asks about the entire parent record. A protected click waits
+for exit triggers and pending saves, then finds the row again by
+identity. A portal button keeps its own row across a script pause,
+even if another row was selected for deletion. These cases are
+unmeasured in FileMaker Pro
+([#1664](https://github.com/OpenMaker-Dev/openmaker/issues/1664)).
 For fields of the layout's own record see
 [#1721](https://github.com/OpenMaker-Dev/openmaker/issues/1721).
 

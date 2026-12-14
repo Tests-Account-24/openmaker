@@ -2116,10 +2116,9 @@ impl OpenMakerApp {
         // A background selection or a move away ends a protected click.
         // Its row must not come back when that selection is cleared.
         if self.w.portal.is_some_and(|(layout, parent, row)| {
-            row.clicked
-                && row.field.is_none()
+            row.protected_click()
                 && (self.w.document.selected_row.is_some()
-                    || Some((u64::from(layout), parent)) != here)
+                    || here.is_some_and(|at| at != (u64::from(layout), parent)))
         }) {
             self.w.portal = None;
         }

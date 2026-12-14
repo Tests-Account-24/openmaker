@@ -1207,7 +1207,7 @@ impl DocumentState {
     ) {
         use crate::scripting::PortalIdentity;
         self.clicked_row = portal.and_then(|(layout, parent, row)| {
-            if !row.clicked || row.field.is_some() {
+            if !row.protected_click() {
                 return None;
             }
             let occurrence = row.occurrence;
@@ -1825,7 +1825,7 @@ impl DocumentState {
             record,
             row,
             unsaved,
-            current: !self.painting_stale,
+            current: !self.painting_stale && !self.pending && !self.clicks_held,
         };
         self.take_portal_click(object, shown, current)
             .or_else(|| clicked.then_some(shown))

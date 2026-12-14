@@ -664,7 +664,7 @@ impl OpenMakerApp {
             identity,
             // The row painted for that record: its identity holds in a
             // portal that sorts or filters its rows too (#1027).
-            clicked: true,
+            binding: crate::scripting::PortalBinding::Identity,
             field: Some(focus.object),
             repetition: focus.repetition,
         })
@@ -1268,7 +1268,7 @@ impl OpenMakerApp {
                 occurrence: row.occurrence,
                 row: row.number as u64,
                 identity: self.row_identity(row.record, row.unsaved),
-                clicked: false,
+                binding: crate::scripting::PortalBinding::Position,
                 field: Some(selection.object),
                 repetition: 1,
             })
@@ -1751,7 +1751,7 @@ impl OpenMakerApp {
                 || self
                     .w
                     .portal
-                    .is_some_and(|(_, _, row)| row.clicked && row.field.is_none()))
+                    .is_some_and(|(_, _, row)| row.protected_click()))
         {
             self.w.portal = None;
         }
@@ -3996,7 +3996,7 @@ mod queued_window_tests {
         let first = PortalRow {
             row: 1,
             identity: Some(PortalIdentity::Record(7)),
-            clicked: false,
+            binding: crate::scripting::PortalBinding::Position,
             ..state.portal.unwrap()
         };
         state.portal = Some(first);

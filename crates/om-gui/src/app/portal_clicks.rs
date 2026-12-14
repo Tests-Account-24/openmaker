@@ -123,7 +123,7 @@ impl OpenMakerApp {
         if row.identity.is_none() {
             return;
         }
-        row.clicked = true;
+        row.binding = crate::scripting::PortalBinding::ProtectedClick;
         self.w.document.portal_focus = None;
         self.w.document.selected_row = None;
         self.w.portal = self
@@ -167,7 +167,7 @@ impl OpenMakerApp {
             occurrence: click.occurrence,
             row: click.row,
             identity: self.clicked_identity(&click),
-            clicked: false,
+            binding: crate::scripting::PortalBinding::Position,
             field: None,
             repetition: 1,
         })

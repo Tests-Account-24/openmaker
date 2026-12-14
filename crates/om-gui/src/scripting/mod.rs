@@ -280,6 +280,16 @@ impl Default for WindowState {
     }
 }
 
+/// How the active row is addressed. Both kinds of identified row keep
+/// their record even when a portal displays a different order. Only a
+/// protected field click gives the window a highlight without an editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PortalBinding {
+    Position,
+    Identity,
+    ProtectedClick,
+}
+
 /// A portal's active row (script-steps.md, Go to Portal Row): the row
 /// stays active until the record is left or committed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -293,15 +303,32 @@ pub(crate) struct PortalRow {
     /// Identity resolved when the row was entered, never a later re-read of
     /// its numeric position. Sorted/filtered rows remain unknown/refused.
     pub identity: Option<PortalIdentity>,
-    /// The window identified this row's record through a click on a
-    /// button or protected box, or by focus in a field. The row is
-    /// that record in any portal order; never substitute a row by position.
-    pub clicked: bool,
+    pub binding: PortalBinding,
     /// The field object with focus, or `None` for a row without an active field.
     pub field: Option<u64>,
     /// The repetition of that field that has the focus, from 1 (Go to
     /// Object's or Go to Field's repetition).
     pub repetition: u32,
+}
+
+impl PortalRow {
+    pub fn uses_identity(self) -> bool {
+        self.binding != PortalBinding::Position
+    }
+
+    pub fn protected_click(self) -> bool {
+        self.binding == PortalBinding::ProtectedClick
+    }
+
+    /// A script move replaces any earlier click. Only a portal with
+    /// its own order needs the record binding after the move.
+    fn bind_after_move(&mut self, own_order: bool) {
+        self.binding = if own_order && self.identity.is_some() {
+            PortalBinding::Identity
+        } else {
+            PortalBinding::Position
+        };
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
