@@ -1910,11 +1910,18 @@ For fields of the layout's own record see
 Clicking the background of a saved row [during a script pause](https://github.com/OpenMaker-Dev/openmaker/issues/1731)
 sets the target for a related Set Field when the script resumes.
 The row must still be selected in that window on the same layout
-and parent record. This was measured with
-a [timed pause](re/script-runtime.md#1324-portal-rows-s35-portals) in
-a local file after a click on a View Only field. Manual Continue,
-row buttons, a change of order, other windows and hosted files are
-inferred. Clicking the background of an unsaved row does not select it.
+and parent record. This was measured with a
+[timed pause](re/script-runtime.md#1324-portal-rows-s35-portals) in
+a local file after a click on a View Only field.
+
+OpenMaker also passes that row to a script run during the pause.
+While the selection remains active, a later click on a saved row's
+background replaces it, even after the script ends. These choices,
+manual Continue, buttons, other windows and hosted files are inferred.
+OpenMaker ignores background clicks on unsaved rows, unmeasured in Pro.
+After a refresh the [row number](https://github.com/OpenMaker-Dev/openmaker/issues/1741)
+can be stale. If the [selected record disappears](https://github.com/OpenMaker-Dev/openmaker/issues/1742),
+a related write may fall back to the first match.
 
 Typing into a portal's creation row (shown when the relationship allows
 creating records from the layout's side, file-metadata.md 4.1), or

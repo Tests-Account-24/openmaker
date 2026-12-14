@@ -2182,8 +2182,9 @@ creating Attachments; its option word is 257.
   returned 0 and changed only the active row's price. In row order the
   prices were 33 and 77 with row 2 active, or 77 and 7 with row 1 active.
   Revert returned 0 and left the record closed in all four copies.
-  [U] Manual Continue, a row button, a change of order during the pause,
-  unsaved rows, other windows and hosted files.
+  [U] Manual Continue, a row button, running another script during the
+  pause, selecting another row after the script ends, a change of order
+  during the pause, unsaved rows, other windows and hosted files.
 - [O] In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
   in FileMaker Pro 26.1.1 on macOS, four scripts per copy read
   `Last ( Related::Value )` through an unsorted Text equality allowing

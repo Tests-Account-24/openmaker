@@ -5234,6 +5234,19 @@ fn a_portal_row_button_runs_in_its_row_after_the_users_save() {
     }
 }
 
+fn add_row_reader(root: &mut OwnedNode) {
+    add_script(
+        root,
+        &fixture::script(
+            91,
+            "Read selected row",
+            vec![show(
+                r#""reading " & Get ( ActivePortalRowNumber ) & "/" & Notes::Body"#,
+            )],
+        ),
+    );
+}
+
 /// Continue must not redirect a write to the first related record
 /// when the user selects the second row during a pause.
 #[test]
@@ -5254,6 +5267,7 @@ fn a_paused_script_uses_the_selected_portal_record() {
                 ],
             ),
         );
+        add_row_reader(root);
         protect_extra_in_browse(root);
     });
     let mut app = open(&hosted);
@@ -5263,11 +5277,10 @@ fn a_paused_script_uses_the_selected_portal_record() {
         .unwrap()
         .click();
     app.run_steps(3);
-    common::open_menu(&mut app, "Scripts");
-    common::click(&mut app, "Pause on row");
-    common::wait_until(&mut app, "pause on row", |app| app.state().script_paused());
+    run_to_pause(&mut app, "Pause on row");
     app.get_by_label("Portal Row 2").click_accesskit();
     app.run_steps(3);
+    expect_paused(&mut app, "Read selected row", "reading 2/second");
     common::click(&mut app, "Continue");
     common::wait_until(&mut app, "related write", |app| {
         app.query(By::new().label_contains("wrote ")).is_some()
@@ -5276,6 +5289,27 @@ fn a_paused_script_uses_the_selected_portal_record() {
     assert_eq!(rows[1].1, ["first"]);
     assert_eq!(rows[2].1, ["second!"]);
     expect_shown(&mut app, "wrote 2/2/0");
+}
+
+#[test]
+fn a_selection_after_a_pause_replaces_the_resumed_row() {
+    let hosted = host_with("paused-row-replaced", |root| {
+        add_row_reader(root);
+        add_script(
+            root,
+            &fixture::script(92, "Pause without writing", vec![ScriptStep::new(62)]),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    run_to_pause(&mut app, "Pause without writing");
+    app.get_by_label("Portal Row 2").click_accesskit();
+    app.run_steps(3);
+    common::click(&mut app, "Continue");
+    common::wait_until(&mut app, "resume", |app| !app.state().script_running());
+    app.get_by_label("Portal Row 1").click_accesskit();
+    app.run_steps(3);
+    expect(&mut app, "Read selected row", "reading 1/first");
 }
 
 /// Continue sends the window's row back to the worker. An earlier row
