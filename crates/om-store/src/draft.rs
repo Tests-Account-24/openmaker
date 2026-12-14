@@ -416,9 +416,11 @@ impl Bounds {
     /// Whether `edits` edits of `bytes` bytes together (a change's payload,
     /// [`CHANGE_OVERHEAD`] included) fit: what the walk asks as it goes, and
     /// what a caller asks before the work of a lower bound it knows. Each
-    /// path whose node an operation will make differ from the view's is one
-    /// edit at least, of [`edit_size`] bytes at least, so op73, which knows
-    /// how many records it will change, can be refused before it begins.
+    /// node an operation will put that the view lacks, or holds with
+    /// another kind or value, is one edit, of [`edit_size`] bytes at least,
+    /// so op73, which knows how many records it will give a new value, can
+    /// be refused before it begins. Nodes that go are no such bound: a node
+    /// deleted with everything under it is one edit, however much it held.
     pub fn check(&self, edits: usize, bytes: usize) -> Result<(), TooLarge> {
         if edits > self.edits {
             return Err(TooLarge::Edits {
@@ -713,6 +715,12 @@ impl<B: PageStore + ?Sized + 'static> Draft<B> {
             pages: 0,
             walked: 0,
         };
+        // A change of no edits is a payload too: what else the entry
+        // carries can leave less than that, whether the draft never changed
+        // or its walk finds nothing (a node put and deleted again).
+        bounds
+            .check(0, CHANGE_OVERHEAD)
+            .map_err(DraftError::TooLarge)?;
         if self.root == self.start {
             return Ok(out);
         }

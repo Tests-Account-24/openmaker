@@ -3428,7 +3428,10 @@ that make the view's version into the draft's, a function of the two
 versions alone, found by a walk that skips every subtree the two share
 (by page number and hash) and so reads what the operation changed, not
 the file. A node the operation wrote many times is in the entry once,
-and one it wrote as it was is not in it. Built in `om-store`; no
+and one it wrote as it was is not in it, unless it lies under a node
+whose kind or value changed: the put of a node that had children
+removes them, so each node still under it is put again. Built in
+`om-store`; no
 operation of the server uses it yet
 ([#1600](https://github.com/OpenMaker-Dev/openmaker/issues/1600)).
 

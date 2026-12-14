@@ -1316,6 +1316,32 @@ fn net_edits_past_one_entry_are_refused_as_the_walk_passes_the_bound() {
     };
     assert!(draft.edits(&exact).is_ok());
     assert!(draft.edits(&exact.leaving(40)).is_err());
+    // A change of no edits is a payload too (the cross-provider review of
+    // #1612): with less than that left of the entry it is refused, whether
+    // the draft never changed or changed and came back, so that what else
+    // an entry carries cannot pass the bound behind an empty change.
+    let fresh = Draft::over(Arc::clone(&store), empty, 1).unwrap();
+    let mut back = Draft::over(Arc::clone(&store), empty, 1).unwrap();
+    back.apply(&[Edit::leaf(vec![b"k".to_vec()], vec![1])])
+        .unwrap();
+    back.apply(&[Edit::delete(vec![b"k".to_vec()])]).unwrap();
+    let whole = Bounds::of(log::Config::DEFAULT).bytes;
+    for (name, draft) in [("never changed", &fresh), ("put and deleted", &back)] {
+        let fits = draft.edits(&bounds().leaving(whole - CHANGE_OVERHEAD));
+        assert_eq!(
+            fits.map(|net| (net.edits.len(), net.bytes)),
+            Ok((0, CHANGE_OVERHEAD)),
+            "{name}"
+        );
+        assert_eq!(
+            draft.edits(&bounds().leaving(whole - CHANGE_OVERHEAD + 1)),
+            Err(DraftError::TooLarge(TooLarge::Bytes {
+                at_least: CHANGE_OVERHEAD,
+                bound: CHANGE_OVERHEAD - 1
+            })),
+            "{name}"
+        );
+    }
     // A caller's lower bound, asked before the work.
     assert_eq!(
         bounds().check(MAX_EDITS + 1, 0),
@@ -1459,6 +1485,10 @@ fn each_page_beneath_failing_in_each_way_leaves_the_draft_as_its_twin() {
             recording.take();
             twin.apply(&batch).unwrap();
             let for_batch = recording.take();
+            // What the batch makes, for a batch that goes through under a
+            // fault; its reads are not the batch's.
+            let after = listing(&twin.tree().unwrap()).unwrap();
+            recording.take();
             twin.restore(&mark).unwrap();
             let want = listing(&twin.tree().unwrap()).unwrap();
             let for_read = recording.take();
@@ -1483,6 +1513,7 @@ fn each_page_beneath_failing_in_each_way_leaves_the_draft_as_its_twin() {
                             _ => draft.edits(&bounds()).map(Some).map_err(|_| ()),
                         };
                         mend_page(&store, n, other, kind, &bytes);
+                        let went_through = outcome.is_ok();
                         match outcome {
                             Err(()) => failed += 1,
                             Ok(Some(got)) => {
@@ -1491,8 +1522,18 @@ fn each_page_beneath_failing_in_each_way_leaves_the_draft_as_its_twin() {
                             Ok(None) => {}
                         }
                         if call == 0 {
-                            // A batch that went through despite the fault is
-                            // taken back, to compare with the twin.
+                            // Before anything is taken back: a batch that
+                            // failed left the draft as it was, whole, and one
+                            // that went through despite the fault made what
+                            // the twin's made (the review of #1612: restored
+                            // first, a part of a failed batch, or a wrong
+                            // batch that answered `Ok`, would not show).
+                            let made = listing(&draft.tree().unwrap()).unwrap();
+                            let expected = if went_through { &after } else { &want };
+                            assert_eq!(
+                                &made, expected,
+                                "seed {seed}: a batch under a fault, went through: {went_through}"
+                            );
                             draft.restore(&saved).unwrap();
                         }
                         // Content, not hashes: the twin applied each batch
