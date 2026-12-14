@@ -623,31 +623,7 @@ fn add_object_exit_trigger(root: &mut OwnedNode, object: u64, script: u64) {
 
 /// Layout object `object`'s triggers: each event runs its script.
 fn add_object_triggers(root: &mut OwnedNode, object: u64, triggers: &[(TriggerEvent, u64)]) {
-    let (layout, object) = (uint_segment(PORTALS), serial::encode(object));
-    let cache: [&[u8]; 6] = [&[4], &[5], &layout, &[5], &object, &[0x30]];
-    let mut count = cache.to_vec();
-    count.push(&[4]);
-    root.put(
-        &count,
-        OwnedNode::leaf(Vec::new(), (triggers.len() as u16).to_be_bytes().to_vec()),
-    );
-    for (event, script) in triggers {
-        let event = event.id();
-        let record = om_layout::triggers::encode_record(&om_layout::ScriptTrigger {
-            event,
-            script: Some(*script),
-            file_reference: None,
-            external: false,
-            modes: 1,
-            option: 0,
-            extra: Vec::new(),
-            parameter: None,
-        });
-        let event = uint_segment(u64::from(event));
-        let mut entry = cache.to_vec();
-        entry.extend([&[5][..], &event, &[1]]);
-        root.put(&entry, OwnedNode::leaf(Vec::new(), record));
-    }
+    common::add_object_triggers(root, PORTALS, object, triggers);
 }
 
 fn field_spec(occurrence: u64, field: u64, repetition: i16) -> FieldSpec {
@@ -815,6 +791,7 @@ fn scripts() -> Vec<Script> {
                 note("$none", "Get ( ActivePortalRowNumber )"),
                 go_to_portal_row(1),
                 note("$first", STATE),
+                note("$last", "Last ( Notes::Body )"),
                 note("$rep", "Get ( ActiveRepetitionNumber )"),
                 note(
                     "$object",
@@ -824,12 +801,14 @@ fn scripts() -> Vec<Script> {
                 note("$next", STATE),
                 go_to_portal_row(4),
                 note("$creation", STATE),
+                note("$last", r#"$last & "/" & Last ( Notes::Body )"#),
                 go_to_portal_row(4),
                 note("$past", STATE),
                 go_to_portal_row_number("9"),
                 note("$nine", STATE),
                 without_dialog(51),
                 note("$reverted", STATE),
+                note("$last", r#"$last & "/" & Last ( Notes::Body )"#),
                 go_to_field(NOTES_OCCURRENCE, BODY),
                 go_to_portal_row_number("4"),
                 note("$after", STATE),
@@ -860,7 +839,7 @@ fn scripts() -> Vec<Script> {
                      \", revert \" & $reverted & \", past again \" & $after & \
                      \", one \" & $one & \", missing \" & $missing & \", portal \" & $portal & \
                      \", set \" & $set & \", commit \" & $commit & \", rep \" & $rep & \
-                     \", object \" & $object",
+                     \", object \" & $object & \", last \" & $last",
                 ),
             ],
         ),
@@ -1889,7 +1868,7 @@ fn portal_rows_move_and_write_their_records() {
          revert 0:0:::first, past again 101:1:Body:Notes:first, \
          one 0:1:Body:Notes:first, missing 116:0:::first, portal 0:0:::first, \
          set 0:changed, commit 0:0:first/changed, rep 1/0, \
-         object Note body=first/Notes portal=",
+         object Note body=first/Notes portal=, last first//second",
     );
     assert_eq!(
         stored(&hosted, NOTES, &[(BODY, 1)]),
@@ -2422,16 +2401,38 @@ fn go_to_related_record_starts_from_the_active_row() {
 /// found set. A blank third row must never lead a script to the first task.
 #[test]
 fn follow_the_active_portal_row_to_its_related_item() {
-    let field = om_formula::Expr::Field(om_formula::Field::new(BARE_NOTE_TASKS, NAME, true));
+    let mut names = fixture::calculated_names();
+    names.add_occurrence(BARE_NOTE_TASKS, "Bare note tasks", TABLE);
+    let mut context = om_formula::Context::new(&names);
+    context.occurrence = Some(OCCURRENCE);
+    let item = om_formula::compile(
+        r#"Bare note tasks::Name & "/" & Last ( Bare note tasks::Name ) & "/" &
+           GetNthRecord ( Notes::Body ; 1 ) & "/" &
+           GetNthRecord ( Bare note tasks::Name ; 1 ) & "/" &
+           GetNthRecord ( Bare note tasks::Name ; 2 ) & "/" &
+           Count ( Notes::Body ) & "/" & Count ( Bare note tasks::Name ) & "/" &
+           List ( Bare note tasks::Name )"#,
+        &context,
+    )
+    .unwrap();
     let mut read = note("$item", "1");
     read.set_calculation(
         1,
         Some(&om_data::Calculation::new(
             None,
-            om_formula::polish::encode(&field),
+            om_formula::polish::encode(&item.expr),
         )),
     );
-    let mut steps = vec![fixture::on(86, true)];
+    // With no saved lines the selected first draft supplies position 1.
+    let mut steps = vec![
+        fixture::on(86, true),
+        fixture::go_to_layout(PORTALS),
+        fixture::go_to_record(2),
+        go_to_portal_row_number("1"),
+        set_field(NOTES_OCCURRENCE, BODY, 0, r#""draft""#),
+        note("$log", r#"GetNthRecord ( Notes::Body ; 1 ) & "|""#),
+        without_dialog(51),
+    ];
     for row in ["3", "2"] {
         steps.extend([
             fixture::go_to_layout(PORTALS),
@@ -2472,7 +2473,8 @@ fn follow_the_active_portal_row_to_its_related_item() {
     expect(
         &mut app,
         "Follow",
-        "items :101:101:Portals:1:2|Ship:0:0:Tasks:2:2|",
+        "items draft|//Write tests/?/?/2/0/:101:101:Portals:1:2|\
+         Ship/Ship/Write tests/Ship/?/2/1/Ship:0:0:Tasks:2:2|",
     );
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Create item");
@@ -5360,6 +5362,17 @@ fn browse_repetitions_keep_their_cell_and_share_one_record_commit() {
             .role(egui::accesskit::Role::TextInput)
             .label("Tasks::Status")
     };
+    let shown = |app: &common::App| {
+        app.query_all(later())
+            .next()
+            .and_then(|n| n.accesskit_node().value())
+    };
+    // The record may still be redrawing after a save or a script.
+    let wait_for_status = |app: &mut common::App, value: &str| {
+        common::wait_until(app, "the saved repetition in its editor", |app| {
+            app.state().is_settled() && shown(app).as_deref() == Some(value)
+        });
+    };
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
     common::wait_until(&mut app, "later repetition editors", |app| {
@@ -5405,6 +5418,7 @@ fn browse_repetitions_keep_their_cell_and_share_one_record_commit() {
         Some(vec![String::new(), String::new()])
     );
     expect(&mut app, "Status", "status 0:b:ab:first/second tx 1");
+    wait_for_status(&mut app, "ab");
     // A later repetition keeps its field's validation (3 characters).
     app.query_all(later()).next().unwrap().focus();
     app.step();
@@ -5449,11 +5463,6 @@ fn browse_repetitions_keep_their_cell_and_share_one_record_commit() {
     // Leaving the box runs its OnObjectSave: the script's value shows at
     // once, before the record is committed.
     app.key_press(egui::Key::Tab);
-    let shown = |app: &common::App| {
-        app.query_all(later())
-            .next()
-            .and_then(|n| n.accesskit_node().value())
-    };
     common::wait_until(&mut app, "the script's value", |app| {
         app.state().is_settled() && shown(app).as_deref() == Some("AB")
     });
@@ -5464,12 +5473,7 @@ fn browse_repetitions_keep_their_cell_and_share_one_record_commit() {
         stored(&hosted, TABLE, &[(STATUS, 1), (STATUS, 2), (STATUS, 3)])[0].1,
         ["", "AB", ""]
     );
-    assert_eq!(
-        app.query_all(later())
-            .next()
-            .and_then(|n| n.accesskit_node().value()),
-        Some("AB".into())
-    );
+    wait_for_status(&mut app, "AB");
     // Typing after it and leaving: the script sets "ABC", uncommitted.
     // Entered again, the box opens with the script's value, not the stored
     // one, and typing goes on from it.
@@ -5496,7 +5500,7 @@ fn browse_repetitions_keep_their_cell_and_share_one_record_commit() {
     common::save_record(&mut app);
     wait_saved(&mut app);
     assert_eq!(stored(&hosted, TABLE, &[(STATUS, 2)])[0].1, ["AB"]);
-    assert_eq!(shown(&app).as_deref(), Some("AB"));
+    wait_for_status(&mut app, "AB");
 
     // Its OnObjectSave setting a global of another table whose field has
     // Status's id: the typing in Status[2] stays and is saved.

@@ -294,6 +294,13 @@ pub trait CalcHost {
         context.occurrence.zip(context.record)
     }
 
+    /// Whether `Last ( Related::Field )` reads the active portal row like
+    /// a direct reference, including when the creation row is empty.
+    /// Without a selection it searches the related set (calc-values.md 8.7).
+    fn last_uses_active_row(&self, _context: &Context, _related: u64, _field: u64) -> bool {
+        false
+    }
+
     /// The records of `related` related to `record` of `occurrence` through
     /// the relationship graph, in the relationship's sort order (creation
     /// order when unsorted; calc-values.md 8.7). An occurrence with no path
@@ -321,12 +328,42 @@ pub trait CalcHost {
         self.related_records(occurrence, record, related)
     }
 
+    /// Include unsaved matches visible to a single-field List in addition
+    /// to the rows already supplied by aggregate_records.
+    fn append_list_drafts(
+        &self,
+        _occurrence: u64,
+        _record: u64,
+        _field: FieldId,
+        _records: &mut Vec<u64>,
+    ) {
+    }
+
+    /// A new related row seen by a direct field reference when no saved row matched.
+    fn pending_reference(&self, _occurrence: u64, _record: u64, _field: FieldId) -> Option<u64> {
+        None
+    }
+
+    /// A saved Number for Count, Sum, Average, Min or Max over a related
+    /// field (script-runtime.md 13.24). A window can have a newer draft
+    /// that a direct reference or List already sees. Return `None` to
+    /// read the field normally, including on a newly created row.
+    fn saved_aggregate_value(
+        &self,
+        _context: &Context,
+        _field: FieldId,
+        _record: u64,
+    ) -> Option<Result<Value, CalcError>> {
+        None
+    }
+
     /// The related record a direct reference `Related::Field` reads from
     /// record `record` of `occurrence`: the first related record
     /// ([`Self::related_record`] 0). A window can select the active
     /// portal row's record or follow the path from that row to another
     /// occurrence. An empty creation row then has no related item.
-    /// `GetNthRecord` and aggregates use separate methods.
+    /// A numbered read of the portal's own fields can use a different
+    /// row. Aggregates use [`Self::aggregate_records`].
     fn referenced_record(
         &self,
         occurrence: u64,
@@ -336,8 +373,10 @@ pub trait CalcHost {
         self.related_record(occurrence, record, related, 0)
     }
 
-    /// The related record at `index` (0-based) of [`Self::related_records`];
-    /// hosts with large related sets can answer without building the list.
+    /// The related record at `index` (0-based) for `GetNthRecord`.
+    /// By default this indexes [`Self::related_records`]. A window can
+    /// number lines from the parent and items from the selected line.
+    /// Large sets need not be materialized to return one record.
     fn related_record(
         &self,
         occurrence: u64,

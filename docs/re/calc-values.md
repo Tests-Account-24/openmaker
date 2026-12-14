@@ -887,9 +887,19 @@ related records and a relationship with none:
   related-set order). With two or more arguments each related field gives
   its first related record only: `Sum(Rel::x;100)` = first + 100,
   `Sum(Rel::x;x)` = first + the current record's x.
-- `Last(Rel::f)` is the last related record; `GetNthRecord(Rel::f;n)` the
-  nth; n outside 1..count is error 14. `Rel::f[2]` of a non-repeating field
-  is error 14.
+- `Last(Rel::f)` gave the last nonempty related value in record context.
+  With a [portal row active](script-runtime.md#1324-portal-rows-s35-portals),
+  a Text or Number field with one repetition gave that row's value,
+  even when empty. Last of an [item key](script-runtime.md#a-related-item-beyond-the-portal-row)
+  also followed the active line. `GetNthRecord(Rel::f;n)` reads record n.
+  Outside 1..count it gives error 14. `Rel::f[2]` of a non-repeating
+  field is error 14.
+- In the [saved-row trials](script-runtime.md#aggregates-while-editing-a-saved-portal-row)
+  List saw a pending Number edit while Count, Sum, Average, Min and Max
+  read the saved amounts.
+- Before commit, a new related row can supply Count and Sum when the
+  saved set is empty. List also includes a second unsaved row in the
+  [portal trials](script-runtime.md#aggregates-before-the-first-related-commit).
 - With no related records: `Rel::f` is empty (`Rel::n + 1` = 1), `Count` is
   0, `Sum`, `Average`, `Max`, `List`, `Last` are empty (not 0;
   `Sum(Rel::n) + 1` = 1), `GetNthRecord(Rel::f;1)` is error 14.
@@ -2696,6 +2706,21 @@ The two B rows had different match keys, each identifying one C row. B and C
 were occurrences of the same base table. Expressions were evaluated
 read-only and cancelled without saving a watch. This distinguishes traversal
 through the displayed B record from the union of all B records related to A.
+
+[O] In four [desktop scripts](https://github.com/OpenMaker-Dev/openmaker/issues/1545)
+on a local copy in FileMaker Pro 26.1.1 on macOS, Go to Field entered
+the portal and Go to Portal Row requested rows 1 to 4 by calculation.
+Each of the two saved lines had a stored Text key matching a different
+item. Count and List of the line keys always gave 2 and both keys in
+order. On rows 1 and 2, Count of the item keys gave 1 and List gave
+just that line's key. On the blank third row Count gave 0 and List was
+empty. Requesting row 4 gave error 101 and left row 3 and its results
+unchanged.
+
+[I] The active line supplies the starting record for item aggregates.
+The parent supplies it for line aggregates. [U] Several items per line,
+other field types and aggregates, pending edits, longer paths, sorted or
+filtered portals, hosted files and mobile clients.
 
 `CalcHost::relationship_origin` lets a graph-aware host pin an intermediate
 portal occurrence to its row. `CalcSchema` pins only when the layout-to-target

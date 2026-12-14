@@ -42,6 +42,16 @@ om-gui      calculation dialog, Script Workspace editing and the desktop
 `om-formula` knows nothing about values: number literals stay in their
 stored decimal form, and `om-calc` converts them.
 
+For a [long stored concatenation](re/calc-encoding.md#long-concatenations),
+the decoder represents 151 to 1,000 consecutive prefix `&` operators as one
+call. The evaluator joins the values from left to right and checks the text
+size after each join. The encoder restores the binary operators. The upper
+bound is OpenMaker's own limit. Shorter runs, other operators and formulas
+compiled from source still have the usual nesting limit of 150. A caller
+requesting a lower depth limit gets the binary tree or a decode error.
+Only the local global Text trials were compared with FileMaker. Other uses
+of the shared decoder and evaluator are inferred.
+
 ## Oracles
 
 - `tools/fms-calc-harness`: FileMaker Server's own engine in a network-less
@@ -853,6 +863,8 @@ Open items:
   Shared globals still address the session's value. The related insertion
   limits are OpenMaker's. FileMaker Pro 26.1.1 has not been compared for
   these cases ([#531](https://github.com/OpenMaker-Dev/openmaker/issues/531)).
+- For Insert Calculated Result on a selected creation row in another
+  table, see [the first related row](#aggregates-on-the-first-new-related-row).
 - In Browse on a local file, Set Field can store calculated binary data
   such as a named Base64Decode result in the first repetition of an
   embedded container one relationship away in another table of that file.
@@ -1320,6 +1332,86 @@ Limits:
   Object after changing what it reads) is unmeasured: OpenMaker shows the
   result for the current context. Native acceptance is unmeasured.
 
+## Aggregates on the first new related row
+
+In a local desktop script, Count and Sum of a related Number can read
+the [first new row](https://github.com/OpenMaker-Dev/openmaker/issues/1528)
+before commit when there are no saved matches. Set Field on an untouched
+row makes its value available immediately. A typed amount contributes during its
+OnObjectSave and after field save. Revert removes the draft. Choosing a
+second creation row does not add that amount to Count or Sum. See the
+[FileMaker readings](re/script-runtime.md#aggregates-before-the-first-related-commit).
+
+This applies in Browse to a saved parent and another table in the same
+file, through one unsorted equality between single stored Text keys
+with creation enabled. The parent key must be nonempty, unchanged and
+single-valued. The child key has no auto-entry. The account must be able
+to view all child records. A different child key excludes the draft.
+The Number must have one repetition, no auto-entry and an explicit
+value in the draft. Transactions, mobile and hosted files keep their
+existing behavior.
+
+Under these conditions, select the creation row without entering a
+field, then use [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1533)
+with Select on and the Number as its target. The step enters the field
+and RecordOpenState becomes 2. A direct read sees the amount immediately.
+The first amount joins Count and Sum during OnObjectSave, whether the
+script moves to another field or commits directly. Revert discards it.
+
+This requires one matching field object in a portal without its own
+sort or filter. OpenMaker checks that the account can create the row
+and change both the Number and the copied key. A locked field returns
+201. An empty result is refused (3) to avoid creating a row with only
+the key. If the script ends in the field, the editor keeps the amount
+for the user's save. The step does not fire OnObjectEnter or
+OnObjectModify. These choices and validation as typed input are inferred.
+Select off, an already entered
+field and [a saved row in another table](https://github.com/OpenMaker-Dev/openmaker/issues/1555)
+remain unsupported (3).
+
+With no portal row selected, a [direct reference](https://github.com/OpenMaker-Dev/openmaker/issues/1530)
+to the Number also sees the first match created by Set Field before
+commit. Revert removes it. This applies under the same conditions as
+Count and Sum. The field must be visible to the account and the user
+must not have typed in that cell. Other script assignments and reads
+after leaving the row are inferred. GetNthRecord and Lookup can still
+miss the new row with no selection. That case is unmeasured.
+
+Average, Min and Max also read the first Number draft. With one related
+field as its argument, [List](https://github.com/OpenMaker-Dev/openmaker/issues/1529)
+includes each matching draft after any saved rows, in creation order.
+This includes the first and second [Text values](https://github.com/OpenMaker-Dev/openmaker/issues/1547)
+under the same conditions as Numbers. The first Number appears only
+once. More than two rows, two unsaved Text rows together and List during
+typing are inferred.
+
+Other functions that expand a related field use the same rows as the
+numeric aggregates (inferred). Deleting the only saved match can let
+the first draft supply a direct read or an aggregate before commit.
+FileMaker's behavior in that case is unmeasured. Field save timing for
+typing, unindexed fields, Set Field by Name and sorted or filtered
+portals are inferred.
+
+After [typing in the same new field](https://github.com/OpenMaker-Dev/openmaker/issues/1535),
+a Set Field assignment can still be missing from the total or list.
+
+## Aggregates on a saved related row
+
+Under the same local relationship and field conditions, the single-argument
+forms of Count, Sum, Average, Min and Max use a related Number's saved value
+until commit, even when an [edit](https://github.com/OpenMaker-Dev/openmaker/issues/1534)
+clears that amount. Direct references and List see the change immediately.
+If a field save script copies Sum into a stored field before commit,
+that field can keep the previous total even after the edit is saved.
+See the [saved-row readings](re/script-runtime.md#aggregates-while-editing-a-saved-portal-row).
+
+The child key must be untouched. With [Number keys or child creation off](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
+totals can still include the edit. Exact trigger timing with keyboard
+input, multiple edits in one commit and unindexed amounts are inferred.
+StDev, StDevP, Variance, VarianceP and a Sum with a second argument
+still see the edit. [Last](#last-in-a-desktop-portal) reads the selected
+row's value, even when the edit cleared it.
+
 ## Portal focus between desktop scripts
 
 When a script enters a portal field, a [second script](https://github.com/OpenMaker-Dev/openmaker/issues/1508)
@@ -1351,6 +1443,22 @@ Entering a field outside the portal supersedes the row. An
 can put the old row back in the window's state, where a later script
 may see it once the outside field loses focus. Behavior with intervening
 clicks, triggers, other windows and hosted files is inferred.
+
+## Last in a desktop portal
+
+For a non-repeating Text or Number data field on the portal row or on
+an [item reached through it](re/script-runtime.md#a-related-item-beyond-the-portal-row),
+[Last](https://github.com/OpenMaker-Dev/openmaker/issues/1537) reads
+the same value as a direct reference. Selecting the row is enough.
+The creation row gives empty until the field has a value. After leaving
+the portal, Last searches the related set for the last nonempty value.
+Globals, calculated fields, other types and repeating fields keep their
+usual evaluation. See the [portal trials](re/script-runtime.md#1324-portal-rows-s35-portals).
+
+With several items per line Last reads the line's first related item
+(inferred). Other relationships, longer paths, unstored calculations on
+the parent, sorted and filtered portals, transactions, hosted files and
+mobile use are also inferred.
 
 ## Desktop buttons in portal rows
 
@@ -1409,7 +1517,17 @@ field reference reads the first item related to that line. Set Field
 targets that same item, subject to the usual write checks. Go to Related
 Record matching the current record selects that item. With "Show only
 related records" the found set includes the other lines' items too.
-On the blank creation row the field reads empty. With no saved line
+
+In desktop scripts, [Count and List](https://github.com/OpenMaker-Dev/openmaker/issues/1545)
+of a line field use the parent's related lines. On an item field they
+use only the active line's items. A blank line gives zero and an empty
+list. A draft line or a line whose record cannot be identified also
+has no items. The [comparison](re/calc-values.md#portal-rows-on-an-intermediate-relationship-hop)
+covered stored Text keys on saved lines and the blank creation row.
+Other fields, draft lines, pending deletions and other functions that
+expand a single related field are inferred.
+
+On the blank creation row a direct read gives empty. With no saved line
 or matching item, navigation returns 101 without leaving the parent.
 Set Field also returns 101 if the last relationship disallows creation.
 If it allows creation, OpenMaker refuses the write (3) because creating
@@ -1418,6 +1536,24 @@ an item through the active line is unverified
 The client refuses to write an item that has left the parent's related
 set (3). If a portal's order is unknown and the row cannot be identified,
 the read gives empty and both steps refuse (3).
+
+In desktop scripts [GetNthRecord](https://github.com/OpenMaker-Dev/openmaker/issues/1498)
+numbers portal lines from the parent's related set, even on a blank row.
+When that set is empty, a selected first row begun by Set Field supplies
+position 1 before commit. A later draft does not replace the first match.
+Other draft positions and an unselected draft are unverified.
+For items reached through that portal it numbers only the selected line's
+items. A blank creation row has none. A missing position gives error 14
+and `?`. If the portal order is unknown and the line cannot be identified,
+or if the line is still a draft, the item set is empty (inferred).
+Only positions 1 and 2 on stored Text keys were compared for
+the two-hop path. Other fields, more items per line and pending edits are
+inferred.
+
+[Lookup](https://github.com/OpenMaker-Dev/openmaker/issues/1546) still
+reads the selected line or the parent's first match for other occurrences.
+FileMaker used the fallback on the line key and followed the selected
+line to the item key.
 
 [FileMaker Pro trials](re/script-runtime.md#a-related-item-beyond-the-portal-row)
 covered one item per line, two relationships in a local file and "Show

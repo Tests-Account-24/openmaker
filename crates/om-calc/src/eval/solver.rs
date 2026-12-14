@@ -65,6 +65,7 @@ pub(super) mod opc {
     pub const EVALUATION_ERROR: Opcode = Opcode(0x4a);
     pub const IS_EMPTY: Opcode = Opcode(0x4e);
     pub const IS_VALID: Opcode = Opcode(0x4f);
+    pub const LIST: Opcode = Opcode(0x87);
     pub const EXTEND: Opcode = Opcode(0x88);
     pub const LAST: Opcode = Opcode(0x8a);
     pub const GET_NTH_RECORD: Opcode = Opcode(0x8b);
@@ -638,6 +639,15 @@ impl<'h> Solver<'h> {
         let a = self.eval(arg(args, 0))?;
         if op == Opcode::NEGATE {
             return Ok(ops::negate(&a, &self.cx()));
+        }
+        if op == Opcode::CONCAT && args.len() > 2 {
+            // Keep intermediate size checks and conversions in evaluation order.
+            let mut value = a;
+            for next in &args[1..] {
+                let tail = self.eval(next)?;
+                value = self.built(ops::concat_within(value, tail, &self.cx()))?;
+            }
+            return Ok(value);
         }
         let b = self.eval(arg(args, 1))?;
         let cx = self.cx();

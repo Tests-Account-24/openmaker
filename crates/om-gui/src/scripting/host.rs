@@ -189,14 +189,11 @@ pub(crate) struct Held {
     saving: Option<SavedCell>,
 }
 
-/// A portal row field's cell, in the draft of the record the row shows
-/// (`RelatedDraft`): a stored record by its table and record, one to
-/// create by its row (`begun`).
+/// The field being saved across a trigger. Several script-created rows
+/// can have neither a record id nor an editor's begun-row id yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SavedCell {
-    table: u64,
-    record: Option<u64>,
-    begun: Option<u64>,
+    key: super::DraftKey,
     cell: u64,
 }
 
@@ -1173,9 +1170,7 @@ impl<'a> WorkerHost<'a> {
         let (index, cell) = self.focused_related_cell()?;
         let draft = self.s.file.window.state.uncommitted.related.get(index)?;
         draft.typed.contains(&cell).then_some(SavedCell {
-            table: draft.table,
-            record: draft.record,
-            begun: draft.begun,
+            key: draft.key,
             cell,
         })
     }
@@ -1193,9 +1188,7 @@ impl<'a> WorkerHost<'a> {
             .uncommitted
             .related
             .iter_mut()
-            .find(|d| {
-                d.table == saving.table && d.record == saving.record && d.begun == saving.begun
-            });
+            .find(|d| d.key == saving.key);
         if let Some(draft) = draft {
             let value = draft.cells.get(&saving.cell).cloned().flatten();
             draft.saved.insert(saving.cell, value);
@@ -2868,7 +2861,13 @@ impl<'a> WorkerHost<'a> {
             0
         } else if window.is_new() {
             1
-        } else if !state.drafts.is_empty() || !window.cells().is_empty() {
+        } else if !state.drafts.is_empty() || !window.cells().is_empty()
+            // Entering a new portal field opens the parent. Set Field
+            // alone leaves it closed (script-runtime.md 13.24).
+            || state.uncommitted.related.iter().any(|d| {
+                d.matched && d.record.is_none() && !d.deleted && !d.typed.is_empty()
+            })
+        {
             2
         } else {
             0
@@ -3798,6 +3797,26 @@ impl CalcHost for WorkerHost<'_> {
         )
     }
 
+    fn last_uses_active_row(&self, context: &Context, related: u64, field: u64) -> bool {
+        let Some((parent, record)) = context.occurrence.zip(context.record) else {
+            return false;
+        };
+        // Selection matters even before the row has a record (script-runtime.md 13.24).
+        let Some((portal, _)) = self.calculation_row(parent, record) else {
+            return false;
+        };
+        let Some(schema) = self.current_schema() else {
+            return false;
+        };
+        (portal == related || schema.path_through_portal(parent, portal, related))
+            && schema.field(related, field).is_some_and(|def| {
+                def.class == FieldClass::Data
+                    && !def.global
+                    && def.repetitions == 1
+                    && matches!(def.value_type, ValueType::Number | ValueType::Text)
+            })
+    }
+
     fn related_records(
         &self,
         occurrence: u64,
@@ -3848,6 +3867,23 @@ impl CalcHost for WorkerHost<'_> {
         field: u64,
         variables: Option<(&Variables, &Variables)>,
     ) -> Result<Vec<u64>, CalcError> {
+        // The parent supplies the lines. An aggregate beyond the portal
+        // starts at the active line (calc-values.md, intermediate hop).
+        if let Some((portal, row)) = self.calculation_row(occurrence, record) {
+            if let Some(schema) = self
+                .current_schema()
+                .filter(|s| s.path_through_portal(occurrence, portal, related))
+            {
+                let Some(id) = row else { return Ok(Vec::new()) };
+                let mut items = self.related_records(portal, id, related)?;
+                // Starting at the line bypasses the parent's deletion filter.
+                if let Some(table) = schema.table_of(related) {
+                    let open = &self.s.file.window.state.uncommitted;
+                    items.retain(|r| !open.deletes(table.id, *r));
+                }
+                return Ok(items);
+            }
+        }
         if self.s.file.context.local.is_some()
             && record != NO_RECORD
             && !is_begun(record)
@@ -3874,7 +3910,64 @@ impl CalcHost for WorkerHost<'_> {
                     .unwrap_or_else(|| Err(om_data::host::relationship_missing()));
             }
         }
-        self.related_records(occurrence, record, related)
+        let mut records = self.related_records(occurrence, record, related)?;
+        if records.is_empty() {
+            records.extend(self.first_aggregate_draft(occurrence, record, related, field));
+        }
+        Ok(records)
+    }
+
+    fn append_list_drafts(
+        &self,
+        occurrence: u64,
+        record: u64,
+        field: FieldId,
+        records: &mut Vec<u64>,
+    ) {
+        self.list_drafts(occurrence, record, field.occurrence, field.field, records);
+    }
+
+    fn saved_aggregate_value(
+        &self,
+        context: &Context,
+        field: FieldId,
+        record: u64,
+    ) -> Option<Result<Value, CalcError>> {
+        if is_begun(record) || self.s.file.window.state.uncommitted.related.is_empty() {
+            return None;
+        }
+        self.aggregate_draft(
+            context.occurrence?,
+            context.record?,
+            field.occurrence,
+            field.field,
+            Some(record),
+        )?;
+        // Read through the same provider cache without the window's
+        // pending edits. List and direct reads keep using the overlays.
+        let fetch = |needs: &[CalcNeed]| self.provider.borrow_mut().calc_data(needs).ok();
+        let source = CachedSource::new(&self.s.file.cache).with_fetch(&fetch);
+        let file = FileCalc::new(self.schema()?, &source, self.today);
+        Some(file.field_value(field.occurrence, record, field.field, 1))
+    }
+
+    fn pending_reference(&self, occurrence: u64, record: u64, field: FieldId) -> Option<u64> {
+        // A selected creation row has its own identity, even when empty.
+        // Never substitute another row for it (script-runtime.md 13.24).
+        let state = &self.s.file.window.state;
+        if state.portal.is_some_and(|row| row.row > 0) {
+            return None;
+        }
+        let (index, draft) =
+            self.aggregate_draft(occurrence, record, field.occurrence, field.field, None)?;
+        let access = self.schema()?.authenticated_account.set_access.as_ref();
+        if !draft.matched
+            || draft.typed.contains(&field.field)
+            || access.is_some_and(|set| set.hides_field_id(draft.table, field.field))
+        {
+            return None;
+        }
+        BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)
     }
 
     fn referenced_record(
@@ -3883,16 +3976,11 @@ impl CalcHost for WorkerHost<'_> {
         record: u64,
         related: u64,
     ) -> Result<Option<u64>, CalcError> {
-        // A direct reference follows the active line to its item. Keep
-        // GetNthRecord and aggregates on their own paths (script-runtime.md 13.24).
+        // A direct line reference reads the selected row. A numbered
+        // reference to that same field still counts from the parent.
         if let Some((portal, row)) = self.calculation_row(occurrence, record) {
-            if portal != related
-                && self
-                    .current_schema()
-                    .is_some_and(|schema| schema.path_through_portal(occurrence, portal, related))
-            {
-                let Some(id) = row else { return Ok(None) };
-                return self.related_record(portal, id, related, 0);
+            if portal == related {
+                return Ok(row);
             }
         }
         self.related_record(occurrence, record, related, 0)
@@ -3905,17 +3993,36 @@ impl CalcHost for WorkerHost<'_> {
         related: u64,
         index: usize,
     ) -> Result<Option<u64>, CalcError> {
-        if is_begun(record) {
-            return Ok(None);
-        }
-        // In the active portal row a related field is that row's record.
-        if let Some((row_occurrence, row_record)) = self.calculation_row(occurrence, record) {
-            if index == 0 && related == row_occurrence {
-                return Ok(row_record);
+        // Beyond the portal both direct references and GetNthRecord
+        // use only the items of the selected line (script-runtime.md 13.24).
+        let active = self.calculation_row(occurrence, record);
+        let (from, id) = match active {
+            Some((portal, row))
+                if portal != related
+                    && self.current_schema().is_some_and(|schema| {
+                        schema.path_through_portal(occurrence, portal, related)
+                    }) =>
+            {
+                let Some(id) = row else { return Ok(None) };
+                (portal, id)
+            }
+            _ => (occurrence, record),
+        };
+        let records = self.related_records(from, id, related)?;
+        // An empty creation row has no value. Once Set Field begins the
+        // first row, it supplies position 1 until the commit.
+        if let Some((portal, Some(draft))) = active {
+            let selected = self.s.file.window.state.portal;
+            if index == 0
+                && records.is_empty()
+                && portal == related
+                && is_begun(draft)
+                && selected.is_some_and(|row| row.row == 1)
+            {
+                return Ok(Some(draft));
             }
         }
-        self.related_records(occurrence, record, related)
-            .map(|records| records.get(index).copied())
+        Ok(records.get(index).copied())
     }
 
     fn found_record(&self, occurrence: u64, index: usize) -> Result<Option<u64>, CalcError> {
@@ -3930,7 +4037,15 @@ impl CalcHost for WorkerHost<'_> {
         related: u64,
         _direction: Option<LookupDirection>,
     ) -> Result<Option<u64>, CalcError> {
-        self.related_record(occurrence, record, related, 0)
+        // Lookup has not been measured through an active line. Keep its
+        // selected line and first parent match for other occurrences.
+        if let Some((portal, row)) = self.calculation_row(occurrence, record) {
+            if portal == related {
+                return Ok(row);
+            }
+        }
+        self.related_records(occurrence, record, related)
+            .map(|records| records.first().copied())
     }
 
     fn summary(
@@ -5392,6 +5507,23 @@ impl Fields for WorkerHost<'_> {
         let name = self.field_name(field)?;
         self.value_of(&name)
             .ok_or(HostError::Error(ErrorCode::FIELD_MISSING))
+    }
+
+    fn insert_calculated(&mut self, field: FieldRef, value: Value) -> HostResult {
+        // A related field in another table has no name on the layout's
+        // own record. Resolve its editor before asking for that name.
+        if !matches!(value, Value::Container(_)) {
+            if let Some(object) = self.creation_editor(field) {
+                return self.insert_creation_value(field, object, &value);
+            }
+        }
+        self.insert(
+            InsertTarget {
+                field: Some(field),
+                select_all: true,
+            },
+            value,
+        )
     }
 
     /// Insert Text and the other insert steps: into the focused field the

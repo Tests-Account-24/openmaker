@@ -150,9 +150,16 @@ impl Solver<'_> {
             Place::Context(r) | Place::Portal(r) => r,
             Place::Related { occurrence, record } => {
                 let before = self.dependency_mark();
+                let field = FieldId {
+                    occurrence: t.occurrence,
+                    field: t.field,
+                };
                 let found = self
                     .host
-                    .referenced_record(occurrence, record, t.occurrence);
+                    .referenced_record(occurrence, record, t.occurrence)
+                    .map(|row| {
+                        row.or_else(|| self.host.pending_reference(occurrence, record, field))
+                    });
                 self.wait_for_field_target(&info, before)?;
                 match found {
                     Ok(Some(r)) => r,
@@ -293,7 +300,7 @@ impl Solver<'_> {
     /// Every value a field stands for as an aggregate's lone argument: each
     /// repetition (whatever index the reference has), on the context's
     /// record or on every related record (calc-values.md 8.6, 8.7).
-    fn expand(&mut self, t: &FieldTarget) -> Flow<Option<Vec<Value>>> {
+    fn expand(&mut self, t: &FieldTarget, op: Opcode) -> Flow<Option<Vec<Value>>> {
         let Some(info) = self.info(t) else {
             return Ok(None);
         };
@@ -301,7 +308,7 @@ impl Solver<'_> {
             Place::Context(r) => vec![r],
             Place::Portal(_) | Place::Related { .. } => {
                 let before = self.dependency_mark();
-                let records = self.related(t.occurrence, t.field);
+                let records = self.related(t.occurrence, t.field, op);
                 self.wait_for_field_target(&info, before)?;
                 match records {
                     Ok(records) => records,
@@ -317,8 +324,30 @@ impl Solver<'_> {
         if records.is_empty() {
             self.observe(t, &info, &Value::empty(info.value_type));
         }
+        // Average, Count, Max, Min and Sum can still read a saved Number
+        // while List and Last see the edit (script-runtime.md 13.24).
+        let saved = matches!(op.0, 0x7f..=0x82 | 0x85)
+            && self.context.occurrence != Some(t.occurrence)
+            && info.value_type == ValueType::Number
+            && info.repetitions == 1
+            && matches!(info.storage, Storage::Stored);
         let mut values = Vec::with_capacity(records.len() * info.repetitions as usize);
         for record in records {
+            if saved {
+                let field = FieldId {
+                    occurrence: t.occurrence,
+                    field: t.field,
+                };
+                if let Some(result) = self
+                    .host
+                    .saved_aggregate_value(&self.context, field, record)
+                {
+                    let value = self.check(result);
+                    self.observe(t, &info, &value);
+                    values.push(value);
+                    continue;
+                }
+            }
             for rep in 1..=info.repetitions {
                 values.push(self.fetch(&info, t, record, rep)?);
             }
@@ -327,13 +356,17 @@ impl Solver<'_> {
     }
 
     /// The records of `occurrence` related to the context's record.
-    fn related(&mut self, occurrence: u64, field: u64) -> Result<Vec<u64>, CalcError> {
+    fn related(&mut self, occurrence: u64, field: u64, op: Opcode) -> Result<Vec<u64>, CalcError> {
         let Some((from, record)) = self.host.relationship_origin(&self.context, occurrence) else {
             return Ok(Vec::new());
         };
-        let records = self
+        let mut records = self
             .host
             .aggregate_records(from, record, occurrence, field, None)?;
+        if op == opc::LIST {
+            self.host
+                .append_list_drafts(from, record, FieldId { occurrence, field }, &mut records);
+        }
         if records.is_empty() {
             self.invalid = true;
         }
@@ -411,13 +444,19 @@ impl Solver<'_> {
         }
     }
 
-    /// `Last ( field )`: the last non-empty repetition, or the last related
-    /// record's value.
+    /// A selected portal row supplies its own value, even if empty. Otherwise
+    /// Last searches the repetitions or related records from the end.
     fn last(&mut self, args: &[Expr]) -> Flow<Value> {
         let Some(t) = self.field_operand(arg(args, 0))? else {
             return Ok(Value::invalid());
         };
-        let Some(values) = self.expand(&t)? else {
+        if self
+            .host
+            .last_uses_active_row(&self.context, t.occurrence, t.field)
+        {
+            return self.read(&t);
+        }
+        let Some(values) = self.expand(&t, opc::LAST)? else {
             return Ok(Value::invalid());
         };
         let ty = values.first().map_or(ValueType::Text, Value::value_type);
@@ -647,7 +686,7 @@ impl Solver<'_> {
         for (i, a) in args.iter().enumerate().rev() {
             if i < expanded {
                 match self.field_operand(a)? {
-                    Some(t) => match self.expand(&t)? {
+                    Some(t) => match self.expand(&t, op)? {
                         Some(values) => lists.push(values),
                         None => return Ok(None),
                     },

@@ -2156,6 +2156,22 @@ creating Attachments; its option word is 257.
   are 101 and keep the row; By calculation truncates (1.5 is 1, `"2"` is
   2), and 0, -1, past the last row, `abc` and empty are 101 and change
   nothing. Exit after last leaves the loop with 101 as LastError.
+- [O] In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
+  in FileMaker Pro 26.1.1 on macOS, four scripts per copy read
+  `Last ( Related::Value )` through an unsorted Text equality allowing
+  creation. One copy used a stored Number (10, 7), the other stored Text
+  ("101", "707"). Each field had one repetition. Selecting the empty
+  second row gave empty. After Set Field and before commit, Last gave
+  the new second value. With both records saved, selecting row 1 gave
+  the first value and selecting the blank row 3 gave empty. Entering
+  a field on either row kept that result. Revert cleared the selection
+  and Last gave the second value again. In both copies,
+  `GetNthRecord ( Related::Value ; 1 )` kept giving the first value
+  once it was saved, even on row 3.
+  [I] Last reads the active row for that portal's occurrence.
+  [U] Repeating and calculated fields, unstored calculations on the
+  parent, IsValid on the creation row, other types, other relationships,
+  sorted or filtered portals, transactions, hosted files and mobile clients.
 - [O] Revert Record without a dialog, with no record open, cleared the
   row and the active field. In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1499)
   in FileMaker Pro 26.1.1 on macOS the portal had two records and a
@@ -2229,6 +2245,116 @@ creating Attachments; its option word is 257.
   moving when that record lacks the row); Go to Layout away and back
   clears it, Go to Layout to the current layout keeps it.
 
+#### Aggregates before the first related commit
+
+[O] FileMaker Pro 26.1.1 on macOS, local copies
+([first row](https://github.com/OpenMaker-Dev/openmaker/issues/1528),
+[two rows](https://github.com/OpenMaker-Dev/openmaker/issues/1529)).
+One saved parent had no matching children. A single unsorted equality
+joined stored Text keys with child creation enabled. Amount was an
+indexed Number. Scripts selected a portal row by number, used Set Field
+on Amount and read the related field directly and in single-argument
+aggregates. Each step returned 0. The comma in the List column separates
+lines.
+
+| Point of the read | Direct | Count | Sum | Min | Max | List |
+|---|---:|---:|---:|---:|---:|---|
+| Set 10 on row 1 | 10 | 1 | 10 | 10 | 10 | 10 |
+| Then set 7 on row 2 without committing row 1 | 7 | 1 | 10 | 10 | 10 | 10, 7 |
+| Revert both | empty | 0 | empty | empty | empty | empty |
+| Set 10 on row 1 and commit | 10 | 1 | 10 | 10 | 10 | 10 |
+| Set 7 on row 2 after that commit | 7 | 1 | 10 | 10 | 10 | 10, 7 |
+| Revert row 2 | 10 | 1 | 10 | 10 | 10 | 10 |
+
+[O] On a separate local copy, a [Text field](https://github.com/OpenMaker-Dev/openmaker/issues/1547)
+gave an empty List before Set Field on the first creation row. List then
+gave 101 both before and after commit. With that row saved, Set Field
+on the second creation row gave 101 and 707 on separate lines, again
+both before and after commit.
+
+[O] With [no row selected](https://github.com/OpenMaker-Dev/openmaker/issues/1530),
+the first Set Field returned error 0. ActivePortalRowNumber stayed at
+0. Two direct reads before commit gave 10, and a read after Revert was
+empty. Before Revert, Sum gave 10 and Count gave 1.
+Reading the aggregates before the assignment or omitting those initial
+reads gave the same Count and Sum on the selected rows.
+
+[O] In the [saved-row trials](https://github.com/OpenMaker-Dev/openmaker/issues/1534),
+Average gave 10 on the first new row and stayed at 10 when the second
+row held an uncommitted 7. Committing that row gave Count 2, Sum 17 and
+Average 8.5. Setting 5 on row 3 kept Count 2 and Sum 17 until Revert.
+
+[O] Four scripts selected the creation row by number with Select on.
+[Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1533)
+with Select on returned 0 and entered the named field. Immediately after
+inserting 10 on row 1, RecordOpenState was 2 and a direct read gave 10,
+but Count was 0 and Sum empty. Moving to another column ran OnObjectSave
+with row 1, Count 1, Sum 10 and direct 10. Revert left row 0 and no
+match. Committing directly ran OnObjectSave with the same readings and
+kept the 10. With 10 saved, inserting 7 on row 2 gave Count 1, Sum 10
+and direct 7 in OnObjectSave. Revert kept the 10. The Set Field control
+left RecordOpenState at 0 and ran no field save trigger.
+
+[I] When the saved set is empty, the first new match supplies the
+numeric aggregates at field save. Typing and leaving the field should
+give the same result as the insertion.
+
+[U] Typing, ending a script in the entered field and saving by hand,
+OnObjectEnter, OnObjectModify, other trigger reads before OnObjectSave,
+empty results, inserting with Select off or with a field already
+entered, duplicate editors, restricted
+accounts, validation failures, larger sets, two unsaved
+Text rows together, changed keys, deletions, List of other field types,
+other aggregates, sorted relationships, filtered portals, transactions,
+hosted files and mobile clients.
+
+#### Aggregates while editing a saved portal row
+
+[O] FileMaker Pro 26.1.1 on macOS, five copies with the same relationship and
+indexed Number as above ([saved edits](https://github.com/OpenMaker-Dev/openmaker/issues/1534)).
+Each row below shows the reads after Set Field and before Commit Records
+or Revert Record. Commas in List separate lines. The scripts selected
+the row by number. Omitting the initial reads still gave Sum 17 when
+changing 7 to 9 or 10 to 30 in the two-row set.
+
+| Saved | Edit | Direct | Count | Sum | Average | Min | Max | List | Last |
+|---|---|---:|---:|---:|---:|---:|---:|---|---:|
+| 10 | First to 20 | 20 | 1 | 10 | 10 | 10 | 10 | 20 | 20 |
+| 10, 7 | First to 30 | 30 | 2 | 17 | 8.5 | 7 | 10 | 30, 7 | 30 |
+| 10, 7 | Second to 9 | 9 | 2 | 17 | 8.5 | 7 | 10 | 10, 9 | 9 |
+| 10, 7 | Clear first | empty | 2 | 17 | 8.5 | 7 | 10 | 7 | empty |
+| 10, 7 | Clear second | empty | 2 | 17 | 8.5 | 7 | 10 | 10 | empty |
+
+[O] With no portal row selected, changing the first 10 to 30 gave
+direct 30, Sum 17, List `30, 7` and Last 7. In a separate trial with
+the first row selected, replacing 10 with 20 in the two-row set gave
+direct 20, Count 2 and Sum 17 before Revert.
+After committing 30, Sum was 37 and [Last](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
+was 7 with no row selected. Reverting either clear restored List to
+10, 7. Insert Calculated Result with Select on gave the same readings
+as Set Field for 20 and 9, including inside OnObjectSave. Committing
+9 gave Sum 19.
+
+[O] On a sixth copy, changing 7 to 9 gave Sum 17, but
+`Sum ( Amount ; 0 )` gave 9 and StDev, StDevP, Variance and VarianceP
+gave 0.70711, 0.5, 0.5 and 0.25. After reverting and changing 10
+to 30, Sum still gave 17. The two-argument Sum gave 30 and the same
+four functions gave 16.26346, 11.5, 264.5 and 132.25. The scripts
+rounded StDev to five decimal places.
+
+[O] In a keyboard trial on a separate copy, the parent held a total
+copied by a field save script. After replacing the only saved amount
+and pressing Tab, the closed file held the new amount on the child
+and the previous total on the parent. The script's intermediate
+values were not recorded in this trial.
+
+[I] Count, Sum, Average, Min and Max read saved amounts until commit.
+List reads the edited values and Last follows the active row.
+
+[U] Exact trigger reads during typing, other aggregates, unindexed
+fields, multiple edits in one commit, [other keys and creation settings](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
+changed keys, sorted relationships, transactions, hosted and mobile use.
+
 #### A related item beyond the portal row
 
 [O] FileMaker Pro 26.1.1, two local copies
@@ -2263,8 +2389,46 @@ one returned 0 and only A showed 201. Assigning 202 on line two returned
 and both Numbers stayed empty. Both items were unchanged on disk after
 the reverts.
 
+[O] In [four more scripts](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
+on a local copy, Last of the line key and Last of the item key both gave
+A on row 1, B on row 2 and empty on the creation row. Asking for row 4
+gave error 101 and kept row 3, with both values still empty. Both keys
+were stored Text.
+
+[O] Four scripts on a local copy read
+[GetNthRecord](https://github.com/OpenMaker-Dev/openmaker/issues/1498)
+at positions 1 and 2 for both stored Text keys. The line key gave A and
+B on every row. The item key gave A and `?` on row 1, B and `?` on row 2
+and two `?` results on the blank row. Asking for row 4 returned 101,
+kept row 3 and gave the same readings as the blank row. The Last scripts
+above gave the same GetNthRecord readings on rows 1 to 3.
+
+[O] In two more local copies, one with a Number and one with Text, the
+first portal row started empty. GetNthRecord at position 1 gave `?`
+before Set Field, the entered value (10 or 101) before commit and the same
+value after commit. With that row saved, selecting a second creation row
+and setting its field left position 1 on the first value.
+
+[O] On a separate local copy the same four row requests gave the
+following results for [Lookup](https://github.com/OpenMaker-Dev/openmaker/issues/1546)
+on the stored Text keys, with a fallback of `"none"`. The same scripts'
+[Count and List readings](calc-values.md#portal-rows-on-an-intermediate-relationship-hop)
+are in the calculation spec.
+
+| Active row | Line Lookup | Item Lookup |
+| --- | --- | --- |
+| 1 | none | A |
+| 2 | none | B |
+| 3, also after requesting 4 | none | none |
+
 [I] The active line selects the current item. The parent determines the
-set of items. [U] Creation of an item through an active line when allowed,
+found set for Go to Related Record. GetNthRecord numbers lines from the
+parent and items from the active line. [Count and List](calc-values.md#portal-rows-on-an-intermediate-relationship-hop)
+of item keys use only the active line's items.
+
+[U] Why Lookup on the line key used its fallback, other aggregate functions
+on the item, numbering multiple unsaved lines, an unselected first draft,
+creation of an item through an active line when allowed,
 several items per line, a saved line without an item,
 pending key edits, longer paths, sorted or filtered portals, hosted files,
 unstored calculations on the parent, other navigation options, committed

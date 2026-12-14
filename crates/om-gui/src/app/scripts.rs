@@ -2705,17 +2705,6 @@ impl OpenMakerApp {
             .zip(state.record)
             .filter(|_| !state.uncommitted.is_empty())
             .map(|(layout, record)| (layout, record, state.uncommitted.clone()));
-        // A record a step created through a relationship (Set Field into a
-        // creation row, an Insert there) shows as a begun row.
-        if let Some((_, _, open)) = &mut self.w.uncommitted {
-            for draft in open
-                .related
-                .iter_mut()
-                .filter(|d| d.record.is_none() && d.begun.is_none() && !d.deleted)
-            {
-                draft.begun = Some(self.w.document.adopt_begun());
-            }
-        }
         // The user's edits of related records the record still keeps stay;
         // a commit or a revert ended the others, or a script replaced them.
         // A record begun in a creation row stays while the record keeps it,
@@ -2748,6 +2737,39 @@ impl OpenMakerApp {
                     }),
             }
         });
+        // A record a step created through a relationship (Set Field into a
+        // creation row, an Insert there) shows as a begun row.
+        if let Some((layout, parent, open)) = &mut self.w.uncommitted {
+            for draft in open
+                .related
+                .iter_mut()
+                .filter(|d| d.record.is_none() && d.begun.is_none() && !d.deleted)
+            {
+                let id = self.w.document.adopt_begun();
+                draft.begun = Some(id);
+                // The first redraw reconciles typed cells with their editor
+                // buffers. An Insert left in the field needs a buffer too,
+                // or the redraw discards it before the user's save.
+                let occurrence = draft.occurrence;
+                for &cell in &draft.typed {
+                    let field = crate::document::RelatedField {
+                        layout: u64::from(*layout),
+                        parent: *parent,
+                        table: draft.table,
+                        row: RelatedRow::New { occurrence, id },
+                        field: cell,
+                    };
+                    let value = draft
+                        .cells
+                        .get(&cell)
+                        .and_then(Option::as_deref)
+                        .unwrap_or_default();
+                    self.w
+                        .document
+                        .put_related_edit(field, occurrence, None, "", value);
+                }
+            }
+        }
         if let Some(focus) = &state.focus {
             if state.field_focus || self.w.document.active.as_ref() != Some(focus) {
                 self.w.document.focus = Some(focus.clone());

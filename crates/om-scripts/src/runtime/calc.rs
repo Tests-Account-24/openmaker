@@ -209,6 +209,15 @@ impl CalcHost for ScriptCalc<'_> {
         self.host.relationship_origin(context, related)
     }
 
+    fn last_uses_active_row(
+        &self,
+        context: &om_calc::eval::Context,
+        related: u64,
+        field: u64,
+    ) -> bool {
+        self.host.last_uses_active_row(context, related, field)
+    }
+
     fn related_records(
         &self,
         occurrence: u64,
@@ -235,6 +244,26 @@ impl CalcHost for ScriptCalc<'_> {
         )
     }
 
+    fn append_list_drafts(
+        &self,
+        occurrence: u64,
+        record: u64,
+        field: FieldId,
+        records: &mut Vec<u64>,
+    ) {
+        self.host
+            .append_list_drafts(occurrence, record, field, records);
+    }
+
+    fn saved_aggregate_value(
+        &self,
+        context: &om_calc::eval::Context,
+        field: FieldId,
+        record: u64,
+    ) -> Option<Result<Value, CalcError>> {
+        self.host.saved_aggregate_value(context, field, record)
+    }
+
     fn related_record(
         &self,
         occurrence: u64,
@@ -243,6 +272,10 @@ impl CalcHost for ScriptCalc<'_> {
         index: usize,
     ) -> Result<Option<u64>, CalcError> {
         self.host.related_record(occurrence, record, related, index)
+    }
+
+    fn pending_reference(&self, occurrence: u64, record: u64, field: FieldId) -> Option<u64> {
+        self.host.pending_reference(occurrence, record, field)
     }
 
     fn referenced_record(

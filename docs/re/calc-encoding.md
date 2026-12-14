@@ -308,6 +308,22 @@ context `03 d0 00 02`, fields 2 = Last Name and 1 = First Name, is
 The ASCII and single-character spellings of `<=`, `<>`, `>=` are distinct
 opcodes and are preserved [O]. (`DBCalcScan::PunctLookup` `0xe28540`.)
 
+#### Long concatenations
+
+[O] In a local file an enabled Set Field had 500 consecutive `50` bytes
+followed by 501 expressions. Decoding each expression in turn consumed the
+stream exactly. On macOS, FileMaker Pro 26.1.1 ran four separate Set Field
+steps into global Text with 149, 150, 151 and 500 consecutive concatenations
+and single-digit text operands cycling from 0 to 9. Reading the global gave
+150, 151, 152 and 501 characters in order. The saved steps contained those
+operator runs ([#1540](https://github.com/OpenMaker-Dev/openmaker/issues/1540)).
+
+[I] Consecutive prefix `&` operators form a left-associated chain. Each
+join combines the result so far with the next operand.
+
+[U] FileMaker's upper limit, styled text, side effects during a long chain,
+and the result of the original script were not measured.
+
 ## 4. The formatted stream
 
 ### 4.1 Tokens

@@ -422,6 +422,29 @@ fn stored_formulas_evaluate_from_their_polish_stream() {
     };
     let result = eval::evaluate_formula(&formula, &mut h, &context);
     assert_eq!(eval::display(&result.value, &h), "11first");
+
+    // Long stored joins (calc-encoding.md 3.2) exceed the source parser's depth.
+    use om_formula::{polish, Expr, Text};
+    let mut bytes = vec![0x50; 500];
+    let mut expected = String::new();
+    for i in 0..=500 {
+        let digit = (i % 10).to_string();
+        expected.push_str(&digit);
+        bytes.extend(polish::encode(&Expr::Text(Text::plain(digit))));
+    }
+    let expr = polish::decode(&bytes).unwrap();
+    assert_eq!(polish::encode(&expr), bytes);
+    let result = eval::evaluate(&expr, &mut h, &context);
+    assert_eq!(eval::display(&result.value, &h), expected);
+    let limits = polish::Limits {
+        nodes: 1000,
+        ..Default::default()
+    };
+    assert_eq!(
+        polish::decode_with(&bytes, limits).unwrap_err().kind,
+        om_formula::DecodeErrorKind::Malformed("too many nodes")
+    );
+    assert!(polish::decode(&bytes[..bytes.len() - 1]).is_err());
 }
 
 #[test]

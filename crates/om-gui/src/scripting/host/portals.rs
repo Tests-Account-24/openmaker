@@ -64,6 +64,31 @@ use super::writes::cell_of;
 use super::{data_error, note_failure, Act, WorkerHost, BEGUN_RECORD};
 use crate::scripting::PortalIdentity as Row;
 
+/// Match a pending related row against the same key as the saved rows.
+struct AggregateKey {
+    table: u64,
+    field: u64,
+    value: om_data::calc::Text,
+}
+
+impl AggregateKey {
+    fn matches(&self, draft: &RelatedDraft) -> bool {
+        if draft.table != self.table {
+            return false;
+        }
+        // For a saved match the provider already checked the key.
+        if draft.record.is_some() {
+            return !draft.cells.contains_key(&self.field);
+        }
+        // Set Field copies the key. An editor may defer it to match_begun_records.
+        if draft.matched || draft.cells.contains_key(&self.field) {
+            return draft.cells.get(&self.field).and_then(|v| v.as_deref())
+                == Some(self.value.as_str());
+        }
+        draft.begun.is_some()
+    }
+}
+
 /// A portal on the window's layout.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Portal {
@@ -205,6 +230,61 @@ impl WorkerHost<'_> {
             at = parent.parent;
         }
         None
+    }
+
+    /// Resolve the selected creation row and its Number editor together
+    /// (Insert Calculated Result, script-runtime.md 13.24).
+    pub(super) fn creation_editor(&mut self, field: FieldRef) -> Option<u64> {
+        let file = &self.s.file;
+        let state = &file.window.state;
+        let layout = state.layout?;
+        let row = state.portal?;
+        if row.occurrence != field.occurrence
+            || row.row == 0
+            || row.identity != Some(Row::Creation)
+            || row.field.is_some()
+            || state.focus.is_some()
+            || field.repetition > 1
+        {
+            return None;
+        }
+        let key = self.aggregate_key(
+            file.occurrence?,
+            u64::try_from(state.record?).ok()?,
+            field.occurrence,
+            field.field,
+            false,
+        )?;
+        let access = self.schema()?.authenticated_account.set_access.as_ref()?;
+        if !access.can_create_in_table(key.table)
+            || !access.modifies_field_id(key.table, key.field)
+            || !access.modifies_field_id(key.table, field.field)
+        {
+            return None;
+        }
+        let portal = self.portal_by_id(row.object)?;
+        if portal.occurrence != field.occurrence
+            || portal.ordered
+            || portal.own_order
+            || self.row_of(&portal, row.row).ok()?? != Row::Creation
+        {
+            return None;
+        }
+        let fields = self.portal_fields(row.object);
+        let render = self.render(layout)?;
+        let mut matching = fields.into_iter().filter(|&id| {
+            render
+                .layout
+                .objects
+                .get(id)
+                .and_then(|o| o.field_spec())
+                .is_some_and(|spec| {
+                    om_layout::occurrence_id(spec.table_key) == Some(field.occurrence)
+                        && spec.field_id() == Some(field.field)
+                })
+        });
+        let object = matching.next()?;
+        matching.next().is_none().then_some(object)
     }
 
     /// The field objects inside `portal`, top to bottom and left to right:
@@ -1663,6 +1743,192 @@ impl WorkerHost<'_> {
             values: preview.values,
             over: cells.clone(),
             context: None,
+        })
+    }
+
+    /// First new match for a Number aggregate when there are no saved
+    /// matches (script-runtime.md 13.24). A later creation row can be
+    /// active without contributing to Count or Sum.
+    pub(super) fn first_aggregate_draft(
+        &self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+    ) -> Option<u64> {
+        let (index, draft) = self.aggregate_draft(occurrence, record, related, field, None)?;
+        self.visible_draft_row(occurrence, record, field, index, draft)
+    }
+
+    /// List sees later unsaved matches too. Resolve the parent key once,
+    /// then append matching creation rows in draft order.
+    pub(super) fn list_drafts(
+        &self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+        records: &mut Vec<u64>,
+    ) {
+        let mut drafts = self
+            .s
+            .file
+            .window
+            .state
+            .uncommitted
+            .related
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| {
+                d.occurrence == related
+                    && d.record.is_none()
+                    && !d.deleted
+                    && d.cells.contains_key(&field)
+            })
+            .peekable();
+        if drafts.peek().is_none() {
+            return;
+        }
+        let Some(key) = self.aggregate_key(occurrence, record, related, field, true) else {
+            return;
+        };
+        // With no saved matches, a Number aggregate can already have
+        // supplied the first draft as its only row.
+        let first = records.first().copied();
+        for (index, draft) in drafts {
+            if !key.matches(draft) {
+                continue;
+            }
+            if let Some(row) = self.visible_draft_row(occurrence, record, field, index, draft) {
+                if Some(row) != first {
+                    records.push(row);
+                }
+            }
+        }
+    }
+
+    fn visible_draft_row(
+        &self,
+        occurrence: u64,
+        record: u64,
+        field: u64,
+        index: usize,
+        draft: &RelatedDraft,
+    ) -> Option<u64> {
+        use om_data::runtime::TriggerEvent;
+        let related = draft.occurrence;
+        let value = draft.cells.get(&field)?;
+        let row = BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)?;
+        if draft.typed.contains(&field) && draft.saved.get(&field) != Some(value) {
+            // OnObjectSave reads the new value before its stage completes.
+            let saving = (self.s.file.window.id(), TriggerEvent::ObjectSave.id());
+            if !self.s.firing.values().any(|f| *f == saving)
+                || self.calculation_row(occurrence, record) != Some((related, Some(row)))
+            {
+                return None;
+            }
+        }
+        Some(row)
+    }
+
+    /// The first new match or the pending edit of a particular saved
+    /// match. Both use the same local Number and relationship checks.
+    pub(super) fn aggregate_draft(
+        &self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+        child: Option<u64>,
+    ) -> Option<(usize, &RelatedDraft)> {
+        let state = &self.s.file.window.state;
+        let (index, draft) = state
+            .uncommitted
+            .related
+            .iter()
+            .enumerate()
+            .find(|(_, d)| d.occurrence == related && d.record == child && !d.deleted)?;
+        draft.cells.get(&field)?;
+        let key = self.aggregate_key(occurrence, record, related, field, false)?;
+        key.matches(draft).then_some((index, draft))
+    }
+
+    /// A saved local parent joined by a single stored Text key.
+    /// Only List also takes a Text result (script-runtime.md 13.24).
+    fn aggregate_key(
+        &self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+        list: bool,
+    ) -> Option<AggregateKey> {
+        use om_data::calc::ValueType;
+        use om_data::runtime::Mode;
+
+        let file = &self.s.file;
+        let state = &file.window.state;
+        if cfg!(any(target_os = "ios", target_os = "android"))
+            || file.context.local.is_none()
+            || file.transaction.is_some()
+            || state.mode != Mode::Browse
+            || state.uncommitted.new
+            || file.occurrence != Some(occurrence)
+            || u64::try_from(state.record?).ok()? != record
+        {
+            return None;
+        }
+        let schema = self.schema()?;
+        let parent = schema.table_of(occurrence)?.id;
+        let child = schema.table_of(related)?.id;
+        let result = schema.field(related, field)?;
+        if parent == child
+            || schema.table_file(parent).unwrap_or(0) != 0
+            || schema.table_file(child).unwrap_or(0) != 0
+            || self.limits_viewing(child)
+            || result.class != FieldClass::Data
+            || !(result.value_type == ValueType::Number
+                || list && result.value_type == ValueType::Text)
+            || result.global
+            || result.repetitions != 1
+            || result.auto_enter.is_some()
+        {
+            return None;
+        }
+        let path = schema.path(occurrence, related)?;
+        let [hop] = path.as_slice() else { return None };
+        let [join] = hop.predicates.as_slice() else {
+            return None;
+        };
+        if hop.sorted() || join.op != JoinOp::Equal || !creates_through(schema, hop) {
+            return None;
+        }
+        let source = schema.field(occurrence, join.left)?;
+        let target = schema.field(related, join.right)?;
+        if [source, target].iter().any(|key| {
+            key.class != FieldClass::Data
+                || key.global
+                || key.repetitions != 1
+                || key.value_type != ValueType::Text
+        }) || target.auto_enter.is_some()
+            || state.drafts.contains_key(&source.name)
+            || state.uncommitted.cells.contains_key(&source.id)
+        {
+            return None;
+        }
+        let Value::Text(key) = self
+            .file(|f| f.field_value(occurrence, record, source.id, 1))?
+            .ok()?
+        else {
+            return None;
+        };
+        if key.as_str().is_empty() || key.as_str().contains(VALUE_SEPARATORS) {
+            return None;
+        }
+        Some(AggregateKey {
+            table: child,
+            field: target.id,
+            value: key,
         })
     }
 

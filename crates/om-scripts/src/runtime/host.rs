@@ -1111,6 +1111,17 @@ pub trait Fields {
     fn insert(&mut self, _target: InsertTarget, _value: Value) -> HostResult {
         Err(HostError::Unsupported)
     }
+    /// Insert Calculated Result (77) with a named field and Select on.
+    /// A desktop portal can enter its creation row for this step.
+    fn insert_calculated(&mut self, field: FieldRef, value: Value) -> HostResult {
+        self.insert(
+            InsertTarget {
+                field: Some(field),
+                select_all: true,
+            },
+            value,
+        )
+    }
     /// Insert from Index (11) and Insert from Last Visited (12).
     fn insert_from(&mut self, _target: InsertTarget, _last_visited: bool) -> HostResult {
         Err(HostError::Unsupported)
