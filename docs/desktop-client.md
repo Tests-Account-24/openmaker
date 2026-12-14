@@ -1843,14 +1843,14 @@ also show script assignments and [calculated amounts and defaults](scripting.md#
 
 A value-list control there offers its list as in a saved row, except
 that a list of related values stays empty until the record is saved.
-FileMaker Pro creates the record at once. Its list in this case is
-unmeasured. The blank creation row shows buttons, icons and text
-over no record (`NO_RECORD`). Its fields read empty. Hide conditions
-use the row's context, so a hidden field takes no input. A button
-there runs in that row, which the worker finds by its number
-(`enter_clicked_row` without a record identity). Set Field into the
-creation row creates a related record. Delete Portal Row there deletes
-nothing (script-runtime.md 13.24).
+What FileMaker Pro offers in that list before commit is unmeasured.
+The blank creation row shows buttons, icons and text over no record
+(`NO_RECORD`). Its fields read empty. Once the row has begun, its
+objects can read the pending record. Hide conditions use the row's
+context, so a hidden field takes no input. A [button](scripting.md#desktop-buttons-in-portal-rows)
+runs in its own row in either case. Set Field into the blank creation
+row creates a related record. Delete Portal Row there deletes nothing
+(script-runtime.md 13.24).
 
 A portal saved with FileMaker Pro 26.1's "Place row for new record at top"
 (portal option `0x400`, layout-model.md 5.3.2) draws the creation row,
