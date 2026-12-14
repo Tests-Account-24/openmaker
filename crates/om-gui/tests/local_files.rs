@@ -3044,14 +3044,17 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
 
     // OnObjectSave already sees the price times the default quantity.
     // Sum and Min first read here include the new line.
-    common::open_menu(&mut app, "Scripts");
-    common::click(&mut app, "Enter new price");
-    common::wait_until(&mut app, "the new price editor", |app| {
-        !app.state().script_running()
-            && app
-                .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
-                .any(|n| n.is_focused())
-    });
+    let enter_new_price = |app: &mut App| {
+        common::open_menu(app, "Scripts");
+        common::click(app, "Enter new price");
+        common::wait_until(app, "the new price editor", |app| {
+            !app.state().script_running()
+                && app
+                    .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+                    .any(|n| n.is_focused())
+        });
+    };
+    enter_new_price(&mut app);
     let default_units = |app: &Harness<'_, OpenMakerApp>| {
         app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
             .filter(|n| n.accesskit_node().value().as_deref() == Some("1"))
@@ -3119,6 +3122,31 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             .unwrap()
             .as_deref(),
         Some("original")
+    );
+
+    // A background click prepares the line before OnObjectSave.
+    // Its totals and lists must include the same row as on Tab.
+    enter_new_price(&mut app);
+    type_value(&mut app, "8");
+    common::click_portal_background(&mut app);
+    common::wait_for_label(&mut app, "0|3|34|20/6/8|8|8|20/24/8|52|8");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the new line commit", |app| {
+        !app.state().script_running() && !common::unsaved(app)
+    });
+    let rows = om_hbam::HbamFile::open(folder.file())
+        .unwrap()
+        .records(NOTES)
+        .unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(
+        rows.last()
+            .unwrap()
+            .text(EXTENDED)
+            .transpose()
+            .unwrap()
+            .as_deref(),
+        Some("8")
     );
 }
 
