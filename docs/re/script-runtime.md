@@ -2582,8 +2582,9 @@ amounts to 69 and 123.75. The next script read RecordOpenState 2,
 then reverted the edit. All four stored values were restored.
 
 [O] In FileMaker Pro 26.1.1 on macOS, two more local copies had the
-same portal without triggers. The script entered the saved quantity with Select on and made no
-assignment. After typing 3 over 1, a second script read
+same portal without triggers. The script entered the saved quantity
+with Select on and made no assignment. After typing 3 over 1, a second
+script read
 [RecordOpenState](https://github.com/OpenMaker-Dev/openmaker/issues/1559)
 2 during entry and 2 in another column on the same line. On the
 other copy, Tab to the blank second row before starting that script
@@ -2598,6 +2599,16 @@ calculated amount and Last were empty and List gave 33. In the
 next column, direct and Last gave 0 and List gave 33 followed by 0.
 Count stayed 1 and Sum stayed 33. All three closed copies retained
 their 78 business records.
+
+[O] Two further copies repeated the [new line trial](https://github.com/OpenMaker-Dev/openmaker/issues/1606).
+After leaving quantity, Set Field set unit price to 41.25 on the
+new line. The amount and Last changed from 0 to 123.75. List gave
+33 followed by 123.75. Count remained 1 and Sum remained 33.
+Revert on one copy restored the single line and left all 78 business
+records unchanged. Commit Records on the other copy gave Count 2,
+Sum 156.75 and Average 78.375. The closed file kept the original
+78 records and added one linked line with quantity 3, price 41.25
+and amount 123.75.
 
 [O] Two scripts on a local copy in FileMaker Pro 26.1.1 on macOS
 read [Last of the calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1588).

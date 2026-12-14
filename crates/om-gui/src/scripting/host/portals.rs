@@ -1872,8 +1872,8 @@ impl WorkerHost<'_> {
         self.visible_draft_row(occurrence, record, field, index, draft)
     }
 
-    /// List sees later unsaved matches too. Resolve the parent key once,
-    /// then append matching creation rows in draft order.
+    /// List sees later unsaved matches too. Append matching creation
+    /// rows in draft order.
     pub(super) fn list_drafts(
         &self,
         occurrence: u64,
@@ -1882,21 +1882,33 @@ impl WorkerHost<'_> {
         field: u64,
         records: &mut Vec<u64>,
     ) {
-        let mut drafts = self
-            .s
-            .file
-            .window
-            .state
+        let file = &self.s.file;
+        let state = &file.window.state;
+        let drafts = state
             .uncommitted
             .related
             .iter()
             .enumerate()
-            .filter(|(_, d)| {
-                d.occurrence == related
-                    && d.record.is_none()
-                    && !d.deleted
-                    && d.cells.contains_key(&field)
-            })
+            .filter(|(_, d)| d.occurrence == related && d.record.is_none() && !d.deleted);
+        // A calculated cell is absent from the typed cells. List reads it
+        // after field save even though Count and Sum omit the new row.
+        if self
+            .schema()
+            .and_then(|s| s.field(related, field))
+            .is_some_and(|f| f.class == FieldClass::Calculation)
+        {
+            if file.occurrence == Some(occurrence)
+                && state.record.and_then(|id| u64::try_from(id).ok()) == Some(record)
+            {
+                records.extend(drafts.filter_map(|(index, draft)| {
+                    self.new_line_calculation(draft, field)?;
+                    BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)
+                }));
+            }
+            return;
+        }
+        let mut drafts = drafts
+            .filter(|(_, d)| d.cells.contains_key(&field))
             .peekable();
         if drafts.peek().is_none() {
             return;
@@ -2275,6 +2287,29 @@ impl WorkerHost<'_> {
             .map(|text| (index, text))
     }
 
+    /// A new line has no stored result to fall back to during entry.
+    /// Once an input has been saved on field exit, preview the line
+    /// without reserving a record or interfering with commit preparation.
+    pub(super) fn new_line_calculation(&self, draft: &RelatedDraft, field: u64) -> Option<String> {
+        if draft.record.is_some()
+            || draft.begun.is_none()
+            || draft.deleted
+            || draft.prepared.is_some()
+            || draft.first_related_key.is_some()
+            || draft.saved.is_empty()
+        {
+            return None;
+        }
+        let file = &self.s.file;
+        self.line_result(
+            file.occurrence?,
+            u64::try_from(file.window.state.record?).ok()?,
+            draft,
+            field,
+            None,
+        )
+    }
+
     fn line_result(
         &self,
         parent: u64,
@@ -2288,7 +2323,6 @@ impl WorkerHost<'_> {
 
         let state = &self.s.file.window.state;
         let related = draft.occurrence;
-        let record = draft.record?;
         let schema = self.schema()?;
         let result = schema.field(related, field)?;
         if result.class != FieldClass::Calculation
@@ -2310,12 +2344,14 @@ impl WorkerHost<'_> {
         }
         let saving = (self.s.file.window.id(), TriggerEvent::ObjectSave.id());
         let saving_row = ui.is_none()
+            && draft.record.is_some()
             && self.s.firing.values().any(|f| *f == saving)
-            && self.calculation_row(parent, current) == Some((related, Some(record)));
+            && self.calculation_row(parent, current) == Some((related, draft.record));
         let mut cells = draft.cells.clone();
         let mut typed = draft.typed.clone();
         let mut changed = false;
         let mut visible = false;
+        let mut saved_input = false;
         for reference in formula.polish.field_references() {
             let input = schema.field(origin, reference.field.id()?)?;
             if reference.occurrence.id()? != origin
@@ -2332,6 +2368,7 @@ impl WorkerHost<'_> {
                 continue;
             }
             changed = true;
+            saved_input |= draft.typed.contains(&input.id) && draft.saved.contains_key(&input.id);
             // Hide only the entry in progress. Other inputs may already
             // have been saved on field exit or assigned by Set Field.
             if !saving_row && draft.typed.contains(&input.id) {
@@ -2349,11 +2386,11 @@ impl WorkerHost<'_> {
             }
             visible = true;
         }
-        if !changed {
+        if !changed || (draft.record.is_none() && !saved_input) {
             return None;
         }
         if !visible {
-            let stored = self.stored_values(draft.table, record)?;
+            let stored = self.stored_values(draft.table, draft.record?)?;
             let text = stored
                 .get(field, 1)
                 .map(|value| self.text(value))
@@ -2363,7 +2400,7 @@ impl WorkerHost<'_> {
         let write = om_data::ScriptWrite {
             layout: ui.map(|p| p.layout).or(state.layout)?,
             table: Some(draft.table),
-            record: Some(i64::try_from(record).ok()?),
+            record: draft.record.map(i64::try_from).transpose().ok()?,
             cells,
             typed,
             privilege_set: self.privilege_set_name(),
