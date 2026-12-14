@@ -2139,19 +2139,22 @@ impl OpenMakerApp {
         let baselines = &mut self.w.document.scripted;
         baselines.clear();
         baselines.extend(scripted);
-        for draft in &open.related {
-            if draft.can_preview_line() {
-                if let Some(record) = draft.record {
-                    if !draft.assigned_inputs.is_empty() {
-                        baselines.push((draft.table, record, draft.assigned_inputs.clone()));
-                    }
-                    for (&field, text) in &draft.line_display {
-                        self.w
-                            .document
-                            .line_display
-                            .insert((draft.occurrence, record, field), text.clone());
-                    }
+        for draft in open.related.iter().filter(|d| d.can_preview_line()) {
+            let record = if let Some(record) = draft.record {
+                if !draft.assigned_inputs.is_empty() {
+                    baselines.push((draft.table, record, draft.assigned_inputs.clone()));
                 }
+                record
+            } else if let Some(id) = draft.begun {
+                crate::calc::begun_record(id)
+            } else {
+                continue;
+            };
+            for (&field, text) in &draft.line_display {
+                self.w
+                    .document
+                    .line_display
+                    .insert((draft.occurrence, record, field), text.clone());
             }
         }
         let mut begun: std::collections::BTreeMap<u64, Vec<_>> = Default::default();

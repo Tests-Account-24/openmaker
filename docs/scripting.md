@@ -1591,7 +1591,9 @@ the quantity trial.
 If Set Field assigns price 41.25 while quantity 3 is still entered,
 the amount already reads 123.75 before the trigger runs. Further
 typing keeps that amount until OnObjectSave starts. With a saved
-line, Count and Sum omit the line begun by typing until commit.
+line, OpenMaker omits the line begun by typing from numeric totals
+until commit. [When the first read is on Tab](https://github.com/OpenMaker-Dev/openmaker/issues/1637),
+FileMaker included the zero amount in Count, Average and Min.
 
 When [Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1621)
 by assigning price 41.25, a script can read the default quantity 1
@@ -1606,10 +1608,18 @@ This applies to script reads in local desktop Browse mode on a saved
 parent. The active portal must allow creation through the same simple
 Text match as above. The first assignment must meet the saved-line
 Number editor checks. The quantity uses the nonreplacing Number
-default described above. The calculation preview neither writes the
-default nor redraws the new row. Other qualifying inputs are inferred.
+default described above. Other qualifying inputs are inferred.
 Several new lines, other defaults and totals without saved lines
 remain unverified.
+
+The [new portal line](https://github.com/OpenMaker-Dev/openmaker/issues/1631)
+shows the default quantity and the calculated amounts. With price
+41.25 set first, the editor starts at 1. The amount stays at 41.25
+while typing 3 and changes to 123.75 on Tab. With no assignment,
+cost and amount stay blank until Tab, then show 0.00. Revert clears
+the line. Displaying these values neither writes them to the draft
+nor takes a first aggregate reading. The same timing for other
+qualifying Numbers and leaving by click is inferred.
 
 On a new line, [Set Field or Set Field By Name](https://github.com/OpenMaker-Dev/openmaker/issues/1618)
 can replace a typed input. Under the same relationship and Number
@@ -1632,8 +1642,8 @@ moving from another column, the insert waits for that column's
 exit triggers and checks the row again before writing. These
 restrictions and the handling of exit triggers are inferred.
 
-This preview is for script reads. It does not redraw the portal.
 The relationship, access and formula limits for saved lines apply.
+Rows already prepared for commit use their existing preview.
 Typing after a refusal can bring back the earlier amount. That case,
 totals without saved lines and other edit sequences are unverified. A
 [nonempty global with a calculated default](https://github.com/OpenMaker-Dev/openmaker/issues/1613)

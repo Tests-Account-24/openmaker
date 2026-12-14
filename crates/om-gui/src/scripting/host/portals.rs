@@ -73,6 +73,13 @@ enum DraftUse {
     Editor,
 }
 
+enum LineRead<'a> {
+    Script,
+    /// A script update uses the worker's parent. A field exit in the
+    /// window supplies the parent the user is editing instead.
+    Display(Option<&'a LineParent>),
+}
+
 /// Match a pending related row against the same key as the saved rows.
 struct AggregateKey {
     table: u64,
@@ -2289,6 +2296,7 @@ impl WorkerHost<'_> {
         else {
             return false;
         };
+        let defaults = drafts.iter().any(|d| d.initial_number.is_some());
         let mut fields = BTreeMap::<u64, BTreeSet<u64>>::new();
         for object in &render.layout.objects.objects {
             let Some(spec) = object.field_spec() else {
@@ -2299,10 +2307,10 @@ impl WorkerHost<'_> {
             else {
                 continue;
             };
-            if schema
-                .field(related, field)
-                .is_some_and(|f| f.class == FieldClass::Calculation && f.stored)
-                && crate::document::portals::enclosing(&render.layout, object.id).is_some()
+            if schema.field(related, field).is_some_and(|f| {
+                (f.class == FieldClass::Calculation && f.stored)
+                    || (defaults && om_data::rules::named_number_default(f))
+            }) && crate::document::portals::enclosing(&render.layout, object.id).is_some()
             {
                 fields.entry(related).or_default().insert(field);
             }
@@ -2313,7 +2321,9 @@ impl WorkerHost<'_> {
                 continue;
             };
             for &field in shown {
-                if let Some(text) = self.line_result(parent, record, draft, field, ui) {
+                if let Some(text) =
+                    self.line_result(parent, record, draft, field, LineRead::Display(ui))
+                {
                     draft.line_display.insert(field, text);
                 }
             }
@@ -2381,7 +2391,7 @@ impl WorkerHost<'_> {
             .iter()
             .enumerate()
             .find(|(_, d)| d.occurrence == related && d.record == Some(record) && !d.deleted)?;
-        self.line_result(parent, current, draft, field, None)
+        self.line_result(parent, current, draft, field, LineRead::Script)
             .map(|text| (index, text))
     }
 
@@ -2389,12 +2399,7 @@ impl WorkerHost<'_> {
     /// Preview it for script reads without reserving a record or
     /// interfering with commit preparation.
     pub(super) fn new_line_value(&self, draft: &RelatedDraft, field: u64) -> Option<String> {
-        if draft.record.is_some()
-            || draft.deleted
-            || draft.prepared.is_some()
-            || draft.first_related_key.is_some()
-            || (draft.initial_number.is_none() && (draft.begun.is_none() || draft.typed.is_empty()))
-        {
+        if draft.record.is_some() || !draft.can_preview_line() {
             return None;
         }
         let file = &self.s.file;
@@ -2403,7 +2408,7 @@ impl WorkerHost<'_> {
         let schema = self.schema()?;
         let result = schema.field(draft.occurrence, field)?;
         if result.class == FieldClass::Calculation {
-            return self.line_result(parent, record, draft, field, None);
+            return self.line_result(parent, record, draft, field, LineRead::Script);
         }
         let access = schema.authenticated_account.set_access.as_ref()?;
         if !om_data::rules::named_number_default(result)
@@ -2442,7 +2447,7 @@ impl WorkerHost<'_> {
         current: u64,
         draft: &RelatedDraft,
         field: u64,
-        ui: Option<&LineParent>,
+        read: LineRead<'_>,
     ) -> Option<String> {
         use om_data::calc::ValueType;
         use om_data::runtime::TriggerEvent;
@@ -2450,10 +2455,19 @@ impl WorkerHost<'_> {
         let related = draft.occurrence;
         let schema = self.schema()?;
         let result = schema.field(related, field)?;
-        if result.class != FieldClass::Calculation
-            || !result.stored
-            || result.value_type != ValueType::Number
-            || result.repetitions != 1
+        let ui = match read {
+            LineRead::Script => None,
+            LineRead::Display(parent) => parent,
+        };
+        let defaults = matches!(read, LineRead::Display(_)) && draft.initial_number.is_some();
+        let calculated = result.class == FieldClass::Calculation
+            && result.stored
+            && result.value_type == ValueType::Number
+            && result.repetitions == 1;
+        if !calculated
+            && !(defaults
+                && !draft.cells.contains_key(&field)
+                && om_data::rules::named_number_default(result))
         {
             return None;
         }
@@ -2461,6 +2475,22 @@ impl WorkerHost<'_> {
         let access = schema.authenticated_account.set_access.as_ref()?;
         if !key.matches(draft) || access.hides_field_id(draft.table, field) {
             return None;
+        }
+        if defaults
+            && draft
+                .initial_number
+                .is_some_and(|id| access.hides_field_id(draft.table, id))
+        {
+            return None;
+        }
+        if !calculated {
+            return self.pending_line_value(
+                draft,
+                field,
+                draft.cells.clone(),
+                draft.typed.clone(),
+                ui,
+            );
         }
         let formula = result.formula.as_ref()?;
         let origin = formula.occurrence()?;
@@ -2497,6 +2527,12 @@ impl WorkerHost<'_> {
                 || access.hides_field_id(draft.table, input.id)
             {
                 return None;
+            }
+            // The initial quantity also feeds amounts whose other input
+            // is empty, such as cost when only price was set (13.24).
+            if defaults && om_data::rules::named_number_default(input) {
+                changed = true;
+                visible = true;
             }
             if !draft.cells.contains_key(&input.id) {
                 continue;
