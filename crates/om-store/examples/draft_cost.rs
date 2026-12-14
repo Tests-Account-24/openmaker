@@ -23,7 +23,12 @@
 //!   in pages of 512 and put whole with its eighth cell changed, a batch per
 //!   page; the draft's pages and the process's memory; the net edits'
 //!   walk against one entry's bounds (refused) and unbounded;
-//!   `OM_DRAFT_OP73=cell` puts the changed cell alone.
+//!   `OM_DRAFT_OP73=cell` puts the changed cell alone;
+//!   `OM_DRAFT_OP73=savepoint` puts each record's changed cell in a batch of
+//!   its own, from a mark dropped after it (a savepoint per record).
+//! - **Scattered changes** (`OM_DRAFT_SCATTERED=1000,2050`): for each k, k
+//!   one-cell batches spread over the table, the cost of a batch, the pages
+//!   held, and the net edits' walk.
 //!
 //! `cargo run --release -p om-store --example draft_cost -- <file.fmp12>
 //! <store folder>`; the folder must not exist, and is left for the caller
@@ -431,6 +436,84 @@ fn main() {
             all.edits.len(),
             all.bytes,
             ms(walked)
+        );
+    }
+    // k scattered one-cell changes, each a batch of its own: the net
+    // edits' walk against what changed (review of #1612, P1-1), and the
+    // cost of a batch of one edit.
+    if let Ok(list) = std::env::var("OM_DRAFT_SCATTERED") {
+        for k in list.split(',').filter_map(|k| k.trim().parse::<u64>().ok()) {
+            let view = store.view().expect("view");
+            let mut draft = Draft::of(&view, id).expect("draft");
+            let stride = (records as u64 / k).max(1);
+            let start = Instant::now();
+            for i in 0..k {
+                let mut path = record_path(1 + (i * stride) % records as u64);
+                path.push(uint_segment(8));
+                draft
+                    .apply(&[Edit::leaf(path, vec![b'!'; 64])])
+                    .expect("apply");
+            }
+            let applied = start.elapsed();
+            let start = Instant::now();
+            let net = draft
+                .edits(&Bounds {
+                    edits: usize::MAX,
+                    bytes: usize::MAX,
+                    pages: None,
+                })
+                .expect("net edits");
+            let walked = start.elapsed();
+            println!(
+                "{k} scattered one-cell batches: {:.1} us a batch, {} draft pages held; net \
+                 edits {:.1} ms ({} edits, {} items walked); memory {:?} MB",
+                applied.as_secs_f64() * 1e6 / k as f64,
+                draft.pages(),
+                ms(walked),
+                net.edits.len(),
+                net.walked,
+                memory()
+            );
+        }
+    }
+
+    // op73's shape with a savepoint per record: a mark, the record's batch
+    // of one cell, the mark dropped (review of #1612, P1-2).
+    if op73 == "savepoint" {
+        let view = store.view().expect("view");
+        let mut draft = Draft::of(&view, id).expect("draft");
+        let before = memory();
+        let start = Instant::now();
+        let mut most = 0;
+        for r in 1..=records as u64 {
+            let mark = draft.mark();
+            let mut path = record_path(r);
+            path.push(uint_segment(8));
+            draft
+                .apply(&[Edit::leaf(path, vec![b'!'; 64])])
+                .expect("apply");
+            drop(mark);
+            most = most.max(draft.pages());
+        }
+        let applied = start.elapsed();
+        let after = memory();
+        let start = Instant::now();
+        let net = draft
+            .edits(&Bounds {
+                edits: usize::MAX,
+                bytes: usize::MAX,
+                pages: None,
+            })
+            .expect("net edits");
+        println!(
+            "op73's shape, a savepoint per record, over {records} records: {:.1} s ({:.1} us a \
+             record), {} draft pages held at the end, {most} at most; memory {before:?} -> \
+             {after:?} MB (resident, peak); net edits {:.0} ms ({} edits)",
+            applied.as_secs_f64(),
+            applied.as_secs_f64() * 1e6 / records as f64,
+            draft.pages(),
+            ms(start.elapsed()),
+            net.edits.len()
         );
     }
     println!("memory at the end {:?} MB (resident, peak)", memory());

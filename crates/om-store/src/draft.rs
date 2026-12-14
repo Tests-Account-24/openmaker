@@ -47,7 +47,7 @@ use crate::page::{
 };
 use crate::pagefile::{entry_bound, PageFile};
 use crate::store::View;
-use crate::tree::diff::{self, Outside, PageId};
+use crate::tree::diff::{self, Outside, PageId, Raw};
 use crate::tree::{self, key, Direction, Edit, Node, Tree};
 
 /// A defect planted for a test to find (each claim's test, `tests`).
@@ -735,7 +735,9 @@ impl<B: PageStore + ?Sized + 'static> Draft<B> {
     }
 
     /// The net edits: a merge of V's items (`old`) and D's (`new`) outside
-    /// the subtrees they share, in key order ([`Self::edits`]).
+    /// the subtrees they share, in key order ([`Self::edits`]). Items are
+    /// compared where their pages hold them; a node is read whole only
+    /// where the bytes differ or spill, and a path only for an edit.
     fn walk(
         &self,
         before: &Tree<'_, DraftPages<B>>,
@@ -745,54 +747,63 @@ impl<B: PageStore + ?Sized + 'static> Draft<B> {
         bounds: &Bounds,
         out: &mut Net,
     ) -> Result<(), DraftError> {
+        let pages = &*self.pages;
         // The nodes of V above the current one that D lacks: what is under
         // them went with their delete.
         let mut gone: Vec<Vec<u8>> = Vec::new();
         loop {
-            let old_key = peek_key(&mut old)?;
-            let new_key = peek_key(&mut new)?;
-            let key = match (&old_key, &new_key) {
+            let order = match (peek(&mut old)?, peek(&mut new)?) {
                 (None, None) => return Ok(()),
-                (Some(k), None) | (None, Some(k)) => k.clone(),
-                (Some(a), Some(b)) => a.min(b).clone(),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (Some(a), Some(b)) => a.key().cmp(b.key()),
             };
-            let was = if old_key.as_ref() == Some(&key) {
-                old.next().transpose()?
-            } else {
-                None
+            let was = match order {
+                std::cmp::Ordering::Greater => None,
+                _ => old.next().transpose()?,
             };
-            let is = if new_key.as_ref() == Some(&key) {
-                new.next().transpose()?
-            } else {
-                None
+            let is = match order {
+                std::cmp::Ordering::Less => None,
+                _ => new.next().transpose()?,
             };
             out.walked += usize::from(was.is_some()) + usize::from(is.is_some());
-            while gone.last().is_some_and(|k| !is_under(&key, k)) {
+            let Some(at) = is.as_ref().or(was.as_ref()) else {
+                continue;
+            };
+            let key = at.key();
+            while gone.last().is_some_and(|k| !is_under(key, k)) {
                 gone.pop();
             }
-            match (was, is) {
-                (was, Some((_, path, node))) => {
-                    let differs = was.as_ref().map(|(_, _, n)| n) != Some(&node);
-                    #[cfg(test)]
-                    let differs = differs || self.plant == Some(Plant::PutsUnchanged);
-                    if !differs {
-                        continue;
+            match (&was, &is) {
+                (_, Some(now)) => {
+                    if let Some(then) = &was {
+                        let same = match then.same_inline(now) {
+                            Some(same) => same,
+                            None => diff::node_of(pages, then)? == diff::node_of(pages, now)?,
+                        };
+                        #[cfg(test)]
+                        let same = same && self.plant != Some(Plant::PutsUnchanged);
+                        if same {
+                            continue;
+                        }
                     }
-                    let had_children = was.is_some() && has_under(before, &key)?;
+                    let node = diff::node_of(pages, now)?;
+                    let had_children = was.is_some() && has_under(before, key)?;
+                    let path = diff::path_of(key, now.page())?;
                     emit(out, put(path.clone(), node), bounds)?;
                     if had_children {
                         // The put took V's children: every node of D under
                         // it is put again, shared pages or not, and the
                         // walk goes on past its subtree.
                         self.put_again(after, &path, out, bounds)?;
-                        let end = key::subtree_end(&key);
-                        out.walked += skip_under(&mut old, &key, end.as_deref())?;
-                        out.walked += skip_under(&mut new, &key, end.as_deref())?;
+                        out.walked += skip_under(&mut old, key)?;
+                        out.walked += skip_under(&mut new, key)?;
                     }
                 }
                 (Some(_), None) if !gone.is_empty() => {}
-                (Some((_, path, _)), None) => {
-                    gone.push(key);
+                (Some(then), None) => {
+                    let path = diff::path_of(key, then.page())?;
+                    gone.push(key.to_vec());
                     #[cfg(test)]
                     if self.plant == Some(Plant::OmitsDeletes) {
                         continue;
@@ -852,31 +863,25 @@ fn is_under(key: &[u8], above: &[u8]) -> bool {
     key.len() > above.len() && key.starts_with(above)
 }
 
-fn peek_key<S: PageStore + ?Sized>(
-    items: &mut Peekable<Outside<'_, S>>,
-) -> Result<Option<Vec<u8>>, tree::Error> {
-    match items.peek() {
-        None => Ok(None),
-        Some(Ok((key, _, _))) => Ok(Some(key.clone())),
-        Some(Err(_)) => match items.next() {
-            Some(Err(e)) => Err(e),
-            _ => Ok(None),
-        },
+/// The next item of `items`, left in place, or its error taken.
+fn peek<'p, S: PageStore + ?Sized>(
+    items: &'p mut Peekable<Outside<'_, S>>,
+) -> Result<Option<&'p Raw>, tree::Error> {
+    if matches!(items.peek(), Some(Err(_))) {
+        if let Some(Err(e)) = items.next() {
+            return Err(e);
+        }
     }
+    Ok(items.peek().and_then(|item| item.as_ref().ok()))
 }
 
-/// Take the items of `items` under `key` (before `end`), counting them.
+/// Take the items of `items` under `key`, counting them.
 fn skip_under<S: PageStore + ?Sized>(
     items: &mut Peekable<Outside<'_, S>>,
     key: &[u8],
-    end: Option<&[u8]>,
 ) -> Result<usize, tree::Error> {
     let mut n = 0;
-    while let Some(next) = peek_key(items)? {
-        let inside = is_under(&next, key) && end.is_none_or(|end| next.as_slice() < end);
-        if !inside {
-            break;
-        }
+    while peek(items)?.is_some_and(|next| is_under(next.key(), key)) {
         items.next().transpose()?;
         n += 1;
     }

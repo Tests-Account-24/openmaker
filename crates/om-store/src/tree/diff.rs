@@ -73,9 +73,51 @@ pub(crate) fn path_of(key: &[u8], page: PageId) -> Result<Vec<Vec<u8>>> {
         })
 }
 
+/// An item of a leaf, read in place: its page and its place there, and its
+/// whole key when the key spills past the page. Equal items of two
+/// versions are told apart from their bytes, without copying them
+/// ([`Raw::same_inline`]).
+pub(crate) struct Raw {
+    page: Arc<Page>,
+    i: usize,
+    spilled: Option<Vec<u8>>,
+}
+
+impl Raw {
+    /// The item's whole key.
+    pub(crate) fn key(&self) -> &[u8] {
+        match &self.spilled {
+            Some(key) => key,
+            None => self.page.item(self.i).key_part().0,
+        }
+    }
+
+    /// The page that holds it.
+    pub(crate) fn page(&self) -> PageId {
+        (self.page.number(), self.page.hash())
+    }
+
+    /// Whether `self` and `other` are the same node at the same key, from
+    /// the bytes their pages hold: `None` when either spills past its page,
+    /// for the caller to read both whole.
+    pub(crate) fn same_inline(&self, other: &Raw) -> Option<bool> {
+        let (a, b) = (self.page.item(self.i), other.page.item(other.i));
+        if a.refs.len() != 0 || b.refs.len() != 0 {
+            return None;
+        }
+        Some(a.kind == b.kind && a.key_len == b.key_len && a.inline == b.inline)
+    }
+}
+
+/// The node `raw` holds, read from `store`.
+pub(crate) fn node_of<S: PageStore + ?Sized>(store: &S, raw: &Raw) -> Result<Node> {
+    Pages { store }.item_node(&raw.page, raw.i)
+}
+
 /// The items of a version outside the subtrees `shared` names, in key
-/// order, each with its decoded path. Reads the index pages on the way to
-/// them and their leaves (with their overflow pages), nothing else.
+/// order, each read in place ([`Raw`]). Reads the index pages on the way to
+/// them and their leaves (and the overflow pages of keys that spill),
+/// nothing else.
 pub(crate) struct Outside<'a, S: ?Sized> {
     pages: Pages<'a, S>,
     shared: &'a HashSet<PageId>,
@@ -83,13 +125,8 @@ pub(crate) struct Outside<'a, S: ?Sized> {
     stack: Vec<(Arc<Page>, usize)>,
     /// The leaf being read, and its next item.
     leaf: Option<(Arc<Page>, usize)>,
-    /// How many items it gave.
-    pub(crate) given: usize,
     failed: bool,
 }
-
-/// An item: its key, its path and its node.
-pub(crate) type Found = (Vec<u8>, Vec<Vec<u8>>, Node);
 
 pub(crate) fn outside<'a, S: PageStore + ?Sized>(
     store: &'a S,
@@ -102,7 +139,6 @@ pub(crate) fn outside<'a, S: PageStore + ?Sized>(
         shared,
         stack: Vec::new(),
         leaf: None,
-        given: 0,
         failed: false,
     };
     if !shared.contains(&(root.page, root.hash)) {
@@ -116,23 +152,23 @@ pub(crate) fn outside<'a, S: PageStore + ?Sized>(
 }
 
 impl<S: PageStore + ?Sized> Outside<'_, S> {
-    fn item(&self, page: &Page, i: usize) -> Result<Found> {
-        let key = self.pages.item_key(page, i)?;
-        let node = self.pages.item_node(page, i)?;
-        // A key that does not decode would make the empty path: as a delete,
-        // the whole file. It fails as the malformed page it came from.
-        let path = path_of(&key, (page.number(), page.hash()))?;
-        Ok((key, path, node))
+    fn item(&self, page: Arc<Page>, i: usize) -> Result<Raw> {
+        let spilled = if page.item(i).key_part().1 {
+            None
+        } else {
+            Some(self.pages.item_key(&page, i)?)
+        };
+        Ok(Raw { page, i, spilled })
     }
 
-    fn step(&mut self) -> Result<Option<Found>> {
+    fn step(&mut self) -> Result<Option<Raw>> {
         loop {
             if let Some((leaf, i)) = &mut self.leaf {
                 if *i < leaf.count() {
                     let at = *i;
                     *i += 1;
                     let leaf = Arc::clone(leaf);
-                    return self.item(&leaf, at).map(Some);
+                    return self.item(leaf, at).map(Some);
                 }
                 self.leaf = None;
             }
@@ -160,7 +196,7 @@ impl<S: PageStore + ?Sized> Outside<'_, S> {
 }
 
 impl<S: PageStore + ?Sized> Iterator for Outside<'_, S> {
-    type Item = Result<Found>;
+    type Item = Result<Raw>;
 
     /// The next item; after an error, nothing.
     fn next(&mut self) -> Option<Self::Item> {
@@ -168,10 +204,7 @@ impl<S: PageStore + ?Sized> Iterator for Outside<'_, S> {
             return None;
         }
         match self.step() {
-            Ok(Some(found)) => {
-                self.given += 1;
-                Some(Ok(found))
-            }
+            Ok(Some(raw)) => Some(Ok(raw)),
             Ok(None) => None,
             Err(e) => {
                 self.failed = true;
