@@ -1149,19 +1149,34 @@ fn change_size(c: &Change) -> Result<usize, PayloadError> {
     check_edits(&c.edits)?;
     counted("edits", c.edits.len(), MAX_EDITS)?;
     for edit in &c.edits {
-        let (path, value) = match edit {
-            Edit::Put { path, node } => (path, (!matches!(node, Node::List)).then(|| node.value())),
-            Edit::Delete { path } => (path, None),
-        };
-        n = add(n, 2);
-        for segment in path {
-            n = add(n, 2 + segment.len());
-        }
-        if let Some(v) = value {
-            n = add(n, 4 + v.len());
-        }
+        n = add(n, edit_size(edit));
     }
     Ok(n)
+}
+
+/// The bytes a change of no group, operation, notice or lock edit takes
+/// before its edits, its version byte included: what a draft's net edits
+/// add their own sizes to (`crate::draft::Bounds`).
+pub const CHANGE_OVERHEAD: usize = 1 + 8 + 1 + 4 + 12;
+
+/// The bytes one tree edit takes in a change's payload: its tag and its
+/// path (a count, then each segment with a 2-byte length), and for a put
+/// that is not a list its value with a 4-byte length. A payload's size is
+/// [`CHANGE_OVERHEAD`] and these, for a change of edits alone, so a caller
+/// can know what its edits will cost before it builds the entry.
+pub fn edit_size(edit: &Edit) -> usize {
+    let (path, value) = match edit {
+        Edit::Put { path, node } => (path, (!matches!(node, Node::List)).then(|| node.value())),
+        Edit::Delete { path } => (path, None),
+    };
+    let mut n: usize = 2;
+    for segment in path {
+        n = n.saturating_add(2 + segment.len());
+    }
+    if let Some(v) = value {
+        n = n.saturating_add(4 + v.len());
+    }
+    n
 }
 
 fn encode_change(w: &mut Vec<u8>, c: &Change) -> Result<(), PayloadError> {
