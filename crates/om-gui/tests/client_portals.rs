@@ -3839,9 +3839,6 @@ fn a_tab_right_after_entering_a_row_starts_from_that_row() {
 /// Losing either Shift-Tab would put the edit on a different record.
 #[test]
 fn shift_tab_waits_for_the_portal_fields_enter_trigger() {
-    let mut app = portals_with_tab_order("tab-enter", true);
-    common::text_field(&app, "Code").focus();
-    app.run_steps(2);
     let back = egui::Event::Key {
         key: egui::Key::Tab,
         physical_key: None,
@@ -3849,29 +3846,38 @@ fn shift_tab_waits_for_the_portal_fields_enter_trigger() {
         repeat: false,
         modifiers: egui::Modifiers::SHIFT,
     };
-    app.event(back.clone());
-    // Feed the next keys in the very next pass, before the editor has
-    // settled. The worker may already have answered by then.
-    app.run_steps(2);
-    assert!(
-        app.state().script_running(),
-        "the creation row's OnObjectEnter"
-    );
-    app.input_mut()
-        .events
-        .extend([back.clone(), back, egui::Event::Text("X".into())]);
-    common::wait_until(&mut app, "typing in the first row", |app| {
-        let mut rows = app.query_all(
-            By::new()
-                .role(egui::accesskit::Role::TextInput)
-                .label("Notes::Body"),
-        );
-        rows.next()
-            .is_some_and(|row| row.value().as_deref() == Some("firstX"))
-            && rows
-                .next()
-                .is_some_and(|row| row.value().as_deref() == Some("second"))
-    });
+    for together in [false, true] {
+        let mut app = portals_with_tab_order("tab-enter", true);
+        common::text_field(&app, "Code").focus();
+        app.run_steps(2);
+        if together {
+            // All three key presses arrive before any trigger starts.
+            app.input_mut().events.push(back.clone());
+        } else {
+            // Send the remaining keys in the pass right after entry.
+            app.event(back.clone());
+            app.run_steps(2);
+            assert!(
+                app.state().script_running(),
+                "the creation row's OnObjectEnter"
+            );
+        }
+        app.input_mut()
+            .events
+            .extend([back.clone(), back.clone(), egui::Event::Text("X".into())]);
+        common::wait_until(&mut app, "typing in the first row", |app| {
+            let mut rows = app.query_all(
+                By::new()
+                    .role(egui::accesskit::Role::TextInput)
+                    .label("Notes::Body"),
+            );
+            rows.next()
+                .is_some_and(|row| row.value().as_deref() == Some("firstX"))
+                && rows
+                    .next()
+                    .is_some_and(|row| row.value().as_deref() == Some("second"))
+        });
+    }
 }
 
 /// Tab goes through a portal row by row, at the portal's place in the

@@ -1611,8 +1611,10 @@ Inferred, unmeasured in Pro:
   script finishes and the editor has its row back. Three quick moves
   back through a new invoice line reach the description field
   ([#1677](https://github.com/OpenMaker-Dev/openmaker/issues/1677)).
-  OpenMaker uses the same queue for forward Tab and OnObjectModify
-  (inferred). The queue checks the window, record and editor before
+  If several Tabs arrive together while a field has focus and a
+  portal stop has an enter trigger, OpenMaker queues them before
+  the first move. That timing, forward Tab and OnObjectModify are
+  inferred. The queue checks the window, record and editor before
   delivering each key. Keyboard shortcuts bypass it.
 - **Not handled:** a field whose "Go to next object using" has Tab turned
   off; that is unmeasured in Pro too.

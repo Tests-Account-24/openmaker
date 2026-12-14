@@ -121,6 +121,8 @@ pub(crate) struct DocumentState {
     /// painted, as `first_candidates` (place, paint order, target): the
     /// stops Tab and Shift-Tab move through (#848).
     tab_stops: Vec<TabStop>,
+    /// Tab can start an enter trigger in a portal this frame.
+    pub(crate) portal_tab_trigger: bool,
     /// `tab_stops` as the last frame painted them.
     painted_stops: Vec<TabStop>,
     /// A Tab or Shift-Tab taken in the last frame (`resolve_tab`): its
@@ -1224,6 +1226,13 @@ impl DocumentState {
         // the keyboard is one; a Tab enters a row only once it is fresh
         // (`tab_goal`).
         if enters {
+            if row.is_some() && !self.portal_tab_trigger {
+                self.portal_tab_trigger = object.triggers.iter().any(|trigger| {
+                    trigger.event == om_data::runtime::TriggerEvent::ObjectEnter.id()
+                        && trigger.script.is_some()
+                        && trigger.modes & 1 != 0
+                });
+            }
             let order = self.tab_stops.len();
             self.tab_stops.push(TabStop {
                 place: object.tab_order,
@@ -1817,6 +1826,7 @@ impl DocumentState {
         self.seen_object = None;
         self.seen_related = None;
         self.painted_stops = std::mem::take(&mut self.tab_stops);
+        self.portal_tab_trigger = false;
         // Keys that waited for a Tab's field far longer than Browse would
         // let them (it is not drawn) are dropped rather than typed later.
         if self.tab_goal.is_some() || !self.tab_goal_keys.is_empty() {
