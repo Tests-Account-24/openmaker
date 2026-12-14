@@ -467,6 +467,15 @@ mod tests {
         assert_eq!(geometry.first_record, 2);
         assert_eq!(geometry.slots(), 8);
         assert!(geometry.scrolls);
+        let records: Vec<_> = (10..=20).collect();
+        assert_eq!(geometry.record_number(&records, 11, 0), None);
+        assert_eq!(geometry.record_number(&records, 12, 0), Some(3));
+        assert_eq!(geometry.record_number(&records, 20, 0), Some(11));
+        let fixed = PortalGeometry {
+            scrolls: false,
+            ..geometry
+        };
+        assert_eq!(fixed.record_number(&records, 20, 0), None);
         assert_eq!(
             geometry.visible(Rect::from_min_max(pos2(0.0, 72.0), pos2(400.0, 119.0)), 100),
             1..4

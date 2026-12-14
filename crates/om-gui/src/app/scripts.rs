@@ -994,7 +994,17 @@ impl OpenMakerApp {
         let Some(layout) = session.layout else {
             return;
         };
-        if self.selected_portal_row() != Some(row) {
+        // A refresh can move the selected record while the confirmation
+        // is open. Only its display number may have changed.
+        let Some(current) = self.selected_portal_row() else {
+            return;
+        };
+        if current
+            != (SelectedRow {
+                number: current.number,
+                ..row
+            })
+        {
             return;
         }
         self.sync_related_edits();
@@ -4023,6 +4033,33 @@ mod queued_window_tests {
         assert!(!app
             .with_window(2, |a| a.w.session.as_ref().unwrap().is_loading_records())
             .unwrap());
+    }
+
+    #[test]
+    fn confirming_a_portal_delete_follows_the_record_not_its_old_number() {
+        let mut app = a_dirty_window_of_two();
+        let asked = SelectedRow {
+            layout: 1,
+            parent: 1,
+            portal: 5,
+            occurrence: 2,
+            table: 2,
+            record: 3,
+            number: 2,
+            deletes: true,
+        };
+        // A different record at the old position cannot take the deletion.
+        app.w.document.selected_row = Some(SelectedRow { record: 4, ..asked });
+        app.delete_portal_row(asked);
+        assert!(app.uncommitted().is_none());
+
+        // The selected record moved while the confirmation was open.
+        app.w.document.selected_row = Some(SelectedRow { number: 1, ..asked });
+        app.delete_portal_row(asked);
+        let edits = &app.uncommitted().unwrap().related;
+        assert_eq!(edits.len(), 1);
+        assert!(edits[0].deleted);
+        assert_eq!(edits[0].record, Some(3));
     }
 
     #[test]

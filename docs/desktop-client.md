@@ -1924,11 +1924,18 @@ OpenMaker ignores background clicks on unsaved rows, unmeasured in Pro.
 When a fresh portal read moves the selected record, OpenMaker updates
 the [row number](https://github.com/OpenMaker-Dev/openmaker/issues/1741)
 that the paused script reads on Continue. This includes rows scrolled
-out of view. A row before the portal's initial row or beyond the slots
-of a portal that cannot scroll falls out of the selection. While the
-read is pending the previous number can still be reported. These rules
-are inferred. A click on a protected field alone can still leave a
-stale number.
+out of view. While the read is pending the previous number can still
+be reported. If a record moves while the Delete Record prompt is open,
+confirming still targets that record only if it remains selected.
+A [protected field click](https://github.com/OpenMaker-Dev/openmaker/issues/1751)
+alone can still leave a stale number.
+
+OpenMaker clears the selection when the record is pending deletion,
+before the initial row or beyond the slots of a portal that cannot
+scroll. Shrinking the window can remove slots. A portal with no usable
+display area or occurrence also loses its selection. During a pause
+these cases give the same missing target as a removed record. These
+rules are inferred.
 
 If the [selected record disappears](https://github.com/OpenMaker-Dev/openmaker/issues/1742)
 on refresh during the pause, OpenMaker clears the visible selection
