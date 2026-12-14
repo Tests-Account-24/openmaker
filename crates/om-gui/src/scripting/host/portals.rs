@@ -2109,7 +2109,8 @@ impl WorkerHost<'_> {
         {
             return None;
         }
-        // Blank creation rows and totals still exclude auto-enter calculations.
+        // The first-match rule and creation-row inserts still exclude
+        // auto-enter calculations. Typed line totals use the editor check.
         if result.auto_enter.is_some()
             && !(matches!(usage, DraftUse::InsertOnExistingRow | DraftUse::Editor)
                 && om_data::rules::named_number_default(result))
@@ -2401,13 +2402,34 @@ impl WorkerHost<'_> {
             return None;
         }
         let file = &self.s.file;
-        self.line_result(
-            file.occurrence?,
-            u64::try_from(file.window.state.record?).ok()?,
-            draft,
-            field,
-            LineRead::Total,
-        )
+        let parent = file.occurrence?;
+        let record = u64::try_from(file.window.state.record?).ok()?;
+        let schema = self.schema()?;
+        let result = schema.field(draft.occurrence, field)?;
+        if result.class == FieldClass::Data {
+            // Only lines begun by typing contribute their inputs alongside
+            // saved matches. Script-created lines have other rules (13.24).
+            if draft.matched || result.value_type != om_data::calc::ValueType::Number {
+                return None;
+            }
+            if let Some(value) = draft.cells.get(&field) {
+                let access = schema.authenticated_account.set_access.as_ref()?;
+                if !draft.typed.contains(&field)
+                    || access.hides_field_id(draft.table, field)
+                    || !self
+                        .aggregate_key(parent, record, draft.occurrence, field, DraftUse::Editor)?
+                        .matches(draft)
+                {
+                    return None;
+                }
+                return Some(if draft.input_reached_save(field, value) {
+                    value.clone().unwrap_or_default()
+                } else {
+                    String::new()
+                });
+            }
+        }
+        self.line_result(parent, record, draft, field, LineRead::Total)
     }
 
     /// A new line has no stored result to fall back to during entry.
@@ -2443,12 +2465,7 @@ impl WorkerHost<'_> {
         } else {
             // On a line begun by typing, List sees the defaulted input
             // only once this value has reached field save (13.24).
-            let visible = draft.saved.get(&field) == Some(value)
-                || draft
-                    .first_totals
-                    .get(&field)
-                    .is_some_and(|r| r.reached_save);
-            if !draft.typed.contains(&field) || !visible {
+            if !draft.typed.contains(&field) || !draft.input_reached_save(field, value) {
                 return None;
             }
         }
@@ -2474,29 +2491,40 @@ impl WorkerHost<'_> {
             LineRead::Display(parent) => parent,
         };
         let access = schema.authenticated_account.set_access.as_ref()?;
+        let visible_number = |id| {
+            !access.hides_field_id(draft.table, id)
+                && schema.field(related, id).is_some_and(|f| {
+                    f.class == FieldClass::Data
+                        && f.value_type == ValueType::Number
+                        && f.repetitions == 1
+                        && !f.global
+                })
+        };
+        let reached_save = |id| {
+            draft.saved.contains_key(&id)
+                || draft.first_totals.get(&id).is_some_and(|r| r.reached_save)
+        };
         // Set Field shows the defaults immediately. A line begun by
         // typing a price shows them once it reaches field save (13.24).
-        let defaults = (matches!(read, LineRead::Display(_))
-            || (matches!(read, LineRead::Script) && result.class == FieldClass::Data))
+        let defaults = (matches!(read, LineRead::Display(_)) || result.class == FieldClass::Data)
             && draft.record.is_none()
             && (draft.initial_number.is_some()
-                || draft.typed.iter().any(|&id| {
-                    (draft.saved.contains_key(&id)
-                        || draft.first_totals.get(&id).is_some_and(|r| r.reached_save))
-                        && !access.hides_field_id(draft.table, id)
-                        && schema.field(related, id).is_some_and(|f| {
-                            f.class == FieldClass::Data
-                                && f.value_type == ValueType::Number
-                                && f.repetitions == 1
-                                && !f.global
-                        })
-                }));
+                || draft
+                    .typed
+                    .iter()
+                    .any(|&id| visible_number(id) && reached_save(id)));
         let calculated = result.class == FieldClass::Calculation
             && result.stored
             && result.value_type == ValueType::Number
             && result.repetitions == 1;
+        // A total read during the first entry remembers the missing
+        // default as blank. A Text edit alone cannot start that reading.
+        let early_default = !defaults
+            && matches!(read, LineRead::Total)
+            && result.class == FieldClass::Data
+            && draft.typed.iter().any(|&id| visible_number(id));
         if !calculated
-            && !(defaults
+            && !((defaults || early_default)
                 && !draft.cells.contains_key(&field)
                 && om_data::rules::named_number_default(result))
         {
@@ -2512,6 +2540,9 @@ impl WorkerHost<'_> {
                 .is_some_and(|id| access.hides_field_id(draft.table, id))
         {
             return None;
+        }
+        if early_default {
+            return Some(String::new());
         }
         if !calculated {
             return self.pending_line_value(

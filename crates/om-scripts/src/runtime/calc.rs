@@ -260,8 +260,9 @@ impl CalcHost for ScriptCalc<'_> {
         function: NumericAggregate,
         context: &om_calc::eval::Context,
         field: FieldId,
+        first: u64,
     ) -> Vec<DraftNumber> {
-        self.host.number_drafts(function, context, field)
+        self.host.number_drafts(function, context, field, first)
     }
 
     fn aggregate_number(
