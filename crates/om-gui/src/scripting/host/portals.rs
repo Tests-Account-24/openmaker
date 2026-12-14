@@ -2414,6 +2414,63 @@ impl WorkerHost<'_> {
             .map(|text| (index, text))
     }
 
+    // A background save leaves the row before OnRecordCommit. Last
+    // can still see the prepared line through List's checks (13.24).
+    pub(super) fn committing_line_number(
+        &self,
+        parent: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+    ) -> bool {
+        let window = &self.s.file.window;
+        let event = (
+            window.id(),
+            om_data::runtime::TriggerEvent::RecordCommit.id(),
+        );
+        if self.elevated
+            || self.report_record.is_some()
+            || !self.s.firing.values().any(|f| *f == event)
+        {
+            return false;
+        }
+        let mut lines = window
+            .state
+            .uncommitted
+            .related
+            .iter()
+            .filter(|d| d.occurrence == related && d.record.is_none() && !d.deleted);
+        let Some(line) = lines.next() else {
+            return false;
+        };
+        if lines.next().is_some()
+            || line.saved.is_empty()
+            || !line.prepared.as_ref().is_some_and(|p| p.over == line.cells)
+            || !line.can_read_new_line()
+        {
+            return false;
+        }
+        let Some(schema) = self.schema() else {
+            return false;
+        };
+        let Some(def) = schema.field(related, field) else {
+            return false;
+        };
+        def.value_type == om_data::calc::ValueType::Number
+            && def.stored
+            && !def.global
+            && def.repetitions == 1
+            && matches!(def.class, FieldClass::Data | FieldClass::Calculation)
+            && schema
+                .authenticated_account
+                .set_access
+                .as_ref()
+                .is_some_and(|a| !a.hides_field_id(line.table, field))
+            && self
+                .related_key(parent, record, related)
+                .is_some_and(|key| key.matches(line))
+    }
+
     /// On the creation row Last waits for field save even though a
     /// direct reference already reads the keystrokes (13.24). Keep
     /// the direct read for later edits and script assignments.
@@ -2430,7 +2487,8 @@ impl WorkerHost<'_> {
         draft.occurrence == related
             && draft.record.is_none()
             && draft.can_preview_line()
-            && !self.editing_line_default(draft, field)
+            // An edit after a prepared save is no longer first entry.
+            && draft.prepared.is_none()
             && !draft.saved.contains_key(&field)
             && !draft.assigned_inputs.contains_key(&field)
             && !draft.first_totals.get(&field).is_some_and(|r| r.assigned)
@@ -2442,6 +2500,15 @@ impl WorkerHost<'_> {
     }
 
     fn typed_line_number(&self, draft: &RelatedDraft, field: u64) -> bool {
+        self.typed_line_field(draft, field, om_data::calc::ValueType::Number)
+    }
+
+    fn typed_line_field(
+        &self,
+        draft: &RelatedDraft,
+        field: u64,
+        kind: om_data::calc::ValueType,
+    ) -> bool {
         let file = &self.s.file;
         let (Some(parent), Some(record)) = (file.occurrence, file.window.state.record) else {
             return false;
@@ -2456,7 +2523,7 @@ impl WorkerHost<'_> {
             && draft.typed.contains(&field)
             && schema
                 .field(draft.occurrence, field)
-                .is_some_and(|f| f.value_type == om_data::calc::ValueType::Number)
+                .is_some_and(|f| f.value_type == kind)
             && schema
                 .authenticated_account
                 .set_access
@@ -2473,7 +2540,7 @@ impl WorkerHost<'_> {
         draft
             .prepared
             .as_ref()
-            .is_some_and(|p| !p.over.contains_key(&field))
+            .is_some_and(|p| !p.over.contains_key(&field) && p.values.contains_key(&field))
             && draft.retyped_input().is_some()
             && self
                 .schema()
@@ -2487,6 +2554,7 @@ impl WorkerHost<'_> {
         draft.prepared.as_ref().is_none_or(|p| {
             draft.cells.keys().all(|&id| {
                 p.over.contains_key(&id)
+                    || self.typed_line_field(draft, id, om_data::calc::ValueType::Text)
                     || (self.editing_line_default(draft, id) && self.typed_line_number(draft, id))
             })
         })

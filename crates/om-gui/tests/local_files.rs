@@ -2641,6 +2641,14 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         0,
         Some(&calculation("IsEmpty ( $$refuse ) and Notes::Amount <> 3")),
     );
+    let mut remember_line = fixture::set_variable("$$line", "0");
+    remember_line.set_calculation(
+        1,
+        Some(&calculation(
+            r#"Get ( ActivePortalRowNumber ) & "|" & Notes::Amount
+               & "|" & Last ( Notes::Amount ) & "|" & Last ( Notes::Extended )"#,
+        )),
+    );
     let mut root = related_tree(&[
         fixture::script(1, "Related total", steps),
         fixture::script(2, "Report on save", vec![report, allow]),
@@ -2663,7 +2671,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             14,
             "Read committed row",
             vec![reading(
-                r#""row " & Get ( ActivePortalRowNumber ) & "|" & Notes::Amount"#,
+                r#""row " & Get ( ActivePortalRowNumber ) & "|" & Notes::Amount & " commit " & $$line"#,
             )],
         ),
         fixture::script(
@@ -2671,6 +2679,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             "Read pending units",
             vec![ScriptStep::new(62), listed_units, enter_body],
         ),
+        fixture::script(16, "Remember line on commit", vec![remember_line]),
     ]);
     fixture::add_field(
         &mut root,
@@ -2797,6 +2806,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::LAYOUT,
         3,
         &[(om_data::runtime::TriggerEvent::ObjectSave, 2)],
+    );
+    common::add_layout_triggers(
+        &mut root,
+        fixture::LAYOUT,
+        &[(om_data::runtime::TriggerEvent::RecordCommit, 16)],
     );
     let folder = Folder::new("first-related-amount");
     fixture::write_tree(&folder.file(), &root);
@@ -3157,29 +3171,49 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     // A refused background save leaves a prepared line. The next
     // OnObjectSave sees 7 in the calculation and lists, but the first
     // sums and minimum still include 3 (script-runtime.md 13.24).
-    enter_new_price(&mut app);
-    type_value(&mut app, "3");
-    common::click_portal_background(&mut app);
-    common::wait_for_label(&mut app, "0|3|29|20/6/3|3|3|20/24/3|47|3");
-    common::click(&mut app, "OK");
-    common::wait_until(&mut app, "the refused price", |app| {
-        !app.state().script_running()
-            && app
-                .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
-                .any(|n| n.is_focused() && n.accesskit_node().value().as_deref() == Some("3"))
-    });
-    type_value(&mut app, "7");
-    // The input already says 7. The calculated label changes on Tab.
-    assert!(app.query_by_label("3").is_some());
-    app.key_press(egui::Key::Tab);
-    common::wait_for_label(&mut app, "0|3|29|20/6/7|7|7|20/24/7|47|3");
-    common::click(&mut app, "OK");
-    common::wait_until(&mut app, "the retried save", |app| {
-        !app.state().script_running()
-    });
-    assert!(app.query_by_label("7").is_some());
-    assert!(app.query_by_label("3").is_none());
+    let retry_price = |app: &mut App| {
+        enter_new_price(app);
+        type_value(app, "3");
+        common::click_portal_background(app);
+        common::wait_for_label(app, "0|3|29|20/6/3|3|3|20/24/3|47|3");
+        common::click(app, "OK");
+        common::wait_until(app, "the refused price", |app| {
+            !app.state().script_running()
+                && app
+                    .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+                    .any(|n| n.is_focused() && n.accesskit_node().value().as_deref() == Some("3"))
+        });
+        type_value(app, "7");
+        // The input already says 7. The calculated label changes on Tab.
+        assert!(app.query_by_label("3").is_some());
+        app.key_press(egui::Key::Tab);
+        common::wait_for_label(app, "0|3|29|20/6/7|7|7|20/24/7|47|3");
+        common::click(app, "OK");
+        common::wait_until(app, "the retried save", |app| !app.state().script_running());
+        assert!(app.query_by_label("7").is_some());
+        assert!(app.query_by_label("3").is_none());
+    };
+    retry_price(&mut app);
 
+    // Editing a description leaves the retried amount on screen and
+    // the first reading of 3 in the sum (script-runtime.md 13.24).
+    app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Body")
+        .nth(2)
+        .unwrap()
+        .click();
+    app.run_steps(3);
+    type_value(&mut app, "description");
+    assert!(app
+        .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Body")
+        .any(|n| n.is_focused() && n.accesskit_node().value().as_deref() == Some("description")));
+    assert!(app.query_by_label("7").is_some());
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Read saved amounts");
+    common::wait_for_label(&mut app, "sum 47");
+    common::click(&mut app, "OK");
+    common::revert_record(&mut app);
+
+    retry_price(&mut app);
     // Returning to the price keeps the last field save, even though
     // the background click originally prepared 3 (13.24).
     app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
@@ -3231,10 +3265,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     common::wait_until(&mut app, "the new line commit", |app| {
         !app.state().script_running() && !common::unsaved(app)
     });
-    // The next script reads the first match again (script-runtime.md 13.24).
+    // The row is already clear in OnRecordCommit. A direct reference
+    // reads the first match but Last includes the pending line (13.24).
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Read committed row");
-    common::wait_for_label(&mut app, "row 0|20");
+    common::wait_for_label(&mut app, "row 0|20 commit 0|20|8|8");
     common::click(&mut app, "OK");
     let rows = om_hbam::HbamFile::open(folder.file())
         .unwrap()

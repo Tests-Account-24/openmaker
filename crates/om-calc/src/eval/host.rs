@@ -37,11 +37,13 @@ pub enum Storage {
     Summary,
 }
 
-/// What `Last` can read from a portal selection (script-runtime.md 13.24).
+/// Where `Last` looks for a related value (script-runtime.md 13.24).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LastSource {
     /// Search the related records or repetitions from the end.
     RelatedSet,
+    /// Include pending records visible to List in the search.
+    RelatedSetWithDrafts,
     /// Use the active row's direct reference, even when empty.
     ActiveRow,
     /// The selected row's input has not yet reached field save.
@@ -324,7 +326,7 @@ pub trait CalcHost {
         context.occurrence.zip(context.record)
     }
 
-    /// Without a portal selection, Last searches the related set (calc-values.md 8.7).
+    /// Choose the records Last reads. By default it searches the related set (calc-values.md 8.7).
     fn last_source(&self, _context: &Context, _related: u64, _field: u64) -> LastSource {
         LastSource::RelatedSet
     }
