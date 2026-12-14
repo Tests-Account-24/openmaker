@@ -122,7 +122,7 @@ pub(crate) struct DocumentState {
     /// stops Tab and Shift-Tab move through (#848).
     tab_stops: Vec<TabStop>,
     /// Tab can start an enter trigger in a portal this frame.
-    pub(crate) portal_tab_trigger: bool,
+    portal_tab_trigger: bool,
     /// `tab_stops` as the last frame painted them.
     painted_stops: Vec<TabStop>,
     /// A Tab or Shift-Tab taken in the last frame (`resolve_tab`): its
@@ -1418,6 +1418,15 @@ impl DocumentState {
 
     pub(crate) fn tab_in_progress(&self) -> bool {
         self.tab_held.is_some() || self.tab_goal.is_some()
+    }
+
+    /// A portal option set can have the keyboard without entering a text
+    /// editor. Check the actual Tab stop, as resolve_tab does.
+    pub(crate) fn tab_can_start_portal_trigger(&self, ctx: &egui::Context) -> bool {
+        self.portal_tab_trigger
+            && ctx
+                .memory(|m| m.focused())
+                .is_some_and(|id| self.tab_stops.iter().any(|stop| stop.widget == id))
     }
 
     /// The second frame of [`Self::resolve_tab`]: `from`, the stop that had

@@ -564,8 +564,7 @@ impl OpenMakerApp {
             } else if !self.keystroke_stages(&self.key_target(ctx)).is_empty() {
                 Capture::Triggers
             } else if self.w.mode == Mode::Browse
-                && self.w.document.active.is_some()
-                && self.w.document.portal_tab_trigger
+                && self.w.document.tab_can_start_portal_trigger(ctx)
             {
                 Capture::MultipleTabs
             } else {
