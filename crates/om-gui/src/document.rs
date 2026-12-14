@@ -6717,6 +6717,11 @@ fn paint_related_option_set(
             }
         }
     }
+    // A set handles its own focus instead of entering the text editor.
+    // Never leave Delete Record aimed at a previously selected row.
+    if current && (response.has_focus() || (enabled && shown.input.is_some())) {
+        state.selected_row = None;
+    }
     // It keeps Tab from egui, as the record's own sets do (#859).
     if current && editable && response.has_focus() {
         let keys = egui::EventFilter {

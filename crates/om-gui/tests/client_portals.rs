@@ -4079,7 +4079,7 @@ fn a_script_into_a_portal_rows_pop_up_menu_gives_it_the_keyboard() {
     let hosted = host_with("pop-up-focus", |root| {
         root.put(
             &[&[4], &[5], &uint_segment(PORTALS), &[7]],
-            OwnedNode::leaf(Vec::new(), portal_store_shown(PORTAL_FLAGS, 2)),
+            OwnedNode::leaf(Vec::new(), portal_store_shown(PORTAL_FLAGS | 0x4, 2)),
         );
         let steps = vec![go_to_object("\"Note body\""), ScriptStep::new(50)];
         add_script(root, &fixture::script(63, "Enter note body", steps));
@@ -4105,6 +4105,24 @@ fn a_script_into_a_portal_rows_pop_up_menu_gives_it_the_keyboard() {
     // "first", "second", then the creation row.
     assert_eq!(focused(&app), Some(2));
     assert!(!egui::Popup::is_any_open(&app.ctx));
+
+    // Focusing the first row's menu must not leave the second row
+    // selected for deletion behind the first row's highlight.
+    app.get_by_label("Portal Row 2").click_accesskit();
+    app.run_steps(2);
+    app.query_all(
+        By::new()
+            .role(egui::accesskit::Role::ComboBox)
+            .label("Notes::Body"),
+    )
+    .next()
+    .unwrap()
+    .focus();
+    app.run_steps(3);
+    assert_eq!(focused(&app), Some(0));
+    common::click(&mut app, "Delete Record");
+    common::wait_for_label(&mut app, "Permanently delete this ENTIRE record?");
+    common::click(&mut app, "Cancel");
 }
 
 /// The tabbed Portals layout's tab control, its first panel (in front at
