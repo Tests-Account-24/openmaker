@@ -1350,6 +1350,7 @@ impl WorkerHost<'_> {
                 related.push(RelatedDraft {
                     first_totals: Default::default(),
                     inserted_original: None,
+                    assigned_numbers: Default::default(),
                     key: crate::scripting::DraftKey::fresh(),
                     reserved: None,
                     matched_cells: Default::default(),
@@ -1518,6 +1519,10 @@ impl WorkerHost<'_> {
                 } else {
                     None
                 };
+                let assigned = (direct_set_field
+                    && related_self.is_none()
+                    && self.line_input(occurrence, cell))
+                .then(|| value.clone());
                 let related = &mut self.s.file.window.state.uncommitted.related;
                 match related
                     .iter_mut()
@@ -1533,12 +1538,19 @@ impl WorkerHost<'_> {
                         {
                             draft.related_self = related_self;
                         }
-                        // The script's value replaces what the user typed.
+                        // A new assignment supersedes an earlier field save.
                         draft.typed.remove(&cell);
+                        if let Some(baseline) = assigned {
+                            draft.saved.remove(&cell);
+                            draft.assigned_numbers.insert(cell, baseline);
+                        } else {
+                            draft.assigned_numbers.remove(&cell);
+                        }
                     }
                     None => related.push(RelatedDraft {
                         first_totals: Default::default(),
                         inserted_original: None,
+                        assigned_numbers: assigned.into_iter().map(|v| (cell, v)).collect(),
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
                         matched_cells: Default::default(),
@@ -1581,6 +1593,7 @@ impl WorkerHost<'_> {
                     .push(RelatedDraft {
                         first_totals: Default::default(),
                         inserted_original: None,
+                        assigned_numbers: Default::default(),
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
                         matched_cells: Default::default(),
@@ -2047,6 +2060,26 @@ impl WorkerHost<'_> {
         })
     }
 
+    /// Use the saved-line insert's Number and relationship checks for
+    /// the editor baseline after Set Field (script-runtime.md 13.24).
+    fn line_input(&self, related: u64, cell: u64) -> bool {
+        let file = &self.s.file;
+        let (Some(parent), Some(record)) = (file.occurrence, file.window.state.record) else {
+            return false;
+        };
+        let Ok(record) = u64::try_from(record) else {
+            return false;
+        };
+        let Some(key) =
+            self.aggregate_key(parent, record, related, cell, DraftUse::InsertOnSavedRow)
+        else {
+            return false;
+        };
+        self.schema()
+            .and_then(|s| s.authenticated_account.set_access.as_ref())
+            .is_some_and(|a| a.modifies_field_id(key.table, cell))
+    }
+
     /// A stored Number on a saved line keeps earlier assignments and
     /// saved inputs while another input is being entered. OnObjectSave
     /// sees that input too (script-runtime.md 13.24).
@@ -2113,7 +2146,11 @@ impl WorkerHost<'_> {
             // Hide only the entry in progress. Other inputs may already
             // have been saved on field exit or assigned by Set Field.
             if !saving_row && draft.typed.contains(&input.id) {
-                if let Some(saved) = draft.saved.get(&input.id) {
+                if let Some(saved) = draft
+                    .saved
+                    .get(&input.id)
+                    .or_else(|| draft.assigned_numbers.get(&input.id))
+                {
                     cells.insert(input.id, saved.clone());
                 } else {
                     cells.remove(&input.id);
