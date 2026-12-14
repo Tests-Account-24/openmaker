@@ -1640,7 +1640,7 @@ fn field_work_oracle() {
 
 /// What [`field_work_over_pages`] leaves on `main`'s side, where the
 /// store's helpers did the work: the digest it prints there.
-const OVER_PAGES: &str = "e35c5797ee10229b5c79091f";
+const OVER_PAGES: &str = "902f21dea75b5ff451199564";
 
 /// op73 over a table of 1,025 records, three of field work's pages of 512
 /// (`field_work::each_record`), with unusual records either side of the
@@ -1650,10 +1650,17 @@ const OVER_PAGES: &str = "e35c5797ee10229b5c79091f";
 /// deleted (its values dropped) and Count's value index built, as FileMaker
 /// Pro's op13 lists the work. What op73 leaves (its reply, the tree, the
 /// marks, the kept counts, the bases, the flags and the file on disk, as
-/// the oracle folds a step) is what `main`'s store helpers left, by the
-/// digest recorded from them ([`OVER_PAGES`]), and the records either side
-/// of each page's end are as an ordinary record, record 512 a value and
-/// record 513 unchanged.
+/// the oracle folds a step, and how much the environment drew) is what
+/// `main`'s store helpers left, by the digest recorded from them
+/// ([`OVER_PAGES`]), and the records either side of each page's end are as
+/// an ordinary record, record 512 a value and record 513 unchanged.
+///
+/// Doubled's new formula draws a UUID from the environment each time it is
+/// evaluated, and its value does not depend on the draw: a record given to
+/// the work twice (a page begun at the last record of the page before it)
+/// recomputes to the value it has and changes nothing in the tree, so only
+/// what the environment drew tells it from a record done once (the
+/// re-check of #1513's review).
 #[test]
 fn field_work_over_pages() {
     let t = uint_segment(fixture::TABLE);
@@ -1678,7 +1685,7 @@ fn field_work_over_pages() {
     set_formula(
         changed.at_mut(&[&t, &[3]]).unwrap(),
         fixture::DOUBLED,
-        "Count * 3",
+        "Count * 3 + 0 * Length ( Get ( UUID ) )",
     );
     changed.remove(&[&t, &[3], &[5], &uint_segment(fixture::CODE)]);
     set_options(&mut changed, fixture::COUNT, VALUE_INDEX);
