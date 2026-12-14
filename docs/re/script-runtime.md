@@ -2532,7 +2532,10 @@ The four totals kept 165 until commit, then gave 123.75.
 field save script copied Sum to the parent. After the same assignments
 to 2 and 41.25 and typing 3 over 2, the direct calculation read 82.5
 during entry. Both the line and the parent stored 123.75, with 17
-paid and 106.75 due.
+paid and 106.75 due. On a fresh copy, Set Field By Name for both
+assignments also left 2 in the quantity editor. Typing 3 gave 82.5
+during entry and 123.75 in the next column. The closed file held
+the same line amount, parent total, paid amount and balance due.
 
 [O] On another local copy in FileMaker Pro 26.1.1 on macOS, the
 [portal display](https://github.com/OpenMaker-Dev/openmaker/issues/1585)

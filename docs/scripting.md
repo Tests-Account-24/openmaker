@@ -1498,8 +1498,7 @@ calculation, scripts keep reading the stored result.
 For a Number that meets the field and relationship conditions of
 the saved-row insert above, the editor opens with the value assigned
 by Set Field or Set Field By Name if the account can modify the field.
-The named step on a Number is inferred. When
-[typing over that assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1582),
+When the user [types over the assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1582),
 the field reads the typed value and RecordOpenState is 2. The
 calculation uses the assignment until OnObjectSave, even if an
 earlier field save had a different value. Revert discards both
@@ -1514,8 +1513,9 @@ also opens with the value from either Set Field step. This requires
 a single repetition, no auto-entry and permission to modify the
 field. If the stored text was "1" and the script assigned "2",
 typing "1" saves "1". Revert discards both edits. Outside these
-conditions the editor can still open with the stored text.
-Retyping that text can leave the script's value in the record.
+conditions, including [other auto-entry rules](https://github.com/OpenMaker-Dev/openmaker/issues/1597),
+the editor can still open with the stored text. Retyping that text
+can leave the script's value in the record.
 
 When a script leaves a Number assignment on a saved row, the
 [portal displays the calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1585)
