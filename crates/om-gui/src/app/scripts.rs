@@ -1783,7 +1783,7 @@ impl OpenMakerApp {
                 RelatedExit { left, enter, keys }
             });
             let has_button = after.is_some();
-            if self.exit_stages(ctx, from, modified, 0, after, left.as_ref()) {
+            if self.exit_stages(ctx, &from, modified, 0, after, left.as_ref()) {
                 if left.is_some_and(|exit| exit.enter.is_some()) {
                     return has_button;
                 }
@@ -1796,18 +1796,28 @@ impl OpenMakerApp {
         button_held
     }
 
-    /// An exit script can redirect the focus or leave a different
-    /// editor active. Only enter the original destination.
-    fn enter_after_exit(&mut self, ctx: &egui::Context, next: crate::document::RelatedFocus) {
-        let doc = &self.w.document;
-        if doc
-            .active_related
-            .is_some_and(|active| next.same_editor(&active))
-            && doc.portal_focus.is_none()
-            && doc.focus.is_none()
+    /// A script can approve Tab and still ask to stay in the original
+    /// field. Asking for the destination lets its deferred enter run.
+    fn enter_after_exit(&mut self, ctx: &egui::Context, name: String, exit: &RelatedExit) {
+        let Some(next) = exit.enter else { return };
+        let doc = &mut self.w.document;
+        if doc.focus.is_some()
+            || !doc
+                .active_related
+                .is_some_and(|active| next.same_editor(&active))
         {
-            self.enter_object(ctx, next.object);
+            return;
         }
+        if let Some(request) = doc.portal_focus {
+            if request.targets(exit.left) {
+                doc.refocus_related(name, exit.left);
+                return;
+            }
+            if !request.targets(next) {
+                return;
+            }
+        }
+        self.enter_object(ctx, next.object);
     }
 
     fn enter_object(&mut self, ctx: &egui::Context, object: u64) {
@@ -1825,13 +1835,13 @@ impl OpenMakerApp {
     fn exit_stages(
         &mut self,
         ctx: &egui::Context,
-        field: Focused,
+        field: &Focused,
         modified: bool,
         from: usize,
         after: Option<ButtonAfterExit>,
         left: Option<&RelatedExit>,
     ) -> bool {
-        let Some(object) = self.focused_object(&field) else {
+        let Some(object) = self.focused_object(field) else {
             return false;
         };
         // A related field's exit triggers see it active in its row, as
@@ -1839,7 +1849,6 @@ impl OpenMakerApp {
         let left = left.filter(|exit| exit.left.object == object);
         let related = left.map(|exit| exit.left);
         // Later stages run for this object, whichever shows the field first.
-        let field = (field.0, Some(object));
         let stages: &[TriggerEvent] = if modified {
             &[
                 TriggerEvent::ObjectValidate,
@@ -1865,7 +1874,7 @@ impl OpenMakerApp {
         let commits = after.as_ref().is_some_and(ButtonAfterExit::commits);
         for (i, event) in stages.iter().enumerate().skip(from) {
             let held = Some(Held::Exit(
-                field.clone(),
+                (field.0.clone(), Some(object)),
                 modified,
                 i + 1,
                 after.clone(),
@@ -2544,9 +2553,9 @@ impl OpenMakerApp {
             }
             (Held::Exit(field, modified, stage, after, _, left), true) => {
                 let left = left.as_deref();
-                if !app.exit_stages(ctx, field, modified, stage, after.clone(), left) {
-                    if let Some(next) = left.and_then(|exit| exit.enter) {
-                        app.enter_after_exit(ctx, next);
+                if !app.exit_stages(ctx, &field, modified, stage, after.clone(), left) {
+                    if let Some(exit) = left {
+                        app.enter_after_exit(ctx, field.0, exit);
                     }
                     if let Some(after) = after.filter(|after| after.is_current(app)) {
                         app.apply(ctx, after.action);

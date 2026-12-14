@@ -1674,8 +1674,11 @@ Inferred, unmeasured in Pro:
   though its two digits are selected
   ([#1734](https://github.com/OpenMaker-Dev/openmaker/issues/1734)).
 
-  If a refusing exit script requests another field, OpenMaker honors
-  that request. Restoring the first field could run its exit again.
+  When the exit script requests the original field, OpenMaker keeps
+  it active without running the next field's triggers. A request for
+  the destination puts focus there, but only an approved exit runs
+  its enter trigger. These requests identify the row by position.
+  A refresh that reorders rows can change which request matches.
   Input held for an editor that lost focus is dropped. Without a
   hold, input can follow the new focus. If the script
   [redirects Tab to a third field](https://github.com/OpenMaker-Dev/openmaker/issues/1736),

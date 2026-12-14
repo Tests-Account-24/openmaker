@@ -3026,12 +3026,17 @@ fn a_refused_exit_gives_a_portal_rows_field_the_focus_back() {
     }
 }
 
-/// A refused Tab must not run either trigger on the next column, even
-/// if the script selects the original field again. A redirect to the
-/// next column must not start the same exit again.
+/// Tab must not start another exit when a script asks for one of the
+/// two fields. Only an approved move into the next column runs its enter.
 #[test]
-fn a_refused_tab_does_not_repeat_the_portal_exit() {
-    for request in [None, Some(PORTAL_EXTRA), Some(PORTAL_BODY)] {
+fn a_portal_tab_runs_only_the_triggers_for_the_move() {
+    for (request, approve) in [
+        (None, false),
+        (Some(PORTAL_EXTRA), false),
+        (Some(PORTAL_BODY), false),
+        (Some(PORTAL_EXTRA), true),
+        (Some(PORTAL_BODY), true),
+    ] {
         let redirect = request == Some(PORTAL_EXTRA);
         let hosted = host_with("tab-refused", |root| {
             let mut steps = Vec::new();
@@ -3042,8 +3047,8 @@ fn a_refused_tab_does_not_repeat_the_portal_exit() {
                 select.set_flag(flag::SELECT_ALL, true);
                 steps.push(select);
             }
-            steps.push(fixture::exit_with("0"));
-            add_script(root, &hidden(fixture::script(90, "Refuse Tab", steps)));
+            steps.push(fixture::exit_with(if approve { "1" } else { "0" }));
+            add_script(root, &hidden(fixture::script(90, "Check Tab", steps)));
             add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectExit, 90)]);
             add_object_triggers(
                 root,
@@ -3077,9 +3082,17 @@ fn a_refused_tab_does_not_repeat_the_portal_exit() {
             egui::Event::Text("X".into()),
         ]);
         let target = if redirect { extra } else { body };
-        common::wait_until(&mut app, "the refused Tab", |app| {
+        let expected: &[&str] = if approve && redirect {
+            &["ObjectExit 90", "ObjectEnter 71"]
+        } else {
+            &["ObjectExit 90"]
+        };
+        common::wait_until(&mut app, "the portal move", |app| {
             let scripts = &app.state().scripts_started()[started..];
-            assert!(scripts.len() <= 1, "{scripts:?}");
+            assert!(
+                scripts.len() <= expected.len(),
+                "{request:?} {approve} {scripts:?}"
+            );
             !scripts.is_empty()
                 && !app.state().script_running()
                 && app.state().is_settled()
@@ -3088,9 +3101,11 @@ fn a_refused_tab_does_not_repeat_the_portal_exit() {
                     .next()
                     .is_some_and(|node| node.is_focused())
         });
+        app.run_steps(4);
         assert_eq!(
             &app.state().scripts_started()[started..],
-            &["ObjectExit 90"]
+            expected,
+            "{request:?} {approve}"
         );
         let value = |name| {
             app.query_all(column(name))
@@ -3099,8 +3114,10 @@ fn a_refused_tab_does_not_repeat_the_portal_exit() {
                 .value()
                 .unwrap_or_default()
         };
-        assert_eq!(value(body), if redirect { "first" } else { "X" });
-        assert_eq!(value(extra), "");
+        if !approve {
+            assert_eq!(value(body), if redirect { "first" } else { "X" });
+            assert_eq!(value(extra), "");
+        }
     }
 }
 
