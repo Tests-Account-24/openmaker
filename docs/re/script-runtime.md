@@ -2419,9 +2419,10 @@ or relationship settings explain the different Sum reading.
 [U] Other defaults, inserting into a creation row with this default,
 empty results, inserting the stored value again, typing after
 insertion, timed pauses, ending the script in the field, a dialog
-before returning to Browse, an existing draft on the row, exact
-trigger reads during typing, other aggregates, unindexed fields,
-multiple edits in one commit, [other keys and creation settings](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
+before returning to Browse, exact trigger reads during typing,
+other aggregates, unindexed fields, drafts and edit sequences beyond
+the [two-input trial](#a-stored-calculation-on-a-saved-portal-row),
+[other keys and creation settings](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
 changed keys, sorted relationships, transactions, hosted and mobile use.
 
 #### A stored calculation on a saved portal row
@@ -2477,6 +2478,12 @@ Commit Records gave the same readings through the next column.
 After Revert the price and all four totals were 33, the active row
 and RecordOpenState were 0, and the closed file still held quantity 1,
 price 33 and calculated amount 33.
+
+[O] With the original field save script and no early Sum, the
+calculated amount read 66 after Set Field and during price entry.
+After moving to another column, both the calculation and Sum gave
+82.5. The closed file held 82.5 on the line and its parent, with
+17 paid and 65.5 due.
 
 [I] An entered input changes the stored calculation for readers
 at field save. A numeric aggregate can retain its earlier reading

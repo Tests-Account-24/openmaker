@@ -1434,8 +1434,9 @@ to be able to edit every child record and the target field.
 
 On the same saved row, [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1581)
 can follow a Set Field assignment to one other Number. That field
-must be editable, local to the same occurrence, single-repetition,
-without validation and either plain or using the default above.
+must be editable, non-global and reached through the same occurrence.
+It must have one repetition, no validation and either no auto-entry
+or the default above.
 Both edits commit or revert together. OpenMaker refuses other
 existing drafts, a changed match key, an empty result or a row
 whose position no longer matches its identity (3).
