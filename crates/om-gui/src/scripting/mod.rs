@@ -686,8 +686,8 @@ pub(crate) enum Answer {
     Resume(Box<WindowState>),
     /// The script's window when a pause ends, if still open.
     PauseWindow(Option<Box<WindowState>>),
-    /// Cancel a paused script (Esc while paused).
-    CancelPause,
+    /// Cancel with the paused window's edits, if it is still open.
+    CancelPause(Option<Box<WindowState>>),
 }
 
 /// A separately owned hosted desktop file; no credentials cross to the UI.
@@ -757,6 +757,7 @@ pub(crate) enum ScriptEvent {
     /// paused (a save of the record) failed.
     Paused {
         seconds: Option<f64>,
+        allow_abort: bool,
         message: Option<String>,
     },
     /// Ask for edits when a timer expires or a refused abort resumes the script.

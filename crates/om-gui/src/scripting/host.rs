@@ -2641,12 +2641,21 @@ impl<'a> WorkerHost<'a> {
                 })
             })
             .collect::<Option<_>>()?;
+        self.pending_values(own, others, open.session)
+    }
+
+    fn pending_values(
+        &self,
+        own: om_data::ScriptWrite,
+        others: Vec<om_data::PendingRecord>,
+        session: bool,
+    ) -> Option<Arc<om_data::PendingValues>> {
         // A new record the window holds in its own record session, set
         // aside while another window's transaction is open (#892), is
         // computed in that session, as its commit enters it
         // (`Window::commit`): the other transaction does not hold its
         // creation values.
-        let apart = open.session && {
+        let apart = session && {
             let provider = self.provider.borrow();
             provider.record_session_held() && !provider.record_session_open()
         };
@@ -3778,6 +3787,15 @@ impl CalcHost for WorkerHost<'_> {
                 return Ok(Value::text(criterion));
             }
         }
+        if repetition == 1 {
+            if let Some((_, text)) = self.line_calculation(context, occurrence, record, field) {
+                let cx = Ctx::new(
+                    &self.schema().ok_or(CalcError::FIELD_MISSING)?.locale,
+                    self.today,
+                );
+                return Ok(stored_value(&text, ValueType::Number, &cx));
+            }
+        }
         // Only a summary reads unstored calculations itself (#615).
         let summary = (self.schema().and_then(|s| s.field(occurrence, field)))
             .is_some_and(|def| def.class == om_data::host::FieldClass::Summary);
@@ -3960,6 +3978,22 @@ impl CalcHost for WorkerHost<'_> {
             let cx = Ctx::new(&self.schema()?.locale, self.today);
             return Some(Ok(stored_value(&text, ValueType::Number, &cx)));
         }
+        if let Some((index, current)) =
+            self.line_calculation(context, field.occurrence, record, field.field)
+        {
+            let draft = self
+                .s
+                .file
+                .window
+                .state
+                .uncommitted
+                .related
+                .get_mut(index)?;
+            let readings = draft.first_totals.entry(field.field).or_default();
+            let text = readings.read(function, &current);
+            let cx = Ctx::new(&self.schema()?.locale, self.today);
+            return Some(Ok(stored_value(&text, ValueType::Number, &cx)));
+        }
         self.aggregate_draft(
             context.occurrence?,
             context.record?,
@@ -4061,15 +4095,16 @@ impl CalcHost for WorkerHost<'_> {
         related: u64,
         _direction: Option<LookupDirection>,
     ) -> Result<Option<u64>, CalcError> {
-        // Lookup has not been measured through an active line. Keep its
-        // selected line and first parent match for other occurrences.
-        if let Some((portal, row)) = self.calculation_row(occurrence, record) {
-            if portal == related {
-                return Ok(row);
-            }
+        // Lookup treats the active line as its own table, even on the
+        // blank row. Beyond it the search starts at the selected line,
+        // as for GetNthRecord (script-runtime.md 13.24).
+        if self
+            .calculation_row(occurrence, record)
+            .is_some_and(|(portal, _)| portal == related)
+        {
+            return Err(om_data::host::relationship_missing());
         }
-        self.related_records(occurrence, record, related)
-            .map(|records| records.first().copied())
+        self.related_record(occurrence, record, related, 0)
     }
 
     fn summary(
@@ -5537,8 +5572,8 @@ impl Fields for WorkerHost<'_> {
         // A related field in another table has no name on the layout's
         // own record. Resolve its editor before asking for that name.
         if !matches!(value, Value::Container(_)) {
-            if let Some((object, target)) = self.insert_editor(field) {
-                return self.insert_portal_value(field, object, target, &value);
+            if let Some(editor) = self.insert_editor(field) {
+                return self.insert_portal_value(field, editor, &value);
             }
         }
         self.insert(

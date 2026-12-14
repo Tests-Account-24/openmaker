@@ -247,6 +247,7 @@ before a capture session (`defaults export com.filemaker.client.pro12
 | F147 | Count and Sum included the first new related Number before commit. List also included a second new row. | observation (FileMaker Pro 26.1.1, [#1528](https://github.com/OpenMaker-Dev/openmaker/issues/1528), [#1529](https://github.com/OpenMaker-Dev/openmaker/issues/1529)) | [script-runtime.md 13.24](script-runtime.md#aggregates-before-the-first-related-commit) |
 | F148 | Count, Sum, Average, Min and Max kept the saved amounts during a portal edit. List saw the edit and Last followed the selected row. | observation (FileMaker Pro 26.1.1, [#1534](https://github.com/OpenMaker-Dev/openmaker/issues/1534), [#1537](https://github.com/OpenMaker-Dev/openmaker/issues/1537)) | [script-runtime.md 13.24](script-runtime.md#aggregates-while-editing-a-saved-portal-row) |
 | F149 | Before the first related commit, replacing a Number changed List immediately. Count, Sum, Min and Max each kept their first reading. Average used Count and Sum. | observation (FileMaker Pro 26.1.1, [#1535](https://github.com/OpenMaker-Dev/openmaker/issues/1535)) | [script-runtime.md 13.24](script-runtime.md#replacing-the-first-amount-before-commit) |
+| F150 | OnObjectSave read a saved line's new calculated amount. Sum kept the old amount only when read before the field save. | observation (FileMaker Pro 26.1.1, [#1577](https://github.com/OpenMaker-Dev/openmaker/issues/1577)) | [script-runtime.md 13.24](script-runtime.md#a-stored-calculation-on-a-saved-portal-row) |
 
 ## Tooling notes
 

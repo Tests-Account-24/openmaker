@@ -64,6 +64,13 @@ use super::writes::cell_of;
 use super::{data_error, note_failure, Act, WorkerHost, BEGUN_RECORD};
 use crate::scripting::PortalIdentity as Row;
 
+/// The relationship checks are shared, but the field rules differ.
+enum DraftUse {
+    Number,
+    List,
+    InsertOnSavedRow,
+}
+
 /// Match a pending related row against the same key as the saved rows.
 struct AggregateKey {
     table: u64,
@@ -124,6 +131,14 @@ pub(super) enum Target {
     Record(u64),
     Draft(usize),
     Create,
+}
+
+/// The field object and the draft that will hold the inserted cell.
+/// Resolve them together so a reused draft keeps its accepted version.
+pub(super) struct InsertEditor {
+    pub object: u64,
+    pub target: Target,
+    pub index: usize,
 }
 
 struct CreationMatch {
@@ -234,7 +249,7 @@ impl WorkerHost<'_> {
 
     /// Resolve the selected row and its Number editor together
     /// (Insert Calculated Result, script-runtime.md 13.24).
-    pub(super) fn insert_editor(&mut self, field: FieldRef) -> Option<(u64, Target)> {
+    pub(super) fn insert_editor(&mut self, field: FieldRef) -> Option<InsertEditor> {
         let file = &self.s.file;
         let state = &file.window.state;
         let layout = state.layout?;
@@ -247,18 +262,23 @@ impl WorkerHost<'_> {
         {
             return None;
         }
+        let identity = row.identity?;
         let key = self.aggregate_key(
             file.occurrence?,
             u64::try_from(state.record?).ok()?,
             field.occurrence,
             field.field,
-            false,
+            match identity {
+                Row::Record(_) => DraftUse::InsertOnSavedRow,
+                _ => DraftUse::Number,
+            },
         )?;
         let access = self.schema()?.authenticated_account.set_access.as_ref()?;
         if !access.modifies_field_id(key.table, field.field) {
             return None;
         }
-        let identity = row.identity?;
+        let drafts = &state.uncommitted.related;
+        let mut index = drafts.len();
         let target = match identity {
             Row::Creation
                 if access.can_create_in_table(key.table)
@@ -266,16 +286,41 @@ impl WorkerHost<'_> {
             {
                 Target::Create
             }
-            // An existing draft could hold unsaved typing or a different
-            // match key. Only enter a saved row on its first edit.
-            Row::Record(id)
-                if access.edits_every_record_id(key.table)
-                    && !state
-                        .uncommitted
-                        .related
-                        .iter()
-                        .any(|d| d.table == key.table && d.record == Some(id)) =>
-            {
+            // A prior Set Field can supply a different Number on the
+            // same line. Preserve its draft, key and accepted version.
+            Row::Record(id) if access.edits_every_record_id(key.table) => {
+                if let Some((i, draft)) = drafts
+                    .iter()
+                    .enumerate()
+                    .find(|(_, d)| d.table == key.table && d.record == Some(id))
+                {
+                    index = i;
+                    if draft.deleted
+                        || draft.occurrence != field.occurrence
+                        || !key.matches(draft)
+                        || !draft.typed.is_empty()
+                        || !draft.saved.is_empty()
+                        || draft.inserted_original.is_some()
+                        || draft.related_self.is_some()
+                        || draft.cells.len() != 1
+                        || draft.cells.contains_key(&field.field)
+                    {
+                        return None;
+                    }
+                    let prior = *draft.cells.keys().next()?;
+                    let input = self.schema()?.field(field.occurrence, prior)?;
+                    if input.class != FieldClass::Data
+                        || input.global
+                        || input.repetitions != 1
+                        || input.value_type != om_data::calc::ValueType::Number
+                        || input.validation_options != 0
+                        || (input.auto_enter.is_some()
+                            && !om_data::rules::named_number_default(input))
+                        || !access.modifies_field_id(key.table, prior)
+                    {
+                        return None;
+                    }
+                }
                 Target::Record(id)
             }
             _ => return None,
@@ -302,7 +347,11 @@ impl WorkerHost<'_> {
                 })
         });
         let object = matching.next()?;
-        matching.next().is_none().then_some((object, target))
+        matching.next().is_none().then_some(InsertEditor {
+            object,
+            target,
+            index,
+        })
     }
 
     /// The field objects inside `portal`, top to bottom and left to right:
@@ -1833,7 +1882,8 @@ impl WorkerHost<'_> {
         if drafts.peek().is_none() {
             return;
         }
-        let Some(key) = self.aggregate_key(occurrence, record, related, field, true) else {
+        let Some(key) = self.aggregate_key(occurrence, record, related, field, DraftUse::List)
+        else {
             return;
         };
         // With no saved matches, a Number aggregate can already have
@@ -1899,7 +1949,7 @@ impl WorkerHost<'_> {
             .enumerate()
             .find(|(_, d)| d.occurrence == related && d.record == child && !d.deleted)?;
         draft.cells.get(&field)?;
-        let key = self.aggregate_key(occurrence, record, related, field, false)?;
+        let key = self.aggregate_key(occurrence, record, related, field, DraftUse::Number)?;
         key.matches(draft).then_some((index, draft))
     }
 
@@ -1911,8 +1961,30 @@ impl WorkerHost<'_> {
         record: u64,
         related: u64,
         field: u64,
-        list: bool,
+        usage: DraftUse,
     ) -> Option<AggregateKey> {
+        use om_data::calc::ValueType;
+        let result = self.schema()?.field(related, field)?;
+        if result.class != FieldClass::Data
+            || !(result.value_type == ValueType::Number
+                || matches!(usage, DraftUse::List) && result.value_type == ValueType::Text)
+            || result.global
+            || result.repetitions != 1
+        {
+            return None;
+        }
+        // Only the saved-row insert was measured with a Number default.
+        // Creation rows and totals still require a plain field.
+        if result.auto_enter.is_some()
+            && !(matches!(usage, DraftUse::InsertOnSavedRow)
+                && om_data::rules::named_number_default(result))
+        {
+            return None;
+        }
+        self.related_key(occurrence, record, related)
+    }
+
+    fn related_key(&self, occurrence: u64, record: u64, related: u64) -> Option<AggregateKey> {
         use om_data::calc::ValueType;
         use om_data::runtime::Mode;
 
@@ -1931,17 +2003,10 @@ impl WorkerHost<'_> {
         let schema = self.schema()?;
         let parent = schema.table_of(occurrence)?.id;
         let child = schema.table_of(related)?.id;
-        let result = schema.field(related, field)?;
         if parent == child
             || schema.table_file(parent).unwrap_or(0) != 0
             || schema.table_file(child).unwrap_or(0) != 0
             || self.limits_viewing(child)
-            || result.class != FieldClass::Data
-            || !(result.value_type == ValueType::Number
-                || list && result.value_type == ValueType::Text)
-            || result.global
-            || result.repetitions != 1
-            || result.auto_enter.is_some()
         {
             return None;
         }
@@ -1980,6 +2045,115 @@ impl WorkerHost<'_> {
             field: target.id,
             value: key,
         })
+    }
+
+    /// A stored Number on a saved line keeps earlier assignments and
+    /// saved inputs while another input is being entered. OnObjectSave
+    /// sees that input too (script-runtime.md 13.24).
+    pub(super) fn line_calculation(
+        &self,
+        context: &Context,
+        related: u64,
+        record: u64,
+        field: u64,
+    ) -> Option<(usize, String)> {
+        use om_data::calc::ValueType;
+        use om_data::runtime::TriggerEvent;
+
+        let state = &self.s.file.window.state;
+        let (index, draft) = state
+            .uncommitted
+            .related
+            .iter()
+            .enumerate()
+            .find(|(_, d)| d.occurrence == related && d.record == Some(record) && !d.deleted)?;
+        let schema = self.schema()?;
+        let result = schema.field(related, field)?;
+        if result.class != FieldClass::Calculation
+            || !result.stored
+            || result.value_type != ValueType::Number
+            || result.repetitions != 1
+        {
+            return None;
+        }
+        let (parent, current) = context.occurrence.zip(context.record)?;
+        let key = self.related_key(parent, current, related)?;
+        let access = schema.authenticated_account.set_access.as_ref()?;
+        if !key.matches(draft) || access.hides_field_id(draft.table, field) {
+            return None;
+        }
+        let formula = result.formula.as_ref()?;
+        let origin = formula.occurrence()?;
+        if schema.table_of(origin)?.id != draft.table {
+            return None;
+        }
+        let saving = (self.s.file.window.id(), TriggerEvent::ObjectSave.id());
+        let saving_row = self.s.firing.values().any(|f| *f == saving)
+            && self.calculation_row(parent, current) == Some((related, Some(record)));
+        let mut cells = draft.cells.clone();
+        let mut typed = draft.typed.clone();
+        let mut changed = false;
+        let mut visible = false;
+        for reference in formula.polish.field_references() {
+            let input = schema.field(origin, reference.field.id()?)?;
+            if reference.occurrence.id()? != origin
+                || reference.repetition != 1
+                || input.class != FieldClass::Data
+                || input.global
+                || input.repetitions != 1
+                || input.value_type != ValueType::Number
+                || access.hides_field_id(draft.table, input.id)
+            {
+                return None;
+            }
+            if !draft.cells.contains_key(&input.id) {
+                continue;
+            }
+            changed = true;
+            // Hide only the entry in progress. Other inputs may already
+            // have been saved on field exit or assigned by Set Field.
+            if !saving_row && draft.typed.contains(&input.id) {
+                if let Some(saved) = draft.saved.get(&input.id) {
+                    cells.insert(input.id, saved.clone());
+                } else {
+                    cells.remove(&input.id);
+                    typed.remove(&input.id);
+                    continue;
+                }
+            }
+            visible = true;
+        }
+        if !changed {
+            return None;
+        }
+        if !visible {
+            let stored = self.stored_values(draft.table, record)?;
+            let text = stored
+                .get(field, 1)
+                .map(|value| self.text(value))
+                .unwrap_or_default();
+            return Some((index, text));
+        }
+        let write = om_data::ScriptWrite {
+            layout: state.layout?,
+            table: Some(draft.table),
+            record: Some(i64::try_from(record).ok()?),
+            cells,
+            typed,
+            privilege_set: self.privilege_set_name(),
+            ..Default::default()
+        };
+        let pending = self.pending_values(write, Vec::new(), state.uncommitted.session)?;
+        if pending.unknown.contains(&field) || pending.unavailable.contains(&field) {
+            return None;
+        }
+        let text = pending
+            .values
+            .get(&field)
+            .cloned()
+            .flatten()
+            .unwrap_or_default();
+        Some((index, text))
     }
 
     /// Pending first match for the window's current record. The current

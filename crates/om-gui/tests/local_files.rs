@@ -2349,15 +2349,23 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     use fixture::{NOTES, NOTES_OCCURRENCE, OCCURRENCE};
     use om_scripts::{flag, Calculation, ScriptStep};
 
+    const EXTENDED: u64 = 5;
     const AMOUNT: u64 = 3;
+    const UNITS: u64 = 4;
     let mut names = fixture::calculated_names();
+    names.add_field(NOTES, EXTENDED, "Extended");
     names.add_field(NOTES, AMOUNT, "Amount");
+    names.add_field(NOTES, UNITS, "Units");
     let mut context = om_formula::Context::new(&names);
     context.occurrence = Some(OCCURRENCE);
     let total = om_formula::compile(
         r#"Get ( LastError ) & "|" & Count ( Notes::Amount ) & "|"
            & Sum ( Notes::Amount ) & "|"
-           & Substitute ( List ( Notes::Amount ) ; Char ( 13 ) ; "/" ) & "|" & Notes::Amount"#,
+           & Substitute ( List ( Notes::Amount ) ; Char ( 13 ) ; "/" ) & "|" & Notes::Amount
+           & If ( Count ( Notes::Amount ) = 2 ; "|" & Notes::Extended & "|"
+             & Substitute ( List ( Notes::Extended ) ; Char ( 13 ) ; "/" )
+             & "|" & Sum ( Notes::Extended )
+             & If ( Get ( ScriptName ) = "Report on save" ; "|" & Min ( Notes::Extended ) ; "" ) ; "" )"#,
         &context,
     )
     .unwrap();
@@ -2388,9 +2396,28 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     second.set_calculation(0, Some(&fixture::calc("2")));
     let mut replace = insert.clone();
     replace.set_calculation(0, Some(&fixture::calc("9")));
+    let mut units = insert.clone();
+    units.set_field_spec(
+        0,
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "2").field_spec(),
+    );
+    units.set_calculation(0, Some(&fixture::calc("2")));
+    let mut five = insert.clone();
+    five.set_calculation(0, Some(&fixture::calc("5")));
+    let edit_both = vec![
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "3"),
+        // Publish the earlier draft to the window before the insert.
+        report.clone(),
+        five,
+        report.clone(),
+    ];
     let edit_saved = vec![
         second.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
+        commit.clone(),
+        second.clone(),
+        units,
         commit.clone(),
         second,
         replace,
@@ -2465,8 +2492,37 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::script(1, "Related total", steps),
         fixture::script(2, "Report on save", vec![report]),
         fixture::script(3, "Edit saved amount", edit_saved),
+        fixture::script(4, "Edit both inputs", edit_both),
     ]);
+    fixture::add_field(
+        &mut root,
+        NOTES,
+        EXTENDED,
+        "Extended",
+        2,
+        2,
+        0,
+        0x8000_0000,
+        0,
+    );
+    fixture::add_formula(
+        &mut root,
+        &names,
+        (NOTES, NOTES_OCCURRENCE),
+        EXTENDED,
+        5,
+        "Amount * Units",
+    );
     fixture::add_field(&mut root, NOTES, AMOUNT, "Amount", 1, 2, 0, 0x8000_0000, 0);
+    fixture::add_field(&mut root, NOTES, UNITS, "Units", 1, 2, 0, 0x8000_0008, 0);
+    fixture::add_formula(
+        &mut root,
+        &names,
+        (NOTES, NOTES_OCCURRENCE),
+        UNITS,
+        5,
+        "If ( IsEmpty ( Units ) ; 1 )",
+    );
     // Scrolling makes the creation row available after each new note.
     use om_layout::encode::{bytes, double, rect, uint, PORTAL};
     let layout = om_hbam::slot::uint_segment(fixture::LAYOUT);
@@ -2488,6 +2544,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     bytes(4, &rect(&bounds), &mut portal);
     uint(6, 3, &mut portal);
     uint(6, 4, &mut portal);
+    uint(6, 5, &mut portal);
     bytes(15, &options, &mut portal);
     let editor = om_layout::encode::portal_field_object(
         3,
@@ -2510,13 +2567,24 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         occurrence,
         fixture::BODY,
     );
+    let units_editor = om_layout::encode::portal_field_object(
+        5,
+        &om_layout::Rect {
+            left: 245.0,
+            bottom: 20.0,
+            right: 295.0,
+            ..Default::default()
+        },
+        occurrence,
+        UNITS,
+    );
     let store = root
         .at_mut(&[&[4], &[5], &layout, &[7]])
         .unwrap()
         .value
         .as_mut()
         .unwrap();
-    *store = om_layout::encode::append_to_store(store, &[2], &[portal, editor, body]);
+    *store = om_layout::encode::append_to_store(store, &[2], &[portal, editor, body, units_editor]);
     common::add_object_triggers(
         &mut root,
         fixture::LAYOUT,
@@ -2557,7 +2625,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         common::wait_for_label(&mut app, expected);
         common::click(&mut app, "OK");
     }
-    let save = |app: &mut App, on_save: &str, stored: &str| {
+    let save = |app: &mut App, on_save: &str, stored: &str, units: &str, extended: &str| {
         common::wait_until(app, "the related total script", |app| {
             !app.state().script_running()
         });
@@ -2575,27 +2643,35 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             .unwrap();
         // The fixture already has one unrelated record.
         assert_eq!(rows.len(), 3);
-        assert_eq!(
-            rows.last()
-                .unwrap()
-                .text(AMOUNT)
-                .transpose()
-                .unwrap()
-                .as_deref(),
-            Some(stored)
-        );
+        let saved = rows.last().unwrap();
+        for (field, expected) in [(AMOUNT, stored), (UNITS, units), (EXTENDED, extended)] {
+            assert_eq!(
+                saved.text(field).transpose().unwrap().as_deref(),
+                Some(expected)
+            );
+        }
     };
-    save(&mut app, "0|1|20|20/10|10", "10");
+    save(&mut app, "0|1|20|20/10|10", "10", "1", "10");
 
-    // Replace a saved 7 with 9. The save trigger still sees the old
-    // total, and saving from the window must store the edit.
+    // Replace the saved Units default, then replace a saved 7 with 9.
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Edit saved amount");
     // Dismissing the script's dialog must leave the editor entered.
-    // The user save then reports the same amounts from OnObjectSave.
-    common::wait_for_label(&mut app, "0|2|27|20/9|9");
+    // Extended changes from 14 to 18 in OnObjectSave. Sum stays at 34,
+    // but Min, first read in the trigger, sees 18.
+    common::wait_for_label(&mut app, "0|2|27|20/9|9|14|20/14|34");
     common::click(&mut app, "OK");
-    save(&mut app, "0|2|27|20/9|9", "9");
+    save(&mut app, "0|2|27|20/9|9|18|20/18|34|18", "9", "2", "18");
+
+    // The earlier Units assignment survives entering Amount. Extended
+    // sees 9 * 3 until field save, then 5 * 3. Sum keeps its first read.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Edit both inputs");
+    for label in ["0|2|29|20/9|9|27|20/27|47", "0|2|29|20/5|5|27|20/27|47"] {
+        common::wait_for_label(&mut app, label);
+        common::click(&mut app, "OK");
+    }
+    save(&mut app, "0|2|29|20/5|5|15|20/15|47|15", "5", "3", "15");
 }
 
 fn local_first_related(probe: RelatedProbe) {

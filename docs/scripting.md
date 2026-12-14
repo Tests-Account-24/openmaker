@@ -1418,14 +1418,31 @@ See the [saved-row readings](re/script-runtime.md#aggregates-while-editing-a-sav
 
 [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1555)
 with Select on can enter the Number on a selected saved row. The
-same portal and editor conditions apply as on the creation row. The
-parent's RecordOpenState becomes 2 and returns to 0 on commit or
-revert. OnObjectSave sees the inserted amount directly and the saved
-amount in Sum. OpenMaker requires the account to be able to edit every
-child record and the target field. It refuses an empty result, an
-existing draft for that record or a row whose position no longer
-matches its identity (3). If the script ends in the field, the editor
-keeps the changed amount for the user to save or revert. After a
+same portal and editor conditions apply as on the creation row. On a
+saved row it can also replace a [Number with a default](https://github.com/OpenMaker-Dev/openmaker/issues/1578)
+of the form `If ( IsEmpty ( Units ) ; 1 )` that names its own field.
+This case requires a nonreplacing default and no validation. Other
+numeric constants and option words accepted by the
+[default rule](re/auto-entry.md#a-number-default-testing-its-own-field-by-name)
+are inferred. For this field, Sum, Count, Average, Min and Max use
+the edited value immediately.
+
+The parent's RecordOpenState becomes 2 and returns to 0 on commit or
+revert. OnObjectSave sees the inserted amount directly. For a plain
+Number it sees the saved amount in Sum. OpenMaker requires the account
+to be able to edit every child record and the target field.
+
+On the same saved row, [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1581)
+can follow a Set Field assignment to one other Number. That field
+must be editable, non-global and reached through the same occurrence.
+It must have one repetition, no validation and either no auto-entry
+or the default above.
+Both edits commit or revert together. OpenMaker refuses other
+existing drafts, a changed match key, an empty result or a row
+whose position no longer matches its identity (3).
+
+If the script ends in the field, the editor keeps the changed amount
+for the user to save or revert. After a
 [custom dialog](https://github.com/OpenMaker-Dev/openmaker/issues/1556)
 the visible edit box takes focus once the dialog releases the keyboard.
 Saving by hand then runs OnObjectSave. The restrictions, focus after
@@ -1433,10 +1450,37 @@ a dialog and saving by hand are inferred.
 
 The child key must be untouched. With [Number keys or child creation off](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
 totals can still include the edit. Exact trigger timing with keyboard
-input, multiple edits in one commit and unindexed amounts are inferred.
+input, other combinations of edits and unindexed amounts are inferred.
 StDev, StDevP, Variance, VarianceP and a Sum with a second argument
 still see the edit. [Last](#last-in-a-desktop-portal) reads the selected
 row's value, even when the edit cleared it.
+
+## Stored calculations on a saved portal row
+
+In desktop scripts, a [stored Number calculation](re/script-runtime.md#a-stored-calculation-on-a-saved-portal-row)
+such as quantity times price keeps its old value while Insert
+Calculated Result has the input entered. Direct reads, List, Last
+and GetNthRecord see the new result in OnObjectSave. Set Field
+makes the result available immediately.
+
+When a save script copies Sum to the parent, an earlier Sum in the
+editor can leave the parent with the previous total even after
+commit. A first Sum in the save script uses the new amount. Min
+and Max keep their own first readings. Average shares Sum and
+Count as for the first new row. Count across a change from empty
+and the exact sharing with Average are inferred.
+
+This uses the same local relationship as the saved-row totals above.
+The account must be able to read the result and its inputs, all
+single-repetition Numbers on that line. Inputs can include a data
+field with a calculated default, as in the quantity trial. While
+editing a second input, the preview keeps earlier assignments and
+values saved on field exit. When [typing over the same input](https://github.com/OpenMaker-Dev/openmaker/issues/1582)
+after Set Field, the preview can use an older saved value until
+field exit. If the provider cannot preview the calculation, scripts
+keep reading the stored result.
+Other formulas and auto-entry rules, keyboard entry, several lines
+and refused saves are inferred.
 
 ## Portal focus between desktop scripts
 
@@ -1576,10 +1620,17 @@ Only positions 1 and 2 on stored Text keys were compared for
 the two-hop path. Other fields, more items per line and pending edits are
 inferred.
 
-[Lookup](https://github.com/OpenMaker-Dev/openmaker/issues/1546) still
-reads the selected line or the parent's first match for other occurrences.
-FileMaker used the fallback on the line key and followed the selected
-line to the item key.
+In desktop scripts [Lookup](https://github.com/OpenMaker-Dev/openmaker/issues/1546)
+and LookupNext give error 103 for a field of the active portal line,
+even on the blank creation row. An item field reads the selected line's
+first related item. A blank line has no item (401). A draft line or a
+[line the script cannot identify](https://github.com/OpenMaker-Dev/openmaker/issues/1549)
+also gives 401 on an item field (inferred). Lookup uses its fallback
+when supplied for either error. Without an active row the search starts
+at the parent. Other field types and multiple matches are inferred.
+OpenMaker's [LookupNext](https://github.com/OpenMaker-Dev/openmaker/issues/1573)
+still needs an exact match. [Layout calculations and portal filters](https://github.com/OpenMaker-Dev/openmaker/issues/1574)
+can read the row directly and were not compared with FileMaker.
 
 [FileMaker Pro trials](re/script-runtime.md#a-related-item-beyond-the-portal-row)
 covered one item per line, two relationships in a local file and "Show

@@ -2396,15 +2396,103 @@ and pressing Tab, the closed file held the new amount on the child
 and the previous total on the parent. The script's intermediate
 values were not recorded in this trial.
 
-[I] Count, Sum, Average, Min and Max read saved amounts until commit.
-List reads the edited values and Last follows the active row.
+[O] On two other local copies in FileMaker Pro 26.1.1 on macOS, a saved
+row had [a Number with a default](https://github.com/OpenMaker-Dev/openmaker/issues/1578)
+of the form `If ( IsEmpty ( Units ) ; 1 )`, with option word `0x80000008`
+and no validation. After selecting row 1 without entering a field,
+Insert Calculated Result with Select on replaced 1 with 2. LastError
+was 0, ActivePortalRowNumber was 1 and RecordOpenState was 2. On the
+copy with a recording OnObjectSave script, moving to another column
+gave 2 in the trigger. Both closed files held 2 after Commit Records.
 
-[U] Empty results, inserting the stored value again, typing after
+[O] On another copy with that default, one saved row and the same
+insert, the direct reference, List, Sum, Min, Max and Average of Units
+all gave 2. Count gave 1. These readings held immediately after the
+insert, in OnObjectSave, in the next column and after Commit Records.
+RecordOpenState was 2 at the first three points and 0 after commit.
+
+[I] For the plain Number above, Count, Sum, Average, Min and Max read
+saved amounts until commit. List reads the edited values and Last
+follows the active row. The Units trial does not isolate which field
+or relationship settings explain the different Sum reading.
+
+[U] Other defaults, inserting into a creation row with this default,
+empty results, inserting the stored value again, typing after
 insertion, timed pauses, ending the script in the field, a dialog
-before returning to Browse, an existing draft on the row, exact
-trigger reads during typing, other aggregates, unindexed fields,
-multiple edits in one commit, [other keys and creation settings](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
+before returning to Browse, exact trigger reads during typing,
+other aggregates, unindexed fields, drafts and edit sequences beyond
+the [two-input trial](#a-stored-calculation-on-a-saved-portal-row),
+[other keys and creation settings](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
 changed keys, sorted relationships, transactions, hosted and mobile use.
+
+#### A stored calculation on a saved portal row
+
+[O] FileMaker Pro 26.1.1 on macOS, one saved line of quantity 1 at
+unit price 33. Quantity had a nonreplacing default
+`If ( IsEmpty ( Quantity ) ; 1 )` (options `0x80000008`, no validation).
+Its [stored Number calculation](https://github.com/OpenMaker-Dev/openmaker/issues/1577)
+multiplied quantity by price. On separate local copies, Insert Calculated
+Result with Select on changed quantity to 2 or price to 41.25. A direct
+read of the input gave the new value immediately. For the calculated
+field, each cell below gives the direct read, List and Sum in that order.
+
+| When read | Quantity to 2 | Price to 41.25 |
+|---|---|---|
+| Still in the input field | 33 / 33 / 33 | 33 / 33 / 33 |
+| In OnObjectSave | 66 / 66 / 33 | 41.25 / 41.25 / 33 |
+| In another column | 66 / 66 / 33 | 41.25 / 41.25 / 33 |
+| After Commit Records | 66 / 66 / 66 | 41.25 / 41.25 / 41.25 |
+
+[O] Six more price inserts on fresh copies varied what the script
+read before leaving the input. In OnObjectSave and the next column,
+the direct reference, List, Last and GetNthRecord at 1 gave 41.25.
+Count was 1 throughout. All four totals below gave 41.25 after commit.
+
+| Early read of the calculation | Sum | Average | Min | Max |
+|---|---|---|---|---|
+| None | 41.25 | 41.25 | 41.25 | 41.25 |
+| Direct reference alone | 41.25 | 41.25 | 41.25 | 41.25 |
+| List alone | 41.25 | 41.25 | 41.25 | 41.25 |
+| Sum alone | 33 | 33 | 41.25 | 41.25 |
+| Min alone | 41.25 | 41.25 | 33 | 41.25 |
+| All four, Count and the four other reads | 33 | 33 | 33 | 33 |
+
+[O] On four more copies the save script copied Sum to the parent.
+With an early Sum, the files held 66 and 41.25 on the respective
+lines after commit but 33 on both parents. Without that read the
+parents held 66 and 41.25. In a separate trial Set Field changed
+the price to 41.25. The calculation and all four totals gave 41.25
+immediately. Moving to another column did not run OnObjectSave.
+
+[O] In a [two-input trial](https://github.com/OpenMaker-Dev/openmaker/issues/1581)
+on another copy, Set Field changed quantity to 2. The direct
+calculated amount was 66. Without committing, Insert Calculated
+Result with Select on changed price to 41.25 on the same line,
+with LastError 0. During entry the price read 41.25 and the
+calculation still read 66. In OnObjectSave and the next column,
+the direct calculation, List, Last and GetNthRecord at 1 gave 82.5.
+Sum, Average, Min and Max first read during entry kept 66 until
+commit. They then gave 82.5, also stored in the closed file.
+Repeating the steps on a fresh copy with Revert Record instead of
+Commit Records gave the same readings through the next column.
+After Revert the price and all four totals were 33, the active row
+and RecordOpenState were 0, and the closed file still held quantity 1,
+price 33 and calculated amount 33.
+
+[O] With the original field save script and no early Sum, the
+calculated amount read 66 after Set Field and during price entry.
+After moving to another column, both the calculation and Sum gave
+82.5. The closed file held 82.5 on the line and its parent, with
+17 paid and 65.5 due.
+
+[I] An entered input changes the stored calculation for readers
+at field save. A numeric aggregate can retain its earlier reading
+until commit. The Sum and Average readings fit the shared Sum
+described under [first amounts](#replacing-the-first-amount-before-commit).
+
+[U] An empty result, Count across a change from empty, Average
+alone first, typing, other formulas and types, several lines, other
+edit sequences, a refused field save, hosted files and mobile.
 
 #### A related item beyond the portal row
 
@@ -2472,12 +2560,31 @@ are in the calculation spec.
 | 2 | none | B |
 | 3, also after requesting 4 | none | none |
 
-[I] The active line selects the current item. The parent determines the
-found set for Go to Related Record. GetNthRecord numbers lines from the
+[O] Two further local copies in FileMaker Pro 26.1.1 on macOS used
+EvaluationError with no fallback. On both saved rows and the blank row,
+Lookup on the line key or a Number field of that line gave 103. Lookup
+on the item's key or a Number field of the item gave error 0 on a saved
+line and 401 on the blank row. LookupNext on the Text keys (Lower on
+one copy, Higher on the other) gave the same errors. It returned `?`
+on the line, and A, B and `?` on the item for rows 1, 2 and 3.
+
+[O] With Commit Records before each of the four requests, the initial
+row was 0 and Lookup returned A for both keys. Requesting row 4 gave
+101 and left row 1 active after entering the field. Without those
+commits, the previous script's row remained active. Requesting row 4
+gave 101 and left row 3 active. Lookup followed the active row in both
+runs.
+
+[I] In scripts, Lookup and LookupNext give 103 for fields of the
+active portal occurrence, as for a field of the current table in the
+[calculation rules](calc-values.md). The active line selects the
+current item. The parent determines the found set for Go to Related Record. GetNthRecord numbers lines from the
 parent and items from the active line. [Count and List](calc-values.md#portal-rows-on-an-intermediate-relationship-hop)
 of item keys use only the active line's items.
 
-[U] Why Lookup on the line key used its fallback, other aggregate functions
+[U] Lookup of parent fields and other branches with a row active,
+Lookup in layout calculations and portal filters, LookupNext on a
+saved line without an exact match, other aggregate functions
 on the item, numbering multiple unsaved lines, an unselected first draft,
 creation of an item through an active line when allowed,
 several items per line, a saved line without an item,

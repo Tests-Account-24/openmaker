@@ -448,7 +448,7 @@ pub enum RelatedNumberSelf {
 /// The empty-input guard does not suppress this default even when the
 /// named input is blank (auto-entry.md, "A Number default testing its own
 /// field by name"). Keep the reference for change triggers.
-fn named_number_default(field: &FieldDef) -> bool {
+pub fn named_number_default(field: &FieldDef) -> bool {
     if field.class != FieldClass::Data
         || field.value_type != ValueType::Number
         || field.global

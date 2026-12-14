@@ -18,7 +18,7 @@ use super::{ScrollRequest, WindowState, WindowUpdate};
 /// for repetition n; stored text, `None` empty.
 pub(crate) type Cells = BTreeMap<u64, Option<String>>;
 
-/// First contributing reads of one Number in a new related row.
+/// First contributing reads of a Number on a related row.
 /// Keep the original input so Min and Max retain its text. Average
 /// shares Count and Sum, even when only one was read before a clear
 /// (script-runtime.md 13.24).
@@ -73,7 +73,7 @@ pub(crate) struct RelatedDraft {
     /// Cells edited in Browse or entered by Insert Calculated Result on
     /// a portal row. These take entry validation (`ScriptWrite::typed`).
     pub typed: BTreeSet<u64>,
-    /// Numeric aggregate readings by cell, only for the first new match.
+    /// Numeric readings for the first new match or a saved line calculation.
     pub first_totals: BTreeMap<u64, FirstTotals>,
     /// A saved field first edited by Insert Calculated Result, and the
     /// original text its editor needs if the script leaves the edit open.
