@@ -2610,6 +2610,9 @@ Sum 156.75 and Average 78.375. The closed file kept the original
 78 records and added one linked line with quantity 3, price 41.25
 and amount 123.75.
 
+[U] For this new line, reads inside OnObjectSave, replacing the
+typed quantity with Set Field and totals with no saved lines.
+
 [O] Two scripts on a local copy in FileMaker Pro 26.1.1 on macOS
 read [Last of the calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1588).
 The two saved lines had amounts 33 and 17. With no row selected,
@@ -2663,10 +2666,8 @@ alone during entry, typing back to the stored or assigned value,
 leaving by click or during a pause without a save trigger, the
 open state after Set Field replaces the last typed change, keyboard
 entry before the assignment, other formulas and types, edits to
-several lines, OnObjectSave on a new line, replacing a typed input
-on that line with Set Field, totals with no saved lines, Last on a
-new row begun by Set Field or Insert Calculated Result, changing
-windows, layouts, modes or records between the read
+several lines, Last on a new row begun by Set Field or Insert Calculated
+Result, changing windows, layouts, modes or records between the read
 and the edit, reading a total after editing a different relationship,
 other edit sequences, a refused field save, hosted files and mobile.
 
