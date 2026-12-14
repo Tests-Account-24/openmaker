@@ -2396,10 +2396,20 @@ and pressing Tab, the closed file held the new amount on the child
 and the previous total on the parent. The script's intermediate
 values were not recorded in this trial.
 
+[O] On two other local copies in FileMaker Pro 26.1.1 on macOS, a saved
+row had [a Number with a default](https://github.com/OpenMaker-Dev/openmaker/issues/1578)
+of the form `If ( IsEmpty ( Units ) ; 1 )`, with option word `0x80000008`
+and no validation. After selecting row 1 without entering a field,
+Insert Calculated Result with Select on replaced 1 with 2. LastError
+was 0, ActivePortalRowNumber was 1 and RecordOpenState was 2. On the
+copy with a recording OnObjectSave script, moving to another column
+gave 2 in the trigger. Both closed files held 2 after Commit Records.
+
 [I] Count, Sum, Average, Min and Max read saved amounts until commit.
 List reads the edited values and Last follows the active row.
 
-[U] Empty results, inserting the stored value again, typing after
+[U] Other defaults, inserting into a creation row with this default,
+empty results, inserting the stored value again, typing after
 insertion, timed pauses, ending the script in the field, a dialog
 before returning to Browse, an existing draft on the row, exact
 trigger reads during typing, other aggregates, unindexed fields,

@@ -1418,10 +1418,18 @@ See the [saved-row readings](re/script-runtime.md#aggregates-while-editing-a-sav
 
 [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1555)
 with Select on can enter the Number on a selected saved row. The
-same portal and editor conditions apply as on the creation row. The
-parent's RecordOpenState becomes 2 and returns to 0 on commit or
-revert. OnObjectSave sees the inserted amount directly and the saved
-amount in Sum. OpenMaker requires the account to be able to edit every
+same portal and editor conditions apply as on the creation row. On a
+saved row it can also replace a [Number with a default](https://github.com/OpenMaker-Dev/openmaker/issues/1578)
+of the form `If ( IsEmpty ( Units ) ; 1 )` that names its own field.
+This case requires a nonreplacing default and no validation. Other
+numeric constants and index settings accepted by the
+[default rule](re/auto-entry.md#a-number-default-testing-its-own-field-by-name)
+are inferred. The saved-value rule for Sum above still requires a
+Number without an auto-enter calculation.
+
+The parent's RecordOpenState becomes 2 and returns to 0 on commit or
+revert. OnObjectSave sees the inserted amount directly. For a plain
+Number it sees the saved amount in Sum. OpenMaker requires the account to be able to edit every
 child record and the target field. It refuses an empty result, an
 existing draft for that record or a row whose position no longer
 matches its identity (3). If the script ends in the field, the editor
