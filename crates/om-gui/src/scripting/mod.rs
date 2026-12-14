@@ -293,12 +293,11 @@ pub(crate) struct PortalRow {
     /// Identity resolved when the row was entered, never a later re-read of
     /// its numeric position. Sorted/filtered rows remain unknown/refused.
     pub identity: Option<PortalIdentity>,
-    /// The window identified this row's record (a button in it was
-    /// clicked, or the user's focus is in one of its fields): the row is
+    /// The window identified this row's record through a click on a
+    /// button or protected box, or by focus in a field. The row is
     /// that record in any portal order; never substitute a row by position.
     pub clicked: bool,
-    /// The field object in the portal that has the focus; `None` when the
-    /// whole row is selected.
+    /// The field object with focus, or `None` for a row without an active field.
     pub field: Option<u64>,
     /// The repetition of that field that has the focus, from 1 (Go to
     /// Object's or Go to Field's repetition).

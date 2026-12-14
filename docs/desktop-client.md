@@ -1872,10 +1872,16 @@ boxes on a saved portal row and the blank creation row
 The same restriction on a row already begun, outside portals and on
 editors with a list or calendar is inferred. OpenMaker does not offer
 selection for copying in Select Only or evaluate Set by Calculation
-here. Scripted focus is separate. A click on a View Only field from
-outside the portal still leaves scripts reading row 0, where FileMaker
-reports the clicked row
+here. A script can still enter a field directly.
+
+Clicking a View Only text box in a portal makes its row active without
+entering the field. The active row style follows the click and scripts
+read that row number, including on the blank creation row
 ([#1720](https://github.com/OpenMaker-Dev/openmaker/issues/1720)).
+OpenMaker clears any earlier row selection for Delete Record. It waits
+for exit triggers to approve and finds the row again by identity after
+a delay. These choices and the target of Delete Record are unmeasured
+in FileMaker Pro.
 For fields of the layout's own record see
 [#1721](https://github.com/OpenMaker-Dev/openmaker/issues/1721).
 

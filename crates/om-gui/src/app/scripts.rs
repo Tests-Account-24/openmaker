@@ -85,7 +85,8 @@ pub(super) struct ButtonAfterExit {
 impl ButtonAfterExit {
     fn capture(app: &OpenMakerApp, action: Action) -> Self {
         let clicked_record = match &action {
-            Action::RunButton { record_index, .. } => app
+            Action::RunButton { record_index, .. }
+            | Action::ActivatePortalRow { record_index, .. } => app
                 .w
                 .session
                 .as_ref()
@@ -128,7 +129,8 @@ impl ButtonAfterExit {
                 s.layout == self.layout
                     && s.current_record().map(|(_, r)| r.id) == self.record
                     && match self.action {
-                        Action::RunButton { record_index, .. } => {
+                        Action::RunButton { record_index, .. }
+                        | Action::ActivatePortalRow { record_index, .. } => {
                             self.clicked_record.is_some()
                                 && s.record_at(record_index).map(|(_, r)| r.id)
                                     == self.clicked_record
@@ -1736,15 +1738,20 @@ impl OpenMakerApp {
         if self.script.busy() {
             return false;
         }
-        // A field entered outside the portal ends its selection. Do not
-        // bring it back after that field loses focus too.
+        // A field entered outside the portal ends its selection. Any
+        // editor supersedes a click on a protected field. Neither row
+        // should return after the new editor loses focus.
         if to.is_some()
             && self.w.document.portal_focus.is_none()
-            && self
+            && (self
                 .w
                 .document
                 .active_related
                 .is_none_or(|f| f.portal.is_none())
+                || self
+                    .w
+                    .portal
+                    .is_some_and(|(_, _, row)| row.clicked && row.field.is_none()))
         {
             self.w.portal = None;
         }

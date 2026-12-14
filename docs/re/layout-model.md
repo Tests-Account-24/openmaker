@@ -1358,8 +1358,13 @@ copies, a click in a portal's View Only text box left no active field
 and did not fire its OnObjectEnter trigger. A click in the adjacent Edit
 text box entered it and fired its trigger once. Both boxes gave active
 portal row 1 on the saved row and 2 on the blank creation row. The
-record stayed closed in all four cases. [U] A row already begun by
-typing, Select Only, Set by Calculation and entry by script.
+record stayed closed in all four cases. In the two View Only copies
+the portal highlighted the clicked row across its width, including
+the blank creation row when clicked
+([#1720](https://github.com/OpenMaker-Dev/openmaker/issues/1720)).
+[U] The target of Delete Record, a click that leaves a modified field
+or meets a refused exit, a row already begun by typing, Select Only,
+Set by Calculation and entry by script.
 
 Repetitions [O: `FieldRepetitions`, 2026-10-29]: `numOfReps` is the number
 of repetitions shown, stored negative when they run across (`-9` is `9

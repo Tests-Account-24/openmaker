@@ -203,6 +203,9 @@ pub(crate) struct DocumentState {
     /// Delete Record deletes its record. A field's focus, a click on the
     /// layout or another record or layout ends it.
     pub selected_row: Option<SelectedRow>,
+    /// This frame's highlight for a click that entered no editor. Unlike
+    /// selected_row, it has no bearing on Delete Record.
+    clicked_row: Option<(u64, i64, u64, RelatedRow)>,
     /// The related records the current record deletes with its next commit
     /// (Delete Record on a portal row, Delete Portal Row), by base table and
     /// record: portals leave them out.
@@ -1090,7 +1093,7 @@ impl DocumentState {
                     // chosen, and the record had something to commit: not
                     // held for later, when the focus may have moved.
                 } else {
-                    retained.push(action);
+                    retained.push(action.held());
                 }
             }
             *actions = cancellation;
@@ -1193,6 +1196,38 @@ impl DocumentState {
             self.first_candidates
                 .push((object.tab_order, order, target));
         }
+    }
+
+    /// Translate the window's row identity back to the painter's record
+    /// or creation-row id. A vanished draft never highlights its successor.
+    pub fn show_clicked_row(
+        &mut self,
+        portal: Option<(u32, i64, crate::scripting::PortalRow)>,
+        open: &crate::scripting::Uncommitted,
+    ) {
+        use crate::scripting::PortalIdentity;
+        self.clicked_row = portal.and_then(|(layout, parent, row)| {
+            if !row.clicked || row.field.is_some() {
+                return None;
+            }
+            let occurrence = row.occurrence;
+            let related = match row.identity? {
+                PortalIdentity::Record(id) => RelatedRow::Record(id),
+                PortalIdentity::New(key) => RelatedRow::New {
+                    occurrence,
+                    id: open
+                        .related
+                        .iter()
+                        .find(|draft| draft.key == key && !draft.deleted)?
+                        .begun?,
+                },
+                PortalIdentity::Creation => RelatedRow::New {
+                    occurrence,
+                    id: self.next_new,
+                },
+            };
+            Some((u64::from(layout), parent, row.object, related))
+        });
     }
 
     /// The portal paints its background before its fields. Look up the
@@ -1552,7 +1587,7 @@ impl DocumentState {
         }
     }
 
-    /// Button `object`'s click in a portal row waits to find its row again
+    /// Object `object`'s click in a portal row waits to find its row again
     /// (its record's row as the window paints it next), on its record made
     /// current when `moved`; a later click replaces it.
     pub fn wait_portal_click(&mut self, object: u64, click: PortalClick, moved: bool) {
@@ -1757,26 +1792,62 @@ impl DocumentState {
         }
     }
 
-    /// The waiting click of button `object` in `row` of `portal` on
-    /// `parent` (the current record or not), at the row's number now,
-    /// when nothing holds it.
+    /// Keep the identity of the row that received the click. The next
+    /// id has no draft until a user types in the blank creation row.
+    fn protected_click(
+        &mut self,
+        (layout, object): (&Layout, u64),
+        field: RelatedField,
+        occurrence: u64,
+        number: Option<u64>,
+        current: bool,
+        clicked: bool,
+    ) -> Option<PortalClick> {
+        use crate::app::UnsavedRow;
+        if !clicked && self.portal_click.is_none() {
+            return None;
+        }
+        let row = number?;
+        let (record, unsaved) = match field.row {
+            RelatedRow::Record(record) => (record, None),
+            RelatedRow::New { id, .. } if id == self.next_new => {
+                (NO_RECORD, Some(UnsavedRow::Creation))
+            }
+            RelatedRow::New { id, .. } => {
+                (crate::calc::begun_record(id), Some(UnsavedRow::Begun(id)))
+            }
+        };
+        let shown = PortalClick {
+            layout: layout.id,
+            portal: portals::enclosing(layout, object)?,
+            occurrence,
+            parent: u64::try_from(field.parent).ok()?,
+            record,
+            row,
+            unsaved,
+            current: !self.painting_stale,
+        };
+        self.take_portal_click(object, shown, current)
+            .or_else(|| clicked.then_some(shown))
+    }
+
+    /// Match a delayed click by the record painted now, even when the
+    /// row number changed during a save or a fresh read.
     fn take_portal_click(
         &mut self,
-        layout: u64,
-        portal: u64,
-        (parent, current): (u64, bool),
         object: u64,
-        row: PortalRow,
+        shown: PortalClick,
+        current: bool,
     ) -> Option<PortalClick> {
         let wait = self.portal_click.as_mut()?;
         let click = wait.click;
         if wait.object != object
-            || click.layout != layout
-            || click.portal != portal
-            || click.parent != parent
-            || click.occurrence != row.occurrence
-            || click.record != row.record
-            || click.unsaved != self.painting_unsaved
+            || click.layout != shown.layout
+            || click.portal != shown.portal
+            || click.parent != shown.parent
+            || click.occurrence != shown.occurrence
+            || click.record != shown.record
+            || click.unsaved != shown.unsaved
         {
             return None;
         }
@@ -1791,7 +1862,7 @@ impl DocumentState {
             return None;
         }
         Some(PortalClick {
-            row: row.number as u64,
+            row: shown.row,
             current: true,
             ..click
         })
@@ -4680,7 +4751,13 @@ fn paint_new_row(
         ui,
         state,
         (layout, object, rect),
-        (field, Some(number as u64), record_index == session.current),
+        (
+            field,
+            Some(number as u64),
+            record_index == session.current,
+            record_index,
+        ),
+        actions,
         &target,
         (&formatted, placeholder.as_deref()),
         list.as_ref(),
@@ -5181,15 +5258,8 @@ fn paint_object_repetition(
             Some(tip) => response.on_hover_text(tip),
             None => response,
         };
-        let resumed = click.zip(portal).and_then(|(click, row)| {
-            let current = record_index == session.current;
-            state.take_portal_click(
-                layout.id,
-                click.portal,
-                (click.parent, current),
-                object.id,
-                row,
-            )
+        let resumed = click.and_then(|click| {
+            state.take_portal_click(object.id, click, record_index == session.current)
         });
         if let Some(click) = resumed {
             actions.push(Action::RunButton {
@@ -5339,7 +5409,14 @@ fn paint_object_repetition(
                 // Field focus uses the same style as a selected row, but
                 // must never give Delete Record a related record to delete.
                 let focused = draft_context.and_then(|((_, occurrence), parent)| {
-                    match state.focused_portal_row(ui, layout.id, parent, object.id)? {
+                    let row = state
+                        .focused_portal_row(ui, layout.id, parent, object.id)
+                        .or_else(|| {
+                            let (l, p, portal, row) = state.clicked_row?;
+                            (selected.is_none() && (l, p, portal) == (layout.id, parent, object.id))
+                                .then_some(row)
+                        })?;
+                    match row {
                         RelatedRow::Record(record) => Some(portals::ActiveRow::Record(record)),
                         RelatedRow::New { occurrence: of, id } if of == occurrence => new_rows
                             .binary_search(&id)
@@ -6104,7 +6181,9 @@ fn paint_object_repetition(
                         field,
                         portal.map(|row| row.number as u64),
                         record_index == session.current,
+                        record_index,
                     ),
+                    actions,
                     target,
                     (&formatted, placeholder_text.as_deref()),
                     related_list.as_ref(),
@@ -6895,7 +6974,8 @@ fn related_field(
     ui: &mut Ui,
     state: &mut DocumentState,
     (layout, object, rect): (&Layout, &LayoutObject, Rect),
-    (field, number, current): (RelatedField, Option<u64>, bool),
+    (field, number, current, record_index): (RelatedField, Option<u64>, bool, u64),
+    actions: &mut Vec<Action>,
     target: &crate::calc::RelatedRecord,
     (shown, placeholder): (&str, Option<&str>),
     list: Option<&RelatedList<'_, '_>>,
@@ -6986,6 +7066,20 @@ fn related_field(
         if !enters {
             if response.clicked() {
                 state.selected_row = None;
+            }
+            if let Some(click) = state.protected_click(
+                (layout, object.id),
+                field,
+                target.occurrence,
+                number,
+                current,
+                response.clicked(),
+            ) {
+                actions.push(Action::ActivatePortalRow {
+                    object_id: object.id,
+                    record_index,
+                    click,
+                });
             }
             return Some(response);
         }
