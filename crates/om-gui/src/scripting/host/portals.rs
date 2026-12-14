@@ -1326,7 +1326,7 @@ impl WorkerHost<'_> {
             self.leave_objects()?;
             return Err(ErrorCode::FIELD_MISSING.into());
         };
-        self.s.file.window.state.select = select;
+        // Act::Portal applies Select/perform only after the exit triggers agree.
         match self.portal_of(object) {
             Some(portal) => {
                 let entered =
