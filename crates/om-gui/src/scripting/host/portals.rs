@@ -2173,7 +2173,7 @@ impl WorkerHost<'_> {
         if file
             .window
             .early_line_totals
-            .get(&(record, field))
+            .get(&(parent, record, field))
             .is_some_and(|seen| seen.contains(&function))
             || !self
                 .schema()
@@ -2183,13 +2183,15 @@ impl WorkerHost<'_> {
         {
             return;
         }
-        self.s
-            .file
-            .window
-            .early_line_totals
-            .entry((record, field))
-            .or_default()
-            .push(function);
+        // Bound the readings a scan can carry in this window, even
+        // when a calculation reaches other records without navigation.
+        const MAX_LINE_TOTALS: usize = 4096;
+        let totals = &mut self.s.file.window.early_line_totals;
+        let key = (parent, record, field);
+        if totals.len() >= MAX_LINE_TOTALS && !totals.contains_key(&key) {
+            totals.clear();
+        }
+        totals.entry(key).or_default().push(function);
     }
 
     /// A stored Number on a saved line keeps earlier assignments and

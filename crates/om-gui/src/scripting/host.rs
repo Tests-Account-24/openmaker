@@ -3998,7 +3998,7 @@ impl CalcHost for WorkerHost<'_> {
             // preview above has checked the relationship and field access.
             let window = &self.s.file.window;
             let draft = window.state.uncommitted.related.get(index)?;
-            let key = (context.record?, field);
+            let key = (context.occurrence?, context.record?, field);
             let prior = if window.early_line_totals.contains_key(&key)
                 && !draft.first_totals.contains_key(&field.field)
             {

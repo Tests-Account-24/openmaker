@@ -2615,13 +2615,29 @@ below were the same on both rows. Count was 2.
 [O] Four of the ten copies tested Sum in the second script before
 selecting a row. In two of those four, the script ran Revert Record
 or Commit Records after Sum but before any edit. Both kept the 50
-and 25 readings on the next edit. In one of the ten copies, the
+and 25 readings on the next edit. In the fourth of those four, the
 script committed the quantity change after an early Sum. Sum then
 gave 83 and Average 41.5. The file held 66 on line 1.
 In the other nine copies, Revert Record after the edit, then
 setting quantity to 3 without another early read, gave 99 on the
 line, Sum 116, Average 58, Min 17 and Max 99. A final Revert
 preserved all 80 business records on each copy.
+
+[O] On five fresh copies, script one read Sum 50 on the second
+parent. Before doubling the first quantity, each trial
+[left and returned](https://github.com/OpenMaker-Dev/openmaker/issues/1595)
+in the same window. In one, Go to Record from AppleScript visited
+record 1 and returned to record 2 between the scripts. In two,
+script two went to the first record and back to the last, once
+without reading a total there and once reading Count 1 and Sum 33.
+In the fourth, script two went to another layout of the same table
+occurrence by name and back (layout numbers 84, 86, 84). In the
+fifth it entered Find and then Browse (window modes 0, 1, 0).
+
+[O] In all five, the lines read 66 and 17. On both lines Sum
+remained 50 and Average 25. Min was 17 and Max 66. After Revert,
+setting the quantity to 3 gave Sum 116 and Average 58. The final
+Revert left all 80 business records unchanged on each copy.
 
 [I] An entered input changes the stored calculation for readers
 at field save. A numeric aggregate can retain its earlier reading
@@ -2634,9 +2650,11 @@ alone during entry, typing back to the stored or assigned value,
 leaving by click or during a pause without a save trigger, keyboard
 entry before the assignment, other formulas and types, edits to
 several lines, Last on a new row begun by Set Field or Insert Calculated
-Result, changing windows, layouts, modes or records between the read
-and the edit, reading a total after editing a different relationship,
-other edit sequences, a refused field save, hosted files and mobile.
+Result, changing windows, table occurrences or found sets, entering
+Preview, committing or reverting an edit on another parent, a manual
+save or revert of just the parent, reading a total after editing a different
+relationship, other edit sequences, a refused field save, hosted
+files and mobile.
 
 #### A related item beyond the portal row
 

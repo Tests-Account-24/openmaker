@@ -2446,7 +2446,10 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         enter_body,
     ];
     let edit_saved = vec![
-        fixture::go_to_record(1), // Revisit the parent that supplied the earlier Sum.
+        // Going to another parent and back keeps the earlier Sum on this one.
+        fixture::go_to_record(2),
+        reading(r#""away " & Get ( RecordNumber ) & " [" & Sum ( Notes::Extended ) & "]""#),
+        fixture::go_to_record(1),
         first.clone(),
         read_last.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "21"),
@@ -2731,7 +2734,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Edit saved amount");
     // Last follows the first line through an edit. The second still holds 10.
-    for label in ["last [20]", "last [21]", "sum 30"] {
+    for label in ["away 2 []", "last [20]", "last [21]", "sum 30"] {
         common::wait_for_label(&mut app, label);
         common::click(&mut app, "OK");
     }
