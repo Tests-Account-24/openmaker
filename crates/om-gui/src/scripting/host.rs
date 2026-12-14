@@ -130,9 +130,12 @@ pub(crate) enum Act {
     Mode(Mode),
     Focus {
         field: Option<String>,
-        /// Only Go to Field reveals the editor here. An exit trigger
-        /// can change layouts while the move is held.
+        /// Reveal the editor only on the layout that requested it.
+        /// An exit trigger can change layouts while the move is held.
         reveal_on: Option<u32>,
+        /// Keep Set Selection's range with the move so a held exit
+        /// cannot apply it to the field being left.
+        selection: Option<(u64, u64)>,
     },
     ClosePopover {
         window: u32,
@@ -1610,7 +1613,11 @@ impl<'a> WorkerHost<'a> {
                     self.after(TriggerEvent::ObjectEnter, Some(button));
                 }
             }
-            Act::Focus { field, reveal_on } => {
+            Act::Focus {
+                field,
+                reveal_on,
+                selection,
+            } => {
                 // Leaving the field (a portal row's too) for none commits
                 // the record (calc-functions.md 6.3 O2, s33), which leaves
                 // the portal (13.24).
@@ -1630,6 +1637,10 @@ impl<'a> WorkerHost<'a> {
                 state.focus = field.clone();
                 state.object = object;
                 state.field_focus = field.is_some();
+                if selection.is_some() && reveal_on == state.layout {
+                    state.select = false;
+                    state.selection = selection;
+                }
                 if object.is_some() {
                     // A field of the layout's table is the active object
                     // now, as entering a portal row ends the field's focus:
@@ -4174,10 +4185,26 @@ impl CalcHost for WorkerHost<'_> {
             let draft = &mut window.state.uncommitted.related[index];
             let readings = draft.first_totals.entry(field.field).or_default();
             readings.keep_on_entry = draft.initial_number.is_some();
-            // The new line contributed nothing to totals read before
-            // it existed. Other functions can still see it (13.24).
             if let Some(prior) = window.early_line_totals.get(&key) {
+                // For a plain typed Number, start tracking Sum and
+                // Count when entry begins. Earlier totals can persist
+                // for auto-entered fields and rows begun by a script.
+                // The distinction is inferred (13.24, issue 1693).
+                let typed_input = !draft.matched
+                    && draft.typed.contains(&field.field)
+                    && !draft.assigned_inputs.contains_key(&field.field)
+                    && schema
+                        .field(field.occurrence, field.field)
+                        .is_some_and(|f| {
+                            f.class == FieldClass::Data
+                                && f.options & om_data::field_options::AUTO_SOURCES == 0
+                        });
                 for &early in prior {
+                    if typed_input
+                        && matches!(early, NumericAggregate::Sum | NumericAggregate::Count)
+                    {
+                        continue;
+                    }
                     readings.read(early, "");
                 }
             }
@@ -5232,6 +5259,7 @@ impl Navigation for WorkerHost<'_> {
             Act::Focus {
                 field: name,
                 reveal_on,
+                selection: None,
             },
             0,
         )
@@ -5260,6 +5288,7 @@ impl Navigation for WorkerHost<'_> {
             Act::Focus {
                 field: Some(order[next].clone()),
                 reveal_on: None,
+                selection: None,
             },
             0,
         )
@@ -6057,21 +6086,24 @@ impl Fields for WorkerHost<'_> {
     /// the field, which gets the focus; an end before the start puts the
     /// insertion point at the start.
     fn set_selection(&mut self, field: Option<FieldRef>, start: i64, end: i64) -> HostResult {
+        let start = start.max(1);
+        let size = end.saturating_sub(start - 1).max(0);
+        let selection = Some((start as u64, size as u64));
         if let Some(field) = field {
             let name = self.field_name(field)?;
-            self.run_act(
+            return self.run_act(
                 Act::Focus {
                     field: Some(name),
-                    reveal_on: None,
+                    reveal_on: self.s.file.window.state.layout,
+                    selection,
                 },
                 0,
-            )?;
+            );
         }
         let state = &mut self.s.file.window.state;
         if state.focus.is_some() {
-            let start = start.max(1);
             state.select = false;
-            state.selection = Some((start as u64, (end - start + 1).max(0) as u64));
+            state.selection = selection;
             self.s.file.window.touch();
         }
         Ok(())

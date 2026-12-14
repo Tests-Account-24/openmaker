@@ -1111,6 +1111,7 @@ impl WorkerHost<'_> {
                 Act::Focus {
                     field: Some(field),
                     reveal_on: None,
+                    selection: None,
                 },
                 0,
             ),
@@ -1122,9 +1123,8 @@ impl WorkerHost<'_> {
         result
     }
 
-    /// Go to Field reveals the editor on entry, including on a portal
-    /// row (script-runtime.md 13.24). Go to Object names an object and
-    /// already reveals its panels before requesting focus.
+    /// Reveal the editor on field entry or Set Selection (13.24).
+    /// Go to Object already reveals its panels before requesting focus.
     pub(super) fn reveal_field(&mut self, object: Option<u64>) {
         if let Some((layout, id)) = self.s.file.window.state.layout.zip(object) {
             if let Some(render) = self.render(layout) {
