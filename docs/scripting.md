@@ -1385,8 +1385,8 @@ includes each matching draft after any saved rows, in creation order.
 This includes the first and second [Text values](https://github.com/OpenMaker-Dev/openmaker/issues/1547)
 under the same conditions as Numbers. The first Number appears only
 once. The new-line trials below cover List while typing quantity
-or price. More than two rows, two unsaved Text rows together and
-other input types during entry are inferred.
+or price. Timing on saved rows and for Text, more than two rows
+and two unsaved Text rows together are inferred.
 
 Other functions that expand a related field use the same rows as the
 numeric aggregates (inferred). Deleting the only saved match can let
@@ -1582,11 +1582,22 @@ even if the trigger refuses the exit.
 [List of the input](https://github.com/OpenMaker-Dev/openmaker/issues/1620)
 omits the new quantity or price during the first entry. It includes
 that Number when OnObjectSave starts and keeps it after a refused
-exit. This includes the named quantity default above. The trials
-used Go to Field. Tab, clicks and other qualifying Numbers are
-inferred. OpenMaker can [run the trigger again](https://github.com/OpenMaker-Dev/openmaker/issues/1630)
-on a second move without an edit. FileMaker ran it only once in
-the quantity trial.
+exit. The quantity had a named auto-enter calculation that supplies
+1 when empty. The trials used Go to Field. Tab, clicks and other
+qualifying Numbers are inferred. [List after another edit or an
+assignment during entry](https://github.com/OpenMaker-Dev/openmaker/issues/1635)
+is unverified.
+
+When OnObjectSave refuses Go to Field, the step returns error 20
+and the input keeps focus. [Repeating the move](https://github.com/OpenMaker-Dev/openmaker/issues/1630)
+to the same column with the same value runs validation and exit
+normally but skips OnObjectSave. This applies to the next save
+stage in the same uninterrupted script run on a new portal line
+in a local desktop file. The input must be a nonempty Number with
+one repetition, outside a transaction, on a saved parent. Other
+steps that make the same field move are inferred. A different
+destination, a changed value, a user exit or Commit Records gets
+the usual save check. FileMaker's behavior there is unmeasured.
 
 If Set Field assigns price 41.25 while quantity 3 is still entered,
 the amount already reads 123.75 before the trigger runs. Further

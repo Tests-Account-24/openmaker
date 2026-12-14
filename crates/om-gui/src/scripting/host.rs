@@ -194,6 +194,7 @@ pub(crate) struct Held {
     /// The portal field's edit its OnObjectSave trigger saves, once the
     /// trigger lets the action go on (#1040).
     saving: Option<SavedCell>,
+    save_move: Option<Box<PortalMove>>,
 }
 
 /// The field being saved across a trigger. Several script-created rows
@@ -202,6 +203,19 @@ pub(crate) struct Held {
 struct SavedCell {
     key: super::DraftKey,
     cell: u64,
+}
+
+/// Snapshot before the trigger runs. The trigger itself can change the
+/// value, move focus or replace the draft before it refuses the move.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PortalMove {
+    window: u32,
+    layout: u32,
+    from: PortalRow,
+    to: PortalRow,
+    select: bool,
+    saving: SavedCell,
+    value: String,
 }
 
 /// Where a pre-event trigger stands in FileMaker's order of an action's
@@ -250,6 +264,8 @@ pub(crate) struct WorkerHost<'a> {
     /// Reuse a snapshot while a script runs steps without assigning locals.
     /// Only commit_scope makes it available to the current step.
     last_locals: Option<Arc<Variables>>,
+    /// A retry belongs to this uninterrupted run, not the window's edits.
+    refused_move: Option<Box<PortalMove>>,
 }
 
 impl<'a> WorkerHost<'a> {
@@ -276,6 +292,7 @@ impl<'a> WorkerHost<'a> {
             lent: None,
             commit_scope: None,
             last_locals: None,
+            refused_move: None,
         }
     }
 
@@ -1185,7 +1202,7 @@ impl<'a> WorkerHost<'a> {
 
     /// Make the input visible to new-line calculations at the start
     /// of OnObjectSave (script-runtime.md 13.24). Only a successful
-    /// exit may mark the cell saved and suppress the next trigger.
+    /// save stage may mark the cell saved.
     fn begin_related_save(&mut self) -> Option<SavedCell> {
         let (index, cell) = self.focused_related_cell()?;
         let draft = self
@@ -1206,6 +1223,64 @@ impl<'a> WorkerHost<'a> {
             key: draft.key,
             cell,
         })
+    }
+
+    /// Only the measured move between columns of a new line qualifies
+    /// (script-runtime.md 13.24). In particular, a refusal never lets a
+    /// subsequent Commit Records bypass its save trigger.
+    fn portal_save_move(&self, act: &Act, saving: SavedCell) -> Option<Box<PortalMove>> {
+        let Act::Portal {
+            row: Some(to),
+            select,
+        } = act
+        else {
+            return None;
+        };
+        let file = &self.s.file;
+        let state = &file.window.state;
+        let from = state.portal?;
+        if cfg!(any(target_os = "ios", target_os = "android"))
+            || file.context.local.is_none()
+            || file.transaction.is_some()
+            || state.mode != Mode::Browse
+            || state.uncommitted.new
+            || from.object != to.object
+            || from.occurrence != to.occurrence
+            || from.row != to.row
+            || from.field? == to.field?
+            || from.repetition != 1
+        {
+            return None;
+        }
+        let field = self.schema()?.field(from.occurrence, saving.cell)?;
+        if field.class != FieldClass::Data
+            || field.value_type != ValueType::Number
+            || field.repetitions != 1
+        {
+            return None;
+        }
+        let draft = state
+            .uncommitted
+            .related
+            .iter()
+            .find(|d| d.key == saving.key)?;
+        if draft.begun.is_none() || draft.record.is_some() || draft.deleted {
+            return None;
+        }
+        let value = draft
+            .cells
+            .get(&saving.cell)?
+            .as_ref()
+            .filter(|v| !v.is_empty())?;
+        Some(Box::new(PortalMove {
+            window: file.window.id(),
+            layout: state.layout?,
+            from,
+            to: *to,
+            select: *select,
+            saving,
+            value: value.clone(),
+        }))
     }
 
     /// A step passed the OnObjectSave stage of portal field `saving`, its
@@ -1350,7 +1425,17 @@ impl<'a> WorkerHost<'a> {
                 .values()
                 .any(|f| *f == (self.s.file.window.id(), event.id()))
                 && self.trigger_record(*event, *object).is_some();
-            if fires {
+            // Repeat validation and exit normally. Only the next save
+            // stage can consume the refusal, and only for the same move.
+            let save_move = saving
+                .filter(|_| fires)
+                .and_then(|cell| self.portal_save_move(&act, cell));
+            let retry = *event == TriggerEvent::ObjectSave
+                && self
+                    .refused_move
+                    .take()
+                    .is_some_and(|previous| Some(previous) == save_move);
+            if fires && !retry {
                 self.s.next_token += 1;
                 let token = self.s.next_token;
                 if let Some(trigger) = self.trigger(*event, *object, Some(token)) {
@@ -1363,6 +1448,7 @@ impl<'a> WorkerHost<'a> {
                             fired: *event,
                             window: self.s.file.window.id(),
                             saving,
+                            save_move,
                         },
                     );
                     self.s
@@ -4777,6 +4863,7 @@ impl ScriptHost for WorkerHost<'_> {
         };
         self.s.firing.remove(&action.action);
         if !action.proceed {
+            self.refused_move = held.save_move;
             return Ok(());
         }
         // An external trigger finished in its own file. Resume the held

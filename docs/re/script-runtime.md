@@ -2664,6 +2664,19 @@ trigger incremented a counter and returned whether it exceeded 1.
 A second Go to Field to the same destination without another edit
 returned 0 as its error code. The counter was still 1.
 
+[O] Two further local copies in FileMaker Pro 26.1.1 on macOS
+tested [repeating the refused move](https://github.com/OpenMaker-Dev/openmaker/issues/1630).
+OnObjectSave incremented a counter and always returned 0. After
+typing 3 on the creation row, once in quantity and once in price,
+the first Go to Field gave error 20. Get ( ActiveFieldName ) still
+identified the input. In the same script a second Go to Field to
+the same column gave error 0 and selected that column. The counter
+stayed at 1. The active row and RecordOpenState both stayed at 2.
+Revert restored the earlier records.
+
+[U] A different destination, a new edit after refusal, a retry by
+the user, a separate script and a retry through Commit Records.
+
 [O] Three more local copies in FileMaker Pro 26.1.1 on macOS tested
 [setting price before typing](https://github.com/OpenMaker-Dev/openmaker/issues/1621).
 Set Field put 41.25 on the creation row. Quantity and amount read
@@ -4509,8 +4522,8 @@ Triggers (7)
   OnObjectSave's script writes joins the step's own commit. An edit is saved
   once: after its OnObjectSave stage has passed, through a step or the
   user's own exit, leaving the field again without another edit does not
-  run it again (#1040). A refused exit need not run OnObjectSave
-  again either. See the new portal line trial in section 13.24.
+  run it again (#1040). In the creation-row trials in section 13.24,
+  repeating Go to Field after a refusal did not run OnObjectSave again.
   The general order is
   inferred from Claris ("Script triggers can be activated by user actions
   or by scripts"; OnObjectSave "Performs a script after object data has
