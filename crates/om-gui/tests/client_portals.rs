@@ -3947,11 +3947,15 @@ fn a_script_into_the_creation_row_gives_its_field_the_keyboard() {
     );
 }
 
-/// When a pause expires, Commit Records must use what the user just
+/// When a pause ends, Commit Records must use what the user just
 /// typed in the new row, even if the script started that row itself.
 #[test]
-fn a_timed_pause_keeps_typing_in_a_new_portal_row() {
-    for (tag, prefill) in [("pause-prefill", true), ("pause-create", false)] {
+fn a_resumed_pause_keeps_typing_in_a_new_portal_row() {
+    for (tag, prefill, cancel) in [
+        ("pause-cancel", true, true),
+        ("pause-prefill", true, false),
+        ("pause-create", false, false),
+    ] {
         let hosted = host_with(tag, |root| {
             let mut pause = ScriptStep::new(62);
             pause.set_calculation(0, Some(&calc("2")));
@@ -3966,12 +3970,15 @@ fn a_timed_pause_keeps_typing_in_a_new_portal_row() {
                 zero.set_calculation(0, Some(&calc("0")));
                 steps.push(zero);
             }
-            steps.extend([
-                go_to_field(NOTES_OCCURRENCE, BODY),
-                ScriptStep::new(62),
-                pause,
-                commit,
-            ]);
+            steps.push(go_to_field(NOTES_OCCURRENCE, BODY));
+            if cancel {
+                steps.push(ScriptStep::new(85)); // Allow User Abort Off.
+            }
+            steps.push(ScriptStep::new(62));
+            if !cancel {
+                steps.push(pause);
+            }
+            steps.push(commit);
             add_script(root, &fixture::script(63, "Pause in note", steps));
         });
         let mut app = open(&hosted);
@@ -3994,8 +4001,10 @@ fn a_timed_pause_keeps_typing_in_a_new_portal_row() {
                 }
             })
         });
-        common::click(&mut app, "Continue");
-        common::wait_for_label(&mut app, "Script paused for 2 seconds");
+        if !cancel {
+            common::click(&mut app, "Continue");
+            common::wait_for_label(&mut app, "Script paused for 2 seconds");
+        }
         app.query_all(body()).nth(2).unwrap().focus();
         app.run_steps(2);
         app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -4011,6 +4020,9 @@ fn a_timed_pause_keeps_typing_in_a_new_portal_row() {
             Some("edited")
         );
         assert!(app.state().script_paused());
+        if cancel {
+            common::click(&mut app, "Cancel");
+        }
         wait_saved(&mut app);
         let notes = stored(&hosted, NOTES, &[(BODY, 1), (TASK, 1)]);
         assert_eq!(notes.len(), before.len() + 1, "{tag}");

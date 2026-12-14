@@ -1509,7 +1509,9 @@ windows the script froze, since Continue can resume in the window
 where the user clicks it.
 
 When the timer expires, the next step waits for the paused window's
-current edits. Commit Records then saves [typing in a new portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1558)
+current edits. With Allow User Abort off, [Cancel or Esc](https://github.com/OpenMaker-Dev/openmaker/issues/1565)
+also resumes the script with those edits. Commit Records then saves
+[typing in a new portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1558)
 whether Set Field started the row or the user did. Even a zero-second
 pause waits for the window to respond. A closed window stops the
 script. A duration beyond the clock's range waits for Continue.

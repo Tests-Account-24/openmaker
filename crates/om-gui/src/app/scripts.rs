@@ -1900,7 +1900,7 @@ impl OpenMakerApp {
             | ScriptEvent::FileClosed(_)
             | ScriptEvent::FileCloseRefused(_)
             | ScriptEvent::Globals { .. }
-            | ScriptEvent::PauseElapsed { .. }
+            | ScriptEvent::RequestPauseWindow { .. }
             | ScriptEvent::Unsettled { .. } => {}
             ScriptEvent::CheckCloseFile { id, file } => {
                 let result = if self.has_unsaved_layouts(Some(file)) {

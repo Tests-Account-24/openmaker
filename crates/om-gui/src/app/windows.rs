@@ -915,7 +915,7 @@ impl OpenMakerApp {
                     self.present_owner(window);
                 }
             }
-            Reply::Script(ScriptEvent::PauseElapsed { id }) => {
+            Reply::Script(ScriptEvent::RequestPauseWindow { id }) => {
                 // Always answer, even if the window closed before its
                 // pause bar appeared. The worker ignores a late reply if
                 // Continue, Cancel or another script got there first.
