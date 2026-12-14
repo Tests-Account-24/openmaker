@@ -2710,6 +2710,19 @@ Tab to the next column showed quantity 1, cost 0.00 and amount
 3.00. In all three copies Revert removed the new line and left
 the stored records unchanged.
 
+[O] Three more local copies in FileMaker Pro 26.1.1 on macOS
+tested [the default quantity in scripts](https://github.com/OpenMaker-Dev/openmaker/issues/1642).
+The saved line had quantity 1 and price 33. While typing price 3
+on the blank second line, the direct quantity and Last were empty.
+List contained only the saved 1. Go to Field tried to leave price.
+In OnObjectSave the direct quantity and Last both gave 1, List
+gave two 1s and the new amount was 3. These readings held in the
+next column in two copies and still in price after the trigger
+refused the move with error 20 in the third. Revert removed the line.
+
+[U] Script reads of this default on leaving by Tab or click, or
+without a field save trigger.
+
 [O] Without the price assignment, the first [totals on Tab](https://github.com/OpenMaker-Dev/openmaker/issues/1637)
 inside OnObjectSave included the zero amount. Count gave 2,
 Average 16.5 and Min 0, also in a script after Tab. List gave

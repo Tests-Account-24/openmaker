@@ -2497,12 +2497,18 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     let mut capture = ScriptStep::new(86);
     capture.flags |= flag::TURN_ON;
     let mut retry = new_price.clone();
-    let status = show(r#"Get ( LastError ) & "/" & Get ( ActiveFieldName )"#);
+    let status = reading(
+        r#"Get ( LastError ) & "/" & Get ( ActiveFieldName ) & "|" & Notes::Units
+           & "|" & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" ) & "|" & Last ( Notes::Units )"#,
+    );
     retry.extend([
         ScriptStep::new(62),
         capture,
         fixture::set_variable("$$refuse", "1"),
-        reading(r#""early count " & Count ( Notes::Extended )"#),
+        reading(
+            r#""early count " & Count ( Notes::Extended ) & "|" & Notes::Units
+               & "|" & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" ) & "|" & Last ( Notes::Units )"#,
+        ),
         enter_body.clone(),
         status.clone(),
         enter_body.clone(),
@@ -3038,16 +3044,17 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     common::wait_for_label(&mut app, "Script paused");
     type_value(&mut app, "8");
     common::click(&mut app, "Continue");
-    common::wait_for_label(&mut app, "early count 2");
+    common::wait_for_label(&mut app, "early count 2||1/4|");
     common::click(&mut app, "OK");
     common::wait_for_label(&mut app, "0|2|26|20/6/8|8|8|20/24/8|52|8");
     common::click(&mut app, "OK");
-    common::wait_for_label(&mut app, "20/Amount");
+    // The default quantity is visible once save starts, even after refusal.
+    common::wait_for_label(&mut app, "20/Amount|1|1/4/1|1");
     // Keep the dialog open past the worker's 50 ms slice. Yielding
     // between the two steps must not cause another save trigger.
     std::thread::sleep(std::time::Duration::from_millis(75));
     common::click(&mut app, "OK");
-    common::wait_for_label(&mut app, "0/Body");
+    common::wait_for_label(&mut app, "0/Body|1|1/4/1|1");
     common::click(&mut app, "OK");
     // The early Count omits the line but the later Sum includes it.
     common::wait_for_label(&mut app, "average 26");
