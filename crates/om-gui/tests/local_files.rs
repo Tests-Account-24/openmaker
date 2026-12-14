@@ -2358,7 +2358,19 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     names.add_field(NOTES, UNITS, "Units");
     let mut context = om_formula::Context::new(&names);
     context.occurrence = Some(OCCURRENCE);
-    let total = om_formula::compile(
+    let reading = |source| {
+        let expr = om_formula::compile(source, &context).unwrap();
+        let mut dialog = show("\"\"");
+        dialog.set_calculation(
+            1,
+            Some(&Calculation::new(
+                None,
+                om_formula::polish::encode(&expr.expr),
+            )),
+        );
+        dialog
+    };
+    let mut report = reading(
         r#"Get ( LastError ) & "|" & Count ( Notes::Amount ) & "|"
            & Sum ( Notes::Amount ) & "|"
            & Substitute ( List ( Notes::Amount ) ; Char ( 13 ) ; "/" ) & "|" & Notes::Amount
@@ -2366,27 +2378,9 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
              & Substitute ( List ( Notes::Extended ) ; Char ( 13 ) ; "/" )
              & "|" & Sum ( Notes::Extended )
              & If ( Get ( ScriptName ) = "Report on save" ; "|" & Min ( Notes::Extended ) ; "" ) ; "" )"#,
-        &context,
-    )
-    .unwrap();
-    let mut report = show("\"\"");
-    report.set_calculation(
-        1,
-        Some(&Calculation::new(
-            None,
-            om_formula::polish::encode(&total.expr),
-        )),
     );
-    let last_amount =
-        om_formula::compile(r#""last [" & Last ( Notes::Extended ) & "]""#, &context).unwrap();
-    let mut read_last = report.clone();
-    read_last.set_calculation(
-        1,
-        Some(&Calculation::new(
-            None,
-            om_formula::polish::encode(&last_amount.expr),
-        )),
-    );
+    let read_last = reading(r#""last [" & Last ( Notes::Extended ) & "]""#);
+    let sum = reading(r#""sum " & Sum ( Notes::Extended )"#);
     let mut revert = ScriptStep::new(51);
     revert.flags |= flag::NO_INTERACT;
     let mut commit = ScriptStep::new(75);
@@ -2436,6 +2430,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         read_last.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "21"),
         read_last.clone(),
+        sum.clone(),
         revert.clone(),
         second.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
@@ -2519,6 +2514,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::script(3, "Edit saved amount", edit_saved),
         fixture::script(4, "Edit both inputs", edit_both),
         fixture::script(5, "Enter assigned amount", retype),
+        fixture::script(6, "Read saved amounts", vec![sum]),
     ]);
     fixture::add_field(
         &mut root,
@@ -2698,11 +2694,20 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     };
     save(&mut app, Some("0|1|20|20/10|10"), "10", "1", "10");
 
+    // The first Sum of Extended can be in a separate script before any edit.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Read saved amounts");
+    common::wait_for_label(&mut app, "sum 30");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the clean total", |app| {
+        !app.state().script_running() && !common::unsaved(app)
+    });
+
     // Replace the saved Units default, then replace a saved 7 with 9.
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Edit saved amount");
     // Last follows the first line through an edit. The second still holds 10.
-    for label in ["last [20]", "last [21]"] {
+    for label in ["last [20]", "last [21]", "sum 30"] {
         common::wait_for_label(&mut app, label);
         common::click(&mut app, "OK");
     }

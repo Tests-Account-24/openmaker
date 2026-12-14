@@ -1465,12 +1465,22 @@ makes the result available immediately.
 
 When a save script copies Sum to the parent, an earlier Sum in the
 editor can leave the parent with the previous total even after
-commit. A first Sum in the save script uses the new amount. Min
-and Max keep their own first readings. Average shares Sum and
-Count as for the first new row. Count across a change from empty
-and the exact sharing with Average are inferred. A
-[Sum read before the first edit](https://github.com/OpenMaker-Dev/openmaker/issues/1590)
-can change after Set Field where FileMaker keeps the earlier total.
+commit. A first Sum in the save script uses the new amount.
+
+A [total read before the first related edit](https://github.com/OpenMaker-Dev/openmaker/issues/1590)
+can also come from an earlier script in the same window. If two
+lines have amounts 33 and 17, reading Sum and then doubling the
+first quantity gives 66 on the line but keeps Sum at 50 and
+Average at 25. With no earlier total they give 83 and 41.5.
+Min and Max keep their own readings. Commit or Revert with no edits
+keeps the readings. Saving or reverting an edit clears them.
+
+OpenMaker remembers which totals ran on the current parent. When
+a line changes it uses the stored value for those readings. A new
+window starts without them. Changing layout or leaving the record
+clears them. These boundaries, Count across a change from empty
+and the exact sharing with Average are inferred. Reports and
+full-access steps do not start these earlier readings.
 
 This uses the same local relationship as the saved-row totals above.
 The account must be able to read the result and its inputs, all
