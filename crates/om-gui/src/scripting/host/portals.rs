@@ -2060,8 +2060,8 @@ impl WorkerHost<'_> {
         })
     }
 
-    /// Limit the editor baseline to the same local Number fields as
-    /// the saved-line insert (script-runtime.md 13.24).
+    /// Use the saved-line insert's Number and relationship checks for
+    /// the editor baseline after Set Field (script-runtime.md 13.24).
     fn line_input(&self, related: u64, cell: u64) -> bool {
         let file = &self.s.file;
         let (Some(parent), Some(record)) = (file.occurrence, file.window.state.record) else {

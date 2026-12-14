@@ -2635,16 +2635,18 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         common::wait_for_label(&mut app, expected);
         common::click(&mut app, "OK");
     }
-    let save = |app: &mut App, on_save: &str, stored: &str, units: &str, extended: &str| {
+    let save = |app: &mut App, on_save: Option<&str>, stored: &str, units: &str, extended: &str| {
         common::wait_until(app, "the related total script", |app| {
             !app.state().script_running()
         });
         assert!(app.state().error().is_none());
         common::save_record(app);
-        common::wait_for_label(app, on_save);
-        assert!(app.query_by_label("Saving in state 2").is_some());
-        common::click(app, "OK");
-        common::wait_until(app, "the user save after Insert Calculated Result", |app| {
+        if let Some(label) = on_save {
+            common::wait_for_label(app, label);
+            assert!(app.query_by_label("Saving in state 2").is_some());
+            common::click(app, "OK");
+        }
+        common::wait_until(app, "the user save of the related row", |app| {
             app.state().is_settled() && !app.state().script_running() && !common::unsaved(app)
         });
         let rows = om_hbam::HbamFile::open(folder.file())
@@ -2661,7 +2663,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             );
         }
     };
-    save(&mut app, "0|1|20|20/10|10", "10", "1", "10");
+    save(&mut app, Some("0|1|20|20/10|10"), "10", "1", "10");
 
     // Replace the saved Units default, then replace a saved 7 with 9.
     common::open_menu(&mut app, "Scripts");
@@ -2671,7 +2673,13 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     // but Min, first read in the trigger, sees 18.
     common::wait_for_label(&mut app, "0|2|27|20/9|9|14|20/14|34");
     common::click(&mut app, "OK");
-    save(&mut app, "0|2|27|20/9|9|18|20/18|34|18", "9", "2", "18");
+    save(
+        &mut app,
+        Some("0|2|27|20/9|9|18|20/18|34|18"),
+        "9",
+        "2",
+        "18",
+    );
 
     // The earlier Units assignment survives entering Amount. Extended
     // sees 9 * 3 until field save, then 5 * 3. Sum keeps its first read.
@@ -2681,21 +2689,45 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         common::wait_for_label(&mut app, label);
         common::click(&mut app, "OK");
     }
-    save(&mut app, "0|2|29|20/5|5|15|20/15|47|15", "5", "3", "15");
+    save(
+        &mut app,
+        Some("0|2|29|20/5|5|15|20/15|47|15"),
+        "5",
+        "3",
+        "15",
+    );
 
     // Typing the stored 5 over the assigned 6 is still a change.
-    common::open_menu(&mut app, "Scripts");
-    common::click(&mut app, "Enter assigned amount");
-    common::wait_until(&mut app, "the assigned amount in its editor", |app| {
-        !app.state().script_running()
-            && app
-                .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
-                .any(|n| n.accesskit_node().value().as_deref() == Some("6"))
-    });
-    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    app.event(egui::Event::Text("5".into()));
-    app.run_steps(3);
-    save(&mut app, "0|2|25|20/5|5|20|20/20|40|20", "5", "4", "20");
+    let enter_amount = |app: &mut App| {
+        common::open_menu(app, "Scripts");
+        common::click(app, "Enter assigned amount");
+        common::wait_until(app, "the assigned amount in its editor", |app| {
+            !app.state().script_running()
+                && app
+                    .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+                    .any(|n| n.accesskit_node().value().as_deref() == Some("6"))
+        });
+    };
+    let type_amount = |app: &mut App, value: &str| {
+        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        app.event(egui::Event::Text(value.into()));
+        app.run_steps(3);
+    };
+    enter_amount(&mut app);
+    type_amount(&mut app, "5");
+    save(
+        &mut app,
+        Some("0|2|25|20/5|5|20|20/20|40|20"),
+        "5",
+        "4",
+        "20",
+    );
+
+    // Typing back to 6 leaves the assignment to commit, with no field save.
+    enter_amount(&mut app);
+    type_amount(&mut app, "5");
+    type_amount(&mut app, "6");
+    save(&mut app, None, "6", "4", "24");
 }
 
 fn local_first_related(probe: RelatedProbe) {
