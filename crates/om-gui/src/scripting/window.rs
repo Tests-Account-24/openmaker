@@ -112,8 +112,8 @@ pub(crate) struct RelatedDraft {
     /// a script's later Set Field of one too. The user's begun records
     /// take theirs at the save (`match_begun_records`).
     pub matched: bool,
-    /// Number assigned by the step that began this portal line. A line
-    /// begun by typing instead stays out of totals until commit (13.24).
+    /// Id of the Number field assigned by the step that began this line.
+    /// Its defaults can contribute before the first field save (13.24).
     pub initial_number: Option<u64>,
     /// The stored parent (base table and record) of a script-created
     /// draft reached through an intermediate occurrence.

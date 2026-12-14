@@ -99,11 +99,21 @@ fn sum(lists: &[Vec<Value>], cx: &Ctx) -> Result<Value, CalcError> {
 /// values' precision does not carry over: `Average(0.1234567890123456789;
 /// 0.1234567890123456789)` = `.1234567890123457`).
 fn average(lists: &[Vec<Value>], cx: &Ctx) -> Result<Value, CalcError> {
+    average_with_adjustment(lists, cx, 0)
+}
+
+/// A related field can retain an earlier Count independently of Sum.
+pub(crate) fn average_with_adjustment(
+    lists: &[Vec<Value>],
+    cx: &Ctx,
+    adjustment: isize,
+) -> Result<Value, CalcError> {
     let numbers = numbers(lists, cx);
-    let Some(s) = total(&numbers, cx) else {
+    let count = numbers.len().saturating_add_signed(adjustment);
+    let Some(s) = total(&numbers, cx).filter(|_| count != 0) else {
         return Ok(Value::empty(ValueType::Number));
     };
-    let count = Number::from_i64(numbers.len() as i64);
+    let count = Number::from_i64(count as i64);
     s.div_at(&count, cx.precision).map(Value::Number)
 }
 

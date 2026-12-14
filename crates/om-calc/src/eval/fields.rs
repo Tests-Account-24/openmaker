@@ -46,6 +46,13 @@ pub(super) struct FieldTarget {
     pub observe: bool,
 }
 
+pub(super) struct AggregateArguments {
+    pub lists: Vec<Vec<Value>>,
+    /// Only a single related Number field with pending lines can need
+    /// a divisor other than the number of summands.
+    pub average_adjustment: isize,
+}
+
 /// Where a field's occurrence stands from the context.
 enum Place {
     /// The context's own occurrence: its current record.
@@ -300,11 +307,16 @@ impl Solver<'_> {
     /// Every value a field stands for as an aggregate's lone argument: each
     /// repetition (whatever index the reference has), on the context's
     /// record or on every related record (calc-values.md 8.6, 8.7).
-    fn expand(&mut self, t: &FieldTarget, op: Opcode) -> Flow<Option<Vec<Value>>> {
+    fn expand(
+        &mut self,
+        t: &FieldTarget,
+        op: Opcode,
+        average_adjustment: &mut isize,
+    ) -> Flow<Option<Vec<Value>>> {
         let Some(info) = self.info(t) else {
             return Ok(None);
         };
-        let mut records = match self.place(t.occurrence)? {
+        let records = match self.place(t.occurrence)? {
             Place::Context(r) => vec![r],
             Place::Portal(_) | Place::Related { .. } => {
                 let before = self.dependency_mark();
@@ -340,21 +352,13 @@ impl Solver<'_> {
         } else {
             None
         };
-        if aggregate.is_some() && !records.is_empty() {
-            let field = FieldId {
-                occurrence: t.occurrence,
-                field: t.field,
-            };
-            self.host
-                .append_number_drafts(&self.context, field, &mut records);
-        }
+        let field = FieldId {
+            occurrence: t.occurrence,
+            field: t.field,
+        };
         let mut values = Vec::with_capacity(records.len() * info.repetitions as usize);
         for record in records {
             if let Some(function) = aggregate {
-                let field = FieldId {
-                    occurrence: t.occurrence,
-                    field: t.field,
-                };
                 if let Some(result) =
                     self.host
                         .aggregate_number(function, &self.context, field, record)
@@ -367,6 +371,22 @@ impl Solver<'_> {
             }
             for rep in 1..=info.repetitions {
                 values.push(self.fetch(&info, t, record, rep)?);
+            }
+        }
+        // The extra calculated amounts were measured alongside saved
+        // matches. Keep the host's first-match rule for an empty set.
+        if let Some(function) = aggregate.filter(|_| !values.is_empty()) {
+            let drafts = self.host.number_drafts(function, &self.context, field);
+            for draft in drafts {
+                if function == NumericAggregate::Average {
+                    // Only adjust for drafts. Ordinary values still use
+                    // Average's numeric conversion and empty-value rules.
+                    let n = draft.value.to_number(&self.cx());
+                    let summed = !n.is_empty() && !n.is_nan();
+                    *average_adjustment += isize::from(draft.counted) - isize::from(summed);
+                }
+                self.observe(t, &info, &draft.value);
+                values.push(draft.value);
             }
         }
         Ok(Some(values))
@@ -473,7 +493,7 @@ impl Solver<'_> {
         {
             return self.read(&t);
         }
-        let Some(values) = self.expand(&t, opc::LAST)? else {
+        let Some(values) = self.expand(&t, opc::LAST, &mut 0)? else {
             return Ok(Value::invalid());
         };
         let ty = values.first().map_or(ValueType::Text, Value::value_type);
@@ -690,7 +710,7 @@ impl Solver<'_> {
         &mut self,
         op: Opcode,
         args: &[Expr],
-    ) -> Flow<Option<Vec<Vec<Value>>>> {
+    ) -> Flow<Option<AggregateArguments>> {
         let expanded = if is_aggregate(op) {
             usize::from(args.len() == 1)
         } else {
@@ -700,10 +720,11 @@ impl Solver<'_> {
             }
         };
         let mut lists = Vec::with_capacity(args.len());
+        let mut average_adjustment = 0;
         for (i, a) in args.iter().enumerate().rev() {
             if i < expanded {
                 match self.field_operand(a)? {
-                    Some(t) => match self.expand(&t, op)? {
+                    Some(t) => match self.expand(&t, op, &mut average_adjustment)? {
                         Some(values) => lists.push(values),
                         None => return Ok(None),
                     },
@@ -714,7 +735,10 @@ impl Solver<'_> {
             }
         }
         lists.reverse();
-        Ok(Some(lists))
+        Ok(Some(AggregateArguments {
+            lists,
+            average_adjustment,
+        }))
     }
 }
 

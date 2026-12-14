@@ -2716,13 +2716,30 @@ Average 16.5 and Min 0, also in a script after Tab. List gave
 33 followed by 0. In the earlier trial that read totals during
 entry before Go to Field, Count stayed 1.
 
-[U] Whether the time of the first read or the way the user leaves
-the field explains the different totals.
+[O] Four more local copies in FileMaker Pro 26.1.1 on macOS used
+Go to Field after typing 3 in a blank second line. The saved line
+had amount 33. The script read either no numeric total or only the
+one shown below during entry. The totals of the calculated amount
+were the same in OnObjectSave and in the next column.
 
-[I] A line begun by assigning the price contributes its calculated
-amount alongside saved lines. Each numeric function keeps its first
-reading, with Average sharing Sum and Count. A line begun by typing
-does not contribute to those totals before commit.
+| Input | During entry | New amount | Sum | Count | Average | Min | Max |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quantity | None | 0 | 33 | 2 | 16.5 | 0 | 33 |
+| Price | None | 3 | 36 | 2 | 18 | 3 | 33 |
+| Price | Sum 33 | 3 | 33 | 2 | 16.5 | 3 | 33 |
+| Price | Count 1 | 3 | 36 | 1 | 36 | 3 | 33 |
+
+[O] List showed 33 followed by the new amount. Revert restored
+the single saved line in all four copies.
+
+[I] The time of the first read explains the difference between
+the Tab and Go to Field trials. Each numeric total of the stored
+calculation keeps its own first reading, including an empty amount
+during entry. Average divides the retained Sum by the retained
+Count. This also fits the line begun by assigning the price.
+
+[U] Reading a total before starting the new line, reading Min or
+Max alone during entry, and several new lines in one commit.
 
 [O] Twelve local copies in FileMaker Pro 26.1.1 on macOS tested
 [replacing an input on a new line](https://github.com/OpenMaker-Dev/openmaker/issues/1618).
