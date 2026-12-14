@@ -2659,10 +2659,21 @@ This held for quantity (saved 1, option word `0x80000008`, the
 named Number default) and price (saved 33, lookup `0x80000400`).
 Revert restored the single value in each copy.
 
-[O] In the quantity copy where the first move returned 20, the
-trigger incremented a counter and returned whether it exceeded 1.
-A second Go to Field to the same destination without another edit
-returned 0 as its error code. The counter was still 1.
+[O] In the quantity copy above and two further local copies on
+FileMaker Pro 26.1.1 for macOS, [repeating Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1630)
+in the same script without editing gave error 20 on the first move
+and 0 on the second. OnObjectSave incremented a counter and returned
+whether it exceeded 1 in the first copy. In the two further copies
+it always returned 0, once with 3 typed in quantity and once with
+3 typed in price. The counter stayed at 1 in all three trials.
+In both further copies Get ( ActiveFieldName ) identified the input
+after the refusal and the destination column after the retry.
+The active row and RecordOpenState stayed at 2. Revert restored
+the earlier records.
+
+[U] OnObjectValidate and OnObjectExit on retry, a different
+destination, a new edit after refusal, a retry by the user,
+a separate script and a retry through Commit Records.
 
 [O] Three more local copies in FileMaker Pro 26.1.1 on macOS tested
 [setting price before typing](https://github.com/OpenMaker-Dev/openmaker/issues/1621).
@@ -4533,8 +4544,8 @@ Triggers (7)
   OnObjectSave's script writes joins the step's own commit. An edit is saved
   once: after its OnObjectSave stage has passed, through a step or the
   user's own exit, leaving the field again without another edit does not
-  run it again (#1040). A refused exit need not run OnObjectSave
-  again either. See the new portal line trial in section 13.24.
+  run it again (#1040). In the creation-row trials in section 13.24,
+  repeating Go to Field after a refusal did not run OnObjectSave again.
   The general order is
   inferred from Claris ("Script triggers can be activated by user actions
   or by scripts"; OnObjectSave "Performs a script after object data has
@@ -4548,7 +4559,7 @@ Triggers (7)
   goes with its window when that window closed meanwhile (2026-10-30). A
   navigation's OnRecordCommit approves the save it leads to; the action
   that waited for its save goes on without running its pre-event
-  triggers again, after a refused save nothing is remembered (a retry
+  triggers again, after a refused OnRecordCommit nothing is remembered (a retry
   runs them all), and the delayed triggers of the user's action and the
   save's OnWindowTransaction wait for a running script instead of being
   dropped; OnWindowTransaction starts after the action's own follow-up
