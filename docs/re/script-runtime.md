@@ -2710,6 +2710,22 @@ Tab to the next column showed quantity 1, cost 0.00 and amount
 3.00. In all three copies Revert removed the new line and left
 the stored records unchanged.
 
+[O] Six local copies in FileMaker Pro 26.1.1 on macOS tested
+[Last during entry](https://github.com/OpenMaker-Dev/openmaker/issues/1644).
+The saved line had quantity 1 (named default) and price 33 (lookup).
+On the blank second line the user typed 3 in quantity or price. In
+both cases a direct reference to the input gave 3 immediately. Last
+was empty and List had only the saved value. When Go to Field ran
+OnObjectSave, Last gave 3 and List appended 3. These readings held
+in the next column in two copies and in the input after the trigger
+refused the move with error 20 in two more. In the two controls on
+the saved line, the direct reference, Last and List all gave 3
+during entry. Revert restored the original values in all six copies.
+
+[U] Last during entry of Text or a Number without a default or
+lookup, retyping after a refusal, assignments during entry and
+leaving the field without a trigger.
+
 [O] Three more local copies in FileMaker Pro 26.1.1 on macOS
 tested [the default quantity in scripts](https://github.com/OpenMaker-Dev/openmaker/issues/1642).
 The saved line had quantity 1 and price 33. While typing price 3
