@@ -2698,17 +2698,19 @@ commit Count gave 2, Sum 156.75, Average 78.375, Min 33 and Max
 [O] Two local copies in FileMaker Pro 26.1.1 on macOS showed
 [the new portal line](https://github.com/OpenMaker-Dev/openmaker/issues/1631)
 after a script entered quantity with Select on. With the price set
-to 41.25 first, the editor selected 1. Cost and amount showed 0.00
-and 41.25. They stayed there while typing 3. Tab to the next row
-changed the amount to 123.75. Without the assignment, the editor,
-cost and amount started blank. The amounts remained blank while
-typing 3 and both showed 0.00 after Tab.
+to 41.25 first, the editor selected 1. The [unit price](https://github.com/OpenMaker-Dev/openmaker/issues/1639)
+showed `$41.25` with the same currency format as the saved line's
+`$33.00`. Cost and amount showed 0.00 and 41.25. They stayed
+there while typing 3. Tab to the next row changed the amount
+to 123.75. Without the assignment, the editor, cost and amount
+started blank. The amounts remained blank while typing 3 and
+both showed 0.00 after Tab.
 
 [O] In a third copy the script entered unit price on the blank
-line instead. While typing 3, quantity, cost and amount were blank.
-Tab to the next column showed quantity 1, cost 0.00 and amount
-3.00. In all three copies Revert removed the new line and left
-the stored records unchanged.
+line instead. The editor showed `3` while quantity, cost and amount
+were blank. Tab to the next column showed unit price `$3.00`,
+quantity 1, cost 0.00 and amount 3.00. In all three copies Revert
+removed the new line and left the stored records unchanged.
 
 [O] Six local copies in FileMaker Pro 26.1.1 on macOS tested
 [Last during entry](https://github.com/OpenMaker-Dev/openmaker/issues/1644).
