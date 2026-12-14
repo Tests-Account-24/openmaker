@@ -71,6 +71,8 @@ pub(super) enum Held {
 pub(super) struct RelatedExit {
     left: crate::document::RelatedFocus,
     enter: Option<crate::document::RelatedFocus>,
+    /// Portal and record of a background click that left the editor.
+    selected: Option<(u64, u64)>,
     keys: Option<keystrokes::PortalNavigation>,
 }
 
@@ -886,13 +888,17 @@ impl OpenMakerApp {
     /// the selected record, or Set Field can use the first match (13.24).
     /// Only a new click can replace a button's or scripted move's target.
     pub(super) fn sync_portal_selection(&mut self) {
+        self.update_portal_selection(self.w.document.row_clicked && !self.script.busy());
+    }
+
+    fn update_portal_selection(&mut self, clicked: bool) {
         use crate::scripting::{PortalBinding, PortalIdentity, PortalRow};
 
         let bound = self
             .w
             .portal
             .filter(|(_, _, row)| row.binding == PortalBinding::Selection);
-        if bound.is_none() && (!self.w.document.row_clicked || self.script.busy()) {
+        if bound.is_none() && !clicked {
             return;
         }
         let selection = self
@@ -1840,7 +1846,16 @@ impl OpenMakerApp {
                             .is_some_and(|trigger| trigger.script.is_some())
                 });
                 let keys = enter.and_then(|_| self.portal_navigation(ctx, left.object));
-                RelatedExit { left, enter, keys }
+                let selected = self
+                    .selected_portal_row()
+                    .filter(|_| self.w.document.row_clicked)
+                    .map(|row| (row.portal, row.record));
+                RelatedExit {
+                    left,
+                    enter,
+                    selected,
+                    keys,
+                }
             });
             let has_button = after.is_some();
             if self.exit_stages(ctx, &from, modified, 0, after, left.as_ref()) {
@@ -1859,6 +1874,23 @@ impl OpenMakerApp {
     /// A script can approve Tab and still ask to stay in the original
     /// field. Asking for the destination lets its deferred enter run.
     fn enter_after_exit(&mut self, ctx: &egui::Context, name: String, exit: &RelatedExit) {
+        // as_active lent the trigger the old editor's row. If it left
+        // that field alone, finish the approved click by record, even
+        // if a refresh changed the displayed row number.
+        if let Some(selected) = exit.selected {
+            if self.w.document.focus.is_none()
+                && self.w.document.portal_focus.is_none()
+                && self.w.portal.is_some_and(|(_, _, row)| {
+                    Some(row.object) == exit.left.portal && row.field == Some(exit.left.object)
+                })
+                && self
+                    .selected_portal_row()
+                    .is_some_and(|row| (row.portal, row.record) == selected)
+            {
+                self.update_portal_selection(true);
+            }
+            return;
+        }
         let Some(next) = exit.enter else { return };
         let doc = &mut self.w.document;
         if doc.focus.is_some()

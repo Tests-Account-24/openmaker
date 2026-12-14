@@ -1943,10 +1943,13 @@ background again selects that record for the next script. These
 cases, sorted rows, manual Continue, other windows and hosted files
 are inferred.
 
-If an editor still has focus, [activating a row through AccessKit](https://github.com/OpenMaker-Dev/openmaker/issues/1761)
-can leave no row selected. A subsequent Set Field can then change
-the first related record. This case is unmeasured in FileMaker Pro.
-OpenMaker ignores background clicks on unsaved rows, unmeasured in Pro.
+[Activating a saved row through AccessKit](https://github.com/OpenMaker-Dev/openmaker/issues/1761)
+leaves the focused editor as a background click does. A portal field's
+exit trigger sees the row being left. If it approves the exit and leaves
+the focus alone, the next script uses the selected record. A refusal
+without a redirect gives the editor its focus back and keeps the edit
+uncommitted. OpenMaker ignores background clicks on unsaved rows.
+These cases are unmeasured in FileMaker Pro.
 
 When a fresh portal read moves the selected record, OpenMaker updates
 the [row number](https://github.com/OpenMaker-Dev/openmaker/issues/1741)

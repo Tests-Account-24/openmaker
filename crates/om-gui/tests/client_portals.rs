@@ -3007,12 +3007,14 @@ fn a_step_leaving_a_changed_field_runs_its_save_trigger() {
 /// that row's field the focus back, as one of the record's own fields gets
 /// it back (#1050): the click into Code is cancelled, and the row keeps
 /// what was typed. A keyboard commit refused by OnObjectExit does the
-/// same, keeping the row uncommitted (#1070).
+/// same, keeping the row uncommitted (#1070), as does a refused
+/// activation of another row through AccessKit.
 #[test]
 fn a_refused_exit_gives_a_portal_rows_field_the_focus_back() {
-    for (keyboard, event) in [
-        (false, TriggerEvent::ObjectSave),
-        (true, TriggerEvent::ObjectExit),
+    for (event, row_click) in [
+        (TriggerEvent::ObjectSave, false),
+        (TriggerEvent::ObjectExit, false),
+        (TriggerEvent::ObjectExit, true),
     ] {
         let hosted = host_with("refused-exit-focus", |root| {
             add_object_triggers(root, PORTAL_BODY, &[(event, COMMIT_VETO)]);
@@ -3032,13 +3034,17 @@ fn a_refused_exit_gives_a_portal_rows_field_the_focus_back() {
         common::wait_until(&mut app, "row 1's editor", idle);
         app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         app.query_all(row()).next().unwrap().type_text("x");
-        if keyboard {
+        let started = app.state().scripts_started().len();
+        if row_click {
+            app.get_by_label("Portal Row 2").click_accesskit();
+        } else if event == TriggerEvent::ObjectExit {
             common::save_record(&mut app);
         } else {
             common::text_field(&app, "Code").focus();
         }
         common::wait_until(&mut app, "row 1's editor focused again", |app| {
-            idle(app)
+            app.state().scripts_started().len() > started
+                && idle(app)
                 && app
                     .query_all(row())
                     .next()
@@ -5382,11 +5388,13 @@ fn add_row_reader(root: &mut OwnedNode) {
 }
 
 /// Selecting the background before starting a script must target the
-/// clicked record, even when the portal displays a different order.
+/// clicked record, even when the portal displays a different order
+/// and the previous row's editor runs an exit script.
 #[test]
 fn a_script_writes_the_record_selected_on_the_portal_background() {
     let hosted = host_with("row-before-script", |root| {
         display_sorted(root);
+        add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectExit, BODY_ENTER)]);
         add_script(
             root,
             &fixture::script(
@@ -5405,14 +5413,34 @@ fn a_script_writes_the_record_selected_on_the_portal_background() {
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
     common::wait_for_label(&mut app, "Portal Row 2");
-    for row in [1, 2] {
+    for (row, source, first, second) in [
+        (1, None, "first", "second!"),
+        (2, Some(0), "first!", "second!"),
+        (1, Some(1), "first!", "second!!"),
+    ] {
+        if let Some(index) = source {
+            let editor = || By::new().label("Notes::Body");
+            app.query_all(editor()).nth(index).unwrap().focus();
+            common::wait_until(&mut app, "the previous row's editor", |app| {
+                app.query_all(editor())
+                    .nth(index)
+                    .is_some_and(|n| n.is_focused())
+            });
+        }
+        let started = app.state().scripts_started().len();
         app.get_by_label(&format!("Portal Row {row}"))
             .click_accesskit();
-        app.run_steps(3);
+        common::wait_until(&mut app, "row activation", |app| {
+            !app.state().script_running() && app.state().is_settled()
+        });
+        assert_eq!(
+            app.state().scripts_started().len() - started,
+            usize::from(source.is_some())
+        );
         expect(&mut app, "Write selected row", &format!("wrote {row}/0"));
         let rows = stored(&hosted, NOTES, &[(BODY, 1)]);
-        assert_eq!(rows[1].1, [if row == 1 { "first" } else { "first!" }]);
-        assert_eq!(rows[2].1, ["second!"]);
+        assert_eq!(rows[1].1, [first]);
+        assert_eq!(rows[2].1, [second]);
     }
 }
 
