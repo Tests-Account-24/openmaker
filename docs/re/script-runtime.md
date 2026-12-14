@@ -2788,10 +2788,59 @@ user typed 3 in quantity and Go to Field moved to another column.
   Average gave 2. Both stored quantity 3, price 41.25 and amount
   123.75. All earlier records were unchanged.
 
+[O] Six more local copies in FileMaker Pro 26.1.1 on macOS tested
+[a total read before the new line existed](https://github.com/OpenMaker-Dev/openmaker/issues/1632).
+The only saved line had quantity 1, price 33 and amount 33. A script
+went to the parent record, read the indicated totals, then used Set
+Field to put price 41.25 on the blank second line. In one trial a
+separate script on the same record took the earlier reading. The
+user typed quantity 3. These totals of the calculated amount held
+during entry, inside OnObjectSave and in the next column.
+
+| Before starting the line | Sum | Count | Average | Min | Max |
+|---|---:|---:|---:|---:|---:|
+| None | 74.25 | 2 | 37.125 | 33 | 41.25 |
+| Sum, in the same or an earlier script | 33 | 2 | 16.5 | 33 | 41.25 |
+| Count | 74.25 | 1 | 74.25 | 33 | 41.25 |
+| All five | 33 | 1 | 33 | 33 | 33 |
+
+[O] The all-five trial also read all five totals of each input before
+starting the line. They included only the saved quantity and price
+throughout. Without those early input reads, quantity Sum was 4,
+price Sum was 74.25 and both counts were 2. Five copies reverted.
+A sixth repeated the early Sum in the same script and committed.
+Amount Sum became 156.75, Count 2 and Average 78.375. The new line
+stored quantity 3, price 41.25 and amount 123.75. All six files
+kept the earlier records unchanged.
+
+[O] Two more copies repeated the price assignment and quantity
+entry. Before the line started, the script read only Average of
+the calculated amount, plus one total of each input. During entry,
+inside OnObjectSave and in the next column, amount Sum stayed 33,
+Count 1 and Average 33. Min was 33 and Max was 41.25. Each input
+kept the earlier total independently.
+
+| Earlier input totals | Quantity Sum | Quantity Count | Quantity Average | Price Sum | Price Count | Price Average |
+|---|---:|---:|---:|---:|---:|---:|
+| Quantity Sum, price Count | 1 | 2 | 0.5 | 74.25 | 1 | 74.25 |
+| Quantity Count, price Sum | 4 | 1 | 4 | 33 | 2 | 16.5 |
+
+[O] Both copies reverted and kept all earlier records unchanged.
+
+[O] Three more copies used the same saved line. The user started
+the second line by typing price 3. With no earlier reading, the
+amount in OnObjectSave and in the next column gave Sum 36, Count
+2, Average 18, Min 3 and Max 33. Reading just Sum before starting
+the line changed Sum to 33 and Average to 16.5. Reading all five
+totals of the amount and both inputs beforehand kept all fifteen
+at their saved-line readings. Revert left all earlier records
+unchanged in each copy.
+
 [I] Alongside a saved match, a line begun by typing contributes its
 inputs from field save. A line begun by assigning price contributes
 its inputs immediately. Each total can keep its first reading until
-commit. Average uses the separate Sum and Count readings.
+commit, even when that reading predates the line. Average uses the
+separate Sum and Count readings.
 
 [U] Script reads of the default on leaving by Tab or click, without
 a field save trigger, after starting in a Text field or while
@@ -2827,8 +2876,8 @@ calculation keeps its own first reading, including an empty amount
 during entry. Average divides the retained Sum by the retained
 Count. This also fits the line begun by assigning the price.
 
-[U] Reading a total before starting the new line, reading Min or
-Max alone during entry, and several new lines in one commit.
+[U] Reading Min or Max alone before or during entry, and several
+new lines in one commit.
 
 [O] Twelve local copies in FileMaker Pro 26.1.1 on macOS tested
 [replacing an input on a new line](https://github.com/OpenMaker-Dev/openmaker/issues/1618).

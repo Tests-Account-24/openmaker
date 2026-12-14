@@ -911,7 +911,9 @@ related records and a relationship with none:
   through field exit. Average used those two readings separately.
   When Set Field started the line by assigning price, both inputs
   contributed immediately. Sum of quantity read before typing kept
-  the default through field exit. Commit released the reading.
+  the default through field exit. A total read before the line
+  existed omitted it through field exit, whether typing or Set
+  Field began the line. Commit released the reading.
 - With no related records: `Rel::f` is empty (`Rel::n + 1` = 1), `Count` is
   0, `Sum`, `Average`, `Max`, `List`, `Last` are empty (not 0;
   `Sum(Rel::n) + 1` = 1), `GetNthRecord(Rel::f;1)` is error 14.

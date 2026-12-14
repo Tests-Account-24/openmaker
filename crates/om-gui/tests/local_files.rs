@@ -2503,6 +2503,20 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             & "|" & Sum ( Notes::Units ) & "|" & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" )"#,
         ),
         revert.clone(),
+        // Only the functions read before the new line existed omit it.
+        reading(
+            r#""prior " & Sum ( Notes::Extended ) & "|" & Count ( Notes::Amount )
+            & "|" & Sum ( Notes::Units )"#,
+        ),
+        last.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
+        reading(
+            r#""held " & Sum ( Notes::Extended ) & "|" & Count ( Notes::Extended )
+            & "|" & Round ( Average ( Notes::Extended ) ; 2 ) & "|" & Sum ( Notes::Amount )
+            & "|" & Count ( Notes::Amount ) & "|" & Average ( Notes::Amount )
+            & "|" & Sum ( Notes::Units ) & "|" & Count ( Notes::Units )"#,
+        ),
+        revert.clone(),
     ];
     let mut capture = ScriptStep::new(86);
     capture.flags |= flag::TURN_ON;
@@ -3015,6 +3029,8 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     for expected in [
         "typing 4|7|51|6|33|3",
         "left 28|51|3|17|28|20/24/28|6|1/4/4",
+        "prior 44|2|5",
+        "held 44|3|14.67|33|2|16.5|5|3",
     ] {
         common::wait_for_label(&mut app, expected);
         if expected.starts_with("left ") {

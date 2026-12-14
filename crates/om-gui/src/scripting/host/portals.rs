@@ -2353,12 +2353,29 @@ impl WorkerHost<'_> {
             .early_line_totals
             .get(&(parent, record, field))
             .is_some_and(|seen| seen.contains(&function))
-            || !self
-                .schema()
-                .and_then(|s| s.field(field.occurrence, field.field))
-                .is_some_and(|f| f.class == FieldClass::Calculation && f.stored)
-            || self.related_key(parent, record, field.occurrence).is_none()
         {
+            return;
+        }
+        let Some(result) = self
+            .schema()
+            .and_then(|s| s.field(field.occurrence, field.field))
+        else {
+            return;
+        };
+        let eligible = match result.class {
+            FieldClass::Calculation if result.stored => {
+                self.related_key(parent, record, field.occurrence)
+            }
+            FieldClass::Data => self.aggregate_key(
+                parent,
+                record,
+                field.occurrence,
+                field.field,
+                DraftUse::Editor,
+            ),
+            _ => None,
+        };
+        if eligible.is_none() {
             return;
         }
         // Bound the readings a scan can carry in this window, even
