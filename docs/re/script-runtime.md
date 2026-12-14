@@ -2191,6 +2191,16 @@ creating Attachments; its option word is 257.
   during the pause, a [selected record removed by another client](https://github.com/OpenMaker-Dev/openmaker/issues/1742),
   [Refresh Portal before a related write](https://github.com/OpenMaker-Dev/openmaker/issues/1745)
   after that removal, unsaved rows, other windows and hosted files.
+- [O] In four local Browse copies in FileMaker Pro 26.1.1 on macOS,
+  clicking a saved row's [background before starting a script](https://github.com/OpenMaker-Dev/openmaker/issues/1744)
+  also made that row active. Clicking row 2 first, or after a View Only
+  field in row 1 or 2, gave active row 2 and price 7. Set Field changed
+  the prices from 33 and 7 to 33 and 77. Clicking a View Only field in
+  row 2 and then the background of row 1 gave active row 1 and price 33.
+  Set Field left 77 and 7. Both steps (Set Field and Revert) returned 0
+  in all four copies. RecordOpenState was 0 at script start and after
+  Revert. [U] A preceding commit or scripted move, a different display
+  order and a click while an edited field is leaving.
 - [O] In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
   in FileMaker Pro 26.1.1 on macOS, four scripts per copy read
   `Last ( Related::Value )` through an unsorted Text equality allowing

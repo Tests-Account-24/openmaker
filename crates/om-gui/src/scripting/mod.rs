@@ -288,7 +288,7 @@ pub(crate) enum PortalBinding {
     Identity,
     /// A click on a protected field highlights the row without selecting it.
     ProtectedClick,
-    /// A row background selected during a pause follows the window's selection.
+    /// A click on a saved row's background follows the window's selection.
     Selection,
 }
 

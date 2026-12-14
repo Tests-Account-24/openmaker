@@ -882,19 +882,17 @@ impl OpenMakerApp {
         self.w.uncommitted = (!open.is_empty()).then_some((layout, parent, open));
     }
 
-    /// A saved row selected during a pause belongs to this window.
-    /// A script run on top and the script that resumes must both see it,
-    /// or Set Field can silently use the first match (script-runtime.md 13.24).
-    /// Follow subsequent clicks only while this selection is active. A
-    /// row button or a scripted move has its own target.
-    pub(super) fn sync_paused_row(&mut self) {
+    /// A script starting or resuming after a background click must see
+    /// the selected record, or Set Field can use the first match (13.24).
+    /// Only a new click can replace a button's or scripted move's target.
+    pub(super) fn sync_portal_selection(&mut self) {
         use crate::scripting::{PortalBinding, PortalIdentity, PortalRow};
 
         let bound = self
             .w
             .portal
             .filter(|(_, _, row)| row.binding == PortalBinding::Selection);
-        if !(bound.is_some() || self.script_paused() && self.w.document.row_clicked) {
+        if bound.is_none() && (!self.w.document.row_clicked || self.script.busy()) {
             return;
         }
         let selection = self
