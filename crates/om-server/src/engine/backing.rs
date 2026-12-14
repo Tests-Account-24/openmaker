@@ -68,6 +68,7 @@ impl<'a> Backing<'a> {
     }
 
     /// The file engine's store, for what only it has (its checks).
+    #[cfg(debug_assertions)]
     pub(crate) fn file_store(&self) -> Option<&Store> {
         match self {
             Backing::File(file) => Some(file.store),
@@ -209,7 +210,9 @@ impl<'a> Backing<'a> {
         }
     }
 
-    /// Whether the change has anything to store or take back.
+    /// Whether the change has anything to store or take back (a debug
+    /// build's check).
+    #[cfg(debug_assertions)]
     pub(crate) fn changed(&self) -> bool {
         match self {
             Backing::File(file) => file.journal.changed(),
@@ -217,7 +220,8 @@ impl<'a> Backing<'a> {
     }
 
     /// The derived state as it was before the change's first change of it,
-    /// when the change changed it.
+    /// when the change changed it (a debug build's check).
+    #[cfg(debug_assertions)]
     pub(crate) fn kept_schema(&self) -> Option<&Arc<Derived>> {
         match self {
             Backing::File(file) => file.journal.kept_schema(),
