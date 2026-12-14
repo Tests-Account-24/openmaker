@@ -1367,8 +1367,9 @@ does not permit editing the related field, a nonempty insert returns
 201. If the script ends in the field, the editor keeps the amount
 for the user's save. The step does not fire OnObjectEnter or
 OnObjectModify. These choices and validation as typed input are inferred.
-Select off and an already entered field remain unsupported for this
-step in another table (3).
+Select off remains unsupported in another table (3). Inserting
+from an entered field requires a line already begun and an
+[assigned input](https://github.com/OpenMaker-Dev/openmaker/issues/1622).
 
 With no portal row selected, a [direct reference](https://github.com/OpenMaker-Dev/openmaker/issues/1530)
 to the Number also sees the first match created by Set Field before
@@ -1584,18 +1585,52 @@ can omit the defaulted input even when the calculated amount appears.
 
 If Set Field assigns price 41.25 while quantity 3 is still entered,
 the amount already reads 123.75 before the trigger runs. Further
-typing keeps that amount until field save. With an existing saved
-line, Count and Sum omit the new line until commit. When
-[Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1621)
-instead, the initial default and amount can be missing and the
-totals can still omit a line FileMaker includes.
+typing keeps that amount until OnObjectSave starts. With a saved
+line, Count and Sum omit the line begun by typing until commit.
+
+When [Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1621)
+by assigning price 41.25, a script can read the default quantity 1
+and amount 41.25. While the user types 3, List includes the typed
+quantity. The amount stays at 41.25 until OnObjectSave starts, then
+direct reads, Last and List see 123.75. With a saved line of 33,
+Count includes both lines. Sum first read during entry keeps 74.25
+until commit or revert. Sum first read in OnObjectSave gives 156.75.
+Min and Max keep their own first readings. Average uses Sum and Count.
+
+This applies to script reads in local desktop Browse mode on a saved
+parent. The active portal must allow creation through the same simple
+Text match as above. The first assignment must meet the saved-line
+Number editor checks. The quantity uses the nonreplacing Number
+default described above. The calculation preview neither writes the
+default nor redraws the new row. Other qualifying inputs are inferred.
+Several new lines, other defaults and totals without saved lines
+remain unverified.
+
+On a new line, [Set Field or Set Field By Name](https://github.com/OpenMaker-Dev/openmaker/issues/1618)
+can replace a typed input. Under the same relationship and Number
+checks as for saved lines, the calculation uses the assignment even
+before field exit. Set Field By Name before the first exit is
+inferred. If quantity 3 was saved on field exit and the script sets
+price to 5 and quantity to 2, the amount reads 10. Typing 7 over
+the 2 keeps the amount at 10 until OnObjectSave starts, when it becomes
+35. Typing the earlier 3 instead gives 15 on field exit.
+
+[Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1622)
+with Select on can replace the assigned 2 with 7 on that same
+new line. As with typing, the input changes immediately and the
+amount stays 10 until field save. Commit saves the line once.
+Revert discards it. The step requires a nonempty result, a single
+matching Number editor in an unsorted, unfiltered portal and
+permission to create the row and edit the input and match key.
+OpenMaker refuses a draft already prepared for commit. When
+moving from another column, the insert waits for that column's
+exit triggers and checks the row again before writing. These
+restrictions and the handling of exit triggers are inferred.
 
 This preview is for script reads. It does not redraw the portal.
 The relationship, access and formula limits for saved lines apply.
-If Set Field replaces the saved quantity, the calculation uses the
-assignment (inferred). [Setting it by name or typing again](https://github.com/OpenMaker-Dev/openmaker/issues/1618)
-can still give the earlier amount. Totals without saved lines and
-other edit sequences are unverified. A
+Typing after a refusal can bring back the earlier amount. That case,
+totals without saved lines and other edit sequences are unverified. A
 [nonempty global with a calculated default](https://github.com/OpenMaker-Dev/openmaker/issues/1613)
 can still cause error 3 on commit. See [record writes](record-writes.md)
 for the supported global rules.

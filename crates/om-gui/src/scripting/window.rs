@@ -76,13 +76,13 @@ pub(crate) struct RelatedDraft {
     /// Cells edited in Browse or entered by Insert Calculated Result on
     /// a portal row. These take entry validation (`ScriptWrite::typed`).
     pub typed: BTreeSet<u64>,
-    /// Numeric readings for the first new match or a saved line calculation.
+    /// Numeric readings for the first new match or a line calculation.
     pub first_totals: BTreeMap<u64, FirstTotals>,
     /// A saved field first edited by Insert Calculated Result, and the
     /// original text its editor needs if the script leaves the edit open.
     pub inserted_original: Option<(u64, String)>,
-    /// A saved line's editor baselines, or a new line's input when
-    /// another Number was assigned during entry. Commit takes `cells`.
+    /// Editor baselines on a saved line. On a new line, the inputs
+    /// visible to calculations at assignment. Commit takes `cells`.
     pub assigned_inputs: Cells,
     /// Stored Number results for display in the portal. These never
     /// enter the cells a commit writes or a script uses for a total.
@@ -112,6 +112,9 @@ pub(crate) struct RelatedDraft {
     /// a script's later Set Field of one too. The user's begun records
     /// take theirs at the save (`match_begun_records`).
     pub matched: bool,
+    /// Number assigned by the step that began this portal line. A line
+    /// begun by typing instead stays out of totals until commit (13.24).
+    pub initial_number: Option<u64>,
     /// The stored parent (base table and record) of a script-created
     /// draft reached through an intermediate occurrence.
     pub creation_parent: Option<(u64, u64)>,

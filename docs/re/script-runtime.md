@@ -2650,9 +2650,83 @@ Revert kept the original records.
   with the default gave 1 while typing, then 1 followed by 3 inside
   the trigger and after Go to Field returned 20.
 
-[U] On new lines, other assignment orders, replacing the typed
-quantity with Set Field, typing again after a refusal, changing
-inputs inside the trigger and totals with no saved lines.
+[O] Three more local copies in FileMaker Pro 26.1.1 on macOS tested
+[setting price before typing](https://github.com/OpenMaker-Dev/openmaker/issues/1621).
+Set Field put 41.25 on the creation row. Quantity and amount read
+1 and 41.25. While typing 3, List of quantity gave 1 followed by 3.
+The amount still read 41.25. Inside OnObjectSave and in the next
+column the amount read 123.75. Count gave 2, Min 33 and Max 123.75
+when first read at either of those points.
+
+| First numeric reading of the amount | Sum in the next column | Average in the next column |
+| --- | ---: | ---: |
+| Inside OnObjectSave | 156.75 | 78.375 |
+| In the next column | 156.75 | 78.375 |
+| Only Sum during entry | 74.25 | 37.125 |
+
+[O] Revert restored the single line in all three copies. A fourth
+copy also read only Sum during entry, then committed the new line.
+The stored quantity was 3, price 41.25 and amount 123.75. After
+commit Count gave 2, Sum 156.75, Average 78.375, Min 33 and Max
+123.75. The earlier records were unchanged.
+
+[I] A line begun by assigning the price contributes its calculated
+amount alongside saved lines. Each numeric function keeps its first
+reading, with Average sharing Sum and Count. A line begun by typing
+does not contribute to those totals before commit.
+
+[O] Twelve local copies in FileMaker Pro 26.1.1 on macOS tested
+[replacing an input on a new line](https://github.com/OpenMaker-Dev/openmaker/issues/1618).
+The parent had one saved line of 33. Three pairs of copies tested
+both inputs of the product. In each pair, one copy started with
+the quantity, which had a default of 1. The other started with the
+price, which had no default. After typing 3 and leaving that field,
+Set Field assigned 5 to the other input. The amount was then 15.
+
+- Set Field By Name replaced the 3 with 2. The amount and Last
+  gave 10 and List gave 33 followed by 10.
+- Set Field replaced the 3 with 2. Typing 7 over the 2 gave a
+  direct input of 7, but the amount and Last stayed 10 and List
+  still gave 33 followed by 10. Go to Field left the input and
+  changed all three readings of the new amount to 35.
+- After the same Set Field steps, [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1622)
+  with Select on targeted the assigned input from another column.
+  LastError was 0, the active row stayed 2 and RecordOpenState
+  stayed 2. The input immediately read 7. As with typing, the
+  amount and Last stayed 10 and List gave 33 followed by 10.
+  Go to Field moved to the other column and all three readings
+  of the new amount changed to 35.
+
+[O] Count stayed 1 and Sum stayed 33. Revert kept the original
+records in all six copies. A seventh copy repeated the keyboard
+change to quantity and committed. Count became 2 and Sum became
+68. The closed file kept the earlier records and added one linked
+line with quantity 7, price 5 and amount 35.
+
+[O] Two more copies used quantity 3 and price 5. Typing 7 after
+Set Field By Name assigned 2 gave the same readings as typing
+after Set Field. Typing the original 3 after Set Field assigned
+2 gave an amount of 10 during entry and 15 on leaving the field.
+Both copies kept their original records after Revert.
+
+[O] In two further copies, Set Field replaced quantity 3 with 9
+before the first field exit. Setting price to 5 after typing 3
+gave 15 before the replacement. Setting price first gave 5 while
+typing 3. In both orders the replacement immediately gave 45
+for the amount and Last, and List gave 33 followed by 45. Those
+values held on field exit. Count and Sum stayed 1 and 33 when
+typing started the line, 2 and 38 when price started it. Revert
+kept the original records.
+
+[O] The last copy repeated the Insert Calculated Result trial
+on quantity and used Commit Records after leaving the field.
+Count became 2 and Sum became 68. The closed file kept the
+earlier records and added one linked line with quantity 7,
+price 5 and amount 35.
+
+[U] On new lines, other assignment orders, typing again after a
+refusal, a trigger refusing the move into the insert target,
+changing inputs inside the trigger and totals with no saved lines.
 
 [O] Two scripts on a local copy in FileMaker Pro 26.1.1 on macOS
 read [Last of the calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1588).
