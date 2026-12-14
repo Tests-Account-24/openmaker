@@ -3188,6 +3188,29 @@ fn deleting_a_scripts_new_record_leaves_the_next_records_portal_edit_to_save() {
 fn typing_into_the_creation_row_creates_a_related_record() {
     const NUMBER: u64 = 3;
     let hosted = host_with("browse-create", |root| {
+        // Extra is writable in the table but View Only here in Browse.
+        let mut extra = field_object(
+            PORTAL_EXTRA,
+            NOTES_OCCURRENCE,
+            EXTRA,
+            rect(0.0, 310.0, 20.0, 390.0),
+        );
+        let mut behavior = Vec::new();
+        uint(1, 0x4, &mut behavior);
+        bytes(8, &behavior, &mut extra);
+        let setting = field_object(
+            TASK_SETTING,
+            OCCURRENCE,
+            SETTING,
+            rect(140.0, 120.0, 160.0, 320.0),
+        );
+        root.put(
+            &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+            OwnedNode::leaf(
+                Vec::new(),
+                portal_store_with(PORTAL_FLAGS, 0, extra, setting),
+            ),
+        );
         fixture::add_field(root, NOTES, NUMBER, "Number", 1, 2, 0, 0x8, 0);
         let mut names = fixture::names();
         names.add_field(NOTES, NUMBER, "Number");
@@ -3203,7 +3226,25 @@ fn typing_into_the_creation_row_creates_a_related_record() {
     };
     // "first", "second", then the creation row.
     assert_eq!(app.query_all(body()).count(), 3);
-    app.query_all(body()).nth(2).unwrap().focus();
+    // Clicking the adjacent field must not let typing edit a saved row
+    // or start a draft in the creation row.
+    let try_extra = |app: &mut common::App, row| {
+        app.query_all(By::new().label("Notes::Extra"))
+            .nth(row)
+            .unwrap()
+            .click();
+        app.run_steps(3);
+        app.event(egui::Event::Text("x".into()));
+        app.run_steps(3);
+        assert!(app
+            .query_all(By::new().label("Notes::Extra"))
+            .all(|node| !node.is_focused()));
+    };
+    for row in [0, 2] {
+        try_extra(&mut app, row);
+        assert!(!common::editing(&app));
+    }
+    app.query_all(body()).nth(2).unwrap().click();
     app.run_steps(2);
     // One key a frame, as a person types: the row the first key begins
     // appears between them, and keeps every key (#536).
@@ -3217,15 +3258,22 @@ fn typing_into_the_creation_row_creates_a_related_record() {
         .filter_map(|n| n.accesskit_node().value())
         .collect();
     assert!(typed.iter().any(|v| v == "third"), "{typed:?}");
+    // The third row now has an unsaved record. Extra is still View Only.
+    try_extra(&mut app, 2);
     common::save_record(&mut app);
     wait_saved(&mut app);
-    let notes = stored(&hosted, NOTES, &[(BODY, 1), (TASK, 1), (NUMBER, 1)]);
+    let notes = stored(
+        &hosted,
+        NOTES,
+        &[(BODY, 1), (TASK, 1), (NUMBER, 1), (extra_raw(), 1)],
+    );
     assert_eq!(
         notes.last().map(|(_, v)| v.clone()),
         Some(vec![
             "third".to_owned(),
             "Write tests".to_owned(),
-            "3".to_owned()
+            "3".to_owned(),
+            String::new()
         ])
     );
     common::wait_until(&mut app, "the created row", |app| {
