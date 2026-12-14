@@ -2878,7 +2878,7 @@ impl<'a> WorkerHost<'a> {
             || state.uncommitted.related.iter().any(|d| {
                 !d.deleted && ((d.matched && d.record.is_none() && !d.typed.is_empty())
                     || d.inserted_original.as_ref().is_some_and(|(cell, _)| d.typed.contains(cell))
-                    || d.typed.iter().any(|cell| d.assigned_numbers.contains_key(cell)))
+                    || d.typed.iter().any(|cell| d.assigned_inputs.contains_key(cell)))
             })
         {
             2
@@ -3832,10 +3832,19 @@ impl CalcHost for WorkerHost<'_> {
         };
         (portal == related || schema.path_through_portal(parent, portal, related))
             && schema.field(related, field).is_some_and(|def| {
-                def.class == FieldClass::Data
-                    && !def.global
+                !def.global
                     && def.repetitions == 1
-                    && matches!(def.value_type, ValueType::Number | ValueType::Text)
+                    && match def.class {
+                        FieldClass::Data => {
+                            matches!(def.value_type, ValueType::Number | ValueType::Text)
+                        }
+                        // Only stored Numbers on the line itself were measured.
+                        // Calculations on items beyond it keep the set search.
+                        FieldClass::Calculation => {
+                            portal == related && def.stored && def.value_type == ValueType::Number
+                        }
+                        _ => false,
+                    }
             })
     }
 
@@ -3957,6 +3966,7 @@ impl CalcHost for WorkerHost<'_> {
         record: u64,
     ) -> Option<Result<Value, CalcError>> {
         if self.s.file.window.state.uncommitted.related.is_empty() {
+            self.remember_line_total(context, field, function);
             return None;
         }
         if is_begun(record) {
@@ -3984,15 +3994,32 @@ impl CalcHost for WorkerHost<'_> {
         if let Some((index, current)) =
             self.line_calculation(context, field.occurrence, record, field.field)
         {
-            let draft = self
-                .s
-                .file
-                .window
-                .state
-                .uncommitted
-                .related
-                .get_mut(index)?;
+            // Only an edited line needs the old value. The ordinary line
+            // preview above has checked the relationship and field access.
+            let window = &self.s.file.window;
+            let draft = window.state.uncommitted.related.get(index)?;
+            let key = (context.record?, field);
+            let prior = if window.early_line_totals.contains_key(&key)
+                && !draft.first_totals.contains_key(&field.field)
+            {
+                let stored = self.stored_values(draft.table, record)?;
+                Some(
+                    stored
+                        .get(field.field, 1)
+                        .map(|v| self.text(v))
+                        .unwrap_or_default(),
+                )
+            } else {
+                None
+            };
+            let window = &mut self.s.file.window;
+            let draft = window.state.uncommitted.related.get_mut(index)?;
             let readings = draft.first_totals.entry(field.field).or_default();
+            if let Some(old) = prior {
+                for &early in window.early_line_totals.get(&key)? {
+                    readings.read(early, &old);
+                }
+            }
             let text = readings.read(function, &current);
             let cx = Ctx::new(&self.schema()?.locale, self.today);
             return Some(Ok(stored_value(&text, ValueType::Number, &cx)));

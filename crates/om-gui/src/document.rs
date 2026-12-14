@@ -234,7 +234,7 @@ pub(crate) struct DocumentState {
     /// records show as rows.
     pub related_drafts: RelatedDrafts,
     /// Editor baselines for later repetitions of the current record
-    /// and Numbers assigned on saved lines, underneath any typing.
+    /// and Text and Number fields assigned on saved lines, underneath any typing.
     pub scripted: RelatedDrafts,
     /// Calculation text by portal occurrence, saved record and field.
     pub line_display: BTreeMap<(u64, u64, u64), String>,

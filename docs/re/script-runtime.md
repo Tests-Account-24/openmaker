@@ -2168,8 +2168,10 @@ creating Attachments; its option word is 257.
   and Last gave the second value again. In both copies,
   `GetNthRecord ( Related::Value ; 1 )` kept giving the first value
   once it was saved, even on row 3.
+  A [stored Number calculation](#a-stored-calculation-on-a-saved-portal-row)
+  also followed the active line.
   [I] Last reads the active row for that portal's occurrence.
-  [U] Repeating and calculated fields, unstored calculations on the
+  [U] Repeating fields, other calculations, unstored calculations on the
   parent, IsValid on the creation row, other types, other relationships,
   sorted or filtered portals, transactions, hosted files and mobile clients.
 - [O] Revert Record without a dialog, with no record open, cleared the
@@ -2425,6 +2427,34 @@ the [two-input trial](#a-stored-calculation-on-a-saved-portal-row),
 [other keys and creation settings](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
 changed keys, sorted relationships, transactions, hosted and mobile use.
 
+#### Typing over a Text assignment on a saved portal row
+
+[O] FileMaker Pro 26.1.1 on macOS, local file, one saved line.
+The relationship allowed creation and used one unsorted Text
+equality. The Text field had the lookup option set (`0x20000400`)
+and no validation. The trial did not change the lookup key.
+A script set a Text field to "1" and committed, then selected the
+same line, used Set Field to assign "2" and entered the field with
+Go to Field and Select on. The field read "2" before and after
+entry and the editor showed "2". RecordOpenState was 0.
+After [typing the stored "1" over the assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1586),
+a second script read "1" directly during entry and again after
+Go to Field moved to another column on the same line.
+RecordOpenState was 2 at both points. Commit Records
+returned it to 0. The closed file held "1".
+On a second copy, Set Field By Name instead of Set Field for the
+assignment of "2" gave the same readings and stored text.
+On a third copy with Set Field, typing "3" gave "3" during entry
+and in the other column. Revert Record restored "1" and cleared
+RecordOpenState. The closed file still held "1".
+
+[I] An edit is relative to the assignment, even when the user
+returns the field to its stored text.
+
+[U] Typing back to the assignment, empty text, repeating fields,
+validation, retriggering the lookup, other auto-entry rules,
+other relationships, hosted files and mobile.
+
 #### A stored calculation on a saved portal row
 
 [O] FileMaker Pro 26.1.1 on macOS, one saved line of quantity 1 at
@@ -2509,6 +2539,14 @@ to 2 and 41.25 and typing 3 over 2, the direct calculation read 82.5
 during entry. Both the line and the parent stored 123.75, with 17
 paid and 106.75 due.
 
+[O] On a fresh copy with the same field save script and no early
+Sum, Set Field By Name for both assignments also left 2 in the
+quantity editor. After typing 3, the direct calculation read 82.5
+during entry and 123.75 in the next column. The quantity read 3
+and RecordOpenState was 0 in that column and after Commit Records.
+The closed file held the same line amount, parent total, paid
+amount and balance due.
+
 [O] On another local copy in FileMaker Pro 26.1.1 on macOS, the
 [portal display](https://github.com/OpenMaker-Dev/openmaker/issues/1585)
 showed unit cost 23, unit price 41.25, cost 46 and price 82.50
@@ -2525,16 +2563,62 @@ another column, the direct amount and
 were empty. List, Sum and GetNthRecord at 1 gave 123.75.
 Last had given 123.75 in OnObjectSave on row 1.
 
+[O] Two scripts on a local copy in FileMaker Pro 26.1.1 on macOS
+read [Last of the calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1588).
+The two saved lines had amounts 33 and 17. With no row selected,
+Last gave 17. On rows 1, 2 and the blank creation row it gave
+33, 17 and empty. After Revert Record it gave 17 again. In the
+second script, Set Field changed quantity on row 1 from 1 to 2.
+Last on the three rows then gave 66, 17 and empty. GetNthRecord
+at 1 and 2 gave 66 and 17 on all three rows. Both scripts read
+[Sum before selecting a row](https://github.com/OpenMaker-Dev/openmaker/issues/1590).
+It stayed at 50 throughout. Revert restored the first amount to 33.
+
+[O] In ten more local copies in FileMaker Pro 26.1.1 on macOS,
+the first line had quantity 1 and price 33. The second amount was 17.
+Two scripts tested [totals read before an assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1590).
+Both scripts went to the last parent record. The first script read
+Sum in one copy and no total in the other nine. The second selected
+line 1 and assigned quantity 2 with Set Field, except in the Min
+trial where it assigned 0.5. The
+calculation read 66 or 16.5 on row 1 and 17 on row 2. The totals
+below were the same on both rows. Count was 2.
+
+| Before Set Field | Sum | Average | Min | Max |
+|---|---|---|---|---|
+| No total | 83 | 41.5 | 17 | 66 |
+| Sum in the first script | 50 | 25 | 17 | 66 |
+| Sum in the second script before selecting a row | 50 | 25 | 17 | 66 |
+| Sum on row 1 | 50 | 25 | 17 | 66 |
+| Average | 50 | 25 | 17 | 66 |
+| Max | 83 | 41.5 | 17 | 33 |
+| Min, then quantity 0.5 | 33.5 | 16.75 | 17 | 17 |
+
+[O] Four of the ten copies tested Sum in the second script before
+selecting a row. In two of those four, the script ran Revert Record
+or Commit Records after Sum but before any edit. Both kept the 50
+and 25 readings on the next edit. In one of the ten copies, the
+script committed the quantity change after an early Sum. Sum then
+gave 83 and Average 41.5. The file held 66 on line 1.
+In the other nine copies, Revert Record after the edit, then
+setting quantity to 3 without another early read, gave 99 on the
+line, Sum 116, Average 58, Min 17 and Max 99. A final Revert
+preserved all 80 business records on each copy.
+
 [I] An entered input changes the stored calculation for readers
 at field save. A numeric aggregate can retain its earlier reading
-until commit. The Sum and Average readings fit the shared Sum
-described under [first amounts](#replacing-the-first-amount-before-commit).
+across scripts until a change is committed or reverted. The Sum and
+Average readings fit the shared Sum described under
+[first amounts](#replacing-the-first-amount-before-commit).
 
 [U] An empty result, Count across a change from empty, Average
-alone first, typing back to the stored or assigned value, keyboard
-entry before the assignment, other formulas and types, several
-lines, other edit sequences, a refused field save, the redraw
-without a field save trigger, hosted files and mobile.
+alone during entry, typing back to the stored or assigned value, keyboard
+entry before the assignment, other formulas and types, edits to
+several lines, Last on a new row begun by Set Field or Insert Calculated
+Result, changing windows, layouts, modes or records between the read
+and the edit, reading a total after editing a different relationship,
+other edit sequences, a refused field save, the redraw without a field
+save trigger, hosted files and mobile.
 
 #### A related item beyond the portal row
 

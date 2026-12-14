@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use om_data::calc::eval::NumericAggregate;
+use om_data::calc::eval::{FieldId, NumericAggregate};
 use om_data::found::{code, FindRequest, FoundSet, FoundSetChange, SortField};
 use om_data::rules::RecordNumber;
 use om_data::runtime::Mode;
@@ -80,7 +80,7 @@ pub(crate) struct RelatedDraft {
     pub inserted_original: Option<(u64, String)>,
     /// A saved line's Set Field values underneath keyboard edits. The
     /// editor compares against these, while the commit takes `cells`.
-    pub assigned_numbers: Cells,
+    pub assigned_inputs: Cells,
     /// Stored Number results for display in the portal. These never
     /// enter the cells a commit writes or a script uses for a total.
     pub line_display: BTreeMap<u64, String>,
@@ -379,6 +379,9 @@ pub(crate) struct Window {
     table_sorts: HashMap<u64, TableSort>,
     /// The fields of the record last left (Insert from Last Visited).
     last_visited: HashMap<String, String>,
+    /// Totals read before any related edit on this parent. Remember only
+    /// which functions ran, not a copy of every line or an edit to save.
+    pub early_line_totals: HashMap<(u64, FieldId), Vec<NumericAggregate>>,
     /// The record of the active portal row, by its occurrence, as the
     /// step's calculations read it (`Rel::Field` is that row's value;
     /// `None` on the creation row, where it reads empty).
@@ -392,6 +395,14 @@ impl Window {
     /// Start from the UI's window. The record is read again: the user may
     /// have changed it since.
     pub fn adopt(&mut self, state: WindowState) {
+        if self.state.id != state.id
+            || self.state.layout != state.layout
+            || self.state.record != state.record
+            || self.state.mode != state.mode
+            || (self.is_modified() && state.drafts.is_empty() && state.uncommitted.is_empty())
+        {
+            self.early_line_totals.clear();
+        }
         self.first_visit = false;
         self.record = None;
         self.found = None;
@@ -553,6 +564,8 @@ impl Window {
             self.found = Some(page.total);
             if let Some(record) = page.records.into_iter().next() {
                 if self.state.record != Some(record.id) {
+                    self.early_line_totals
+                        .retain(|(parent, _), _| Some(*parent) == u64::try_from(record.id).ok());
                     if self.state.record.is_some() {
                         self.state.drafts.clear();
                         self.stray_session |= self.state.uncommitted.session;
@@ -566,6 +579,7 @@ impl Window {
             } else {
                 self.record = None;
                 self.state.record = None;
+                self.early_line_totals.clear();
             }
         }
         Ok(self.record.as_ref())
@@ -747,7 +761,7 @@ impl Window {
         for draft in related.iter_mut().filter(|d| own(d)) {
             draft.cells.remove(&cell);
             draft.typed.remove(&cell);
-            draft.assigned_numbers.remove(&cell);
+            draft.assigned_inputs.remove(&cell);
             draft.saved.remove(&cell);
         }
         related.retain(|d| !own(d) || !d.cells.is_empty());
@@ -961,6 +975,7 @@ impl Window {
         self.state.drafts.clear();
         self.state.typing = None;
         self.state.uncommitted = Uncommitted::default();
+        self.early_line_totals.clear();
         self.changed_data();
         Ok(committed)
     }
@@ -1385,6 +1400,9 @@ impl Window {
             provider.delete_record_in_script(layout, id)?;
         }
         self.discard_previews(provider);
+        if self.is_modified() {
+            self.early_line_totals.clear();
+        }
         self.state.uncommitted = Uncommitted::default();
         self.state.drafts.clear();
         self.state.portal = None;
@@ -1415,6 +1433,11 @@ impl Window {
     }
 
     fn leave_record(&mut self) {
+        self.early_line_totals.clear();
+        self.reset_record();
+    }
+
+    fn reset_record(&mut self) {
         if let Some((fields, record)) = &self.record {
             self.last_visited = fields
                 .iter()
@@ -1467,8 +1490,12 @@ impl Window {
             self.touch();
             return;
         }
-        if index != self.state.index || self.record.is_none() {
+        if index != self.state.index {
             self.leave_record();
+        } else if self.record.is_none() {
+            // A second script can go to the same position before loading
+            // the record. Keep its readings until current checks the id.
+            self.reset_record();
         }
         self.state.index = index;
         if let Some(table) = self.table {
@@ -1506,6 +1533,7 @@ impl Window {
         if Some(id) == self.state.layout {
             return;
         }
+        self.early_line_totals.clear();
         // Layouts whose table is unknown keep the record, as one table.
         let same_table = table == self.table;
         if let Some(previous) = self.table {
@@ -1931,6 +1959,7 @@ impl Window {
     /// on. Unsaved values stay with this window.
     pub fn opened_from(&self, id: u32, title: String) -> Window {
         let mut window = self.clone();
+        window.early_line_totals.clear();
         window.state.id = id;
         window.state.title = Some(title);
         window.state.drafts.clear();
