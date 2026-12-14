@@ -1473,18 +1473,37 @@ impl WorkerHost<'_> {
                     // Set Field supersedes a saved input even on a later
                     // line or one with a numeric default. Keep the typed
                     // marker for validation and OnObjectSave.
-                    let saved_number = draft.begun.is_some()
-                        && draft.saved.contains_key(&cell)
+                    let begun_number = draft.begun.is_some()
                         && self
                             .schema()
                             .and_then(|s| s.field(occurrence, cell))
                             .is_some_and(|f| f.value_type == om_data::calc::ValueType::Number);
+                    let saved_number = begun_number && draft.saved.contains_key(&cell);
                     let replacing = direct_set_field
                         && draft.typed.contains(&cell)
                         && (saved_number || self.first_total_index(occurrence, cell) == Some(i));
+                    // Assigning a second input exposes the value currently
+                    // being entered. Later keystrokes must not replace
+                    // that value in the calculation until field save.
+                    let entering = if begun_number
+                        && assignment != Assignment::Other
+                        && !draft.typed.contains(&cell)
+                        && !draft.typed.is_empty()
+                    {
+                        self.focused_related_cell().filter(|(index, _)| *index == i)
+                    } else {
+                        None
+                    };
                     let draft = &mut self.s.file.window.state.uncommitted.related[i];
                     if replacing {
                         draft.first_totals.entry(cell).or_default().assigned = true;
+                    }
+                    if let Some((_, input)) = entering.filter(|(_, input)| {
+                        draft.typed.contains(input) && !draft.saved.contains_key(input)
+                    }) {
+                        if let Some(text) = draft.cells.get(&input) {
+                            draft.assigned_inputs.insert(input, text.clone());
+                        }
                     }
                     draft.cells.insert(cell, value);
                 }
@@ -2297,15 +2316,15 @@ impl WorkerHost<'_> {
     }
 
     /// A new line has no stored result to fall back to during entry.
-    /// Once an input has been saved on field exit, preview the line
-    /// without reserving a record or interfering with commit preparation.
+    /// Preview it for script reads without reserving a record or
+    /// interfering with commit preparation.
     pub(super) fn new_line_calculation(&self, draft: &RelatedDraft, field: u64) -> Option<String> {
         if draft.record.is_some()
             || draft.begun.is_none()
             || draft.deleted
             || draft.prepared.is_some()
             || draft.first_related_key.is_some()
-            || draft.saved.is_empty()
+            || draft.typed.is_empty()
         {
             return None;
         }
@@ -2356,12 +2375,21 @@ impl WorkerHost<'_> {
             && draft.record.is_some()
             && self.s.firing.values().any(|f| *f == saving)
             && self.calculation_row(parent, current) == Some((related, draft.record));
+        let inputs = formula.polish.field_references();
+        // A second input can make the calculation available before
+        // OnObjectSave. Only typing up to the assignment counts (13.24).
+        let assigned_input = draft.record.is_none()
+            && inputs.iter().any(|r| {
+                r.field
+                    .id()
+                    .is_some_and(|id| draft.cells.contains_key(&id) && !draft.typed.contains(&id))
+            });
         let mut cells = draft.cells.clone();
         let mut typed = draft.typed.clone();
         let mut changed = false;
         let mut visible = false;
-        let mut saved_input = false;
-        for reference in formula.polish.field_references() {
+        let mut contributing_input = false;
+        for reference in inputs {
             let input = schema.field(origin, reference.field.id()?)?;
             if reference.occurrence.id()? != origin
                 || reference.repetition != 1
@@ -2377,20 +2405,16 @@ impl WorkerHost<'_> {
                 continue;
             }
             changed = true;
-            saved_input |= draft.typed.contains(&input.id) && draft.saved.contains_key(&input.id);
+            let saved = draft.saved.get(&input.id);
+            let entry = draft.first_totals.get(&input.id);
+            let show_entry = draft.record.is_none() && entry.is_some_and(|r| r.reached_save);
+            contributing_input |= draft.typed.contains(&input.id)
+                && (show_entry || assigned_input || saved.is_some());
             // Hide only the entry in progress. Other inputs may already
             // have been saved on field exit or assigned by Set Field.
-            let assigned = draft.record.is_none()
-                && draft
-                    .first_totals
-                    .get(&input.id)
-                    .is_some_and(|r| r.assigned);
-            if !saving_row && !assigned && draft.typed.contains(&input.id) {
-                if let Some(saved) = draft
-                    .saved
-                    .get(&input.id)
-                    .or_else(|| draft.assigned_inputs.get(&input.id))
-                {
+            let assigned = draft.record.is_none() && entry.is_some_and(|r| r.assigned);
+            if !saving_row && !show_entry && !assigned && draft.typed.contains(&input.id) {
+                if let Some(saved) = saved.or_else(|| draft.assigned_inputs.get(&input.id)) {
                     cells.insert(input.id, saved.clone());
                 } else {
                     cells.remove(&input.id);
@@ -2400,7 +2424,7 @@ impl WorkerHost<'_> {
             }
             visible = true;
         }
-        if !changed || (draft.record.is_none() && !saved_input) {
+        if !changed || (draft.record.is_none() && !contributing_input) {
             return None;
         }
         if !visible {

@@ -1165,12 +1165,37 @@ impl<'a> WorkerHost<'a> {
         Some((index, cell))
     }
 
-    /// The portal field the focus is in, when the user typed into it: what
-    /// its OnObjectSave stage saves.
-    fn saving_cell(&mut self) -> Option<SavedCell> {
+    pub(crate) fn firing(&mut self, event: TriggerEvent, token: u64) {
+        // A field exit in the UI starts its trigger here. Script steps
+        // enter the same save stage in run_act_from.
+        if event == TriggerEvent::ObjectSave && self.s.file.window.state.portal.is_some() {
+            self.begin_related_save();
+        }
+        self.s
+            .firing
+            .insert(token, (self.s.file.window.id(), event.id()));
+    }
+
+    /// Make the input visible to new-line calculations at the start
+    /// of OnObjectSave (script-runtime.md 13.24). Only a successful
+    /// exit may mark the cell saved and suppress the next trigger.
+    fn begin_related_save(&mut self) -> Option<SavedCell> {
         let (index, cell) = self.focused_related_cell()?;
-        let draft = self.s.file.window.state.uncommitted.related.get(index)?;
-        draft.typed.contains(&cell).then_some(SavedCell {
+        let draft = self
+            .s
+            .file
+            .window
+            .state
+            .uncommitted
+            .related
+            .get_mut(index)?;
+        if !draft.typed.contains(&cell) {
+            return None;
+        }
+        if draft.begun.is_some() && draft.record.is_none() && !draft.deleted {
+            draft.first_totals.entry(cell).or_default().reached_save = true;
+        }
+        Some(SavedCell {
             key: draft.key,
             cell,
         })
@@ -1308,7 +1333,7 @@ impl<'a> WorkerHost<'a> {
         for (i, (event, object)) in stages.iter().enumerate().skip(from) {
             let saving = (*event == TriggerEvent::ObjectSave
                 && self.s.file.window.state.focus.is_none())
-            .then(|| self.saving_cell())
+            .then(|| self.begin_related_save())
             .flatten();
             // A trigger script repeating its own event does not fire it
             // again.

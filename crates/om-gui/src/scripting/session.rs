@@ -1972,11 +1972,6 @@ impl WorkerHost<'_> {
         self.shared().file.callbacks.remove(&id)
     }
 
-    pub(crate) fn firing(&mut self, event: TriggerEvent, token: u64) {
-        let window = self.shared().file.window.id();
-        self.shared().firing.insert(token, (window, event.id()));
-    }
-
     /// After a panic's halt ([`ScriptSession::abandon`]): a script's
     /// transaction a file's provider still holds (the halt's revert
     /// panicked, or the panic came after the runtime let go of it) is

@@ -27,6 +27,9 @@ pub(crate) struct FirstTotals {
     /// Set Field replaced the typed value. It now contributes even
     /// before the editor runs OnObjectSave.
     pub assigned: bool,
+    /// A new line exposes this entry to calculations even after a
+    /// refused OnObjectSave. Editing the input clears this marker.
+    pub reached_save: bool,
     count: Option<Arc<str>>,
     sum: Option<Arc<str>>,
     min: Option<Arc<str>>,
@@ -78,8 +81,8 @@ pub(crate) struct RelatedDraft {
     /// A saved field first edited by Insert Calculated Result, and the
     /// original text its editor needs if the script leaves the edit open.
     pub inserted_original: Option<(u64, String)>,
-    /// A saved line's Set Field values underneath keyboard edits. The
-    /// editor compares against these, while the commit takes `cells`.
+    /// A saved line's editor baselines, or a new line's input when
+    /// another Number was assigned during entry. Commit takes `cells`.
     pub assigned_inputs: Cells,
     /// Stored Number results for display in the portal. These never
     /// enter the cells a commit writes or a script uses for a total.

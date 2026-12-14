@@ -1572,21 +1572,33 @@ Other field types, related fields outside a portal, hosted files,
 transactions and mobile are inferred.
 
 On a [new line begun by typing](https://github.com/OpenMaker-Dev/openmaker/issues/1606),
-the stored Number calculation stays empty during the first entry.
-Once a typed input to the formula passes field save, direct reads,
-Last and List see the result. Quantity 3 with an empty price gives 0.
-Setting the price to 41.25 then gives 123.75. If Set Field replaces
-the saved quantity, the calculation uses the assignment (inferred).
-With an existing saved line, Count and Sum still omit the new line
-until commit. The same relationship, access and formula limits as for
-saved lines apply.
+the stored Number calculation starts empty. Direct reads, Last and
+List see the result by the start of the input's
+[OnObjectSave](https://github.com/OpenMaker-Dev/openmaker/issues/1617).
+Quantity 3 with an empty price gives 0. The result stays visible
+even if the trigger refuses the exit. The field remains unsaved
+and leaving it again can run the trigger again. The refusal was
+measured with Go to Field. A refusal on Tab or click is inferred.
+[List of the quantity](https://github.com/OpenMaker-Dev/openmaker/issues/1620)
+can omit the defaulted input even when the calculated amount appears.
+
+If Set Field assigns price 41.25 while quantity 3 is still entered,
+the amount already reads 123.75 before the trigger runs. Further
+typing keeps that amount until field save. With an existing saved
+line, Count and Sum omit the new line until commit. When
+[Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1621)
+instead, the initial default and amount can be missing and the
+totals can still omit a line FileMaker includes.
 
 This preview is for script reads. It does not redraw the portal.
-On a new line without a commit preview, [OnObjectSave](https://github.com/OpenMaker-Dev/openmaker/issues/1617)
-can still see an empty or earlier amount while the input is being
-saved. This timing, totals without any saved lines, other formulas
-and other edit sequences are unverified. Commit can still return error 3
-when the line table has a [nonempty global with a calculated default](https://github.com/OpenMaker-Dev/openmaker/issues/1613).
+The relationship, access and formula limits for saved lines apply.
+If Set Field replaces the saved quantity, the calculation uses the
+assignment (inferred). [Setting it by name or typing again](https://github.com/OpenMaker-Dev/openmaker/issues/1618)
+can still give the earlier amount. Totals without saved lines and
+other edit sequences are unverified. A
+[nonempty global with a calculated default](https://github.com/OpenMaker-Dev/openmaker/issues/1613)
+can still cause error 3 on commit. See [record writes](record-writes.md)
+for the supported global rules.
 
 ## Portal focus between desktop scripts
 
