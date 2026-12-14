@@ -2449,8 +2449,10 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     );
     let mut insert_units = units.clone();
     insert_units.set_calculation(0, Some(&fixture::calc("7")));
-    let listed_units =
-        reading(r#""units " & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" )"#);
+    let listed_units = reading(
+        r#""units " & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" )
+            & "|" & Notes::Units & "|" & Last ( Notes::Units )"#,
+    );
     let read_line = vec![
         last.clone(),
         enter_units.clone(),
@@ -2503,7 +2505,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     let status = reading(
         r#"Get ( LastError ) & "/" & Get ( ActiveFieldName ) & "|" & Notes::Units
            & "|" & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" ) & "|" & Last ( Notes::Units )
-           & "|" & Count ( Notes::Units ) & "|" & Sum ( Notes::Units )"#,
+           & "|" & Count ( Notes::Units ) & "|" & Sum ( Notes::Units ) & "|" & Last ( Notes::Amount )"#,
     );
     retry.extend([
         ScriptStep::new(62),
@@ -2512,7 +2514,8 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         reading(
             r#""early count " & Count ( Notes::Extended ) & "|" & Notes::Units
                & "|" & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" ) & "|" & Last ( Notes::Units )
-               & "|" & Count ( Notes::Units ) & "|" & Sum ( Notes::Amount )"#,
+               & "|" & Count ( Notes::Units ) & "|" & Sum ( Notes::Amount )
+               & "|" & Notes::Amount & "|" & Last ( Notes::Amount )"#,
         ),
         enter_body.clone(),
         status.clone(),
@@ -2967,9 +2970,9 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     type_value(&mut app, "3");
     common::click(&mut app, "Continue");
     for expected in [
-        "units 1/4",
+        "units 1/4|3|",
         "early sum 44",
-        "units 1/4/3",
+        "units 1/4/3|3|3",
         "average 14.67|3|8",
         "new 0|0|20/24/0|3|44",
         "new 15|15|20/24/15|3|44",
@@ -3049,18 +3052,18 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     common::wait_for_label(&mut app, "Script paused");
     type_value(&mut app, "8");
     common::click(&mut app, "Continue");
-    common::wait_for_label(&mut app, "early count 2||1/4||2|26");
+    common::wait_for_label(&mut app, "early count 2||1/4||2|26|8|");
     common::click(&mut app, "OK");
     // Sum of Amount was read early. Count first sees the entered 8 here.
     common::wait_for_label(&mut app, "0|3|26|20/6/8|8|8|20/24/8|52|8");
     common::click(&mut app, "OK");
     // The default quantity is visible once save starts, even after refusal.
-    common::wait_for_label(&mut app, "20/Amount|1|1/4/1|1|2|6");
+    common::wait_for_label(&mut app, "20/Amount|1|1/4/1|1|2|6|8");
     // Keep the dialog open past the worker's 50 ms slice. Yielding
     // between the two steps must not cause another save trigger.
     std::thread::sleep(std::time::Duration::from_millis(75));
     common::click(&mut app, "OK");
-    common::wait_for_label(&mut app, "0/Body|1|1/4/1|1|2|6");
+    common::wait_for_label(&mut app, "0/Body|1|1/4/1|1|2|6|8");
     common::click(&mut app, "OK");
     // The early Count omits the line but the later Sum includes it.
     common::wait_for_label(&mut app, "average 26");

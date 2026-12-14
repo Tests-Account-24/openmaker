@@ -20,7 +20,8 @@ use std::sync::Arc;
 
 use om_data::calc::eval::{
     default_call, display, qualified_field_name, CalcHost, Context, CustomFunction, DraftNumber,
-    FieldId, FieldInfo, HostFunction, LookupDirection, NumericAggregate, VarScope, Variables,
+    FieldId, FieldInfo, HostFunction, LastSource, LookupDirection, NumericAggregate, VarScope,
+    Variables,
 };
 use om_data::calc::{CalcError, Ctx, Date, Locale, Value, ValueType};
 use om_data::formula::Names;
@@ -3964,33 +3965,39 @@ impl CalcHost for WorkerHost<'_> {
         )
     }
 
-    fn last_uses_active_row(&self, context: &Context, related: u64, field: u64) -> bool {
+    fn last_source(&self, context: &Context, related: u64, field: u64) -> LastSource {
         let Some((parent, record)) = context.occurrence.zip(context.record) else {
-            return false;
+            return LastSource::RelatedSet;
         };
-        // Selection matters even before the row has a record (script-runtime.md 13.24).
-        let Some((portal, _)) = self.calculation_row(parent, record) else {
-            return false;
+        let Some((portal, row)) = self.calculation_row(parent, record) else {
+            return LastSource::RelatedSet;
         };
         let Some(schema) = self.current_schema() else {
-            return false;
+            return LastSource::RelatedSet;
         };
-        (portal == related || schema.path_through_portal(parent, portal, related))
-            && schema.field(related, field).is_some_and(|def| {
-                !def.global
-                    && def.repetitions == 1
-                    && match def.class {
-                        FieldClass::Data => {
-                            matches!(def.value_type, ValueType::Number | ValueType::Text)
-                        }
-                        // Only stored Numbers on the line itself were measured.
-                        // Calculations on items beyond it keep the set search.
-                        FieldClass::Calculation => {
-                            portal == related && def.stored && def.value_type == ValueType::Number
-                        }
-                        _ => false,
-                    }
-            })
+        let Some(def) = schema.field(related, field) else {
+            return LastSource::RelatedSet;
+        };
+        if def.global
+            || def.repetitions != 1
+            || !(portal == related || schema.path_through_portal(parent, portal, related))
+        {
+            return LastSource::RelatedSet;
+        }
+        match (def.class, def.value_type) {
+            (FieldClass::Data, ValueType::Number)
+                if portal == related
+                    && row.is_some_and(|r| self.entering_line_number(related, r, field)) =>
+            {
+                LastSource::Empty
+            }
+            (FieldClass::Data, ValueType::Number | ValueType::Text) => LastSource::ActiveRow,
+            // Calculations on items beyond the line keep the set search.
+            (FieldClass::Calculation, ValueType::Number) if portal == related && def.stored => {
+                LastSource::ActiveRow
+            }
+            _ => LastSource::RelatedSet,
+        }
     }
 
     fn related_records(

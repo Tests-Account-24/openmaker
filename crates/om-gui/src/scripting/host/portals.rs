@@ -2397,6 +2397,51 @@ impl WorkerHost<'_> {
             .map(|text| (index, text))
     }
 
+    /// On the creation row Last waits for field save even though a
+    /// direct reference already reads the keystrokes (13.24). Keep
+    /// the direct read for later edits and script assignments.
+    pub(super) fn entering_line_number(&self, related: u64, row: u64, field: u64) -> bool {
+        let Some(index) = row
+            .checked_sub(BEGUN_RECORD)
+            .and_then(|n| usize::try_from(n).ok())
+        else {
+            return false;
+        };
+        let Some(draft) = self.s.file.window.state.uncommitted.related.get(index) else {
+            return false;
+        };
+        draft.occurrence == related
+            && draft.record.is_none()
+            && draft.can_preview_line()
+            && !draft.saved.contains_key(&field)
+            && !draft.assigned_inputs.contains_key(&field)
+            && !draft.first_totals.get(&field).is_some_and(|r| r.assigned)
+            && draft
+                .cells
+                .get(&field)
+                .is_some_and(|v| !draft.input_reached_save(field, v))
+            && self.typed_line_number(draft, field)
+    }
+
+    fn typed_line_number(&self, draft: &RelatedDraft, field: u64) -> bool {
+        let file = &self.s.file;
+        let (Some(parent), Some(record)) = (file.occurrence, file.window.state.record) else {
+            return false;
+        };
+        let Ok(record) = u64::try_from(record) else {
+            return false;
+        };
+        !draft.matched
+            && draft.typed.contains(&field)
+            && self
+                .schema()
+                .and_then(|s| s.authenticated_account.set_access.as_ref())
+                .is_some_and(|a| !a.hides_field_id(draft.table, field))
+            && self
+                .aggregate_key(parent, record, draft.occurrence, field, DraftUse::Editor)
+                .is_some_and(|key| key.matches(draft))
+    }
+
     pub(super) fn new_line_total(&self, draft: &RelatedDraft, field: u64) -> Option<String> {
         if draft.record.is_some() || !draft.can_preview_line() {
             return None;
@@ -2413,13 +2458,7 @@ impl WorkerHost<'_> {
                 return None;
             }
             if let Some(value) = draft.cells.get(&field) {
-                let access = schema.authenticated_account.set_access.as_ref()?;
-                if !draft.typed.contains(&field)
-                    || access.hides_field_id(draft.table, field)
-                    || !self
-                        .aggregate_key(parent, record, draft.occurrence, field, DraftUse::Editor)?
-                        .matches(draft)
-                {
+                if !self.typed_line_number(draft, field) {
                     return None;
                 }
                 return Some(if draft.input_reached_save(field, value) {

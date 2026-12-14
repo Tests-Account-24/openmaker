@@ -1588,17 +1588,15 @@ qualifying Numbers are inferred. [List after another edit or an
 assignment during entry](https://github.com/OpenMaker-Dev/openmaker/issues/1635)
 is unverified.
 
-In local desktop Browse mode this rule needs a saved parent and
-no open transaction. When the user types price first, a script sees the
+When the user types price first, a script sees the
 [default quantity](https://github.com/OpenMaker-Dev/openmaker/issues/1642)
-from the start of OnObjectSave. Until then, a direct reference
-and Last are empty and List omits the line. All three see 1 even
-if the trigger refuses Go to Field. The same timing on Tab, on
-click and without a save trigger is inferred. Typing again after a
-refusal can hide the default until the next save. A Text entry alone
-does not expose it. Both cases are unverified.
-[Last on a quantity the user is typing](https://github.com/OpenMaker-Dev/openmaker/issues/1644)
-can show the entry too early.
+from the start of OnObjectSave. This requires a saved parent in
+local desktop Browse mode outside a transaction. Before the save,
+a direct reference and Last are empty and List omits the line.
+All three see 1 even if the trigger refuses Go to Field. The same
+timing on Tab, on click and without a save trigger is inferred.
+Typing again after a refusal can hide the default until the next
+save. A Text entry alone does not expose it. Both cases are unverified.
 
 With saved matches, [totals of the inputs](https://github.com/OpenMaker-Dev/openmaker/issues/1643)
 include the typed Number and an untouched quantity default when
@@ -1732,10 +1730,21 @@ clicks, triggers, other windows and hosted files is inferred.
 
 For a non-repeating Text or Number data field on the portal row or on
 an [item reached through it](re/script-runtime.md#a-related-item-beyond-the-portal-row),
-[Last](https://github.com/OpenMaker-Dev/openmaker/issues/1537) reads
-the same value as a direct reference. Selecting the row is enough.
-The creation row gives empty until the field has a value. After leaving
-the portal, Last searches the related set for the last nonempty value.
+[Last](https://github.com/OpenMaker-Dev/openmaker/issues/1537) follows
+the active row. Selecting the row is enough. A blank creation row
+gives empty. After leaving the portal, Last searches the related set
+for the last nonempty value.
+
+On a saved line, Last and a direct reference both see the typed
+quantity or price immediately. On a line begun by typing, only the
+direct reference does. [Last of that input](https://github.com/OpenMaker-Dev/openmaker/issues/1644)
+stays empty until OnObjectSave starts, then sees the entry even
+if the trigger refuses Go to Field. This applies to the first entry
+of a Number under the saved-line editor checks, on a saved parent
+in local desktop Browse mode outside a transaction. The trials used
+a quantity with a named default and a price with a lookup. Other
+eligible Numbers and exits without triggers are inferred. Later
+edits and assignments during entry are unverified.
 
 On the portal line itself, [Last of a stored Number calculation](https://github.com/OpenMaker-Dev/openmaker/issues/1588)
 with one repetition also follows the selection. It reads the

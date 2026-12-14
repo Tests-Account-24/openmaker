@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use om_calc::eval::{
-    CalcHost, CustomFunction, DraftNumber, FieldId, FieldInfo, HostFunction, LookupDirection,
-    NumericAggregate, VarScope, Variables,
+    CalcHost, CustomFunction, DraftNumber, FieldId, FieldInfo, HostFunction, LastSource,
+    LookupDirection, NumericAggregate, VarScope, Variables,
 };
 use om_calc::{CalcError, Date, Locale, Value};
 use om_formula::Names;
@@ -209,13 +209,13 @@ impl CalcHost for ScriptCalc<'_> {
         self.host.relationship_origin(context, related)
     }
 
-    fn last_uses_active_row(
+    fn last_source(
         &self,
         context: &om_calc::eval::Context,
         related: u64,
         field: u64,
-    ) -> bool {
-        self.host.last_uses_active_row(context, related, field)
+    ) -> LastSource {
+        self.host.last_source(context, related, field)
     }
 
     fn related_records(

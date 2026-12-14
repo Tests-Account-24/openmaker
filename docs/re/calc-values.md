@@ -890,7 +890,10 @@ related records and a relationship with none:
 - `Last(Rel::f)` gave the last nonempty related value in record context.
   With a [portal row active](script-runtime.md#1324-portal-rows-s35-portals),
   a Text or Number field with one repetition gave that row's value,
-  even when empty. The same held for a
+  even when empty. On a new line Last of the quantity or price being
+  typed stayed empty until OnObjectSave, though a direct reference
+  already gave the entry. On a saved line both gave the entry at once.
+  Last also followed the active row for a
   [stored Number calculation](script-runtime.md#a-stored-calculation-on-a-saved-portal-row)
   on the line. Last of an [item key](script-runtime.md#a-related-item-beyond-the-portal-row)
   also followed the active line. `GetNthRecord(Rel::f;n)` reads record n.

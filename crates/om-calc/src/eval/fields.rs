@@ -10,7 +10,9 @@ use std::mem;
 use om_formula::catalog::{NArgs, Opcode};
 use om_formula::{Expr, Formula};
 
-use super::host::{CalcHost, FieldId, FieldInfo, LookupDirection, NumericAggregate, Storage};
+use super::host::{
+    CalcHost, FieldId, FieldInfo, LastSource, LookupDirection, NumericAggregate, Storage,
+};
 use super::solver::{arg, opc, Abort, Flow, Operand, Solver, Want};
 use super::Context;
 use crate::functions;
@@ -487,11 +489,17 @@ impl Solver<'_> {
         let Some(t) = self.field_operand(arg(args, 0))? else {
             return Ok(Value::invalid());
         };
-        if self
-            .host
-            .last_uses_active_row(&self.context, t.occurrence, t.field)
-        {
-            return self.read(&t);
+        match self.host.last_source(&self.context, t.occurrence, t.field) {
+            LastSource::ActiveRow => return self.read(&t),
+            LastSource::Empty => {
+                let Some(info) = self.info(&t) else {
+                    return Ok(Value::invalid());
+                };
+                let value = Value::empty(info.value_type);
+                self.observe(&t, &info, &value);
+                return Ok(value);
+            }
+            LastSource::RelatedSet => {}
         }
         let Some(values) = self.expand(&t, opc::LAST, &mut 0)? else {
             return Ok(Value::invalid());
