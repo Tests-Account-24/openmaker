@@ -1584,18 +1584,27 @@ can omit the defaulted input even when the calculated amount appears.
 
 If Set Field assigns price 41.25 while quantity 3 is still entered,
 the amount already reads 123.75 before the trigger runs. Further
-typing keeps that amount until field save. With an existing saved
+typing keeps that amount until OnObjectSave starts. With a saved
 line, Count and Sum omit the new line until commit. When
 [Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1621)
 instead, the initial default and amount can be missing and the
 totals can still omit a line FileMaker includes.
 
+On a new line, [Set Field or Set Field By Name](https://github.com/OpenMaker-Dev/openmaker/issues/1618)
+can replace a typed input. With the relationship and Number editor
+checks for saved lines, the calculation uses the assignment even
+before field exit. Set Field By Name before the first exit is
+inferred. If quantity 3 was saved on field exit and the script sets
+price to 5 and quantity to 2, the amount reads 10. Typing 7 over
+the 2 keeps the amount at 10 until field save, when it becomes
+35. Typing the earlier 3 instead gives 15 on field exit.
+[Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1622)
+can still refuse the replacement with error 3.
+
 This preview is for script reads. It does not redraw the portal.
 The relationship, access and formula limits for saved lines apply.
-If Set Field replaces the saved quantity, the calculation uses the
-assignment (inferred). [Setting it by name or typing again](https://github.com/OpenMaker-Dev/openmaker/issues/1618)
-can still give the earlier amount. Totals without saved lines and
-other edit sequences are unverified. A
+Typing after a refusal can bring back the earlier amount. That case,
+totals without saved lines and other edit sequences are unverified. A
 [nonempty global with a calculated default](https://github.com/OpenMaker-Dev/openmaker/issues/1613)
 can still cause error 3 on commit. See [record writes](record-writes.md)
 for the supported global rules.

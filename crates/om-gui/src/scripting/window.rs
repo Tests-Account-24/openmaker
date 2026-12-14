@@ -81,8 +81,8 @@ pub(crate) struct RelatedDraft {
     /// A saved field first edited by Insert Calculated Result, and the
     /// original text its editor needs if the script leaves the edit open.
     pub inserted_original: Option<(u64, String)>,
-    /// A saved line's editor baselines, or a new line's input when
-    /// another Number was assigned during entry. Commit takes `cells`.
+    /// Editor baselines on a saved line. On a new line, the inputs
+    /// visible to calculations at assignment. Commit takes `cells`.
     pub assigned_inputs: Cells,
     /// Stored Number results for display in the portal. These never
     /// enter the cells a commit writes or a script uses for a total.
