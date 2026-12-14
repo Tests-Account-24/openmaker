@@ -481,6 +481,7 @@ impl<'a> WorkerHost<'a> {
         self.connection_lost();
         if let Some(mut update) = self.s.file.window.take_update(false) {
             update.file = self.s.file.id;
+            self.preview_portal_lines(&mut update);
             if update.data_changed {
                 self.invalidate_peer_calculations();
             }

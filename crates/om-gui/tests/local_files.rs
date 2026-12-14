@@ -2541,7 +2541,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         top: 60.0,
         left: 10.0,
         bottom: 140.0,
-        right: 310.0,
+        right: 410.0,
         ..Default::default()
     };
     let mut options = Vec::new();
@@ -2555,6 +2555,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     uint(6, 3, &mut portal);
     uint(6, 4, &mut portal);
     uint(6, 5, &mut portal);
+    uint(6, 6, &mut portal);
     bytes(15, &options, &mut portal);
     let editor = om_layout::encode::portal_field_object(
         3,
@@ -2588,13 +2589,28 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         occurrence,
         UNITS,
     );
+    let extended = om_layout::encode::portal_field_object(
+        6,
+        &om_layout::Rect {
+            left: 300.0,
+            bottom: 20.0,
+            right: 395.0,
+            ..Default::default()
+        },
+        occurrence,
+        EXTENDED,
+    );
     let store = root
         .at_mut(&[&[4], &[5], &layout, &[7]])
         .unwrap()
         .value
         .as_mut()
         .unwrap();
-    *store = om_layout::encode::append_to_store(store, &[2], &[portal, editor, body, units_editor]);
+    *store = om_layout::encode::append_to_store(
+        store,
+        &[2],
+        &[portal, editor, body, units_editor, extended],
+    );
     common::add_object_triggers(
         &mut root,
         fixture::LAYOUT,
@@ -2714,7 +2730,10 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         app.run_steps(3);
     };
     enter_amount(&mut app);
+    // The portal shows the result of the two assignments until field save.
+    assert!(app.query_by_label("24").is_some());
     type_amount(&mut app, "5");
+    assert!(app.query_by_label("24").is_some());
     save(
         &mut app,
         Some("0|2|25|20/5|5|20|20/20|40|20"),

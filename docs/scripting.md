@@ -1497,8 +1497,19 @@ stored text. Retyping that text can leave the script's value in
 the record. A calculation can still use an earlier field save
 during entry for Number inputs outside these conditions.
 
-The portal can still [display the old calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1585)
-until commit. [RecordOpenState after typing without a prior assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1559)
+When a script leaves a Number assignment on a saved row, the
+[portal displays the calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1585)
+using the same preview as a direct read. Typing over the assignment
+keeps that amount until field save. Displaying it takes no first
+reading for Sum or the other totals. The preview applies to field
+objects in the current record's portal. It refreshes when a script
+updates its current window under the account's own access rights.
+Background updates and updates sent during a full-access step skip
+the preview. A later update can show it again under the account's
+own rights. [Leaving a field without running a script](https://github.com/OpenMaker-Dev/openmaker/issues/1591)
+can leave the previous amount visible until another update or commit.
+
+[RecordOpenState after typing without a prior assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1559)
 can differ between layout and script calculations.
 
 ## Portal focus between desktop scripts
@@ -1542,7 +1553,10 @@ the same value as a direct reference. Selecting the row is enough.
 The creation row gives empty until the field has a value. After leaving
 the portal, Last searches the related set for the last nonempty value.
 Globals, calculated fields, other types and repeating fields keep their
-usual evaluation. See the [portal trials](re/script-runtime.md#1324-portal-rows-s35-portals).
+usual evaluation. On a blank row, Last of a
+[stored calculation](https://github.com/OpenMaker-Dev/openmaker/issues/1588)
+can therefore give the last saved line's amount where FileMaker gives
+empty. See the [portal trials](re/script-runtime.md#1324-portal-rows-s35-portals).
 
 With several items per line Last reads the line's first related item
 (inferred). Other relationships, longer paths, unstored calculations on

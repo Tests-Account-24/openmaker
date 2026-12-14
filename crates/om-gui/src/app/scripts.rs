@@ -767,6 +767,7 @@ impl OpenMakerApp {
                     open.related.push(RelatedDraft {
                         first_totals: Default::default(),
                         inserted_original: None,
+                        line_display: Default::default(),
                         assigned_numbers: Default::default(),
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
@@ -820,6 +821,7 @@ impl OpenMakerApp {
                 None => open.related.push(RelatedDraft {
                     first_totals: Default::default(),
                     inserted_original: None,
+                    line_display: Default::default(),
                     assigned_numbers: Default::default(),
                     key: crate::scripting::DraftKey::fresh(),
                     reserved: None,
@@ -939,6 +941,7 @@ impl OpenMakerApp {
         open.related.push(RelatedDraft {
             first_totals: Default::default(),
             inserted_original: None,
+            line_display: Default::default(),
             assigned_numbers: Default::default(),
             key: crate::scripting::DraftKey::fresh(),
             reserved: None,

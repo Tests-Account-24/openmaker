@@ -1350,6 +1350,7 @@ impl WorkerHost<'_> {
                 related.push(RelatedDraft {
                     first_totals: Default::default(),
                     inserted_original: None,
+                    line_display: Default::default(),
                     assigned_numbers: Default::default(),
                     key: crate::scripting::DraftKey::fresh(),
                     reserved: None,
@@ -1550,6 +1551,7 @@ impl WorkerHost<'_> {
                     None => related.push(RelatedDraft {
                         first_totals: Default::default(),
                         inserted_original: None,
+                        line_display: Default::default(),
                         assigned_numbers: assigned.into_iter().map(|v| (cell, v)).collect(),
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
@@ -1593,6 +1595,7 @@ impl WorkerHost<'_> {
                     .push(RelatedDraft {
                         first_totals: Default::default(),
                         inserted_original: None,
+                        line_display: Default::default(),
                         assigned_numbers: Default::default(),
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
@@ -2080,6 +2083,65 @@ impl WorkerHost<'_> {
             .is_some_and(|a| a.modifies_field_id(key.table, cell))
     }
 
+    /// Paint the same pending values as a direct script read, without
+    /// taking a first aggregate reading or running rules on the UI thread.
+    pub(crate) fn preview_portal_lines(&self, update: &mut crate::scripting::WindowUpdate) {
+        let file = &self.s.file;
+        let state = &mut update.state;
+        let drafts = &mut state.uncommitted.related;
+        if file.context.local.is_none()
+            || self.elevated
+            || !drafts
+                .iter()
+                .any(|d| !d.deleted && !d.assigned_numbers.is_empty())
+        {
+            return;
+        }
+        let (Some(parent), Some(record), Some(layout), Some(schema)) = (
+            file.occurrence,
+            state.record.and_then(|id| u64::try_from(id).ok()),
+            state.layout,
+            self.schema(),
+        ) else {
+            return;
+        };
+        let Some(Some(render)) = file.rendered.get(&layout) else {
+            return;
+        };
+
+        let mut fields = BTreeMap::<u64, BTreeSet<u64>>::new();
+        for object in &render.layout.objects.objects {
+            let Some(spec) = object.field_spec() else {
+                continue;
+            };
+            let Some((related, field)) =
+                om_layout::occurrence_id(spec.table_key).zip(spec.field_id())
+            else {
+                continue;
+            };
+            if schema
+                .field(related, field)
+                .is_some_and(|f| f.class == FieldClass::Calculation && f.stored)
+                && crate::document::portals::enclosing(&render.layout, object.id).is_some()
+            {
+                fields.entry(related).or_default().insert(field);
+            }
+        }
+        for draft in drafts {
+            if draft.deleted || draft.assigned_numbers.is_empty() {
+                continue;
+            }
+            let Some(shown) = fields.get(&draft.occurrence) else {
+                continue;
+            };
+            for &field in shown {
+                if let Some(text) = self.line_result(parent, record, draft, field) {
+                    draft.line_display.insert(field, text);
+                }
+            }
+        }
+    }
+
     /// A stored Number on a saved line keeps earlier assignments and
     /// saved inputs while another input is being entered. OnObjectSave
     /// sees that input too (script-runtime.md 13.24).
@@ -2090,16 +2152,34 @@ impl WorkerHost<'_> {
         record: u64,
         field: u64,
     ) -> Option<(usize, String)> {
-        use om_data::calc::ValueType;
-        use om_data::runtime::TriggerEvent;
-
-        let state = &self.s.file.window.state;
-        let (index, draft) = state
+        let (parent, current) = context.occurrence.zip(context.record)?;
+        let (index, draft) = self
+            .s
+            .file
+            .window
+            .state
             .uncommitted
             .related
             .iter()
             .enumerate()
             .find(|(_, d)| d.occurrence == related && d.record == Some(record) && !d.deleted)?;
+        self.line_result(parent, current, draft, field)
+            .map(|text| (index, text))
+    }
+
+    fn line_result(
+        &self,
+        parent: u64,
+        current: u64,
+        draft: &RelatedDraft,
+        field: u64,
+    ) -> Option<String> {
+        use om_data::calc::ValueType;
+        use om_data::runtime::TriggerEvent;
+
+        let state = &self.s.file.window.state;
+        let related = draft.occurrence;
+        let record = draft.record?;
         let schema = self.schema()?;
         let result = schema.field(related, field)?;
         if result.class != FieldClass::Calculation
@@ -2109,7 +2189,6 @@ impl WorkerHost<'_> {
         {
             return None;
         }
-        let (parent, current) = context.occurrence.zip(context.record)?;
         let key = self.related_key(parent, current, related)?;
         let access = schema.authenticated_account.set_access.as_ref()?;
         if !key.matches(draft) || access.hides_field_id(draft.table, field) {
@@ -2169,7 +2248,7 @@ impl WorkerHost<'_> {
                 .get(field, 1)
                 .map(|value| self.text(value))
                 .unwrap_or_default();
-            return Some((index, text));
+            return Some(text);
         }
         let write = om_data::ScriptWrite {
             layout: state.layout?,
@@ -2190,7 +2269,7 @@ impl WorkerHost<'_> {
             .cloned()
             .flatten()
             .unwrap_or_default();
-        Some((index, text))
+        Some(text)
     }
 
     /// Pending first match for the window's current record. The current

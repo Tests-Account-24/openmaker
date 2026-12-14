@@ -2135,6 +2135,7 @@ impl OpenMakerApp {
             }
         }
         self.w.document.related_drafts = related_drafts;
+        self.w.document.line_display.clear();
         let baselines = &mut self.w.document.scripted;
         baselines.clear();
         baselines.extend(scripted);
@@ -2142,6 +2143,12 @@ impl OpenMakerApp {
             if !draft.deleted && !draft.assigned_numbers.is_empty() {
                 if let Some(record) = draft.record {
                     baselines.push((draft.table, record, draft.assigned_numbers.clone()));
+                    for (&field, text) in &draft.line_display {
+                        self.w
+                            .document
+                            .line_display
+                            .insert((draft.occurrence, record, field), text.clone());
+                    }
                 }
             }
         }
