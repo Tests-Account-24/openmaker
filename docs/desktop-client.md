@@ -1635,8 +1635,8 @@ Inferred, unmeasured in Pro:
   meanwhile wait for it. If it does not come back within 120 frames
   (its record left the portal), or an alert comes up, those keys go to
   the field that still has the focus. That is OpenMaker's choice.
-- **Rapid Shift-Tab.** When a portal editor's OnObjectEnter script runs,
-  subsequent Shift-Tabs and typed characters wait in order until the
+- **Rapid Tab and Shift-Tab.** When a portal editor's OnObjectEnter script runs,
+  subsequent moves and typed characters wait in order until the
   script finishes and the editor has its row back. Three quick moves
   back through a new invoice line reach the description field
   ([#1677](https://github.com/OpenMaker-Dev/openmaker/issues/1677)).
@@ -1646,13 +1646,18 @@ Inferred, unmeasured in Pro:
   events wait behind it. The macOS Edit menu targets a particular
   editor, so its field commands are unavailable during the move.
 
+  When Tab queues OnObjectEnter behind another column's OnObjectExit
+  in the same portal, typing waits for the new editor through a portal
+  refresh. In the [invoice comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1680),
+  pressing Tab in cost and typing 4 appended it to the price, even
+  when both triggers refreshed the window.
+
   When a portal trigger holds the destination editor, queued input
   belongs to that editor. If a script redirects focus or an exit is
   refused, input for an editor that lost focus is dropped. Without
   that hold, input can follow the focus after the script, including
-  back to a field that refused exit. An exit script on a different
-  object can interrupt the hold. These choices, forward Tab and
-  OnObjectModify are unverified in FileMaker.
+  back to a field that refused exit. Redirects, refusals, moves between
+  portals and OnObjectModify are unverified in FileMaker.
 - **Not handled:** a field whose "Go to next object using" has Tab turned
   off; that is unmeasured in Pro too.
 
