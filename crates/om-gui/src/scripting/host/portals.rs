@@ -2089,9 +2089,6 @@ impl WorkerHost<'_> {
         let file = &self.s.file;
         let state = &mut update.state;
         let drafts = &mut state.uncommitted.related;
-        for draft in drafts.iter_mut() {
-            draft.line_display.clear();
-        }
         if file.context.local.is_none()
             || self.elevated
             || !drafts

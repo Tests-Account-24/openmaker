@@ -477,9 +477,15 @@ impl Window {
                 .collect(),
             None => FieldChanges::new(),
         };
+        // A window adopted from the UI can carry an earlier preview.
+        // Background and recovery updates have no worker preview to replace it.
+        let mut state = self.state.clone();
+        for draft in &mut state.uncommitted.related {
+            draft.line_display.clear();
+        }
         let update = WindowUpdate {
             file: 0,
-            state: self.state.clone(),
+            state,
             data_changed: self.data_changed,
             refreshed: self.refreshed,
             objects: std::mem::take(&mut self.objects),
