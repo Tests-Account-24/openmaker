@@ -1184,10 +1184,7 @@ impl DocumentState {
         target: (u64, i64, u64),
         widget: egui::Id,
     ) {
-        let enters = object
-            .field_obj
-            .as_ref()
-            .is_some_and(|field| field.field_entry(false) == om_layout::FieldEntry::Edit);
+        let enters = allows_browse_entry(object);
         if enters {
             self.note_tab_stop(object.tab_order, target, widget, true);
         }
@@ -1223,10 +1220,7 @@ impl DocumentState {
         row: Option<u64>,
         widget: egui::Id,
     ) {
-        let enters = object
-            .field_obj
-            .as_ref()
-            .is_some_and(|field| field.field_entry(false) == om_layout::FieldEntry::Edit);
+        let enters = allows_browse_entry(object);
         // Also while the portal's rows are read again, so that the row with
         // the keyboard is one; a Tab enters a row only once it is fresh
         // (`tab_goal`).
@@ -4412,6 +4406,13 @@ fn field_display<'a>(
     data_format::display(value, kind, object.data_format.as_ref(), &calc.context())
 }
 
+fn allows_browse_entry(object: &LayoutObject) -> bool {
+    object
+        .field_obj
+        .as_ref()
+        .is_some_and(|field| field.field_entry(false) == om_layout::FieldEntry::Edit)
+}
+
 /// A click in a placeholder or a formatted value has no corresponding
 /// offset in the editor. Put the caret at the end of the actual value.
 fn field_click_cursor(
@@ -4702,7 +4703,8 @@ fn paint_new_row(
         paint_field_icon(ui, object, rect, text_style.color.map(color));
     }
     let cursor = paint_rich_text(ui, text_rect, shown, &text_style, None, Some(&preview));
-    if preview.clicked() && preview.interact_pointer_pos().is_some() {
+    if preview.sense.is_focusable() && preview.clicked() && preview.interact_pointer_pos().is_some()
+    {
         state.pending_cursor = Some(field_click_cursor(&value, shown, cursor));
     }
 }
@@ -6500,7 +6502,9 @@ fn paint_object_repetition(
                     )
                 };
                 if preview.as_ref().is_some_and(|response| {
-                    response.clicked() && response.interact_pointer_pos().is_some()
+                    response.sense.is_focusable()
+                        && response.clicked()
+                        && response.interact_pointer_pos().is_some()
                 }) {
                     state.pending_cursor = Some(field_click_cursor(value, shown, cursor));
                 }
@@ -6961,10 +6965,17 @@ fn related_field(
         // A field of the row has the focus, not the row.
         state.selected_row = None;
     } else {
-        let response = ui.interact(rect, id, Sense::click());
+        // Consume a click on a protected field without focusing the
+        // editor or selecting the row behind it for deletion.
+        let enters = allows_browse_entry(object);
+        let response = if enters {
+            ui.interact(rect, id, Sense::click())
+        } else {
+            ui.interact(rect, id.with("protected"), Sense::CLICK)
+        };
         response.widget_info(|| {
             let mut info = egui::WidgetInfo::text_edit(
-                !state.pending,
+                enters && !state.pending,
                 shown,
                 shown,
                 placeholder.unwrap_or(""),
@@ -6972,6 +6983,12 @@ fn related_field(
             info.label = Some(target.name.clone());
             info
         });
+        if !enters {
+            if response.clicked() {
+                state.selected_row = None;
+            }
+            return Some(response);
+        }
         // A row shown while its portal's records are read again takes no
         // new editor yet: its record may have left the portal. One with the
         // keyboard keeps it (above). A click waits for the row of the

@@ -696,7 +696,9 @@ fn field_card(
             && spec.repetition <= 1
             && (!portal || portal_occurrence == Some(o))
     });
-    let related_edits = related_target.is_some_and(|(o, f)| capabilities.can_edit_related(o, f));
+    let enters = field_obj.field_entry(false) == FieldEntry::Edit;
+    let related_edits =
+        enters && related_target.is_some_and(|(o, f)| capabilities.can_edit_related(o, f));
     // Whether the user may choose here: `related_refusal` for a related
     // record's field, `option_set_refusal` otherwise. An option set takes
     // input only so; a drop-down calendar's field takes typing either way,
@@ -726,7 +728,7 @@ fn field_card(
             .is_some_and(|(o, f)| capabilities.can_edit_related(o, f));
     let gate = if option_set {
         choice()
-    } else if row_container {
+    } else if row_container && enters {
         Ok(())
     } else if container && !portal && !related_spec {
         // A container takes no typing: Browse selects a bound one outside
@@ -760,6 +762,7 @@ fn field_card(
                     })
             });
         let editable = allowed
+            && enters
             && spec.repetition <= 1
             && occurrence.is_some_and(|o| Some(o) == portal_occurrence && def.is_some())
             && occurrence
@@ -769,6 +772,8 @@ fn field_card(
         let why = (allowed && !editable).then(|| {
             if occurrence != portal_occurrence {
                 "field of another occurrence than the portal's"
+            } else if !enters {
+                "field entry off in Browse"
             } else if spec.repetition > 1 {
                 "repetition"
             } else if table.is_some_and(|t| read_only.contains(t.name.as_str())) {
@@ -790,7 +795,7 @@ fn field_card(
     });
     let editable = gate.is_ok();
     // What FileMaker itself does not let the user change.
-    let filemaker = if field_obj.field_entry(false) != FieldEntry::Edit {
+    let filemaker = if !enters {
         Some("field entry off in Browse")
     } else {
         match def.map(|d| d.class) {
