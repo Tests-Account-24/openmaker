@@ -1331,6 +1331,14 @@ I and U where marked]:
   - The order of script triggers when an item is chosen (OpenMaker: a
     typed edit's order, as for pop-up menus).
 
+Field entry on the layout's own record [O: FileMaker Pro 26.1.1,
+macOS, local Browse, [#1721](https://github.com/OpenMaker-Dev/openmaker/issues/1721)].
+On two copies of a form, starting outside any field, clicking a populated
+View Only text box left the active field name and contents empty. Clicking
+an empty Edit text box gave its field name. Both clicks left the record
+closed. [U] Select Only, Set by Calculation, List view and clicking while
+another field has an unsaved edit.
+
 Field entry behavior [O: FMEngine 26.0.3 arm64, static disassembly only;
 Claris: FileMaker Pro Help, "Allowing or preventing entry into fields"].
 `FieldLayoutObject::GetFieldEntryMode(bool)` reads one of two bit pairs of
