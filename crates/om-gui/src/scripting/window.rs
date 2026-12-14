@@ -30,6 +30,9 @@ pub(crate) struct FirstTotals {
     /// A new line exposes this entry to calculations even after a
     /// refused OnObjectSave. Editing the input clears this marker.
     pub reached_save: bool,
+    /// A total read alongside saved matches can keep the quantity
+    /// default even after the user types over it (13.24).
+    pub keep_on_entry: bool,
     count: Option<Arc<str>>,
     sum: Option<Arc<str>>,
     min: Option<Arc<str>>,

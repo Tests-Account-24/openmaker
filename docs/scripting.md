@@ -1598,7 +1598,7 @@ timing on Tab, on click and without a save trigger is inferred.
 Typing again after a refusal can hide the default until the next
 save. A Text entry alone does not expose it. Both cases are unverified.
 
-With saved matches, [totals of the inputs](https://github.com/OpenMaker-Dev/openmaker/issues/1643)
+With saved matches, [input totals on a line begun by typing](https://github.com/OpenMaker-Dev/openmaker/issues/1643)
 include the typed Number and an untouched quantity default when
 first read in OnObjectSave. Count, Sum, Min and Max read during
 entry omit the line and keep that reading through field exit.
@@ -1606,10 +1606,8 @@ Average uses Sum and Count independently. With saved price 33
 and typed price 3, an early Sum alone gives Average 16.5 at field
 save and 18 after commit. An early Count alone gives 36 at field
 save. The same rule applies to other eligible Numbers under the
-same relationship and field checks
-(inferred). A further edit of the input can reset its readings.
-Lines [started by Set Field](https://github.com/OpenMaker-Dev/openmaker/issues/1633)
-still stay out of these input totals. With no saved matches the
+same relationship and field checks (inferred). A further edit of
+the input can reset its readings. With no saved matches the
 [first new row](#aggregates-on-the-first-new-related-row) rule applies.
 
 When OnObjectSave refuses Go to Field, the step returns error 20
@@ -1645,6 +1643,15 @@ direct reads, Last and List see 123.75. With a saved line of 33,
 Count includes both lines. Sum first read during entry keeps 74.25
 until commit or revert. Sum first read in OnObjectSave gives 156.75.
 Min and Max keep their own first readings. Average uses Sum and Count.
+
+On that line, [totals of the inputs](https://github.com/OpenMaker-Dev/openmaker/issues/1633)
+include the assigned price and default quantity immediately. With
+saved quantity 1, Sum of quantity first read while typing 3 gives
+4. If read before typing, it keeps 2 through field exit even as
+List shows 1 and 3. Commit releases the reading and Sum gives 4.
+The rule covers the Number that started the line and fields with
+the named Number default. Other inputs and lines started by Set
+Field By Name stay out of these totals (unverified).
 
 This applies to script reads in local desktop Browse mode on a saved
 parent. The active portal must allow creation through the same simple
