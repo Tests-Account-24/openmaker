@@ -1705,21 +1705,6 @@ before the assignment instead gives Count 1, Sum 74.25 and Average
 and Count for that field. The price and quantity each keep their
 own readings.
 
-On a [new payment begun by typing](https://github.com/OpenMaker-Dev/openmaker/issues/1686),
-Sum and Count each keep their first reading after typing starts.
-With 10 paid on an invoice for 33, an earlier Sum
-of 10 still lets OnObjectSave read 17 when the user types 7 and
-presses Tab. The saved balance is 16. Reading Sum while typing
-keeps it at 10 through field exit and can leave 23 due.
-
-This is OpenMaker's choice where
-[FileMaker results varied](https://github.com/OpenMaker-Dev/openmaker/issues/1693).
-It covers typed Number inputs without auto-entry on rows begun by
-typing. For calculated amounts, lookups and other auto-entered inputs,
-OpenMaker keeps the earlier totals even on a row begun by typing.
-That distinction is inferred. A prior Average
-still holds both components. Earlier Min and Max also stay in effect.
-
 This applies to script reads in local desktop Browse mode on a saved
 parent. The active portal must allow creation through the same simple
 Text match as above. The first assignment must meet the saved-line
@@ -1727,6 +1712,23 @@ Number editor checks. The quantity uses the nonreplacing Number
 default described above. Other qualifying inputs are inferred.
 Several new lines, other defaults and totals without saved lines
 remain unverified.
+
+On a [new payment begun by typing](https://github.com/OpenMaker-Dev/openmaker/issues/1686),
+Sum and Count ignore readings taken before typing starts. Each keeps
+its first reading during entry or at field save. With 10 paid on an
+invoice for 33, a script can read Sum before the user types 7 and
+presses Tab. OnObjectSave then reads 17 and the saved balance is 16.
+Reading Sum again during entry keeps it at 10 through field exit.
+
+This rule covers script reads of typed Number inputs without
+auto-entry under the same local desktop and relationship checks.
+[FileMaker results varied](https://github.com/OpenMaker-Dev/openmaker/issues/1693).
+OpenMaker keeps earlier totals for calculations and auto-entered
+fields, including lookup prices. This distinction is inferred.
+A prior Average still holds both Sum and Count. Earlier Min and
+Max also stay in effect. If Set Field replaces the typed input,
+a total first requested after the replacement can again use the
+reading from before entry. That case is unverified.
 
 The [new portal line](https://github.com/OpenMaker-Dev/openmaker/issues/1631)
 shows the default quantity and the calculated amounts. With price

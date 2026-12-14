@@ -917,7 +917,11 @@ related records and a relationship with none:
   contributed immediately. Sum of quantity read before typing kept
   the default through field exit. Totals read before Set Field
   began the line omitted it through field exit. Commit released
-  the reading. With a [payment begun by typing](script-runtime.md#1324-portal-rows-s35-portals),
+  the reading. Earlier totals also held when the user typed 3 into
+  the price field with a lookup. With a typed price of 7, Sum and
+  Count of price and calculated amount included the line in three
+  copies and kept the earlier totals in one.
+- With a [payment begun by typing](script-runtime.md#1324-portal-rows-s35-portals),
   Sum and Count read before entry could include the new payment
   in OnObjectSave. Some runs kept the earlier totals instead.
 - With no related records: `Rel::f` is empty (`Rel::n + 1` = 1), `Count` is

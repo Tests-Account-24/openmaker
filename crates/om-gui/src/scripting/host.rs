@@ -4162,19 +4162,18 @@ impl CalcHost for WorkerHost<'_> {
             let readings = draft.first_totals.entry(field.field).or_default();
             readings.keep_on_entry = draft.initial_number.is_some();
             if let Some(prior) = window.early_line_totals.get(&key) {
-                // A typed payment can enter Sum and Count at field save
-                // even after a read before the row existed (13.24).
-                // Keep any readings taken during entry. Limit this to
-                // plain inputs: auto-entry (schema-path.md 5.5) and
-                // lines begun by a step can keep the earlier totals.
-                const AUTO_ENTRY: u32 = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x200 | 0x400;
+                // For a plain typed Number, start tracking Sum and
+                // Count when entry begins. Earlier totals can persist
+                // for auto-entered fields and rows begun by a script.
+                // The distinction is inferred (13.24, issue 1693).
                 let typed_input = !draft.matched
                     && draft.typed.contains(&field.field)
                     && !draft.assigned_inputs.contains_key(&field.field)
                     && schema
                         .field(field.occurrence, field.field)
                         .is_some_and(|f| {
-                            f.class == FieldClass::Data && f.options & AUTO_ENTRY == 0
+                            f.class == FieldClass::Data
+                                && f.options & om_data::field_options::AUTO_SOURCES == 0
                         });
                 for &early in prior {
                     if typed_input

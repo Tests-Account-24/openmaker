@@ -2859,12 +2859,14 @@ Sum during entry gave 10 and kept it at 10 in OnObjectSave, where
 Count was 2 in one copy and 1 in the other. All four reverted.
 
 [O] With the invoice's own save script, reading Sum alone before
-typing still left both paid fields at 17 and the balance at 16 in
-two closed copies. With both totals read beforehand, separate runs
-from the same input left either 16 or 23 due. Both payments were
-present in either case. On invoice lines, typing price 7 after
-reading Sum and Count of price and calculated amount gave 40 and 2
-for both fields in three copies and 33 and 1 in a fourth.
+typing left both stored payment totals on the invoice at 17 and
+the balance at 16 in two closed copies. With Sum and Count read
+beforehand, eight copies of the same input all saved both payments.
+Five stored 17 paid and 16 due. Three stored 10 paid and 23 due.
+
+[O] On invoice lines, typing 7 into the price field with a lookup
+after reading Sum and Count of price and calculated amount gave
+40 and 2 for both fields in three copies and 33 and 1 in a fourth.
 
 [O] On those invoice lines, a direct price read alone during entry
 gave 7, then both totals included the line in OnObjectSave. Reading
@@ -2877,7 +2879,7 @@ The other kept all four earlier totals. All six copies reverted.
 
 [U] What makes the earlier totals persist in some runs, including
 whether the price lookup matters. The payment trials did not test
-Average, Min or Max.
+Average, Min or Max, or Set Field replacing the typed amount.
 
 [O] Two local copies in FileMaker Pro 26.1.1 on macOS tested a
 [click on the layout background](https://github.com/OpenMaker-Dev/openmaker/issues/1649)
