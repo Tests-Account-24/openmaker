@@ -2612,7 +2612,8 @@ and amount 123.75.
 
 [O] In another local copy in FileMaker Pro 26.1.1 on macOS, the
 [quantity field's OnObjectSave](https://github.com/OpenMaker-Dev/openmaker/issues/1617)
-recorded the same readings as the next column. With quantity 3
+recorded the same readings as the script did after Go to Field
+moved to another column on the new line. With quantity 3
 and no price, the direct amount and Last were empty during entry
 and 0 inside the trigger. List changed from 33 to 33 followed by 0.
 Count stayed 1 and Sum stayed 33. In a second copy with no price,
@@ -2624,12 +2625,30 @@ records in both copies.
 [O] In three more copies, Set Field assigned price 41.25 while
 quantity 3 was still entered. Even before leaving quantity, the
 amount and Last gave 123.75 and List gave 33 followed by 123.75.
-OnObjectSave read the same values on a move to another column, a
-refused move and a direct commit. Count stayed 1 and Sum stayed 33
+OnObjectSave read the same values on a successful Go to Field, a
+refused Go to Field and Commit Records. Count stayed 1 and Sum stayed 33
 in the trigger. After the refusal the move reported 20, the amount
 remained 123.75 and RecordOpenState was 2. Revert kept the original
 records after both moves. The direct commit added one linked line,
 with Count 2 and Sum 156.75.
+
+[O] Three more local copies in FileMaker Pro 26.1.1 on macOS tested
+entry order and refused exits. Each had one saved line of 33.
+Revert kept the original records.
+
+- A script set price to 5 with quantity 3 still entered. The amount
+  became 15. After typing 7 over 3 in the editor, the direct quantity
+  read 7, but the amount and Last stayed 15 until Go to Field left
+  quantity. Both then gave 35. List followed the amount. Count stayed
+  1 and Sum stayed 33.
+- With price 41.25 set first on the blank line, the default quantity
+  and amount read 1 and 41.25. While typing 3, the amount and Last
+  still gave 41.25. Both gave 123.75 inside OnObjectSave and in the
+  next column. List followed the amount. Count was 2, Sum 74.25,
+  Average 37.125, Min 33 and Max 41.25 at all three points.
+- With no price and OnObjectSave returning 0, List of the quantity
+  with the default gave 1 while typing, then 1 followed by 3 inside
+  the trigger and after Go to Field returned 20.
 
 [U] On new lines, other assignment orders, replacing the typed
 quantity with Set Field, typing again after a refusal, changing
@@ -2698,19 +2717,18 @@ start of OnObjectSave. Assigning another input on a new line can
 make the result available earlier. A numeric aggregate can retain
 its earlier reading across scripts until a change is committed or
 reverted. The Sum and Average readings fit the shared Sum
-described under
-[first amounts](#replacing-the-first-amount-before-commit).
+described under [first amounts](#replacing-the-first-amount-before-commit).
 
 [U] An empty result, Count across a change from empty, Average
 alone during entry, typing back to the stored or assigned value,
 leaving by click or during a pause without a save trigger, the
 open state after Set Field replaces the last typed change, keyboard
-entry before the assignment, other formulas and types, edits to
+entry before an assignment on a saved line, other formulas and types, edits to
 several lines, Last on a new row begun by Set Field or Insert Calculated
 Result, changing windows, table occurrences or found sets, entering
 Preview, committing or reverting an edit on another parent, a manual
 save or revert of just the parent, reading a total after editing a different
-relationship, other edit sequences, a refused field save, hosted
+relationship, other edit sequences, a refused field save on a saved line, hosted
 files and mobile.
 
 #### A related item beyond the portal row
