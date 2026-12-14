@@ -1992,7 +1992,7 @@ impl WorkerHost<'_> {
         {
             return None;
         }
-        // Creation rows and totals still require a plain field.
+        // Creation rows and totals still exclude auto-enter calculations.
         if result.auto_enter.is_some()
             && !(matches!(usage, DraftUse::InsertOnSavedRow | DraftUse::Editor)
                 && om_data::rules::named_number_default(result))

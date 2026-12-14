@@ -1500,12 +1500,12 @@ For a Number that meets the field and relationship conditions of
 the saved-row insert above, the editor opens with the value assigned
 by Set Field or Set Field By Name if the account can modify the field.
 When the user [types over the assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1582),
-the field reads the typed value. With Set Field, RecordOpenState
-was 2 during entry. With Set Field By Name, the state during entry,
+the field reads the typed value and RecordOpenState is 2 during
+entry. After Set Field By Name, RecordOpenState during entry,
 reads in OnObjectSave and Revert are inferred. The calculation
 uses the assignment until OnObjectSave, even if an earlier field
-save had a different value. Revert discards both
-changes. Typing the original stored value still replaces the
+save had a different value. Revert discards both changes.
+Typing the original stored value still replaces the
 assignment. Typing back to the assignment keeps that value for
 commit and can return RecordOpenState to 0. Both cases, other
 formulas and auto-entry rules, several lines and refused saves
@@ -1526,12 +1526,13 @@ text can leave the script's value in the record.
 
 When a script leaves a qualifying assignment on a saved row, the
 [portal displays the calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1585)
-using the same preview as a direct read. A Text assignment can
-also enable this preview of Number inputs (inferred).
+using the same preview as a direct read. Assigning only a Text
+field also enables the preview when the user edits a Number on
+that line (inferred).
 Typing over a Number assignment keeps that amount until field
 save. Displaying it takes no first reading for Sum or the other
-totals. The preview applies to field
-objects in the current record's portal. It refreshes when a script
+totals. The preview applies to field objects in the current
+record's portal. It refreshes when a script
 updates its current window under the account's own access rights.
 Background updates and updates sent during a full-access step skip
 the preview. A later update can show it again under the account's

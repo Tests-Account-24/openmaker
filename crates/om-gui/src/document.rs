@@ -233,8 +233,8 @@ pub(crate) struct DocumentState {
     /// occurrence, `(id, table, cells)`. Calculations see them, and begun
     /// records show as rows.
     pub related_drafts: RelatedDrafts,
-    /// Editor baselines for later repetitions of the current record
-    /// and Text and Number fields assigned on saved lines, underneath any typing.
+    /// Editor baselines underneath typing in later repetitions of the
+    /// current record and in Text and Number fields assigned on saved lines.
     pub scripted: RelatedDrafts,
     /// Calculation text by portal occurrence, saved record and field.
     pub line_display: BTreeMap<(u64, u64, u64), String>,
