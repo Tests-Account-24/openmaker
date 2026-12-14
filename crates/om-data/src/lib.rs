@@ -140,7 +140,9 @@ pub enum RecordCreation {
     NewRecord,
     /// The window's Duplicate Record command or script step.
     DuplicateRecord,
-    /// A related row, preview, or other write.
+    /// A new row in another table with field input on the local desktop.
+    TypedRelated,
+    /// A script-only related row, preview, or other write.
     Other,
 }
 
