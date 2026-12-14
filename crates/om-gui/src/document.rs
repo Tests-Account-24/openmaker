@@ -6809,10 +6809,17 @@ fn related_field(
         (focus.layout, focus.parent, focus.field, Some(focus.row))
             == (layout.id, field.parent, object.id, number)
     }) {
-        state.portal_focus = None;
-        ui.memory_mut(|memory| memory.request_focus(id));
-        state.related_select = focus.select.then_some(id);
-        state.related_click = None;
+        // A dismissed modal can still block the editor for one frame.
+        // egui would discard the request and the next user save would
+        // miss this field's OnObjectSave.
+        if ui.memory(|memory| memory.allows_interaction(ui.layer_id())) {
+            state.portal_focus = None;
+            ui.memory_mut(|memory| memory.request_focus(id));
+            state.related_select = focus.select.then_some(id);
+            state.related_click = None;
+        } else if !state.keys_held {
+            ui.ctx().request_repaint();
+        }
     }
     // A record begun in a creation row has no stored values to refresh from.
     let scripted = state.scripted_value(&field);
