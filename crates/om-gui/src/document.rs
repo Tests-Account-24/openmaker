@@ -212,6 +212,8 @@ pub(crate) struct DocumentState {
     /// A field of a portal row a script put the focus in: its editor takes
     /// the keyboard when the row paints.
     pub portal_focus: Option<PortalFocus>,
+    /// The requested option set was drawn with the portal's old rows.
+    waiting_portal_set: bool,
     /// The worker left a portal field, possibly keeping the row selected.
     /// Until the next frame only the exit trigger needs the old editor.
     pub portal_field_exit_pending: bool,
@@ -1841,6 +1843,7 @@ impl DocumentState {
         self.seen_active = None;
         self.seen_object = None;
         self.seen_related = None;
+        self.waiting_portal_set = false;
         if let Some(editor) = &mut self.editor_selection {
             editor.focused = false;
         }
@@ -1919,7 +1922,14 @@ impl DocumentState {
         if self.seen_active.is_some() {
             // A field's editor has the focus.
             self.container = None;
-            self.portal_focus = None;
+            // While the portal refreshes, seeing the same editor again
+            // does not cancel the step. A move to another editor does.
+            if !self.waiting_portal_set
+                || self.seen_object != self.painted_object
+                || self.seen_related != self.active_related
+            {
+                self.portal_focus = None;
+            }
             self.selected_row = None;
         } else if let Some(selection) = self.container.as_ref().filter(|s| s.row.is_none()) {
             // A related container in a portal row is no active field of
@@ -6745,14 +6755,16 @@ fn paint_related_option_set(
     // set has no control to take it (out of view, its items still being
     // read) and while the row is one shown before its portal's records
     // were read again, whose number may belong to another record now.
-    if !state.painting_stale
-        && state.portal_focus.is_some_and(|focus| {
-            (focus.layout, focus.parent, focus.field, Some(focus.row))
-                == (layout.id, field.parent, object.id, number)
-        })
-    {
-        state.portal_focus = None;
-        response.request_focus();
+    if state.portal_focus.is_some_and(|focus| {
+        (focus.layout, focus.parent, focus.field, Some(focus.row))
+            == (layout.id, field.parent, object.id, number)
+    }) {
+        if state.painting_stale {
+            state.waiting_portal_set = true;
+        } else {
+            state.portal_focus = None;
+            response.request_focus();
+        }
     }
     if enabled && response.clicked() && response.interact_pointer_pos().is_some() {
         response.request_focus();

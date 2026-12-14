@@ -893,10 +893,14 @@ pub(crate) fn field_object(render: &om_data::RenderLayout, field: &str) -> Optio
 
 /// The fields the layout shows, top to bottom and left to right (the tab
 /// order when the layout sets none).
-pub(crate) fn tab_order(render: &om_data::RenderLayout) -> Vec<String> {
+pub(crate) fn tab_order(
+    render: &om_data::RenderLayout,
+    include: impl Fn(u64) -> bool,
+) -> Vec<String> {
     let mut fields: Vec<(f64, f64, String)> = render
         .field_bindings
         .iter()
+        .filter(|(id, _)| include(**id))
         .filter_map(|(id, name)| {
             let bounds = render.layout.absolute_bounds(*id)?;
             Some((bounds.top, bounds.left, name.clone()))

@@ -2248,8 +2248,33 @@ creating Attachments; its option word is 257.
   returned 0 and left the payments tab visible and the record closed.
   [U] Slide panels, nested controls, duplicate field objects, a related
   field outside a portal, Find mode and a refused exit during the move.
-  Whether the empty field's options affected error 5 and how traversal
-  skips fields on hidden panels in other tab orders.
+  Whether the empty field's options affected error 5.
+- [O] Go to Next Field and Go to Previous Field (steps 4 and 5,
+  [#1691](https://github.com/OpenMaker-Dev/openmaker/issues/1691)),
+  FileMaker Pro 26.1.1 on macOS, six local invoice copies. The selected
+  tab stayed in front. The numbers below are positions in the
+  [layout's tab index](layout-model.md#105-a-layout-members-indexes-and-a-new-objects-records).
+  On the payment panel the portal held one saved payment and an empty
+  creation row. One field of the parent (76) fell between the portal's
+  amount (75) and date (77).
+  - From 76, five Next steps reached the date in row 1 (selection size
+    10), then 73, 74 and 75 in row 2, then 76 with no active row.
+    Five Previous steps from 76 visited the same stops in reverse.
+    Every move returned 0 and RecordOpenState stayed 0.
+  - Next from 77 on row 2 reached the date at 78 outside the portal.
+    Previous from 73 on row 1 reached row 2 of the preceding portal
+    (26). With the first panel in front instead, three Next steps from
+    64 reached two dates (selection sizes 10 and 9) and ended at 80.
+    Three Previous steps from 55 gave active rows 2, 0 and 2, ending
+    at 20. The closed copies matched the controls in five tables.
+  [I] Follow the positions on visible panels. From the last field of
+  a portal row go to its first field on the next row if there is one,
+  and conversely for Previous. Enter from outside at the first row
+  going forward and the last going back. The intermediate row 0 on
+  the last route fits position 25, a view-only field shown more than
+  once on the layout. The trace did not identify that object.
+  [U] Other control types, duplicate fields, a change of layout or
+  panel by an exit trigger, Find mode and layouts without a tab order.
 - Set Field into a related field writes the active row's record, else the
   first related record, else (the creation row, or no related record)
   creates one when the relationship allows it, its match field set to the

@@ -2766,6 +2766,11 @@ impl OpenMakerApp {
         match self.w.portal {
             Some((layout, record, row)) if state.field_focus && row.row > 0 => {
                 if let Some(field) = row.field {
+                    // A previous field step may still be waiting for its
+                    // editor. It must not take focus back from this row.
+                    self.w.document.focus = None;
+                    self.w.document.focus_first = false;
+                    self.w.document.select_all = false;
                     self.w.document.portal_focus = Some(crate::document::PortalFocus {
                         layout: u64::from(layout),
                         parent: record,
