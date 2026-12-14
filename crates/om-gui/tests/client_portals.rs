@@ -2500,6 +2500,92 @@ fn follow_the_active_portal_row_to_its_related_item() {
     );
 }
 
+/// The row button targets the second note. A sort that cannot be read
+/// must not turn its related item into the first note's item on refresh.
+#[test]
+fn refreshing_a_portal_never_redirects_a_write_to_the_first_item() {
+    let mut refresh = ScriptStep::new(180);
+    refresh.set_calculation(0, Some(&calc(r#""Notes portal""#)));
+    for (tag, readable, by_position) in [
+        ("item-sort", true, false),
+        ("item-broken-sort", false, false),
+        ("item-broken-position", false, true),
+    ] {
+        let mut steps = vec![fixture::on(86, true)];
+        if by_position {
+            // Go to Object keeps the number but releases the clicked record.
+            steps.push(go_to_object(r#""Notes portal""#));
+        }
+        steps.extend([
+            note("$before", "Get ( ActivePortalRowNumber )"),
+            refresh.clone(),
+            note("$refresh", "Get ( LastError )"),
+            note(
+                "$after",
+                r#"Get ( ActivePortalRowNumber ) & "/" & Notes::Body"#,
+            ),
+            set_field(BARE_NOTE_TASKS, fixture::COUNT, 0, "202"),
+            note("$write", "Get ( LastError )"),
+        ]);
+        if !readable {
+            steps.extend([
+                set_field(NOTES_OCCURRENCE, BODY, 0, r#""changed""#),
+                note("$write", r#"$write & "/" & Get ( LastError )"#),
+                go_to_related(BARE_NOTE_TASKS, fixture::LAYOUT, true),
+                note("$write", r#"$write & "/" & Get ( LastError )"#),
+            ]);
+        }
+        steps.extend([
+            without_dialog(75),
+            show(r#""refreshed " & $before & "/" & $refresh & "/" & $after & "/" & $write & "/" & Get ( LastError )"#),
+        ]);
+        let scripts = [
+            fixture::script(
+                1,
+                "Show portals",
+                vec![
+                    fixture::go_to_layout(PORTALS),
+                    fixture::go_to_record(1),
+                    show(r#""on Portals""#),
+                ],
+            ),
+            fixture::script(ROW_BUTTON_SCRIPT, "Refresh and write", steps),
+        ];
+        let hosted = host_note_tasks(tag, &scripts, |root| {
+            add_portal_layout(root);
+            append_notes(root, &[(2, "Write tests"), (3, "Ship")]);
+            display_sorted(root);
+            if !readable {
+                root.put(
+                    &[
+                        &[4],
+                        &[5],
+                        &uint_segment(PORTALS),
+                        &[5],
+                        &serial::encode(PORTAL),
+                        &[10],
+                    ],
+                    OwnedNode::leaf(Vec::new(), vec![0]),
+                );
+            }
+        });
+        let fields = &[(fixture::COUNT, 1)];
+        let mut expected = stored(&hosted, TABLE, fields);
+        let notes = stored(&hosted, NOTES, &[(BODY, 1)]);
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        click_row_button(&mut app, 2);
+        if readable {
+            expected[1].1[0] = "202".into();
+            expect_shown(&mut app, "refreshed 2/0/2/Ship/0/0");
+        } else {
+            expect_shown(&mut app, "refreshed 2/0/2//3/3/3/0");
+            assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), notes, "{tag}");
+        }
+        assert_eq!(stored(&hosted, TABLE, fields), expected, "{tag}");
+    }
+}
+
 /// Wait until the window's record has nothing unsaved and no save runs.
 fn wait_saved(app: &mut common::App) {
     common::wait_until(app, "the record saved", |app| {

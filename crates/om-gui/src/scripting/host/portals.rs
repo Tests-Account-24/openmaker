@@ -791,6 +791,9 @@ impl WorkerHost<'_> {
             Some(Row::Record(record)) => record,
             // A clicked row without a record ([`Self::clicked_unsaved`]).
             Some(Row::New(_) | Row::Creation) => return Ok(None),
+            // Refresh could not resolve the order. Let check_order
+            // refuse the step (3) just as it does for a direct write.
+            None if portal.ordered => return Ok(None),
             None => return Err(ErrorCode::RECORD_MISSING.into()),
         };
         if !self
