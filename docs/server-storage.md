@@ -2151,7 +2151,17 @@ and its accounts both; `changed_since` is true for a path at, above or
 below one the transaction changed, a parent a put created or turned into
 a list included (so for that parent's other children too) (it may be
 true where nothing changed, never false where something did); and the
-transaction's version stays the one the operation started on.
+transaction's version stays the one the operation started on. The
+transaction keeps the paths it changed in path order with a count of
+those beneath each ancestor (`Transaction::wrote`, `Changed`): a write
+costs a lookup of its path's prefixes, whatever the number of writes
+before it, and at most 1,024 paths are kept; past that, the paths beneath
+the deepest ancestor of the newest one with two or more beneath it are
+kept as that ancestor (a table's records `[T, 05]` once over a thousand
+records were written, a library's members `[T, 1f, 05]`, at worst the
+root), so `changed_since` grows coarser, never wrong. Nothing but tests
+asks a transaction `changed_since` today; the store engine will, where a
+coarse answer costs a read again.
 
 In the file engine each write is applied to the store's tree at once,
 under the commit's journal (`Store::write_in`), so a failed operation or
@@ -2494,11 +2504,14 @@ first, each with the test view's runs of its tests:
    changed the file, it counts the file as changed and forgets every mark
    and kept count of the file (`Transaction::count_as_changed`,
    `Transaction::forget_marks`). Compared with the store's helpers: the
-   seeded field-work oracle (`engine::tests::field_work_oracle`) over
-   20,000 seeds on `main` and on the change, and every op73 and deferred
-   work of the suites of `om-server`, `om-author` and `om-gui` run again
-   with the store's helpers on a copy and compared at the end of the
-   operation (docs/performance/field-work-on-the-transaction.md).
+   seeded field-work oracle (`engine::tests::field_work_oracle`, one seed
+   in fifty a table of 500 to 1,100 records) over 20,000 seeds on `main`
+   and on the change; op73 over 1,025 records, unusual records either side
+   of the first page's end, against the digest `main` left
+   (`field_work_oracle::field_work_over_pages`); and every op73 and
+   deferred work of the suites of `om-server`, `om-author` and `om-gui`
+   run again with the store's helpers on a copy and compared at the end of
+   the operation (docs/performance/field-work-on-the-transaction.md).
 
    A read that fails (the store engine's; the file engine's never fail)
    ends the work and takes back everything it changed, wherever the read

@@ -39,6 +39,14 @@
 //! listed), and that op73, which drops its values (releasing its container
 //! references), is timed too.
 //!
+//! Instead of a calculation added: `OM_FIELD_WORK_BUILD`, a list of field
+//! ids separated by commas, gives each a value and a word index, listed as
+//! FileMaker Pro lists an index to build; `OM_FIELD_WORK_TO_DATE` makes
+//! Count a date field, its values rewritten as dates. With
+//! `OM_FIELD_WORK_AT_OPENING` set, the work is finished as at opening
+//! (`FinishDeferredWork`, which needs a work list: an index, a build or a
+//! conversion) rather than by op73.
+//!
 //! `member_count_timings`, with `OM_FIELD_WORK_COUNTS` set to a number of
 //! members, writes that many members' reference and modification counts,
 //! two leaves beneath each member, in one transaction (the file written at
@@ -250,37 +258,69 @@ fn field_work_timings() {
         &[&table, &[3]],
         store.node(&[&table, &[3]]).unwrap().clone(),
     );
-    let options = if indexed { 0x8000_0000 } else { 0 };
-    fixture::add_field(
-        &mut root,
-        fixture::TABLE,
-        ADDED,
-        "Name length",
-        2,
-        data_type,
-        0,
-        options,
-        0,
-    );
-    let mut names = om_formula::NameTable::default();
-    names.add_occurrence(fixture::OCCURRENCE, "Tasks", fixture::TABLE);
-    for field in &store.catalog().table(fixture::TABLE).unwrap().fields {
-        names.add_field(fixture::TABLE, field.id, &field.name);
-    }
-    fixture::add_formula(
-        &mut root,
-        &names,
-        (fixture::TABLE, fixture::OCCURRENCE),
-        ADDED,
-        5,
-        &formula,
-    );
-    if indexed {
+    let build: Option<Vec<u64>> = std::env::var("OM_FIELD_WORK_BUILD").ok().map(|ids| {
+        ids.split(',')
+            .map(|id| id.trim().parse().unwrap())
+            .collect()
+    });
+    let to_date = std::env::var_os("OM_FIELD_WORK_TO_DATE").is_some();
+    // A byte string of a field's definition `[T, 03, 05, F, 02]` set.
+    let set_definition = |root: &mut OwnedNode, field: u64, at: usize, bytes: &[u8]| {
+        let path: [&[u8]; 5] = [&table, &[3], &[5], &uint_segment(field), &[2]];
+        let mut value = root.at(&path).unwrap().value.clone().unwrap();
+        value[at..at + bytes.len()].copy_from_slice(bytes);
+        root.put(&path, OwnedNode::leaf(Vec::new(), value));
+    };
+    let list = |root: &mut OwnedNode, field: u64, bits: u32| {
         root.put(
-            &[&table, &[3], &[1], &[0xfd], &uint_segment(ADDED)],
-            OwnedNode::leaf(Vec::new(), 0x10u32.to_be_bytes().to_vec()),
+            &[&table, &[3], &[1], &[0xfd], &uint_segment(field)],
+            OwnedNode::leaf(Vec::new(), bits.to_be_bytes().to_vec()),
         );
-    }
+    };
+    let what = if let Some(fields) = &build {
+        for &field in fields {
+            set_definition(&mut root, field, 8, &0xa000_0000u32.to_be_bytes());
+            list(&mut root, field, 0x10);
+        }
+        format!("value and word indexes built for fields {fields:?}")
+    } else if to_date {
+        set_definition(&mut root, fixture::COUNT, 1, &[3]);
+        list(&mut root, fixture::COUNT, 0x4c0);
+        "Count converted to a date".to_owned()
+    } else {
+        let options = if indexed { 0x8000_0000 } else { 0 };
+        fixture::add_field(
+            &mut root,
+            fixture::TABLE,
+            ADDED,
+            "Name length",
+            2,
+            data_type,
+            0,
+            options,
+            0,
+        );
+        let mut names = om_formula::NameTable::default();
+        names.add_occurrence(fixture::OCCURRENCE, "Tasks", fixture::TABLE);
+        for field in &store.catalog().table(fixture::TABLE).unwrap().fields {
+            names.add_field(fixture::TABLE, field.id, &field.name);
+        }
+        fixture::add_formula(
+            &mut root,
+            &names,
+            (fixture::TABLE, fixture::OCCURRENCE),
+            ADDED,
+            5,
+            &formula,
+        );
+        if indexed {
+            list(&mut root, ADDED, 0x10);
+        }
+        format!(
+            "one stored calculation `{formula}` added{}",
+            if indexed { " with a value index" } else { "" }
+        )
+    };
     let catalog = root.at(&[&table, &[3]]).unwrap().clone();
     let upload = Operation::UploadToCatalog(UploadToCatalog {
         path: vec![table.clone(), vec![3]],
@@ -292,19 +332,27 @@ fn field_work_timings() {
     let load = load_average();
     let before = status_mb("VmRSS:");
     std::fs::write("/proc/self/clear_refs", "5").expect("the peak reset");
-    let update = Operation::UpdateTable(UpdateTable {
-        table: table.clone(),
-        account: fixture::ACCOUNT.into(),
-    });
-    let (reply, elapsed) = ran(&mut store, &locks, update);
+    let at_opening = std::env::var_os("OM_FIELD_WORK_AT_OPENING").is_some();
+    let (operation, done, by) = if at_opening {
+        (
+            Operation::FinishDeferredWork,
+            Reply::FinishDeferredWork(Ok(true)),
+            "the deferred work at opening",
+        )
+    } else {
+        let update = Operation::UpdateTable(UpdateTable {
+            table: table.clone(),
+            account: fixture::ACCOUNT.into(),
+        });
+        (update, Reply::UpdateTable(Ok(true)), "op73")
+    };
+    let (reply, elapsed) = ran(&mut store, &locks, operation);
     let peak = status_mb("VmHWM:");
     let after = status_mb("VmRSS:");
-    assert_eq!(reply, Reply::UpdateTable(Ok(true)));
+    assert_eq!(reply, done);
     println!(
-        "op73, one stored calculation `{formula}` added{}: {:.1} ms (load before: {load}); \
-         resident {before:.0} MB before, peak {peak:.0} MB during ({:.0} MB above), {after:.0} MB \
-         after",
-        if indexed { " with a value index" } else { "" },
+        "{by}, {what}: {:.1} ms (load before: {load}); resident {before:.0} MB before, peak \
+         {peak:.0} MB during ({:.0} MB above), {after:.0} MB after",
         elapsed.as_secs_f64() * 1e3,
         peak - before
     );

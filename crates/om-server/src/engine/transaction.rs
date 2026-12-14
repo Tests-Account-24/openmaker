@@ -106,8 +106,8 @@ impl Changed {
         self.kept.insert(path.to_vec());
     }
 
-    /// How many paths are kept (a test's).
-    #[cfg(test)]
+    /// How many paths are kept (a test's, `checking::tests`).
+    #[cfg(all(test, debug_assertions))]
     pub(super) fn len(&self) -> usize {
         self.kept.len()
     }
@@ -683,8 +683,8 @@ impl<'a> Transaction<'a> {
     }
 
     /// How many paths the transaction keeps for [`View::changed_since`] (a
-    /// test's).
-    #[cfg(test)]
+    /// test's, `checking::tests`).
+    #[cfg(all(test, debug_assertions))]
     pub(super) fn paths_kept(&self) -> usize {
         self.written.len()
     }
