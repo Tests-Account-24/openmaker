@@ -1588,8 +1588,8 @@ qualifying Numbers are inferred. [List after another edit or an
 assignment during entry](https://github.com/OpenMaker-Dev/openmaker/issues/1635)
 is unverified.
 
-On a saved parent in local desktop Browse mode, outside a transaction,
-when the user types price first a script sees the
+In local desktop Browse mode this rule needs a saved parent and
+no open transaction. When the user types price first, a script sees the
 [default quantity](https://github.com/OpenMaker-Dev/openmaker/issues/1642)
 from the start of OnObjectSave. Until then, a direct reference
 and Last are empty and List omits the line. All three see 1 even
@@ -1606,8 +1606,9 @@ first read in OnObjectSave. Count, Sum, Min and Max read during
 entry omit the line and keep that reading through field exit.
 Average uses Sum and Count independently. With saved price 33
 and typed price 3, an early Sum alone gives Average 16.5 at field
-save. An early Count alone gives 36. This also applies to other
-eligible Numbers under the same relationship and field checks
+save and 18 after commit. An early Count alone gives 36 at field
+save. The same rule applies to other eligible Numbers under the
+same relationship and field checks
 (inferred). A further edit of the input can reset its readings.
 Lines [started by Set Field](https://github.com/OpenMaker-Dev/openmaker/issues/1633)
 still stay out of these input totals. With no saved matches the

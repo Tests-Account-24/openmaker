@@ -902,6 +902,10 @@ related records and a relationship with none:
 - Before commit, a new related row can supply Count and Sum when the
   saved set is empty. List also includes a second unsaved row in the
   [portal trials](script-runtime.md#aggregates-before-the-first-related-commit).
+- With a saved match, [typing price on a new line](script-runtime.md#1324-portal-rows-s35-portals)
+  added the price and default quantity to totals first read in
+  OnObjectSave. An earlier Sum or Count kept its own reading
+  through field exit. Average used those two readings separately.
 - With no related records: `Rel::f` is empty (`Rel::n + 1` = 1), `Count` is
   0, `Sum`, `Average`, `Max`, `List`, `Last` are empty (not 0;
   `Sum(Rel::n) + 1` = 1), `GetNthRecord(Rel::f;1)` is error 14.

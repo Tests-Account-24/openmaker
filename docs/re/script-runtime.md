@@ -2744,6 +2744,12 @@ quantity 1 and price 33 in all five copies.
 | Quantity 3 | None | 2, 4, 2, 1, 3 | 1, 33, 33, 33, 33 |
 | Quantity 3 | All five | 1, 1, 1, 1, 1 | 1, 33, 33, 33, 33 |
 
+[O] A sixth copy repeated the early Sum trial with price 3 and
+committed instead of reverting. In the next column the price Sum
+was still 33 and Average 16.5. After Commit Records they were 36
+and 18. Quantity Sum changed from 1 to 2 and Average from 0.5 to 1.
+The new line stored quantity 1, price 3 and amount 3.
+
 [I] Alongside a saved match, the first reading of each input
 total can omit the line during entry. The default and typed
 value contribute from the start of field save. Average uses the
