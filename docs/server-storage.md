@@ -3239,6 +3239,22 @@ entry, or one group (section 6.9).
 New pages stay in memory until a checkpoint writes them, so a commit costs
 its share of two flushes and the pages on its path.
 
+**The draft** (`om_store::draft`; server-storage-format.md 6.7). What an
+operation reads while it runs is a draft of its file's tree: a working
+copy over a view of the published version, which the operation's writes
+change by `tree::apply` itself into pages of the draft's own, in memory,
+and which changes nothing the store holds. So what the operation reads
+is what its entry will make. A mark of the draft is its version as a
+value, which a savepoint puts back; a frozen draft is a version a loan
+holds while the operation writes elsewhere. The entry the operation
+appends carries the draft's net edits: the deletes and puts that make
+the view's version into the draft's, found by a walk of both over the
+key ranges the operation touched, a function of the two versions alone.
+A node the operation wrote many times is in the entry once, and one it
+wrote as it was is not in it. Built in `om-store`; no operation of the
+server uses it yet
+([#1600](https://github.com/OpenMaker-Dev/openmaker/issues/1600)).
+
 ### 6.6 Reading
 
 A view is a reference to a file's root at a published entry, with a pin

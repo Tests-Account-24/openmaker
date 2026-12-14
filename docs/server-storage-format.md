@@ -3080,7 +3080,103 @@ are past their budget, the caller flushes, checkpoints, and appends
 again: a checkpoint cannot be taken while an entry is applied and not
 published.
 
-### 6.7 Limits
+### 6.7 A draft
+
+A draft (`om_store::draft::Draft`) is a working copy of one file's tree,
+made from a view (`Draft::of`, or over any page store and root,
+`Draft::over`): what an operation reads while it runs, and from which
+the entry that stores it is computed (server-storage.md 6.5). It
+changes nothing the store holds.
+
+- **Its pages.** The draft's tree is built by `tree::apply` itself, the
+  function an entry is applied with, so what the draft reads is what an
+  entry with the same edits makes. Its own pages live in memory, keyed by
+  number and hash and numbered down from the top of the range of page
+  numbers. Its reads look there first, by number and hash, and then in the
+  page store beneath (the view's). A draft never opens a unit of work of
+  the store beneath, never writes, releases or names a page there, and
+  holds the view, whose pin keeps the version's pages from reuse while
+  the draft lives. Dropped, refused, failed or left by a panic, it has
+  changed nothing of the store.
+- **Applying.** `Draft::apply(edits)` applies one batch, in order, in one
+  `tree::apply` into a unit of the draft's own, stamped with a draft index
+  above the tree's last entry and one higher for each batch. When it
+  succeeds the draft's root is the new version's. When it fails (an edit
+  past the tree's bounds, a page beneath that does not read or check, a
+  tree that would grow too tall) the draft is as it was before the call,
+  and nothing of the batch is applied. A batch's stamps appear only in the
+  draft's pages: no entry carries them.
+- **Reading.** `Draft::tree` is a `Tree` of the draft's version, with
+  every read a tree offers (a node, a range, a walk, children,
+  `changed_since` against the view's entry). Every page is checked by its
+  parent's hash, as any. A read that reaches a page beneath that does not
+  read or check fails with that page's fault and gives nothing it read
+  before; the draft's own pages, in memory, cannot fail. A failed read
+  changes nothing, so the draft stays usable: a later read gives the
+  draft's tree or fails, never anything else.
+- **Marks.** `Draft::mark` returns the draft's version as a value (its
+  root and what it has touched) and `Draft::restore` makes the draft that
+  version again, exactly: any mark it gave, any number of times, in any
+  order. A savepoint is a mark. Pages are never removed while the draft
+  lives, so every mark stays readable.
+- **Frozen.** `Draft::frozen` returns an owned, read-only handle of the
+  draft's version as it is now: a loan to a reader that holds it past the
+  draft's borrow (`'static`). Later batches write new pages and leave the
+  handle's version as it was.
+- **The net edits.** `Draft::edits(bounds)` returns the edits of the one
+  entry that makes the view's version into the draft's: the operation's
+  net change, not the sequence of its batches. They are a function of the
+  two versions alone, so two drafts that end equal give the same edits
+  whatever their batches were. Writing V for the view's version and D
+  for the draft's, a node is one path with its kind and value, and a node
+  differs when it is absent from one version, or present in both with
+  another kind or value. In key order (depth first, a node before what is
+  under it):
+  - a **delete** of each node of V that D lacks, whose parent D has and
+    that is under no node the edits put again (below): the top of each
+    subtree that went, one edit for the whole subtree;
+  - a **put** of each node of D that differs from V's, with its kind and
+    value. When V's node had children, the put removes them, so every
+    node of D under it is **put again** after it, in key order, whether it
+    differs or not.
+  No other edit. Applied in this order, each edit finds what it needs:
+  a delete finds its parent; a put's parent is there, as D has it,
+  because it is in both versions alike or was put by an edit before it,
+  so no put makes or changes an ancestor; no put falls under a path
+  deleted by the same entry, since D has nothing under a deleted node.
+  The order therefore needs none of the rules a put applies to the
+  ancestors it makes (5.5), and `tree::apply` applies it to V and makes D
+  node for node. A node that changed from a list to a value is one put,
+  which takes its children with it.
+- **What the walk reads.** The draft records the key ranges its batches
+  touched: the subtree of each path put or deleted, and each ancestor of
+  a path put. Outside them V and D are the same. The net edits are found
+  by a walk of both versions over those ranges alone, in key order, so
+  their cost is the size of what the operation touched, not of the file.
+  The record keeps at most 4,096 ranges: past that, the two nearest
+  neighbours are joined into one range over the gap between them, which
+  can only add keys that are the same in both, so the edits are the same.
+  A restored mark brings back its record.
+- **Bounds** (`draft::Bounds`). One entry holds at most `MAX_EDITS` edits
+  and a payload of at most the log's largest (`log::Config::max_payload`,
+  16 MiB by default, `MAX_PAYLOAD` at most), of which a change of edits
+  alone takes 26 bytes and each edit `entry::edit_size` (its tag and
+  path, and for a put that is not a list, its value). `edits(bounds)`
+  refuses past either, typed (`TooLarge`: the edits, the bytes and the
+  bound passed), and past a number of pages to reserve when one is given
+  (the pages `pagefile::entry_bound` counts for the edits at the tree's
+  height). What a caller knows before the work: each path whose node the
+  operation will make differ from V's is one edit at least, of
+  `edit_size` bytes at least, so a caller that knows how many nodes it
+  will change (op73: the records of the table) can refuse before it
+  begins. The bound on pages is no bound of the store's own, which
+  admits an entry past its budget of pages waiting for a checkpoint; it
+  is the caller's to set.
+- **Memory.** Every page the draft wrote, until it is dropped: about one
+  page path per batch for small batches, and the pages of every leaf
+  rewritten for one that rewrites a range. `Draft::pages` counts them.
+
+### 6.8 Limits
 
 - The store does not keep a mark that a start passed over a copy of
   `state` (a design change under review, not in section 1 or
