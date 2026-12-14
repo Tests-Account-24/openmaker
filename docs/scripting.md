@@ -1754,9 +1754,9 @@ After a refused background save, the calculation can use the last
 field save of the retyped Number and one newly edited Number with
 the named default. The reserved record and serial stay in place.
 Other qualifying Numbers and typing the original price back are
-inferred. Repeated refusals, [a refusal by OnRecordCommit](https://github.com/OpenMaker-Dev/openmaker/issues/1668),
-other combinations of inputs and totals without saved lines remain
-unverified. A
+inferred. Repeated refusals, editing a different field after
+OnRecordCommit refuses the save, other combinations of inputs
+and totals without saved lines remain unverified. A
 [nonempty global with a calculated default](https://github.com/OpenMaker-Dev/openmaker/issues/1613)
 can still cause error 3 on commit. See [record writes](record-writes.md)
 for the supported global rules.
