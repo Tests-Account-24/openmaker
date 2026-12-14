@@ -2220,6 +2220,18 @@ creating Attachments; its option word is 257.
   another column of the portal, selected row 2 and entered the amount.
   The creation row took the typed 7. Tab and closing the file left two
   payments, 10 and 7.
+  [O] On the same version, a local Number field held 123. When
+  OnObjectExit [refused Go to Field into a portal](https://github.com/OpenMaker-Dev/openmaker/issues/1710)
+  with Select/perform, the step returned 20, the active row stayed 0
+  and the caret stayed at 4. Insert Text without a target or Select
+  inserted a digit, leaving four digits and the caret at 5. In a second
+  copy the three digits were selected before the move and Select/perform
+  was off on the destination. The refusal kept the selection at start 1,
+  size 3. Inserting a digit left one digit and the caret at 2. Both
+  edits were reverted. With Select/perform off on both fields the
+  refusal again kept the caret at 4. When the exit was allowed and
+  the destination requested Select/perform, the step returned 0 and
+  selected both digits in row 1. [U] Partial selections and hosted files.
   [O] In two more local copies, Go to Field entered a
   [field of the layout's own table](https://github.com/OpenMaker-Dev/openmaker/issues/1687)
   outside a portal, with Select/perform in one copy and without it in

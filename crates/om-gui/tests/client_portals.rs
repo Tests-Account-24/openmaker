@@ -5365,6 +5365,55 @@ fn an_object_exit_trigger_keeps_the_portal_row() {
     expect(&mut app, "Veto", "veto 1, allowed 2");
 }
 
+/// A portal move may request Select/perform, but an Insert after a
+/// refused exit still acts on the original field's selection.
+#[test]
+fn a_refused_move_into_a_portal_preserves_the_original_selection() {
+    let hosted = host_with("portal-selection", |root| {
+        add_object_exit_trigger(root, TASK_NAME, KEEP);
+        let mut name = go_to_field(OCCURRENCE, NAME);
+        name.set_flag(flag::SELECT_ALL, true);
+        let mut enter = go_to_field(NOTES_OCCURRENCE, BODY);
+        enter.set_flag(flag::SELECT_ALL, true);
+        let mut insert = ScriptStep::new(61);
+        insert.set_text(0, Some("!"));
+        let reading = r#"Get ( LastError ) & "/" & Get ( ActiveSelectionSize )"#;
+        add_script(
+            root,
+            &fixture::script(
+                90,
+                "Portal selection",
+                vec![
+                    fixture::on(86, true),
+                    fixture::go_to_layout(PORTALS),
+                    fixture::go_to_record(1),
+                    name,
+                    note("$$allow", "0"),
+                    go_to_field(NOTES_OCCURRENCE, BODY),
+                    note("$kept", reading),
+                    note("$$allow", "1"),
+                    enter.clone(),
+                    note("$allowed", reading),
+                    go_to_field(OCCURRENCE, NAME),
+                    note("$$allow", "0"),
+                    enter,
+                    note("$refused", reading),
+                    insert,
+                    show(
+                        r#""selection " & $kept & " " & $allowed & " " & $refused & " " & Tasks::Name"#,
+                    ),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(
+        &mut app,
+        "Portal selection",
+        "selection 20/11 0/5 20/0 Write tests!",
+    );
+}
+
 /// A single save can clear the first repetition and fill another.
 #[test]
 fn a_browse_save_validates_the_proposed_repetitions_of_a_required_global() {
