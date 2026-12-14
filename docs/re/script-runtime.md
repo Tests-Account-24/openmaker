@@ -2581,6 +2581,24 @@ of 1, cost and price stayed at 23 and 41.25. Tab changed both
 amounts to 69 and 123.75. The next script read RecordOpenState 2,
 then reverted the edit. All four stored values were restored.
 
+[O] In FileMaker Pro 26.1.1 on macOS, two more local copies had the
+same portal without triggers. The script entered the saved quantity with Select on and made no
+assignment. After typing 3 over 1, a second script read
+[RecordOpenState](https://github.com/OpenMaker-Dev/openmaker/issues/1559)
+2 during entry and 2 in another column on the same line. On the
+other copy, Tab to the blank second row before starting that script
+also gave 2. The displayed cost and price stayed at 23 and 33 during
+entry and changed to 69 and 99 on Tab. In both trials the state
+returned to 0 after Revert.
+
+[O] On a third copy the script entered the blank creation row.
+Typing quantity 3 with no unit price also gave state 2 during entry
+and in another column, then 0 after Revert. During entry, the
+calculated amount and Last were empty and List gave 33. In the
+next column, direct and Last gave 0 and List gave 33 followed by 0.
+Count stayed 1 and Sum stayed 33. All three closed copies retained
+their 78 business records.
+
 [O] Two scripts on a local copy in FileMaker Pro 26.1.1 on macOS
 read [Last of the calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1588).
 The two saved lines had amounts 33 and 17. With no row selected,
@@ -2647,7 +2665,8 @@ Average readings fit the shared Sum described under
 
 [U] An empty result, Count across a change from empty, Average
 alone during entry, typing back to the stored or assigned value,
-leaving by click or during a pause without a save trigger, keyboard
+leaving by click or during a pause without a save trigger, the
+open state after Set Field replaces the last typed change, keyboard
 entry before the assignment, other formulas and types, edits to
 several lines, Last on a new row begun by Set Field or Insert Calculated
 Result, changing windows, table occurrences or found sets, entering
