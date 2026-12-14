@@ -1569,9 +1569,24 @@ Set Field alone does not count as typing. If it replaces the last
 typed change, the state can return to 0 before commit (inferred).
 Revert returns it to 0. The trials used a Number in a local portal.
 Other field types, related fields outside a portal, hosted files,
-transactions and mobile are inferred. On a [new line without a price](https://github.com/OpenMaker-Dev/openmaker/issues/1606),
-the calculated amount can still read empty instead of zero after
-leaving quantity.
+transactions and mobile are inferred.
+
+On a [new line begun by typing](https://github.com/OpenMaker-Dev/openmaker/issues/1606),
+the stored Number calculation stays empty during the first entry.
+Once a typed input to the formula passes field save, direct reads,
+Last and List see the result. Quantity 3 with an empty price gives 0.
+Setting the price to 41.25 then gives 123.75. If Set Field replaces
+the saved quantity, the calculation uses the assignment (inferred).
+With an existing saved line, Count and Sum still omit the new line
+until commit. The same relationship, access and formula limits as for
+saved lines apply.
+
+This preview is for script reads. It does not redraw the portal.
+On a new line without a commit preview, [OnObjectSave](https://github.com/OpenMaker-Dev/openmaker/issues/1617)
+can still see an empty or earlier amount while the input is being
+saved. This timing, totals without any saved lines, other formulas
+and other edit sequences are unverified. Commit can still return error 3
+when the line table has a [nonempty global with a calculated default](https://github.com/OpenMaker-Dev/openmaker/issues/1613).
 
 ## Portal focus between desktop scripts
 
@@ -1617,8 +1632,8 @@ the portal, Last searches the related set for the last nonempty value.
 On the portal line itself, [Last of a stored Number calculation](https://github.com/OpenMaker-Dev/openmaker/issues/1588)
 with one repetition also follows the selection. It reads the
 recalculated amount after Set Field and gives empty on the blank
-creation row. Last on a newly entered line and other formulas are
-inferred. Globals, other calculated fields, other types and repeating
+creation row. Last on a line begun by a script and other formulas
+are inferred. Globals, other calculated fields, other types and repeating
 fields keep their usual evaluation.
 See the [portal trials](re/script-runtime.md#1324-portal-rows-s35-portals).
 

@@ -2447,7 +2447,19 @@ impl<'a> WorkerHost<'a> {
                 .get(&cell)
                 .or_else(|| prepared?.values.get(&cell))
         };
-        let text = shown.and_then(|value| value.as_deref()).unwrap_or_default();
+        let calculated = if shown.is_none()
+            && occurrence == draft.occurrence
+            && repetition <= 1
+            && def.class == om_data::host::FieldClass::Calculation
+        {
+            self.new_line_calculation(draft, field)
+        } else {
+            None
+        };
+        let text = shown
+            .and_then(|value| value.as_deref())
+            .or(calculated.as_deref())
+            .unwrap_or_default();
         let cx = Ctx::new(&schema.locale, self.today);
         Some(Ok(stored_value(text, def.value_type, &cx)))
     }
