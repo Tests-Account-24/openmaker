@@ -234,8 +234,8 @@ impl FieldObject {
     /// typing replaces it, rather than putting the insertion point after
     /// it. FileMaker Pro 26.0.3 selects a drop-down calendar's date (#964,
     /// Meetings' Date) and not an edit box's text (#848, Contacts' Website).
-    /// That the control, not the date or its auto-entry, decides is
-    /// inferred (client-ui.md, "Tab in Browse").
+    /// Go to Field also selects stored calendar dates. Whether the field
+    /// type or control decides is unknown (client-ui.md, "Tab in Browse").
     pub fn tab_selects_content(&self) -> bool {
         self.display_type == 6
     }

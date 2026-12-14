@@ -2232,11 +2232,13 @@ drop-down lists (layout-model.md 5.4) read their items through
   In Browse, [Tab and Shift-Tab](https://github.com/OpenMaker-Dev/openmaker/issues/1701)
   into a date field of the layout's own table select the date and
   leave its calendar closed. [Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1702)
-  into the same kind of field does this even without Select/perform.
-  The next Tab moves on. This was measured on local forms. For Go to
-  Field a calendar with an icon is inferred. List view, a click inside
+  does the same. The next Tab moves on. The local form trials used
+  populated dates for Tab. Go to Field used calendars without icons
+  and Select/perform off. Tab into an empty date and Go to Field with
+  an icon or Select/perform on are inferred. List view, a click inside
   an already active field and returning to the same field are unverified.
-  Escape closes an open calendar and keeps the field entered. The calendar opens on the
+  Escape closes an open calendar and keeps the field entered.
+  The calendar opens on the
   month of the field's date, or of today; its arrows go back and forward
   a month, and Today picks today. A picked day replaces the value with
   that date in the file's date format (`Date::format`: `11/20/2026` in

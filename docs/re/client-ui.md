@@ -188,9 +188,10 @@ invoice copies, [#1701](https://github.com/OpenMaker-Dev/openmaker/issues/1701)]
 In Browse, Tab from an ordinary field selected the first date. A second
 Tab selected the next date and Shift-Tab returned to the first. Both
 dates were populated and neither calendar opened. In the other copy,
-Go to Field entered the first date with all ten characters selected and
-the calendar closed. Shift-Tab returned to the ordinary field. Two Tabs
-reached the dates in order, again with both calendars closed. See
+Go to Field without Select/perform entered the first date with all ten
+characters selected and the calendar closed. Shift-Tab returned to the
+ordinary field. Two Tabs reached the dates in order, again with both
+calendars closed. See
 [the stored positions](layout-model.md#105-a-layout-members-indexes-and-a-new-objects-records).
 
 **Go to Field without Select/perform** [O, FileMaker Pro 26.1.1 on
@@ -202,8 +203,10 @@ and Get ( ActiveSelectionSize ) gave 1 and 10 for the first date,
 drop-down calendars without icons. Ordinary edit boxes gave 2 and 0
 for a one-digit Number and 29 and 0 for 28 characters of Text. The
 step returned 0 and left the record closed in all five copies.
-[U] Go to Field on a date in an ordinary edit box, a calendar with an
-icon, a field already active, or a portal date.
+[U] Go to Field with Select/perform on, a date in an ordinary edit
+box, a calendar with an icon, a field already active or a portal date.
+Tab into an empty date and inserting text after leaving the calendar
+by script were also unmeasured.
 
 **Not measured:** a portal row with several fields; a custom tab order's effect in Table view; a field whose "Go to next object using" has Tab turned off; Tab with no field focused; Tab into a drop-down list, pop-up menu or checkbox set that holds a value, or into a calendar in Find mode or in a portal row.
 

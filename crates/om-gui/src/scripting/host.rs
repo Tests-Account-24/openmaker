@@ -130,6 +130,8 @@ pub(crate) enum Act {
     Mode(Mode),
     Focus {
         field: Option<String>,
+        /// Select/perform belongs to this move, even across an exit trigger.
+        select: bool,
         /// Reveal the editor only on the layout that requested it.
         /// An exit trigger can change layouts while the move is held.
         reveal_on: Option<u32>,
@@ -1638,6 +1640,7 @@ impl<'a> WorkerHost<'a> {
             }
             Act::Focus {
                 field,
+                select,
                 reveal_on,
                 selection,
             } => {
@@ -1648,6 +1651,9 @@ impl<'a> WorkerHost<'a> {
                     self.commit_window()?;
                     self.s.file.window.state.portal = None;
                 }
+                // A later Insert must never inherit the previous editor's
+                // select-all flag. Only change it once the move is allowed.
+                self.s.file.window.state.select = select;
                 let object = field.as_deref().and_then(|f| self.field_object(f));
                 if let Some(layout) =
                     reveal_on.filter(|id| Some(*id) == self.s.file.window.state.layout)
@@ -5287,10 +5293,10 @@ impl Navigation for WorkerHost<'_> {
             }
             None => None,
         };
-        self.s.file.window.state.select = select && name.is_some();
         let reveal_on = self.s.file.window.state.layout;
         self.run_act(
             Act::Focus {
+                select: select && name.is_some(),
                 field: name,
                 reveal_on,
                 selection: None,
@@ -5321,6 +5327,7 @@ impl Navigation for WorkerHost<'_> {
         self.run_act(
             Act::Focus {
                 field: Some(order[next].clone()),
+                select: false,
                 reveal_on: None,
                 selection: None,
             },
@@ -6128,6 +6135,7 @@ impl Fields for WorkerHost<'_> {
             return self.run_act(
                 Act::Focus {
                     field: Some(name),
+                    select: false,
                     reveal_on: self.s.file.window.state.layout,
                     selection,
                 },

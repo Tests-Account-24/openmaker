@@ -1110,6 +1110,7 @@ impl WorkerHost<'_> {
             Some(field) => self.run_act(
                 Act::Focus {
                     field: Some(field),
+                    select: false,
                     reveal_on: None,
                     selection: None,
                 },
