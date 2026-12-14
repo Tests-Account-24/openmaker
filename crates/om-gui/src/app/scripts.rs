@@ -1816,15 +1816,18 @@ impl OpenMakerApp {
             }
             // No save script will publish a window update. Tab still
             // refreshes the amount before commit (script-runtime 13.24).
-            // Typing back to the assignment can undo an earlier field save
-            // without counting as another modification.
+            // Returning to the stored or assigned value can undo an
+            // earlier field save without counting as another change.
             let refresh = *event == TriggerEvent::ObjectSave
                 || (!modified && *event == TriggerEvent::ObjectExit);
             if refresh && !commits {
                 if let Some(draft) = related.and_then(|r| {
                     self.related_draft(&r).filter(|d| {
+                        let field = r.field.field;
                         d.can_preview_line()
-                            && (modified || d.assigned_inputs.contains_key(&r.field.field))
+                            && (modified
+                                || d.assigned_inputs.contains_key(&field)
+                                || d.saved.contains_key(&field))
                     })
                 }) {
                     let request = Request::PreviewLine(Box::new(draft.clone()));

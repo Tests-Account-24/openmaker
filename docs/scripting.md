@@ -1544,10 +1544,12 @@ calculations first affected by typing. For example, if the script
 sets only unit price and the user types a quantity, Tab refreshes
 both cost and price.
 The previous amount can show briefly while the worker recalculates
-it. Revert restores the stored amounts. Leaving by click, returning
-to an assignment after an earlier field save and editing during a
-pause are inferred. Switching the script's window can delay the
-refresh until another script update or commit.
+it. Revert restores the stored amounts. Leaving by click, typing
+back to the stored or assigned value after an earlier field save
+and editing during a pause are inferred. Switching the script's
+window can delay the refresh until another script update or commit.
+[Without a script assignment on the line](https://github.com/OpenMaker-Dev/openmaker/issues/1604),
+Tab can still leave the stored amounts on screen.
 
 [RecordOpenState after typing without a prior assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1559)
 can differ between layout and script calculations.
