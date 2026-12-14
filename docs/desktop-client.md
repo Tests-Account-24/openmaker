@@ -1508,8 +1508,16 @@ so the user sees the script's changes. OpenMaker also releases other
 windows the script froze, since Continue can resume in the window
 where the user clicks it.
 
+With Allow User Abort on, [Cancel, Esc or Command-period](https://github.com/OpenMaker-Dev/openmaker/issues/1570)
+stops a paused script. Outside a transaction the paused window keeps
+the user's edits for a later save. An active portal editor keeps its
+focus so the user's save can run OnObjectSave. Stopping the script does
+not commit the edits. Inside a transaction, stopping the script reverts
+the transaction. FileMaker's handling of edits made during the pause
+is unmeasured.
+
 When the timer expires, the next step waits for the paused window's
-current edits. With Allow User Abort off, [Cancel or Esc](https://github.com/OpenMaker-Dev/openmaker/issues/1565)
+current edits. With Allow User Abort off, [canceling the pause](https://github.com/OpenMaker-Dev/openmaker/issues/1565)
 also resumes the script with those edits. Commit Records then saves
 [typing in a new portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1558)
 whether Set Field started the row or the user did. Even a zero-second

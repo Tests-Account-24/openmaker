@@ -162,14 +162,21 @@ pub(super) struct PromptView {
     opened: std::time::Instant,
 }
 
+/// The pause bar can be in a different window from the script.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PausedScript {
+    pub owner: u32,
+    pub seconds: Option<f64>,
+    pub allow_abort: bool,
+}
+
 /// The window's script state.
 #[derive(Default)]
 pub(super) struct ScriptUi {
     /// A script runs: the window takes no input but Esc / Cmd-period.
     pub running: bool,
     pub owner_file: Option<u64>,
-    /// Paused, with the pause's length (`None` indefinite).
-    pub paused: Option<Option<f64>>,
+    pub paused: Option<PausedScript>,
     pub prompt: Option<PromptView>,
     /// The script `FM.RunScriptIdle` scheduled (the MBS plug-in subset),
     /// until it runs: the window whose script scheduled it, which it runs
@@ -2048,8 +2055,16 @@ impl OpenMakerApp {
                     opened: std::time::Instant::now(),
                 });
             }
-            ScriptEvent::Paused { seconds, message } => {
-                self.script.paused = Some(seconds);
+            ScriptEvent::Paused {
+                seconds,
+                allow_abort,
+                message,
+            } => {
+                self.script.paused = Some(PausedScript {
+                    owner: self.w.id,
+                    seconds,
+                    allow_abort,
+                });
                 if let Some(message) = message {
                     self.error = Some(message);
                 }
@@ -2170,6 +2185,7 @@ impl OpenMakerApp {
                 }
             }
             ScriptEvent::Failed(message) => {
+                self.w.document.release_related_focus();
                 self.script.entered_during_exit = None;
                 self.script.closing_peer = None;
                 self.script.running = false;
@@ -2875,10 +2891,38 @@ impl OpenMakerApp {
         if !abort {
             return;
         }
-        if self.script.paused.is_some() {
-            self.answer(ctx, 0, Answer::CancelPause);
+        if let Some(PausedScript { owner, .. }) = self.script.paused {
+            self.answer_pause_window(ctx, owner, None);
         } else {
             self.worker.abort_script();
+        }
+    }
+
+    /// Return the paused window's edits on Cancel or at the worker's
+    /// request. Otherwise the final update can restore an earlier draft.
+    pub(super) fn answer_pause_window(&mut self, ctx: &egui::Context, owner: u32, id: Option<u64>) {
+        let stopping = self
+            .script
+            .paused
+            .take()
+            .is_some_and(|p| p.allow_abort && id.is_none());
+        let state = self.with_window(owner, |app| {
+            // Keep the editor by record identity across the last redraw.
+            // A later user save still needs its OnObjectSave trigger.
+            if stopping {
+                app.w.document.hold_related_focus();
+            }
+            Box::new(app.window_state())
+        });
+        let (prompt, answer) = match id {
+            Some(id) => (id, Answer::PauseWindow(state)),
+            None => (0, Answer::CancelPause(state)),
+        };
+        // A different front window may have lost its connection.
+        // Route the reply to the paused window regardless.
+        let request = Request::Answer { prompt, answer };
+        if let Err(err) = self.worker.send(ctx, self.epoch, owner, request) {
+            self.fail(&err);
         }
     }
 
@@ -2890,7 +2934,7 @@ impl OpenMakerApp {
 
     /// The pause bar: Continue and Cancel.
     pub(super) fn pause_bar(&mut self, ui: &mut egui::Ui) {
-        let Some(seconds) = self.script.paused else {
+        let Some(PausedScript { owner, seconds, .. }) = self.script.paused else {
             return;
         };
         let ctx = ui.ctx().clone();
@@ -2905,7 +2949,7 @@ impl OpenMakerApp {
                     answer = Some(Answer::Resume(Box::new(self.window_state())));
                 }
                 if ui.button("Cancel").clicked() {
-                    answer = Some(Answer::CancelPause);
+                    self.answer_pause_window(&ctx, owner, None);
                 }
             });
         });
@@ -3316,6 +3360,7 @@ mod queued_window_tests {
             let event = if paused {
                 ScriptEvent::Paused {
                     seconds: None,
+                    allow_abort: true,
                     message: None,
                 }
             } else {
