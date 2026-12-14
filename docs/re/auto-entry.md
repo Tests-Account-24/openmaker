@@ -2215,9 +2215,24 @@ proposed text through Self. With replacement off, a nonempty value
 survives either operation. Clearing the field re-enters the default.
 Writing an unrelated field leaves the global unchanged.
 These scripts all continued with LastError 0. The local global persisted
-across reopen. Hosted files, Browse typing, Duplicate Record and portal
-creation were not tested.
+across reopen. Hosted files, Browse typing and Duplicate Record were
+not tested.
 [Native comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1095#issuecomment-7191245589)
+
+[O, FileMaker Pro 26.1.1 on macOS] Two more local copies tested
+[creating a portal line](https://github.com/OpenMaker-Dev/openmaker/issues/1613).
+The line table had the first form above, with a plain Text literal,
+option word `0x00010088`, one repetition and no validation. A script
+set the global to a nonempty marker different from its default. The
+marker remained during keyboard entry on the blank row, after leaving
+the quantity field, after setting a price and after Commit Records on
+one copy or Revert Record on the other. The commit added one linked
+line. Revert added none. Both files kept all 78 earlier business records.
+After reopening, both globals were nonempty and differed from the default.
+
+[U] Whether portal creation evaluates this formula again or leaves the
+global alone. Both yield the same text. An empty global, a formula that
+changes nonempty text and creation by script alone remain unmeasured.
 
 ### A global Date defaulting to today
 

@@ -3824,6 +3824,19 @@ impl RecordPlan {
             }
             let existing = globals.get(id, 1);
             let nonempty = existing.is_some_and(|value| !value.is_empty());
+            // On a typed portal creation this formula leaves the session
+            // value alone. Other Self formulas can change it (auto-entry.md).
+            if local_creation == crate::RecordCreation::TypedRelated
+                && matches!(field.global_text_self, GlobalTextSelf::Supported)
+                && field.options.options == 0x0001_0088
+                && field.options.validation_options == 0
+                && matches!(existing, Some(Value::Text(text)) if text.is_plain() && !text.as_str().is_empty())
+                && field.expression.as_ref().is_some_and(|e| {
+                    global_text_self::identity_default(&e.formula.polish).is_some()
+                })
+            {
+                continue;
+            }
             let new_record = local_creation == crate::RecordCreation::NewRecord;
             let duplicate_constant = local_creation == crate::RecordCreation::DuplicateRecord
                 && field.options.options == 0x0001_0004
