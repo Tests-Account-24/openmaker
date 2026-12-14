@@ -2610,8 +2610,30 @@ Sum 156.75 and Average 78.375. The closed file kept the original
 78 records and added one linked line with quantity 3, price 41.25
 and amount 123.75.
 
-[U] For this new line, reads inside OnObjectSave, replacing the
-typed quantity with Set Field and totals with no saved lines.
+[O] In another local copy in FileMaker Pro 26.1.1 on macOS, the
+[quantity field's OnObjectSave](https://github.com/OpenMaker-Dev/openmaker/issues/1617)
+recorded the same readings as the next column. With quantity 3
+and no price, the direct amount and Last were empty during entry
+and 0 inside the trigger. List changed from 33 to 33 followed by 0.
+Count stayed 1 and Sum stayed 33. In a second copy with no price,
+OnObjectSave returned 0. The move reported 20 and RecordOpenState
+stayed 2. Both inside the trigger and after the refusal, the amount
+and Last gave 0 and List included that 0. Revert kept the original
+records in both copies.
+
+[O] In three more copies, Set Field assigned price 41.25 while
+quantity 3 was still entered. Even before leaving quantity, the
+amount and Last gave 123.75 and List gave 33 followed by 123.75.
+OnObjectSave read the same values on a move to another column, a
+refused move and a direct commit. Count stayed 1 and Sum stayed 33
+in the trigger. After the refusal the move reported 20, the amount
+remained 123.75 and RecordOpenState was 2. Revert kept the original
+records after both moves. The direct commit added one linked line,
+with Count 2 and Sum 156.75.
+
+[U] On new lines, other assignment orders, replacing the typed
+quantity with Set Field, typing again after a refusal, changing
+inputs inside the trigger and totals with no saved lines.
 
 [O] Two scripts on a local copy in FileMaker Pro 26.1.1 on macOS
 read [Last of the calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1588).
@@ -2671,10 +2693,12 @@ remained 50 and Average 25. Min was 17 and Max 66. After Revert,
 setting the quantity to 3 gave Sum 116 and Average 58. The final
 Revert left all 80 business records unchanged on each copy.
 
-[I] An entered input changes the stored calculation for readers
-at field save. A numeric aggregate can retain its earlier reading
-across scripts until a change is committed or reverted. The Sum and
-Average readings fit the shared Sum described under
+[I] A typed input contributes to the stored calculation by the
+start of OnObjectSave. Assigning another input on a new line can
+make the result available earlier. A numeric aggregate can retain
+its earlier reading across scripts until a change is committed or
+reverted. The Sum and Average readings fit the shared Sum
+described under
 [first amounts](#replacing-the-first-amount-before-commit).
 
 [U] An empty result, Count across a change from empty, Average

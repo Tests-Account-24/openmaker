@@ -2421,6 +2421,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     enter.flags |= flag::SELECT_ALL;
     let mut enter_units = enter.clone();
     enter_units.set_field_spec(0, units.field_spec());
+    let new_price = vec![last.clone(), enter.clone()];
     let retype = vec![
         second.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "6"),
@@ -2564,6 +2565,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         ),
         fixture::script(11, "Enter new units", start_line),
         fixture::script(12, "Read new amount", read_line),
+        fixture::script(13, "Enter new price", new_price),
     ]);
     fixture::add_field(
         &mut root,
@@ -2904,6 +2906,25 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     common::wait_until(&mut app, "the reverted line", |app| {
         !app.state().script_running() && !common::unsaved(app)
     });
+
+    // OnObjectSave already sees the price times the default quantity.
+    // Sum and Min still read the two committed lines.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Enter new price");
+    common::wait_until(&mut app, "the new price editor", |app| {
+        !app.state().script_running()
+            && app
+                .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+                .any(|n| n.is_focused())
+    });
+    type_value(&mut app, "8");
+    app.key_press(egui::Key::Tab);
+    common::wait_for_label(&mut app, "0|2|26|20/6/8|8|8|20/24/8|44|20");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the field save", |app| {
+        !app.state().script_running()
+    });
+    common::revert_record(&mut app);
 
     // Returning to the stored text must replace the uncommitted assignment.
     common::open_menu(&mut app, "Scripts");
