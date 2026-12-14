@@ -12,7 +12,14 @@ use om_hbam::slot::be_uint;
 use om_hbam::OwnedNode;
 use om_protocol::write::{Conflict, KeyPath};
 
+#[cfg(any(test, debug_assertions))]
+use om_store::draft::Frozen;
+
+#[cfg(any(test, debug_assertions))]
+use super::backing::store::Beneath;
 use super::backing::{Backing, SavepointEnd};
+#[cfg(any(test, debug_assertions))]
+use super::paged::PagedView;
 use super::view::{Child, Direction, Head, ReadError, Step, Version, View};
 use crate::derived::Derived;
 use crate::locks::{LockTable, LockUser};
@@ -262,8 +269,14 @@ pub(crate) fn taken_back<T>(store: &mut Store, write: impl FnOnce(&mut Transacti
 
 impl<'a> Transaction<'a> {
     pub(super) fn new(store: &'a mut Store) -> Self {
+        Self::over(Backing::file(store))
+    }
+
+    /// A transaction over `backing`: the file engine's ([`Self::new`]) or
+    /// the store engine's.
+    pub(crate) fn over(backing: Backing<'a>) -> Self {
         Transaction {
-            backing: Backing::file(store),
+            backing,
             committing: false,
             reserved: false,
             stored_lines: Vec::new(),
@@ -459,7 +472,9 @@ impl<'a> Transaction<'a> {
     /// and nothing writes beneath `path` (a debug build panics if it does);
     /// nothing reads `path` or beneath it through the transaction either
     /// (a debug build panics), so that every read of the lent subtree is
-    /// one of the loan's.
+    /// one of the loan's. A read of the loan that failed (the store
+    /// engine's) fails the loan: `work`'s answer is replaced by that read's
+    /// error.
     ///
     /// The file engine moves the node out of its tree, uncopied, into the
     /// loan, and puts it back where it was at the end, as the store's work
@@ -482,8 +497,8 @@ impl<'a> Transaction<'a> {
     pub(super) fn lend<T>(
         &mut self,
         path: &[Vec<u8>],
-        work: impl FnOnce(&mut Self, Option<Lent>) -> T,
-    ) -> T {
+        work: impl FnOnce(&mut Self, Option<Lent>) -> Result<T, ReadError>,
+    ) -> Result<T, ReadError> {
         assert!(self.lent.is_none(), "a loan while another lasts");
         let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
         let taken = self.backing.lend(&segments);
@@ -495,6 +510,7 @@ impl<'a> Transaction<'a> {
         let back = taken.clone();
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(self, taken)));
         self.lent = None;
+        let failed = back.as_ref().and_then(Lent::failed);
         if let Some(lent) = back {
             self.backing.give_back(&segments, lent);
         }
@@ -502,7 +518,11 @@ impl<'a> Transaction<'a> {
         if let Some(check) = &mut self.check {
             check.returned(path);
         }
-        done.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        let done = done.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        match failed {
+            Some(error) => Err(error),
+            None => done,
+        }
     }
 
     /// A debug build's guard of a loan ([`Self::lend`]): nothing writes or
@@ -850,23 +870,91 @@ impl<'a> Transaction<'a> {
 /// ([`Transaction::lend`]), whole and read-only, owned so that what cannot
 /// borrow the transaction may hold it.
 #[derive(Clone)]
-pub(crate) struct Lent(Arc<OwnedNode>);
+pub(crate) struct Lent(Loan);
+
+#[derive(Clone)]
+enum Loan {
+    /// The file engine's: the node moved out of its tree.
+    File(Arc<OwnedNode>),
+    /// The store engine's: a frozen version of the tree as written, read
+    /// at the lent path, and the first read of it that failed.
+    #[cfg(any(test, debug_assertions))]
+    Store {
+        frozen: Frozen<Beneath>,
+        path: Vec<Vec<u8>>,
+        failed: Arc<Mutex<Option<ReadError>>>,
+    },
+}
 
 impl Lent {
     /// The file engine's loan: the node moved out of its tree.
     pub(crate) fn file(node: OwnedNode) -> Lent {
-        Lent(Arc::new(node))
+        Lent(Loan::File(Arc::new(node)))
+    }
+
+    /// The store engine's loan of the subtree at `path` of `frozen`.
+    #[cfg(any(test, debug_assertions))]
+    pub(crate) fn store(frozen: Frozen<Beneath>, path: Vec<Vec<u8>>) -> Lent {
+        Lent(Loan::Store {
+            frozen,
+            path,
+            failed: Arc::default(),
+        })
     }
 
     /// The lent node, to put back where it was: uncopied when the loan is
-    /// its last holder.
-    pub(crate) fn into_node(self) -> OwnedNode {
-        Arc::try_unwrap(self.0).unwrap_or_else(|node| (*node).clone())
+    /// its last holder; nothing for the store engine's, which took nothing
+    /// out.
+    pub(crate) fn into_node(self) -> Option<OwnedNode> {
+        match self.0 {
+            Loan::File(node) => Some(Arc::try_unwrap(node).unwrap_or_else(|node| (*node).clone())),
+            #[cfg(any(test, debug_assertions))]
+            Loan::Store { .. } => None,
+        }
     }
 
-    /// The node at `path` below the lent one, if it is there.
+    /// The node at `path` below the lent one, if it is there. On the store
+    /// engine a read that fails is noted ([`Self::failed`]) and answered as
+    /// nothing there.
     pub(crate) fn at(&self, path: &[&[u8]]) -> Option<Cow<'_, OwnedNode>> {
-        self.0.at(path).map(Cow::Borrowed)
+        match &self.0 {
+            Loan::File(node) => node.at(path).map(Cow::Borrowed),
+            #[cfg(any(test, debug_assertions))]
+            Loan::Store {
+                frozen,
+                path: lent,
+                failed,
+            } => {
+                let mut full: Vec<&[u8]> = lent.iter().map(Vec::as_slice).collect();
+                full.extend_from_slice(path);
+                let read = PagedView::open(frozen.reader(), frozen.root()).and_then(|view| {
+                    view.subtree(&full, super::NO_LIMIT)
+                        .map(|node| node.map(Cow::into_owned))
+                });
+                match read {
+                    Ok(node) => node.map(Cow::Owned),
+                    Err(error) => {
+                        failed
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .get_or_insert(error);
+                        None
+                    }
+                }
+            }
+        }
+    }
+
+    /// The first read of the loan that failed: the store engine's.
+    fn failed(&self) -> Option<ReadError> {
+        match &self.0 {
+            Loan::File(_) => None,
+            #[cfg(any(test, debug_assertions))]
+            Loan::Store { failed, .. } => failed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        }
     }
 }
 

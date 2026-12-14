@@ -338,6 +338,12 @@ impl<B: PageStore + ?Sized + 'static> Frozen<B> {
     pub fn root(&self) -> Root {
         self.version.root
     }
+
+    /// The pages the version is read from, for a reader of its own (one
+    /// that opens [`Self::root`] in them itself, as a server's view does).
+    pub fn reader(&self) -> &DraftPages<B> {
+        &self.version.pages
+    }
 }
 
 /// A draft of one file's tree (the module doc).
@@ -626,6 +632,13 @@ impl<B: PageStore + ?Sized + 'static> Draft<B> {
     /// [`Self::since`].
     pub fn tree(&self) -> Result<Tree<'_, DraftPages<B>>, DraftError> {
         Ok(Tree::open(&*self.pages, self.root)?)
+    }
+
+    /// The pages the draft reads, its own and those beneath: the page
+    /// store any of its versions is read from by a reader of its own (one
+    /// that opens [`Self::root`] in them itself, as a server's view does).
+    pub fn reader(&self) -> &DraftPages<B> {
+        &self.pages
     }
 
     /// The view's version.
