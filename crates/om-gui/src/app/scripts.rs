@@ -890,29 +890,48 @@ impl OpenMakerApp {
     pub(super) fn sync_paused_row(&mut self) {
         use crate::scripting::{PortalBinding, PortalIdentity, PortalRow};
 
-        let selected = self
+        let bound = self
             .w
             .portal
-            .is_some_and(|(_, _, row)| row.binding == PortalBinding::Selection);
-        if !(selected || self.script_paused() && self.w.document.row_clicked) {
+            .filter(|(_, _, row)| row.binding == PortalBinding::Selection);
+        if !(bound.is_some() || self.script_paused() && self.w.document.row_clicked) {
             return;
         }
         let selection = self
             .selected_portal_row()
             .filter(|_| self.w.mode == Mode::Browse);
-        self.w.portal = selection.and_then(|row| {
-            let layout = self.w.session.as_ref()?.layout?;
-            let active = PortalRow {
-                object: row.portal,
-                occurrence: row.occurrence,
-                row: row.number as u64,
-                identity: Some(PortalIdentity::Record(row.record)),
-                binding: PortalBinding::Selection,
-                field: None,
-                repetition: 1,
-            };
-            Some((layout, row.parent, active))
-        });
+        self.w.portal = match (selection, bound) {
+            (Some(row), _) => {
+                let active = PortalRow {
+                    object: row.portal,
+                    occurrence: row.occurrence,
+                    row: row.number as u64,
+                    identity: Some(PortalIdentity::Record(row.record)),
+                    binding: PortalBinding::Selection,
+                    field: None,
+                    repetition: 1,
+                };
+                self.w
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.layout)
+                    .map(|layout| (layout, row.parent, active))
+            }
+            // The refreshed portal dropped the row from Delete Record's
+            // selection. Keep the script's target missing until it moves
+            // or ends. clicked_record refuses this with error 101.
+            (None, Some((layout, parent, mut row)))
+                if (self.w.document.selected_record_gone || row.identity.is_none())
+                    && self.script.running
+                    && self.w.mode == Mode::Browse
+                    && self.current_layout_record() == Some((u64::from(layout), parent))
+                    && self.w.document.active.is_none() =>
+            {
+                row.identity = None;
+                Some((layout, parent, row))
+            }
+            _ => None,
+        };
     }
 
     /// The portal row the user selected on the current record, if any.
