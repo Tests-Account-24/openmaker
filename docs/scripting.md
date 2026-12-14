@@ -1367,8 +1367,9 @@ does not permit editing the related field, a nonempty insert returns
 201. If the script ends in the field, the editor keeps the amount
 for the user's save. The step does not fire OnObjectEnter or
 OnObjectModify. These choices and validation as typed input are inferred.
-Select off and an already entered field remain unsupported for this
-step in another table (3).
+Select off remains unsupported in another table (3). Inserting
+from an entered field requires a line already begun and an
+[assigned input](https://github.com/OpenMaker-Dev/openmaker/issues/1622).
 
 With no portal row selected, a [direct reference](https://github.com/OpenMaker-Dev/openmaker/issues/1530)
 to the Number also sees the first match created by Set Field before
@@ -1591,15 +1592,25 @@ instead, the initial default and amount can be missing and the
 totals can still omit a line FileMaker includes.
 
 On a new line, [Set Field or Set Field By Name](https://github.com/OpenMaker-Dev/openmaker/issues/1618)
-can replace a typed input. With the relationship and Number editor
-checks for saved lines, the calculation uses the assignment even
+can replace a typed input. Under the same relationship and Number
+checks as for saved lines, the calculation uses the assignment even
 before field exit. Set Field By Name before the first exit is
 inferred. If quantity 3 was saved on field exit and the script sets
 price to 5 and quantity to 2, the amount reads 10. Typing 7 over
-the 2 keeps the amount at 10 until field save, when it becomes
+the 2 keeps the amount at 10 until OnObjectSave starts, when it becomes
 35. Typing the earlier 3 instead gives 15 on field exit.
+
 [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1622)
-can still refuse the replacement with error 3.
+with Select on can replace the assigned 2 with 7 on that same
+new line. As with typing, the input changes immediately and the
+amount stays 10 until field save. Commit saves the line once.
+Revert discards it. The step requires a nonempty result, a single
+matching Number editor in an unsorted, unfiltered portal and
+permission to create the row and edit the input and match key.
+OpenMaker refuses a draft already prepared for commit. When
+moving from another column, the insert waits for that column's
+exit triggers and checks the row again before writing. These
+restrictions and the handling of exit triggers are inferred.
 
 This preview is for script reads. It does not redraw the portal.
 The relationship, access and formula limits for saved lines apply.

@@ -69,7 +69,7 @@ use crate::worker::{LineParent, LinePreview};
 enum DraftUse {
     Number,
     List,
-    InsertOnSavedRow,
+    InsertOnExistingRow,
     Editor,
 }
 
@@ -258,7 +258,7 @@ impl WorkerHost<'_> {
         let row = state.portal?;
         if row.occurrence != field.occurrence
             || row.row == 0
-            || row.field.is_some()
+            || (row.field.is_some() && !matches!(row.identity, Some(Row::New(_))))
             || state.focus.is_some()
             || field.repetition > 1
         {
@@ -271,8 +271,8 @@ impl WorkerHost<'_> {
             field.occurrence,
             field.field,
             match identity {
-                Row::Record(_) => DraftUse::InsertOnSavedRow,
-                _ => DraftUse::Number,
+                Row::Record(_) | Row::New(_) => DraftUse::InsertOnExistingRow,
+                Row::Creation => DraftUse::Number,
             },
         )?;
         let access = self.schema()?.authenticated_account.set_access.as_ref()?;
@@ -287,6 +287,31 @@ impl WorkerHost<'_> {
                     && access.modifies_field_id(key.table, key.field) =>
             {
                 Target::Create
+            }
+            // Replacing an assignment on a line the user began is another
+            // entry in that editor, with the same pending match and key.
+            Row::New(id)
+                if access.can_create_in_table(key.table)
+                    && access.modifies_field_id(key.table, key.field) =>
+            {
+                index = state.uncommitted.draft_index(id)?;
+                let draft = drafts.get(index)?;
+                if draft.deleted
+                    || draft.record.is_some()
+                    || draft.begun.is_none()
+                    || draft.prepared.is_some()
+                    || draft.occurrence != field.occurrence
+                    || !key.matches(draft)
+                    || !draft.typed.contains(&field.field)
+                    || !draft.assigned_inputs.contains_key(&field.field)
+                    || !draft
+                        .first_totals
+                        .get(&field.field)
+                        .is_some_and(|t| t.assigned)
+                {
+                    return None;
+                }
+                Target::Draft(index)
             }
             // A prior Set Field can supply a different Number on the
             // same line. Preserve its draft, key and accepted version.
@@ -2045,9 +2070,9 @@ impl WorkerHost<'_> {
         {
             return None;
         }
-        // Creation rows and totals still exclude auto-enter calculations.
+        // Blank creation rows and totals still exclude auto-enter calculations.
         if result.auto_enter.is_some()
-            && !(matches!(usage, DraftUse::InsertOnSavedRow | DraftUse::Editor)
+            && !(matches!(usage, DraftUse::InsertOnExistingRow | DraftUse::Editor)
                 && om_data::rules::named_number_default(result))
         {
             return None;

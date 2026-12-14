@@ -144,6 +144,13 @@ pub(crate) enum Act {
         row: Option<PortalRow>,
         select: bool,
     },
+    InsertAssigned {
+        window: u32,
+        layout: u32,
+        row: PortalRow,
+        field: FieldRef,
+        value: Value,
+    },
     NewRecord,
     Duplicate,
 }
@@ -1269,7 +1276,7 @@ impl<'a> WorkerHost<'a> {
                 }
                 stages.push((TriggerEvent::ModeExit, None));
             }
-            Act::Portal { .. } => leaving_object(&mut stages, true),
+            Act::Portal { .. } | Act::InsertAssigned { .. } => leaving_object(&mut stages, true),
             Act::ClosePopover {
                 popover,
                 field,
@@ -1422,6 +1429,25 @@ impl<'a> WorkerHost<'a> {
                 if mode == Mode::Browse {
                     self.after(TriggerEvent::RecordLoad, None);
                 }
+            }
+            Act::InsertAssigned {
+                window,
+                layout,
+                row,
+                field,
+                value,
+            } => {
+                // An exit trigger can move the focus, remove this draft or
+                // shift its index. Resolve the same row and editor again.
+                let current = &self.s.file.window;
+                if current.id() != window
+                    || current.state.layout != Some(layout)
+                    || current.state.portal != Some(row)
+                {
+                    return Err(ErrorCode::RECORD_MISSING.into());
+                }
+                let editor = self.insert_editor(field).ok_or(HostError::Unsupported)?;
+                return self.insert_portal_value(field, editor, &value);
             }
             Act::Portal { row, select } => {
                 let row = match row {
@@ -5635,6 +5661,26 @@ impl Fields for WorkerHost<'_> {
         // own record. Resolve its editor before asking for that name.
         if !matches!(value, Value::Container(_)) {
             if let Some(editor) = self.insert_editor(field) {
+                let window = &self.s.file.window;
+                if let Some(row) = window
+                    .state
+                    .portal
+                    .filter(|row| row.field.is_some_and(|object| object != editor.object))
+                {
+                    if self.text(&value).is_empty() {
+                        return Err(HostError::Unsupported);
+                    }
+                    return self.run_act(
+                        Act::InsertAssigned {
+                            window: window.id(),
+                            layout: window.state.layout.ok_or(HostError::Unsupported)?,
+                            row,
+                            field,
+                            value,
+                        },
+                        0,
+                    );
+                }
                 return self.insert_portal_value(field, editor, &value);
             }
         }
