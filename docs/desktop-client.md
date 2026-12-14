@@ -1674,10 +1674,13 @@ Inferred, unmeasured in Pro:
   though its two digits are selected
   ([#1734](https://github.com/OpenMaker-Dev/openmaker/issues/1734)).
 
-  When the exit script requests the original field, OpenMaker keeps
-  it active without running the next field's triggers. A request for
-  the destination puts focus there, but only an approved exit runs
-  its enter trigger. These requests identify the row by position.
+  If the destination has an OnObjectEnter script, an exit script
+  that requests the original field keeps it active without running
+  the destination's triggers. A request for the destination puts
+  focus there, but only an approved exit runs its enter trigger.
+  Without [an enter script](https://github.com/OpenMaker-Dev/openmaker/issues/1739),
+  an approved move back to the original field can still run the
+  destination's exit. These requests identify the row by position.
   A refresh that reorders rows can change which request matches.
   Input held for an editor that lost focus is dropped. Without a
   hold, input can follow the new focus. If the script
