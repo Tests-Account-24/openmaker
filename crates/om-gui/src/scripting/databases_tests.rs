@@ -507,8 +507,13 @@ impl DataProvider for Provider {
         let unindexed = self.server.lock().unwrap().unindexed.clone();
         let (deferred, read): (Vec<CalcNeed>, Vec<CalcNeed>) =
             needs.iter().cloned().partition(|need| {
-                matches!(need, CalcNeed::Related { to, .. } | CalcNeed::RelatedIds { to, .. }
-                    if unindexed.contains(to))
+                matches!(
+                    need,
+                    CalcNeed::Related { to, .. }
+                        | CalcNeed::RelatedIds { to, .. }
+                        | CalcNeed::RelatedFirst { to, .. }
+                    if unindexed.contains(to)
+                )
             });
         let mut data = self.calc_data(&read)?;
         data.deferred = deferred;

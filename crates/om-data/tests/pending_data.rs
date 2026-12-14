@@ -90,7 +90,7 @@ fn order() -> CalcData {
 }
 
 fn lines_of_order() -> CalcNeed {
-    CalcNeed::RelatedIds {
+    CalcNeed::RelatedFirst {
         from: ORDERS,
         record: 1,
         to: LINES,
