@@ -37,6 +37,9 @@ use crate::app::{Mode, OpenMakerApp};
 pub(in crate::app) struct Keystroke {
     /// The event as egui delivered it, given back when the triggers let it.
     event: Event,
+    /// A Space press and its text share one trigger decision. A portal
+    /// checkbox uses the key, a text editor the accompanying text.
+    space_text: bool,
     /// `Get ( TriggerKeystroke )`: `None` for keys without a code in the
     /// Claris reference, which reach the editor without a trigger.
     text: Option<String>,
@@ -76,16 +79,22 @@ fn navigation(key: Key) -> Option<char> {
     })
 }
 
+fn space_key(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Key {
+            key: Key::Space,
+            pressed: true,
+            ..
+        }
+    )
+}
+
 /// Editing keys the reference gives no code for. Typed while earlier keys
 /// wait, they wait their turn too, and then go to the editor without a
 /// trigger.
 fn untriggered(key: Key) -> bool {
-    // A portal checkbox uses the Space key, a text editor its companion
-    // text event. Keep both behind Tab until we know which has focus.
-    matches!(
-        key,
-        Key::Space | Key::Home | Key::End | Key::PageUp | Key::PageDown
-    )
+    matches!(key, Key::Home | Key::End | Key::PageUp | Key::PageDown)
 }
 
 /// The keystroke `event` is, when the window's keystroke triggers see it:
@@ -122,6 +131,7 @@ pub(in crate::app) fn keystroke(
             match navigation(*key) {
                 Some(_) if crate::keypad::is_enter(event) => (Some("\n".into()), *modifiers),
                 Some(c) => (Some(c.to_string()), *modifiers),
+                None if all && *key == Key::Space => (Some(" ".into()), *modifiers),
                 None if all && untriggered(*key) => (None, *modifiers),
                 None => return None,
             }
@@ -130,6 +140,7 @@ pub(in crate::app) fn keystroke(
     };
     Some(Keystroke {
         event: event.clone(),
+        space_text: false,
         text,
         modifiers: super::modifier_keys(modifiers),
     })
@@ -195,7 +206,7 @@ impl egui::plugin::Plugin for KeyGate {
                         .any(|e| crate::document::tab_key(e).is_some()))
         });
         let mut modifiers = self.modifiers.get(&viewport).copied().unwrap_or_default();
-        let mut taken = Vec::new();
+        let mut taken: Vec<Keystroke> = Vec::new();
         input.events.retain(|event| {
             match event {
                 Event::ModifiersChanged(now) => modifiers = *now,
@@ -205,29 +216,21 @@ impl egui::plugin::Plugin for KeyGate {
             let Some(arm) = arm else {
                 return true;
             };
-            if arm.option_set && matches!(event, Event::Text(text) if text == " ") {
-                // Space's key event is the action; its accompanying text
-                // event must not enter the item a second time.
-                return false;
+            // Tab can land on a layout set. It must receive just one
+            // option key, and only if its trigger lets Space through.
+            if matches!(event, Event::Text(text) if text == " ") {
+                if let Some(last) = taken
+                    .last_mut()
+                    .filter(|k| !k.space_text && space_key(&k.event))
+                {
+                    last.space_text = true;
+                    return false;
+                }
             }
-            let mut key = match event {
-                Event::Key {
-                    key: Key::Space,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if arm.option_set && modifiers.is_none() => Some(Keystroke {
-                    event: event.clone(),
-                    text: Some(" ".into()),
-                    modifiers: super::modifier_keys(*modifiers),
-                }),
-                _ => keystroke(
-                    event,
-                    modifiers,
-                    mac,
-                    arm.capture != Capture::Triggers || !taken.is_empty(),
-                ),
-            };
+            let all = arm.capture != Capture::Triggers
+                || !taken.is_empty()
+                || (arm.option_set && space_key(event));
+            let mut key = keystroke(event, modifiers, mac, all);
             if arm.option_set
                 && matches!(
                     event,
@@ -728,7 +731,12 @@ impl OpenMakerApp {
         .then_some((held.owner, held.target));
         let event = held.key.event;
         if ctx
-            .with_plugin(|gate: &mut KeyGate| gate.release(viewport, event))
+            .with_plugin(|gate: &mut KeyGate| {
+                gate.release(viewport, event);
+                if held.key.space_text {
+                    gate.release(viewport, Event::Text(" ".into()));
+                }
+            })
             .is_some()
         {
             self.w.keys.released = true;
@@ -898,16 +906,28 @@ mod tests {
             key(Key::Space, Modifiers::NONE),
             Event::Text(" ".into()),
         ];
-        gate.arm(root, 7, false, Capture::PortalTab, false);
-        let mut raw = input(root, grouped.to_vec());
-        gate.input_hook(&ctx, &mut raw);
-        assert!(raw.events.is_empty());
-        let taken = gate.take(root, 7);
-        assert_eq!(taken[2].text, None);
-        assert_eq!(
-            taken.into_iter().map(|k| k.event).collect::<Vec<_>>(),
-            grouped
-        );
+        ctx.add_plugin(KeyGate::default());
+        for (set, allow) in [(false, false), (true, true)] {
+            gate.arm(root, 7, false, Capture::PortalTab, set);
+            let mut raw = input(root, grouped.to_vec());
+            gate.input_hook(&ctx, &mut raw);
+            assert!(raw.events.is_empty());
+            let mut taken = gate.take(root, 7);
+            // The destination's trigger decides Space once. A refusal
+            // must hold back the raw key as well as its text.
+            assert_eq!(taken.len(), 3);
+            let space = taken.pop().unwrap();
+            assert_eq!(space.text.as_deref(), Some(" "));
+            let mut app = crate::app::tests::two_record_windows();
+            let mut held = held_in_window_2(&mut app, &ctx, egui::Id::unique("Name"));
+            let Held::Key(ref mut k) = held else {
+                unreachable!()
+            };
+            k.key = space;
+            app.resume_held(&ctx, 2, held, allow, None);
+            app.with_window(2, |app| app.settle_keystrokes(&ctx, true));
+            assert_eq!(released(&ctx), if allow { &grouped[2..] } else { &[] });
+        }
     }
 
     /// Window 2 (behind window 1) had "!" typed into its Name editor
