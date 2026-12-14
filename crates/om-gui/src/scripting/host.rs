@@ -5070,6 +5070,16 @@ impl ScriptHost for WorkerHost<'_> {
             return AlertChoice::Continue;
         }
         let detail = take_failure();
+        if cfg!(any(target_os = "macos", target_os = "linux"))
+            && alert.step == 166
+            && alert.code == ErrorCode::UNAVAILABLE
+            && alert.line != 0
+        {
+            // Mac scripts can check Show/Hide Menubar's error 3 without
+            // answering an alert (script-runtime.md 4.4). Linux follows Mac.
+            // A standalone step has no script line.
+            return AlertChoice::Continue;
+        }
         if alert.step == 167 && alert.code == ErrorCode(116) && detail.is_none() {
             // Refresh Object leaves a missing target in Get ( LastError )
             // without interrupting the script (script-runtime.md 4.4).
