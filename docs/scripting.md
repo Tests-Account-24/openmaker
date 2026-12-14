@@ -1775,22 +1775,27 @@ Several new lines, other defaults and totals without saved lines
 remain unverified.
 
 On a [new payment begun by typing](https://github.com/OpenMaker-Dev/openmaker/issues/1686),
-Sum and Count ignore readings taken before typing starts. Each keeps
-its first reading during entry or at field save. With 10 paid on an
-invoice for 33, a script can read Sum before the user types 7 and
-presses Tab. OnObjectSave then reads 17 and the saved balance is 16.
-Reading Sum during entry keeps it at 10 through field exit.
-
-**A saved invoice can show too much due.** In the local desktop
-test, the save script copied that Sum into two stored fields. Both
-payments were saved. After reopening, Count was 2 and Sum was 17,
-but both fields still held 10 and the invoice showed 23 due.
-Reading only Count or the amount itself during entry left 17 paid
-and 16 due, as did typing the payment without a probe script.
-
+OpenMaker ignores Sum and Count readings taken before typing starts.
+Each function keeps its first reading during entry or at field save.
 This rule covers script reads of typed Number inputs without
 auto-entry under the same local desktop and relationship checks.
-[FileMaker results varied](https://github.com/OpenMaker-Dev/openmaker/issues/1693).
+
+In OpenMaker's local desktop test, an invoice for 33 had a payment
+of 10. Typing 7 in the next row and pressing Tab left 17 paid and
+16 due. If a script read Sum while the user was typing, OnObjectSave
+still saw 10 and copied it into two stored fields. Both payments
+were saved. After reopening, Count was 2 and Sum was 17, but both
+fields still held 10 and the invoice showed 23 due.
+
+OpenMaker follows the earlier FileMaker result of 17 paid and 16
+due when a script reads Sum alone before typing and nothing during
+entry. In a [later FileMaker Pro comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1693),
+all four copies with those reads stored 10 paid and 23 due. Three
+more copies read Count and Sum before typing, then nothing, Count
+alone or the amount directly during entry. FileMaker stored 10 paid
+and 23 due in all three. OpenMaker stored 17 paid and 16 due in
+each case.
+
 OpenMaker keeps earlier totals for calculations and auto-entered
 fields, including lookup prices. This distinction is inferred.
 A prior Average still holds both Sum and Count. Earlier Min and
