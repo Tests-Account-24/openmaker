@@ -2665,6 +2665,11 @@ impl OpenMakerApp {
             }
         }
         let (mut left, mut entered, mut modified) = self.w.document.end_frame();
+        if self.w.document.row_clicked && self.script_paused() {
+            if let Some(row) = self.w.document.selected_row {
+                self.script.pause_rows.insert(self.w.id, row);
+            }
+        }
         self.w.document.hold_candidate_actions(
             &mut left,
             &mut entered,

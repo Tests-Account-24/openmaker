@@ -2170,6 +2170,20 @@ creating Attachments; its option word is 257.
   are 101 and keep the row; By calculation truncates (1.5 is 1, `"2"` is
   2), and 0, -1, past the last row, `abc` and empty are 101 and change
   nothing. Exit after last leaves the loop with 101 as LastError.
+- [O] In [four local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1731)
+  in Browse in FileMaker Pro 26.1.1 on macOS, a click on a View Only
+  field made one of two saved rows active. A script read the active row
+  and its price, paused for 12 seconds, read both again, set the price
+  to 77, read both prices with GetNthRecord and reverted. With row 2
+  active, leaving it alone or clicking its background during the pause
+  kept row 2 and price 7. Clicking row 1's background instead gave row 1
+  and price 33. Starting on row 1 and clicking row 2 gave row 2 and
+  price 7. RecordOpenState was 0 before and after the pause. Set Field
+  returned 0 and changed only the active row's price. In row order the
+  prices were 33 and 77 with row 2 active, or 77 and 7 with row 1 active.
+  Revert returned 0 and left the record closed in all four copies.
+  [U] Manual Continue, a row button, a change of order during the pause,
+  unsaved rows, other windows and hosted files.
 - [O] In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
   in FileMaker Pro 26.1.1 on macOS, four scripts per copy read
   `Last ( Related::Value )` through an unsorted Text equality allowing

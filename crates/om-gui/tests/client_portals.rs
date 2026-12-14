@@ -3180,6 +3180,32 @@ fn deleting_a_scripts_new_record_leaves_the_next_records_portal_edit_to_save() {
     assert_eq!(note.as_deref(), Some("edited"));
 }
 
+fn protect_extra_in_browse(root: &mut OwnedNode) {
+    // Extra is writable in the table but View Only here in Browse.
+    let mut extra = field_object(
+        PORTAL_EXTRA,
+        NOTES_OCCURRENCE,
+        EXTRA,
+        rect(0.0, 310.0, 20.0, 390.0),
+    );
+    let mut behavior = Vec::new();
+    uint(1, 0x4, &mut behavior);
+    bytes(8, &behavior, &mut extra);
+    let setting = field_object(
+        TASK_SETTING,
+        OCCURRENCE,
+        SETTING,
+        rect(140.0, 120.0, 160.0, 320.0),
+    );
+    root.put(
+        &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+        OwnedNode::leaf(
+            Vec::new(),
+            portal_store_with(PORTAL_FLAGS | 0x4, 0, extra, setting),
+        ),
+    );
+}
+
 /// Typing into the portal's creation row begins a related record, kept
 /// with the record; the save creates it with its match field from the
 /// record (#189). Its `Get ( RecordNumber )` auto-entered is its place
@@ -3198,29 +3224,7 @@ fn typing_into_the_creation_row_creates_a_related_record() {
                 )],
             ),
         );
-        // Extra is writable in the table but View Only here in Browse.
-        let mut extra = field_object(
-            PORTAL_EXTRA,
-            NOTES_OCCURRENCE,
-            EXTRA,
-            rect(0.0, 310.0, 20.0, 390.0),
-        );
-        let mut behavior = Vec::new();
-        uint(1, 0x4, &mut behavior);
-        bytes(8, &behavior, &mut extra);
-        let setting = field_object(
-            TASK_SETTING,
-            OCCURRENCE,
-            SETTING,
-            rect(140.0, 120.0, 160.0, 320.0),
-        );
-        root.put(
-            &[&[4], &[5], &uint_segment(PORTALS), &[7]],
-            OwnedNode::leaf(
-                Vec::new(),
-                portal_store_with(PORTAL_FLAGS | 0x4, 0, extra, setting),
-            ),
-        );
+        protect_extra_in_browse(root);
         add_object_triggers(
             root,
             PORTAL_BODY,
@@ -5228,6 +5232,50 @@ fn a_portal_row_button_runs_in_its_row_after_the_users_save() {
         assert_eq!(after[0].1, ["Write tests", "ok"], "{tag}");
         assert_eq!(after[1..], tasks[1..], "{tag}");
     }
+}
+
+/// Continue must not redirect a write to the first related record
+/// when the user selects the second row during a pause.
+#[test]
+fn a_paused_script_uses_the_selected_portal_record() {
+    let hosted = host_with("paused-protected-row", |root| {
+        add_script(
+            root,
+            &fixture::script(
+                90,
+                "Pause on row",
+                vec![
+                    note("$before", "Get ( ActivePortalRowNumber )"),
+                    ScriptStep::new(62),
+                    note("$after", "Get ( ActivePortalRowNumber )"),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                    without_dialog(75),
+                    show(r#""wrote " & $before & "/" & $after & "/" & Get ( LastError )"#),
+                ],
+            ),
+        );
+        protect_extra_in_browse(root);
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    app.query_all(By::new().label("Notes::Extra"))
+        .nth(1)
+        .unwrap()
+        .click();
+    app.run_steps(3);
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Pause on row");
+    common::wait_until(&mut app, "pause on row", |app| app.state().script_paused());
+    app.get_by_label("Portal Row 2").click_accesskit();
+    app.run_steps(3);
+    common::click(&mut app, "Continue");
+    common::wait_until(&mut app, "related write", |app| {
+        app.query(By::new().label_contains("wrote ")).is_some()
+    });
+    let rows = stored(&hosted, NOTES, &[(BODY, 1)]);
+    assert_eq!(rows[1].1, ["first"]);
+    assert_eq!(rows[2].1, ["second!"]);
+    expect_shown(&mut app, "wrote 2/2/0");
 }
 
 /// Continue sends the window's row back to the worker. An earlier row

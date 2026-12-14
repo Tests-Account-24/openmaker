@@ -203,6 +203,9 @@ pub(crate) struct DocumentState {
     /// Delete Record deletes its record. A field's focus, a click on the
     /// layout or another record or layout ends it.
     pub selected_row: Option<SelectedRow>,
+    /// The row background took a click in this frame, even if the row
+    /// was already selected.
+    pub row_clicked: bool,
     /// This frame's highlight for a click that entered no editor. Unlike
     /// selected_row, it has no bearing on Delete Record.
     clicked_row: Option<(u64, i64, u64, RelatedRow)>,
@@ -1892,6 +1895,7 @@ impl DocumentState {
 
     /// A frame starts: focus and edits are seen again.
     pub fn begin_frame(&mut self) {
+        self.row_clicked = false;
         self.edit_preparations
             .retain(|key, _| self.buffers.contains_key(key));
 
@@ -5498,6 +5502,7 @@ fn paint_object_repetition(
                     (shown.selected, parent_id, occurrence, table)
                 {
                     if record_index == session.current {
+                        state.row_clicked = true;
                         state.selected_row = Some(SelectedRow {
                             layout: layout.id,
                             parent,

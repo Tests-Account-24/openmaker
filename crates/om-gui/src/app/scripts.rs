@@ -179,6 +179,9 @@ pub(super) struct ScriptUi {
     pub running: bool,
     pub owner_file: Option<u64>,
     pub paused: Option<PausedScript>,
+    /// A click during this pause can replace a row button's target.
+    /// A timer resumes the original window even after a click in another.
+    pub(super) pause_rows: HashMap<u32, SelectedRow>,
     pub prompt: Option<PromptView>,
     /// The script `FM.RunScriptIdle` scheduled (the MBS plug-in subset),
     /// until it runs: the window whose script scheduled it, which it runs
@@ -2160,6 +2163,7 @@ impl OpenMakerApp {
                 allow_abort,
                 message,
             } => {
+                self.script.pause_rows.clear();
                 self.script.paused = Some(PausedScript {
                     owner: self.w.id,
                     seconds,
@@ -3081,6 +3085,27 @@ impl OpenMakerApp {
         }
     }
 
+    /// Without the selected row a related Set Field can fall back to the
+    /// first match. Keep the clicked record even if the portal reorders
+    /// before the script resumes (script-runtime.md 13.24).
+    fn resume_state(&self) -> WindowState {
+        let mut state = self.window_state();
+        if let Some(row) = self.selected_portal_row().filter(|row| {
+            self.w.mode == Mode::Browse && self.script.pause_rows.get(&self.w.id) == Some(row)
+        }) {
+            state.portal = Some(crate::scripting::PortalRow {
+                object: row.portal,
+                occurrence: row.occurrence,
+                row: row.number as u64,
+                identity: Some(crate::scripting::PortalIdentity::Record(row.record)),
+                binding: crate::scripting::PortalBinding::Identity,
+                field: None,
+                repetition: 1,
+            });
+        }
+        state
+    }
+
     /// Return the paused window's edits on Cancel or at the worker's
     /// request. Otherwise the final update can restore an earlier draft.
     pub(super) fn answer_pause_window(&mut self, ctx: &egui::Context, owner: u32, id: Option<u64>) {
@@ -3095,7 +3120,13 @@ impl OpenMakerApp {
             if stopping {
                 app.w.document.hold_related_focus();
             }
-            Box::new(app.window_state())
+            // Cancel with Allow User Abort off leads to a second request
+            // for the window, just as when the timer expires.
+            Box::new(if id.is_some() {
+                app.resume_state()
+            } else {
+                app.window_state()
+            })
         });
         let (prompt, answer) = match id {
             Some(id) => (id, Answer::PauseWindow(state)),
@@ -3129,7 +3160,7 @@ impl OpenMakerApp {
                     None => "Script paused".to_owned(),
                 }));
                 if ui.button("Continue").clicked() {
-                    answer = Some(Answer::Resume(Box::new(self.window_state())));
+                    answer = Some(Answer::Resume(Box::new(self.resume_state())));
                 }
                 if ui.button("Cancel").clicked() {
                     self.answer_pause_window(&ctx, owner, None);

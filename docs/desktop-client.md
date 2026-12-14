@@ -1900,12 +1900,21 @@ read that row number, including on the blank creation row
 OpenMaker clears any earlier row selection for Delete Record, so the
 command asks about the entire parent record. A protected click waits
 for exit triggers and pending saves, then finds the row again by
-identity. A portal button keeps its own row across a script pause,
-even if another row was selected for deletion. These cases are
-unmeasured in FileMaker Pro
+identity. A portal button keeps its own row across a script pause
+if another row was selected for deletion before the button ran. These
+cases are unmeasured in FileMaker Pro
 ([#1664](https://github.com/OpenMaker-Dev/openmaker/issues/1664)).
 For fields of the layout's own record see
 [#1721](https://github.com/OpenMaker-Dev/openmaker/issues/1721).
+
+Clicking the background of a saved row [during a script pause](https://github.com/OpenMaker-Dev/openmaker/issues/1731)
+sets the target for a related Set Field when the script resumes.
+The row must still be selected in that window on the same layout
+and parent record. This was measured with
+a [timed pause](re/script-runtime.md#1324-portal-rows-s35-portals) in
+a local file after a click on a View Only field. Manual Continue,
+row buttons, a change of order, other windows and hosted files are
+inferred. Clicking the background of an unsaved row does not select it.
 
 Typing into a portal's creation row (shown when the relationship allows
 creating records from the layout's side, file-metadata.md 4.1), or
