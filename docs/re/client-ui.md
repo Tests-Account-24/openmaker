@@ -183,6 +183,16 @@ the background click. Portal and List view cases were not measured.
 
 **A drop-down calendar** [O, #964, the Meetings starter, a local copy]. On Meeting Details, after New Record, a title typed and Tab, a location typed and Tab, the focus is in Date, a drop-down calendar with its icon holding the auto-entered current date. Typing `11/20/2026` there leaves `11/20/2026`: the date was selected, unlike an edit box's text above. The two readings differ in the control (calendar or edit box), the field's type (date or text) and how its value came (auto-entered or typed), so which of these decides is [U].
 
+**Calendars without icons** [O, FileMaker Pro 26.1.1 on macOS, two local
+invoice copies, [#1701](https://github.com/OpenMaker-Dev/openmaker/issues/1701)].
+In Browse, Tab from an ordinary field selected the first date. A second
+Tab selected the next date and Shift-Tab returned to the first. Both
+dates were populated and neither calendar opened. In the other copy,
+Go to Field entered the first date with all ten characters selected and
+the calendar closed. Shift-Tab returned to the ordinary field. Two Tabs
+reached the dates in order, again with both calendars closed. See
+[the stored positions](layout-model.md#105-a-layout-members-indexes-and-a-new-objects-records).
+
 **Not measured:** a portal row with several fields; a custom tab order's effect in Table view; a field whose "Go to next object using" has Tab turned off; Tab with no field focused; Tab into a drop-down list, pop-up menu or checkbox set that holds a value, or into a calendar in Find mode or in a portal row.
 
 ### Editing a record, and Revert Record... [O, 2026-11-14, #871]

@@ -1555,8 +1555,6 @@ If a field has no tab position attribute, OpenMaker reads the
 This covers a single repetition. An explicit attribute, including zero,
 takes precedence. OpenMaker skips ambiguous index positions and positions
 already taken by an attribute. These conflict rules are inferred.
-An iconless calendar can keep the next Tab in its date field
-([#1701](https://github.com/OpenMaker-Dev/openmaker/issues/1701)).
 
 In Find mode Tab and Shift-Tab move through the request's criteria and wrap, as
 FileMaker Pro does on the Tasks starter (client-ui.md, "Tab in Browse");
@@ -2230,16 +2228,23 @@ drop-down lists (layout-model.md 5.4) read their items through
   a calendar the way a drop-down list offers its list. With its icon
   (`HasIcon`, "Include icon to show and hide calendar"), a click on the
   icon enters the field and opens the calendar, and a second click closes
-  it; without the icon, the calendar opens when the field is entered.
-  Escape closes it and keeps the field entered. The calendar opens on the
+  it. Without the icon, a click into the field opens the calendar.
+  In Browse, Tab and Shift-Tab into the current record's calendar field
+  select the date and leave the calendar closed, so the next Tab moves
+  on ([#1701](https://github.com/OpenMaker-Dev/openmaker/issues/1701)).
+  This was measured on populated dates in a local form. Empty dates and
+  List view are inferred. Go to Field can leave the caret at the end
+  instead of selecting the date
+  ([#1702](https://github.com/OpenMaker-Dev/openmaker/issues/1702)).
+  Escape closes an open calendar and keeps the field entered. It opens on the
   month of the field's date, or of today; its arrows go back and forward
   a month, and Today picks today. A picked day replaces the value with
   that date in the file's date format (`Date::format`: `11/20/2026` in
   en-US) and then goes the way a typed date goes. The icon is an
   OpenMaker glyph; the theme's `-fm-icon` is not read. A calendar of a
-  field that is not a date stays an edit box. Not measured on FileMaker Pro: the calendar's look,
-  its first day of the week (OpenMaker's is Sunday), its keyboard, where
-  it opens, and what it does in a timestamp field.
+  field that is not a date stays an edit box. The calendar's appearance,
+  Sunday start, pointer behavior, keys within the calendar, placement
+  and behavior in a timestamp field are unverified in FileMaker Pro.
 - **In a portal row, or of a related field outside portals** (#537), a
   pop-up menu, checkbox or radio button set, drop-down list or calendar
   edits the related record as the related field's edit box does (above):
