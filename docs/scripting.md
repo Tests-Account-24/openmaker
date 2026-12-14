@@ -1666,8 +1666,9 @@ OnObjectSave reads 4 and the portal shows 4 after Tab. With one
 saved line of 33, Sum first read during entry gives 37 for price
 and 40 for amount. Earlier sums still hold. Typing 4 over the
 default quantity instead leaves the amount at 7 during entry and
-gives 28 on field save. List of quantity already includes 4 while
-typing.
+gives 28 on field save. Last of quantity gives 4 and List includes
+4 while typing. [Editing a note or another kind of default](https://github.com/OpenMaker-Dev/openmaker/issues/1671)
+can still bring back the refused amount.
 
 When [Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1621)
 by assigning price 41.25, a script can read the default quantity 1

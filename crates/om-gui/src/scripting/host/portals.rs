@@ -2430,6 +2430,7 @@ impl WorkerHost<'_> {
         draft.occurrence == related
             && draft.record.is_none()
             && draft.can_preview_line()
+            && !self.editing_line_default(draft, field)
             && !draft.saved.contains_key(&field)
             && !draft.assigned_inputs.contains_key(&field)
             && !draft.first_totals.get(&field).is_some_and(|r| r.assigned)
@@ -2467,7 +2468,7 @@ impl WorkerHost<'_> {
     }
 
     // A default entered by the refused save is already part of the
-    // line. List and totals see its replacement before field exit.
+    // line. Last, List and totals see its replacement before field exit.
     fn editing_line_default(&self, draft: &RelatedDraft, field: u64) -> bool {
         draft
             .prepared
@@ -2480,8 +2481,19 @@ impl WorkerHost<'_> {
                 .is_some_and(om_data::rules::named_number_default)
     }
 
+    // Use the same schema check for totals and the calculation. An
+    // unsupported extra input must not leave a blank first reading.
+    fn supported_line_inputs(&self, draft: &RelatedDraft) -> bool {
+        draft.prepared.as_ref().is_none_or(|p| {
+            draft.cells.keys().all(|&id| {
+                p.over.contains_key(&id)
+                    || (self.editing_line_default(draft, id) && self.typed_line_number(draft, id))
+            })
+        })
+    }
+
     pub(super) fn new_line_total(&self, draft: &RelatedDraft, field: u64) -> Option<String> {
-        if !draft.can_read_new_line() {
+        if !draft.can_read_new_line() || !self.supported_line_inputs(draft) {
             return None;
         }
         let file = &self.s.file;
@@ -2519,7 +2531,7 @@ impl WorkerHost<'_> {
     /// Preview it for script reads without reserving a record or
     /// interfering with commit preparation.
     pub(super) fn new_line_value(&self, draft: &RelatedDraft, field: u64) -> Option<String> {
-        if !draft.can_read_new_line() {
+        if !draft.can_read_new_line() || !self.supported_line_inputs(draft) {
             return None;
         }
         let file = &self.s.file;
@@ -2754,17 +2766,8 @@ impl WorkerHost<'_> {
             // the default still being edited. Check both inputs before
             // computing over that copy, without reserving another record.
             let input = draft.retyped_input()?;
-            if !self.typed_line_number(draft, input) {
+            if !self.typed_line_number(draft, input) || !self.supported_line_inputs(draft) {
                 return None;
-            }
-            for &id in draft
-                .cells
-                .keys()
-                .filter(|id| !prepared.over.contains_key(id))
-            {
-                if !self.editing_line_default(draft, id) || !self.typed_line_number(draft, id) {
-                    return None;
-                }
             }
         }
         let state = &self.s.file.window.state;

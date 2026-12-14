@@ -2915,7 +2915,11 @@ the original records. A second copy used Tab and first read totals
 in OnObjectSave. Sum of amount was 61 and Average was 30.5. Tab
 entered the blank third line. List of amount still gave 33/28.
 Commit added one linked line at quantity 4, price 7 and amount 28,
-leaving all 78 earlier business records unchanged.
+leaving all 78 earlier business records unchanged. A third copy
+repeated the Go to Field trial and also read Last of quantity. It
+gave 1 in both price triggers and 4 during quantity entry, in
+OnObjectSave and in the next column. Revert restored the original
+records.
 
 [O] With the field triggers removed, the same background click
 also left the [active portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1519)
