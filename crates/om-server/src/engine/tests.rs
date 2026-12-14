@@ -6241,3 +6241,79 @@ fn deferred_work_that_cannot_be_done_is_held_read_only_by_the_engine() {
         Some(ReadOnlyCause::DeferredWork)
     );
 }
+
+/// A client's container upload (op88) into a library whose last issued id
+/// is behind its members (the header says none was issued, and the photo's
+/// member 1 is there; the id comes from the file): the new member would
+/// take id 1, and its data and a count of 1 would stand where the photo is,
+/// which record 1's cell still names (the review of #1513). The library's
+/// rules refuse it (`library::store_counter_refusal`), the client is
+/// answered that the file cannot hold the data there, and the photo's
+/// member, its count and the cell are as before: in the tree, after a save,
+/// and when the file is hosted again.
+#[test]
+fn an_upload_never_takes_the_key_of_a_member_the_library_holds() {
+    let mut tree = fixture::tree(&[], true);
+    fixture::add_photo(&mut tree);
+    let tasks = uint_segment(fixture::TABLE);
+    tree.put(&[&tasks, &[0x1f], &[1], &[0]], serial_leaf(0, 0));
+    let (disk, file) = host("engine-upload-stale-last-id", &tree);
+    let engine = engine();
+    let photo = vec![
+        tasks.clone(),
+        vec![0x1f],
+        vec![5],
+        serial::encode(fixture::PHOTO_MEMBER),
+    ];
+    let cell = vec![
+        tasks.clone(),
+        vec![5],
+        serial::encode(1),
+        uint_segment(fixture::PHOTO),
+    ];
+    let library = vec![tasks.clone(), vec![0x1f]];
+    let held = |file: &Hosted| {
+        (
+            node_at(file, &photo).expect("the photo's member"),
+            node_at(file, &cell).expect("record 1's Photo"),
+            node_at(file, &library).expect("Tasks' library"),
+        )
+    };
+    let before = held(&file);
+    let upload = Operation::StoreContainerData(StoreContainerData {
+        table: vec![tasks.clone()],
+        data: Ok(file_data(b"other bytes, another MD5")),
+        bytes: 24,
+    });
+    let outcome = engine.submit(&file, upload.clone());
+    let Reply::StoreContainerData(stored) = outcome.reply else {
+        panic!("not op88's reply: {:?}", outcome.reply);
+    };
+    assert_ne!(stored.status, 0, "{stored:?}");
+    assert!(stored.member.is_empty(), "{stored:?}");
+    assert_eq!(held(&file), before);
+    assert_eq!(
+        engine.submit(&file, Operation::SaveFile).reply,
+        Reply::SaveFile(Ok(()))
+    );
+    assert_eq!(held(&file), before);
+    drop(file);
+    let again = load(&disk);
+    assert_eq!(held(&again), before);
+    // With the id as a store leaves it, the same upload is member 2.
+    let mut right = tree.clone();
+    right.put(
+        &[&tasks, &[0x1f], &[1], &[0]],
+        serial_leaf(0, fixture::PHOTO_MEMBER),
+    );
+    let (_disk, file) = host("engine-upload-last-id", &right);
+    let Reply::StoreContainerData(stored) = engine.submit(&file, upload).reply else {
+        panic!("not op88's reply");
+    };
+    assert_eq!(stored.status, 0, "{stored:?}");
+    assert_eq!(
+        stored.member,
+        vec![serial::encode(fixture::PHOTO_MEMBER + 1)]
+    );
+    assert_eq!(node_at(&file, &photo), Some(before.0));
+}
