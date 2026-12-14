@@ -198,7 +198,17 @@ impl RelatedDraft {
         if self.record.is_some() {
             return !self.assigned_inputs.is_empty() || !self.typed.is_empty();
         }
-        self.prepared.is_none() && self.can_read_new_line()
+        // A refused click leaves the prepared amount on screen until
+        // the replacement reaches field save (script-runtime.md 13.24).
+        if self.prepared.is_some() {
+            return self.first_related_key.is_none()
+                && self.begun.is_some()
+                && self.retyped_input().is_some_and(|id| {
+                    self.saved.get(&id) == self.cells.get(&id)
+                        || self.first_totals.get(&id).is_some_and(|r| r.reached_save)
+                });
+        }
+        self.can_read_new_line()
     }
 
     /// The one retyped input on an otherwise unchanged prepared line.

@@ -2867,6 +2867,11 @@ the second OnObjectSave ran and allowed the move. In that trigger and
 in the next column the amount and Last gave 7, and its List gave
 33/7. Quantity stayed 1 and its List stayed 1/1.
 
+[O] The [portal amount](https://github.com/OpenMaker-Dev/openmaker/issues/1665)
+still showed $3.00 while the price editor held 7. In the Tab trial
+the amount showed $7.00 in the next column, before the user ran
+another script. The saved line still showed $33.00.
+
 The first numeric reads determined the totals through the second
 field exit. Each cell gives Sum, Count, Average, Min and Max.
 

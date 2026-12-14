@@ -3164,12 +3164,16 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
                 .any(|n| n.is_focused() && n.accesskit_node().value().as_deref() == Some("3"))
     });
     type_value(&mut app, "7");
+    // The input already says 7. The calculated label changes on Tab.
+    assert!(app.query_by_label("3").is_some());
     app.key_press(egui::Key::Tab);
     common::wait_for_label(&mut app, "0|3|29|20/6/7|7|7|20/24/7|47|3");
     common::click(&mut app, "OK");
     common::wait_until(&mut app, "the retried save", |app| {
         !app.state().script_running()
     });
+    assert!(app.query_by_label("7").is_some());
+    assert!(app.query_by_label("3").is_none());
     common::revert_record(&mut app);
 
     // A background click prepares the line before OnObjectSave.
