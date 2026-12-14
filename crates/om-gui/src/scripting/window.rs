@@ -27,6 +27,9 @@ pub(crate) struct FirstTotals {
     /// Set Field replaced the typed value. It now contributes even
     /// before the editor runs OnObjectSave.
     pub assigned: bool,
+    /// A new line exposes this entry to calculations even after a
+    /// refused OnObjectSave. Editing the input clears this marker.
+    pub reached_save: bool,
     count: Option<Arc<str>>,
     sum: Option<Arc<str>>,
     min: Option<Arc<str>>,

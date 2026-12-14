@@ -2421,6 +2421,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     enter.flags |= flag::SELECT_ALL;
     let mut enter_units = enter.clone();
     enter_units.set_field_spec(0, units.field_spec());
+    let new_price = vec![last.clone(), enter.clone()];
     let retype = vec![
         second.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "6"),
@@ -2433,10 +2434,25 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         enter_units.clone(),
     ];
     let body = |value| fixture::set_field_in(NOTES_OCCURRENCE, fixture::BODY, value);
+    let start_line = vec![last.clone(), enter_units.clone()];
     let units_after_text = vec![second.clone(), body(r#""description""#), enter_units];
     let mut enter_body = ScriptStep::new(17);
     enter_body.set_field_spec(0, body("0").field_spec());
     enter_body.flags |= flag::SELECT_ALL;
+    let new_amount = reading(
+        r#""new " & Notes::Extended & "|" & Last ( Notes::Extended ) & "|"
+           & Substitute ( List ( Notes::Extended ) ; Char ( 13 ) ; "/" ) & "|"
+           & Count ( Notes::Extended ) & "|" & Sum ( Notes::Extended )"#,
+    );
+    let read_line = vec![
+        enter_body.clone(),
+        new_amount.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "5"),
+        new_amount.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "2"),
+        new_amount,
+        revert.clone(),
+    ];
     let retype_body = vec![
         second.clone(),
         body(r#""original""#),
@@ -2547,6 +2563,9 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             "Read open state",
             vec![show(r#""state " & Get ( RecordOpenState )"#)],
         ),
+        fixture::script(11, "Enter new units", start_line),
+        fixture::script(12, "Read new amount", read_line),
+        fixture::script(13, "Enter new price", new_price),
     ]);
     fixture::add_field(
         &mut root,
@@ -2862,6 +2881,50 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         common::revert_record(&mut app);
         common::wait_for_label(&mut app, "24");
     }
+
+    // No amount on the new line. Leaving Units makes the product zero,
+    // visible to direct reads, Last and List, but excluded from the totals.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Enter new units");
+    common::wait_until(&mut app, "the new units editor", |app| {
+        !app.state().script_running()
+            && app
+                .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+                .any(|n| n.is_focused())
+    });
+    type_value(&mut app, "3");
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Read new amount");
+    for expected in [
+        "new 0|0|20/24/0|2|44",
+        "new 15|15|20/24/15|2|44",
+        "new 10|10|20/24/10|2|44",
+    ] {
+        common::wait_for_label(&mut app, expected);
+        common::click(&mut app, "OK");
+    }
+    common::wait_until(&mut app, "the reverted line", |app| {
+        !app.state().script_running() && !common::unsaved(app)
+    });
+
+    // OnObjectSave already sees the price times the default quantity.
+    // Sum and Min still read the two committed lines.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Enter new price");
+    common::wait_until(&mut app, "the new price editor", |app| {
+        !app.state().script_running()
+            && app
+                .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+                .any(|n| n.is_focused())
+    });
+    type_value(&mut app, "8");
+    app.key_press(egui::Key::Tab);
+    common::wait_for_label(&mut app, "0|2|26|20/6/8|8|8|20/24/8|44|20");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the field save", |app| {
+        !app.state().script_running()
+    });
+    common::revert_record(&mut app);
 
     // Returning to the stored text must replace the uncommitted assignment.
     common::open_menu(&mut app, "Scripts");
