@@ -1470,11 +1470,18 @@ impl WorkerHost<'_> {
                     draft.cells = cells;
                     draft.prepared = Some(prepared);
                 } else {
-                    // Set Field makes the replacement visible immediately.
-                    // Keep the typed marker for validation and OnObjectSave.
+                    // Set Field supersedes a saved input even on a later
+                    // line or one with a numeric default. Keep the typed
+                    // marker for validation and OnObjectSave.
+                    let saved_number = draft.begun.is_some()
+                        && draft.saved.contains_key(&cell)
+                        && self
+                            .schema()
+                            .and_then(|s| s.field(occurrence, cell))
+                            .is_some_and(|f| f.value_type == om_data::calc::ValueType::Number);
                     let replacing = direct_set_field
                         && draft.typed.contains(&cell)
-                        && self.first_total_index(occurrence, cell) == Some(i);
+                        && (saved_number || self.first_total_index(occurrence, cell) == Some(i));
                     let draft = &mut self.s.file.window.state.uncommitted.related[i];
                     if replacing {
                         draft.first_totals.entry(cell).or_default().assigned = true;
@@ -2371,7 +2378,12 @@ impl WorkerHost<'_> {
             saved_input |= draft.typed.contains(&input.id) && draft.saved.contains_key(&input.id);
             // Hide only the entry in progress. Other inputs may already
             // have been saved on field exit or assigned by Set Field.
-            if !saving_row && draft.typed.contains(&input.id) {
+            let assigned = draft.record.is_none()
+                && draft
+                    .first_totals
+                    .get(&input.id)
+                    .is_some_and(|r| r.assigned);
+            if !saving_row && !assigned && draft.typed.contains(&input.id) {
                 if let Some(saved) = draft
                     .saved
                     .get(&input.id)

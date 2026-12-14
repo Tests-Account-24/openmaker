@@ -2447,6 +2447,8 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         enter_body.clone(),
         new_amount.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "5"),
+        new_amount.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "2"),
         new_amount,
         revert.clone(),
     ];
@@ -2888,7 +2890,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     type_value(&mut app, "3");
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Read new amount");
-    for expected in ["new 0|0|20/24/0|2|44", "new 15|15|20/24/15|2|44"] {
+    for expected in [
+        "new 0|0|20/24/0|2|44",
+        "new 15|15|20/24/15|2|44",
+        "new 10|10|20/24/10|2|44",
+    ] {
         common::wait_for_label(&mut app, expected);
         common::click(&mut app, "OK");
     }

@@ -1563,12 +1563,19 @@ transactions and mobile are inferred.
 
 On a [new line begun by typing](https://github.com/OpenMaker-Dev/openmaker/issues/1606),
 the stored Number calculation stays empty during the first entry.
-After field save, direct reads, Last and List see the result. For
-example, quantity 3 with an empty price gives 0. Setting the price
-to 41.25 then gives 123.75. With an existing saved line, Count and
-Sum still omit the new line until commit. The same relationship,
-access and formula limits as for saved lines apply. Other formulas
-and edit sequences are inferred. Commit can still return error 3
+Once a typed input to the formula passes field save, direct reads,
+Last and List see the result. Quantity 3 with an empty price gives 0.
+Setting the price to 41.25 then gives 123.75. If Set Field replaces
+the saved quantity, the calculation uses the assignment (inferred).
+With an existing saved line, Count and Sum still omit the new line
+until commit. The same relationship, access and formula limits as for
+saved lines apply.
+
+This preview is for script reads. It does not redraw the portal.
+On a new line without a commit preview, [OnObjectSave](https://github.com/OpenMaker-Dev/openmaker/issues/1617)
+can still see an empty or earlier amount while the input is being
+saved. This timing, totals without any saved lines, other formulas
+and other edit sequences are unverified. Commit can still return error 3
 when the line table has a [nonempty global with a calculated default](https://github.com/OpenMaker-Dev/openmaker/issues/1613).
 
 ## Portal focus between desktop scripts

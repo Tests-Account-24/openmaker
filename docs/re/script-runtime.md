@@ -2663,8 +2663,10 @@ alone during entry, typing back to the stored or assigned value,
 leaving by click or during a pause without a save trigger, the
 open state after Set Field replaces the last typed change, keyboard
 entry before the assignment, other formulas and types, edits to
-several lines, Last on a new row begun by Set Field or Insert Calculated
-Result, changing windows, layouts, modes or records between the read
+several lines, OnObjectSave on a new line, replacing a typed input
+on that line with Set Field, totals with no saved lines, Last on a
+new row begun by Set Field or Insert Calculated Result, changing
+windows, layouts, modes or records between the read
 and the edit, reading a total after editing a different relationship,
 other edit sequences, a refused field save, hosted files and mobile.
 
