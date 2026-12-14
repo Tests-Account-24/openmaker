@@ -80,7 +80,7 @@ pub(crate) struct RelatedDraft {
     pub inserted_original: Option<(u64, String)>,
     /// A saved line's Set Field values underneath keyboard edits. The
     /// editor compares against these, while the commit takes `cells`.
-    pub assigned_numbers: Cells,
+    pub assigned_inputs: Cells,
     /// Stored Number results for display in the portal. These never
     /// enter the cells a commit writes or a script uses for a total.
     pub line_display: BTreeMap<u64, String>,
@@ -169,6 +169,10 @@ impl DraftKey {
 }
 
 impl RelatedDraft {
+    pub fn can_preview_line(&self) -> bool {
+        self.record.is_some() && !self.deleted && !self.assigned_inputs.is_empty()
+    }
+
     /// The record's cells as its commit would begin them: its own over
     /// what the preview of its rules entered (#1047).
     pub fn previewed_cells(&self) -> Cells {
@@ -761,7 +765,7 @@ impl Window {
         for draft in related.iter_mut().filter(|d| own(d)) {
             draft.cells.remove(&cell);
             draft.typed.remove(&cell);
-            draft.assigned_numbers.remove(&cell);
+            draft.assigned_inputs.remove(&cell);
             draft.saved.remove(&cell);
         }
         related.retain(|d| !own(d) || !d.cells.is_empty());

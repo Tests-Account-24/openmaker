@@ -160,6 +160,9 @@ pub(crate) enum Request {
     },
     /// The file's calculation schema.
     CalcSchema,
+    /// Refresh the previously displayed calculations after a field exit
+    /// that ran no save script.
+    PreviewLine(Box<crate::scripting::RelatedDraft>),
     /// Data calculations found missing, stopped when `cancel` is (#987).
     CalcData {
         needs: Vec<CalcNeed>,
@@ -427,6 +430,8 @@ pub(crate) struct Listed {
 /// The outcome of one [`Request`].
 #[derive(Debug)]
 pub(crate) enum Reply {
+    /// Only the display values are taken back, never the edits themselves.
+    LinePreview(Option<Box<crate::scripting::RelatedDraft>>),
     RecordEditPrepared(
         u64,
         om_data::RecordEditRequest,
@@ -676,7 +681,7 @@ impl Reply {
             | Reply::SavedPosition { .. } => None,
             Reply::SaveSettled { result, .. } => result.as_ref().err(),
             // A listing's failure is not the open file's.
-            Reply::Files(_) | Reply::Script(_) | Reply::Closed => None,
+            Reply::Files(_) | Reply::Script(_) | Reply::LinePreview(_) | Reply::Closed => None,
         }
     }
 }
@@ -1500,6 +1505,9 @@ fn answer(
                 generation: built.generation,
             }
         }
+        // A running script publishes its own previews. Only an idle
+        // or paused session takes a field exit from the window.
+        Request::PreviewLine(_) => Reply::LinePreview(None),
         // The script session handles these itself.
         Request::Script(_) | Request::Answer { .. } => Reply::Closed,
         Request::SettleSave(settle) => {

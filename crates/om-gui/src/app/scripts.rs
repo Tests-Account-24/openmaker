@@ -722,7 +722,7 @@ impl OpenMakerApp {
                         == (table, RelatedRow::Record(record), *cell)
                 });
                 if !kept {
-                    if let Some(assigned) = draft.assigned_numbers.get(cell) {
+                    if let Some(assigned) = draft.assigned_inputs.get(cell) {
                         cells.insert(*cell, assigned.clone());
                         draft.saved.remove(cell);
                     } else {
@@ -768,7 +768,7 @@ impl OpenMakerApp {
                         first_totals: Default::default(),
                         inserted_original: None,
                         line_display: Default::default(),
-                        assigned_numbers: Default::default(),
+                        assigned_inputs: Default::default(),
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
                         matched_cells: Default::default(),
@@ -822,7 +822,7 @@ impl OpenMakerApp {
                     first_totals: Default::default(),
                     inserted_original: None,
                     line_display: Default::default(),
-                    assigned_numbers: Default::default(),
+                    assigned_inputs: Default::default(),
                     key: crate::scripting::DraftKey::fresh(),
                     reserved: None,
                     matched_cells: Default::default(),
@@ -942,7 +942,7 @@ impl OpenMakerApp {
             first_totals: Default::default(),
             inserted_original: None,
             line_display: Default::default(),
-            assigned_numbers: Default::default(),
+            assigned_inputs: Default::default(),
             key: crate::scripting::DraftKey::fresh(),
             reserved: None,
             matched_cells: Default::default(),
@@ -1786,7 +1786,7 @@ impl OpenMakerApp {
         // background): its OnObjectSave script reads the records begun in
         // portals' creation rows with what their rules enter (#1047), as
         // FileMaker Pro 26.0.3's did. A Tab or a click into another field
-        // previews nothing [I: unmeasured].
+        // does not prepare a creation row [I: unmeasured].
         let commits = after.as_ref().is_some_and(ButtonAfterExit::commits);
         for (i, event) in stages.iter().enumerate().skip(from) {
             let held = Some(Held::Exit(
@@ -1813,6 +1813,23 @@ impl OpenMakerApp {
             }
             if let (TriggerEvent::ObjectSave, Some(related)) = (event, related) {
                 self.mark_related_saved(&related);
+            }
+            // No save script will publish a window update. Tab still
+            // refreshes the amount before commit (script-runtime 13.24).
+            // Typing back to the assignment can undo an earlier field save
+            // without counting as another modification.
+            let refresh = *event == TriggerEvent::ObjectSave
+                || (!modified && *event == TriggerEvent::ObjectExit);
+            if refresh && !commits {
+                if let Some(draft) = related.and_then(|r| {
+                    self.related_draft(&r).filter(|d| {
+                        d.can_preview_line()
+                            && (modified || d.assigned_inputs.contains_key(&r.field.field))
+                    })
+                }) {
+                    let request = Request::PreviewLine(Box::new(draft.clone()));
+                    self.request(ctx, request);
+                }
             }
         }
         false
