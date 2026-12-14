@@ -1957,8 +1957,14 @@ that the paused script reads on Continue. This includes rows scrolled
 out of view. While the read is pending the previous number can still
 be reported. If a record moves while the Delete Record prompt is open,
 confirming still targets that record only if it remains selected.
-A [protected field click](https://github.com/OpenMaker-Dev/openmaker/issues/1751)
-alone can still leave a stale number.
+
+A click on a [protected field](https://github.com/OpenMaker-Dev/openmaker/issues/1751)
+also follows a saved record to its new number after Refresh Window.
+If row 2 moves to row 1, Continue reports row 1 and Go to Portal Row
+[Next] reaches the new row 2. The click still leaves Delete Record
+targeting the parent. This numbering is inferred. It requires a fresh
+read showing the record. A draft, a blank creation row or a record
+that disappears can still have its old number.
 
 OpenMaker clears the selection when the record is pending deletion,
 before the initial row or beyond the slots of a portal that cannot

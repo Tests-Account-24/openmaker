@@ -211,6 +211,8 @@ pub(crate) struct DocumentState {
     /// This frame's highlight for a click that entered no editor. Unlike
     /// selected_row, it has no bearing on Delete Record.
     clicked_row: Option<(u64, i64, u64, RelatedRow)>,
+    /// Position of the saved record behind that highlight on a fresh read.
+    clicked_row_number: Option<usize>,
     /// The related records the current record deletes with its next commit
     /// (Delete Record on a portal row, Delete Portal Row), by base table and
     /// record: portals leave them out.
@@ -1222,6 +1224,7 @@ impl DocumentState {
         open: &crate::scripting::Uncommitted,
     ) {
         use crate::scripting::PortalIdentity;
+        self.clicked_row_number = None;
         self.clicked_row = portal.and_then(|(layout, parent, row)| {
             if !row.protected_click() {
                 return None;
@@ -1244,6 +1247,29 @@ impl DocumentState {
             };
             Some((u64::from(layout), parent, row.object, related))
         });
+    }
+
+    /// A relative Go to Portal Row uses the number even for a click
+    /// bound to a record. Only renumber the click we actually painted.
+    pub fn renumber_clicked_row(
+        &self,
+        portal: &mut Option<(u32, i64, crate::scripting::PortalRow)>,
+    ) {
+        let (Some(number), Some((layout, parent, row))) = (self.clicked_row_number, portal) else {
+            return;
+        };
+        let Some(crate::scripting::PortalIdentity::Record(id)) = row.identity else {
+            return;
+        };
+        let clicked = (
+            u64::from(*layout),
+            *parent,
+            row.object,
+            RelatedRow::Record(id),
+        );
+        if row.protected_click() && self.clicked_row == Some(clicked) {
+            row.row = number as u64;
+        }
     }
 
     /// The portal paints its background before its fields. Look up the
@@ -5434,6 +5460,15 @@ fn paint_object_repetition(
                     (row.layout, Some(row.parent), row.portal) == (layout.id, parent_id, object.id)
                 });
                 let selected = selection.map(|row| row.record);
+                let clicked = state.clicked_row.and_then(|(l, p, portal, row)| {
+                    (selected.is_none()
+                        && (l, Some(p), portal) == (layout.id, parent_id, object.id))
+                        .then_some(row)
+                });
+                let tracked = match clicked {
+                    Some(RelatedRow::Record(record)) => Some(record),
+                    _ => selected,
+                };
                 let deleted: Vec<u64> = state
                     .deleted_related
                     .iter()
@@ -5451,11 +5486,7 @@ fn paint_object_repetition(
                 let focused = draft_context.and_then(|((_, occurrence), parent)| {
                     let row = state
                         .focused_portal_row(ui, layout.id, parent, object.id)
-                        .or_else(|| {
-                            let (l, p, portal, row) = state.clicked_row?;
-                            (selected.is_none() && (l, p, portal) == (layout.id, parent, object.id))
-                                .then_some(row)
-                        })?;
+                        .or(clicked)?;
                     match row {
                         RelatedRow::Record(record) => Some(portals::ActiveRow::Record(record)),
                         RelatedRow::New { occurrence: of, id } if of == occurrence => new_rows
@@ -5475,7 +5506,7 @@ fn paint_object_repetition(
                     object,
                     rect,
                     (parent, new_rows.len()),
-                    (active, selected, &deleted),
+                    (active, tracked, &deleted),
                     calc,
                     (records, pending),
                     |ui, row| {
@@ -5532,6 +5563,9 @@ fn paint_object_repetition(
                 if shown.pending {
                     state.visibility_undecided();
                 }
+                if matches!(clicked, Some(RelatedRow::Record(_))) {
+                    state.clicked_row_number = shown.tracked_number;
+                }
                 // Keep the number a paused script reads with the record
                 // that Delete Record targets. Painting a field can have
                 // cleared the selection already.
@@ -5540,7 +5574,7 @@ fn paint_object_repetition(
                     .as_mut()
                     .filter(|row| !pending && selection.as_ref() == Some(*row))
                 {
-                    if let Some(number) = shown.selection_number {
+                    if let Some(number) = shown.tracked_number {
                         row.number = number;
                     } else {
                         state.selected_record_gone = true;
