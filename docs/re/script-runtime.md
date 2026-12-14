@@ -642,6 +642,20 @@ transaction-skipped steps leave it; a new top-level script starts with 0
 - Server, WebDirect and Data API runtimes never show dialogs and behave as
   if capture were on ((doc) `set-error-capture.html`, `running-scripts-on-server.html`).
 
+#### Show/Hide Menubar on macOS
+
+[O] FileMaker Pro 26.1.1 on macOS, Browse, a disposable local copy.
+From the Scripts menu, a script set error capture Off and ran
+[Show/Hide Menubar](https://github.com/OpenMaker-Dev/openmaker/issues/1715)
+(166) with Show, Hide and Toggle in that order. After each step,
+`Get ( LastError )` was 3 and both `Get ( MenubarState )` and
+`Get ( StatusAreaState )` stayed 1. No alert needed an answer.
+Show/Hide Toolbars [Hide] then returned 0 and the status area state
+became 0. A separate run through AppleScript with error capture On
+also gave 3 for Show and 0 for the next toolbar step.
+
+[U] A single button step, other modes, hosted files and other platforms.
+
 #### Refresh Object on the desktop
 
 [O] FileMaker Pro 26.1.1 on macOS, four batches of four scripts on
@@ -4808,8 +4822,9 @@ Errors and dialogs (4.4, U1)
 - Error alerts: the message is `script: step line (step name): error
   text`; a confirm code (4.4's list) has Cancel (only while Allow User
   Abort is On) and Continue, others OK, which continues. Esc cancels when
-  Cancel is offered. Go to Record past the last record (101) and
-  Refresh Object with no matching object (116) are silent.
+  Cancel is offered. Go to Record past the last record (101),
+  Refresh Object with no matching object (116) and Show/Hide Menubar
+  in a Mac script (3) are silent.
   FileMaker Pro's alert for a step the user cancelled (error 1) is "<step
   name> has been canceled.  Do you wish to continue with this script?"
   with Cancel and Continue (obs, below); its other alert texts are not

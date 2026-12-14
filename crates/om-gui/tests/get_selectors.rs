@@ -718,6 +718,36 @@ fn the_window_answers_from_the_desktop_area_and_its_toolbar() {
     );
 }
 
+/// Pro on macOS reports 3 for each menu choice without asking the
+/// user to continue, even with error capture off (script-runtime.md 4.4).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn unavailable_menubar_choices_leave_the_error_and_continue_to_the_toolbar() {
+    let read = || {
+        probe(&[
+            "Get ( LastError )",
+            "Get ( MenubarState )",
+            "Get ( StatusAreaState )",
+        ])
+    };
+    let mut steps = vec![set_variable("$$r", "\"\""), step(86), read()];
+    for choice in [1, 2, 3] {
+        steps.extend([with_value(step(166), choice), read()]);
+    }
+    steps.extend([with_value(step(29), 2), read()]);
+    let (mut app, state) = open(vec![script(250, "Menu choices", with_report(steps))]);
+    assert_eq!(
+        answers(&mut app, &state, "Menu choices"),
+        [
+            ["0", "1", "1"],
+            ["3", "1", "1"],
+            ["3", "1", "1"],
+            ["3", "1", "1"],
+            ["0", "1", "0"],
+        ]
+    );
+}
+
 #[test]
 fn toolbar_lock_controls_the_menu_shortcut_and_status_area_state() {
     use egui_kittest::kittest::{NodeT as _, Queryable};

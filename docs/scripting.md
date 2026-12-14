@@ -1104,6 +1104,16 @@ Open items:
   notes). The memory budget makes a huge unfiltered product fail with
   error 2 where FileMaker would finish it.
 
+## Show/Hide Menubar on the desktop
+
+On macOS a script that runs [Show/Hide Menubar](https://github.com/OpenMaker-Dev/openmaker/issues/1715)
+(166) continues without an alert. Show, Hide and Toggle leave the menu
+bar unchanged and return 3 in `Get ( LastError )`, even with error capture
+off. Linux follows the Mac behavior. Only a local script in Browse was
+[compared with FileMaker Pro](re/script-runtime.md#44-error-capture-and-dialogs).
+The silent error rule does not apply to a button's standalone step or to
+Windows, where the step can change the menu bar.
+
 ## Install Menu Set on the desktop
 
 Install Menu Set (142) can select standard menus. They are already
