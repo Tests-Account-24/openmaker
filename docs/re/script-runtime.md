@@ -2163,6 +2163,9 @@ creating Attachments; its option word is 257.
   repetition 1), Previous 101 (nothing active). With Select On the row is
   active without a field (`ActiveLayoutObjectName` the portal, repetition
   0).
+  [U] Set Field after a second client removes the record at a script's
+  [active portal position](https://github.com/OpenMaker-Dev/openmaker/issues/1749)
+  during a pause and the script returns to the portal by name.
 - Rows: the related records, then one empty **creation row** when the
   relationship allows creating records and the portal scrolls (option bit
   `0x1`); a portal that does not scroll reaches only its visible rows.

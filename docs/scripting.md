@@ -298,6 +298,12 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
 - Go to Portal Row, Go to Object, Delete Portal Row, Set Field into the
   active row (or a new related record), and `Get` of the active row; a
   parent's related edits commit and revert with it.
+  If the active row number is positive but the portal [no longer has
+  that row](https://github.com/OpenMaker-Dev/openmaker/issues/1749),
+  Set Field on the portal occurrence returns 101. This prevents an
+  unintended edit of the first related record. A creation row at that
+  position is still a valid target. This is OpenMaker's safety choice,
+  unmeasured in FileMaker Pro.
 - If OnObjectExit [refuses a move into a portal](https://github.com/OpenMaker-Dev/openmaker/issues/1710),
   Go to Field returns 20. The original field keeps its caret or
   selection even when the destination requests Select/perform.

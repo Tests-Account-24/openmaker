@@ -3064,6 +3064,9 @@ impl WorkerHost<'_> {
                         Some(Row::Record(id)) => return Ok(Target::Record(id)),
                         Some(Row::New(key)) => return self.draft_target(key),
                         Some(Row::Creation) => return Ok(Target::Create),
+                        // A numbered row can disappear during a pause.
+                        // Only row zero may fall through to the first match.
+                        None if active.row > 0 => return Err(ErrorCode::RECORD_MISSING.into()),
                         None => {}
                     }
                 }
