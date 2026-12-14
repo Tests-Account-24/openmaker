@@ -173,7 +173,7 @@ impl WorkerHost<'_> {
             occurrence: portal.occurrence,
             row: (portal.first as u64).saturating_add(index as u64 + 1),
             identity: Some(rows[index]),
-            clicked: false,
+            binding: crate::scripting::PortalBinding::Position,
             field: Some(field),
             repetition: 1,
         }))

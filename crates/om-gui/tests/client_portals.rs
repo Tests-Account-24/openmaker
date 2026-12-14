@@ -3188,6 +3188,16 @@ fn deleting_a_scripts_new_record_leaves_the_next_records_portal_edit_to_save() {
 fn typing_into_the_creation_row_creates_a_related_record() {
     const NUMBER: u64 = 3;
     let hosted = host_with("browse-create", |root| {
+        add_script(
+            root,
+            &fixture::script(
+                68,
+                "Clicked row",
+                vec![show(
+                    r#""row " & Get ( ActivePortalRowNumber ) & "|" & Get ( ActiveFieldName ) & "|" & Notes::Body"#,
+                )],
+            ),
+        );
         // Extra is writable in the table but View Only here in Browse.
         let mut extra = field_object(
             PORTAL_EXTRA,
@@ -3208,8 +3218,13 @@ fn typing_into_the_creation_row_creates_a_related_record() {
             &[&[4], &[5], &uint_segment(PORTALS), &[7]],
             OwnedNode::leaf(
                 Vec::new(),
-                portal_store_with(PORTAL_FLAGS, 0, extra, setting),
+                portal_store_with(PORTAL_FLAGS | 0x4, 0, extra, setting),
             ),
+        );
+        add_object_triggers(
+            root,
+            PORTAL_BODY,
+            &[(TriggerEvent::ObjectSave, SAVE_REFUSED_ONCE)],
         );
         fixture::add_field(root, NOTES, NUMBER, "Number", 1, 2, 0, 0x8, 0);
         let mut names = fixture::names();
@@ -3240,9 +3255,20 @@ fn typing_into_the_creation_row_creates_a_related_record() {
             .query_all(By::new().label("Notes::Extra"))
             .all(|node| !node.is_focused()));
     };
-    for row in [0, 2] {
+    // Selecting a row background can target its record for deletion.
+    // A later protected click must not leave that target in place.
+    app.get_by_label("Portal Row 1").click_accesskit();
+    app.run_steps(2);
+    common::click(&mut app, "Delete Record");
+    common::wait_for_label(&mut app, "Delete this related record?");
+    common::click(&mut app, "Cancel");
+    for (row, reading) in [(1, "row 2||second"), (2, "row 3||")] {
         try_extra(&mut app, row);
         assert!(!common::editing(&app));
+        common::click(&mut app, "Delete Record");
+        common::wait_for_label(&mut app, "Permanently delete this ENTIRE record?");
+        common::click(&mut app, "Cancel");
+        expect(&mut app, "Clicked row", reading);
     }
     app.query_all(body()).nth(2).unwrap().click();
     app.run_steps(2);
@@ -3258,6 +3284,29 @@ fn typing_into_the_creation_row_creates_a_related_record() {
         .filter_map(|n| n.accesskit_node().value())
         .collect();
     assert!(typed.iter().any(|v| v == "third"), "{typed:?}");
+    // The first click tries to leave the new line for a different row.
+    // A refused save keeps the editor. The second click is allowed.
+    app.query_all(By::new().label("Notes::Extra"))
+        .next()
+        .unwrap()
+        .click();
+    common::wait_until(&mut app, "refused exit from the new line", |app| {
+        !app.state().script_running()
+            && app.state().is_settled()
+            && app.query_all(body()).nth(2).is_some_and(|f| f.is_focused())
+    });
+    app.query_all(By::new().label("Notes::Extra"))
+        .nth(2)
+        .unwrap()
+        .click();
+    common::wait_until(&mut app, "allowed exit from the new line", |app| {
+        !app.state().script_running()
+            && app.state().is_settled()
+            && app.query_all(body()).all(|f| !f.is_focused())
+    });
+    app.run_steps(3);
+    assert!(common::unsaved(&app));
+    expect(&mut app, "Clicked row", "row 3||third");
     // The third row now has an unsaved record. Extra is still View Only.
     try_extra(&mut app, 2);
     common::save_record(&mut app);
@@ -5128,6 +5177,45 @@ fn a_portal_row_button_runs_in_its_row_after_the_users_save() {
         assert_eq!(after[0].1, ["Write tests", "ok"], "{tag}");
         assert_eq!(after[1..], tasks[1..], "{tag}");
     }
+}
+
+/// Continue sends the window's row back to the worker. An earlier row
+/// selection for Delete Record must not reset the button's write target.
+#[test]
+fn a_paused_row_button_keeps_its_record_after_another_row_was_selected() {
+    let hosted = host_with("paused-row-button", |root| {
+        add_script(
+            root,
+            &fixture::script(
+                ROW_BUTTON_SCRIPT,
+                "Paused row button",
+                vec![
+                    ScriptStep::new(62),
+                    note("$row", "Get ( ActivePortalRowNumber )"),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                    without_dialog(75),
+                    show(r#""wrote " & $row & "|" & Get ( LastError )"#),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    common::wait_for_label(&mut app, "Portal Row 1");
+    app.get_by_label("Portal Row 1").click_accesskit();
+    app.run_steps(2);
+    click_row_button(&mut app, 2);
+    common::wait_until(&mut app, "paused row button", |app| {
+        app.state().script_paused()
+    });
+    common::click(&mut app, "Continue");
+    common::wait_until(&mut app, "button commit", |app| {
+        app.query(By::new().label_contains("wrote ")).is_some()
+    });
+    let rows = stored(&hosted, NOTES, &[(BODY, 1)]);
+    assert_eq!(rows[1].1, ["first"]);
+    assert_eq!(rows[2].1, ["second!"]);
+    expect_shown(&mut app, "wrote 2|0");
 }
 
 /// A row button's click that the focused field's OnObjectExit holds goes

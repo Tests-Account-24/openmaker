@@ -3276,7 +3276,7 @@ fn targeted_portal_refresh_remaps_record_identity_and_drops_disappeared_rows() {
                 occurrence: 5,
                 row: 1,
                 identity: Some(PortalIdentity::Record(1)),
-                clicked: false,
+                binding: crate::scripting::PortalBinding::Position,
                 field: None,
                 repetition: 1,
             }),
