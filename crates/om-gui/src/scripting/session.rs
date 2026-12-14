@@ -1485,7 +1485,8 @@ impl ScriptSession {
         seconds: Option<f64>,
         message: Option<String>,
     ) -> Option<String> {
-        let deadline = seconds
+        let mut elapsed = None;
+        let mut deadline = seconds
             .filter(|s| s.is_finite() && *s >= 0.0)
             .map(|s| Instant::now() + Duration::from_secs_f64(s));
         {
@@ -1523,6 +1524,21 @@ impl ScriptSession {
                         io.route(&mut self.s, window.id);
                         self.s.adopt_current(*window);
                         io.provider.use_window(self.s.file.window.id());
+                        self.resume(io);
+                        return None;
+                    }
+                    Request::Answer {
+                        prompt,
+                        answer: Answer::PauseWindow(window),
+                    } if elapsed == Some(prompt) => {
+                        // A click on Continue can change the active window.
+                        // A timeout must never redirect the next write.
+                        let Some(window) = window.filter(|w| w.id == self.s.file.window.id())
+                        else {
+                            self.runtime.clear();
+                            return Some("The paused script's window closed.".into());
+                        };
+                        self.s.adopt_current(*window);
                         self.resume(io);
                         return None;
                     }
@@ -1623,8 +1639,14 @@ impl ScriptSession {
                 Ok(None) => {}
                 Err(RecvTimeoutError::Timeout) => {
                     if deadline.is_some_and(|d| Instant::now() >= d) {
-                        self.resume(io);
-                        return None;
+                        // The user can begin a row during the pause, so
+                        // even an empty worker draft can be out of date.
+                        // Request once, then keep serving window jobs.
+                        deadline = None;
+                        self.s.next_prompt += 1;
+                        let id = self.s.next_prompt;
+                        elapsed = Some(id);
+                        WorkerHost::new(io, &mut self.s).send(ScriptEvent::PauseElapsed { id });
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {

@@ -1493,6 +1493,14 @@ availability. Next can still save the record the script left open.
 These limits apply to user commands. A script started during the pause
 can run its own steps.
 
+When a timed pause expires, the script takes the current edits from
+the window it paused in before running its next step. Commit Records
+then saves [typing in a new portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1558)
+whether Set Field started the row or the user did. Continue can instead
+resume in the window where the user clicks it. A timer whose window
+has closed stops the script. These choices are inferred. The comparison
+with FileMaker covered the menu commands, not edits during a timer.
+
 The comparison covered a local file with full menus on macOS.
 Applying the same limits to other shortcuts beyond Command-N and
 Command-D, selected portal rows, other windows and files, hosted files
