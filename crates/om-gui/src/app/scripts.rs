@@ -2780,9 +2780,15 @@ impl OpenMakerApp {
                         let Some(original) = draft.inserted_original.as_ref() else {
                             continue;
                         };
-                        // A timed pause can send the same draft again
-                        // without taking the user's more recent typing.
-                        if previous.uncommitted.draft_index(draft.key).is_some() {
+                        // A dialog can publish the draft before the insert.
+                        // Only skip an insert already shown, so a repeated
+                        // update cannot overwrite typing during a pause.
+                        if previous
+                            .uncommitted
+                            .related
+                            .iter()
+                            .any(|old| old.key == draft.key && old.inserted_original.is_some())
+                        {
                             continue;
                         }
                         (RelatedRow::Record(record), Some(original))

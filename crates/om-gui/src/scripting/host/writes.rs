@@ -24,7 +24,7 @@ use om_data::calc::Value;
 use om_data::host::FieldClass;
 use om_data::runtime::{ErrorCode, FieldRef, HostError, HostResult, Mode};
 
-use super::portals::Target;
+use super::portals::{InsertEditor, Target};
 use super::{data_error, WorkerHost, FIELD_LOCKED};
 
 /// "Repetition number is invalid" (Set Field past the field's
@@ -100,15 +100,19 @@ impl WorkerHost<'_> {
     }
 
     /// A field entered by Insert Calculated Result is saved on exit.
-    /// Both creation and the first edit of a saved row append one draft.
+    /// Reuse a saved row's draft when a prior assignment already made one.
     /// Only the entered cell takes part in OnObjectSave as typed input.
     pub(super) fn insert_portal_value(
         &mut self,
         field: FieldRef,
-        object: u64,
-        target: Target,
+        editor: InsertEditor,
         value: &Value,
     ) -> HostResult {
+        let InsertEditor {
+            object,
+            target,
+            index,
+        } = editor;
         let state = &self.s.file.window.state;
         let layout = state.layout.ok_or(HostError::Unsupported)?;
         let mut row = state.portal.ok_or(HostError::Unsupported)?;
@@ -117,7 +121,6 @@ impl WorkerHost<'_> {
         if self.text(value).is_empty() {
             return Err(HostError::Unsupported);
         }
-        let index = state.uncommitted.related.len();
         let capabilities = self.p().record_capabilities(layout).map_err(data_error)?;
         if !capabilities.can_edit_related(field.occurrence, field.field) {
             return Err(ErrorCode(FIELD_LOCKED).into());

@@ -2427,7 +2427,9 @@ changed keys, sorted relationships, transactions, hosted and mobile use.
 #### A stored calculation on a saved portal row
 
 [O] FileMaker Pro 26.1.1 on macOS, one saved line of quantity 1 at
-unit price 33. Its [stored Number calculation](https://github.com/OpenMaker-Dev/openmaker/issues/1577)
+unit price 33. Quantity had a nonreplacing default
+`If ( IsEmpty ( Quantity ) ; 1 )` (options `0x80000008`, no validation).
+Its [stored Number calculation](https://github.com/OpenMaker-Dev/openmaker/issues/1577)
 multiplied quantity by price. On separate local copies, Insert Calculated
 Result with Select on changed quantity to 2 or price to 41.25. A direct
 read of the input gave the new value immediately. For the calculated
@@ -2461,7 +2463,8 @@ parents held 66 and 41.25. In a separate trial Set Field changed
 the price to 41.25. The calculation and all four totals gave 41.25
 immediately. Moving to another column did not run OnObjectSave.
 
-[O] On another copy Set Field changed quantity to 2. The direct
+[O] In a [two-input trial](https://github.com/OpenMaker-Dev/openmaker/issues/1581)
+on another copy, Set Field changed quantity to 2. The direct
 calculated amount was 66. Without committing, Insert Calculated
 Result with Select on changed price to 41.25 on the same line,
 with LastError 0. During entry the price read 41.25 and the
@@ -2469,6 +2472,11 @@ calculation still read 66. In OnObjectSave and the next column,
 the direct calculation, List, Last and GetNthRecord at 1 gave 82.5.
 Sum, Average, Min and Max first read during entry kept 66 until
 commit. They then gave 82.5, also stored in the closed file.
+Repeating the steps on a fresh copy with Revert Record instead of
+Commit Records gave the same readings through the next column.
+After Revert the price and all four totals were 33, the active row
+and RecordOpenState were 0, and the closed file still held quantity 1,
+price 33 and calculated amount 33.
 
 [I] An entered input changes the stored calculation for readers
 at field save. A numeric aggregate can retain its earlier reading

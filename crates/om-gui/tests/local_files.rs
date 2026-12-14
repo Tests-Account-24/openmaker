@@ -2402,6 +2402,16 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "2").field_spec(),
     );
     units.set_calculation(0, Some(&fixture::calc("2")));
+    let mut five = insert.clone();
+    five.set_calculation(0, Some(&fixture::calc("5")));
+    let edit_both = vec![
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "3"),
+        // Publish the earlier draft to the window before the insert.
+        report.clone(),
+        five,
+        report.clone(),
+    ];
     let edit_saved = vec![
         second.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
@@ -2482,6 +2492,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::script(1, "Related total", steps),
         fixture::script(2, "Report on save", vec![report]),
         fixture::script(3, "Edit saved amount", edit_saved),
+        fixture::script(4, "Edit both inputs", edit_both),
     ]);
     fixture::add_field(
         &mut root,
@@ -2500,7 +2511,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         (NOTES, NOTES_OCCURRENCE),
         EXTENDED,
         5,
-        "Amount * 2",
+        "Amount * Units",
     );
     fixture::add_field(&mut root, NOTES, AMOUNT, "Amount", 1, 2, 0, 0x8000_0000, 0);
     fixture::add_field(&mut root, NOTES, UNITS, "Units", 1, 2, 0, 0x8000_0008, 0);
@@ -2614,7 +2625,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         common::wait_for_label(&mut app, expected);
         common::click(&mut app, "OK");
     }
-    let save = |app: &mut App, on_save: &str, stored: &str, units: &str| {
+    let save = |app: &mut App, on_save: &str, stored: &str, units: &str, extended: &str| {
         common::wait_until(app, "the related total script", |app| {
             !app.state().script_running()
         });
@@ -2633,24 +2644,34 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         // The fixture already has one unrelated record.
         assert_eq!(rows.len(), 3);
         let saved = rows.last().unwrap();
-        for (field, expected) in [(AMOUNT, stored), (UNITS, units)] {
+        for (field, expected) in [(AMOUNT, stored), (UNITS, units), (EXTENDED, extended)] {
             assert_eq!(
                 saved.text(field).transpose().unwrap().as_deref(),
                 Some(expected)
             );
         }
     };
-    save(&mut app, "0|1|20|20/10|10", "10", "1");
+    save(&mut app, "0|1|20|20/10|10", "10", "1", "10");
 
     // Replace the saved Units default, then replace a saved 7 with 9.
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Edit saved amount");
     // Dismissing the script's dialog must leave the editor entered.
-    // Extended changes from 14 to 18 in OnObjectSave. Sum stays at 54,
+    // Extended changes from 14 to 18 in OnObjectSave. Sum stays at 34,
     // but Min, first read in the trigger, sees 18.
-    common::wait_for_label(&mut app, "0|2|27|20/9|9|14|40/14|54");
+    common::wait_for_label(&mut app, "0|2|27|20/9|9|14|20/14|34");
     common::click(&mut app, "OK");
-    save(&mut app, "0|2|27|20/9|9|18|40/18|54|18", "9", "2");
+    save(&mut app, "0|2|27|20/9|9|18|20/18|34|18", "9", "2", "18");
+
+    // The earlier Units assignment survives entering Amount. Extended
+    // sees 9 * 3 until field save, then 5 * 3. Sum keeps its first read.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Edit both inputs");
+    for label in ["0|2|29|20/9|9|27|20/27|47", "0|2|29|20/5|5|27|20/27|47"] {
+        common::wait_for_label(&mut app, label);
+        common::click(&mut app, "OK");
+    }
+    save(&mut app, "0|2|29|20/5|5|15|20/15|47|15", "5", "3", "15");
 }
 
 fn local_first_related(probe: RelatedProbe) {
