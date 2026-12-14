@@ -953,8 +953,8 @@ impl ScriptSession {
                 return worker::Reply::LinePreview(None);
             }
             io.provider.use_window(window);
-            WorkerHost::new(io, &mut self.s).refresh_line_display(&mut draft);
-            return worker::Reply::LinePreview(Some(draft));
+            let refreshed = WorkerHost::new(io, &mut self.s).refresh_line_display(&mut draft);
+            return worker::Reply::LinePreview(refreshed.then_some(draft));
         }
         self.s.observe(&request);
         worker::handle_in(io.provider.as_mut(), io.store, window, request)

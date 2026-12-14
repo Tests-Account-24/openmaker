@@ -1546,7 +1546,10 @@ the preview. A later update can show it again under the account's
 own rights.
 
 [Tab without a save trigger](https://github.com/OpenMaker-Dev/openmaker/issues/1591)
-also refreshes amounts already previewed on that saved line.
+refreshes the displayed amounts on that saved line, including
+calculations first affected by typing. For example, if the script
+sets only unit price and the user types a quantity, Tab refreshes
+both cost and price.
 The previous amount can show briefly while the worker recalculates
 it. Revert restores the stored amounts. Leaving by click, returning
 to an assignment after an earlier field save and editing during a

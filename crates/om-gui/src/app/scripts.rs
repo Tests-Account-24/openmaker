@@ -1823,7 +1823,7 @@ impl OpenMakerApp {
             if refresh && !commits {
                 if let Some(draft) = related.and_then(|r| {
                     self.related_draft(&r).filter(|d| {
-                        !d.line_display.is_empty()
+                        d.can_preview_line()
                             && (modified || d.assigned_inputs.contains_key(&r.field.field))
                     })
                 }) {
