@@ -88,10 +88,11 @@ Observations (High unless noted):
   path, so the certificate is set elsewhere (`FMSSLContext::SetContext(ca,
   key, keypw)`, 0x1542ff0, takes one) [U]. FileMaker Pro 26.1.1 has code
   both for a certificate tied to the machine's persistent id and for a
-  universal one (5.2, "FileMaker Pro 26.1.1"). Whether each copy's
-  certificate and key are its own (per machine, or per launch) or one every
-  copy carries is not measured; OpenMaker Server's rule for a session's
-  other connections rests on it (section 3).
+  universal one (5.2, "FileMaker Pro 26.1.1"). A copy presents the same
+  certificate from one launch to the next (section 3). Whether each copy's
+  certificate and key are its own or one every copy carries is not
+  measured; OpenMaker Server's rule for a session's other connections
+  rests on it (section 3).
 - Trust store: `Draco::FMCertificateStore` (Support) builds a PEM store
   (`root.pem`, `server.pem`, `certifiedroot.pem`; strings at DBEngine 0x220120a)
   seeded from the bundled `FileMaker Root Authority` (2013) and `Claris Root
@@ -181,7 +182,9 @@ Observations (High):
   e.g. `192.0.2.19:0x138b`, `198.51.100.96:0x138b`, `[2001:db8::1]:0x138b`
   (addresses replaced; the shapes and the port are as captured). This is
   the back-channel: the server calls `Notify`/`Disconnect` back to the
-  client over the same connection (see section 6, back-channel).
+  client over the same connection (see section 6, back-channel). A
+  session that offered it keeps to that one connection, and one that did
+  not opens others (section 3, "When FileMaker Pro opens them").
 
 - Client ORB configuration, set in `RCNetworkStack::ConstructORB` (0x1d4c47a)
   and `Draco::ORBConfig::SetDefaultConfig` (0x158fa96) via programmatic key/value
@@ -263,9 +266,10 @@ Open flags `0x00a10000`.
   op90's reply, the time its new connection took to open. Calls made while
   the first connection was free went on it.
 - The first message on the new connection is the `Perform` itself: no
-  `_is_a`, LocateRequest or `Connect`, and no service context (the first
-  connection's `_is_a` carries the BiDirIIOP context, section 2; the new
-  connection never offers one, so it carries no calls from the server).
+  `_is_a`, LocateRequest or `Connect`, and no service context. No
+  connection of these runs carried the BiDirIIOP context of section 2, the
+  first connection's `_is_a` included ("When FileMaker Pro opens them",
+  below).
 - Each `Perform` names, as its first argument, the connection id the first
   connection's latest `Connect` returned; its string argument is empty,
   its `maxreturn` the same as on the first connection (about 1 MiB), and
@@ -308,22 +312,58 @@ time as above. Both silences were far shorter than the 125 s of 6.2, and
 neither followed a refused call; why the sessions ended is not known.
 
 Inferred: the client's network library opens another connection when its
-connections are busy, up to 10 to one server (section 2), and FileMaker
-Server finds a session by the id each call names, whatever the
-connection, as an unknown id is answered `BAD_PARAM` on a connection that
-stays open (6.2).
+connections are busy and it has offered no bidirectional GIOP (below), up
+to 10 to one server (section 2), and FileMaker Server finds a session by
+the id each call names, whatever the connection, as an unknown id is
+answered `BAD_PARAM` on a connection that stays open (6.2).
+
+**When FileMaker Pro opens them** [O: FileMaker Pro 26.1.1 for macOS; ten
+more relay captures, of 2026-11-25, 2026-11-26 and 2026-12-14, and runs
+straight to OpenMaker Server on 2026-12-11 and 2026-12-14]. Only when it
+has not offered bidirectional GIOP:
+
+- In the ten captures FileMaker Pro addressed the relay's machine by its
+  IP address, which the relay received as the TLS server name. The `_is_a`
+  carried the BiDirIIOP context and the whole session used one connection.
+  One of them holds calls made while another was outstanding (2026-12-14,
+  against OpenMaker Server), and FileMaker Pro sent them on that same
+  connection: an op92 133 ms after an op96 whose reply took 243 ms, and an
+  op90 9 ms after an op96 whose reply took 340 ms. OpenMaker Server
+  answered each pair in request order. No capture against FileMaker Server
+  holds such a pair, so the order of its replies is not measured.
+- Straight to OpenMaker Server, by IP address, FileMaker Pro kept to one
+  connection through four launches, with nothing, 150 ms and 600 ms added
+  to each reply.
+- The runs of 2026-11-26 above are the only captures whose `_is_a` carries
+  no service context, and the only ones with other connections. In them
+  FileMaker Pro did not reach the relay itself: its connection arrived from
+  the client's Mac without a TLS server name, which FileMaker Pro sends
+  even for an IP address, and reached OpenMaker Server with a certificate
+  that is not FileMaker Pro's (section 1). Something on that Mac relayed
+  it; how FileMaker Pro addressed that is not recorded.
+
+Inferred: the client transport rules of section 2 give `bidir` to every
+host but the local one (`localhost unix,ssl,tcp,http`). To a host on its
+own machine FileMaker Pro offers no bidirectional GIOP, and its ORB opens
+up to 10 connections for calls made at the same time. To any other host it
+offers it, and the ORB keeps one connection and sends concurrent calls on
+it. Not measured: FileMaker Pro addressed to its own machine, with the
+server seeing FileMaker Pro's own certificate on each connection.
 
 Unknowns:
 - whether FileMaker Pro presents the same client certificate on another
   connection, or resumes the first connection's TLS session: the relay
-  presented its own certificate to the server and recorded neither;
-- whether that certificate and its key are the copy's own (per machine or
-  per launch) or one every copy carries: FileMaker Pro 26.1.1 holds
-  `GenerateNewKeyAndClientCertRequest` and a persistent id check beside
-  `ReadUniversalClientPemFile` (5.2, "FileMaker Pro 26.1.1"), so both kinds
-  may exist; the run in [#968](https://github.com/OpenMaker-Dev/openmaker/issues/968)
-  against OpenMaker Server, with its log of each connection's certificate,
-  is to tell;
+  presented its own certificate to the server and recorded neither, and
+  the runs straight to OpenMaker Server opened no other connection;
+- whether that certificate and its key are the copy's own or one every
+  copy carries. It is not made per launch: one copy of FileMaker Pro 26.1.1
+  presented the same certificate (X.509 version 1, RSA 2048-bit, one
+  SHA-256) on each of four connections, one per launch, over three days,
+  each a full TLS 1.3 handshake [O: OpenMaker Server's log, 2026-12-11 and
+  2026-12-14]. Two copies have not been compared. FileMaker Pro 26.1.1
+  holds `GenerateNewKeyAndClientCertRequest` and a persistent id check
+  beside `ReadUniversalClientPemFile` (5.2, "FileMaker Pro 26.1.1"), so
+  both kinds may exist;
 - which other calls go on another connection when the first is busy:
   locks, commits, scripts, Tickles
   ([#994](https://github.com/OpenMaker-Dev/openmaker/issues/994));
