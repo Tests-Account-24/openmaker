@@ -2691,8 +2691,13 @@ to 41.25 first, the editor selected 1. Cost and amount showed 0.00
 and 41.25. They stayed there while typing 3. Tab to the next row
 changed the amount to 123.75. Without the assignment, the editor,
 cost and amount started blank. The amounts remained blank while
-typing 3 and both showed 0.00 after Tab. In both copies Revert
-removed the new line and left the stored records unchanged.
+typing 3 and both showed 0.00 after Tab.
+
+[O] In a third copy the script entered unit price on the blank
+line instead. While typing 3, quantity, cost and amount were blank.
+Tab to the next column showed quantity 1, cost 0.00 and amount
+3.00. In all three copies Revert removed the new line and left
+the stored records unchanged.
 
 [O] Without the price assignment, the first [totals on Tab](https://github.com/OpenMaker-Dev/openmaker/issues/1637)
 inside OnObjectSave included the zero amount. Count gave 2,

@@ -2296,7 +2296,7 @@ impl WorkerHost<'_> {
         else {
             return false;
         };
-        let defaults = drafts.iter().any(|d| d.initial_number.is_some());
+        let defaults = drafts.iter().any(|d| d.record.is_none());
         let mut fields = BTreeMap::<u64, BTreeSet<u64>>::new();
         for object in &render.layout.objects.objects {
             let Some(spec) = object.field_spec() else {
@@ -2459,7 +2459,23 @@ impl WorkerHost<'_> {
             LineRead::Script => None,
             LineRead::Display(parent) => parent,
         };
-        let defaults = matches!(read, LineRead::Display(_)) && draft.initial_number.is_some();
+        let access = schema.authenticated_account.set_access.as_ref()?;
+        // Set Field shows the defaults immediately. A line begun by
+        // typing a price shows them once it reaches field save (13.24).
+        let defaults = matches!(read, LineRead::Display(_))
+            && draft.record.is_none()
+            && (draft.initial_number.is_some()
+                || draft.typed.iter().any(|&id| {
+                    (draft.saved.contains_key(&id)
+                        || draft.first_totals.get(&id).is_some_and(|r| r.reached_save))
+                        && !access.hides_field_id(draft.table, id)
+                        && schema.field(related, id).is_some_and(|f| {
+                            f.class == FieldClass::Data
+                                && f.value_type == ValueType::Number
+                                && f.repetitions == 1
+                                && !f.global
+                        })
+                }));
         let calculated = result.class == FieldClass::Calculation
             && result.stored
             && result.value_type == ValueType::Number
@@ -2472,7 +2488,6 @@ impl WorkerHost<'_> {
             return None;
         }
         let key = self.line_key(parent, current, related, ui)?;
-        let access = schema.authenticated_account.set_access.as_ref()?;
         if !key.matches(draft) || access.hides_field_id(draft.table, field) {
             return None;
         }
@@ -2533,6 +2548,7 @@ impl WorkerHost<'_> {
             if defaults && om_data::rules::named_number_default(input) {
                 changed = true;
                 visible = true;
+                contributing_input = true;
             }
             if !draft.cells.contains_key(&input.id) {
                 continue;

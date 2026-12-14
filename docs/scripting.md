@@ -1615,9 +1615,11 @@ remain unverified.
 The [new portal line](https://github.com/OpenMaker-Dev/openmaker/issues/1631)
 shows the default quantity and the calculated amounts. With price
 41.25 set first, the editor starts at 1. The amount stays at 41.25
-while typing 3 and changes to 123.75 on Tab. With no assignment,
-cost and amount stay blank until Tab, then show 0.00. Revert clears
-the line. Displaying these values neither writes them to the draft
+while typing 3 and changes to 123.75 on Tab. Typing quantity 3 on
+a blank line leaves cost and amount blank until Tab, then both
+show 0.00. Typing unit price 3 instead reveals quantity 1, cost
+0.00 and amount 3.00 on Tab. Revert clears the line.
+Displaying these values neither writes them to the draft
 nor takes a first aggregate reading. The same timing for other
 qualifying Numbers and leaving by click is inferred.
 
