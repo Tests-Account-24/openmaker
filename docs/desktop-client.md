@@ -1677,9 +1677,10 @@ Inferred, unmeasured in Pro:
   If a refusing exit script requests another field, OpenMaker honors
   that request. Restoring the first field could run its exit again.
   Input held for an editor that lost focus is dropped. Without a
-  hold, input can follow the new focus. On an
-  [approved redirect](https://github.com/OpenMaker-Dev/openmaker/issues/1736),
-  the intermediate field may run its exit without its enter.
+  hold, input can follow the new focus. If the script
+  [redirects Tab to a third field](https://github.com/OpenMaker-Dev/openmaker/issues/1736),
+  the intermediate field may run its exit without its enter whether
+  the script approves or refuses the move.
   An exit can interrupt the hold on a move to
   [another portal](https://github.com/OpenMaker-Dev/openmaker/issues/1733).
   Redirects, moves between rows or portals, refusal during validation

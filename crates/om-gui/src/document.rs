@@ -1653,9 +1653,16 @@ impl DocumentState {
     /// whichever row shows it now, as a held field does once its script
     /// ended (#1050). It is let go when no frame paints that portal.
     pub(crate) fn refocus_related(&mut self, name: String, focus: RelatedFocus) {
-        // A focus move requested by the script wins. Restoring the old
-        // field just before that move would trigger its exit again.
-        if self.portal_focus.is_some() || self.focus.is_some() {
+        // A redirect to another editor wins, or the exit could run again.
+        // Selecting the original field is still a refusal of the move.
+        if self.focus.is_some()
+            || self.portal_focus.is_some_and(|request| {
+                request.layout != focus.field.layout
+                    || request.parent != focus.field.parent
+                    || request.field != focus.object
+                    || Some(request.row) != focus.row
+            })
+        {
             return;
         }
         // The field never lost the focus. Restoring its editor must

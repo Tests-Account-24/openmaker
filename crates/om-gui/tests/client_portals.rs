@@ -3026,16 +3026,21 @@ fn a_refused_exit_gives_a_portal_rows_field_the_focus_back() {
     }
 }
 
-/// A refused Tab does not enter the next column. If the exit script
-/// itself chooses that column, restoring the original editor must not
-/// start the same exit again.
+/// A refused Tab must not run either trigger on the next column, even
+/// if the script selects the original field again. A redirect to the
+/// next column must not start the same exit again.
 #[test]
 fn a_refused_tab_does_not_repeat_the_portal_exit() {
-    for redirect in [false, true] {
+    for request in [None, Some(PORTAL_EXTRA), Some(PORTAL_BODY)] {
+        let redirect = request == Some(PORTAL_EXTRA);
         let hosted = host_with("tab-refused", |root| {
             let mut steps = Vec::new();
             if redirect {
                 steps.push(go_to_object("\"Note extra\""));
+            } else if request == Some(PORTAL_BODY) {
+                let mut select = go_to_field(NOTES_OCCURRENCE, BODY);
+                select.set_flag(flag::SELECT_ALL, true);
+                steps.push(select);
             }
             steps.push(fixture::exit_with("0"));
             add_script(root, &hidden(fixture::script(90, "Refuse Tab", steps)));
@@ -3043,7 +3048,10 @@ fn a_refused_tab_does_not_repeat_the_portal_exit() {
             add_object_triggers(
                 root,
                 PORTAL_EXTRA,
-                &[(TriggerEvent::ObjectEnter, BODY_ENTER)],
+                &[
+                    (TriggerEvent::ObjectEnter, BODY_ENTER),
+                    (TriggerEvent::ObjectExit, BODY_ENTER),
+                ],
             );
             tab_places(root, &[(PORTAL_BODY, 1), (PORTAL_EXTRA, 2)]);
         });
