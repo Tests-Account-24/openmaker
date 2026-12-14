@@ -3423,7 +3423,12 @@ fn a_background_click_commits_after_the_fields_exit_triggers() {
                     COUNT,
                     "Trace commit",
                     vec![
-                        set_field(OCCURRENCE, SETTING, 0, "Setting & \"|C\""),
+                        set_field(
+                            OCCURRENCE,
+                            SETTING,
+                            0,
+                            "Setting & \"|C\" & Get ( ActivePortalRowNumber )",
+                        ),
                         fixture::exit_with("True"),
                     ],
                 ),
@@ -3479,7 +3484,7 @@ fn a_background_click_commits_after_the_fields_exit_triggers() {
                 .accesskit_node()
                 .value()
                 .as_deref(),
-            Some("|S|E|C"),
+            Some("|S|E|C0"),
             "{tag}: first settled trace"
         );
         assert!(

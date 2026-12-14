@@ -1639,12 +1639,16 @@ and 36 after an early Count alone. List follows the current amount.
 When the user types a price on a new line and
 [clicks the layout background](https://github.com/OpenMaker-Dev/openmaker/issues/1649),
 OnObjectSave sees that price, the default quantity and the amount
-in totals and List. If the trigger refuses the save, the next script
-can still read them until the line changes or the user reverts.
-OpenMaker uses the values prepared for the save. After a successful
-save, the next script can still see the
-[old portal row number](https://github.com/OpenMaker-Dev/openmaker/issues/1519)
-where FileMaker reports 0.
+in totals and List. OpenMaker uses the values prepared for the
+save. If OnObjectSave refuses the save, the user stays on the line
+and the next script can still read those values until the line
+changes or the user reverts. Once the field exit
+succeeds, the background click clears the
+[active portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1519)
+before OnRecordCommit runs. If that trigger refuses the save,
+the record stays open with row 0. After a successful save a
+direct reference reads the first related record again. The same
+timing for a keyboard save or an existing line is inferred.
 
 When [Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1621)
 by assigning price 41.25, a script can read the default quantity 1

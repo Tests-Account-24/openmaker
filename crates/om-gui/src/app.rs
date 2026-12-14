@@ -5044,6 +5044,17 @@ impl OpenMakerApp {
         }
         // The action's pre-event triggers already let it go on.
         let approved = self.script.bypass;
+        // A manual save leaves the portal after the field exit succeeds,
+        // before OnRecordCommit (script-runtime.md 13.24). A navigation
+        // saving first or a resumed trigger can have its own row.
+        if action == Action::CommitRecord
+            && !approved
+            && self.w.deferred_action.is_none()
+            && !self.w.document.pending
+        {
+            self.w.portal = None;
+            self.w.document.portal_focus = None;
+        }
         if self.hold_for_trigger(ctx, &action) {
             return;
         }
