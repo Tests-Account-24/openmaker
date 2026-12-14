@@ -322,6 +322,9 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   creation row. Previous reverses the route. At the end of the rows,
   the step resumes the layout's order. These moves leave the selected
   tab in front ([script-runtime.md 13.24](re/script-runtime.md#1324-portal-rows-s35-portals)).
+  A scripted move to a checkbox, radio button or pop-up menu waits
+  for the portal to finish refreshing. The earlier editor can keep
+  focus during that wait. This timing is inferred.
   Without stored positions OpenMaker uses field positions on the
   visible panels, top to bottom and left to right (inferred). Other
   modes still use field positions across panels. The steps do not
