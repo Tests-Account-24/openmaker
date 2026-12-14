@@ -2461,14 +2461,23 @@ parents held 66 and 41.25. In a separate trial Set Field changed
 the price to 41.25. The calculation and all four totals gave 41.25
 immediately. Moving to another column did not run OnObjectSave.
 
+[O] On another copy Set Field changed quantity to 2. The direct
+calculated amount was 66. Without committing, Insert Calculated
+Result with Select on changed price to 41.25 on the same line,
+with LastError 0. During entry the price read 41.25 and the
+calculation still read 66. In OnObjectSave and the next column,
+the direct calculation, List, Last and GetNthRecord at 1 gave 82.5.
+Sum, Average, Min and Max first read during entry kept 66 until
+commit. They then gave 82.5, also stored in the closed file.
+
 [I] An entered input changes the stored calculation for readers
 at field save. A numeric aggregate can retain its earlier reading
 until commit. The Sum and Average readings fit the shared Sum
 described under [first amounts](#replacing-the-first-amount-before-commit).
 
 [U] An empty result, Count across a change from empty, Average
-alone first, typing, other formulas and types, several lines or
-edits, a refused field save, hosted files and mobile.
+alone first, typing, other formulas and types, several lines, other
+edit sequences, a refused field save, hosted files and mobile.
 
 #### A related item beyond the portal row
 

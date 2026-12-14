@@ -2643,7 +2643,6 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     save(&mut app, "0|1|20|20/10|10", "10", "1");
 
     // Replace the saved Units default, then replace a saved 7 with 9.
-    // The save trigger still sees the old total.
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Edit saved amount");
     // Dismissing the script's dialog must leave the editor entered.

@@ -1464,10 +1464,14 @@ and the exact sharing with Average are inferred.
 
 This uses the same local relationship as the saved-row totals above.
 The account must be able to read the result and its inputs, all
-single-repetition Numbers on that line. The inputs must be data
-fields. If the provider cannot preview the calculation, scripts
-keep reading the stored result. Other formulas, keyboard entry,
-several lines or edits and refused saves are inferred.
+single-repetition Numbers on that line. Inputs can include a data
+field with a calculated default, as in the quantity trial. While
+editing a second input, the preview keeps earlier assignments and
+values saved on field exit. [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1581)
+still refuses an existing draft on that row. If the provider cannot
+preview the calculation, scripts keep reading the stored result.
+Other formulas and auto-entry rules, keyboard entry, several lines
+and refused saves are inferred.
 
 ## Portal focus between desktop scripts
 

@@ -2049,8 +2049,13 @@ impl WorkerHost<'_> {
         if schema.table_of(origin)?.id != draft.table {
             return None;
         }
+        let saving = (self.s.file.window.id(), TriggerEvent::ObjectSave.id());
+        let saving_row = self.s.firing.values().any(|f| *f == saving)
+            && self.calculation_row(parent, current) == Some((related, Some(record)));
+        let mut cells = draft.cells.clone();
+        let mut typed = draft.typed.clone();
         let mut changed = false;
-        let mut entering = false;
+        let mut visible = false;
         for reference in formula.polish.field_references() {
             let input = schema.field(origin, reference.field.id()?)?;
             if reference.occurrence.id()? != origin
@@ -2063,34 +2068,40 @@ impl WorkerHost<'_> {
             {
                 return None;
             }
-            if let Some(value) = draft.cells.get(&input.id) {
-                changed = true;
-                entering |=
-                    draft.typed.contains(&input.id) && draft.saved.get(&input.id) != Some(value);
+            if !draft.cells.contains_key(&input.id) {
+                continue;
             }
+            changed = true;
+            // Hide only the entry in progress. Other inputs may already
+            // have been saved on field exit or assigned by Set Field.
+            if !saving_row && draft.typed.contains(&input.id) {
+                if let Some(saved) = draft.saved.get(&input.id) {
+                    cells.insert(input.id, saved.clone());
+                } else {
+                    cells.remove(&input.id);
+                    typed.remove(&input.id);
+                    continue;
+                }
+            }
+            visible = true;
         }
         if !changed {
             return None;
         }
-        if entering {
-            let saving = (self.s.file.window.id(), TriggerEvent::ObjectSave.id());
-            if !self.s.firing.values().any(|f| *f == saving)
-                || self.calculation_row(parent, current) != Some((related, Some(record)))
-            {
-                let stored = self.stored_values(draft.table, record)?;
-                let text = stored
-                    .get(field, 1)
-                    .map(|value| self.text(value))
-                    .unwrap_or_default();
-                return Some((index, text));
-            }
+        if !visible {
+            let stored = self.stored_values(draft.table, record)?;
+            let text = stored
+                .get(field, 1)
+                .map(|value| self.text(value))
+                .unwrap_or_default();
+            return Some((index, text));
         }
         let write = om_data::ScriptWrite {
             layout: state.layout?,
             table: Some(draft.table),
             record: Some(i64::try_from(record).ok()?),
-            cells: draft.cells.clone(),
-            typed: draft.typed.clone(),
+            cells,
+            typed,
             privilege_set: self.privilege_set_name(),
             ..Default::default()
         };
