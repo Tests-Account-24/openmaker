@@ -945,6 +945,21 @@ impl ScriptSession {
         }
     }
 
+    /// A field can be left while no script runs or during a pause.
+    /// Preview it against the script's window without adopting UI edits.
+    fn window_request(&mut self, io: &mut Io<'_>, window: u32, request: Request) -> worker::Reply {
+        if let Request::PreviewLine(mut preview) = request {
+            if self.s.file.window.id() != window || io.provider.local_path().is_none() {
+                return worker::Reply::LinePreview(None);
+            }
+            io.provider.use_window(window);
+            let refreshed = WorkerHost::new(io, &mut self.s).refresh_line_display(&mut preview);
+            return worker::Reply::LinePreview(refreshed.then_some(preview));
+        }
+        self.s.observe(&request);
+        worker::handle_in(io.provider.as_mut(), io.store, window, request)
+    }
+
     /// Handle one request from the UI.
     pub(crate) fn handle(&mut self, io: &mut Io<'_>, job: Job) {
         let Some(job) = job.serve_license(io.store, io.responses) else {
@@ -1057,8 +1072,7 @@ impl ScriptSession {
             // A prompt or pause that no longer waits.
             Request::Answer { .. } => {}
             request => {
-                self.s.observe(&request);
-                let reply = worker::handle_in(io.provider.as_mut(), io.store, window, request);
+                let reply = self.window_request(io, window, request);
                 // An open the worker wrapped with the schema it grew is
                 // still an open: its endpoint is kept for Reconnect.
                 match reply.answered() {
@@ -1629,9 +1643,7 @@ impl ScriptSession {
                         if !io.route(&mut self.s, job.window) {
                             continue;
                         }
-                        self.s.observe(&request);
-                        let reply =
-                            worker::handle_in(io.provider.as_mut(), io.store, job.window, request);
+                        let reply = self.window_request(io, job.window, request);
                         // Asked of the provider that answered, before the
                         // switch back may make another file's current.
                         let held = worker::holds_in_transaction(io.provider.as_ref());
@@ -1958,11 +1970,6 @@ impl WorkerHost<'_> {
 
     pub(crate) fn take_callback(&mut self, id: u32) -> Option<Callback> {
         self.shared().file.callbacks.remove(&id)
-    }
-
-    pub(crate) fn firing(&mut self, event: TriggerEvent, token: u64) {
-        let window = self.shared().file.window.id();
-        self.shared().firing.insert(token, (window, event.id()));
     }
 
     /// After a panic's halt ([`ScriptSession::abandon`]): a script's

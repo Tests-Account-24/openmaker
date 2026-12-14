@@ -57,7 +57,7 @@
 use super::*;
 
 /// `node` and everything under it, in key order, into `digest`.
-fn digest_tree(digest: &mut ring::digest::Context, node: &OwnedNode, depth: u32) {
+pub(super) fn digest_tree(digest: &mut ring::digest::Context, node: &OwnedNode, depth: u32) {
     digest.update(&depth.to_be_bytes());
     digest.update(&(node.segment.len() as u64).to_be_bytes());
     digest.update(&node.segment);
@@ -76,14 +76,14 @@ fn digest_tree(digest: &mut ring::digest::Context, node: &OwnedNode, depth: u32)
     }
 }
 
-fn hex(digest: ring::digest::Digest) -> String {
+pub(super) fn hex(digest: ring::digest::Digest) -> String {
     digest.as_ref()[..12]
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
 }
 
-fn key_string(id: u64) -> Vec<u8> {
+pub(super) fn key_string(id: u64) -> Vec<u8> {
     let mut key = serial::encode(id);
     key.insert(0, key.len() as u8);
     key
@@ -119,7 +119,7 @@ fn oracle_tree(seed: u64, draws: &mut Draws64) -> OwnedNode {
 /// The shapes of [`oracle_tree`] that need the indexes stored first: the
 /// tree as the engine stored them, changed. Returns the record whose
 /// entries were emptied, for the commits that aim at their keys.
-fn reshaped(seed: u64, tree: &mut OwnedNode, draws: &mut Draws64) -> Option<u64> {
+pub(super) fn reshaped(seed: u64, tree: &mut OwnedNode, draws: &mut Draws64) -> Option<u64> {
     let t = uint_segment(fixture::TABLE);
     let name = uint_segment(fixture::NAME);
     let count = uint_segment(fixture::COUNT);
@@ -491,7 +491,7 @@ fn header_commit(
 }
 
 /// The records of Tasks `file` holds, by id.
-fn records(file: &Hosted) -> Vec<u64> {
+pub(super) fn records(file: &Hosted) -> Vec<u64> {
     let t = uint_segment(fixture::TABLE);
     node_at(file, &[t, vec![5]])
         .map(|records| {
@@ -506,7 +506,10 @@ fn records(file: &Hosted) -> Vec<u64> {
 
 /// One op70 of `entries`, each a record id and the change: `None` deletes
 /// it, `Some((record, new))` uploads `record`.
-fn client_commit(file: &Hosted, entries: Vec<(u64, Option<(OwnedNode, bool)>)>) -> Operation {
+pub(super) fn client_commit(
+    file: &Hosted,
+    entries: Vec<(u64, Option<(OwnedNode, bool)>)>,
+) -> Operation {
     client_commit_in(file, fixture::TABLE, entries)
 }
 
@@ -564,7 +567,7 @@ const NAMES: [&str; 6] = [
 
 /// Record `id` as `file` holds it, changed as `draws` decides; whether it
 /// still equals the stored one.
-fn edited(file: &Hosted, id: u64, draws: &mut Draws64) -> Option<OwnedNode> {
+pub(super) fn edited(file: &Hosted, id: u64, draws: &mut Draws64) -> Option<OwnedNode> {
     let t = uint_segment(fixture::TABLE);
     let mut record = node_at(file, &[t, vec![5], serial::encode(id)])?;
     let field = |f: u64| uint_segment(f);
@@ -592,11 +595,11 @@ fn edited(file: &Hosted, id: u64, draws: &mut Draws64) -> Option<OwnedNode> {
         _ => return Some(record),
     }
     let count = crate::modcount::serial_value(record.child(&[MOD_COUNT]));
-    record.set_child(serial_leaf(MOD_COUNT, count + 1));
+    record.set_child(serial_leaf(MOD_COUNT, count.saturating_add(1)));
     Some(record)
 }
 
-fn new_record(id: u64, draws: &mut Draws64) -> OwnedNode {
+pub(super) fn new_record(id: u64, draws: &mut Draws64) -> OwnedNode {
     let name = NAMES[(draws.next() % NAMES.len() as u64) as usize];
     OwnedNode::list(
         serial::encode(id),
@@ -663,7 +666,7 @@ fn aimed_commit(
 /// photo replaced by an upload; a new record given record 1's photo (a
 /// duplicate, which takes a reference); or every record deleted at once
 /// (Delete All Records, which drops the library), once.
-fn library_commit(
+pub(super) fn library_commit(
     file: &Hosted,
     script: LockUser,
     held: &[u64],

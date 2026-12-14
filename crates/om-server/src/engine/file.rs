@@ -124,21 +124,6 @@ fn needs(operation: &Operation) -> Needs {
     }
 }
 
-/// The operations not moved onto the transaction's writes at all: they
-/// change the tree through the store's own helpers alone, so a check of
-/// the transaction's writes has nothing to check in them, and would compare
-/// and copy the whole tree around each record they write
-/// (docs/server-storage.md 5, "Moving the other readers", item 5). An
-/// operation that moved, even in part, is checked around each helper it
-/// calls (`super::checking::Check::before_store`).
-#[cfg(debug_assertions)]
-fn on_the_store(operation: &Operation) -> bool {
-    matches!(
-        operation,
-        Operation::UpdateTable(_) | Operation::FinishDeferredWork
-    )
-}
-
 fn save(operation: &Operation) -> Save {
     match operation {
         Operation::ReserveRecordIds(op) if op.durable => Save::Reservation,
@@ -434,7 +419,7 @@ impl FileEngine {
             .checking_writes
             .load(std::sync::atomic::Ordering::Relaxed)
         {
-            tx.checked(!on_the_store(&operation));
+            tx.checked();
         }
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let outcome = run(
@@ -495,7 +480,6 @@ impl FileEngine {
         // An authoring edit's locks, released once the store is let go.
         let held = locks.after_stored();
         let effects = journal.changed();
-        let lines = journal.take_lines();
         let saves = match save {
             Save::Nothing => false,
             Save::Commit | Save::QuietCommit => committing,
@@ -536,7 +520,7 @@ impl FileEngine {
                 }
                 stored(file, &released_libraries, &emptied_libraries);
                 locks.keep();
-                for line in stored_lines.into_iter().chain(lines) {
+                for line in stored_lines {
                     info!("{line}");
                 }
                 outcome
@@ -551,7 +535,7 @@ impl FileEngine {
                 }
                 stored(file, &released_libraries, &emptied_libraries);
                 locks.keep();
-                for line in stored_lines.into_iter().chain(lines) {
+                for line in stored_lines {
                     info!("{line} (not confirmed on disk)");
                 }
                 let error = StorageError::of(&error);
@@ -602,7 +586,7 @@ impl FileEngine {
                     }
                     // The work list is back, and the file cannot hold the
                     // work finished: served read-only, as when the work
-                    // cannot be done (`Store::recover`).
+                    // cannot be done (`field_work::recover`).
                     let kept = outcome.reply == Reply::FinishDeferredWork(Ok(true));
                     let outcome = outcome.not_stored(&error);
                     if kept {

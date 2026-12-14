@@ -563,6 +563,14 @@ change of a member's reference count (op87, a commit's counting, a record
 or field deleted) that would advance one past the largest is refused
 before anything changes, with the answer the operation already gives for a
 library it cannot write into; a script's commit is taken back whole.
+So is a store of new data whose member id, the last member id plus one,
+names a member the library already holds: FileMaker never reuses an id
+(containers.md 1.2), so a last member id behind the members is a damaged
+or uploaded header, and the store would put the new data, with a count of
+1, where a member is that cells still name. The store op73 makes of a
+recomputed container value is refused the same way and that record keeps
+its container values. Data the library already holds is still counted
+once more. What FileMaker Server does with such a header is unmeasured.
 Repetition n of field F is the cell `F * 256 + n` (execute-sql.md): for a
 field id above `u64::MAX / 256`, which no FileMaker file has been seen to
 hold, no repetition after the first can have a cell, and the server and
@@ -984,6 +992,15 @@ test. OpenMaker keeps the values
 [in memory only](https://github.com/OpenMaker-Dev/openmaker/issues/1005).
 On a duplicate, other empty globals can still receive calculated defaults
 or advance a serial. FileMaker's behavior in that combination is unmeasured.
+
+On the local desktop, saving a new related row with typed input in
+another table keeps a nonempty plain global Text value for
+`If ( IsEmpty ( Self ) ; "Initial" ; Self )`. This requires option word
+`0x00010088`, one repetition and no validation. OpenMaker accepts other
+plain Text literals too. It keeps the session value without writing a
+global cell to the row. Creation by script alone and formulas that
+change nonempty text still return error 3
+([portal trial](re/auto-entry.md#self-in-a-calculated-global-text-auto-entry)).
 
 Other nonempty global auto-entries on Duplicate Record, hosted files,
 portal creation and routed writes still return error 3. The hosted test

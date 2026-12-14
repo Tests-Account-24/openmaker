@@ -21,6 +21,10 @@ use crate::store::{ReadOnlyCause, SaveFault};
 
 #[path = "commit_oracle.rs"]
 mod commit_oracle;
+#[path = "field_work_faults.rs"]
+mod field_work_faults;
+#[path = "field_work_oracle.rs"]
+mod field_work_oracle;
 
 /// A fixed clock, a counter for a random source and a virtual stopwatch,
 /// the same for every engine made with it.
@@ -4623,6 +4627,203 @@ fn a_read_that_fails_refuses_the_commit_and_changes_nothing() {
     }
 }
 
+/// docs/server-storage.md 5 (field work's reads, OpenMaker's own rule): a
+/// read of the file that fails ends op73's field work and the deferred work
+/// a file is opened with, and takes back whatever they changed, before
+/// their first write or after it: op73 is refused with why, its work list
+/// left pending, and the deferred work is kept and the file held read-only,
+/// as work that cannot be done is. Each read of an op73 that recomputes a
+/// changed formula and a new stored container calculation (whose results
+/// store a reference from a savepoint while the library is lent), drops a
+/// deleted field's values and rebuilds an index, and of the same work
+/// pending when the file is opened, fails in turn; every node and flag,
+/// every mark, kept count and basis stays as it was, and reads fail both
+/// before the work's first write and after it (the test switch says which,
+/// `transaction::READ_FAULT_WROTE`). The check of the operations' writes is
+/// on. The seeded test over the field-work oracle's shapes is
+/// `field_work_faults`.
+#[test]
+fn a_read_that_fails_ends_field_work_and_changes_nothing() {
+    use super::transaction::{READ_FAULT, READ_FAULT_WROTE};
+    const COPY_PHOTO: u64 = 42;
+    let t = uint_segment(fixture::TABLE);
+    let mut tree = fixture::tree(&[], true);
+    fixture::add_tasks(&mut tree, 1..=6);
+    fixture::add_photo(&mut tree);
+    for id in 1..=6u64 {
+        let code = uint_segment(fixture::CODE);
+        tree.put(
+            &[&t, &[5], &serial::encode(id), &code],
+            text_node(&[], "abc"),
+        );
+    }
+    // The change op73 does the work of: Doubled's formula changed, a new
+    // stored container calculation, Code deleted.
+    let mut changed = tree.clone();
+    set_formula(
+        changed.at_mut(&[&t, &[3]]).unwrap(),
+        fixture::DOUBLED,
+        "Count * 3",
+    );
+    fixture::add_field(
+        &mut changed,
+        fixture::TABLE,
+        COPY_PHOTO,
+        "CopyPhoto",
+        2,
+        6,
+        0,
+        0,
+        0,
+    );
+    let mut names = fixture::photo_names();
+    names.add_field(fixture::TABLE, COPY_PHOTO, "CopyPhoto");
+    fixture::add_formula(
+        &mut changed,
+        &names,
+        (fixture::TABLE, fixture::OCCURRENCE),
+        COPY_PHOTO,
+        5,
+        "Photo",
+    );
+    changed.remove(&[&t, &[3], &[5], &uint_segment(fixture::CODE)]);
+    for (field, bits) in [(fixture::DOUBLED, 0xd0u32), (fixture::CODE, 0x1e1)] {
+        changed.put(
+            &[&t, &[3], &[1], &[0xfd], &uint_segment(field)],
+            OwnedNode::leaf(Vec::new(), bits.to_be_bytes().to_vec()),
+        );
+    }
+    let catalog = changed.at(&[&t, &[3]]).unwrap().clone();
+    let indexes = [(fixture::NAME, 0), (fixture::DOUBLED, 0)]
+        .map(|(field, kind)| (t.clone(), uint_segment(field), kind))
+        .to_vec();
+    let state = |file: &Hosted, disk: &fixture::TempFile| {
+        let store = file.read_store();
+        let kept = (
+            store.derived().marks().clone(),
+            store.derived().counts().clone(),
+        );
+        drop(store);
+        (untouched(file, disk), kept)
+    };
+    let engine = engine();
+    engine.check_writes();
+    let update = || {
+        Operation::UpdateTable(UpdateTable {
+            table: t.clone(),
+            account: fixture::ACCOUNT.into(),
+        })
+    };
+    let fail = |fails: u64| {
+        READ_FAULT.with(|fault| fault.set((0, fails)));
+        READ_FAULT_WROTE.with(|wrote| wrote.set(None));
+    };
+    let reads = || {
+        let (reads, _) = READ_FAULT.with(|fault| fault.replace((0, 0)));
+        (reads, READ_FAULT_WROTE.with(std::cell::Cell::take))
+    };
+
+    // op73, the change uploaded.
+    let (disk, file) = host("engine-read-fails-field-work", &tree);
+    engine.submit(&file, Operation::StoreIndexes(StoreIndexes { indexes }));
+    let upload = Operation::UploadToCatalog(UploadToCatalog {
+        path: vec![t.clone(), vec![3]],
+        node: catalog.clone(),
+    });
+    assert_eq!(
+        engine.submit(&file, upload).reply,
+        Reply::UploadToCatalog(Ok(true))
+    );
+    let before = state(&file, &disk);
+    let mut answers = BTreeMap::new();
+    for fails in 1.. {
+        fail(fails);
+        let outcome = engine.submit(&file, update());
+        let (reads, wrote) = reads();
+        if reads < fails {
+            assert_eq!(outcome.reply, Reply::UpdateTable(Ok(true)));
+            assert!(fails > 20, "op73 read the file");
+            break;
+        }
+        assert_eq!(state(&file, &disk), before, "op73: read {fails} failed");
+        let wrote = wrote.expect("the read that failed says whether a write came before it");
+        match &outcome.reply {
+            Reply::UpdateTable(Err(why)) => assert!(
+                why.contains("a read of the file failed") && why.contains("nothing was changed"),
+                "{why}"
+            ),
+            other => panic!("op73: read {fails}: {other:?}"),
+        }
+        assert_eq!(outcome.holds_read_only, None, "op73: read {fails}");
+        *answers
+            .entry(if wrote {
+                "after a write"
+            } else {
+                "before a write"
+            })
+            .or_insert(0) += 1;
+    }
+    println!("op73: {answers:?}");
+    assert!(
+        answers
+            .keys()
+            .eq(["after a write", "before a write"].iter()),
+        "{answers:?}"
+    );
+
+    // The same work pending when the file is opened, but Code's deletion,
+    // whose removal of values a file opened without a basis cannot do (it
+    // keeps such work, as `main` does): a local file, which finishes it at
+    // its first login, hosted again from disk each time.
+    let mut pending = changed.clone();
+    pending.remove(&[&t, &[3], &[1], &[0xfd], &uint_segment(fixture::CODE)]);
+    drop(catalog);
+    let disk = fixture::TempFile::from_tree("engine-read-fails-deferred", &pending);
+    let mut answers = BTreeMap::new();
+    for fails in 1.. {
+        let file = local(&disk);
+        let mut expected = state(&file, &disk);
+        fail(fails);
+        let outcome = engine.submit(&file, Operation::FinishDeferredWork);
+        let (reads, wrote) = reads();
+        if reads < fails {
+            assert_eq!(outcome.reply, Reply::FinishDeferredWork(Ok(true)));
+            assert!(fails > 20, "the deferred work read the file");
+            break;
+        }
+        expected.0.read_only = Some(crate::store::ReadOnlyCause::DeferredWork);
+        assert_eq!(
+            state(&file, &disk),
+            expected,
+            "deferred work: read {fails} failed"
+        );
+        assert_eq!(
+            outcome.holds_read_only,
+            Some(crate::store::ReadOnlyCause::DeferredWork)
+        );
+        let wrote = wrote.expect("the read that failed says whether a write came before it");
+        assert_eq!(
+            outcome.reply,
+            Reply::FinishDeferredWork(Ok(false)),
+            "deferred work: read {fails} (wrote {wrote})"
+        );
+        *answers
+            .entry(if wrote {
+                "after a write"
+            } else {
+                "before a write"
+            })
+            .or_insert(0) += 1;
+    }
+    println!("deferred work: {answers:?}");
+    assert!(
+        answers
+            .keys()
+            .eq(["after a write", "before a write"].iter()),
+        "{answers:?}"
+    );
+}
+
 /// An export of the version `file` holds now is a copy of its file on disk
 /// (`disk`), byte for byte, and holds exactly the tree in memory.
 fn exported_from_disk_as_memory(engine: &FileEngine, file: &Hosted, disk: &fixture::TempFile) {
@@ -5994,9 +6195,11 @@ fn deferred_work_that_cannot_be_done_is_held_read_only_by_the_engine() {
         let refused = taken_back(&mut store, |tx| update_table(op, tx, &environment));
         assert_eq!(
             refused,
-            Err(crate::store::NotUpdated::Kept(crate::store::WorkKept(
-                "the deferred work list is not a list"
-            )))
+            Err(super::schema::NotDone::NotUpdated(
+                crate::store::NotUpdated::Kept(crate::store::WorkKept(
+                    "the deferred work list is not a list"
+                ))
+            ))
         );
         assert_eq!(
             store.read_only_cause(),
@@ -6037,4 +6240,80 @@ fn deferred_work_that_cannot_be_done_is_held_read_only_by_the_engine() {
         file.read_store().read_only_cause(),
         Some(ReadOnlyCause::DeferredWork)
     );
+}
+
+/// A client's container upload (op88) into a library whose last issued id
+/// is behind its members (the header says none was issued, and the photo's
+/// member 1 is there; the id comes from the file): the new member would
+/// take id 1, and its data and a count of 1 would stand where the photo is,
+/// which record 1's cell still names (the review of #1513). The library's
+/// rules refuse it (`library::store_counter_refusal`), the client is
+/// answered that the file cannot hold the data there, and the photo's
+/// member, its count and the cell are as before: in the tree, after a save,
+/// and when the file is hosted again.
+#[test]
+fn an_upload_never_takes_the_key_of_a_member_the_library_holds() {
+    let mut tree = fixture::tree(&[], true);
+    fixture::add_photo(&mut tree);
+    let tasks = uint_segment(fixture::TABLE);
+    tree.put(&[&tasks, &[0x1f], &[1], &[0]], serial_leaf(0, 0));
+    let (disk, file) = host("engine-upload-stale-last-id", &tree);
+    let engine = engine();
+    let photo = vec![
+        tasks.clone(),
+        vec![0x1f],
+        vec![5],
+        serial::encode(fixture::PHOTO_MEMBER),
+    ];
+    let cell = vec![
+        tasks.clone(),
+        vec![5],
+        serial::encode(1),
+        uint_segment(fixture::PHOTO),
+    ];
+    let library = vec![tasks.clone(), vec![0x1f]];
+    let held = |file: &Hosted| {
+        (
+            node_at(file, &photo).expect("the photo's member"),
+            node_at(file, &cell).expect("record 1's Photo"),
+            node_at(file, &library).expect("Tasks' library"),
+        )
+    };
+    let before = held(&file);
+    let upload = Operation::StoreContainerData(StoreContainerData {
+        table: vec![tasks.clone()],
+        data: Ok(file_data(b"other bytes, another MD5")),
+        bytes: 24,
+    });
+    let outcome = engine.submit(&file, upload.clone());
+    let Reply::StoreContainerData(stored) = outcome.reply else {
+        panic!("not op88's reply: {:?}", outcome.reply);
+    };
+    assert_ne!(stored.status, 0, "{stored:?}");
+    assert!(stored.member.is_empty(), "{stored:?}");
+    assert_eq!(held(&file), before);
+    assert_eq!(
+        engine.submit(&file, Operation::SaveFile).reply,
+        Reply::SaveFile(Ok(()))
+    );
+    assert_eq!(held(&file), before);
+    drop(file);
+    let again = load(&disk);
+    assert_eq!(held(&again), before);
+    // With the id as a store leaves it, the same upload is member 2.
+    let mut right = tree.clone();
+    right.put(
+        &[&tasks, &[0x1f], &[1], &[0]],
+        serial_leaf(0, fixture::PHOTO_MEMBER),
+    );
+    let (_disk, file) = host("engine-upload-last-id", &right);
+    let Reply::StoreContainerData(stored) = engine.submit(&file, upload).reply else {
+        panic!("not op88's reply");
+    };
+    assert_eq!(stored.status, 0, "{stored:?}");
+    assert_eq!(
+        stored.member,
+        vec![serial::encode(fixture::PHOTO_MEMBER + 1)]
+    );
+    assert_eq!(node_at(&file, &photo), Some(before.0));
 }

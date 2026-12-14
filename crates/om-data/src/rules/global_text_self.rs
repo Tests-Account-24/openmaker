@@ -67,7 +67,12 @@ pub fn typed_text_self_default(field: &FieldDef) -> Option<&str> {
     {
         return None;
     }
-    let (default, fallback) = text_self_branches(&field.auto_enter.as_ref()?.polish)?;
+    identity_default(&field.auto_enter.as_ref()?.polish)
+}
+
+/// A literal default whose other branch returns Self without changing it.
+pub(super) fn identity_default(expr: &Expr) -> Option<&str> {
+    let (default, fallback) = text_self_branches(expr)?;
     self_value(fallback).then_some(default)
 }
 

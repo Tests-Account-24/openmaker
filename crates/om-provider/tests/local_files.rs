@@ -4438,6 +4438,60 @@ fn global_text_auto_entry_reads_current_or_assigned_self() {
             assert!(file.cell(TABLE, record, field).unwrap().is_none());
         }
     }
+
+    // A typed related creation keeps the nonempty global only when
+    // the formula returns Self unchanged. A suffix could change it.
+    use fixture::{BODY, NOTES, NOTES_OCCURRENCE};
+    for ((field, name, options, formula), allowed) in [(FIELDS[0], false), (FIELDS[2], true)] {
+        let path = folder.file(&format!("{name}.fmp12"), PASSWORD, |root| {
+            fixture::add_calculated(root);
+            fixture::add_field(root, NOTES, field, name, 1, 1, 0, options, 0);
+            fixture::add_formula(
+                root,
+                &fixture::names(),
+                (NOTES, NOTES_OCCURRENCE),
+                field,
+                5,
+                formula,
+            );
+        });
+        let mut provider = opened(&path);
+        provider.set_global(NOTES, field, 1, "Manual").unwrap();
+        let check_global = |provider: &mut NativeProvider| {
+            let data = provider
+                .calc_data(&[CalcNeed::Globals { table: NOTES }])
+                .unwrap();
+            let expected = if allowed { "Manual" } else { "Manual!" };
+            assert!(
+                matches!(data.globals[&NOTES].get(field, 1), Some(Value::Text(t)) if t.as_str() == expected)
+            );
+        };
+        check_global(&mut provider);
+        let mut line = om_data::ScriptWrite {
+            table: Some(NOTES),
+            cells: [(BODY, Some("New line".into()))].into(),
+            ..new.clone()
+        };
+        provider.begin_record_commit().unwrap();
+        assert_eq!(provider.write_record(&line).unwrap_err().code, Some(3));
+        provider.revert_transaction().unwrap();
+        line.typed.insert(BODY);
+        provider.begin_record_commit().unwrap();
+        let result = provider.write_record(&line);
+        if allowed {
+            let id = u64::try_from(result.unwrap().id).unwrap();
+            provider.commit_record_session(false).unwrap();
+            check_global(&mut provider);
+            provider.close();
+            let file = om_hbam::HbamFile::open(&path).unwrap();
+            assert!(file.cell(NOTES, id, BODY).unwrap().is_some());
+            assert!(file.cell(NOTES, id, field).unwrap().is_none());
+        } else {
+            assert_eq!(result.unwrap_err().code, Some(3));
+            provider.revert_transaction().unwrap();
+            check_global(&mut provider);
+        }
+    }
 }
 
 #[test]

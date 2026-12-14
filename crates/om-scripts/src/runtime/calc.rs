@@ -255,6 +255,15 @@ impl CalcHost for ScriptCalc<'_> {
             .append_list_drafts(occurrence, record, field, records);
     }
 
+    fn append_number_drafts(
+        &self,
+        context: &om_calc::eval::Context,
+        field: FieldId,
+        records: &mut Vec<u64>,
+    ) {
+        self.host.append_number_drafts(context, field, records);
+    }
+
     fn aggregate_number(
         &mut self,
         function: NumericAggregate,

@@ -36,6 +36,11 @@
 //! marks and whether the tree counts as changed, so that two builds can be
 //! shown to leave the same tree.
 //!
+//! With `OM_COMMIT_BATCH` set to a number of records, one commit then
+//! changes that many records' Names, and with `OM_COMMIT_DELETIONS` set,
+//! one commit deletes that many records (none of those the commits above
+//! touched), each timed once.
+//!
 //! With `OM_COMMIT_DISAGREE` set, Name's value index is made to disagree
 //! with the current rules before the commits (record 1 put under a key
 //! another rule wrote, as an upload can), so that every commit that
@@ -286,6 +291,46 @@ fn commit_timings() {
         ));
     }
     report("one record deleted", &load, &times);
+
+    // Records none of the commits above touched, spread over the table.
+    let untouched = |n: u64| spread(1_000 + n);
+    let env_count = |name: &str| std::env::var(name).ok().map(|n| n.parse::<u64>().unwrap());
+    if let Some(batch) = env_count("OM_COMMIT_BATCH") {
+        let mut entries = Vec::new();
+        let mut staged = Staged::new();
+        for n in 0..batch {
+            let id = untouched(n);
+            let segment = serial::encode(id);
+            let mut record = stored(&store, id);
+            record.set_child(text_node(&name, &format!("Batch name {n} of record {id}")));
+            record.set_child(serial_leaf(MOD_COUNT, 2));
+            staged.insert(vec![table.clone(), vec![0x05], segment.clone()], record);
+            entries.push(OwnedNode::list(segment, Vec::new()));
+        }
+        entries.sort_by(|a, b| a.segment.cmp(&b.segment));
+        let load = load_average();
+        let time = commit(&mut store, &locks, &access, entries, staged);
+        println!(
+            "{batch} records' Names changed in one commit: {:.1} ms (load before: {load})",
+            time.as_secs_f64() * 1e3
+        );
+    }
+    if let Some(deletions) = env_count("OM_COMMIT_DELETIONS") {
+        let skip = env_count("OM_COMMIT_BATCH").unwrap_or(0);
+        let mut entries: Vec<OwnedNode> = (0..deletions)
+            .map(|n| {
+                let id = untouched(skip + n);
+                OwnedNode::leaf(serial::encode(id), vec![COMMIT_DELETED])
+            })
+            .collect();
+        entries.sort_by(|a, b| a.segment.cmp(&b.segment));
+        let load = load_average();
+        let time = commit(&mut store, &locks, &access, entries, Staged::new());
+        println!(
+            "{deletions} records deleted in one commit: {:.1} ms (load before: {load})",
+            time.as_secs_f64() * 1e3
+        );
+    }
 
     let started = Instant::now();
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);

@@ -2419,16 +2419,79 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     let mut enter = ScriptStep::new(17);
     enter.set_field_spec(0, amount.field_spec());
     enter.flags |= flag::SELECT_ALL;
+    let mut enter_units = enter.clone();
+    enter_units.set_field_spec(0, units.field_spec());
+    let new_price = vec![last.clone(), enter.clone()];
     let retype = vec![
         second.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "6"),
         fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "4"),
         enter,
     ];
+    let retype_units = vec![
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "5"),
+        enter_units.clone(),
+    ];
     let body = |value| fixture::set_field_in(NOTES_OCCURRENCE, fixture::BODY, value);
+    let units_after_text = vec![
+        second.clone(),
+        body(r#""description""#),
+        enter_units.clone(),
+    ];
     let mut enter_body = ScriptStep::new(17);
     enter_body.set_field_spec(0, body("0").field_spec());
     enter_body.flags |= flag::SELECT_ALL;
+    let new_amount = reading(
+        r#""new " & Notes::Extended & "|" & Last ( Notes::Extended ) & "|"
+           & Substitute ( List ( Notes::Extended ) ; Char ( 13 ) ; "/" ) & "|"
+           & Count ( Notes::Extended ) & "|" & Sum ( Notes::Extended )"#,
+    );
+    let mut insert_units = units.clone();
+    insert_units.set_calculation(0, Some(&fixture::calc("7")));
+    let listed_units =
+        reading(r#""units " & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" )"#);
+    let read_line = vec![
+        last.clone(),
+        enter_units.clone(),
+        ScriptStep::new(62),
+        listed_units.clone(),
+        enter_body.clone(),
+        listed_units,
+        new_amount.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "5"),
+        new_amount.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "2"),
+        new_amount.clone(),
+        enter_units.clone(),
+        ScriptStep::new(62),
+        new_amount.clone(),
+        enter_body.clone(),
+        new_amount.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "2"),
+        insert_units,
+        reading(r#""inserted " & Get ( LastError ) & "|" & Notes::Units & "|" & Notes::Extended"#),
+        enter_body.clone(),
+        new_amount,
+        revert.clone(),
+        // A line begun by Set Field contributes to the total even
+        // before the user leaves Units. Only Sum is read early.
+        last.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
+        reading(r#""initial " & Notes::Units & "|" & Notes::Extended"#),
+        enter_units,
+        ScriptStep::new(62),
+        reading(
+            r#""typing " & Notes::Units & "|" & Notes::Extended & "|" & Sum ( Notes::Extended )"#,
+        ),
+        enter_body.clone(),
+        reading(
+            r#""left " & Notes::Extended & "|" & Sum ( Notes::Extended ) & "|"
+            & Count ( Notes::Extended ) & "|" & Average ( Notes::Extended ) & "|"
+            & Max ( Notes::Extended ) & "|" & Substitute ( List ( Notes::Extended ) ; Char ( 13 ) ; "/" )"#,
+        ),
+        revert.clone(),
+    ];
     let retype_body = vec![
         second.clone(),
         body(r#""original""#),
@@ -2438,7 +2501,10 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         enter_body,
     ];
     let edit_saved = vec![
-        fixture::go_to_record(1), // Revisit the parent that supplied the earlier Sum.
+        // Going to another parent and back keeps the earlier Sum on this one.
+        fixture::go_to_record(2),
+        reading(r#""away " & Get ( RecordNumber ) & " [" & Sum ( Notes::Extended ) & "]""#),
+        fixture::go_to_record(1),
         first.clone(),
         read_last.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "21"),
@@ -2529,6 +2595,15 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::script(5, "Enter assigned amount", retype),
         fixture::script(6, "Read saved amounts", vec![sum]),
         fixture::script(7, "Enter assigned text", retype_body),
+        fixture::script(8, "Enter assigned units", retype_units),
+        fixture::script(9, "Enter units after text", units_after_text),
+        fixture::script(
+            10,
+            "Read open state",
+            vec![show(r#""state " & Get ( RecordOpenState )"#)],
+        ),
+        fixture::script(11, "Enter new units", read_line),
+        fixture::script(13, "Enter new price", new_price),
     ]);
     fixture::add_field(
         &mut root,
@@ -2721,7 +2796,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Edit saved amount");
     // Last follows the first line through an edit. The second still holds 10.
-    for label in ["last [20]", "last [21]", "sum 30"] {
+    for label in ["away 2 []", "last [20]", "last [21]", "sum 30"] {
         common::wait_for_label(&mut app, label);
         common::click(&mut app, "OK");
     }
@@ -2788,6 +2863,133 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     type_value(&mut app, "5");
     type_value(&mut app, "6");
     save(&mut app, None, "6", "4", "24");
+
+    // Units has no save trigger. Tab alone must refresh the line amount.
+    // Try a Number assignment, an unrelated Text assignment and
+    // typing in a saved row without starting a script at all.
+    for (script, units, amount) in [
+        (Some("Enter assigned units"), "5", "30"),
+        (Some("Enter units after text"), "4", "24"),
+        (None, "4", "24"),
+    ] {
+        if let Some(script) = script {
+            common::open_menu(&mut app, "Scripts");
+            common::click(&mut app, script);
+        }
+        common::wait_until(&mut app, "the units in their editor", |app| {
+            !app.state().script_running()
+                && app
+                    .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+                    .any(|n| n.accesskit_node().value().as_deref() == Some(units))
+        });
+        if script.is_none() {
+            app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+                .find(|n| n.accesskit_node().value().as_deref() == Some(units))
+                .unwrap()
+                .focus();
+            app.run_steps(3);
+        }
+        type_value(&mut app, "7");
+        assert!(app.query_by_label(amount).is_some());
+        assert!(app.query_by_label("42").is_none());
+        app.key_press(egui::Key::Tab);
+        common::wait_for_label(&mut app, "42");
+        assert!(common::unsaved(&app));
+        // Typing opens the parent even when only Text was assigned.
+        common::open_menu(&mut app, "Scripts");
+        common::click(&mut app, "Read open state");
+        common::wait_for_label(&mut app, "state 2");
+        common::click(&mut app, "OK");
+        common::wait_until(&mut app, "the open state script", |app| {
+            !app.state().script_running()
+        });
+        if script == Some("Enter units after text") {
+            // Typing the stored quantity back undoes the previous field save.
+            app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+                .find(|n| n.accesskit_node().value().as_deref() == Some("7"))
+                .unwrap()
+                .focus();
+            app.run_steps(3);
+            type_value(&mut app, "4");
+            app.key_press(egui::Key::Tab);
+            common::wait_for_label(&mut app, "24");
+            assert!(app.query_by_label("42").is_none());
+            assert!(common::unsaved(&app));
+        }
+        common::revert_record(&mut app);
+        common::wait_for_label(&mut app, "24");
+    }
+
+    // No amount on the new line. Leaving Units makes the product zero,
+    // visible to direct reads, Last and List, but excluded from the totals.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Enter new units");
+    common::wait_for_label(&mut app, "Script paused");
+    common::wait_until(&mut app, "the new units editor", |app| {
+        app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+            .any(|n| n.is_focused())
+    });
+    type_value(&mut app, "3");
+    common::click(&mut app, "Continue");
+    for expected in [
+        "units 1/4",
+        "units 1/4/3",
+        "new 0|0|20/24/0|2|44",
+        "new 15|15|20/24/15|2|44",
+        "new 10|10|20/24/10|2|44",
+    ] {
+        common::wait_for_label(&mut app, expected);
+        common::click(&mut app, "OK");
+    }
+    // Typing back the earlier 3 keeps the assigned 2 in the product
+    // until field exit. The earlier save must not suppress that exit.
+    common::wait_for_label(&mut app, "Script paused");
+    type_value(&mut app, "3");
+    common::click(&mut app, "Continue");
+    for expected in [
+        "new 10|10|20/24/10|2|44",
+        "new 15|15|20/24/15|2|44",
+        // A scripted insert changes the input now and the product on exit.
+        "inserted 0|7|10",
+        "new 35|35|20/24/35|2|44",
+        "initial 1|7",
+    ] {
+        common::wait_for_label(&mut app, expected);
+        common::click(&mut app, "OK");
+    }
+    common::wait_for_label(&mut app, "Script paused");
+    common::wait_until(&mut app, "the defaulted units editor", |app| {
+        app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+            .any(|n| n.is_focused())
+    });
+    type_value(&mut app, "4");
+    common::click(&mut app, "Continue");
+    for expected in ["typing 4|7|51", "left 28|51|3|17|28|20/24/28"] {
+        common::wait_for_label(&mut app, expected);
+        common::click(&mut app, "OK");
+    }
+    common::wait_until(&mut app, "the reverted line", |app| {
+        !app.state().script_running() && !common::unsaved(app)
+    });
+
+    // OnObjectSave already sees the price times the default quantity.
+    // Sum and Min still read the two committed lines.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Enter new price");
+    common::wait_until(&mut app, "the new price editor", |app| {
+        !app.state().script_running()
+            && app
+                .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+                .any(|n| n.is_focused())
+    });
+    type_value(&mut app, "8");
+    app.key_press(egui::Key::Tab);
+    common::wait_for_label(&mut app, "0|2|26|20/6/8|8|8|20/24/8|44|20");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the field save", |app| {
+        !app.state().script_running()
+    });
+    common::revert_record(&mut app);
 
     // Returning to the stored text must replace the uncommitted assignment.
     common::open_menu(&mut app, "Scripts");

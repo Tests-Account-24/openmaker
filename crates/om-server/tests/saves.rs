@@ -232,6 +232,16 @@ fn with_photo() -> OwnedNode {
         &[&t, &[0x1f], &[5], &member, &[0x12]],
         OwnedNode::leaf(Vec::new(), 1u32.to_be_bytes().to_vec()),
     );
+    // The header's last issued member id, as a library that holds member 1
+    // has it (containers.md 1.2): a store of new data is member 2. Without
+    // it the next id would be 1, the photo's, which the library's rules
+    // refuse to give a new member.
+    let mut last = vec![member.len() as u8];
+    last.extend(&member);
+    root.put(
+        &[&t, &[0x1f], &[1], &[0x00]],
+        OwnedNode::leaf(Vec::new(), last),
+    );
     root
 }
 

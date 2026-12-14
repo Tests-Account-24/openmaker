@@ -27,6 +27,9 @@ pub(crate) struct FirstTotals {
     /// Set Field replaced the typed value. It now contributes even
     /// before the editor runs OnObjectSave.
     pub assigned: bool,
+    /// A new line exposes this entry to calculations even after a
+    /// refused OnObjectSave. Editing the input clears this marker.
+    pub reached_save: bool,
     count: Option<Arc<str>>,
     sum: Option<Arc<str>>,
     min: Option<Arc<str>>,
@@ -73,13 +76,13 @@ pub(crate) struct RelatedDraft {
     /// Cells edited in Browse or entered by Insert Calculated Result on
     /// a portal row. These take entry validation (`ScriptWrite::typed`).
     pub typed: BTreeSet<u64>,
-    /// Numeric readings for the first new match or a saved line calculation.
+    /// Numeric readings for the first new match or a line calculation.
     pub first_totals: BTreeMap<u64, FirstTotals>,
     /// A saved field first edited by Insert Calculated Result, and the
     /// original text its editor needs if the script leaves the edit open.
     pub inserted_original: Option<(u64, String)>,
-    /// A saved line's Set Field values underneath keyboard edits. The
-    /// editor compares against these, while the commit takes `cells`.
+    /// Editor baselines on a saved line. On a new line, the inputs
+    /// visible to calculations at assignment. Commit takes `cells`.
     pub assigned_inputs: Cells,
     /// Stored Number results for display in the portal. These never
     /// enter the cells a commit writes or a script uses for a total.
@@ -109,6 +112,9 @@ pub(crate) struct RelatedDraft {
     /// a script's later Set Field of one too. The user's begun records
     /// take theirs at the save (`match_begun_records`).
     pub matched: bool,
+    /// Number assigned by the step that began this portal line. A line
+    /// begun by typing instead stays out of totals until commit (13.24).
+    pub initial_number: Option<u64>,
     /// The stored parent (base table and record) of a script-created
     /// draft reached through an intermediate occurrence.
     pub creation_parent: Option<(u64, u64)>,
@@ -169,6 +175,12 @@ impl DraftKey {
 }
 
 impl RelatedDraft {
+    pub fn can_preview_line(&self) -> bool {
+        self.record.is_some()
+            && !self.deleted
+            && (!self.assigned_inputs.is_empty() || !self.typed.is_empty())
+    }
+
     /// The record's cells as its commit would begin them: its own over
     /// what the preview of its rules entered (#1047).
     pub fn previewed_cells(&self) -> Cells {
@@ -379,9 +391,9 @@ pub(crate) struct Window {
     table_sorts: HashMap<u64, TableSort>,
     /// The fields of the record last left (Insert from Last Visited).
     last_visited: HashMap<String, String>,
-    /// Totals read before any related edit on this parent. Remember only
-    /// which functions ran, not a copy of every line or an edit to save.
-    pub early_line_totals: HashMap<(u64, FieldId), Vec<NumericAggregate>>,
+    /// Totals read before any related edit, by parent occurrence, record
+    /// and line field. Record ids alone can repeat across layout contexts.
+    pub early_line_totals: HashMap<(u64, u64, FieldId), Vec<NumericAggregate>>,
     /// The record of the active portal row, by its occurrence, as the
     /// step's calculations read it (`Rel::Field` is that row's value;
     /// `None` on the creation row, where it reads empty).
@@ -564,9 +576,9 @@ impl Window {
             self.found = Some(page.total);
             if let Some(record) = page.records.into_iter().next() {
                 if self.state.record != Some(record.id) {
-                    self.early_line_totals
-                        .retain(|(parent, _), _| Some(*parent) == u64::try_from(record.id).ok());
                     if self.state.record.is_some() {
+                        // A different record arrived in place of the one requested.
+                        self.early_line_totals.clear();
                         self.state.drafts.clear();
                         self.stray_session |= self.state.uncommitted.session;
                         self.state.uncommitted = Uncommitted::default();
@@ -1490,11 +1502,9 @@ impl Window {
             self.touch();
             return;
         }
-        if index != self.state.index {
-            self.leave_record();
-        } else if self.record.is_none() {
-            // A second script can go to the same position before loading
-            // the record. Keep its readings until current checks the id.
+        if index != self.state.index || self.record.is_none() {
+            // Going to another record and back keeps the earlier
+            // readings on each parent (script-runtime.md 13.24).
             self.reset_record();
         }
         self.state.index = index;
@@ -1533,7 +1543,6 @@ impl Window {
         if Some(id) == self.state.layout {
             return;
         }
-        self.early_line_totals.clear();
         // Layouts whose table is unknown keep the record, as one table.
         let same_table = table == self.table;
         if let Some(previous) = self.table {

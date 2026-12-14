@@ -144,6 +144,13 @@ pub(crate) enum Act {
         row: Option<PortalRow>,
         select: bool,
     },
+    InsertAssigned {
+        window: u32,
+        layout: u32,
+        row: PortalRow,
+        field: FieldRef,
+        value: Value,
+    },
     NewRecord,
     Duplicate,
 }
@@ -1165,12 +1172,37 @@ impl<'a> WorkerHost<'a> {
         Some((index, cell))
     }
 
-    /// The portal field the focus is in, when the user typed into it: what
-    /// its OnObjectSave stage saves.
-    fn saving_cell(&mut self) -> Option<SavedCell> {
+    pub(crate) fn firing(&mut self, event: TriggerEvent, token: u64) {
+        // A field exit in the UI starts its trigger here. Script steps
+        // enter the same save stage in run_act_from.
+        if event == TriggerEvent::ObjectSave && self.s.file.window.state.portal.is_some() {
+            self.begin_related_save();
+        }
+        self.s
+            .firing
+            .insert(token, (self.s.file.window.id(), event.id()));
+    }
+
+    /// Make the input visible to new-line calculations at the start
+    /// of OnObjectSave (script-runtime.md 13.24). Only a successful
+    /// exit may mark the cell saved and suppress the next trigger.
+    fn begin_related_save(&mut self) -> Option<SavedCell> {
         let (index, cell) = self.focused_related_cell()?;
-        let draft = self.s.file.window.state.uncommitted.related.get(index)?;
-        draft.typed.contains(&cell).then_some(SavedCell {
+        let draft = self
+            .s
+            .file
+            .window
+            .state
+            .uncommitted
+            .related
+            .get_mut(index)?;
+        if !draft.typed.contains(&cell) {
+            return None;
+        }
+        if draft.begun.is_some() && draft.record.is_none() && !draft.deleted {
+            draft.first_totals.entry(cell).or_default().reached_save = true;
+        }
+        Some(SavedCell {
             key: draft.key,
             cell,
         })
@@ -1244,7 +1276,7 @@ impl<'a> WorkerHost<'a> {
                 }
                 stages.push((TriggerEvent::ModeExit, None));
             }
-            Act::Portal { .. } => leaving_object(&mut stages, true),
+            Act::Portal { .. } | Act::InsertAssigned { .. } => leaving_object(&mut stages, true),
             Act::ClosePopover {
                 popover,
                 field,
@@ -1308,7 +1340,7 @@ impl<'a> WorkerHost<'a> {
         for (i, (event, object)) in stages.iter().enumerate().skip(from) {
             let saving = (*event == TriggerEvent::ObjectSave
                 && self.s.file.window.state.focus.is_none())
-            .then(|| self.saving_cell())
+            .then(|| self.begin_related_save())
             .flatten();
             // A trigger script repeating its own event does not fire it
             // again.
@@ -1397,6 +1429,25 @@ impl<'a> WorkerHost<'a> {
                 if mode == Mode::Browse {
                     self.after(TriggerEvent::RecordLoad, None);
                 }
+            }
+            Act::InsertAssigned {
+                window,
+                layout,
+                row,
+                field,
+                value,
+            } => {
+                // An exit trigger can move the focus, remove this draft or
+                // shift its index. Resolve the same row and editor again.
+                let current = &self.s.file.window;
+                if current.id() != window
+                    || current.state.layout != Some(layout)
+                    || current.state.portal != Some(row)
+                {
+                    return Err(ErrorCode::RECORD_MISSING.into());
+                }
+                let editor = self.insert_editor(field).ok_or(HostError::Unsupported)?;
+                return self.insert_portal_value(field, editor, &value);
             }
             Act::Portal { row, select } => {
                 let row = match row {
@@ -2447,7 +2498,19 @@ impl<'a> WorkerHost<'a> {
                 .get(&cell)
                 .or_else(|| prepared?.values.get(&cell))
         };
-        let text = shown.and_then(|value| value.as_deref()).unwrap_or_default();
+        let calculated = if shown.is_none()
+            && occurrence == draft.occurrence
+            && repetition <= 1
+            && (def.class == FieldClass::Calculation || draft.initial_number.is_some())
+        {
+            self.new_line_value(draft, field)
+        } else {
+            None
+        };
+        let text = shown
+            .and_then(|value| value.as_deref())
+            .or(calculated.as_deref())
+            .unwrap_or_default();
         let cx = Ctx::new(&schema.locale, self.today);
         Some(Ok(stored_value(text, def.value_type, &cx)))
     }
@@ -2872,14 +2935,9 @@ impl<'a> WorkerHost<'a> {
         } else if window.is_new() {
             1
         } else if !state.drafts.is_empty() || !window.cells().is_empty()
-            // Insert Calculated Result opens the parent for both a new
-            // and a saved row. Typing over a Set Field assignment opens
-            // it too, though Set Field alone does not (13.24).
-            || state.uncommitted.related.iter().any(|d| {
-                !d.deleted && ((d.matched && d.record.is_none() && !d.typed.is_empty())
-                    || d.inserted_original.as_ref().is_some_and(|(cell, _)| d.typed.contains(cell))
-                    || d.typed.iter().any(|cell| d.assigned_inputs.contains_key(cell)))
-            })
+            // Entering a change on either kind of portal row opens
+            // the parent. Set Field alone leaves it closed (13.24).
+            || state.uncommitted.related.iter().any(|d| !d.deleted && !d.typed.is_empty())
         {
             2
         } else {
@@ -3958,6 +4016,31 @@ impl CalcHost for WorkerHost<'_> {
         self.list_drafts(occurrence, record, field.occurrence, field.field, records);
     }
 
+    fn append_number_drafts(&self, context: &Context, field: FieldId, records: &mut Vec<u64>) {
+        let file = &self.s.file;
+        let state = &file.window.state;
+        if state.uncommitted.related.is_empty()
+            || context.occurrence != file.occurrence
+            || context.record != state.record.and_then(|r| u64::try_from(r).ok())
+            || !self
+                .schema()
+                .and_then(|s| s.field(field.occurrence, field.field))
+                .is_some_and(|f| f.class == FieldClass::Calculation)
+        {
+            return;
+        }
+        for (index, draft) in state.uncommitted.related.iter().enumerate() {
+            if draft.occurrence == field.occurrence
+                && draft.initial_number.is_some()
+                && self.new_line_value(draft, field.field).is_some()
+            {
+                if let Some(id) = BEGUN_RECORD.checked_add(index as u64) {
+                    records.push(id);
+                }
+            }
+        }
+    }
+
     fn aggregate_number(
         &mut self,
         function: NumericAggregate,
@@ -3970,22 +4053,36 @@ impl CalcHost for WorkerHost<'_> {
             return None;
         }
         if is_begun(record) {
-            // Only the first local creation draft can supply a Number.
-            // A global-key preview can also carry a begun record id.
+            // A line begun by Set Field can contribute a calculation
+            // even alongside saved rows. Data fields keep the first
+            // matching draft rule. A global-key preview can also have
+            // a begun record id.
             let state = &self.s.file.window.state;
             if context.occurrence? != self.s.file.occurrence?
                 || context.record? != u64::try_from(state.record?).ok()?
             {
                 return None;
             }
-            let index = self.first_total_index(field.occurrence, field.field)?;
-            if BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)? != record {
-                return None;
-            }
+            let index = usize::try_from(record.checked_sub(BEGUN_RECORD)?).ok()?;
+            let draft = state.uncommitted.related.get(index)?;
+            let cell = field.field;
+            let calculated = if draft.occurrence == field.occurrence
+                && draft.initial_number.is_some()
+                && self.schema()?.field(field.occurrence, cell)?.class == FieldClass::Calculation
+            {
+                Some(self.new_line_value(draft, cell)?)
+            } else {
+                if self.first_total_index(field.occurrence, cell)? != index {
+                    return None;
+                }
+                None
+            };
             let open = &mut self.s.file.window.state.uncommitted;
             let draft = open.related.get_mut(index)?;
-            let cell = field.field;
-            let current = draft.cells.get(&cell)?.as_deref().unwrap_or_default();
+            let current = calculated
+                .as_deref()
+                .or_else(|| draft.cells.get(&cell)?.as_deref())
+                .unwrap_or_default();
             let readings = draft.first_totals.entry(cell).or_default();
             let text = readings.read(function, current);
             let cx = Ctx::new(&self.schema()?.locale, self.today);
@@ -3998,7 +4095,7 @@ impl CalcHost for WorkerHost<'_> {
             // preview above has checked the relationship and field access.
             let window = &self.s.file.window;
             let draft = window.state.uncommitted.related.get(index)?;
-            let key = (context.record?, field);
+            let key = (context.occurrence?, context.record?, field);
             let prior = if window.early_line_totals.contains_key(&key)
                 && !draft.first_totals.contains_key(&field.field)
             {
@@ -5603,6 +5700,26 @@ impl Fields for WorkerHost<'_> {
         // own record. Resolve its editor before asking for that name.
         if !matches!(value, Value::Container(_)) {
             if let Some(editor) = self.insert_editor(field) {
+                let window = &self.s.file.window;
+                if let Some(row) = window
+                    .state
+                    .portal
+                    .filter(|row| row.field.is_some_and(|object| object != editor.object))
+                {
+                    if self.text(&value).is_empty() {
+                        return Err(HostError::Unsupported);
+                    }
+                    return self.run_act(
+                        Act::InsertAssigned {
+                            window: window.id(),
+                            layout: window.state.layout.ok_or(HostError::Unsupported)?,
+                            row,
+                            field,
+                            value,
+                        },
+                        0,
+                    );
+                }
                 return self.insert_portal_value(field, editor, &value);
             }
         }
