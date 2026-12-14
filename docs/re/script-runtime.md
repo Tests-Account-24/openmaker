@@ -2405,8 +2405,16 @@ was 0, ActivePortalRowNumber was 1 and RecordOpenState was 2. On the
 copy with a recording OnObjectSave script, moving to another column
 gave 2 in the trigger. Both closed files held 2 after Commit Records.
 
-[I] Count, Sum, Average, Min and Max read saved amounts until commit.
-List reads the edited values and Last follows the active row.
+[O] On another copy with that default, one saved row and the same
+insert, the direct reference, List, Sum, Min, Max and Average of Units
+all gave 2. Count gave 1. These readings held immediately after the
+insert, in OnObjectSave, in the next column and after Commit Records.
+RecordOpenState was 2 at the first three points and 0 after commit.
+
+[I] For the plain Number above, Count, Sum, Average, Min and Max read
+saved amounts until commit. List reads the edited values and Last
+follows the active row. The Units trial does not isolate which field
+or relationship settings explain the different Sum reading.
 
 [U] Other defaults, inserting into a creation row with this default,
 empty results, inserting the stored value again, typing after
