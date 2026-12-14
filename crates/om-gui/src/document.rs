@@ -71,6 +71,9 @@ pub(crate) enum FieldEdit {
 struct EditorSelection {
     field: String,
     editor: egui::Id,
+    // Worker replies arrive in the main viewport. Only this document's
+    // own pass can tell whether its editor still has keyboard focus.
+    focused: bool,
     range: (usize, usize),
 }
 
@@ -1838,6 +1841,9 @@ impl DocumentState {
         self.seen_active = None;
         self.seen_object = None;
         self.seen_related = None;
+        if let Some(editor) = &mut self.editor_selection {
+            editor.focused = false;
+        }
         self.painted_stops = std::mem::take(&mut self.tab_stops);
         self.portal_tab_trigger = false;
         // Keys that waited for a Tab's field far longer than Browse would
@@ -2127,6 +2133,7 @@ impl DocumentState {
                 EditorSelection {
                     field: field.to_owned(),
                     editor: response.id,
+                    focused: true,
                     range: range.map_or((0, 0), |range| {
                         (range.primary.index.0, range.secondary.index.0)
                     }),
@@ -2284,7 +2291,9 @@ impl DocumentState {
         let Some(editor) = self
             .editor_selection
             .as_mut()
-            .filter(|selection| selection.field == field)
+            // An editor on a hidden tab can still have a cached range.
+            // TextEdit collapses it if drawn before it gets focus back.
+            .filter(|selection| selection.field == field && selection.focused)
         else {
             // Its editor takes it as it gets the focus.
             self.pending_selection = Some((layout, record, field.to_owned(), selection));
@@ -10083,6 +10092,38 @@ mod visibility_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_script_selection_in_another_window_precedes_the_next_key() {
+        let ctx = egui::Context::default();
+        let mut state = DocumentState::default();
+        let mut text = String::from("abc");
+        let viewport = egui::ViewportId::from_hash_of("second window");
+        let mut draw = |state: &mut DocumentState, events| {
+            let mut input = egui::RawInput {
+                viewport_id: viewport,
+                events,
+                ..Default::default()
+            };
+            input.viewports.insert(viewport, Default::default());
+            ctx.run_ui(input, |ui| {
+                state.begin_frame();
+                let response = ui.text_edit_singleline(&mut text);
+                response.request_focus();
+                state.saw(&response, "Name", true, None);
+                state.end_frame();
+            })
+            .drop_without_applying_deltas();
+        };
+        draw(&mut state, vec![]);
+        // Worker replies for all windows arrive in the main window's pass.
+        ctx.run_ui(Default::default(), |ui| {
+            state.place_cursor(ui.ctx(), (1, 1), "Name", Some((1, 2)), Some(3));
+        })
+        .drop_without_applying_deltas();
+        draw(&mut state, vec![egui::Event::Text("x".into())]);
+        assert_eq!(text, "xc");
+    }
 
     #[test]
     fn a_refresh_preserves_an_override_cleared_to_the_stored_value() {

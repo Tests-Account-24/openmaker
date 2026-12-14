@@ -307,8 +307,18 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   as Pro does (#903). [Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1685)
   brings the editor's tab panel forward when it enters a portal field
   or a [field of the layout's own table](https://github.com/OpenMaker-Dev/openmaker/issues/1687),
-  with or without Select/perform. OpenMaker waits for exit triggers to
-  allow the move. It also reveals the panel when Go to Portal Row enters
+  with or without Select/perform (inferred without it for a portal).
+  [Set Selection](https://github.com/OpenMaker-Dev/openmaker/issues/1691)
+  also reveals a field of the layout's own table and selects the
+  requested text when the editor gets focus. For an empty field or
+  a range past the end, the step can report success and a larger
+  selection than the editor shows. With start 0 and end 2 it selects
+  the first two characters where Pro placed the caret at 3
+  ([#1695](https://github.com/OpenMaker-Dev/openmaker/issues/1695)).
+  Go to Next Field and Go to Previous Field still use field positions
+  across panels and can miss the portal row that FileMaker enters.
+  OpenMaker waits for exit triggers to allow a move by Go to Field
+  or Set Selection. It also reveals the panel when Go to Portal Row enters
   a field and brings nested tabs forward together. The trigger timing,
   nested tabs and Go to Portal Row are inferred. Slide panels stay as
   they are (unmeasured). Go to Object on a portal leaves no
