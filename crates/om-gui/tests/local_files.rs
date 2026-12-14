@@ -3154,6 +3154,25 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     });
     assert!(app.query_by_label("7").is_some());
     assert!(app.query_by_label("3").is_none());
+
+    // Returning to the price keeps the last field save, even though
+    // the background click originally prepared 3 (13.24).
+    app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+        .nth(2)
+        .unwrap()
+        .click();
+    common::wait_until(&mut app, "the saved price editor", |app| {
+        app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+            .any(|n| n.is_focused() && n.accesskit_node().value().as_deref() == Some("7"))
+    });
+    type_value(&mut app, "4");
+    assert!(app.query_by_label("7").is_some());
+    app.key_press(egui::Key::Tab);
+    common::wait_for_label(&mut app, "0|3|29|20/6/4|4|4|20/24/4|47|3");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the next price save", |app| {
+        !app.state().script_running()
+    });
     common::revert_record(&mut app);
 
     // A background click prepares the line before OnObjectSave.

@@ -2865,10 +2865,11 @@ the second OnObjectSave ran and allowed the move. In that trigger and
 in the next column the amount and Last gave 7, and its List gave
 33/7. Quantity stayed 1 and its List stayed 1/1.
 
-[O] The [portal amount](https://github.com/OpenMaker-Dev/openmaker/issues/1665)
-still showed $3.00 while the price editor held 7. In the Tab trial
-the amount showed $7.00 in the next column, before the user ran
-another script. The saved line still showed $33.00.
+[O] In the three copies photographed during replacement, the
+[portal amount](https://github.com/OpenMaker-Dev/openmaker/issues/1665)
+still showed $3.00 while the price editor held 7. In both copies
+photographed after Tab the amount showed $7.00 in the next column,
+before the user ran another script. The saved line showed $33.00.
 
 The first numeric reads determined the totals through the second
 field exit. Each cell gives Sum, Count, Average, Min and Max.
@@ -2883,6 +2884,38 @@ field exit. Each cell gives Sum, Count, Average, Min and Max.
 committed after first reading totals in the second trigger. It added
 one linked line at quantity 1, price 7 and amount 7. All five kept
 the 78 earlier business records unchanged.
+
+[O] Four more local copies in FileMaker Pro 26.1.1 on macOS tested
+[a further edit](https://github.com/OpenMaker-Dev/openmaker/issues/1667).
+After the background refusal at 3, Tab saved price 7 on the line.
+The user pressed Shift-Tab and replaced 7 with 4. During entry a
+direct reference and Last of price gave 4 and its List gave 33/4.
+The portal, a direct reference and Last of the amount still gave
+7 and its List gave 33/7. In the third OnObjectSave and the next
+column the amount and Last gave 4 and its List gave 33/4.
+
+The first Sum of price and amount held through that third exit.
+With the first read in the refused trigger both gave 36. With it
+in the second trigger both gave 40. During the third entry a first
+Sum gave 37 for price and 40 for amount. Count stayed 2. Average
+gave half the corresponding Sum, Min kept the new line's first
+contribution and Max stayed 33. These three copies left by Go to
+Field and reverted. The fourth used Tab and first read the totals
+in the third trigger. Both sums gave 37. Commit added one linked
+line at quantity 1, price 4 and amount 4. All four kept the earlier
+78 business records unchanged.
+
+[O] In another copy the user clicked the default quantity after Tab
+saved price 7. Typing 4 gave quantity 4 and List 1/4. The portal
+and the direct amount still showed 7. The first Sum of quantity
+gave 5 and the first Sum of amount gave 40. Go to Field ran
+OnObjectSave. In the trigger and the next column the amount and
+Last gave 28, List gave 33/28 and both sums held. Revert restored
+the original records. A second copy used Tab and first read totals
+in OnObjectSave. Sum of amount was 61 and Average was 30.5. Tab
+entered the blank third line. List of amount still gave 33/28.
+Commit added one linked line at quantity 4, price 7 and amount 28,
+leaving all 78 earlier business records unchanged.
 
 [O] With the field triggers removed, the same background click
 also left the [active portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1519)
@@ -2915,9 +2948,10 @@ separate Sum and Count readings.
 [U] Script reads of the default on leaving by Tab without a prior
 refusal, clicking another field, leaving without a field save trigger
 or starting in a Text field. Repeated refusals, editing a different
-field after refusal, Last of the price during replacement, and input
-totals on other edits, on several new lines, with another assignment
-order or after Set Field By Name.
+field immediately after refusal, Last of price while first replacing
+3 with 7, retyping after a refused Go to Field, and input totals on
+other edits, on several new lines, with another assignment order
+or after Set Field By Name.
 
 [O] Without the price assignment, the first [totals on Tab](https://github.com/OpenMaker-Dev/openmaker/issues/1637)
 inside OnObjectSave included the zero amount. Count gave 2,

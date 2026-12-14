@@ -2466,6 +2466,20 @@ impl WorkerHost<'_> {
                 .is_some_and(|key| key.matches(draft))
     }
 
+    // A default entered by the refused save is already part of the
+    // line. List and totals see its replacement before field exit.
+    fn editing_line_default(&self, draft: &RelatedDraft, field: u64) -> bool {
+        draft
+            .prepared
+            .as_ref()
+            .is_some_and(|p| !p.over.contains_key(&field))
+            && draft.retyped_input().is_some()
+            && self
+                .schema()
+                .and_then(|s| s.field(draft.occurrence, field))
+                .is_some_and(om_data::rules::named_number_default)
+    }
+
     pub(super) fn new_line_total(&self, draft: &RelatedDraft, field: u64) -> Option<String> {
         if !draft.can_read_new_line() {
             return None;
@@ -2488,11 +2502,14 @@ impl WorkerHost<'_> {
                 if !self.typed_line_number(draft, field) {
                     return None;
                 }
-                return Some(if draft.input_visible(field, value) {
-                    value.clone().unwrap_or_default()
-                } else {
-                    String::new()
-                });
+                return Some(
+                    if draft.input_visible(field, value) || self.editing_line_default(draft, field)
+                    {
+                        value.clone().unwrap_or_default()
+                    } else {
+                        String::new()
+                    },
+                );
             }
         }
         self.line_result(parent, record, draft, field, LineRead::Total)
@@ -2531,7 +2548,9 @@ impl WorkerHost<'_> {
         } else {
             // List sees a typed input from the first save attempt,
             // including a replacement after a refused click (13.24).
-            if !draft.typed.contains(&field) || !draft.input_visible(field, value) {
+            if !draft.typed.contains(&field)
+                || !(draft.input_visible(field, value) || self.editing_line_default(draft, field))
+            {
                 return None;
             }
         }
@@ -2731,10 +2750,21 @@ impl WorkerHost<'_> {
             if prepared.over == cells {
                 return prepared.values.get(&field)?.clone();
             }
-            // Recompute only over a replacement input. pending_values is
-            // read-only and leaves the prepared id and serial in place.
-            if cells != draft.cells || !self.typed_line_number(draft, draft.retyped_input()?) {
+            // line_result has put back the last field save or omitted
+            // the default still being edited. Check both inputs before
+            // computing over that copy, without reserving another record.
+            let input = draft.retyped_input()?;
+            if !self.typed_line_number(draft, input) {
                 return None;
+            }
+            for &id in draft
+                .cells
+                .keys()
+                .filter(|id| !prepared.over.contains_key(id))
+            {
+                if !self.editing_line_default(draft, id) || !self.typed_line_number(draft, id) {
+                    return None;
+                }
             }
         }
         let state = &self.s.file.window.state;
