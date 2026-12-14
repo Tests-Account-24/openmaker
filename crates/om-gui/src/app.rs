@@ -2665,7 +2665,7 @@ impl OpenMakerApp {
             }
         }
         let (mut left, mut entered, mut modified) = self.w.document.end_frame();
-        self.sync_paused_row();
+        self.sync_portal_selection();
         self.w.document.hold_candidate_actions(
             &mut left,
             &mut entered,

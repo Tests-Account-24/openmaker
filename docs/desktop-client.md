@@ -1927,20 +1927,27 @@ cases are unmeasured in FileMaker Pro
 For fields of the layout's own record see
 [#1721](https://github.com/OpenMaker-Dev/openmaker/issues/1721).
 
-Clicking the background of a saved row [during a script pause](https://github.com/OpenMaker-Dev/openmaker/issues/1731)
-sets the target for a related Set Field when the script resumes.
-The row must still be selected in that window on the same layout
-and parent record. This was measured with a
-[timed pause](re/script-runtime.md#1324-portal-rows-s35-portals) in
-a local file after a click on a View Only field.
+Clicking the background of a saved row [before starting a script](https://github.com/OpenMaker-Dev/openmaker/issues/1744)
+or [during a script pause](https://github.com/OpenMaker-Dev/openmaker/issues/1731)
+selects the record for a related Set Field. The row must still be
+selected in that window on the same layout and parent record. In a
+[local comparison](re/script-runtime.md#1324-portal-rows-s35-portals),
+the script changed only the price in row 2 when the user clicked
+a View Only field in row 1 and then the background of row 2.
+Clicking row 2 during a timed pause gave the same result.
 
-OpenMaker also passes that row to a script run during the pause.
-While the script row still follows that selection, a later click on a
-saved row's background replaces it, even after the script ends. A commit
-or scripted row move can [end that behavior](https://github.com/OpenMaker-Dev/openmaker/issues/1744)
-while a row remains highlighted. These choices,
-manual Continue, buttons, other windows and hosted files are inferred.
+OpenMaker also passes the selection to a script run during the pause.
+A commit, row button or scripted move can change the script's target
+while the old row remains highlighted. Clicking a saved row's
+background again selects that record for the next script. These
+cases, sorted rows, manual Continue, other windows and hosted files
+are inferred.
+
+If an editor still has focus, [activating a row through AccessKit](https://github.com/OpenMaker-Dev/openmaker/issues/1761)
+can leave no row selected. A subsequent Set Field can then change
+the first related record. This case is unmeasured in FileMaker Pro.
 OpenMaker ignores background clicks on unsaved rows, unmeasured in Pro.
+
 When a fresh portal read moves the selected record, OpenMaker updates
 the [row number](https://github.com/OpenMaker-Dev/openmaker/issues/1741)
 that the paused script reads on Continue. This includes rows scrolled

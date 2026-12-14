@@ -5467,6 +5467,41 @@ fn add_row_reader(root: &mut OwnedNode) {
     );
 }
 
+/// Selecting the background before starting a script must target the
+/// clicked record, even when the portal displays a different order.
+#[test]
+fn a_script_writes_the_record_selected_on_the_portal_background() {
+    let hosted = host_with("row-before-script", |root| {
+        display_sorted(root);
+        add_script(
+            root,
+            &fixture::script(
+                90,
+                "Write selected row",
+                vec![
+                    note("$row", "Get ( ActivePortalRowNumber )"),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                    note("$error", "Get ( LastError )"),
+                    without_dialog(75),
+                    show(r#""wrote " & $row & "/" & $error"#),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    common::wait_for_label(&mut app, "Portal Row 2");
+    for row in [1, 2] {
+        app.get_by_label(&format!("Portal Row {row}"))
+            .click_accesskit();
+        app.run_steps(3);
+        expect(&mut app, "Write selected row", &format!("wrote {row}/0"));
+        let rows = stored(&hosted, NOTES, &[(BODY, 1)]);
+        assert_eq!(rows[1].1, [if row == 1 { "first" } else { "first!" }]);
+        assert_eq!(rows[2].1, ["second!"]);
+    }
+}
+
 /// Continue must not redirect a write to the first related record
 /// when the user selects the second row during a pause.
 #[test]
