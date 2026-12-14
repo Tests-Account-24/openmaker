@@ -20,13 +20,16 @@
 //! Each seed hosts a file of its own. Its tree is, by the seed's remainder
 //! by 5, one of #751's shaped trees (4: `shaped_tree`, records, record list,
 //! indexes, library and catalogs in every shape a file admits), or the Tasks
-//! fixture with 3 to 16 records (the rest), drawn: the photo in record 1's
+//! fixture with 3 to 16 records (the rest; 500 to 1,100 in one seed in
+//! fifty, either side of the end of field work's first page of 512), drawn:
+//! the photo in record 1's
 //! library, with or without the stored calculations that read it
 //! (`fixture::add_photo_calculations`) and a global container field naming
 //! it; a text field of three repetitions; Due dates, some that do not
 //! parse; Code values that a change to date or timestamp rewrites or keeps;
-//! a Name over 1,000 characters (a value in pieces once saved); a record
-//! whose modification count is the largest a serial key holds; a global
+//! a Name over 1,000 characters (a value in pieces once saved; in record
+//! 512 of a big table); a record whose modification count is the largest a
+//! serial key holds (513 of a big table); a global
 //! value; with the photo, a text field whose values name library members
 //! in a container's reference form (the photo's, the next one a store
 //! makes, and one only Notes' library holds) and a stored container
@@ -92,6 +95,9 @@
 //! line or reply that marks it, and each aimed step: how many seeds
 //! reached it, so that a branch no seed reached shows. The last line is
 //! the digest of the seeds' lines.
+//!
+//! The fault test (`super::field_work_faults`) runs the same seeds
+//! ([`run_seed`]) with each read of the field work failed in turn.
 
 use om_formula::NameTable;
 
@@ -274,10 +280,14 @@ fn one<'a, T>(items: &'a [T], draws: &mut Draws64) -> Option<&'a T> {
 
 /// The seed's tree before its indexes are stored, when it is not one of
 /// #751's: the Tasks fixture with the fields and values the module doc
-/// lists.
-fn fixture_tree(draws: &mut Draws64) -> OwnedNode {
+/// lists; with `big`, 500 to 1,100 records instead of 3 to 16, the long
+/// Name in record 512 and the largest modification count in record 513,
+/// either side of the first page's end (`field_work`'s pages of 512).
+fn fixture_tree(draws: &mut Draws64, big: bool) -> OwnedNode {
     let t = uint_segment(fixture::TABLE);
     let count = 3 + draws.next() % 14;
+    let count = if big { 500 + draws.next() % 601 } else { count };
+    let (long_at, exhausted_at) = if count > 513 { (512, 513) } else { (2, count) };
     let mut tree = fixture::tree(&[], true);
     fixture::add_tasks(&mut tree, 1..=count);
     if draws.next() % 4 != 0 {
@@ -356,14 +366,14 @@ fn fixture_tree(draws: &mut Draws64) -> OwnedNode {
                 cells.push((at(&cell), format!("rep {n} of {id}")));
             }
         }
-        if long && id == 2 {
+        if long && id == long_at {
             cells.push((at(&uint_segment(fixture::NAME)), "long name ".repeat(150)));
         }
         for (path, text) in cells {
             let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
             tree.put(&segments, text_node(&[], &text));
         }
-        let modified = if exhausted && id == count {
+        let modified = if exhausted && id == exhausted_at {
             u64::MAX
         } else {
             1 + id % 3
@@ -745,12 +755,32 @@ fn pending_work(tree: &mut OwnedNode, fields: &[Defined], draws: &mut Draws64) -
 /// One change of Tasks' field catalog, drawn, made to `root` (the whole
 /// tree), with the deferred work FileMaker Pro lists for it added to
 /// `work`. `added` counts the calculations steps added.
+/// What kind of change [`change_one`]'s draw `kind` makes, for the fault
+/// test's counts (`super::field_work_faults`).
+fn change_kind(kind: u64) -> &'static str {
+    match kind {
+        0..=7 => "a stored calculation added",
+        8..=12 => "a formula changed",
+        13 | 14 => "a calculation made unstored",
+        15 | 16 => "a calculation stored again",
+        17 | 18 => "an index dropped",
+        19..=21 => "an index built",
+        22..=26 => "a field deleted",
+        27..=30 => "a type changed",
+        31 | 32 => "repetitions reduced",
+        33 | 34 => "a rename",
+        35 => "work that cannot be done",
+        _ => "the work listed for a field a calculation reads",
+    }
+}
+
 fn change_one(
     root: &mut OwnedNode,
     fields: &[Defined],
     draws: &mut Draws64,
     added: &mut u64,
     work: &mut Vec<(Vec<u8>, u32)>,
+    kinds: &mut Vec<&'static str>,
 ) {
     let t = uint_segment(fixture::TABLE);
     let names = names_of(fields);
@@ -772,7 +802,9 @@ fn change_one(
     let index_bit = |field: &Defined| if field.indexed() { 0x10u32 } else { 0 };
     let mut listed: Vec<(u64, u32)> = Vec::new();
     let mut list = |field: u64, bits: u32| listed.push((field, bits));
-    match draws.next() % 40 {
+    let kind = draws.next() % 40;
+    kinds.push(change_kind(kind));
+    match kind {
         0..=7 => {
             let Some(&&(text, data_type, _)) = one(&formulas, draws) else {
                 return;
@@ -952,14 +984,19 @@ fn change_one(
 /// A change of Tasks' field catalog drawn from `draws`, as FileMaker Pro
 /// uploads it: op13 of `[T, 03]`, its work list `[T, 03, 01, fd]` among it
 /// (schema-path.md 7.2). Pending work an earlier change left stays listed.
-fn schema_change(file: &Hosted, draws: &mut Draws64, added: &mut u64) -> Option<Operation> {
+fn schema_change(
+    file: &Hosted,
+    draws: &mut Draws64,
+    added: &mut u64,
+    kinds: &mut Vec<&'static str>,
+) -> Option<Operation> {
     let t = uint_segment(fixture::TABLE);
     let mut root = node_at(file, &[])?;
     root.at(&[&t, &[3]])?;
     let mut work = Vec::new();
     for _ in 0..1 + draws.next() % 2 {
         let fields = defined(&root);
-        change_one(&mut root, &fields, draws, added, &mut work);
+        change_one(&mut root, &fields, draws, added, &mut work, kinds);
     }
     let list: [&[u8]; 4] = [&t, &[3], &[1], &[0xfd]];
     if draws.next() % 120 == 0 {
@@ -990,7 +1027,7 @@ fn schema_change(file: &Hosted, draws: &mut Draws64, added: &mut u64) -> Option<
 /// runs, in order: folded into the seed's digest (what is logged once a
 /// change is stored, and when, is part of what must be the same), and
 /// counted by the kinds of [`COUNTED`] for the reach line.
-struct Logged(std::sync::Mutex<Vec<String>>);
+pub(super) struct Logged(std::sync::Mutex<Vec<String>>);
 
 /// The log lines that mark a branch of `main`'s field work, each by a text
 /// it holds, and the branch.
@@ -1079,7 +1116,11 @@ fn update(table: Vec<u8>) -> Operation {
 }
 
 /// What a step left, folded into `digest`: the module doc's list.
-fn fold_state(digest: &mut ring::digest::Context, file: &Hosted, disk: &fixture::TempFile) {
+pub(super) fn fold_state(
+    digest: &mut ring::digest::Context,
+    file: &Hosted,
+    disk: &fixture::TempFile,
+) {
     let store = file.read_store();
     digest_tree(digest, store.node(&[]).unwrap(), 0);
     let derived = store.derived();
@@ -1103,7 +1144,7 @@ fn fold_state(digest: &mut ring::digest::Context, file: &Hosted, disk: &fixture:
 /// `text` without what names this process's files: the hosted file's path,
 /// the temporary folder, and the process id an earlier file of the seed
 /// carried in its name.
-fn normalised(text: &str, disk: &fixture::TempFile) -> String {
+pub(super) fn normalised(text: &str, disk: &fixture::TempFile) -> String {
     text.replace(&disk.0.display().to_string(), "<file>")
         .replace(&std::env::temp_dir().display().to_string(), "<temp>")
         .replace(&format!("-{}-", std::process::id()), "-<pid>-")
@@ -1160,6 +1201,408 @@ fn reload(disk: &fixture::TempFile, engine: &FileEngine, in_the_way: bool) -> Ar
     file
 }
 
+/// Whether a seed's Tasks table holds 500 to 1,100 records ([`fixture_tree`]):
+/// one seed in fifty, among those that are not #751's shaped trees.
+pub(super) fn big_table(seed: u64) -> bool {
+    seed % 50 == 1
+}
+
+/// A seed's file as one engine hosts it, with the seeded environment that
+/// engine draws from.
+pub(super) struct Side {
+    pub(super) engine: FileEngine,
+    /// How many bytes the environment drew; set back, it draws the same
+    /// again.
+    pub(super) drawn: Arc<AtomicU64>,
+    pub(super) disk: fixture::TempFile,
+    file: Option<Arc<Hosted>>,
+}
+
+impl Side {
+    /// A file holding `tree` at a path of `tag`'s, not hosted yet.
+    fn new(tag: &str, tree: &OwnedNode, check: bool) -> Side {
+        let drawn = Arc::new(AtomicU64::new(0));
+        let engine = FileEngine::new(Box::new(Rewound(Arc::clone(&drawn))));
+        if check {
+            engine.check_writes();
+        }
+        Side {
+            engine,
+            drawn,
+            disk: fixture::TempFile::from_tree(tag, tree),
+            file: None,
+        }
+    }
+
+    pub(super) fn file(&self) -> &Arc<Hosted> {
+        self.file.as_ref().expect("the file is hosted")
+    }
+
+    /// The file hosted again from `disk` (its own when `None`), which
+    /// finishes the deferred work it records ([`reload`]); `explore` looks
+    /// at its opening first.
+    fn host(
+        &mut self,
+        disk: Option<fixture::TempFile>,
+        in_the_way: bool,
+        explore: Option<&mut dyn Explore>,
+    ) {
+        self.file = None;
+        if let Some(disk) = disk {
+            self.disk = disk;
+        }
+        if let Some(explore) = explore {
+            explore.opening(self);
+        }
+        self.file = Some(reload(&self.disk, &self.engine, in_the_way));
+    }
+
+    /// `operation` submitted, its save failing as `fault` says: its
+    /// outcome, or the panic it ended with, as the seed's line holds it.
+    fn submit(
+        &self,
+        operation: Operation,
+        fault: Option<SaveFault>,
+        explore: Option<&mut dyn Explore>,
+    ) -> String {
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(outcome) = explore.and_then(|e| e.operation(self, &operation, fault)) {
+                return outcome;
+            }
+            #[cfg(debug_assertions)]
+            self.file().fail_saves(fault);
+            #[cfg(not(debug_assertions))]
+            let _ = fault;
+            self.engine.submit(self.file(), operation)
+        }));
+        #[cfg(debug_assertions)]
+        self.file().fail_saves(None);
+        match ran {
+            Ok(outcome) => normalised(&format!("{outcome:?}"), &self.disk),
+            Err(panic) => format!(
+                "panic: {}",
+                panic
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| panic.downcast_ref::<&str>().copied())
+                    .unwrap_or("?")
+            ),
+        }
+    }
+
+    /// A digest of what the file holds now ([`fold_state`]) and of how much
+    /// the environment drew.
+    fn state(&self) -> Vec<u8> {
+        let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+        fold_state(&mut digest, self.file(), &self.disk);
+        digest.update(&self.drawn.load(Ordering::Relaxed).to_be_bytes());
+        digest.finish().as_ref().to_vec()
+    }
+}
+
+/// What the fault test (`super::field_work_faults`) does in a seed besides
+/// the oracle's steps.
+pub(super) trait Explore {
+    /// Before `side`'s file is hosted from its disk, which finishes the
+    /// deferred work it records.
+    fn opening(&mut self, side: &Side);
+    /// `operation`, its save failing as `fault` says, run on `side`'s file
+    /// in place of the oracle's submit: the outcome of its last run; or
+    /// `None` to leave it to the oracle.
+    fn operation(
+        &mut self,
+        side: &Side,
+        operation: &Operation,
+        fault: Option<SaveFault>,
+    ) -> Option<Outcome>;
+    /// The step that comes next, for the counts: the changes it uploads
+    /// ([`change_kind`]), the aimed step, or what else it is.
+    fn step(&mut self, kinds: &[&'static str]);
+}
+
+/// `explore` lent again for one call.
+fn again<'a>(explore: &'a mut Option<&mut dyn Explore>) -> Option<&'a mut dyn Explore> {
+    match explore {
+        Some(explore) => Some(&mut **explore),
+        None => None,
+    }
+}
+
+/// One seed's line, as the module doc says, and the branches and aimed
+/// steps it reached. With `explore` (the fault test), every operation also
+/// runs on a twin of the file, which takes the steps as the oracle does,
+/// and `explore` has op73 and each opening first on the file: after every
+/// step the two must hold the same, reply for reply.
+pub(super) fn run_seed(
+    seed: u64,
+    check: bool,
+    logged: Option<&Logged>,
+    mut explore: Option<&mut dyn Explore>,
+) -> (String, std::collections::BTreeSet<&'static str>) {
+    let verbose = std::env::var_os("OM_ORACLE_VERBOSE").is_some();
+    let t = uint_segment(fixture::TABLE);
+    let script = LockUser {
+        connection: 0x4000_0001,
+        txn: 1,
+    };
+    let mut draws = Draws64::new(seed ^ 0xf1e1_d000);
+    let mut tree = match seed % 5 {
+        4 => shaped_tree(Shaping::Seeded(seed)).0,
+        _ => fixture_tree(&mut draws, big_table(seed)),
+    };
+    let mut aims: std::collections::VecDeque<Aim> = AIMS
+        .iter()
+        .copied()
+        .filter(|_| draws.next() % 6 == 0)
+        .collect();
+    if aims.contains(&Aim::ReleaseRefused) {
+        // The photo's member can count no further change.
+        let member = [
+            t.as_slice(),
+            &[0x1f],
+            &[5],
+            &serial::encode(fixture::PHOTO_MEMBER),
+        ];
+        // Beneath a list only, as a file holds it.
+        if tree
+            .at(&member)
+            .is_some_and(|member| member.push && member.value.is_none())
+        {
+            let mut count = member.to_vec();
+            count.push(&[MOD_COUNT]);
+            tree.put(&count, serial_leaf(MOD_COUNT, u64::MAX));
+        }
+    }
+    let mut reached: std::collections::BTreeSet<&'static str> = Default::default();
+    let mut logs = ring::digest::Context::new(&ring::digest::SHA256);
+    let tag = format!("field-work-oracle-{seed}");
+    // The seeded environment, its counter shared, so that how much each
+    // step drew is part of the digest.
+    let mut file = Side::new(&tag, &tree, check);
+    file.host(None, false, again(&mut explore));
+    let mut twin = explore.is_some().then(|| {
+        let mut twin = Side::new(&format!("{tag}-twin"), &tree, false);
+        twin.host(None, false, None);
+        twin
+    });
+    let indexes: Vec<crate::store::IndexId> = [
+        (fixture::NAME, 0),
+        (fixture::NAME, 1),
+        (fixture::COUNT, 0),
+        (fixture::DUE, 0),
+        (fixture::DOUBLED, 0),
+        (REPS, 0),
+        (fixture::CODE, 0),
+    ]
+    .into_iter()
+    .filter(|_| draws.next() % 3 != 0)
+    .map(|(field, kind)| (t.clone(), uint_segment(field), kind))
+    .collect();
+    let store = Operation::StoreIndexes(StoreIndexes { indexes });
+    if let Some(twin) = &twin {
+        twin.submit(store.clone(), None, None);
+    }
+    file.submit(store, None, None);
+    let mut shapes = Vec::new();
+    for _ in 0..draws.next() % 3 {
+        let mut stored = node_at(file.file(), &[]).unwrap();
+        let shape = field_shape(&mut stored, &mut draws);
+        let in_the_way = draws.next() % 4 == 0;
+        // A shape the writer cannot write is no file to host.
+        let tag = format!("{tag}-{}", shapes.len() + 1);
+        let written = std::panic::catch_unwind(|| fixture::TempFile::from_tree(&tag, &stored));
+        let Ok(shaped) = written else {
+            shapes.push("one the writer cannot write");
+            continue;
+        };
+        shapes.push(shape);
+        file.host(Some(shaped), in_the_way, again(&mut explore));
+        if let Some(twin) = &mut twin {
+            let shaped = fixture::TempFile::from_tree(&format!("{tag}-twin"), &stored);
+            twin.host(Some(shaped), in_the_way, None);
+        }
+    }
+    let mut replies = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut states = ring::digest::Context::new(&ring::digest::SHA256);
+    fold_state(&mut states, file.file(), &file.disk);
+    if let Some(logged) = logged {
+        fold_logs(&mut logs, logged, &file.disk, &mut reached);
+    }
+    let mut next_new = records(file.file()).iter().max().copied().unwrap_or(0) + 1;
+    let mut emptied = false;
+    let mut added = 0;
+    for _ in 0..10 {
+        let held = records(file.file());
+        let mut operations: Vec<(Operation, Option<SaveFault>)> = Vec::new();
+        let mut kinds: Vec<&'static str> = Vec::new();
+        let aim = (!aims.is_empty() && draws.next() % 2 == 0)
+            .then(|| aims.pop_front())
+            .flatten();
+        if let Some(aim) = aim {
+            reached.insert(aim_name(aim));
+            kinds.push(aim_name(aim));
+            operations = aimed(file.file(), aim, &mut added);
+        }
+        match if aim.is_some() { 99 } else { draws.next() % 16 } {
+            99 => {}
+            0..=6 => {
+                if let Some(change) = schema_change(file.file(), &mut draws, &mut added, &mut kinds)
+                {
+                    operations.push((change, None));
+                }
+                let fault = match draws.next() % 60 {
+                    0..=6 => Some(SaveFault::BeforeRename),
+                    7 => Some(SaveFault::FolderFlush),
+                    _ => None,
+                };
+                operations.push((update(t.clone()), fault));
+            }
+            7 => {
+                if let Some(change) = schema_change(file.file(), &mut draws, &mut added, &mut kinds)
+                {
+                    operations.push((change, None));
+                }
+            }
+            8 => {
+                kinds.push("op73 alone");
+                operations.push((update(t.clone()), None));
+            }
+            9 => {
+                kinds.push("op73 of another table");
+                let table = match draws.next() % 3 {
+                    0 => uint_segment(fixture::NOTES),
+                    1 => uint_segment(0x8009),
+                    _ => vec![0x80],
+                };
+                operations.push((update(table), None));
+            }
+            10 | 11 => {
+                let mut entries = Vec::new();
+                for _ in 0..1 + draws.next() % 3 {
+                    match draws.next() % 3 {
+                        0 => {
+                            entries
+                                .push((next_new, Some((new_record(next_new, &mut draws), true))));
+                            next_new += 1;
+                        }
+                        1 => {
+                            if let Some(&id) = one(&held, &mut draws) {
+                                if !entries.iter().any(|(e, _)| *e == id) {
+                                    entries.push((id, None));
+                                }
+                            }
+                        }
+                        _ => {
+                            if let Some(&id) = one(&held, &mut draws) {
+                                if entries.iter().any(|(e, _)| *e == id) {
+                                    continue;
+                                }
+                                if let Some(record) = edited(file.file(), id, &mut draws) {
+                                    entries.push((id, Some((record, false))));
+                                }
+                            }
+                        }
+                    }
+                }
+                operations.push((client_commit(file.file(), entries), None));
+            }
+            12 => {
+                let commit = library_commit(
+                    file.file(),
+                    script,
+                    held.as_slice(),
+                    &mut next_new,
+                    &mut emptied,
+                    &mut draws,
+                );
+                operations.extend(commit.map(|commit| (commit, None)));
+            }
+            13 => operations.push((Operation::FinishDeferredWork, None)),
+            14 => {
+                // The table's node uploaded whole, as it is: a table an
+                // upload makes has no basis until op73 or a load.
+                if let Some(node) = node_at(file.file(), std::slice::from_ref(&t)) {
+                    operations.push((
+                        Operation::UploadToCatalog(UploadToCatalog {
+                            path: vec![t.clone()],
+                            node,
+                        }),
+                        None,
+                    ));
+                }
+            }
+            _ => {}
+        }
+        if let Some(explore) = again(&mut explore) {
+            explore.step(&kinds);
+        }
+        if operations.is_empty() && aim.is_none() {
+            // A reload from disk, finishing deferred work left pending.
+            let in_the_way = draws.next() % 4 == 0;
+            file.host(None, in_the_way, again(&mut explore));
+            if let Some(twin) = &mut twin {
+                twin.host(None, in_the_way, None);
+            }
+            replies.update(b"reloaded");
+            if verbose {
+                println!("  reloaded");
+            }
+        }
+        for (operation, fault) in operations {
+            let twin_reply = twin
+                .as_ref()
+                .map(|twin| twin.submit(operation.clone(), fault, None));
+            let reply = file.submit(operation, fault, again(&mut explore));
+            if let Some(twin_reply) = twin_reply {
+                assert_eq!(
+                    reply, twin_reply,
+                    "seed {seed}: the file and its twin answered differently"
+                );
+            }
+            if verbose {
+                println!("  {}", reply.chars().take(200).collect::<String>());
+            }
+            for (holds, kind) in ANSWERED {
+                if reply.contains(holds) {
+                    reached.insert(kind);
+                }
+            }
+            replies.update(reply.as_bytes());
+        }
+        fold_state(&mut states, file.file(), &file.disk);
+        states.update(&file.drawn.load(Ordering::Relaxed).to_be_bytes());
+        if let Some(twin) = &twin {
+            assert!(
+                file.state() == twin.state(),
+                "seed {seed}: the file and its twin hold different states"
+            );
+        }
+        if let Some(logged) = logged {
+            fold_logs(&mut logs, logged, &file.disk, &mut reached);
+        }
+    }
+    let store = file.file().read_store();
+    let marks: Vec<String> = store
+        .derived()
+        .marks()
+        .iter()
+        .map(|((table, f, kind), agrees)| {
+            format!("{table:02x?}{f:02x?}{kind}:{}", u8::from(*agrees))
+        })
+        .collect();
+    let read_only = store.read_only_cause();
+    drop(store);
+    let line = format!(
+        "seed {seed}: replies {} states {} logs {} marks [{}] read-only {read_only:?} shapes \
+         {shapes:?}",
+        hex(replies.finish()),
+        hex(states.finish()),
+        hex(logs.finish()),
+        marks.join(" "),
+    );
+    (line, reached)
+}
+
 #[test]
 #[ignore = "an oracle to compare two builds by; run it on each and compare the lines"]
 fn field_work_oracle() {
@@ -1169,7 +1612,6 @@ fn field_work_oracle() {
     let seeds: u64 = std::env::var("OM_ORACLE_SEEDS")
         .ok()
         .map_or(96, |seeds| seeds.parse().unwrap());
-    let verbose = std::env::var_os("OM_ORACLE_VERBOSE").is_some();
     let check = std::env::var_os("OM_ORACLE_CHECK").is_some();
     let logged: &'static Logged = Box::leak(Box::new(Logged(Default::default())));
     log::set_logger(logged).expect("no logger yet");
@@ -1181,256 +1623,13 @@ fn field_work_oracle() {
         .chain(AIMS.iter().map(|aim| (aim_name(*aim), 0)))
         .collect();
     let mut all = ring::digest::Context::new(&ring::digest::SHA256);
-    let t = uint_segment(fixture::TABLE);
-    let script = LockUser {
-        connection: 0x4000_0001,
-        txn: 1,
-    };
     for seed in first..first + seeds {
-        let mut draws = Draws64::new(seed ^ 0xf1e1_d000);
-        // The seeded environment, its counter shared, so that how much each
-        // step drew is part of the digest.
-        let drawn = Arc::new(AtomicU64::new(0));
-        let engine = FileEngine::new(Box::new(Rewound(Arc::clone(&drawn))));
-        if check {
-            engine.check_writes();
-        }
-        let mut tree = match seed % 5 {
-            4 => shaped_tree(Shaping::Seeded(seed)).0,
-            _ => fixture_tree(&mut draws),
-        };
-        let mut aims: std::collections::VecDeque<Aim> = AIMS
-            .iter()
-            .copied()
-            .filter(|_| draws.next() % 6 == 0)
-            .collect();
-        if aims.contains(&Aim::ReleaseRefused) {
-            // The photo's member can count no further change.
-            let member = [
-                t.as_slice(),
-                &[0x1f],
-                &[5],
-                &serial::encode(fixture::PHOTO_MEMBER),
-            ];
-            // Beneath a list only, as a file holds it.
-            if tree
-                .at(&member)
-                .is_some_and(|member| member.push && member.value.is_none())
-            {
-                let mut count = member.to_vec();
-                count.push(&[MOD_COUNT]);
-                tree.put(&count, serial_leaf(MOD_COUNT, u64::MAX));
-            }
-        }
-        let mut reached: std::collections::BTreeSet<&'static str> = Default::default();
-        let mut logs = ring::digest::Context::new(&ring::digest::SHA256);
-        let tag = format!("field-work-oracle-{seed}");
-        let mut disk = fixture::TempFile::from_tree(&tag, &tree);
-        let mut file = load_with(&disk, &engine);
-        let indexes: Vec<crate::store::IndexId> = [
-            (fixture::NAME, 0),
-            (fixture::NAME, 1),
-            (fixture::COUNT, 0),
-            (fixture::DUE, 0),
-            (fixture::DOUBLED, 0),
-            (REPS, 0),
-            (fixture::CODE, 0),
-        ]
-        .into_iter()
-        .filter(|_| draws.next() % 3 != 0)
-        .map(|(field, kind)| (t.clone(), uint_segment(field), kind))
-        .collect();
-        engine.submit(&file, Operation::StoreIndexes(StoreIndexes { indexes }));
-        let mut shapes = Vec::new();
-        for _ in 0..draws.next() % 3 {
-            let mut stored = node_at(&file, &[]).unwrap();
-            let shape = field_shape(&mut stored, &mut draws);
-            let in_the_way = draws.next() % 4 == 0;
-            // A shape the writer cannot write is no file to host.
-            let tag = format!("{tag}-{}", shapes.len() + 1);
-            let written = std::panic::catch_unwind(|| fixture::TempFile::from_tree(&tag, &stored));
-            let Ok(shaped) = written else {
-                shapes.push("one the writer cannot write");
-                continue;
-            };
-            shapes.push(shape);
-            drop(file);
-            disk = shaped;
-            file = reload(&disk, &engine, in_the_way);
-        }
-        let mut replies = ring::digest::Context::new(&ring::digest::SHA256);
-        let mut states = ring::digest::Context::new(&ring::digest::SHA256);
-        fold_state(&mut states, &file, &disk);
-        fold_logs(&mut logs, logged, &disk, &mut reached);
-        let mut next_new = records(&file).iter().max().copied().unwrap_or(0) + 1;
-        let mut emptied = false;
-        let mut added = 0;
-        for _ in 0..10 {
-            let held = records(&file);
-            let mut operations: Vec<(Operation, Option<SaveFault>)> = Vec::new();
-            let aim = (!aims.is_empty() && draws.next() % 2 == 0)
-                .then(|| aims.pop_front())
-                .flatten();
-            if let Some(aim) = aim {
-                reached.insert(aim_name(aim));
-                operations = aimed(&file, aim, &mut added);
-            }
-            match if aim.is_some() { 99 } else { draws.next() % 16 } {
-                99 => {}
-                0..=6 => {
-                    if let Some(change) = schema_change(&file, &mut draws, &mut added) {
-                        operations.push((change, None));
-                    }
-                    let fault = match draws.next() % 60 {
-                        0..=6 => Some(SaveFault::BeforeRename),
-                        7 => Some(SaveFault::FolderFlush),
-                        _ => None,
-                    };
-                    operations.push((update(t.clone()), fault));
-                }
-                7 => {
-                    if let Some(change) = schema_change(&file, &mut draws, &mut added) {
-                        operations.push((change, None));
-                    }
-                }
-                8 => operations.push((update(t.clone()), None)),
-                9 => {
-                    let table = match draws.next() % 3 {
-                        0 => uint_segment(fixture::NOTES),
-                        1 => uint_segment(0x8009),
-                        _ => vec![0x80],
-                    };
-                    operations.push((update(table), None));
-                }
-                10 | 11 => {
-                    let mut entries = Vec::new();
-                    for _ in 0..1 + draws.next() % 3 {
-                        match draws.next() % 3 {
-                            0 => {
-                                entries.push((
-                                    next_new,
-                                    Some((new_record(next_new, &mut draws), true)),
-                                ));
-                                next_new += 1;
-                            }
-                            1 => {
-                                if let Some(&id) = one(&held, &mut draws) {
-                                    if !entries.iter().any(|(e, _)| *e == id) {
-                                        entries.push((id, None));
-                                    }
-                                }
-                            }
-                            _ => {
-                                if let Some(&id) = one(&held, &mut draws) {
-                                    if entries.iter().any(|(e, _)| *e == id) {
-                                        continue;
-                                    }
-                                    if let Some(record) = edited(&file, id, &mut draws) {
-                                        entries.push((id, Some((record, false))));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    operations.push((client_commit(&file, entries), None));
-                }
-                12 => {
-                    let commit = library_commit(
-                        &file,
-                        script,
-                        held.as_slice(),
-                        &mut next_new,
-                        &mut emptied,
-                        &mut draws,
-                    );
-                    operations.extend(commit.map(|commit| (commit, None)));
-                }
-                13 => operations.push((Operation::FinishDeferredWork, None)),
-                14 => {
-                    // The table's node uploaded whole, as it is: a table an
-                    // upload makes has no basis until op73 or a load.
-                    if let Some(node) = node_at(&file, std::slice::from_ref(&t)) {
-                        operations.push((
-                            Operation::UploadToCatalog(UploadToCatalog {
-                                path: vec![t.clone()],
-                                node,
-                            }),
-                            None,
-                        ));
-                    }
-                }
-                _ => {}
-            }
-            if operations.is_empty() && aim.is_none() {
-                // A reload from disk, finishing deferred work left pending.
-                drop(file);
-                file = reload(&disk, &engine, draws.next() % 4 == 0);
-                replies.update(b"reloaded");
-                if verbose {
-                    println!("  reloaded");
-                }
-            }
-            for (operation, fault) in operations {
-                #[cfg(debug_assertions)]
-                file.fail_saves(fault);
-                #[cfg(not(debug_assertions))]
-                let _ = fault;
-                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    engine.submit(&file, operation)
-                }));
-                #[cfg(debug_assertions)]
-                file.fail_saves(None);
-                let reply = match ran {
-                    Ok(outcome) => normalised(&format!("{outcome:?}"), &disk),
-                    Err(panic) => format!(
-                        "panic: {}",
-                        panic
-                            .downcast_ref::<String>()
-                            .map(String::as_str)
-                            .or_else(|| panic.downcast_ref::<&str>().copied())
-                            .unwrap_or("?")
-                    ),
-                };
-                if verbose {
-                    println!("  {}", reply.chars().take(200).collect::<String>());
-                }
-                for (holds, kind) in ANSWERED {
-                    if reply.contains(holds) {
-                        reached.insert(kind);
-                    }
-                }
-                replies.update(reply.as_bytes());
-            }
-            fold_state(&mut states, &file, &disk);
-            states.update(&drawn.load(Ordering::Relaxed).to_be_bytes());
-            fold_logs(&mut logs, logged, &disk, &mut reached);
-        }
-        let store = file.read_store();
-        let marks: Vec<String> = store
-            .derived()
-            .marks()
-            .iter()
-            .map(|((table, f, kind), agrees)| {
-                format!("{table:02x?}{f:02x?}{kind}:{}", u8::from(*agrees))
-            })
-            .collect();
-        let read_only = store.read_only_cause();
-        drop(store);
-        let line = format!(
-            "seed {seed}: replies {} states {} logs {} marks [{}] read-only {read_only:?} shapes \
-             {shapes:?}",
-            hex(replies.finish()),
-            hex(states.finish()),
-            hex(logs.finish()),
-            marks.join(" "),
-        );
+        let (line, reached) = run_seed(seed, check, Some(logged), None);
         for kind in reached {
             *reach.entry(kind).or_default() += 1;
         }
         println!("{line}");
         all.update(line.as_bytes());
-        drop(file);
-        drop(disk);
     }
     // How many seeds reached each branch, so that one none reached shows.
     for (kind, seeds) in reach {

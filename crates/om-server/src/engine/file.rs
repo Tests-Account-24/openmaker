@@ -85,8 +85,7 @@ enum Save {
     Always,
     /// op73 and the deferred field work finished at opening:
     /// [`Save::Always`] when the work changed the file, which is otherwise
-    /// not saved; and whatever the reply, when a write of it was refused
-    /// (a read that failed part way), so that the save takes it back.
+    /// not saved.
     IfChanged,
     /// op240's save, when the file may be written: the reply then says
     /// whether the disk holds every change the file holds. A server
@@ -480,21 +479,20 @@ impl FileEngine {
         };
         // An authoring edit's locks, released once the store is let go.
         let held = locks.after_stored();
-        let said_changed = matches!(
-            outcome.reply,
-            Reply::UpdateTable(Ok(true)) | Reply::FinishDeferredWork(Ok(true))
-        );
+        let effects = journal.changed();
         let saves = match save {
             Save::Nothing => false,
             Save::Commit | Save::QuietCommit => committing,
             Save::Reservation => reserved,
             Save::Always => !store.is_read_only(),
-            // A change refused part way is never kept: its save takes it
-            // back (a read that failed, docs/server-storage.md 5).
-            Save::IfChanged => journal.is_refused() || (said_changed && !store.is_read_only()),
+            Save::IfChanged => {
+                matches!(
+                    outcome.reply,
+                    Reply::UpdateTable(Ok(true)) | Reply::FinishDeferredWork(Ok(true))
+                ) && !store.is_read_only()
+            }
             Save::Requested => outcome.reply == Reply::SaveFile(Ok(())),
         };
-        let effects = journal.changed();
         let saved = if !saves {
             // Kept in memory, unsaved: lock-table edits, what waits for a
             // later save, what a read-only file holds in memory.

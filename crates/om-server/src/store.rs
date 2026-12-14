@@ -581,8 +581,15 @@ impl Journal {
     /// them before the inner journal began); a refusal recorded in it
     /// stands.
     pub(crate) fn absorb(&mut self, inner: Journal) {
-        self.saved.extend(inner.saved);
-        self.undo.extend(inner.undo);
+        // Taken over whole when this journal kept no node (op73's work,
+        // run whole from a savepoint), rather than moved entry by entry.
+        if self.undo.is_empty() {
+            self.saved = inner.saved;
+            self.undo = inner.undo;
+        } else {
+            self.saved.extend(inner.saved);
+            self.undo.extend(inner.undo);
+        }
         if self.schema.is_none() {
             self.schema = inner.schema;
         }
@@ -620,6 +627,14 @@ impl Journal {
     /// and takes it back ([`Self::refuse`]).
     pub(crate) fn is_refused(&self) -> bool {
         self.refused.is_some()
+    }
+
+    /// Whether the change kept anything beside the tree to put back: the
+    /// derived state, the bases, or that it counts as changed (a test's
+    /// count, `engine::transaction::READ_FAULT_BESIDE`).
+    #[cfg(test)]
+    pub(crate) fn kept_beside_tree(&self) -> bool {
+        self.schema.is_some() || self.bases.is_some() || self.counted
     }
 
     /// Whether the change wrote the tree: a node put, replaced or removed,

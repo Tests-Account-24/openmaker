@@ -41,12 +41,22 @@ pub(crate) struct Check {
     /// Those bases with the basis writes recorded applied.
     bases: Bases,
     /// At each savepoint the operation is in, innermost last: how many
-    /// writes came before it, and the tree and the bases then
+    /// writes came before it, and the tree and the bases then, with the
+    /// derived state and whether the tree counted as changed
     /// (`Transaction::savepoint`).
-    savepoints: Vec<(usize, OwnedNode, Bases)>,
+    savepoints: Vec<Savepoint>,
     /// The subtree lent out (`Transaction::lend`), taken out of `current`
     /// for the loan, with its path.
     lent: Option<(Vec<Vec<u8>>, Option<OwnedNode>)>,
+}
+
+/// What a check keeps of a savepoint (`Transaction::savepoint`).
+struct Savepoint {
+    writes: usize,
+    tree: OwnedNode,
+    bases: Bases,
+    derived: Arc<Derived>,
+    unsaved: bool,
 }
 
 /// What a check keeps once the operation ended, to check its save
@@ -117,12 +127,18 @@ impl Check {
     }
 
     /// The operation set a savepoint (`Transaction::savepoint`): the tree
-    /// and the bases its writes made so far are kept, to compare a taking
+    /// and the bases its writes made so far are kept, with the derived
+    /// state and whether the tree counts as changed, to compare a taking
     /// back with.
     pub(crate) fn savepoint(&mut self, store: &Store) {
         self.agrees(store, "at a savepoint");
-        self.savepoints
-            .push((self.edits.len(), self.current.clone(), self.bases.clone()));
+        self.savepoints.push(Savepoint {
+            writes: self.edits.len(),
+            tree: self.current.clone(),
+            bases: self.bases.clone(),
+            derived: store.derived().clone(),
+            unsaved: store.has_unsaved_changes(),
+        });
     }
 
     /// The writes since the innermost savepoint stay part of the change.
@@ -132,14 +148,27 @@ impl Check {
 
     /// The writes since the innermost savepoint were taken back: `store`'s
     /// tree and bases must be those at the savepoint, as after a roll-back,
-    /// and the writes after it are no longer the operation's.
+    /// and so must its verified-index marks, its kept counts and whether
+    /// the tree counts as changed; the writes after it are no longer the
+    /// operation's.
     pub(crate) fn taken_back(&mut self, store: &Store) {
-        let (writes, tree, bases) = self.savepoints.pop().expect("a savepoint");
-        self.edits.truncate(writes);
-        self.current = tree;
-        self.bases = bases;
+        let at = self.savepoints.pop().expect("a savepoint");
+        self.edits.truncate(at.writes);
+        self.current = at.tree;
+        self.bases = at.bases;
         self.agrees(store, "taken back to a savepoint");
         self.bases_agree(store, "taken back to a savepoint");
+        let derived = store.derived();
+        assert!(
+            derived.marks() == at.derived.marks() && derived.counts() == at.derived.counts(),
+            "a change taken back to a savepoint left the verified-index marks or the kept \
+             counts as they were not there"
+        );
+        assert_eq!(
+            store.has_unsaved_changes(),
+            at.unsaved,
+            "a change taken back to a savepoint left the tree counted otherwise than there"
+        );
     }
 
     /// The subtree at `path` is lent out (`Transaction::lend`): it is taken

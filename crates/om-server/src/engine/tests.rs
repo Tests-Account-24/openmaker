@@ -21,6 +21,8 @@ use crate::store::{ReadOnlyCause, SaveFault};
 
 #[path = "commit_oracle.rs"]
 mod commit_oracle;
+#[path = "field_work_faults.rs"]
+mod field_work_faults;
 #[path = "field_work_oracle.rs"]
 mod field_work_oracle;
 
@@ -4627,21 +4629,19 @@ fn a_read_that_fails_refuses_the_commit_and_changes_nothing() {
 
 /// docs/server-storage.md 5 (field work's reads, OpenMaker's own rule): a
 /// read of the file that fails ends op73's field work and the deferred work
-/// a file is opened with. Before the work's first write, as its journal
-/// tells it, nothing changed: op73 is refused with why, its work list left
-/// pending, and the deferred work is kept and the file held read-only, as
-/// work that cannot be done is. After it, the change is refused and its
-/// save takes it back whole: op73 answers that it was not stored, and the
-/// deferred work leaves the file held read-only, as when its save fails.
-/// Each read of an op73 that recomputes a changed formula and a new stored
-/// container calculation (whose results store a reference from a savepoint
-/// while the library is lent), drops a deleted field's values and rebuilds
-/// an index, and of the same work pending when the file is opened, fails in
-/// turn; for each, the test switch says whether the transaction was past
-/// its first write when the read failed (`transaction::READ_FAULT_WROTE`),
-/// and so which answer is right, and every node and flag, every mark, kept
-/// count and basis stays as it was. The check of the operations' writes is
-/// on.
+/// a file is opened with, and takes back whatever they changed, before
+/// their first write or after it: op73 is refused with why, its work list
+/// left pending, and the deferred work is kept and the file held read-only,
+/// as work that cannot be done is. Each read of an op73 that recomputes a
+/// changed formula and a new stored container calculation (whose results
+/// store a reference from a savepoint while the library is lent), drops a
+/// deleted field's values and rebuilds an index, and of the same work
+/// pending when the file is opened, fails in turn; every node and flag,
+/// every mark, kept count and basis stays as it was, and reads fail both
+/// before the work's first write and after it (the test switch says which,
+/// `transaction::READ_FAULT_WROTE`). The check of the operations' writes is
+/// on. The seeded test over the field-work oracle's shapes is
+/// `field_work_faults`.
 #[test]
 fn a_read_that_fails_ends_field_work_and_changes_nothing() {
     use super::transaction::{READ_FAULT, READ_FAULT_WROTE};
@@ -4747,33 +4747,29 @@ fn a_read_that_fails_ends_field_work_and_changes_nothing() {
         }
         assert_eq!(state(&file, &disk), before, "op73: read {fails} failed");
         let wrote = wrote.expect("the read that failed says whether a write came before it");
-        let answer = match &outcome.reply {
-            Reply::UpdateTable(Err(why)) if !wrote => {
-                assert!(
-                    why.contains("a read of the file failed")
-                        && why.contains("nothing was changed"),
-                    "{why}"
-                );
-                "refused before a write, the work pending"
-            }
-            Reply::UpdateTable(Err(why)) => {
-                assert!(
-                    why.contains("could not be saved") && why.contains("a read of the file failed"),
-                    "{why}"
-                );
-                "not stored past the first write"
-            }
+        match &outcome.reply {
+            Reply::UpdateTable(Err(why)) => assert!(
+                why.contains("a read of the file failed") && why.contains("nothing was changed"),
+                "{why}"
+            ),
             other => panic!("op73: read {fails}: {other:?}"),
-        };
+        }
         assert_eq!(outcome.holds_read_only, None, "op73: read {fails}");
-        *answers.entry(answer).or_insert(0) += 1;
+        *answers
+            .entry(if wrote {
+                "after a write"
+            } else {
+                "before a write"
+            })
+            .or_insert(0) += 1;
     }
     println!("op73: {answers:?}");
-    let expected: &[&str] = &[
-        "not stored past the first write",
-        "refused before a write, the work pending",
-    ];
-    assert!(answers.keys().eq(expected), "{answers:?}");
+    assert!(
+        answers
+            .keys()
+            .eq(["after a write", "before a write"].iter()),
+        "{answers:?}"
+    );
 
     // The same work pending when the file is opened, but Code's deletion,
     // whose removal of values a file opened without a basis cannot do (it
@@ -4806,22 +4802,26 @@ fn a_read_that_fails_ends_field_work_and_changes_nothing() {
             Some(crate::store::ReadOnlyCause::DeferredWork)
         );
         let wrote = wrote.expect("the read that failed says whether a write came before it");
-        let answer = match &outcome.reply {
-            Reply::FinishDeferredWork(Ok(false)) if !wrote => "kept before a write",
-            Reply::FinishDeferredWork(Err(error)) if wrote => {
-                assert!(
-                    error.message.contains("a read of the file failed"),
-                    "{error:?}"
-                );
-                "taken back past the first write"
-            }
-            other => panic!("deferred work: read {fails} (wrote {wrote}): {other:?}"),
-        };
-        *answers.entry(answer).or_insert(0) += 1;
+        assert_eq!(
+            outcome.reply,
+            Reply::FinishDeferredWork(Ok(false)),
+            "deferred work: read {fails} (wrote {wrote})"
+        );
+        *answers
+            .entry(if wrote {
+                "after a write"
+            } else {
+                "before a write"
+            })
+            .or_insert(0) += 1;
     }
     println!("deferred work: {answers:?}");
-    let expected: &[&str] = &["kept before a write", "taken back past the first write"];
-    assert!(answers.keys().eq(expected), "{answers:?}");
+    assert!(
+        answers
+            .keys()
+            .eq(["after a write", "before a write"].iter()),
+        "{answers:?}"
+    );
 }
 
 /// An export of the version `file` holds now is a copy of its file on disk

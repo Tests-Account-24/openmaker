@@ -112,6 +112,10 @@ pub struct Transaction<'a> {
     /// savepoint's own, and the change's writes before it are in the
     /// journals it nests in.
     written_before_savepoint: bool,
+    /// Whether the change had changed anything beside the tree when the
+    /// innermost savepoint began (a test's count, [`READ_FAULT_BESIDE`]).
+    #[cfg(test)]
+    beside_before_savepoint: bool,
     /// The check of its writes, in tests (`super::checking`).
     #[cfg(debug_assertions)]
     pub(super) check: Option<Box<super::checking::Check>>,
@@ -182,6 +186,8 @@ impl<'a> Transaction<'a> {
             upkeep: false,
             lent: None,
             written_before_savepoint: false,
+            #[cfg(test)]
+            beside_before_savepoint: false,
             #[cfg(debug_assertions)]
             check: None,
         }
@@ -429,12 +435,18 @@ impl<'a> Transaction<'a> {
     }
 
     /// Run `work` from a savepoint of the operation's change: when it
-    /// answers `Err`, everything it wrote is taken back to the savepoint
-    /// (the tree, the derived state, the bases), and the operation goes
-    /// on; when it answers `Ok`, its writes stay part of the change, kept
-    /// to be taken back with the rest. op73 stores each record's recomputed
-    /// container data this way, so that a refusal of the library's leaves
-    /// that record's container values as they were and the rest of the work
+    /// answers `Err`, everything it changed is taken back to the savepoint,
+    /// in the tree and beside it (the derived state with its marks and kept
+    /// counts, the bases, whether the file counts as changed, the log lines
+    /// it left to write once stored, the libraries it released or emptied,
+    /// whether the derived state is to be read again), and the operation
+    /// goes on; when it answers `Ok`, its changes stay part of the change,
+    /// kept to be taken back with the rest. Its two users: op73's field
+    /// work and the deferred work at opening run whole from one, so that a
+    /// read that fails takes back whatever they changed before it
+    /// (`schema::update_table`), and each record's recomputed container data
+    /// is stored from one, so that a refusal of the library's leaves that
+    /// record's container values as they were and the rest of the work
     /// stands (`engine::field_work`).
     ///
     /// It is the store's nesting of journals, which the store's own work
@@ -445,16 +457,31 @@ impl<'a> Transaction<'a> {
     /// again after it is kept by both, and a roll-back of the whole change
     /// puts back the older state last. When `work` unwinds, its writes are
     /// taken back (`Store::roll_back_unwound`) and the unwind goes on, for
-    /// the engine to take back the rest. The checking transaction checks a
-    /// change taken back to a savepoint as it checks a roll-back: the tree
-    /// and the bases must be those at the savepoint. In the store engine's
-    /// vocabulary the writes taken back are not in the entry.
+    /// the engine to take back the rest. The paths it wrote stay among those
+    /// [`View::changed_since`] answers for, which may answer true where
+    /// nothing changed. The checking transaction checks a change taken back
+    /// to a savepoint as it checks a roll-back: the tree, the bases, the
+    /// marks and the kept counts must be those at the savepoint. In the
+    /// store engine's vocabulary the writes taken back are not in the entry.
     pub(super) fn savepoint<T, E>(
         &mut self,
         work: impl FnOnce(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
         let past = self.past_first_write();
         let before = std::mem::replace(&mut self.written_before_savepoint, past);
+        #[cfg(test)]
+        let beside = self.changed_beside_tree();
+        #[cfg(test)]
+        let beside = std::mem::replace(&mut self.beside_before_savepoint, beside);
+        // What the transaction keeps beside the journal, as at the
+        // savepoint.
+        let at = (
+            self.stored_lines.len(),
+            self.released_libraries.len(),
+            self.emptied_libraries.len(),
+            self.schema_pending,
+            self.wrote_member_keys,
+        );
         let inner = self.store.begin_commit();
         let outer = std::mem::replace(&mut self.journal, inner);
         #[cfg(debug_assertions)]
@@ -464,6 +491,10 @@ impl<'a> Transaction<'a> {
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(self)));
         let inner = std::mem::replace(&mut self.journal, outer);
         self.written_before_savepoint = before;
+        #[cfg(test)]
+        {
+            self.beside_before_savepoint = beside;
+        }
         match done {
             Ok(Ok(value)) => {
                 self.journal.absorb(inner);
@@ -475,6 +506,12 @@ impl<'a> Transaction<'a> {
             }
             Ok(Err(error)) => {
                 self.store.roll_back(inner);
+                let (lines, released, emptied, pending, member_keys) = at;
+                self.stored_lines.truncate(lines);
+                self.released_libraries.truncate(released);
+                self.emptied_libraries.truncate(emptied);
+                self.schema_pending = pending;
+                self.wrote_member_keys = member_keys;
                 #[cfg(debug_assertions)]
                 if let Some(check) = &mut self.check {
                     check.taken_back(self.store);
@@ -633,19 +670,42 @@ impl<'a> Transaction<'a> {
     /// Whether the operation is past its first write, as its journal knows:
     /// it wrote the tree, or a write of it was refused ([`Self::refuse`]),
     /// whose save must fail with the refusal's reason, logged, as a refused
-    /// write's does. A commit not past it is refused, not taken back, when a
-    /// read fails, every upload given back (`writes::commit`,
-    /// `writes::commit_records`).
+    /// write's does. It decides how a commit answers a read that fails: not
+    /// past it, the commit is refused, not taken back, every upload given
+    /// back (`writes::commit`, `writes::commit_records`), as nothing it
+    /// changed is left to take back then ([`Self::withdraw_commit`]); past
+    /// it, the commit is refused, so that its save takes it back. op73's
+    /// field work and the deferred work at opening do not ask: a read that
+    /// fails takes them back whole wherever it came (`schema::update_table`).
     pub fn past_first_write(&self) -> bool {
         self.written_before_savepoint || self.journal.wrote_tree() || self.journal.is_refused()
     }
 
     /// The commit begun ([`Self::begin_commit`]) is refused before its
-    /// first write: like one refused before it began, it is not saved.
+    /// first write: like one refused before it began, it is not saved, and
+    /// its journal is let go, not taken back. Before its first write a
+    /// commit has changed nothing but, at most, verified-index marks: those
+    /// of the checks it completed (`records::index_agrees`), true of the
+    /// tree as it is, and none other, since a value its rules key to
+    /// nothing is marked just before the write of the record that holds it,
+    /// which is the first write or one that changed nothing. It sets no
+    /// basis, keeps counts only at its end, after its records, counts
+    /// nothing as changed, and logs only once stored; a debug build checks
+    /// that its journal holds nothing a roll-back would put back but the
+    /// derived state, and that the kept counts are as they were.
     pub fn withdraw_commit(&mut self) {
         debug_assert!(
             !self.past_first_write(),
             "a commit withdrawn after it wrote or had a write refused"
+        );
+        #[cfg(debug_assertions)]
+        assert!(
+            !self.journal.changed()
+                && self
+                    .journal
+                    .kept_schema()
+                    .is_none_or(|kept| kept.counts() == self.store.derived().counts()),
+            "a commit withdrawn with a change beside the tree to put back"
         );
         self.committing = false;
     }
@@ -949,6 +1009,10 @@ thread_local! {
     /// ([`Transaction::past_first_write`]).
     pub(super) static READ_FAULT_WROTE: std::cell::Cell<Option<bool>> =
         const { std::cell::Cell::new(None) };
+    /// Whether the transaction whose read [`READ_FAULT`] failed had changed
+    /// anything beside the tree then ([`Transaction::changed_beside_tree`]).
+    pub(super) static READ_FAULT_BESIDE: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -969,11 +1033,24 @@ impl Transaction<'_> {
                 return Ok(());
             }
             READ_FAULT_WROTE.with(|wrote| wrote.set(Some(self.past_first_write())));
+            READ_FAULT_BESIDE.with(|beside| beside.set(Some(self.changed_beside_tree())));
             Err(ReadError::Unreadable {
                 path: path.iter().map(|s| s.to_vec()).collect(),
                 why: "a test fails this read".into(),
             })
         })
+    }
+
+    /// Whether the change so far changed anything beside the tree: the
+    /// derived state (a mark, a kept count, the marks forgotten), a basis,
+    /// what counts as changed, a log line to write once stored, a library
+    /// released or emptied; in the journal in use or in those it nests in.
+    fn changed_beside_tree(&self) -> bool {
+        self.beside_before_savepoint
+            || self.journal.kept_beside_tree()
+            || !self.stored_lines.is_empty()
+            || !self.released_libraries.is_empty()
+            || !self.emptied_libraries.is_empty()
     }
 }
 

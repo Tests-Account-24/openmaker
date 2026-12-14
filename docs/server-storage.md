@@ -2109,19 +2109,27 @@ store's own work did beside its writes:
   counts it as a read that failed, which takes its change back ("Moving
   the other readers", item 5). A loan ends with the closure that holds
   it, so it cannot outlive the operation, and loans do not nest.
-- **A savepoint** (`Transaction::savepoint`): writes that a refusal takes
-  back to where they began while the rest of the change stands. op73
-  stores each record's recomputed container data from one, so that a
-  refusal of the library's leaves that record's container values as they
-  were and the work goes on. It is the store's nesting of journals, which
-  its work always used for it: the writes go into a journal begun at the
-  savepoint, which `Store::roll_back` takes back or the change's journal
-  takes in (`Journal::absorb`), a node written before the savepoint and
-  again after it kept by both. `Transaction::past_first_write` counts the
-  writes made before the savepoint. The checking transaction checks a
-  change taken back to a savepoint as it checks a roll-back: the tree and
-  the bases must be those at the savepoint. In the store engine's entry
-  the writes taken back are not there.
+- **A savepoint** (`Transaction::savepoint`): a part of the change that
+  an error takes back to where it began, in the tree and beside it (the
+  derived state with its marks and kept counts, the bases, whether the
+  file counts as changed, the log lines waiting for the change to be
+  stored, the libraries released or emptied, whether the derived state is
+  to be read again), while the rest of the change stands. op73 and the
+  deferred work at opening run whole from one, so that a read that fails
+  takes back whatever they changed ("Moving the other readers", item 5),
+  and op73 stores each record's recomputed container data from one, so
+  that a refusal of the library's leaves that record's container values
+  as they were and the work goes on. It is the store's nesting of
+  journals, which its work always used for it: the writes go into a
+  journal begun at the savepoint, which `Store::roll_back` takes back or
+  the change's journal takes in (`Journal::absorb`), a node written before
+  the savepoint and again after it kept by both.
+  `Transaction::past_first_write` counts the writes made before the
+  savepoint. The checking transaction checks a change taken back to a
+  savepoint as it checks a roll-back: the tree, the bases, the marks, the
+  kept counts and whether the file counts as changed must be those at the
+  savepoint. In the store engine's entry the writes taken back are not
+  there.
 - **The file counted as changed** (`Transaction::count_as_changed`), and
   **every mark and kept count forgotten** (`Transaction::forget_marks`):
   op73 that changed the file always counted it as changed since its save,
@@ -2305,8 +2313,9 @@ failed save took out, which the store lists for it
 `om-author`'s and `om-gui`'s tests run with it, every operation's writes
 checked: no operation changes the tree through the store's helpers any
 more. A loan (`Transaction::lend`) takes the lent node out of the check's
-tree too, and a savepoint taken back must leave the tree and the bases
-as they were there (`Check::taken_back`). It found
+tree too, and a savepoint taken back must leave the tree, the bases, the
+marks, the kept counts and whether the file counts as changed as they
+were there (`Check::taken_back`). It found
 one write that bypassed the derived state while the operations moved:
 op13's upload to `[T, 03, 01, fd]` created the missing `[T, 03, 01]`,
 which the calculation catalogs read, without reading the schema again.
@@ -2415,7 +2424,12 @@ first, each with the test view's runs of its tests:
    write refused, as a record its own questions refused), wherever the
    read is (in the checks before the commit begins or among its writes
    before the first), it is refused as one that cannot be stored and not
-   saved:
+   saved, its journal let go rather than taken back: before its first
+   write a commit has changed nothing beside the tree but verified-index
+   marks of the checks it completed, true of the tree as it is (it sets
+   no basis, keeps counts only at its end, after its records, and logs
+   only once stored; `Transaction::withdraw_commit`, which a debug build
+   checks):
    nothing written, every upload of op70's left staged (the one a record
    write had taken out put back), op70 answering with its system
    exception and a server script's step with 802, as a read that fails
@@ -2487,22 +2501,31 @@ first, each with the test view's runs of its tests:
    operation (docs/performance/field-work-on-the-transaction.md).
 
    A read that fails (the store engine's; the file engine's never fail)
-   ends the work. Before its first write (`Transaction::past_first_write`,
-   which counts the writes before a savepoint the read failed in), nothing
-   changed: op73 answers the client with its refusal (the reply's error
-   text says a read failed, and that nothing changed and the work stays
-   pending), logged as a warning, and the deferred work at opening is kept
-   and the file held read-only, as work that cannot be done is, logged.
-   After it, the change is refused (`Transaction::refuse`), and the save
-   step takes back a refused field work whatever its reply
-   (`FileEngine::submit`): op73 answers with the save's "not stored" (the
-   storage error a failed save answers, its text naming the read), and the
-   deferred work leaves the file held read-only, as when its save fails,
-   the failure logged and alerted. A change refused part way is never
-   kept. A read of the library lent to the calculations that fails (the
-   store engine's) counts as such a read, after the first write. That is
-   OpenMaker's own rule (`engine::tests::a_read_that_fails_ends_field_work_and_changes_nothing`
-   fails each read of an op73 and of the deferred work in turn).
+   ends the work and takes back everything it changed, wherever the read
+   came: the work runs whole from a savepoint (`Transaction::savepoint`),
+   which puts back the tree and what the change keeps beside it, the
+   bases, the derived state with its marks and kept counts, whether the
+   file counts as changed, the log lines waiting for the change to be
+   stored and the libraries released. Nothing is saved. op73 answers the
+   client with its refusal (the reply's error text says a read failed, and
+   that nothing changed and the work stays pending), logged as a warning;
+   the deferred work at opening is kept and the file held read-only, as
+   work that cannot be done is, logged. Run again, the work does what it
+   would have done. Whether the read came before the work's first write
+   does not matter: a change beside the tree before any tree write (the
+   table's basis, set before its records are read; the log line of the
+   deferred work at opening, noted before its first table's work) is
+   taken back as a tree write is. The schema generation, by which readers
+   know to read the schema again, only advances: a change taken back
+   advances it, as a failed save's does, and a reader then reads the same
+   schema again. A read of the library lent to the calculations that fails
+   (the store engine's) counts as such a read. That is OpenMaker's own
+   rule (`engine::tests::a_read_that_fails_ends_field_work_and_changes_nothing`
+   fails each read of one op73 and of its work pending at opening in turn;
+   `engine::tests::field_work_faults` fails each read of every op73 and
+   every opening of the field-work oracle's seeds 0 to 299, each file
+   compared after the failure with itself before and, run again, with a
+   twin that saw no failure).
 
    What the store engine will need of this: no step holds a table's
    records or its library whole, but three things are held in memory
