@@ -1865,6 +1865,20 @@ can't say (the trigger ended in another window, or the read failed), the
 page decides. Otherwise the order of these triggers against the commit
 of the related record is unmeasured on FileMaker Pro.
 
+A click enters a related text editor only when the object allows Edit
+in Browse, as for Tab. This was checked for View Only and Edit text
+boxes on a saved portal row and the blank creation row
+([#1719](https://github.com/OpenMaker-Dev/openmaker/issues/1719)).
+The same restriction on a row already begun, outside portals and on
+editors with a list or calendar is inferred. OpenMaker does not offer
+selection for copying in Select Only or evaluate Set by Calculation
+here. Scripted focus is separate. A click on a View Only field from
+outside the portal still leaves scripts reading row 0, where FileMaker
+reports the clicked row
+([#1720](https://github.com/OpenMaker-Dev/openmaker/issues/1720)).
+For fields of the layout's own record see
+[#1721](https://github.com/OpenMaker-Dev/openmaker/issues/1721).
+
 Typing into a portal's creation row (shown when the relationship allows
 creating records from the layout's side, file-metadata.md 4.1), or
 choosing in its pop-up menu, checkbox or radio button set, drop-down list

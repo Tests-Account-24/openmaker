@@ -1352,6 +1352,15 @@ Only matches the low bit being the old "prevent entry" bit [I]. The shipped
 templates' fields set none of these bits. OpenMaker changes a checkbox or
 radio button set only in Edit; it does not evaluate the calculation.
 
+[O: FileMaker Pro 26.1.1, macOS, local Browse,
+[#1719](https://github.com/OpenMaker-Dev/openmaker/issues/1719)] On four
+copies, a click in a portal's View Only text box left no active field
+and did not fire its OnObjectEnter trigger. A click in the adjacent Edit
+text box entered it and fired its trigger once. Both boxes gave active
+portal row 1 on the saved row and 2 on the blank creation row. The
+record stayed closed in all four cases. [U] A row already begun by
+typing, Select Only, Set by Calculation and entry by script.
+
 Repetitions [O: `FieldRepetitions`, 2026-10-29]: `numOfReps` is the number
 of repetitions shown, stored negative when they run across (`-9` is `9
 horizontal`, `-1` is `1 horizontal`). A portal's field objects are stored
