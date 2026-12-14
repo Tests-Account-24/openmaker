@@ -996,7 +996,12 @@ yet. What an engine lacks answers a typed "unavailable": on the store
 engine every operation that would change a file (section 11, "What the
 store engine answers"); and a backup, which copies the file engine's
 file on disk, is written from the store engine's view
-(`Capabilities::copies_files_on_disk`).
+(`Capabilities::copies_files_on_disk`). An operation runs over one
+transaction whichever engine holds the file (`engine::Transaction`), which
+reads and writes through a backing of that engine's ("The operations'
+transaction", below): the file engine's store and journal, or the store
+engine's draft, which so far runs only as the tests' shadow of the file
+engine.
 
 **Exports** (`engine::export`). An export writes one version of a file as
 an `.fmp12`, in one of two ways; the engine says which
@@ -2070,17 +2075,22 @@ transaction (`engine::Transaction`), which is a view (`engine::View`) of
 the version the operation started on with the operation's own writes
 applied, and the derived state of that tree (`Transaction::derived`). It
 changes the tree with three writes, in the store engine's vocabulary
-(`om_store::tree::Edit`, section 6.3), so that they become an entry's
-edits without translation: put a node without its children
-(`Transaction::put`), remove a node and everything under it
-(`Transaction::remove`), and replace a subtree (`Transaction::replace`:
-the node, then each node under it in key order, as an entry holds it). A
-put creates missing parents and turns a parent that holds an empty value
-into an empty list, as `OwnedNode::put` does. No operation that moved
-needed a fourth. Besides the tree, a transaction writes the version's own
-state, the bases of stored calculations (`Transaction::set_basis`; "The
-basis of stored calculations", above), which the store engine's entry has
-to carry as well.
+(`om_store::tree::Edit`, section 6.3), so that the store engine applies
+them to its draft with the function that applies an entry: put a node
+without its children (`Transaction::put`), remove a node and everything
+under it (`Transaction::remove`), and replace a subtree
+(`Transaction::replace`: the node, then each node under it in key order,
+as an entry holds it). A put creates missing parents and turns a parent
+that holds an empty value into an empty list, as `OwnedNode::put` does.
+No operation that moved needed a fourth. The entry that stores an
+operation does not carry these writes as they were made but the
+operation's net change: the draft's net edits against the version it
+started on (section 6.5, "The draft"), in which a node written many times
+is once and one written as it was is not. Besides the tree, a
+transaction writes the version's own state, the bases of stored
+calculations (`Transaction::set_basis`; "The basis of stored
+calculations", above), which the store engine's entry has to carry as
+well.
 
 **Its backing** (`engine::backing`). A transaction reads and writes
 through a backing, which holds the file and what a change keeps to be
@@ -2112,12 +2122,107 @@ was drawn:
 - the file engine takes the journal back at the end of the operation to
   save or take back.
 
-The store engine's backing is a draft of the file's tree (section 6.5,
-"The draft") with the version's state beside it. Its savepoint is a mark
-of the draft, its loan a frozen version of it. Debug builds run it as a
-shadow of the file engine's, every operation run on both and compared
-([#1600](https://github.com/OpenMaker-Dev/openmaker/issues/1600), not
-built yet).
+The store engine's backing (`StoreBacking`, `engine::backing::store`) is
+a draft of the file's tree over one version of it in a page store
+(section 6.5, "The draft"), with the version's state beside it, and
+answers every call as the file engine's does:
+- **A write waits for a read.** It becomes the edits that make the tree
+  as written: a put of each node that differs from the one there or is
+  new, in key order, and a delete of each node that goes. A subtree
+  replaced by one that differs in one value puts that value alone, and a
+  write that leaves the tree as it was is no edit and no change, as on the
+  file engine. The edits wait, in order, and are applied to the draft as
+  one batch only:
+  - when a read reaches one: a node, a subtree, a listing, a walk or a
+    count at, above or beneath the path of a waiting write, through the
+    transaction or by a write's own read of the node it replaces;
+  - when a checked put asks what the file can hold, and a waiting write is
+    at, above or beneath the put's top-level node;
+  - when the derived state is read again from the tree, a savepoint or a
+    loan begins, or the net edits are asked for;
+  - when the waiting edits pass 16,384 edits or 8 MiB, which bounds what
+    they hold in memory.
+
+  Three reads that reach waiting writes are answered from the draft
+  without applying them, as the writes cannot change them: a node's own
+  kind and value with waiting writes beneath it alone (a waiting put
+  beneath makes it a list, a leaf's empty value gone; deletes beneath
+  leave it as it is, but at the root, whose list flag is its children's);
+  a listing or a count of a node's children with waiting writes deeper
+  than its children alone, each child on their way a list in the draft
+  already; and a full forward page of children before every waiting
+  child. A put asks the same of each of its ancestors, whether it is a
+  list. So a commit's records, each written beneath the table's records
+  node, wait together until something reads where one of them is.
+- **Its savepoint** is a mark of the draft and a record of its own,
+  nested as the file engine's journals nest: kept, the record goes into
+  the one around it; taken back, the draft and the state beside the tree
+  are put back as `Store::roll_back` puts them back.
+- **Its loan** is a frozen version taken once the waiting writes are
+  applied, read at the lent path. A read of it that fails is noted and
+  answered as nothing there, and the loan then fails as a read that
+  failed. While a loan lasts the file engine's tree lacks the lent node,
+  which it moved out, and the store engine's holds it: a read above the
+  lent path would differ, and no operation makes one.
+- **The state beside the tree** (the derived state with its marks and
+  kept counts, the bases, and the count of changes against which the
+  accounts were last decoded) is kept by each savepoint level as the
+  journal keeps it, so that both backings give the same.
+- **A write past what the store holds** (section 6.11: 64 segments,
+  65,535 bytes of path or of value), which the file engine holds in
+  memory when it is written unchecked and fails to save, is refused, with
+  nothing applied, and recorded.
+
+It logs nothing yet: the store engine hosts its files read-only, and
+`View::changed_since` answers by the version, as the file engine's tree
+does, not by the stamps of the draft's pages
+([#1600](https://github.com/OpenMaker-Dev/openmaker/issues/1600)).
+
+**The shadow** (`engine::shadow`, debug builds). Each operation the file
+engine runs over a transaction is run again on a twin of the file in a
+page store in memory, over the store engine's backing, with the same
+draws of the clock and the random source, and what the two runs give is
+compared; a difference panics once the file engine's operation is done,
+failing the test that made it. The twin is made from the file engine's
+tree at a load's first operation, and after each operation the net edits
+of its draft are applied to it in one unit, the entry the store engine
+will log, or nothing when the file engine took the change back. It is
+made again when the file engine's tree changed outside a shadowed
+operation (a debug build counts the tree's changes), when a save that
+failed took out an index, and after a counted difference; each operation
+starts from the file engine's state beside the tree as it is then.
+Compared for each operation:
+- its outcome (reply, notices, read-only hold);
+- what the transaction keeps beside its writes (a commit begun, ids
+  reserved, member keys written, log lines for once stored, libraries
+  released or emptied), and whether the change wrote the tree, has
+  effects, or had a write refused;
+- the calls it makes of the lock table: recorded on the file engine's run
+  with their answers and given the same answers on the twin's, which
+  touches no table, so the twin must make the same calls in the same
+  order; and what the operation keeps of its locks to release or take
+  back;
+- the draws, in number, kind and order;
+- once the file engine stored the change or took it back, the tree node
+  for node and kind for kind at and beneath every path either backing
+  changed (the trees being equal elsewhere since the twin was made,
+  compared whole then), the derived state, the verified-index marks, the
+  kept counts and the bases.
+
+A test that fails a read of the file engine's transaction
+(`READ_FAULT`) fails the same read of the twin's: the fault tests run
+every failed read on both backings, and the number of reads and what the
+failed read found (past the first write, beside the tree) are compared
+too. Not run on the twin, and counted with the reason: an account edit
+that carries passwords, which are never copied; a file whose tree the
+store cannot hold. Counted differences, after which the twin is made
+again: a write past what the store holds. Counted too: net edits past one
+entry's bounds, which this store does not log yet. The write check
+(`Server::checking_reads`) and the oracles switch the shadow on when
+`OM_STORE_SHADOW` is set to anything but `0`; it is off otherwise, as it
+made om-server's suite take 1.9 times as long
+(docs/performance/transaction-backings.md). `OM_STORE_SHADOW_LOG` notes
+each operation's kind and what became of it in a file.
 
 Three more things the transaction offers, for op73's field work and the
 deferred work a file is opened with (`engine::field_work`), each what the
@@ -3467,9 +3572,12 @@ versions alone, found by a walk that skips every subtree the two share
 the file. A node the operation wrote many times is in the entry once,
 and one it wrote as it was is not in it, unless it lies under a node
 whose kind or value changed: the put of a node that had children
-removes them, so each node still under it is put again. Built in
-`om-store`; no
-operation of the server uses it yet
+removes them, so each node still under it is put again. The server's
+operations read and write it through the store engine's backing of their
+transaction (section 5, "The operations' transaction"), which applies
+their writes to it in batches, when a read reaches them; debug builds run
+every operation of the file engine's tests on it too, as a shadow. No
+entry is appended yet: the store engine still hosts its files read-only
 ([#1600](https://github.com/OpenMaker-Dev/openmaker/issues/1600)).
 
 ### 6.6 Reading
