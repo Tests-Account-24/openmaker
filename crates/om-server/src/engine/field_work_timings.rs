@@ -31,6 +31,19 @@
 //! each with a photo of its own in Tasks' library (a member each, its data
 //! a small PNG with the record's id after it), for a calculation that reads
 //! container data, `Length ( Photo )` unless the formula is given.
+//! `OM_FIELD_WORK_TYPE` gives the calculation's result type by its number
+//! (1 text, 2 number, the default, 6 container: `Photo` copies each
+//! record's photo, a reference counted once more). With
+//! `OM_FIELD_WORK_DELETE` set, the calculation is then deleted as FileMaker
+//! Pro deletes a field (op13 of the field catalog without it, its work
+//! listed), and that op73, which drops its values (releasing its container
+//! references), is timed too.
+//!
+//! `member_count_timings`, with `OM_FIELD_WORK_COUNTS` set to a number of
+//! members, writes that many members' reference and modification counts,
+//! two leaves beneath each member, in one transaction (the file written at
+//! `OM_FIELD_WORK_FILE` with a photo per record, as above), and reports
+//! the time the writes took.
 //!
 //! Reported: the time, the load average before it, the resident memory
 //! before op73 and its peak during it (the peak reset just before op73 by
@@ -209,10 +222,10 @@ fn field_work_timings() {
             started.elapsed().as_secs_f64()
         );
     }
-    let data_type = if std::env::var_os("OM_FIELD_WORK_TEXT").is_some() {
-        1
-    } else {
-        2
+    let data_type: u8 = match std::env::var("OM_FIELD_WORK_TYPE") {
+        Ok(number) => number.parse().unwrap(),
+        Err(_) if std::env::var_os("OM_FIELD_WORK_TEXT").is_some() => 1,
+        Err(_) => 2,
     };
     let started = Instant::now();
     let file = HbamFile::open(std::path::Path::new(&path)).unwrap();
@@ -296,6 +309,46 @@ fn field_work_timings() {
         peak - before
     );
 
+    if std::env::var_os("OM_FIELD_WORK_DELETE").is_some() {
+        // The calculation deleted, as FileMaker Pro's op13 of the field
+        // catalog deletes a field: its definition gone, its work listed
+        // (schema-path.md 7.2).
+        let mut root = OwnedNode::default();
+        root.put(
+            &[&table, &[3]],
+            store.node(&[&table, &[3]]).unwrap().clone(),
+        );
+        root.remove(&[&table, &[3], &[5], &uint_segment(ADDED)]);
+        let bits: u32 = if data_type == 6 { 0x1e9 } else { 0x1e1 };
+        root.put(
+            &[&table, &[3], &[1], &[0xfd], &uint_segment(ADDED)],
+            OwnedNode::leaf(Vec::new(), bits.to_be_bytes().to_vec()),
+        );
+        let upload = Operation::UploadToCatalog(UploadToCatalog {
+            path: vec![table.clone(), vec![3]],
+            node: root.at(&[&table, &[3]]).unwrap().clone(),
+        });
+        let (reply, _) = ran(&mut store, &locks, upload);
+        assert_eq!(reply, Reply::UploadToCatalog(Ok(true)));
+        let load = load_average();
+        let before = status_mb("VmRSS:");
+        std::fs::write("/proc/self/clear_refs", "5").expect("the peak reset");
+        let update = Operation::UpdateTable(UpdateTable {
+            table: table.clone(),
+            account: fixture::ACCOUNT.into(),
+        });
+        let (reply, elapsed) = ran(&mut store, &locks, update);
+        let peak = status_mb("VmHWM:");
+        let after = status_mb("VmRSS:");
+        assert_eq!(reply, Reply::UpdateTable(Ok(true)));
+        println!(
+            "op73, the calculation deleted: {:.1} ms (load before: {load}); resident {before:.0} \
+             MB before, peak {peak:.0} MB during ({:.0} MB above), {after:.0} MB after",
+            elapsed.as_secs_f64() * 1e3,
+            peak - before
+        );
+    }
+
     let started = Instant::now();
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
     digest_tree(&mut digest, store.node(&[]).unwrap(), 0);
@@ -325,5 +378,59 @@ fn field_work_timings() {
             .collect::<String>(),
         store.has_unsaved_changes(),
         started.elapsed().as_secs_f64()
+    );
+}
+
+#[test]
+#[ignore = "a measurement for release builds; set OM_FIELD_WORK_FILE and OM_FIELD_WORK_COUNTS"]
+fn member_count_timings() {
+    let path = std::env::var("OM_FIELD_WORK_FILE").expect("OM_FIELD_WORK_FILE is not set");
+    let count: u64 = std::env::var("OM_FIELD_WORK_COUNTS")
+        .expect("OM_FIELD_WORK_COUNTS is not set")
+        .parse()
+        .unwrap();
+    fixture::write_tree(std::path::Path::new(&path), &with_photos(count));
+    let file = HbamFile::open(std::path::Path::new(&path)).unwrap();
+    let mut store = Store::load(&file, fixture::FILE).unwrap();
+    drop(file);
+    let table = uint_segment(fixture::TABLE);
+    let members: Vec<Vec<u8>> = store
+        .node(&[&table, &[0x1f], &[5]])
+        .unwrap()
+        .children
+        .iter()
+        .map(|member| member.segment.clone())
+        .collect();
+    let load = load_average();
+    let mut tx = Transaction::new(&mut store);
+    let started = Instant::now();
+    for member in &members {
+        let at = |key: u8| {
+            vec![
+                table.clone(),
+                vec![0x1f],
+                vec![5],
+                member.clone(),
+                vec![key],
+            ]
+        };
+        tx.put(
+            at(0x12),
+            OwnedNode::leaf(vec![0x12], 2u32.to_be_bytes().to_vec()),
+        )
+        .unwrap();
+        tx.put(
+            at(crate::modcount::MOD_COUNT),
+            crate::modcount::serial_leaf(crate::modcount::MOD_COUNT, 2),
+        )
+        .unwrap();
+    }
+    let elapsed = started.elapsed();
+    drop(tx);
+    println!(
+        "{} members' counts written in one transaction, two leaves each: {:.1} ms (load \
+         before: {load})",
+        members.len(),
+        elapsed.as_secs_f64() * 1e3
     );
 }
