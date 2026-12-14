@@ -305,11 +305,13 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   into the closed pop-up menu then was not measured. Go to Object brings
   the tab panel holding its object to the front, and a tab panel it names,
   as Pro does (#903). [Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1685)
-  brings the tab panel containing a portal editor forward when it enters
-  the field. OpenMaker does the same when Go to Portal Row enters a
-  field and brings nested tab panels forward together (both inferred).
-  Slide panels and Go to Field outside a portal leave the panel selection
-  unchanged (unmeasured). Go to Object on a portal leaves no
+  brings the editor's tab panel forward when it enters a portal field
+  or a [field of the layout's own table](https://github.com/OpenMaker-Dev/openmaker/issues/1687),
+  with or without Select/perform. OpenMaker waits for exit triggers to
+  allow the move. It also reveals the panel when Go to Portal Row enters
+  a field and brings nested tabs forward together. The trigger timing,
+  nested tabs and Go to Portal Row are inferred. Slide panels stay as
+  they are (unmeasured). Go to Object on a portal leaves no
   visible focus, where Pro focuses the portal as a whole ([#259](https://github.com/OpenMaker-Dev/openmaker/issues/259)).
 - Set Field fails on the rules checked at entry, only for fields validated
   Always. Typing into a global and Set Field By Name into one work.

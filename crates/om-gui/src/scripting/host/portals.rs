@@ -1107,13 +1107,30 @@ impl WorkerHost<'_> {
             return self.enter_portal_field(portal, id, (repetition.max(1), false));
         }
         let result = match field {
-            Some(field) => self.run_act(Act::Focus(Some(field)), 0),
+            Some(field) => self.run_act(
+                Act::Focus {
+                    field: Some(field),
+                    reveal_on: None,
+                },
+                0,
+            ),
             None => self.leave_objects(),
         };
         if result.is_ok() {
             self.s.file.window.state.object = Some(id);
         }
         result
+    }
+
+    /// Go to Field reveals the editor on entry, including on a portal
+    /// row (script-runtime.md 13.24). Go to Object names an object and
+    /// already reveals its panels before requesting focus.
+    pub(super) fn reveal_field(&mut self, object: Option<u64>) {
+        if let Some((layout, id)) = self.s.file.window.state.layout.zip(object) {
+            if let Some(render) = self.render(layout) {
+                self.front_panels(u64::from(layout), &render.layout.objects, id);
+            }
+        }
     }
 
     /// Bring each tab panel holding object `id` on `layout`, and `id` when
@@ -1124,7 +1141,7 @@ impl WorkerHost<'_> {
     /// left as they are (unmeasured). Print and Save Records as PDF print
     /// the panels this leaves in `panels`; the window shows them with its
     /// next update (`fronted`), which Freeze Window holds.
-    pub(super) fn front_panels(&mut self, layout: u64, objects: &om_layout::ObjectStore, id: u64) {
+    fn front_panels(&mut self, layout: u64, objects: &om_layout::ObjectStore, id: u64) {
         let mut next = Some(id);
         // A malformed store's parents could loop: no chain is longer than
         // the store.

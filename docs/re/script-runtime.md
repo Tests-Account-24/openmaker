@@ -2220,8 +2220,14 @@ creating Attachments; its option word is 257.
   another column of the portal, selected row 2 and entered the amount.
   The creation row took the typed 7. Tab and closing the file left two
   payments, 10 and 7.
-  [U] Slide panels, nested controls, a field outside a portal on a back
-  panel, and a refused field exit during the move.
+  [O] In two more local copies, Go to Field entered a
+  [field of the layout's own table](https://github.com/OpenMaker-Dev/openmaker/issues/1687)
+  outside a portal, with Select/perform in one copy and without it in
+  the other. The fields were on different back tabs. Each step brought
+  its tab forward and returned 0. Get ( ActiveFieldName ) matched the
+  target, ActivePortalRowNumber was 0 and RecordOpenState was 0.
+  [U] Slide panels, nested controls, duplicate field objects, a related
+  field outside a portal, Find mode and a refused exit during the move.
 - Set Field into a related field writes the active row's record, else the
   first related record, else (the creation row, or no related record)
   creates one when the relationship allows it, its match field set to the
