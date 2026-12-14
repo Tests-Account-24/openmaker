@@ -2422,9 +2422,11 @@ impl WorkerHost<'_> {
         let record = u64::try_from(file.window.state.record?).ok()?;
         let schema = self.schema()?;
         let result = schema.field(draft.occurrence, field)?;
-        if result.class == FieldClass::Calculation {
+        // An untouched default follows the same timing as the portal.
+        // An explicit empty value still belongs to the editor (13.24).
+        let (FieldClass::Data, Some(value)) = (result.class, draft.cells.get(&field)) else {
             return self.line_result(parent, record, draft, field, LineRead::Script);
-        }
+        };
         let access = schema.authenticated_account.set_access.as_ref()?;
         if !om_data::rules::named_number_default(result)
             || access.hides_field_id(draft.table, field)
@@ -2441,19 +2443,16 @@ impl WorkerHost<'_> {
         } else {
             // On a line begun by typing, List sees the defaulted input
             // only once this value has reached field save (13.24).
-            let value = draft.cells.get(&field)?;
             let visible = draft.saved.get(&field) == Some(value)
                 || draft
                     .first_totals
                     .get(&field)
                     .is_some_and(|r| r.reached_save);
-            return (draft.typed.contains(&field) && visible)
-                .then(|| value.clone().unwrap_or_default());
+            if !draft.typed.contains(&field) || !visible {
+                return None;
+            }
         }
-        if let Some(value) = draft.cells.get(&field) {
-            return Some(value.clone().unwrap_or_default());
-        }
-        self.pending_line_value(draft, field, draft.cells.clone(), draft.typed.clone(), None)
+        Some(value.clone().unwrap_or_default())
     }
 
     fn line_result(
@@ -2477,7 +2476,8 @@ impl WorkerHost<'_> {
         let access = schema.authenticated_account.set_access.as_ref()?;
         // Set Field shows the defaults immediately. A line begun by
         // typing a price shows them once it reaches field save (13.24).
-        let defaults = matches!(read, LineRead::Display(_))
+        let defaults = (matches!(read, LineRead::Display(_))
+            || (matches!(read, LineRead::Script) && result.class == FieldClass::Data))
             && draft.record.is_none()
             && (draft.initial_number.is_some()
                 || draft.typed.iter().any(|&id| {

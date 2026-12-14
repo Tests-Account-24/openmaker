@@ -1588,6 +1588,16 @@ qualifying Numbers are inferred. [List after another edit or an
 assignment during entry](https://github.com/OpenMaker-Dev/openmaker/issues/1635)
 is unverified.
 
+When the user types price first, a script sees the
+[default quantity](https://github.com/OpenMaker-Dev/openmaker/issues/1642)
+from the start of OnObjectSave. Until then, a direct reference
+and Last are empty and List omits the line. All three see 1 even
+if the trigger refuses Go to Field. The same timing on Tab, on
+click and without a save trigger is inferred. [Count and Sum of
+the inputs](https://github.com/OpenMaker-Dev/openmaker/issues/1643)
+can still omit the line. [Last on a quantity the user is typing](https://github.com/OpenMaker-Dev/openmaker/issues/1644)
+can show the entry too early.
+
 When OnObjectSave refuses Go to Field, the step returns error 20
 and the input keeps focus. [Repeating the move](https://github.com/OpenMaker-Dev/openmaker/issues/1630)
 to the same column with the same value skips OnObjectSave.

@@ -2588,7 +2588,7 @@ impl<'a> WorkerHost<'a> {
         let calculated = if shown.is_none()
             && occurrence == draft.occurrence
             && repetition <= 1
-            && (def.class == FieldClass::Calculation || draft.initial_number.is_some())
+            && (def.class == FieldClass::Calculation || om_data::rules::named_number_default(def))
         {
             self.new_line_value(draft, field)
         } else {
