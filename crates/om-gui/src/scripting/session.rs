@@ -1486,12 +1486,19 @@ impl ScriptSession {
         message: Option<String>,
     ) -> Option<String> {
         let mut elapsed = None;
+        // An unrepresentable duration waits for Continue too.
         let mut deadline = seconds
-            .filter(|s| s.is_finite() && *s >= 0.0)
-            .map(|s| Instant::now() + Duration::from_secs_f64(s));
+            .and_then(|s| Duration::try_from_secs_f64(s).ok())
+            .and_then(|duration| Instant::now().checked_add(duration));
+        let seconds = seconds.filter(|_| deadline.is_some());
         {
             let ScriptSession { s, .. } = self;
+            // Pause releases Freeze Window (script-runtime.md 6.3).
+            // Publish the script's edits before a timer or Continue can
+            // replace them with the state of the window the user sees.
+            s.file.window.frozen = false;
             let mut host = WorkerHost::new(io, s);
+            host.thaw_others();
             host.reveal_window();
             host.flush();
             host.send(ScriptEvent::Paused { seconds, message });
@@ -1977,16 +1984,9 @@ impl WorkerHost<'_> {
         !held(self.p()) && !self.files.peers.values().any(|f| held(f.provider.as_ref()))
     }
 
-    /// Every script ended: the UI gets the window and the `$$` variables.
-    pub(crate) fn finish(&mut self, runtime: &mut Runtime, message: Option<String>) {
-        // A lost connection is told before the window (see `flush`).
-        self.connection_lost();
-        let s = self.shared();
-        s.held.clear();
-        s.firing.clear();
-        let update = end_window(&mut s.file);
-        // A script may finish in a different file/window from the one it
-        // froze. Deliver those deferred effects to their owners as well.
+    /// A script can pause or end in a different window or file from
+    /// the one it froze. Continue can run in any of those windows.
+    fn thaw_others(&mut self) {
         let mut thawed = Vec::new();
         thaw(&mut self.shared().file, false, &mut thawed);
         for file in self.files.peers.values_mut() {
@@ -1995,6 +1995,17 @@ impl WorkerHost<'_> {
         for update in thawed {
             self.send_for(update.state.id, ScriptEvent::Window(Box::new(update)));
         }
+    }
+
+    /// Every script ended: the UI gets the window and the `$$` variables.
+    pub(crate) fn finish(&mut self, runtime: &mut Runtime, message: Option<String>) {
+        // A lost connection is told before the window (see `flush`).
+        self.connection_lost();
+        let s = self.shared();
+        s.held.clear();
+        s.firing.clear();
+        let update = end_window(&mut s.file);
+        self.thaw_others();
         for file in std::mem::take(&mut self.shared().closed_files) {
             runtime.close_file(file);
         }
@@ -2042,7 +2053,7 @@ fn end_window(file: &mut FileState) -> super::WindowUpdate {
 }
 
 /// The frozen windows of `file` (its current one with `include_current`)
-/// thawed at a run's end: what they hold, for the UI to show behind.
+/// thawed on pause or at the end of a run, to show in the background.
 fn thaw(file: &mut FileState, include_current: bool, updates: &mut Vec<super::WindowUpdate>) {
     for window in file
         .others

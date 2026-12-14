@@ -1493,14 +1493,6 @@ availability. Next can still save the record the script left open.
 These limits apply to user commands. A script started during the pause
 can run its own steps.
 
-When a timed pause expires, the script takes the current edits from
-the window it paused in before running its next step. Commit Records
-then saves [typing in a new portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1558)
-whether Set Field started the row or the user did. Continue can instead
-resume in the window where the user clicks it. A timer whose window
-has closed stops the script. These choices are inferred. The comparison
-with FileMaker covered the menu commands, not edits during a timer.
-
 The comparison covered a local file with full menus on macOS.
 Applying the same limits to other shortcuts beyond Command-N and
 Command-D, selected portal rows, other windows and files, hosted files
@@ -1510,6 +1502,18 @@ import and export during a pause
 Outside a pause the Records menu can still
 offer Show All Records and Unsort on a full, unsorted set
 ([#1487](https://github.com/OpenMaker-Dev/openmaker/issues/1487)).
+
+[Pausing releases Freeze Window](re/script-runtime.md#63-freeze-window-animation)
+so the user sees the script's changes. OpenMaker also releases other
+windows the script froze, since Continue can resume in the window
+where the user clicks it.
+
+When the timer expires, the next step waits for the paused window's
+current edits. Commit Records then saves [typing in a new portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1558)
+whether Set Field started the row or the user did. Even a zero-second
+pause waits for the window to respond. A closed window stops the
+script. A duration beyond the clock's range waits for Continue.
+These choices, including the behavior across windows, are inferred.
 
 ## Editing records
 
