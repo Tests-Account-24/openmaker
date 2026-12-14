@@ -11,43 +11,44 @@
 //! range of page numbers, and never reach the store beneath: the draft
 //! opens no unit of work there and writes, releases and names nothing.
 //!
+//! **What it holds.** Exactly the pages its live versions reach: its
+//! present version, each [`Mark`] and each [`Frozen`] handle still alive.
+//! Each draft page counts the live versions and draft pages that refer to
+//! it, and goes when the count falls to zero, with what only it reached.
+//!
+//! **Marks and loans.** [`Draft::mark`] keeps the draft's version while
+//! the mark is held, and [`Draft::restore`] puts it back, exactly (a
+//! savepoint); [`Draft::frozen`] hands it out, owned and read-only, to a
+//! reader that holds it while the draft is written elsewhere (a loan).
+//!
 //! **The net edits.** [`Draft::edits`] gives the edits of one entry that
 //! makes the view's version into the draft's: a function of the two
 //! versions alone, in key order, each legal where it stands
-//! ([`Draft::edits`] says the rule and why). They are found by a walk of
-//! both versions over the key ranges the draft's batches touched, so their
-//! cost is what the operation touched, not the file.
-//!
-//! **Marks and loans.** A version of the draft is a value: [`Draft::mark`]
-//! takes it and [`Draft::restore`] puts it back, exactly (a savepoint);
-//! [`Draft::frozen`] hands it out, owned and read-only, to a reader that
-//! holds it while the draft is written elsewhere (a loan). Pages are never
-//! removed while the draft or a frozen handle lives.
+//! ([`Draft::edits`] says the rule and why). They are found by a walk that
+//! skips every subtree the two versions share, so their cost is what the
+//! operation changed, not the file (`tree::diff`).
 
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt;
 use std::iter::Peekable;
 use std::ops::Bound;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::apply::TreeId;
 use crate::entry::{edit_size, CHANGE_OVERHEAD, MAX_EDITS};
 use crate::log;
 use crate::page::{
-    EntryPages, Fault, Hash, Page, PageNo, PageStore, Release, Root, StoreError, TreeName,
+    EntryPages, Fault, Hash, Page, PageFault, PageNo, PageStore, Release, Root, StoreError,
+    TreeName,
 };
 use crate::pagefile::{entry_bound, PageFile};
 use crate::store::View;
-use crate::tree::{self, key, Cursor, Direction, Edit, Node, Tree};
-
-/// The most key ranges a draft records as touched ([`Touched`]). Past it,
-/// neighbouring ranges are joined, which can only add keys the two
-/// versions hold alike: the net edits stay the same, their walk reads more.
-pub const MAX_TOUCHED: usize = 4_096;
+use crate::tree::diff::{self, Outside, PageId};
+use crate::tree::{self, key, Direction, Edit, Node, Tree};
 
 /// A defect planted for a test to find (each claim's test, `tests`).
 #[cfg(test)]
@@ -58,14 +59,23 @@ pub(crate) enum Plant {
     /// Each applied batch is also applied, and committed, in the store
     /// beneath.
     WritesBeneath,
-    /// A restore puts the mark's root back, then applies again the last
+    /// A restore puts the mark's version back, then applies again the last
     /// batch applied after it.
     RestoreKeepsLater,
     /// The net edits leave out every delete.
     OmitsDeletes,
-    /// The net edits put every node of the touched ranges that the draft
+    /// The net edits put every node of the leaves they read that the draft
     /// holds, whether it differs or not.
     PutsUnchanged,
+    /// A page whose count falls to zero is released, but not the draft
+    /// pages only it reached.
+    ReleasesLate,
+}
+
+/// A draft page and how many live versions and draft pages refer to it.
+struct Held {
+    page: Arc<Page>,
+    refs: u64,
 }
 
 /// The pages a draft reads: its own, in memory, then those of the store
@@ -74,15 +84,17 @@ pub(crate) enum Plant {
 pub struct DraftPages<B: ?Sized> {
     beneath: Arc<B>,
     /// The view whose version the draft began on, kept so that its pin
-    /// keeps the version's pages from reuse while the draft or a frozen
-    /// handle lives.
+    /// keeps the version's pages from reuse while the draft or a handle of
+    /// one of its versions lives.
     _view: Option<View>,
-    own: RwLock<HashMap<(PageNo, Hash), Arc<Page>>>,
+    own: Mutex<HashMap<PageId, Held>>,
     /// The next number a draft page takes, counting down from the top of
     /// the range: never one the page file gives, and looked up with the
     /// page's hash besides, so a page beneath with the same number is not
     /// taken for it.
     next: AtomicU64,
+    #[cfg(test)]
+    late: std::sync::atomic::AtomicBool,
 }
 
 impl<B: ?Sized> fmt::Debug for DraftPages<B> {
@@ -92,26 +104,99 @@ impl<B: ?Sized> fmt::Debug for DraftPages<B> {
 }
 
 impl<B: ?Sized> DraftPages<B> {
-    fn len(&self) -> usize {
-        self.own
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
+    fn own(&self) -> MutexGuard<'_, HashMap<PageId, Held>> {
+        // A panic while the lock was held leaves the counts as they were
+        // or one page further along a release: never a page released that
+        // a live version reaches.
+        self.own.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn keep(&self, pages: Vec<Arc<Page>>) {
-        let mut own = self.own.write().unwrap_or_else(PoisonError::into_inner);
+    fn len(&self) -> usize {
+        self.own().len()
+    }
+
+    /// Take the pages a batch wrote, counting the draft pages each refers
+    /// to; none of them is reached by a live version yet.
+    fn keep(&self, pages: &[Arc<Page>]) {
+        let mut own = self.own();
         for page in pages {
-            own.insert((page.number(), page.hash()), page);
+            own.insert(
+                (page.number(), page.hash()),
+                Held {
+                    page: Arc::clone(page),
+                    refs: 0,
+                },
+            );
+        }
+        for page in pages {
+            for id in page.references() {
+                if let Some(held) = own.get_mut(&id) {
+                    held.refs += 1;
+                }
+            }
+        }
+    }
+
+    /// A live version reaches `root`.
+    fn hold(&self, root: Root) {
+        if let Some(held) = self.own().get_mut(&(root.page, root.hash)) {
+            held.refs += 1;
+        }
+    }
+
+    /// A live version no longer reaches `root`: release what only it
+    /// reached.
+    fn let_go(&self, root: Root) {
+        let mut own = self.own();
+        let id = (root.page, root.hash);
+        let Some(held) = own.get_mut(&id) else {
+            return;
+        };
+        debug_assert!(held.refs > 0, "a draft page let go more than held");
+        held.refs = held.refs.saturating_sub(1);
+        if held.refs == 0 {
+            self.release(&mut own, id);
+        }
+    }
+
+    /// Release the pages among `ids` that nothing refers to.
+    fn release_unreached(&self, ids: &[PageId]) {
+        let mut own = self.own();
+        for id in ids {
+            if own.get(id).is_some_and(|held| held.refs == 0) {
+                self.release(&mut own, *id);
+            }
+        }
+    }
+
+    /// Release `id`, whose count is zero, and each draft page whose count
+    /// that takes to zero.
+    fn release(&self, own: &mut HashMap<PageId, Held>, id: PageId) {
+        let mut gone = vec![id];
+        while let Some(id) = gone.pop() {
+            let Some(held) = own.remove(&id) else {
+                continue;
+            };
+            #[cfg(test)]
+            if self.late.load(Ordering::Relaxed) {
+                continue;
+            }
+            for child in held.page.references() {
+                if let Some(c) = own.get_mut(&child) {
+                    debug_assert!(c.refs > 0, "a draft page referred to more than counted");
+                    c.refs = c.refs.saturating_sub(1);
+                    if c.refs == 0 {
+                        gone.push(child);
+                    }
+                }
+            }
         }
     }
 
     fn own_page(&self, number: PageNo, hash: &Hash) -> Option<Arc<Page>> {
-        self.own
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.own()
             .get(&(number, *hash))
-            .cloned()
+            .map(|held| Arc::clone(&held.page))
     }
 }
 
@@ -147,8 +232,8 @@ impl<B: PageStore + ?Sized> PageStore for DraftPages<B> {
 
 /// The unit of work of one batch of a draft: the pages it writes, kept
 /// only once the batch applied whole. It names no tree and releases
-/// nothing: the pages it no longer reaches are the view's, or the draft's
-/// own, which a mark may still need.
+/// nothing: what the new version no longer reaches is the view's, or the
+/// draft's own, which the draft releases by counting (`DraftPages`).
 pub struct Unit<'a> {
     numbers: &'a AtomicU64,
     written: Vec<Arc<Page>>,
@@ -185,111 +270,73 @@ impl EntryPages for Unit<'_> {
     }
 }
 
-/// The key ranges a draft's batches touched ([`Draft::edits`]): outside
-/// them the view's version and the draft's are the same. Each range is
-/// its first key and the key it ends before (`None`: the end of the
-/// keys), none overlapping or touching another.
-#[derive(Clone, Debug, Default)]
-struct Touched {
-    ranges: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+/// A version of a draft kept alive: it holds its root until dropped.
+struct Version<B: ?Sized + 'static> {
+    pages: Arc<DraftPages<B>>,
+    root: Root,
 }
 
-/// The key just after `key` and before everything under it: a range from
-/// `key` to it holds `key` alone.
-fn just_after(key: &[u8]) -> Vec<u8> {
-    let mut after = Vec::with_capacity(key.len() + 1);
-    after.extend_from_slice(key);
-    after.push(0);
-    after
-}
-
-/// Whether `hi` (an end, `None` the last) is at or past `lo`.
-fn reaches(hi: &Option<Vec<u8>>, lo: &[u8]) -> bool {
-    hi.as_deref().is_none_or(|hi| hi >= lo)
-}
-
-/// The further of two ends (`None`: the end of the keys).
-fn furthest(a: Option<Vec<u8>>, b: Option<Vec<u8>>) -> Option<Vec<u8>> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        _ => None,
+impl<B: ?Sized + 'static> Drop for Version<B> {
+    fn drop(&mut self) {
+        self.pages.let_go(self.root);
     }
 }
 
-impl Touched {
-    /// Record what `edit` can change: the subtree of its path, and for a
-    /// put each ancestor it may make or turn into a list.
-    fn record(&mut self, edit: &Edit) {
-        match edit {
-            Edit::Put { path, .. } => {
-                for depth in 1..path.len() {
-                    let key = key::encode(&path[..depth]);
-                    let after = just_after(&key);
-                    self.add(key, Some(after));
-                }
-                self.subtree(path);
-            }
-            Edit::Delete { path } => self.subtree(path),
+/// A draft's version kept while the mark is held ([`Draft::mark`]): a
+/// savepoint. Clones share one hold; the last dropped releases the pages
+/// only it reached.
+pub struct Mark<B: ?Sized + 'static = PageFile> {
+    version: Arc<Version<B>>,
+}
+
+impl<B: ?Sized + 'static> Clone for Mark<B> {
+    fn clone(&self) -> Self {
+        Mark {
+            version: Arc::clone(&self.version),
         }
     }
+}
 
-    fn subtree(&mut self, path: &[Vec<u8>]) {
-        if path.is_empty() {
-            self.add(Vec::new(), None);
-            return;
-        }
-        let key = key::encode(path);
-        let end = key::subtree_end(&key);
-        self.add(key, end);
+impl<B: ?Sized + 'static> fmt::Debug for Mark<B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Mark({:?})", self.version.root)
     }
+}
 
-    /// Add `[lo, hi)`, joined with every range it overlaps or touches.
-    fn add(&mut self, mut lo: Vec<u8>, mut hi: Option<Vec<u8>>) {
-        // The range that starts before `lo`, when it reaches it.
-        let before = self
-            .ranges
-            .range(..lo.clone())
-            .next_back()
-            .filter(|(_, end)| reaches(end, &lo))
-            .map(|(start, end)| (start.clone(), end.clone()));
-        if let Some((start, end)) = before {
-            self.ranges.remove(&start);
-            lo = start;
-            hi = furthest(hi, end);
-        }
-        // The ranges that start within `[lo, hi]`.
-        loop {
-            let next = self
-                .ranges
-                .range(lo.clone()..)
-                .next()
-                .filter(|(start, _)| reaches(&hi, start))
-                .map(|(start, end)| (start.clone(), end.clone()));
-            let Some((start, end)) = next else { break };
-            self.ranges.remove(&start);
-            hi = furthest(hi, end);
-        }
-        self.ranges.insert(lo, hi);
-        if self.ranges.len() > MAX_TOUCHED {
-            self.coarsen();
+impl<B: ?Sized + 'static> Mark<B> {
+    pub fn root(&self) -> Root {
+        self.version.root
+    }
+}
+
+/// A draft's version, owned and read-only ([`Draft::frozen`]), also after
+/// the draft is dropped.
+pub struct Frozen<B: ?Sized + 'static = PageFile> {
+    version: Arc<Version<B>>,
+}
+
+impl<B: ?Sized + 'static> Clone for Frozen<B> {
+    fn clone(&self) -> Self {
+        Frozen {
+            version: Arc::clone(&self.version),
         }
     }
+}
 
-    /// Join each pair of neighbouring ranges into one over the gap between
-    /// them: half as many ranges, each a superset of two.
-    fn coarsen(&mut self) {
-        let old = std::mem::take(&mut self.ranges);
-        let mut pairs = old.into_iter();
-        while let Some((lo, hi)) = pairs.next() {
-            match pairs.next() {
-                Some((_, end)) => {
-                    self.ranges.insert(lo, end);
-                }
-                None => {
-                    self.ranges.insert(lo, hi);
-                }
-            }
-        }
+impl<B: ?Sized + 'static> fmt::Debug for Frozen<B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Frozen({:?})", self.version.root)
+    }
+}
+
+impl<B: PageStore + ?Sized + 'static> Frozen<B> {
+    /// The version, for reading.
+    pub fn tree(&self) -> Result<Tree<'_, DraftPages<B>>, tree::Error> {
+        Tree::open(&*self.version.pages, self.version.root)
+    }
+
+    pub fn root(&self) -> Root {
+        self.version.root
     }
 }
 
@@ -298,14 +345,15 @@ pub struct Draft<B: ?Sized + 'static = PageFile> {
     pages: Arc<DraftPages<B>>,
     /// The version the draft began on: the view's.
     start: Root,
-    /// The draft's version now.
+    /// The draft's version now, which the draft holds.
     root: Root,
     /// The stamp of the last batch: above every entry the view's version
     /// holds, and one higher for each batch.
     stamp: u64,
-    /// The entry a reader asks `changed_since` against: the view's.
+    /// The entry the view's version is of, at least the tree's last: every
+    /// page of the view's version is stamped at or below it, every page a
+    /// batch writes above it.
     since: u64,
-    touched: Touched,
     #[cfg(test)]
     plant: Option<Plant>,
     /// The last batch applied, which a planted restore applies again.
@@ -323,32 +371,9 @@ impl<B: ?Sized + 'static> fmt::Debug for Draft<B> {
     }
 }
 
-/// A version of a draft as a value ([`Draft::mark`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Mark {
-    root: Root,
-}
-
-/// A draft's version, owned and read-only ([`Draft::frozen`]).
-pub struct Frozen<B: ?Sized + 'static = PageFile> {
-    pages: Arc<DraftPages<B>>,
-    root: Root,
-}
-
-impl<B: ?Sized + 'static> fmt::Debug for Frozen<B> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Frozen({:?})", self.root)
-    }
-}
-
-impl<B: PageStore + ?Sized + 'static> Frozen<B> {
-    /// The version, for reading.
-    pub fn tree(&self) -> Result<Tree<'_, DraftPages<B>>, tree::Error> {
-        Tree::open(&*self.pages, self.root)
-    }
-
-    pub fn root(&self) -> Root {
-        self.root
+impl<B: ?Sized + 'static> Drop for Draft<B> {
+    fn drop(&mut self) {
+        self.pages.let_go(self.root);
     }
 }
 
@@ -357,8 +382,9 @@ impl<B: PageStore + ?Sized + 'static> Frozen<B> {
 pub struct Bounds {
     /// The most edits.
     pub edits: usize,
-    /// The largest payload, in bytes: a change of the edits alone
-    /// ([`CHANGE_OVERHEAD`] and each edit's [`edit_size`]).
+    /// The largest payload, in bytes, of a change of the edits alone
+    /// ([`CHANGE_OVERHEAD`] and each edit's [`edit_size`]): what else the
+    /// entry carries is taken off it ([`Bounds::leaving`]).
     pub bytes: usize,
     /// The most pages to reserve for applying the edits, as
     /// [`entry_bound`] counts them at the tree's height, when the caller
@@ -367,6 +393,26 @@ pub struct Bounds {
 }
 
 impl Bounds {
+    /// One entry of a log set up as `config`, of tree edits alone, as the
+    /// store engine's entries are on one server.
+    pub fn of(config: log::Config) -> Bounds {
+        Bounds {
+            edits: MAX_EDITS,
+            bytes: usize::try_from(config.max_payload).unwrap_or(usize::MAX),
+            pages: None,
+        }
+    }
+
+    /// These bounds with `bytes` of the entry taken by what else it
+    /// carries: an operation's id, its reply, notices and lock edits
+    /// (format section 5.2), which the caller knows and the draft does not.
+    pub fn leaving(self, bytes: usize) -> Bounds {
+        Bounds {
+            bytes: self.bytes.saturating_sub(bytes),
+            ..self
+        }
+    }
+
     /// Whether `edits` edits of `bytes` bytes together (a change's payload,
     /// [`CHANGE_OVERHEAD`] included) fit: what the walk asks as it goes, and
     /// what a caller asks before the work of a lower bound it knows. Each
@@ -387,15 +433,6 @@ impl Bounds {
             });
         }
         Ok(())
-    }
-
-    /// One entry of a log set up as `config`.
-    pub fn of(config: log::Config) -> Bounds {
-        Bounds {
-            edits: MAX_EDITS,
-            bytes: usize::try_from(config.max_payload).unwrap_or(usize::MAX),
-            pages: None,
-        }
     }
 }
 
@@ -435,6 +472,8 @@ pub enum DraftError {
     Tree(tree::Error),
     /// The net edits do not fit in one entry.
     TooLarge(TooLarge),
+    /// A mark of another draft: nothing was done.
+    NotItsMark,
 }
 
 impl fmt::Display for DraftError {
@@ -443,6 +482,7 @@ impl fmt::Display for DraftError {
             DraftError::NoFile(id) => write!(f, "the view holds no file {id}"),
             DraftError::Tree(e) => e.fmt(f),
             DraftError::TooLarge(t) => t.fmt(f),
+            DraftError::NotItsMark => f.write_str("a mark of another draft"),
         }
     }
 }
@@ -463,11 +503,15 @@ pub struct Net {
     pub bytes: usize,
     /// The pages [`entry_bound`] counts for applying them.
     pub pages: u64,
+    /// The items the walk read, of both versions: what the operation
+    /// changed, and the rest of the leaves it changed them in.
+    pub walked: usize,
 }
 
 impl Draft<PageFile> {
     /// A draft of file `file`'s tree as `view` holds it. The draft keeps the
-    /// view, and so its version's pages, while it or a frozen handle lives.
+    /// view, and so its version's pages, while it or a handle of one of its
+    /// versions lives.
     pub fn of(view: &View, file: u64) -> Result<Draft<PageFile>, DraftError> {
         let root = view
             .root(TreeId::File(file))
@@ -479,7 +523,8 @@ impl Draft<PageFile> {
 
 impl<B: PageStore + ?Sized + 'static> Draft<B> {
     /// A draft of the tree `root` names in `beneath`, whose readers ask
-    /// `changed_since` against entry `since` (at least the tree's last).
+    /// `changed_since` against entry `since` (taken as the tree's last
+    /// when below it).
     pub fn over(beneath: Arc<B>, root: Root, since: u64) -> Result<Draft<B>, DraftError> {
         Draft::with(beneath, None, root, since)
     }
@@ -491,19 +536,20 @@ impl<B: PageStore + ?Sized + 'static> Draft<B> {
         since: u64,
     ) -> Result<Draft<B>, DraftError> {
         let last = Tree::open(&*beneath, root)?.last_entry();
-        let stamp = since.max(last);
+        let since = since.max(last);
         Ok(Draft {
             pages: Arc::new(DraftPages {
                 beneath,
                 _view: view,
-                own: RwLock::new(HashMap::new()),
+                own: Mutex::new(HashMap::new()),
                 next: AtomicU64::new(u64::MAX),
+                #[cfg(test)]
+                late: std::sync::atomic::AtomicBool::new(false),
             }),
             start: root,
             root,
-            stamp,
+            stamp: since,
             since,
-            touched: Touched::default(),
             #[cfg(test)]
             plant: None,
             #[cfg(test)]
@@ -514,6 +560,9 @@ impl<B: PageStore + ?Sized + 'static> Draft<B> {
     #[cfg(test)]
     pub(crate) fn plant(&mut self, plant: Option<Plant>) {
         self.plant = plant;
+        self.pages
+            .late
+            .store(plant == Some(Plant::ReleasesLate), Ordering::Relaxed);
     }
 
     /// Apply `edits`, in order, as one batch (the module doc). On an error
@@ -556,10 +605,11 @@ impl<B: PageStore + ?Sized + 'static> Draft<B> {
                 }
             }
         }
-        self.pages.keep(written);
-        for edit in edits {
-            self.touched.record(edit);
-        }
+        let ids: Vec<PageId> = written.iter().map(|p| (p.number(), p.hash())).collect();
+        self.pages.keep(&written);
+        self.pages.hold(root);
+        self.pages.let_go(self.root);
+        self.pages.release_unreached(&ids);
         self.root = root;
         self.stamp = stamp;
         #[cfg(test)]
@@ -592,36 +642,51 @@ impl<B: PageStore + ?Sized + 'static> Draft<B> {
         self.since
     }
 
-    /// The pages the draft wrote and holds, every batch's (format 6.7,
-    /// "Memory").
+    /// The draft pages held: those its present version, its marks and its
+    /// frozen handles reach (format 6.7, "Releasing pages").
     pub fn pages(&self) -> usize {
         self.pages.len()
     }
 
-    /// The draft's version as a value, to put back ([`Self::restore`]).
-    pub fn mark(&self) -> Mark {
-        Mark { root: self.root }
+    /// The draft's version, kept while the mark is held, to put back
+    /// ([`Self::restore`]).
+    pub fn mark(&self) -> Mark<B> {
+        Mark {
+            version: self.version(),
+        }
     }
 
-    /// The draft as it was at `mark`, which this draft gave, exactly. The
-    /// record of touched ranges keeps what was added since: it only grows,
-    /// and a range touched only after the mark holds the same keys in both
-    /// versions again.
-    pub fn restore(&mut self, mark: &Mark) {
-        self.root = mark.root;
+    fn version(&self) -> Arc<Version<B>> {
+        self.pages.hold(self.root);
+        Arc::new(Version {
+            pages: Arc::clone(&self.pages),
+            root: self.root,
+        })
+    }
+
+    /// The draft as it was at `mark`, exactly; refused for a mark of
+    /// another draft.
+    pub fn restore(&mut self, mark: &Mark<B>) -> Result<(), DraftError> {
+        if !Arc::ptr_eq(&mark.version.pages, &self.pages) {
+            return Err(DraftError::NotItsMark);
+        }
+        let root = mark.version.root;
+        self.pages.hold(root);
+        self.pages.let_go(self.root);
+        self.root = root;
         #[cfg(test)]
         if self.plant == Some(Plant::RestoreKeepsLater) && !self.last.is_empty() {
             let last = std::mem::take(&mut self.last);
             let _ = self.apply(&last);
         }
+        Ok(())
     }
 
     /// The draft's version now, owned and read-only: later batches leave
     /// it as it is.
     pub fn frozen(&self) -> Frozen<B> {
         Frozen {
-            pages: Arc::clone(&self.pages),
-            root: self.root,
+            version: self.version(),
         }
     }
 
@@ -636,32 +701,28 @@ impl<B: PageStore + ?Sized + 'static> Draft<B> {
     /// of every node of D under it after it. Applied in that order no put
     /// makes or changes an ancestor (its parent is in both alike, or was
     /// put before it), no delete removes a parent of a later put, and
-    /// `tree::apply` makes D from V node for node. The walk reads only the
-    /// touched ranges; past a bound it stops, refused.
+    /// `tree::apply` makes D from V node for node.
+    ///
+    /// The walk skips every subtree the two versions share (`tree::diff`):
+    /// an item there is in both, alike, and can be no edit. Past a bound it
+    /// stops, refused.
     pub fn edits(&self, bounds: &Bounds) -> Result<Net, DraftError> {
         let mut out = Net {
             edits: Vec::new(),
             bytes: CHANGE_OVERHEAD,
             pages: 0,
+            walked: 0,
         };
         if self.root == self.start {
             return Ok(out);
         }
         let before = Tree::open(&*self.pages, self.start)?;
         let after = Tree::open(&*self.pages, self.root)?;
-        for (lo, hi) in &self.touched.ranges {
-            let lo = if lo.is_empty() {
-                Bound::Unbounded
-            } else {
-                Bound::Included(lo.as_slice())
-            };
-            let hi = hi.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
-            let old = before.range(lo, hi, Direction::Forward).peekable();
-            let new = after.range(lo, hi, Direction::Forward).peekable();
-            self.walk(old, new, bounds, &mut out)?;
-        }
-        let height = before.height();
-        out.pages = entry_bound(&out.edits, height);
+        let shared = diff::shared(&*self.pages, self.root, self.since)?;
+        let old = diff::outside(&*self.pages, self.start, &shared)?.peekable();
+        let new = diff::outside(&*self.pages, self.root, &shared)?.peekable();
+        self.walk(&before, &after, old, new, bounds, &mut out)?;
+        out.pages = entry_bound(&out.edits, before.height());
         if let Some(bound) = bounds.pages {
             if out.pages > bound {
                 return Err(DraftError::TooLarge(TooLarge::Pages {
@@ -673,18 +734,20 @@ impl<B: PageStore + ?Sized + 'static> Draft<B> {
         Ok(out)
     }
 
-    /// The net edits of one touched range: a merge of V's items (`old`)
-    /// and D's (`new`) in key order ([`Self::edits`]).
+    /// The net edits: a merge of V's items (`old`) and D's (`new`) outside
+    /// the subtrees they share, in key order ([`Self::edits`]).
     fn walk(
         &self,
-        mut old: Peekable<Cursor<'_, '_, DraftPages<B>>>,
-        mut new: Peekable<Cursor<'_, '_, DraftPages<B>>>,
+        before: &Tree<'_, DraftPages<B>>,
+        after: &Tree<'_, DraftPages<B>>,
+        mut old: Peekable<Outside<'_, DraftPages<B>>>,
+        mut new: Peekable<Outside<'_, DraftPages<B>>>,
         bounds: &Bounds,
         out: &mut Net,
     ) -> Result<(), DraftError> {
-        // The nodes above the current one that decide for what is under
-        // them: put again (V's children went with the put) or deleted.
-        let mut above: Vec<(Vec<u8>, Above)> = Vec::new();
+        // The nodes of V above the current one that D lacks: what is under
+        // them went with their delete.
+        let mut gone: Vec<Vec<u8>> = Vec::new();
         loop {
             let old_key = peek_key(&mut old)?;
             let new_key = peek_key(&mut new)?;
@@ -694,77 +757,107 @@ impl<B: PageStore + ?Sized + 'static> Draft<B> {
                 (Some(a), Some(b)) => a.min(b).clone(),
             };
             let was = if old_key.as_ref() == Some(&key) {
-                old.next().transpose()?.map(|item| item.node)
+                old.next().transpose()?
             } else {
                 None
             };
             let is = if new_key.as_ref() == Some(&key) {
-                new.next().transpose()?.map(|item| item.node)
+                new.next().transpose()?
             } else {
                 None
             };
-            while above
-                .last()
-                .is_some_and(|(k, _)| !(key.starts_with(k) && key.len() > k.len()))
-            {
-                above.pop();
+            out.walked += usize::from(was.is_some()) + usize::from(is.is_some());
+            while gone.last().is_some_and(|k| !is_under(&key, k)) {
+                gone.pop();
             }
-            let put_again = above.iter().any(|(_, a)| *a == Above::PutAgain);
-            let gone = above.iter().any(|(_, a)| *a == Above::Gone);
-            let edit = match (was, is) {
-                (_, Some(node)) if put_again => Some(put(&key, node)),
-                (was, Some(node)) => {
-                    let differs = was.as_ref() != Some(&node);
+            match (was, is) {
+                (was, Some((_, path, node))) => {
+                    let differs = was.as_ref().map(|(_, _, n)| n) != Some(&node);
                     #[cfg(test)]
                     let differs = differs || self.plant == Some(Plant::PutsUnchanged);
-                    if differs {
-                        if was.is_some() && has_under(&mut old, &key)? {
-                            above.push((key.clone(), Above::PutAgain));
-                        }
-                        Some(put(&key, node))
-                    } else {
-                        None
+                    if !differs {
+                        continue;
+                    }
+                    let had_children = was.is_some() && has_under(before, &key)?;
+                    emit(out, put(path.clone(), node), bounds)?;
+                    if had_children {
+                        // The put took V's children: every node of D under
+                        // it is put again, shared pages or not, and the
+                        // walk goes on past its subtree.
+                        self.put_again(after, &path, out, bounds)?;
+                        let end = key::subtree_end(&key);
+                        out.walked += skip_under(&mut old, &key, end.as_deref())?;
+                        out.walked += skip_under(&mut new, &key, end.as_deref())?;
                     }
                 }
-                (Some(_), None) if put_again || gone => None,
-                (Some(_), None) => {
-                    above.push((key.clone(), Above::Gone));
+                (Some(_), None) if !gone.is_empty() => {}
+                (Some((_, path, _)), None) => {
+                    gone.push(key);
                     #[cfg(test)]
                     if self.plant == Some(Plant::OmitsDeletes) {
                         continue;
                     }
-                    Some(Edit::delete(path_of(&key)))
+                    emit(out, Edit::delete(path), bounds)?;
                 }
-                (None, None) => None,
-            };
-            if let Some(edit) = edit {
-                let size = edit_size(&edit);
-                out.bytes = out.bytes.saturating_add(size);
-                out.edits.push(edit);
-                bounds
-                    .check(out.edits.len(), out.bytes)
-                    .map_err(DraftError::TooLarge)?;
+                (None, None) => {}
             }
         }
     }
+
+    /// Put every node of D under `path` again, in key order.
+    fn put_again(
+        &self,
+        after: &Tree<'_, DraftPages<B>>,
+        path: &[Vec<u8>],
+        out: &mut Net,
+        bounds: &Bounds,
+    ) -> Result<(), DraftError> {
+        let malformed = |why| {
+            tree::Error::Page(PageFault {
+                page: self.root.page,
+                hash: self.root.hash,
+                fault: Fault::Malformed(why),
+            })
+        };
+        let mut items = after.walk(path);
+        // The node itself first, and its read's error with it: an adapter
+        // that skips it (`Iterator::skip`) would drop an error there and end
+        // the walk early, as if the subtree had nothing more.
+        match items.next() {
+            Some(Ok(_)) => {}
+            Some(Err(e)) => return Err(e.into()),
+            None => return Err(malformed("a node put again that the draft lacks").into()),
+        }
+        for item in items {
+            let item = item?;
+            let under = diff::path_of(item.key.as_bytes(), (self.root.page, self.root.hash))?;
+            out.walked += 1;
+            emit(out, put(under, item.node), bounds)?;
+        }
+        Ok(())
+    }
 }
 
-/// What a node above decides for the nodes under it ([`Draft::edits`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Above {
-    /// Put again, its children in V gone with the put: every node of D
-    /// under it is put again.
-    PutAgain,
-    /// Deleted: nothing under it is in D, and its delete took V's.
-    Gone,
+/// Add `edit` to the net edits, refused once they pass a bound.
+fn emit(out: &mut Net, edit: Edit, bounds: &Bounds) -> Result<(), DraftError> {
+    out.bytes = out.bytes.saturating_add(edit_size(&edit));
+    out.edits.push(edit);
+    bounds
+        .check(out.edits.len(), out.bytes)
+        .map_err(DraftError::TooLarge)
 }
 
-fn peek_key<'t, S: PageStore + ?Sized>(
-    items: &mut Peekable<Cursor<'t, '_, S>>,
+/// Whether `key` is under `above`, a whole key.
+fn is_under(key: &[u8], above: &[u8]) -> bool {
+    key.len() > above.len() && key.starts_with(above)
+}
+
+fn peek_key<S: PageStore + ?Sized>(
+    items: &mut Peekable<Outside<'_, S>>,
 ) -> Result<Option<Vec<u8>>, tree::Error> {
     match items.peek() {
         None => Ok(None),
-        Some(Ok(item)) => Ok(Some(item.key.as_bytes().to_vec())),
+        Some(Ok((key, _, _))) => Ok(Some(key.clone())),
         Some(Err(_)) => match items.next() {
             Some(Err(e)) => Err(e),
             _ => Ok(None),
@@ -772,23 +865,40 @@ fn peek_key<'t, S: PageStore + ?Sized>(
     }
 }
 
-/// Whether the next item of `items` is under `key`.
-fn has_under<S: PageStore + ?Sized>(
-    items: &mut Peekable<Cursor<'_, '_, S>>,
+/// Take the items of `items` under `key` (before `end`), counting them.
+fn skip_under<S: PageStore + ?Sized>(
+    items: &mut Peekable<Outside<'_, S>>,
     key: &[u8],
-) -> Result<bool, tree::Error> {
-    Ok(peek_key(items)?.is_some_and(|next| next.starts_with(key) && next.len() > key.len()))
-}
-
-fn path_of(key: &[u8]) -> Vec<Vec<u8>> {
-    key::decode(key).unwrap_or_default()
-}
-
-fn put(key: &[u8], node: Node) -> Edit {
-    Edit::Put {
-        path: path_of(key),
-        node,
+    end: Option<&[u8]>,
+) -> Result<usize, tree::Error> {
+    let mut n = 0;
+    while let Some(next) = peek_key(items)? {
+        let inside = is_under(&next, key) && end.is_none_or(|end| next.as_slice() < end);
+        if !inside {
+            break;
+        }
+        items.next().transpose()?;
+        n += 1;
     }
+    Ok(n)
+}
+
+/// Whether the version `tree` holds a node under `key`: one seek.
+fn has_under<S: PageStore + ?Sized>(tree: &Tree<'_, S>, key: &[u8]) -> Result<bool, tree::Error> {
+    let end = key::subtree_end(key);
+    let hi = end.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
+    match tree
+        .range(Bound::Excluded(key), hi, Direction::Forward)
+        .next()
+    {
+        None => Ok(false),
+        Some(Ok(_)) => Ok(true),
+        Some(Err(e)) => Err(e),
+    }
+}
+
+fn put(path: Vec<Vec<u8>>, node: Node) -> Edit {
+    Edit::Put { path, node }
 }
 
 #[cfg(test)]
