@@ -817,7 +817,7 @@ impl StoreBacking {
     }
 
     /// The state beside the tree as the change left it.
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions))]
     pub(crate) fn state(&self) -> &State {
         &self.state
     }

@@ -334,7 +334,7 @@ fn backing_timings() {
         pages as f64 / 1e6,
         status_mb("VmRSS:")
     );
-    let base = Base {
+    let mut base = Base {
         root: held.root,
         folder: Arc::new(opened),
         version: store.version(),
@@ -381,11 +381,12 @@ fn backing_timings() {
         // The store backend's first: the file backend's run changes the
         // record the base still holds.
         let (entry, staged) = renamed(&store, id, &text);
-        let (on_store_cost, _) = on_store(
+        let (on_store_cost, after) = on_store(
             base.backing(),
             &store_locks,
             commit(vec![entry.clone()], staged.clone(), &access),
         );
+        base.state = after.state().clone();
         let on_file_cost = on_file(
             &mut store,
             &file_locks,
@@ -410,11 +411,12 @@ fn backing_timings() {
         }
         entries.sort_by(|a, b| a.segment.cmp(&b.segment));
         println!("load before: {}", load_average());
-        let (on_store_cost, _) = on_store(
+        let (on_store_cost, after) = on_store(
             base.backing(),
             &store_locks,
             commit(entries.clone(), staged.clone(), &access),
         );
+        base.state = after.state().clone();
         let on_file_cost = on_file(&mut store, &file_locks, commit(entries, staged, &access));
         committed(&on_file_cost);
         committed(&on_store_cost);
@@ -428,11 +430,12 @@ fn backing_timings() {
             .collect();
         entries.sort_by(|a, b| a.segment.cmp(&b.segment));
         println!("load before: {}", load_average());
-        let (on_store_cost, _) = on_store(
+        let (on_store_cost, after) = on_store(
             base.backing(),
             &store_locks,
             commit(entries.clone(), Staged::new(), &access),
         );
+        base.state = after.state().clone();
         let on_file_cost = on_file(
             &mut store,
             &file_locks,
