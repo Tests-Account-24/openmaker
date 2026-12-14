@@ -1662,7 +1662,9 @@ assigns the price. For example, if an earlier script reads Sum of
 the amount as 33, assigning price 41.25 leaves Sum at 33. A first
 Count then gives 2 and Average gives 16.5. Reading only Count
 before the assignment instead gives Count 1, Sum 74.25 and Average
-74.25 during quantity entry.
+74.25 during quantity entry. Reading Average first keeps both Sum
+and Count for that field. The price and quantity each keep their
+own readings.
 
 This applies to script reads in local desktop Browse mode on a saved
 parent. The active portal must allow creation through the same simple

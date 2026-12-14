@@ -2813,6 +2813,20 @@ Amount Sum became 156.75, Count 2 and Average 78.375. The new line
 stored quantity 3, price 41.25 and amount 123.75. All six files
 kept the earlier records unchanged.
 
+[O] Two more copies repeated the price assignment and quantity
+entry. Before the line started, the script read only Average of
+the calculated amount, plus one total of each input. During entry,
+inside OnObjectSave and in the next column, amount Sum stayed 33,
+Count 1 and Average 33. Min was 33 and Max was 41.25. Each input
+kept the earlier total independently.
+
+| Earlier input totals | Quantity Sum | Quantity Count | Quantity Average | Price Sum | Price Count | Price Average |
+|---|---:|---:|---:|---:|---:|---:|
+| Quantity Sum, price Count | 1 | 2 | 0.5 | 74.25 | 1 | 74.25 |
+| Quantity Count, price Sum | 4 | 1 | 4 | 33 | 2 | 16.5 |
+
+[O] Both copies reverted and kept all earlier records unchanged.
+
 [O] Three more copies used the same saved line. The user started
 the second line by typing price 3. With no earlier reading, the
 amount in OnObjectSave and in the next column gave Sum 36, Count

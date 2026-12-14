@@ -250,6 +250,7 @@ before a capture session (`defaults export com.filemaker.client.pro12
 | F150 | OnObjectSave read a saved line's new calculated amount. Sum kept the old amount only when read before the field save. | observation (FileMaker Pro 26.1.1, [#1577](https://github.com/OpenMaker-Dev/openmaker/issues/1577)) | [script-runtime.md 13.24](script-runtime.md#a-stored-calculation-on-a-saved-portal-row) |
 | F151 | After OnObjectSave refused a move from a new portal line's Number, repeating Go to Field without editing moved to the next column without firing it again. | observation (FileMaker Pro 26.1.1, [#1630](https://github.com/OpenMaker-Dev/openmaker/issues/1630)) | [script-runtime.md 13.24](script-runtime.md#1324-portal-rows-s35-portals) |
 | F152 | With a saved line of 33 and a new line of 3, Average in OnObjectSave gave 18, 16.5 after an early Sum alone, or 36 after an early Count alone. | observation (FileMaker Pro 26.1.1, [#1637](https://github.com/OpenMaker-Dev/openmaker/issues/1637)) | [script-runtime.md 13.24](script-runtime.md#1324-portal-rows-s35-portals) |
+| F153 | Reading Average before starting a portal line held both Sum and Count for that field. Reading Sum of quantity and Count of price held only those two totals. | observation (FileMaker Pro 26.1.1, [#1632](https://github.com/OpenMaker-Dev/openmaker/issues/1632)) | [script-runtime.md 13.24](script-runtime.md#1324-portal-rows-s35-portals) |
 
 ## Tooling notes
 
