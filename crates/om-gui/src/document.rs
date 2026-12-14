@@ -5385,13 +5385,10 @@ fn paint_object_repetition(
                 let table = calc
                     .zip(occurrence)
                     .and_then(|(calc, occurrence)| calc.table_of(occurrence));
-                let selected = state
-                    .selected_row
-                    .filter(|row| {
-                        (row.layout, Some(row.parent), row.portal)
-                            == (layout.id, parent_id, object.id)
-                    })
-                    .map(|row| row.record);
+                let selection = state.selected_row.filter(|row| {
+                    (row.layout, Some(row.parent), row.portal) == (layout.id, parent_id, object.id)
+                });
+                let selected = selection.map(|row| row.record);
                 let deleted: Vec<u64> = state
                     .deleted_related
                     .iter()
@@ -5404,16 +5401,6 @@ fn paint_object_repetition(
                 let read = calc.and_then(|calc| calc.portal_records(object, parent));
                 let pending = calc.is_some() && read.is_none();
                 let records = state.portal_records((layout.id, object.id, parent), read);
-                // A selected row whose record the records as read now leave
-                // out is not selected any more: Delete Record acts on it.
-                let selected = selected.filter(|record| {
-                    let kept = pending || records.as_ref().is_some_and(|r| r.contains(record));
-                    if !kept {
-                        state.selected_record_gone = true;
-                        state.selected_row = None;
-                    }
-                    kept
-                });
                 // Field focus uses the same style as a selected row, but
                 // must never give Delete Record a related record to delete.
                 let focused = draft_context.and_then(|((_, occurrence), parent)| {
@@ -5443,7 +5430,7 @@ fn paint_object_repetition(
                     object,
                     rect,
                     (parent, new_rows.len()),
-                    (active, &deleted),
+                    (active, selected, &deleted),
                     calc,
                     (records, pending),
                     |ui, row| {
@@ -5499,6 +5486,21 @@ fn paint_object_repetition(
                 state.painting_stale = outer_stale;
                 if shown.pending {
                     state.visibility_undecided();
+                }
+                // Keep the number a paused script reads with the record
+                // that Delete Record targets. Painting a field can have
+                // cleared the selection already.
+                if let Some(row) = state
+                    .selected_row
+                    .as_mut()
+                    .filter(|row| !pending && selection.as_ref() == Some(*row))
+                {
+                    if let Some(number) = shown.selection_number {
+                        row.number = number;
+                    } else {
+                        state.selected_record_gone = true;
+                        state.selected_row = None;
+                    }
                 }
                 // A click in a row outside its fields selects the row, on the
                 // current record.

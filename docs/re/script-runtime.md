@@ -2183,7 +2183,8 @@ creating Attachments; its option word is 257.
   prices were 33 and 77 with row 2 active, or 77 and 7 with row 1 active.
   Revert returned 0 and left the record closed in all four copies.
   [U] Manual Continue, a row button, running another script during the
-  pause, selecting another row after the script ends, a change of order
+  pause, selecting another row after the script ends, the
+  [active row number after a reorder](https://github.com/OpenMaker-Dev/openmaker/issues/1741)
   during the pause, a [selected record removed by another client](https://github.com/OpenMaker-Dev/openmaker/issues/1742),
   [Refresh Portal before a related write](https://github.com/OpenMaker-Dev/openmaker/issues/1745)
   after that removal, unsaved rows, other windows and hosted files.

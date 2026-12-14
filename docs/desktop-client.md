@@ -1921,8 +1921,16 @@ or scripted row move can [end that behavior](https://github.com/OpenMaker-Dev/op
 while a row remains highlighted. These choices,
 manual Continue, buttons, other windows and hosted files are inferred.
 OpenMaker ignores background clicks on unsaved rows, unmeasured in Pro.
-After a refresh the [row number](https://github.com/OpenMaker-Dev/openmaker/issues/1741)
-can be stale. If the [selected record disappears](https://github.com/OpenMaker-Dev/openmaker/issues/1742)
+When a fresh portal read moves the selected record, OpenMaker updates
+the [row number](https://github.com/OpenMaker-Dev/openmaker/issues/1741)
+that the paused script reads on Continue. This includes rows scrolled
+out of view. A row before the portal's initial row or beyond the slots
+of a portal that cannot scroll falls out of the selection. While the
+read is pending the previous number can still be reported. These rules
+are inferred. A click on a protected field alone can still leave a
+stale number.
+
+If the [selected record disappears](https://github.com/OpenMaker-Dev/openmaker/issues/1742)
 on refresh during the pause, OpenMaker clears the visible selection
 and keeps the old row number with no record. A direct Set Field on
 that row returns 101 (record missing), even if the script first runs
