@@ -4068,7 +4068,7 @@ impl CalcHost for WorkerHost<'_> {
             .calculation_row(occurrence, record)
             .is_some_and(|(portal, _)| portal == related)
         {
-            return Err(CalcError::from_code(103).expect("nonzero"));
+            return Err(om_data::host::relationship_missing());
         }
         self.related_record(occurrence, record, related, 0)
     }

@@ -2487,15 +2487,16 @@ commits, the previous script's row remained active. Requesting row 4
 gave 101 and left row 3 active. Lookup followed the active row in both
 runs.
 
-[I] For Lookup and LookupNext the active portal occurrence acts as the
-current table (103 for a field of that occurrence, as in the
-[calculation rules](calc-values.md)). The active line selects the
-current item. The parent determines the
-found set for Go to Related Record. GetNthRecord numbers lines from the
+[I] In scripts, Lookup and LookupNext give 103 for fields of the
+active portal occurrence, as for a field of the current table in the
+[calculation rules](calc-values.md). The active line selects the
+current item. The parent determines the found set for Go to Related Record. GetNthRecord numbers lines from the
 parent and items from the active line. [Count and List](calc-values.md#portal-rows-on-an-intermediate-relationship-hop)
 of item keys use only the active line's items.
 
-[U] LookupNext on a saved line without an exact match, other aggregate functions
+[U] Lookup of parent fields and other branches with a row active,
+Lookup in layout calculations and portal filters, LookupNext on a
+saved line without an exact match, other aggregate functions
 on the item, numbering multiple unsaved lines, an unselected first draft,
 creation of an item through an active line when allowed,
 several items per line, a saved line without an item,

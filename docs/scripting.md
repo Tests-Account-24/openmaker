@@ -1577,13 +1577,16 @@ the two-hop path. Other fields, more items per line and pending edits are
 inferred.
 
 In desktop scripts [Lookup](https://github.com/OpenMaker-Dev/openmaker/issues/1546)
-and LookupNext treat the active portal line as the current table.
-A field on the line gives error 103, even on the blank creation row.
-An item field reads the selected line's first related item. A blank
-line has no item (401). Lookup uses its fallback when supplied for
-either error. Without an active row the search starts at the parent.
-Other field types, draft lines and multiple matches are inferred.
-LookupNext still needs an exact match in the desktop script host.
+and LookupNext give error 103 for a field of the active portal line,
+even on the blank creation row. An item field reads the selected line's
+first related item. A blank line has no item (401). A draft line or a
+[line the script cannot identify](https://github.com/OpenMaker-Dev/openmaker/issues/1549)
+also gives 401 on an item field (inferred). Lookup uses its fallback
+when supplied for either error. Without an active row the search starts
+at the parent. Other field types and multiple matches are inferred.
+OpenMaker's [LookupNext](https://github.com/OpenMaker-Dev/openmaker/issues/1573)
+still needs an exact match. [Layout calculations and portal filters](https://github.com/OpenMaker-Dev/openmaker/issues/1574)
+can read the row directly and were not compared with FileMaker.
 
 [FileMaker Pro trials](re/script-runtime.md#a-related-item-beyond-the-portal-row)
 covered one item per line, two relationships in a local file and "Show
