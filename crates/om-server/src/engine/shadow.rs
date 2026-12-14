@@ -34,16 +34,19 @@
 //! calculations.
 //!
 //! **Not run on the twin**, counted by operation and why: an account edit
-//! that carries passwords (they are never copied, `super::Password`); an
-//! operation while a test fails reads of the file engine's transaction
-//! (`READ_FAULT`), whose failure the twin would not share; a file whose
-//! tree the store cannot hold. **Counted differences**: a write past what
+//! that carries passwords (they are never copied, `super::Password`); a
+//! file whose tree the store cannot hold. **Counted differences**: a write past what
 //! the store holds (`super::backing::store`'s "Bounds"), which the file
 //! engine holds in memory and refuses to save, after which the twin is
 //! made again; net edits past one entry's bounds (`Bounds::of` the default
 //! log), which this pull request's store logs nothing of. While the twin
-//! runs, the tests' hooks that fail a read or panic on this thread are
-//! switched off, so that they act on the file engine's run alone.
+//! runs, the tests' hooks that panic on this thread are switched off, and a
+//! test's failed read (`READ_FAULT`) is counted from where it stood when the
+//! file engine's run began, so that the twin's run fails the same read: the
+//! fault tests (`field_work_faults`, the commits' and field work's failing
+//! reads) run every failed read on the store backing too, and the number of
+//! reads and what the failed read found (past the first write, beside the
+//! tree) are compared as well.
 //!
 //! **Switched on** with the write check (`FileEngine::check_writes`, so
 //! `Server::checking_reads`) when `OM_STORE_SHADOW` is set to anything but
@@ -303,11 +306,6 @@ impl Shadow {
             skip("carries passwords, which are never copied");
             return None;
         }
-        #[cfg(test)]
-        if super::transaction::READ_FAULT.with(|fault| fault.get().1 != 0) {
-            skip("a test fails a read of the file engine's transaction");
-            return None;
-        }
         let key = (file.id, store.derived().instance());
         let kept = self
             .twins
@@ -337,6 +335,8 @@ impl Shadow {
         // other request changes it between this copy and that run.
         let locks = locks.held_table();
         Some(Shadowed {
+            #[cfg(test)]
+            fault: fault_now(),
             shadow: Arc::clone(self),
             key,
             kind,
@@ -352,6 +352,10 @@ impl Shadow {
 /// An operation begun on the file engine and to be run on its twin
 /// ([`Shadow::begin`]).
 pub(crate) struct Shadowed {
+    /// The read a test fails, as it stood when the file engine's run
+    /// began (`READ_FAULT`): the twin's run fails the same read.
+    #[cfg(test)]
+    fault: Fault,
     shadow: Arc<Shadow>,
     key: (u32, u64),
     kind: String,
@@ -431,15 +435,44 @@ fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "a panic".into())
 }
 
-/// `work`, with the tests' hooks that fail a read or panic on this thread
-/// switched off, and its counter of decoded accounts as it was (the module
-/// doc).
+/// A test's failed read of a transaction (`READ_FAULT`): the reads counted
+/// and the one to fail, and, once one failed, whether the change was past
+/// its first write and had changed anything beside the tree then.
 #[cfg(test)]
-fn hooks_off<T>(work: impl FnOnce() -> T) -> T {
-    use super::transaction::{
-        PANIC_RECOVERING, PANIC_STORING_INDEXES, PANIC_WRITING_RECORDS, READ_FAULT,
-    };
-    let fault = READ_FAULT.with(|f| f.replace((0, 0)));
+type Fault = ((u64, u64), Option<bool>, Option<bool>);
+
+#[cfg(test)]
+fn fault_now() -> Fault {
+    use super::transaction::{READ_FAULT, READ_FAULT_BESIDE, READ_FAULT_WROTE};
+    (
+        READ_FAULT.with(std::cell::Cell::get),
+        READ_FAULT_WROTE.with(std::cell::Cell::get),
+        READ_FAULT_BESIDE.with(std::cell::Cell::get),
+    )
+}
+
+#[cfg(test)]
+fn set_fault((read, wrote, beside): Fault) {
+    use super::transaction::{READ_FAULT, READ_FAULT_BESIDE, READ_FAULT_WROTE};
+    READ_FAULT.with(|f| f.set(read));
+    READ_FAULT_WROTE.with(|w| w.set(wrote));
+    READ_FAULT_BESIDE.with(|b| b.set(beside));
+}
+
+/// `work`, the twin's run, with the tests' hooks on this thread as the
+/// file engine's run had them: the read a test fails, counted from where it
+/// stood when that run began, with what a failed read noted then (`start`),
+/// so that the twin's run fails the same read, and the hooks that panic
+/// switched off (the file engine's run
+/// did not reach them, or the twin would not run). The hooks are left as
+/// the file engine's run left them, its counter of decoded accounts too;
+/// what the twin's failed read found is compared with what the file
+/// engine's found.
+#[cfg(test)]
+fn hooks_as_begun<T>(start: Fault, work: impl FnOnce() -> T) -> (T, Option<String>) {
+    use super::transaction::{PANIC_RECOVERING, PANIC_STORING_INDEXES, PANIC_WRITING_RECORDS};
+    let theirs = fault_now();
+    set_fault(start);
     let panics = (
         PANIC_STORING_INDEXES.with(|p| p.replace(false)),
         PANIC_WRITING_RECORDS.with(|p| p.replace(false)),
@@ -447,17 +480,29 @@ fn hooks_off<T>(work: impl FnOnce() -> T) -> T {
     );
     let decoded = crate::hosting::DECODED_ACCOUNTS.with(std::cell::Cell::get);
     let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
-    READ_FAULT.with(|f| f.set(fault));
+    let ours = fault_now();
+    set_fault(theirs);
     PANIC_STORING_INDEXES.with(|p| p.set(panics.0));
     PANIC_WRITING_RECORDS.with(|p| p.set(panics.1));
     PANIC_RECOVERING.with(|p| p.set(panics.2));
     crate::hosting::DECODED_ACCOUNTS.with(|d| d.set(decoded));
-    done.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    let done = done.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    let differs = (ours != theirs).then(|| {
+        format!(
+            "a test's failed read went otherwise: the store backing's run counted {:?} \
+             (past its first write, beside the tree) {:?}, the file engine's {:?} {:?}",
+            ours.0,
+            (ours.1, ours.2),
+            theirs.0,
+            (theirs.1, theirs.2)
+        )
+    });
+    (done, differs)
 }
 
 #[cfg(not(test))]
-fn hooks_off<T>(work: impl FnOnce() -> T) -> T {
-    work()
+fn hooks_as_begun<T>(_start: (), work: impl FnOnce() -> T) -> (T, Option<String>) {
+    (work(), None)
 }
 
 impl Shadowed {
@@ -468,6 +513,8 @@ impl Shadowed {
     /// compared with `theirs`.
     pub(crate) fn run(self, file: &str, draws: Draws, theirs: FileRun) -> TwinRun {
         let Shadowed {
+            #[cfg(test)]
+            fault,
             shadow,
             key,
             kind,
@@ -502,10 +549,12 @@ impl Shadowed {
         };
         let replay = Replayer::new(draws);
         let mut tx = Transaction::over(Backing::store(backing));
+        #[cfg(not(test))]
+        let fault = ();
         let ran = {
             let mut twin_locks = Locks::new(&locks);
             let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                hooks_off(|| {
+                hooks_as_begun(fault, || {
                     let outcome = run(
                         operation,
                         Credentials::None,
@@ -518,9 +567,9 @@ impl Shadowed {
                     outcome
                 })
             }));
-            ran.map(|outcome| (outcome, twin_locks.state()))
+            ran.map(|(outcome, faulted)| (outcome, faulted, twin_locks.state()))
         };
-        let (outcome, our_locks) = match ran {
+        let (outcome, faulted, our_locks) = match ran {
             Ok(ran) => ran,
             Err(panic) => {
                 differences.push(format!(
@@ -556,6 +605,9 @@ impl Shadowed {
             };
         }
         backing.follow_accounts();
+        if let Some(difference) = faulted {
+            differences.push(difference);
+        }
         if outcome != theirs.outcome {
             differences.push(format!(
                 "the outcome differs: the store backing's {}, the file engine's {}",
