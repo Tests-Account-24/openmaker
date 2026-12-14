@@ -54,7 +54,8 @@
 //! fault tests (`field_work_faults`, the commits' and field work's failing
 //! reads) run every failed read on the store backing too, and the number of
 //! reads and what the failed read found (past the first write, beside the
-//! tree) are compared as well.
+//! tree) are compared as well. The twin's run writes the operation's log
+//! lines again; a test that reads the log leaves those out ([`in_twin`]).
 //!
 //! **Switched on** with the write check (`FileEngine::check_writes`, so
 //! `Server::checking_reads`), and in the oracles, when `OM_STORE_SHADOW` is
@@ -87,6 +88,19 @@ use crate::store::Store;
 
 /// How many nodes a unit of a twin's making puts.
 const MAKING_BATCH: usize = 4_096;
+
+thread_local! {
+    /// Whether this thread runs an operation on a twin now.
+    static IN_TWIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread runs an operation on a twin now: the operation's
+/// log lines are written again by the twin's run, and a test that reads
+/// the log leaves those out (the field-work oracle's digest of it).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn in_twin() -> bool {
+    IN_TWIN.with(std::cell::Cell::get)
+}
 
 /// Whether `OM_STORE_SHADOW` asks for the shadow (the module doc): set,
 /// and not to `0`.
@@ -612,6 +626,7 @@ impl Shadowed {
         let ran = {
             let mut twin_locks = Locks::new(&untouched);
             twin_locks.replay_calls(theirs.calls.clone());
+            IN_TWIN.with(|twin| twin.set(true));
             let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 hooks_as_begun(fault, || {
                     let outcome = run(
@@ -626,6 +641,7 @@ impl Shadowed {
                     outcome
                 })
             }));
+            IN_TWIN.with(|twin| twin.set(false));
             ran.map(|(outcome, faulted)| (outcome, faulted, twin_locks.calls_and_lists()))
         };
         let (outcome, faulted, our_locks) = match ran {

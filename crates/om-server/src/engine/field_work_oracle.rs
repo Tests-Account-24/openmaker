@@ -1100,7 +1100,9 @@ impl log::Log for Logged {
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
+        // The lines the shadow's twin writes again (`OM_STORE_SHADOW`) are
+        // not the file engine's.
+        if self.enabled(record.metadata()) && !super::super::shadow::in_twin() {
             let line = format!("{} {}", record.level(), record.args());
             self.0.lock().unwrap().push(line);
         }
