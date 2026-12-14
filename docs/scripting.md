@@ -1447,6 +1447,32 @@ StDev, StDevP, Variance, VarianceP and a Sum with a second argument
 still see the edit. [Last](#last-in-a-desktop-portal) reads the selected
 row's value, even when the edit cleared it.
 
+## Stored calculations on a saved portal row
+
+In desktop scripts, a [stored Number calculation](re/script-runtime.md#a-stored-calculation-on-a-saved-portal-row)
+such as quantity times price keeps its old value while Insert
+Calculated Result has the input entered. Direct reads, List, Last
+and GetNthRecord see the new result in OnObjectSave. Set Field
+makes the result available immediately.
+
+When a save script copies Sum to the parent, an earlier Sum in the
+editor can leave the parent with the previous total even after
+commit. A first Sum in the save script uses the new amount. Min
+and Max keep their own first readings. Average shares Sum and
+Count as for the first new row. Count across a change from empty
+and the exact sharing with Average are inferred.
+
+This uses the same local relationship as the saved-row totals above.
+The account must be able to read the result and its inputs, all
+single-repetition Numbers on that line. Inputs can include a data
+field with a calculated default, as in the quantity trial. While
+editing a second input, the preview keeps earlier assignments and
+values saved on field exit. [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1581)
+still refuses an existing draft on that row. If the provider cannot
+preview the calculation, scripts keep reading the stored result.
+Other formulas and auto-entry rules, keyboard entry, several lines
+and refused saves are inferred.
+
 ## Portal focus between desktop scripts
 
 When a script enters a portal field, a [second script](https://github.com/OpenMaker-Dev/openmaker/issues/1508)

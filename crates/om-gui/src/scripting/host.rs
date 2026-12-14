@@ -2641,12 +2641,21 @@ impl<'a> WorkerHost<'a> {
                 })
             })
             .collect::<Option<_>>()?;
+        self.pending_values(own, others, open.session)
+    }
+
+    fn pending_values(
+        &self,
+        own: om_data::ScriptWrite,
+        others: Vec<om_data::PendingRecord>,
+        session: bool,
+    ) -> Option<Arc<om_data::PendingValues>> {
         // A new record the window holds in its own record session, set
         // aside while another window's transaction is open (#892), is
         // computed in that session, as its commit enters it
         // (`Window::commit`): the other transaction does not hold its
         // creation values.
-        let apart = open.session && {
+        let apart = session && {
             let provider = self.provider.borrow();
             provider.record_session_held() && !provider.record_session_open()
         };
@@ -3778,6 +3787,15 @@ impl CalcHost for WorkerHost<'_> {
                 return Ok(Value::text(criterion));
             }
         }
+        if repetition == 1 {
+            if let Some((_, text)) = self.line_calculation(context, occurrence, record, field) {
+                let cx = Ctx::new(
+                    &self.schema().ok_or(CalcError::FIELD_MISSING)?.locale,
+                    self.today,
+                );
+                return Ok(stored_value(&text, ValueType::Number, &cx));
+            }
+        }
         // Only a summary reads unstored calculations itself (#615).
         let summary = (self.schema().and_then(|s| s.field(occurrence, field)))
             .is_some_and(|def| def.class == om_data::host::FieldClass::Summary);
@@ -3957,6 +3975,22 @@ impl CalcHost for WorkerHost<'_> {
             let current = draft.cells.get(&cell)?.as_deref().unwrap_or_default();
             let readings = draft.first_totals.entry(cell).or_default();
             let text = readings.read(function, current);
+            let cx = Ctx::new(&self.schema()?.locale, self.today);
+            return Some(Ok(stored_value(&text, ValueType::Number, &cx)));
+        }
+        if let Some((index, current)) =
+            self.line_calculation(context, field.occurrence, record, field.field)
+        {
+            let draft = self
+                .s
+                .file
+                .window
+                .state
+                .uncommitted
+                .related
+                .get_mut(index)?;
+            let readings = draft.first_totals.entry(field.field).or_default();
+            let text = readings.read(function, &current);
             let cx = Ctx::new(&self.schema()?.locale, self.today);
             return Some(Ok(stored_value(&text, ValueType::Number, &cx)));
         }
