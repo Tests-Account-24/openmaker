@@ -2496,15 +2496,27 @@ at all three points. Commit stored 3, 41.25 and 123.75 on one copy.
 Revert restored 1, 33 and 33 on the other. The four totals then
 matched the stored amount and RecordOpenState was 0.
 
+[O] On a third copy, Insert Calculated Result first entered quantity
+5 at the original price 33. Moving to another column ran OnObjectSave
+and read 165 in Sum, Average, Min and Max. Without committing, the
+same assignments to 2 and 41.25 and keyboard change to 3 gave 82.5
+during entry and 123.75 in OnObjectSave for the direct calculation.
+The four totals kept 165 until commit, then gave 123.75.
+
+[O] On a fourth copy with no initial 5 or early Sum, the original
+field save script copied Sum to the parent. After typing 3 over 2,
+the direct calculation read 82.5 during entry. Both the line and
+the parent stored 123.75, with 17 paid and 106.75 due.
+
 [I] An entered input changes the stored calculation for readers
 at field save. A numeric aggregate can retain its earlier reading
 until commit. The Sum and Average readings fit the shared Sum
 described under [first amounts](#replacing-the-first-amount-before-commit).
 
 [U] An empty result, Count across a change from empty, Average
-alone first, typing again after a field save and another assignment,
-other formulas and types, several lines, other
-edit sequences, a refused field save, hosted files and mobile.
+alone first, typing back to the stored value, other formulas and
+types, several lines, other edit sequences, a refused field save,
+hosted files and mobile.
 
 #### A related item beyond the portal row
 

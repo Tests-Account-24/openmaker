@@ -1482,10 +1482,15 @@ For a Number eligible for the saved-row insert above, the editor
 opens with the value assigned by Set Field. When
 [typing over that assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1582),
 the field reads the typed value and RecordOpenState is 2. The
-calculation uses the assignment until OnObjectSave. Typing the
-original stored value still replaces the assignment. Revert discards
-both changes. Other formulas and auto-entry rules, typing again
-after a field save, several lines and refused saves are inferred.
+calculation uses the assignment until OnObjectSave, even if an
+earlier field save had a different value. Revert discards both
+changes. Typing the original stored value still replaces the
+assignment (inferred). Other formulas and auto-entry rules,
+several lines and refused saves are inferred.
+
+The portal can still [display the old calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1585)
+until commit. [RecordOpenState after typing without a prior assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1559)
+can differ between layout and script calculations.
 
 ## Portal focus between desktop scripts
 
