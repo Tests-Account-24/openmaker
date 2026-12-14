@@ -2395,6 +2395,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         second,
         replace,
     ];
+    let mut leave_amount = ScriptStep::new(17);
+    leave_amount.set_field_spec(
+        0,
+        fixture::set_field_in(NOTES_OCCURRENCE, fixture::BODY, "0").field_spec(),
+    );
     let bodies = show(r#""list " & Substitute ( List ( Notes::Body ) ; Char ( 13 ) ; "/" )"#);
     let steps = vec![
         first.clone(),
@@ -2413,6 +2418,23 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         report.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "10"),
         fixture::set_field_in(NOTES_OCCURRENCE, fixture::TASK, r#""another key""#),
+        report.clone(),
+        revert.clone(),
+        // The save trigger reads the first 10. Set Field replaces the
+        // amount, but that Sum lasts until the record is reverted.
+        first.clone(),
+        insert.clone(),
+        leave_amount.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
+        report.clone(),
+        revert.clone(),
+        // Before leaving Amount there is no contributing read yet.
+        first.clone(),
+        insert.clone(),
+        report.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
+        report.clone(),
+        leave_amount,
         report.clone(),
         revert.clone(),
         first,
@@ -2464,6 +2486,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     uint(2, 2, &mut portal);
     bytes(4, &rect(&bounds), &mut portal);
     uint(6, 3, &mut portal);
+    uint(6, 4, &mut portal);
     bytes(15, &options, &mut portal);
     let editor = om_layout::encode::portal_field_object(
         3,
@@ -2475,13 +2498,24 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         occurrence,
         AMOUNT,
     );
+    let body = om_layout::encode::portal_field_object(
+        4,
+        &om_layout::Rect {
+            left: 125.0,
+            bottom: 20.0,
+            right: 240.0,
+            ..Default::default()
+        },
+        occurrence,
+        fixture::BODY,
+    );
     let store = root
         .at_mut(&[&[4], &[5], &layout, &[7]])
         .unwrap()
         .value
         .as_mut()
         .unwrap();
-    *store = om_layout::encode::append_to_store(store, &[2], &[portal, editor]);
+    *store = om_layout::encode::append_to_store(store, &[2], &[portal, editor, body]);
     common::add_object_triggers(
         &mut root,
         fixture::LAYOUT,
@@ -2505,6 +2539,12 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         "0|1|10|10|10",
         "0|0|||",
         "0|0|||",
+        "0|1|10|10|10", // OnObjectSave on leaving Amount.
+        "0|1|10|7|7",
+        "0|0|||10",
+        "0|1|7|7|7",
+        "0|1|7|7|7", // OnObjectSave still runs after Set Field.
+        "0|1|7|7|7",
         "editing 2/Amount",
         "0|0|||10",
         "0|1|10|10|10", // OnObjectSave during Commit Records.

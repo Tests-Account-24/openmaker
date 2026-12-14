@@ -37,6 +37,17 @@ pub enum Storage {
     Summary,
 }
 
+/// Single-field functions that can see a different related Number
+/// from a direct read (script-runtime.md 13.24).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumericAggregate {
+    Average,
+    Count,
+    Max,
+    Min,
+    Sum,
+}
+
 /// What the evaluator needs to know about a field.
 #[derive(Clone, Debug)]
 pub struct FieldInfo {
@@ -337,12 +348,12 @@ pub trait CalcHost {
         None
     }
 
-    /// A saved Number for Count, Sum, Average, Min or Max over a related
-    /// field (script-runtime.md 13.24). A window can have a newer draft
-    /// that a direct reference or List already sees. Return `None` to
-    /// read the field normally, including on a newly created row.
-    fn saved_aggregate_value(
-        &self,
+    /// The Number this aggregate sees. A window can retain the saved
+    /// value or the first reading on a new row while a direct reference
+    /// or List sees the edit. Return `None` for an ordinary field read.
+    fn aggregate_number(
+        &mut self,
+        _function: NumericAggregate,
         _context: &Context,
         _field: FieldId,
         _record: u64,

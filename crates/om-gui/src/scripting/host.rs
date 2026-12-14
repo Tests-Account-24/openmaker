@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use om_data::calc::eval::{
     default_call, display, qualified_field_name, CalcHost, Context, CustomFunction, FieldId,
-    FieldInfo, HostFunction, LookupDirection, VarScope, Variables,
+    FieldInfo, HostFunction, LookupDirection, NumericAggregate, VarScope, Variables,
 };
 use om_data::calc::{CalcError, Ctx, Date, Locale, Value, ValueType};
 use om_data::formula::Names;
@@ -3891,14 +3891,37 @@ impl CalcHost for WorkerHost<'_> {
         self.list_drafts(occurrence, record, field.occurrence, field.field, records);
     }
 
-    fn saved_aggregate_value(
-        &self,
+    fn aggregate_number(
+        &mut self,
+        function: NumericAggregate,
         context: &Context,
         field: FieldId,
         record: u64,
     ) -> Option<Result<Value, CalcError>> {
-        if is_begun(record) || self.s.file.window.state.uncommitted.related.is_empty() {
+        if self.s.file.window.state.uncommitted.related.is_empty() {
             return None;
+        }
+        if is_begun(record) {
+            // Only the first local creation draft can supply a Number.
+            // A global-key preview can also carry a begun record id.
+            let state = &self.s.file.window.state;
+            if context.occurrence? != self.s.file.occurrence?
+                || context.record? != u64::try_from(state.record?).ok()?
+            {
+                return None;
+            }
+            let index = self.first_total_index(field.occurrence, field.field)?;
+            if BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)? != record {
+                return None;
+            }
+            let open = &mut self.s.file.window.state.uncommitted;
+            let draft = open.related.get_mut(index)?;
+            let cell = field.field;
+            let current = draft.cells.get(&cell)?.as_deref().unwrap_or_default();
+            let readings = draft.first_totals.entry(cell).or_default();
+            let text = readings.read(function, current);
+            let cx = Ctx::new(&self.schema()?.locale, self.today);
+            return Some(Ok(stored_value(&text, ValueType::Number, &cx)));
         }
         self.aggregate_draft(
             context.occurrence?,

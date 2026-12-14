@@ -41,8 +41,8 @@ use om_formula::{Compiled, Expr, Formula, ParseError};
 
 pub use host::{
     default_call, qualified_field_name, shared_random, CalcHost, CalcLimits, CustomFunction,
-    FieldId, FieldInfo, HostFunction, Lcg, LookupDirection, NullHost, Pending, Storage,
-    StoredContainer,
+    FieldId, FieldInfo, HostFunction, Lcg, LookupDirection, NullHost, NumericAggregate, Pending,
+    Storage, StoredContainer,
 };
 pub use memory::{HostFn, Join, MemoryHost};
 pub use vars::{Repetition, VarScope, Variables};

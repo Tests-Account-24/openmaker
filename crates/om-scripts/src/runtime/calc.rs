@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use om_calc::eval::{
-    CalcHost, CustomFunction, FieldId, FieldInfo, HostFunction, LookupDirection, VarScope,
-    Variables,
+    CalcHost, CustomFunction, FieldId, FieldInfo, HostFunction, LookupDirection, NumericAggregate,
+    VarScope, Variables,
 };
 use om_calc::{CalcError, Date, Locale, Value};
 use om_formula::Names;
@@ -246,13 +246,14 @@ impl CalcHost for ScriptCalc<'_> {
             .append_list_drafts(occurrence, record, field, records);
     }
 
-    fn saved_aggregate_value(
-        &self,
+    fn aggregate_number(
+        &mut self,
+        function: NumericAggregate,
         context: &om_calc::eval::Context,
         field: FieldId,
         record: u64,
     ) -> Option<Result<Value, CalcError>> {
-        self.host.saved_aggregate_value(context, field, record)
+        self.host.aggregate_number(function, context, field, record)
     }
 
     fn related_record(

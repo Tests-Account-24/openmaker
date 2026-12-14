@@ -1392,8 +1392,19 @@ FileMaker's behavior in that case is unmeasured. Field save timing for
 typing, unindexed fields, Set Field by Name and sorted or filtered
 portals are inferred.
 
-After [typing in the same new field](https://github.com/OpenMaker-Dev/openmaker/issues/1535),
-a Set Field assignment can still be missing from the total or list.
+When Set Field [replaces the first visible amount](https://github.com/OpenMaker-Dev/openmaker/issues/1535)
+before commit, List shows the replacement immediately. Count, Sum,
+Min and Max each keep their first reading of the amount until commit
+or revert. Average uses Count and Sum. For example, if OnObjectSave
+reads only Sum at 10 and the script then sets 7, Sum and Average
+give 10 while Min and Max give 7. A read before the inserted amount
+contributes does not keep a result. Setting 7 before leaving the
+field makes 7 available immediately and still runs OnObjectSave on
+exit. See the [replacement trials](re/script-runtime.md#replacing-the-first-amount-before-commit).
+
+The trials used script steps. A new keyboard edit discards the previous
+readings for that cell. Keyboard input, further replacements, multiple
+new matches and carrying readings across scripts are inferred.
 
 ## Aggregates on a saved related row
 
