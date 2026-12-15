@@ -344,6 +344,21 @@ impl Uncommitted {
             && self.related_attachments.is_empty()
     }
 
+    /// Saved records have one draft per table and id, including pending
+    /// deletions. Each new draft is one more record. An edit to a later
+    /// repetition of the open parent can also be in this list (13.24).
+    pub fn open_related_records(&self, open_parent: Option<(u64, i64)>) -> u64 {
+        let count = self.related.len() as u64;
+        let Some((table, Ok(id))) = open_parent.map(|(t, r)| (t, u64::try_from(r))) else {
+            return count;
+        };
+        let includes_parent = self
+            .related
+            .iter()
+            .any(|d| d.table == table && d.record == Some(id));
+        count - u64::from(includes_parent)
+    }
+
     /// Whether Delete Portal Row deleted record `record` of base table
     /// `table` (through any occurrence of it).
     pub fn deletes(&self, table: u64, record: u64) -> bool {
