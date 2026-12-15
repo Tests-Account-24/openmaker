@@ -98,12 +98,84 @@ enum Step {
     /// `Transaction::replace_counted`.
     Counted(Vec<Vec<u8>>, OwnedNode),
     Remove(Vec<Vec<u8>>),
-    /// Every read at the path.
-    Read(Vec<Vec<u8>>),
+    /// The children of the node at the path from the segment on removed,
+    /// a write each, as a commit deletes a run of records.
+    Prune(Vec<Vec<u8>>, u8),
+    /// One read at the path.
+    Read(Vec<Vec<u8>>, Read),
     /// A savepoint around the steps, kept or taken back.
     Savepoint(Vec<Step>, bool),
     /// A loan of the path around the steps, which stay clear of it.
     Lend(Vec<Vec<u8>>, Vec<Step>),
+}
+
+/// One read of a node, with its bounds.
+#[derive(Clone, Debug)]
+enum Read {
+    Node,
+    Subtree,
+    /// A page of children: where it starts, which way, and how many at
+    /// most.
+    Children(Start, Direction, usize),
+    /// A page of children, each with its subtree.
+    Subtrees(Start, Direction, usize),
+    /// A walk of up to the second number of pages, each of up to the first
+    /// number of nodes, each page after where the one before ended.
+    Walk(usize, usize),
+    Count,
+    Changed,
+}
+
+/// Where a page of children starts.
+#[derive(Clone, Debug)]
+enum Start {
+    Unbounded,
+    Included(Vec<u8>),
+    Excluded(Vec<u8>),
+}
+
+impl Start {
+    fn bound(&self) -> Bound<&[u8]> {
+        match self {
+            Start::Unbounded => Bound::Unbounded,
+            Start::Included(segment) => Bound::Included(segment),
+            Start::Excluded(segment) => Bound::Excluded(segment),
+        }
+    }
+}
+
+/// A read drawn at random: its kind, and for a page its start (unbounded,
+/// or at a child that may exist, or at one that never does), direction and
+/// size (1 up to more than a node of this alphabet has).
+fn read(rng: &mut Rng) -> Read {
+    let start = |rng: &mut Rng| {
+        let segment = if rng.percent(15) {
+            vec![7]
+        } else {
+            segment(rng)
+        };
+        match rng.below(3) {
+            0 => Start::Unbounded,
+            1 => Start::Included(segment),
+            _ => Start::Excluded(segment),
+        }
+    };
+    let direction = |rng: &mut Rng| {
+        if rng.percent(50) {
+            Direction::Forward
+        } else {
+            Direction::Backward
+        }
+    };
+    match rng.below(9) {
+        0 => Read::Node,
+        1 => Read::Subtree,
+        2 | 3 => Read::Children(start(rng), direction(rng), 1 + rng.below(6) as usize),
+        4 | 5 => Read::Subtrees(start(rng), direction(rng), 1 + rng.below(6) as usize),
+        6 => Read::Walk(1 + rng.below(4) as usize, 1 + rng.below(3) as usize),
+        7 => Read::Count,
+        _ => Read::Changed,
+    }
 }
 
 fn clear_of(path: &[Vec<u8>], lent: &[Vec<u8>]) -> bool {
@@ -112,6 +184,9 @@ fn clear_of(path: &[Vec<u8>], lent: &[Vec<u8>]) -> bool {
 
 fn steps(rng: &mut Rng, count: u64, depth: u64, lent: Option<&[Vec<u8>]>) -> Vec<Step> {
     let mut out = Vec::new();
+    // The path last written: half the reads are of it or one of its
+    // ancestors, so that they meet the writes waiting there.
+    let mut last: Option<Vec<Vec<u8>>> = None;
     while (out.len() as u64) < count {
         let at = path(rng, 4);
         if lent.is_some_and(|lent| !clear_of(&at, lent)) {
@@ -123,7 +198,29 @@ fn steps(rng: &mut Rng, count: u64, depth: u64, lent: Option<&[Vec<u8>]>) -> Vec
             5..=6 => Step::Upkeep(at, node(rng, 2)),
             7 => Step::Counted(at, node(rng, 2)),
             8..=9 => Step::Remove(at),
-            10..=16 => Step::Read(at),
+            10 => Step::Prune(at, rng.below(4) as u8),
+            11..=16 => {
+                let kind = read(rng);
+                // The last write's path or one of its ancestors, but the root.
+                let at = match &last {
+                    Some(written) if rng.percent(50) => {
+                        let near = written[..1 + rng.below(written.len() as u64) as usize].to_vec();
+                        if lent.is_some_and(|lent| !clear_of(&near, lent)) {
+                            at
+                        } else {
+                            near
+                        }
+                    }
+                    _ => at,
+                };
+                // The root's own kind is no content: a listing or a count of
+                // it is read, not the node, its subtree or a walk from it.
+                // Not while a loan lasts: the root is above the lent path.
+                let root = lent.is_none()
+                    && rng.percent(10)
+                    && matches!(kind, Read::Children(..) | Read::Subtrees(..) | Read::Count);
+                Step::Read(if root { Vec::new() } else { at }, kind)
+            }
             17 if depth < 2 => {
                 let count = 1 + rng.below(6);
                 let inner = steps(rng, count, depth + 1, lent);
@@ -135,49 +232,89 @@ fn steps(rng: &mut Rng, count: u64, depth: u64, lent: Option<&[Vec<u8>]>) -> Vec
                 let inner = steps(rng, count, depth + 1, Some(&lent));
                 Step::Lend(lent, inner)
             }
-            _ => Step::Read(at),
+            _ => Step::Read(at, read(rng)),
         };
+        if let Step::Put(at, _)
+        | Step::Replace(at, _)
+        | Step::Upkeep(at, _)
+        | Step::Counted(at, _)
+        | Step::Remove(at) = &step
+        {
+            last = Some(at.clone());
+        }
+        // After a run of children removed, half the time the read a check
+        // makes of that node: its first page, as many as the children
+        // before the run may be.
+        let aimed = match &step {
+            Step::Prune(at, from) if rng.percent(50) => Some(Step::Read(
+                at.clone(),
+                Read::Children(
+                    Start::Unbounded,
+                    Direction::Forward,
+                    usize::from(*from).max(1),
+                ),
+            )),
+            _ => None,
+        };
+        if let Step::Prune(at, from) = &step {
+            let mut child = at.clone();
+            child.push(vec![*from]);
+            last = Some(child);
+        }
         out.push(step);
+        out.extend(aimed);
     }
     out
 }
 
-/// Every read the transaction offers at `path`, as text.
-fn reads(tx: &Transaction<'_>, path: &[Vec<u8>], out: &mut Vec<String>) {
+/// The read `kind` at `path` through the transaction, its answer as text.
+fn reads(tx: &Transaction<'_>, path: &[Vec<u8>], kind: &Read, out: &mut Vec<String>) {
     let p: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
     let view: &dyn View = tx;
-    out.push(format!(
-        "node {path:?}: {:?}",
-        view.node(&p).map(|h| h.map(Head::into_owned))
-    ));
-    out.push(format!(
-        "subtree {path:?}: {:?}",
-        view.subtree(&p, NO_LIMIT)
-            .map(|n| n.map(|n| n.into_owned()))
-    ));
-    for direction in [Direction::Forward, Direction::Backward] {
-        let mut page = Vec::new();
-        let more = view.children_page(&p, Bound::Unbounded, direction, 2, &mut page);
-        let page: Vec<_> = page
-            .into_iter()
-            .map(|c| (c.segment.into_owned(), c.head.into_owned()))
-            .collect();
-        out.push(format!(
-            "children {path:?} {direction:?}: {more:?} {page:?}"
-        ));
-    }
-    let mut walk = Vec::new();
-    let resume = view.walk_page(&p, None, 3, &mut walk);
-    let walk: Vec<_> = walk
-        .into_iter()
-        .map(|s| (s.depth, s.segment.into_owned(), s.head.into_owned()))
-        .collect();
-    out.push(format!("walk {path:?}: {resume:?} {walk:?}"));
-    out.push(format!("count {path:?}: {:?}", view.count_children(&p)));
-    out.push(format!(
-        "changed {path:?}: {:?}",
-        view.changed_since(&p, tx.version())
-    ));
+    let answer = match kind {
+        Read::Node => format!("{:?}", view.node(&p).map(|h| h.map(Head::into_owned))),
+        Read::Subtree => format!(
+            "{:?}",
+            view.subtree(&p, NO_LIMIT)
+                .map(|n| n.map(|n| n.into_owned()))
+        ),
+        Read::Children(start, direction, max) => {
+            let mut page = Vec::new();
+            let more = view.children_page(&p, start.bound(), *direction, *max, &mut page);
+            let page: Vec<_> = page
+                .into_iter()
+                .map(|c| (c.segment.into_owned(), c.head.into_owned()))
+                .collect();
+            format!("{more:?} {page:?}")
+        }
+        Read::Subtrees(start, direction, max) => {
+            let mut page = Vec::new();
+            let more = view.subtrees_page(&p, start.bound(), *direction, *max, NO_LIMIT, &mut page);
+            let page: Vec<_> = page.into_iter().map(|n| n.into_owned()).collect();
+            format!("{more:?} {page:?}")
+        }
+        Read::Walk(max, pages) => {
+            let mut after: Option<Vec<Vec<u8>>> = None;
+            let mut walked = Vec::new();
+            for _ in 0..*pages {
+                let mut page = Vec::new();
+                let resume = view.walk_page(&p, after.as_deref(), *max, &mut page);
+                let page: Vec<_> = page
+                    .into_iter()
+                    .map(|s| (s.depth, s.segment.into_owned(), s.head.into_owned()))
+                    .collect();
+                walked.push(format!("{resume:?} {page:?}"));
+                match resume {
+                    Ok(Some(resume)) => after = Some(resume),
+                    _ => break,
+                }
+            }
+            walked.join("; ")
+        }
+        Read::Count => format!("{:?}", view.count_children(&p)),
+        Read::Changed => format!("{:?}", view.changed_since(&p, tx.version())),
+    };
+    out.push(format!("{kind:?} {path:?}: {answer}"));
 }
 
 /// Run `steps` on `tx`, each answer as text into `out`.
@@ -201,7 +338,14 @@ fn run(tx: &mut Transaction<'_>, steps: &[Step], out: &mut Vec<String>) {
                 tx.replace_counted(at.clone(), node.clone())
             )),
             Step::Remove(at) => out.push(format!("remove {at:?}: {:?}", tx.remove(at.clone()))),
-            Step::Read(at) => reads(tx, at, out),
+            Step::Prune(at, from) => {
+                for segment in *from..4 {
+                    let mut child = at.clone();
+                    child.push(vec![segment]);
+                    out.push(format!("remove {child:?}: {:?}", tx.remove(child.clone())));
+                }
+            }
+            Step::Read(at, kind) => reads(tx, at, kind, out),
             Step::Savepoint(inner, keep) => {
                 let done: Result<(), ()> = tx.savepoint(|tx| {
                     run(tx, inner, out);
@@ -272,7 +416,7 @@ fn store_backing(root: &OwnedNode, file: &Store, plant: Option<Plant>) -> StoreB
 fn compare(seed: u64, plant: Option<Plant>) -> Result<(), String> {
     let mut rng = Rng(seed);
     let start = tree(&mut rng);
-    let count = 12 + rng.below(30);
+    let count = 16 + rng.below(48);
     let steps = steps(&mut rng, count, 0, None);
     let mut file = store_of(start.clone());
     let backing = store_backing(&start, &file, plant);
@@ -296,10 +440,14 @@ fn compare(seed: u64, plant: Option<Plant>) -> Result<(), String> {
 }
 
 /// Every write, read, savepoint and loan of a seeded run answers on the
-/// store backing as on the file backing, and leaves the same tree.
+/// store backing as on the file backing, and leaves the same tree. Each
+/// read is a step of its own, made against whatever waits then, so that the
+/// reads the store backing answers without applying the waiting writes
+/// meet them. `OM_MODEL_SEEDS` runs that many seeds instead.
 #[test]
 fn the_store_backing_answers_as_the_file_backing() {
-    for seed in 0..1_000 {
+    let seeds = std::env::var("OM_MODEL_SEEDS").map_or(1_000, |n| n.parse().unwrap());
+    for seed in 0..seeds {
         if let Err(difference) = compare(seed, None) {
             panic!("{difference}");
         }
