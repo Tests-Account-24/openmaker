@@ -5,18 +5,21 @@
 //! store's replicated state: it says only what a start does with an
 //! `.fmp12`.
 //!
-//! **On disk.** The line [`FIRST_LINE`], a count of records (4 bytes, big
+//! **On disk.** The line [`FIRST_LINE`], the id of the store it belongs to
+//! (the server id its `state` holds, 16 bytes: a file's id is an entry's
+//! index, which another store gives too), a count of records (4 bytes, big
 //! endian), the records of [`RECORD`] bytes each (the id, the source's
 //! length and the entry, 8 bytes each, big endian, and the source's
 //! SHA-256 between length and entry), then the SHA-256 of everything
 //! before it. Read whole with bounds ([`MAX_RECORDS`]); one that is
-//! missing, cut short, damaged or of another format counts as no record,
-//! and [`Read::Unknown`] says why. Written whole under [`NEW`], flushed,
+//! missing, cut short, damaged, of another format or of another store
+//! counts as no record, and [`Read::Unknown`] says why. Written whole under [`NEW`], flushed,
 //! renamed over [`FILE`] and the folder flushed ([`write`]), so a stop
 //! leaves the old file or the new one.
 
 use std::collections::BTreeMap;
 
+use om_store::entry::ServerId;
 use om_store::sys::{ErrorKind, FileOptions, Fs};
 
 /// The file's name in the store folder.
@@ -31,7 +34,7 @@ const RECORD: usize = 8 + 8 + 32 + 8;
 pub(crate) const MAX_RECORDS: usize = 65_536;
 /// The largest file read: the most records, with the line, the count and
 /// the hash.
-const MAX_LEN: usize = FIRST_LINE.len() + 4 + MAX_RECORDS * RECORD + 32;
+const MAX_LEN: usize = FIRST_LINE.len() + 16 + 4 + MAX_RECORDS * RECORD + 32;
 
 /// What the source file says of one file of the store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,8 +67,9 @@ impl Read {
     }
 }
 
-/// Read the source file of the store folder `fs` gives.
-pub(crate) fn read(fs: &dyn Fs) -> Result<Read, om_store::sys::Error> {
+/// Read the source file of the store folder `fs` gives, whose store's
+/// server id is `store`.
+pub(crate) fn read(fs: &dyn Fs, store: &ServerId) -> Result<Read, om_store::sys::Error> {
     let file = match fs.open(FILE, FileOptions::PLAIN) {
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Read::Unknown("it is missing")),
@@ -87,11 +91,12 @@ pub(crate) fn read(fs: &dyn Fs) -> Result<Read, om_store::sys::Error> {
         at += n;
     }
     bytes.truncate(at);
-    Ok(decode(&bytes))
+    Ok(decode(&bytes, store))
 }
 
-/// The records `bytes` hold, or why none counts.
-pub(crate) fn decode(bytes: &[u8]) -> Read {
+/// The records `bytes` hold, for the store of server id `store`, or why
+/// none counts.
+pub(crate) fn decode(bytes: &[u8], store: &ServerId) -> Read {
     let Some(body) = bytes.strip_prefix(FIRST_LINE) else {
         return Read::Unknown(if bytes.starts_with(b"om-server sources ") {
             "it is of another format"
@@ -102,14 +107,17 @@ pub(crate) fn decode(bytes: &[u8]) -> Read {
     let Some((counted, sum)) = bytes.split_at_checked(bytes.len().saturating_sub(32)) else {
         return Read::Unknown("it is cut short");
     };
-    if counted.len() < FIRST_LINE.len() + 4 {
+    if counted.len() < FIRST_LINE.len() + 16 + 4 {
         return Read::Unknown("it is cut short");
     }
     if ring::digest::digest(&ring::digest::SHA256, counted).as_ref() != sum {
         return Read::Unknown("its bytes do not match its hash: damaged or cut short");
     }
-    let count = u32::from_be_bytes(body[..4].try_into().expect("four bytes")) as usize;
-    let records = &counted[FIRST_LINE.len() + 4..];
+    if body[..16] != store[..] {
+        return Read::Unknown("it belongs to another store");
+    }
+    let count = u32::from_be_bytes(body[16..20].try_into().expect("four bytes")) as usize;
+    let records = &counted[FIRST_LINE.len() + 16 + 4..];
     if count > MAX_RECORDS || records.len() != count * RECORD {
         return Read::Unknown("its count of records does not match its length");
     }
@@ -132,9 +140,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Read {
     Read::Known(known)
 }
 
-/// The bytes of a source file holding `records`.
-pub(crate) fn encode(records: &BTreeMap<u64, Source>) -> Vec<u8> {
+/// The bytes of a source file holding `records`, of the store of server id
+/// `store`.
+pub(crate) fn encode(records: &BTreeMap<u64, Source>, store: &ServerId) -> Vec<u8> {
     let mut bytes = FIRST_LINE.to_vec();
+    bytes.extend_from_slice(store);
     bytes.extend_from_slice(&(records.len() as u32).to_be_bytes());
     for (id, source) in records {
         bytes.extend_from_slice(&id.to_be_bytes());
@@ -147,14 +157,18 @@ pub(crate) fn encode(records: &BTreeMap<u64, Source>) -> Vec<u8> {
     bytes
 }
 
-/// Write the source file holding `records`, whole: under [`NEW`], flushed,
-/// renamed over [`FILE`], the folder flushed. More than [`MAX_RECORDS`] is
-/// refused, with nothing written.
-pub(crate) fn write(fs: &dyn Fs, records: &BTreeMap<u64, Source>) -> Result<(), WriteError> {
+/// Write the source file holding `records`, of the store of server id
+/// `store`, whole: under [`NEW`], flushed, renamed over [`FILE`], the folder
+/// flushed. More than [`MAX_RECORDS`] is refused, with nothing written.
+pub(crate) fn write(
+    fs: &dyn Fs,
+    store: &ServerId,
+    records: &BTreeMap<u64, Source>,
+) -> Result<(), WriteError> {
     if records.len() > MAX_RECORDS {
         return Err(WriteError::TooMany);
     }
-    let bytes = encode(records);
+    let bytes = encode(records, store);
     match fs.remove(NEW) {
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::NotFound => {}

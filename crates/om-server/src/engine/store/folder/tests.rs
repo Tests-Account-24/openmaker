@@ -437,9 +437,11 @@ fn the_source_file_decides_what_a_start_does() {
     let held = folder.hold(NAME, moving).unwrap();
     assert_eq!((held.id, held.notice), (id, Some(Notice::NotCompared)));
     drop(folder);
-    // The source file missing, cut short or damaged: no record counts,
-    // and the store's copy is served, never imported over, even from
-    // other bytes on a copy no change reached.
+    // The source file missing, cut short, damaged or another store's: no
+    // record counts, and the store's copy is served, never imported over,
+    // even from other bytes on a copy no change reached. Another store that
+    // imported the same file gave it the same id, and holds the same
+    // record for it.
     let fresh = |tag: u64| {
         let sim = Sim::new(tag);
         let folder = open(&sim);
@@ -449,7 +451,7 @@ fn the_source_file_decides_what_a_start_does() {
         (sim, id)
     };
     type Spoil = fn(&Sim);
-    let spoilers: [(&str, Spoil); 3] = [
+    let spoilers: [(&str, Spoil); 4] = [
         ("missing", |sim| {
             sim.fs().remove(sources::FILE).unwrap();
         }),
@@ -473,6 +475,22 @@ fn the_source_file_decides_what_a_start_does() {
             file.write_at(30, &[byte[0] ^ 1]).unwrap();
             file.flush().unwrap();
         }),
+        ("another store's", |sim| {
+            let other = Sim::new(1_000 + sim.steps());
+            let folder = open(&other);
+            folder
+                .hold(NAME, Cursor::new(file("store-source-first", 30)))
+                .unwrap();
+            drop(folder);
+            let bytes = other.visible(sources::FILE).unwrap();
+            let file = sim
+                .fs()
+                .create("other", om_store::sys::FileOptions::PLAIN)
+                .unwrap();
+            file.write_at(0, &bytes).unwrap();
+            file.flush().unwrap();
+            sim.fs().rename("other", sources::FILE).unwrap();
+        }),
     ];
     for (n, (what, spoil)) in spoilers.into_iter().enumerate() {
         let (sim, id) = fresh(40 + n as u64);
@@ -481,7 +499,8 @@ fn the_source_file_decides_what_a_start_does() {
         let folder = open(&sim);
         assert!(
             matches!(folder.sources(), sources::Read::Unknown(_)),
-            "{what}"
+            "{what}: {:?}",
+            folder.sources()
         );
         for source in [&first, &second] {
             let held = folder.hold(NAME, Cursor::new(source)).unwrap();

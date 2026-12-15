@@ -520,11 +520,12 @@ impl Held {
         &self.open.as_ref().expect("a copy's store is open").1
     }
 
-    /// Before the next read compared, every fourth from the second: the
-    /// store stopped and opened again, which replays what its log holds
-    /// after its checkpoint, and every other time a checkpoint first, at
-    /// the stop. The file is then held again by its name, and must be the
-    /// same file, not imported again. Returns what it did, for the counts.
+    /// Before the next read compared, every second one: the store stopped
+    /// and opened again, alternately without a checkpoint, so that its open
+    /// replays what its log holds after its last, and after the checkpoint a
+    /// clean stop takes. The file is then held again by its name, and must
+    /// be the same file, not imported again. Returns what it did, for the
+    /// counts.
     fn next(&mut self) -> Option<&'static str> {
         self.reads += 1;
         let what = match self.reads % 4 {

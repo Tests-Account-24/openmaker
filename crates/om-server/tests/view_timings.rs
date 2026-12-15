@@ -478,7 +478,8 @@ fn process_mb(pid: u32, name: &str) -> f64 {
 /// server is killed at the end, so that a store engine's next start
 /// replays what its log holds after its last checkpoint;
 /// `OM_TIMING_STOP=clean` stops it as an administrator does instead, and
-/// times the stop (docs/performance/store-folder.md).
+/// times the stop; `OM_TIMING_KILL_AFTER` kills it that many seconds after
+/// its start, hosted or not (docs/performance/store-folder.md).
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "a measurement for release builds; set OM_TIMING_FILE and OM_TIMING_STEP"]
@@ -585,11 +586,33 @@ fn engines() {
             .unwrap(),
     );
     let pid = server.0.id();
+    // `OM_TIMING_KILL_AFTER` seconds: killed then, hosted or not (a stop
+    // part way through a store engine's import, whose next start replays
+    // the log and discards the import's group).
+    let kill_after = std::env::var("OM_TIMING_KILL_AFTER")
+        .ok()
+        .map(|after| Duration::from_secs_f64(after.parse().unwrap()));
+    if let Some(after) = kill_after {
+        std::thread::spawn(move || {
+            std::thread::sleep(after);
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+        });
+    }
     let mut log = BufReader::new(server.0.stderr.take().unwrap());
     let mut line = String::new();
     loop {
         line.clear();
-        assert_ne!(log.read_line(&mut line).unwrap(), 0, "the server ended");
+        if log.read_line(&mut line).unwrap() == 0 {
+            assert!(kill_after.is_some(), "the server ended");
+            println!(
+                "killed {:.2} s after the start",
+                started.elapsed().as_secs_f64()
+            );
+            read_only(false);
+            return;
+        }
         if line.contains("imported into the store")
             || line.contains("held by the store")
             || line.contains("the store engine")

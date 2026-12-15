@@ -203,6 +203,8 @@ pub struct StoreFolder {
     /// What the open found and did, for the start's log and alerts
     /// ([`StoreFolder::report`]).
     opened: Box<Opened>,
+    /// How long the open took, its replay included.
+    opened_in: std::time::Duration,
 }
 
 /// What the store folder's lock guards: the store, and the source file as
@@ -376,6 +378,7 @@ impl StoreFolder {
     ) -> Result<StoreFolder, StoreError> {
         fs.create_root()?;
         claim(&*fs)?;
+        let started = std::time::Instant::now();
         let (store, opened) = match Store::open(Arc::clone(&fs), config) {
             Ok(opened) => opened,
             // The marker and nothing of a store, or a creation cut short.
@@ -384,7 +387,7 @@ impl StoreFolder {
             }
             Err(e) => return Err(StoreError::Open(e)),
         };
-        let sources = sources::read(&*fs)?;
+        let sources = sources::read(&*fs, &store.server())?;
         Ok(StoreFolder {
             folder: Mutex::new(Folder {
                 store,
@@ -394,6 +397,7 @@ impl StoreFolder {
                 batch: Batch::default(),
             }),
             opened: Box::new(opened),
+            opened_in: started.elapsed(),
         })
     }
 
@@ -412,11 +416,12 @@ impl StoreFolder {
         let opened = &self.opened;
         info!(
             "the store: opened at entry {}, from the checkpoint of entry {}: {} entries \
-             replayed, {} checkpoints taken during the replay",
+             replayed, {} checkpoints taken during the replay, in {:.2} s",
             opened.recovered.index,
             opened.checkpoint.entry.index,
             opened.replayed,
-            opened.replay_checkpoints
+            opened.replay_checkpoints,
+            self.opened_in.as_secs_f64()
         );
         if let Some(discarded) = opened.discarded {
             warn!(
@@ -697,8 +702,17 @@ impl Folder {
             sources::Read::Unknown(_) => BTreeMap::new(),
         };
         records.insert(id, source);
-        let held = |file: u64| file == id || view.file_tree(file).is_ok_and(|tree| tree.is_some());
-        records.retain(|file, _| held(*file));
+        let held: std::collections::BTreeSet<u64> = view
+            .store_tree()
+            .map_err(|e| StoreError::Store(e.to_string()))?
+            .map(|tree| tree.files())
+            .transpose()
+            .map_err(|e| StoreError::Store(e.to_string()))?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(file, _)| file)
+            .collect();
+        records.retain(|file, _| *file == id || held.contains(file));
         #[cfg(test)]
         if FAIL_SOURCES.with(|fail| match fail.get() {
             Some(1) => fail.replace(None).is_some(),
@@ -709,7 +723,8 @@ impl Folder {
                 "a test's failure of the source file".into(),
             ));
         }
-        sources::write(&*self.fs, &records).map_err(|e| StoreError::Sources(e.to_string()))?;
+        sources::write(&*self.fs, &self.store.server(), &records)
+            .map_err(|e| StoreError::Sources(e.to_string()))?;
         self.sources = sources::Read::Known(records);
         Ok(())
     }
