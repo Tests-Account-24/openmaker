@@ -875,6 +875,7 @@ impl OpenMakerApp {
                     Some(Presentation::Window {
                         id: target,
                         pending: true,
+                        deferred,
                         ..
                     }) => {
                         let target_hidden = if target == id {
@@ -894,7 +895,7 @@ impl OpenMakerApp {
                             self.presentation = Some(Presentation::Window {
                                 id: target,
                                 pending: true,
-                                deferred: false,
+                                deferred,
                                 last: true,
                             });
                         }

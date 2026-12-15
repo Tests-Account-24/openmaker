@@ -10576,50 +10576,66 @@ mod tests {
         assert!(app.presentation.is_none());
 
         // Case 3: After a frame defers Focus(Peer) while Peer is still hidden,
-        // a later native user selection of Root (1) wins: Root stays first
-        // while Peer becomes visible on thaw.
-        let mut app = two_record_windows();
-        let epoch = app.epoch;
-        app.script.running = true;
-        app.windows[0].hidden = true;
-        app.on_response(
-            &ctx,
-            worker::Response {
-                epoch,
-                window: 2,
-                reply: Reply::Script(ScriptEvent::Viewport(egui::ViewportCommand::Focus)),
-            },
-        );
-        app.present_window(&ctx);
-        let parent = app.native_parent;
-        let mut focus_input = egui::RawInput::default();
-        focus_input.events.push(egui::Event::WindowFocused(true));
-        ctx.run_ui(focus_input, |ui| app.draw_viewport(ui, 1, false, parent))
-            .drop_without_applying_deltas();
-        app.on_response(
-            &ctx,
-            worker::Response {
-                epoch,
-                window: 2,
-                reply: Reply::Script(ScriptEvent::Window(make_update(peer_state, true))),
-            },
-        );
-        app.on_response(
-            &ctx,
-            worker::Response {
-                epoch,
-                window: 1,
-                reply: Reply::Script(ScriptEvent::Finished {
-                    window: make_update(root_state, false),
-                    globals: Box::default(),
-                    message: None,
-                }),
-            },
-        );
-        app.present_window(&ctx);
-        assert_eq!(app.window_ids()[0], 1);
-        assert!(!app.windows[0].hidden);
-        assert!(app.presentation.is_none());
+        // a later native user selection of Root (1) wins — both when it lands
+        // before thaw and when reveal + Finished(Root) drain at the top of the
+        // same frame before `draw_viewport` sees `WindowFocused(true)`. In both
+        // cases Root stays first, Peer becomes visible, and no presentation
+        // marker leaks after completion.
+        for drain_before_focus in [false, true] {
+            let mut app = two_record_windows();
+            let epoch = app.epoch;
+            app.script.running = true;
+            app.windows[0].hidden = true;
+            app.on_response(
+                &ctx,
+                worker::Response {
+                    epoch,
+                    window: 2,
+                    reply: Reply::Script(ScriptEvent::Viewport(egui::ViewportCommand::Focus)),
+                },
+            );
+            app.present_window(&ctx);
+            let deliver_finish = |app: &mut OpenMakerApp| {
+                app.on_response(
+                    &ctx,
+                    worker::Response {
+                        epoch,
+                        window: 2,
+                        reply: Reply::Script(ScriptEvent::Window(make_update(
+                            peer_state.clone(),
+                            true,
+                        ))),
+                    },
+                );
+                app.on_response(
+                    &ctx,
+                    worker::Response {
+                        epoch,
+                        window: 1,
+                        reply: Reply::Script(ScriptEvent::Finished {
+                            window: make_update(root_state.clone(), false),
+                            globals: Box::default(),
+                            message: None,
+                        }),
+                    },
+                );
+            };
+            if drain_before_focus {
+                deliver_finish(&mut app);
+            }
+            let parent = app.native_parent;
+            let mut focus_input = egui::RawInput::default();
+            focus_input.events.push(egui::Event::WindowFocused(true));
+            ctx.run_ui(focus_input, |ui| app.draw_viewport(ui, 1, false, parent))
+                .drop_without_applying_deltas();
+            if !drain_before_focus {
+                deliver_finish(&mut app);
+            }
+            app.present_window(&ctx);
+            assert_eq!(app.window_ids()[0], 1);
+            assert!(!app.windows[0].hidden);
+            assert!(app.presentation.is_none());
+        }
     }
 
     #[test]
