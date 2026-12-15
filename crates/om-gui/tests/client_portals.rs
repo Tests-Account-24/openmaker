@@ -1865,7 +1865,27 @@ fn stored(hosted: &hosted::Hosted, table: u64, cells: &[(u64, u32)]) -> Vec<(u64
 
 #[test]
 fn portal_rows_move_and_write_their_records() {
-    let hosted = host("rows");
+    let hosted = host_with("rows", |root| {
+        // The found-set portal is defined first but stacked after Notes.
+        // With no active object, the first move must still enter Notes.
+        const FOUND: u64 = 99;
+        let bounds = om_layout::Rect {
+            top: 165.0,
+            left: 10.0,
+            bottom: 190.0,
+            right: 410.0,
+            ..Default::default()
+        };
+        let object = om_layout::encode::portal_object(FOUND, &bounds, &[], alias(OCCURRENCE), 1);
+        let mut store = Vec::new();
+        bytes(2, &object, &mut store);
+        store.extend(portal_store(PORTAL_FLAGS));
+        uint(1, FOUND, &mut store);
+        root.put(
+            &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+            OwnedNode::leaf(Vec::new(), store),
+        );
+    });
     let mut app = open(&hosted);
     expect(
         &mut app,
