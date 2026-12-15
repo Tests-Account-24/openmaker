@@ -342,9 +342,9 @@ impl Runtime {
         }
     }
 
-    /// Inserts resolve the index before the value calculation. Data file
-    /// steps resolve a source before writing, but a target after reading
-    /// or opening the file, even if the index fails (script-runtime.md 13.6).
+    /// Inserts and host results choose a variable repetition before the
+    /// value or request can change it. Data file steps resolve a source
+    /// before writing and a target after the operation (script-runtime.md 13.6).
     fn variable_repetition(
         &mut self,
         host: &mut dyn ScriptHost,
@@ -357,7 +357,7 @@ impl Runtime {
             return Ok(Repetition::from(i64::from(spec.repetition().max(1))));
         }
         // An unknown storage convention cannot safely select a result.
-        if step.variable_repetition_slot(0) != 10 {
+        if !step.has_inline_target_repetition() {
             return Err(ErrorCode::UNAVAILABLE);
         }
         let index = self
@@ -399,49 +399,33 @@ impl Runtime {
         Ok(Some(VariableTarget { name, repetition }))
     }
 
-    /// Write a step's result to its target: a variable (here) or a field
-    /// (the host).
+    /// Use the target resolved before dispatch. Rebuilding a field from
+    /// the stored spec would lose its calculated repetition.
     fn write_target(
         &mut self,
         host: &mut dyn ScriptHost,
         step: &ScriptStep,
         value: Value,
-        select_all: bool,
+        insert: InsertTarget,
         variable: Option<VariableTarget>,
     ) -> Exec {
-        match step.field_spec() {
-            Some(spec) if spec.is_variable() => {
-                let Some(VariableTarget { name, repetition }) = variable else {
-                    return Exec::error(ErrorCode::INVALID);
-                };
-                let value = if crate::step::is_text_insert(step.id()) && !select_all {
-                    self.appended(host, &name, repetition.clone(), value)
-                } else {
-                    value
-                };
-                self.variables(host, &name).set(&name, repetition, value);
-                Exec::ok()
+        if let Some(VariableTarget { name, repetition }) = variable {
+            let value = if crate::step::is_text_insert(step.id()) && !insert.select_all {
+                self.appended(host, &name, repetition.clone(), value)
+            } else {
+                value
+            };
+            self.variables(host, &name).set(&name, repetition, value);
+            return Exec::ok();
+        }
+        if step.field_spec().is_some_and(|s| s.is_variable()) {
+            return Exec::error(ErrorCode::INVALID);
+        }
+        match insert.field {
+            Some(field) if step.id() == 77 && insert.select_all => {
+                Exec::from_host(host.insert_calculated(field, value))
             }
-            Some(spec) => match field_ref(&spec, 1) {
-                Some(field) if step.id() == 77 && select_all => {
-                    Exec::from_host(host.insert_calculated(field, value))
-                }
-                Some(field) => Exec::from_host(host.insert(
-                    InsertTarget {
-                        field: Some(field),
-                        select_all,
-                    },
-                    value,
-                )),
-                None => Exec::error(ErrorCode::FIELD_MISSING),
-            },
-            None => Exec::from_host(host.insert(
-                InsertTarget {
-                    field: None,
-                    select_all,
-                },
-                value,
-            )),
+            _ => Exec::from_host(host.insert(insert, value)),
         }
     }
 
@@ -1393,7 +1377,7 @@ impl Runtime {
                             .unwrap_or_else(|_| Value::empty_text())
                     }
                 };
-                return self.write_target(host, step, value, select_all, variable);
+                return self.write_target(host, step, value, insert, variable);
             }
             11 | 12 => host.insert_from(insert, id == 12),
             46 => host.clipboard(Clipboard::Cut, insert),
@@ -1453,7 +1437,7 @@ impl Runtime {
                     Err(e) => return Exec::from_host(Err(e)),
                 };
                 if variable.is_some() {
-                    return self.write_target(host, step, value, true, variable);
+                    return self.write_target(host, step, value, insert, variable);
                 }
                 Ok(())
             }
@@ -1581,7 +1565,7 @@ impl Runtime {
                     189 => host.file_size(&paths).map(Value::number),
                     _ => host.open_data_file(&paths).map(Value::number),
                 };
-                return self.data_file_result(host, step, value);
+                return self.data_file_result(host, step, field, value);
             }
             190 => {
                 let paths = self.paths(host, step);
@@ -1603,12 +1587,12 @@ impl Runtime {
                 let file = self.slot_integer(host, step, 0).unwrap_or(0);
                 let amount = self.slot_integer(host, step, 1);
                 let value = host.read_data_file(file, amount, encoding(step.value));
-                return self.data_file_result(host, step, value);
+                return self.data_file_result(host, step, field, value);
             }
             194 => {
                 let file = self.slot_integer(host, step, 0).unwrap_or(0);
                 let value = host.data_file_position(file).map(Value::number);
-                return self.data_file_result(host, step, value);
+                return self.data_file_result(host, step, field, value);
             }
             195 => {
                 let file = self.slot_integer(host, step, 0).unwrap_or(0);
@@ -1692,7 +1676,7 @@ impl Runtime {
                         self.variables(host, &name).set(&name, 1, value);
                     }
                 }
-                return self.write_target(host, step, response.body, select_all, variable);
+                return self.write_target(host, step, response.body, insert, variable);
             }
             91 | id::REPLACE_FIELD_CONTENTS_BY_NAME => {
                 // 249 names its field with the calculation in slot 1, found
@@ -1751,7 +1735,7 @@ impl Runtime {
                     Err(code) => return Exec::error(code),
                 };
                 return match host.execute_data_api(&request) {
-                    Ok(value) => self.write_target(host, step, value, select_all, variable),
+                    Ok(value) => self.write_target(host, step, value, insert, variable),
                     Err(e) => Exec::from_host(Err(e)),
                 };
             }
@@ -1878,14 +1862,19 @@ impl Runtime {
             115 => host.allow_formatting_bar(step.has_flag(flag::TURN_ON)),
             157 => host.install_plugin_file(field),
             _ if is_open_menu_item(id) => host.open_menu_item(id),
-            _ => return self.other_step(host, step),
+            _ => return self.other_step(host, step, insert),
         };
         Exec::from_host(r)
     }
 
     /// A step without a dedicated host method: its stored parameters,
     /// calculations evaluated, through [`ScriptHost::other_step`].
-    fn other_step(&mut self, host: &mut dyn ScriptHost, step: &ScriptStep) -> Exec {
+    fn other_step(
+        &mut self,
+        host: &mut dyn ScriptHost,
+        step: &ScriptStep,
+        insert: InsertTarget,
+    ) -> Exec {
         let Some(schema) = step.schema() else {
             // Named nowhere: FileMaker's dispatcher has no case (error 3).
             return Exec::error(ErrorCode::UNAVAILABLE);
@@ -1917,7 +1906,7 @@ impl Runtime {
                     // listed under a second parameter sharing the slot.
                     if slot == 10
                         && (parameter.schema.kind == crate::ParamKind::Target
-                            || (variable.is_some() && step.variable_repetition_slot(0) == slot))
+                            || step.has_inline_target_repetition())
                     {
                         continue;
                     }
@@ -1932,6 +1921,12 @@ impl Runtime {
                         Some(name) => Arg::Variable(name),
                         None => continue,
                     },
+                    Item::Field(_)
+                        if location == crate::Location::Reserved(crate::RefKind::Field) =>
+                    {
+                        let Some(field) = insert.field else { continue };
+                        Arg::Field(field)
+                    }
                     Item::Field(spec) => match field_ref(&spec, 1) {
                         Some(field) => Arg::Field(field),
                         None => continue,
@@ -1965,10 +1960,7 @@ impl Runtime {
             .any(|p| p.kind == crate::ParamKind::Target);
         let file = self.script_file(host);
         match host.other_step_with(&call, self.step_variables(file)) {
-            Ok(Some(value)) if has_target => {
-                let select_all = step.has_flag(flag::SELECT_ALL);
-                self.write_target(host, step, value, select_all, variable)
-            }
+            Ok(Some(value)) if has_target => self.write_target(host, step, value, insert, variable),
             Ok(_) => Exec::ok(),
             Err(e) => Exec::from_host(Err(e)),
         }
@@ -1989,6 +1981,7 @@ impl Runtime {
         &mut self,
         host: &mut dyn ScriptHost,
         step: &ScriptStep,
+        field: Option<FieldRef>,
         value: HostResult<Value>,
     ) -> Exec {
         let value = match value {
@@ -1996,7 +1989,16 @@ impl Runtime {
             Err(e) => return Exec::from_host(Err(e)),
         };
         match self.result_variable(host, step) {
-            Ok(variable) => self.write_target(host, step, value, false, variable),
+            Ok(variable) => self.write_target(
+                host,
+                step,
+                value,
+                InsertTarget {
+                    field,
+                    select_all: false,
+                },
+                variable,
+            ),
             Err(code) => Exec::error(code),
         }
     }
@@ -2011,6 +2013,13 @@ impl Runtime {
     ) -> Option<FieldRef> {
         let repetition = if spec.repetition() > 0 {
             spec.repetition() as u32
+        } else if step.has_inline_target_repetition()
+            && step.data.as_ref().and_then(|d| d.slot(10)).is_some()
+        {
+            // An unindexed field can store zero with no slot. A stored
+            // calculation that fails must never fall back to repetition 1.
+            let index = self.slot_integer(host, step, 10)?;
+            u32::try_from(index).ok().filter(|&n| n > 0)?
         } else {
             self.slot_integer(host, step, 10).unwrap_or(1).max(1) as u32
         };

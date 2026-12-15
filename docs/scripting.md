@@ -316,8 +316,9 @@ file open. Its ID is available in `Get ( OpenDataFileInfo )`.
 
 The [comparison](re/script-runtime.md#136-variables-s03-u11-in-part)
 used local files and two-byte UTF-8 transfers. Other encodings, hosted
-execution, mobile and XML import in Pro are unverified. A calculated
-*field* repetition can still [use repetition 1](https://github.com/OpenMaker-Dev/openmaker/issues/1835).
+execution, mobile and XML import in Pro are unverified. Write to Data
+File can still [read repetition 1](https://github.com/OpenMaker-Dev/openmaker/issues/1835)
+when its source is a field with a calculated repetition.
 
 Insert File, Insert from URL and Execute FileMaker Data API use
 calculation slot 10 for a [variable result](https://github.com/OpenMaker-Dev/openmaker/issues/1829).
@@ -329,13 +330,21 @@ As a precaution, OpenMaker skips the host call on an invalid index.
 The local Pro trials did not establish whether Pro began the operation
 in that case.
 
-The same rule is inferred for Trigger Claris Connect Flow and other
-host results whose Target parameter lists calculation slot 10. An
-unknown storage location for a calculated variable index gives error
-3 before the host runs. This does not add host support for those steps
-or the [Data API](https://github.com/OpenMaker-Dev/openmaker/issues/94).
-The comparison used Select and local files. Remote requests, XML
-import in Pro and mobile are unverified.
+OpenMaker infers slot 10 for Trigger Claris Connect Flow. For that
+step and other generic host results, an invalid variable index stops
+the step before it evaluates the arguments. An unknown storage location
+for a calculated variable index gives error 3. Host support, including
+the [Data API](https://github.com/OpenMaker-Dev/openmaker/issues/94),
+is separate. The comparison used Select and local files. Remote
+requests, XML import in Pro and mobile are unverified.
+
+When the Target parameter lists calculation slot 10, the runtime also
+resolves a calculated field repetition once before calling the host.
+An unindexed field with no slot uses repetition 1. A stored calculation
+that fails or gives a value outside 1 through 4,294,967,295 after
+truncation gives 102. When the desktop can address a field only by
+name, it stops the script as unsupported (3) for a later repetition.
+These field rules are OpenMaker safeguards, unmeasured in Pro.
 
 Go to Related Record's "Table by Calculation" (FileMaker Pro 26.1: step
 flag `0x400` with the occurrence's name in calculation slot 8,
