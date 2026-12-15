@@ -4261,6 +4261,7 @@ impl CalcHost for WorkerHost<'_> {
         field: FieldId,
         first: u64,
     ) -> Vec<DraftNumber> {
+        self.remember_refreshed_total(context, field, function);
         let file = &self.s.file;
         let state = &file.window.state;
         let mut values = Vec::new();
@@ -4378,32 +4379,42 @@ impl CalcHost for WorkerHost<'_> {
             let cx = Ctx::new(&self.schema()?.locale, self.today);
             return Some(Ok(stored_value(&text, ValueType::Number, &cx)));
         }
-        if let Some((index, current)) =
-            self.line_calculation(context, field.occurrence, record, field.field)
+        if let Some((index, current)) = self
+            .line_calculation(context, field.occurrence, record, field.field)
+            .or_else(|| self.refreshed_input(context, field, record))
         {
-            // Only an edited line needs the old value. The ordinary line
-            // preview above has checked the relationship and field access.
+            // Only an edited line needs the old value. Both paths above
+            // have checked the relationship and field access.
             let window = &self.s.file.window;
             let draft = window.state.uncommitted.related.get(index)?;
             let key = (context.occurrence?, context.record?, field);
-            let prior = if window.early_line_totals.contains_key(&key)
-                && !draft.first_totals.contains_key(&field.field)
-            {
+            let early = if draft.first_totals.contains_key(&field.field) {
+                None
+            } else if portals::plain_number(self.schema()?, field.occurrence, field.field) {
+                window
+                    .state
+                    .uncommitted
+                    .refreshed_totals
+                    .get(&field.occurrence)
+                    .and_then(|fields| fields.get(&field.field))
+            } else {
+                window.early_line_totals.get(&key)
+            };
+            let prior = if let Some(early) = early {
                 let stored = self.stored_values(draft.table, record)?;
-                Some(
-                    stored
-                        .get(field.field, 1)
-                        .map(|v| self.text(v))
-                        .unwrap_or_default(),
-                )
+                let old = stored
+                    .get(field.field, 1)
+                    .map(|v| self.text(v))
+                    .unwrap_or_default();
+                Some((early.clone(), old))
             } else {
                 None
             };
             let window = &mut self.s.file.window;
             let draft = window.state.uncommitted.related.get_mut(index)?;
             let readings = draft.first_totals.entry(field.field).or_default();
-            if let Some(old) = prior {
-                for &early in window.early_line_totals.get(&key)? {
+            if let Some((functions, old)) = prior {
+                for early in functions {
                     readings.read(early, &old);
                 }
             }
@@ -5663,9 +5674,12 @@ impl Records for WorkerHost<'_> {
         }
         // A new record reverts even unchanged: it goes (6.3 O3).
         if !self.s.file.window.is_modified() && !self.s.file.window.is_new() {
+            // Discarding the only draft can leave no writes. A later
+            // edit in this script must start with ordinary saved totals.
+            let state = &mut self.s.file.window.state;
+            state.uncommitted.refreshed_totals.clear();
             // Revert still exits an active portal row. Otherwise Go to
             // Field re-enters that row instead of the first (13.24).
-            let state = &self.s.file.window.state;
             // A script can start with a remembered row while the user
             // is already in a field of the layout's own record.
             if state.mode == Mode::Browse
