@@ -982,7 +982,14 @@ fn a_read_above_a_lent_path_panics_and_its_head_answers_alike() {
         }
     }
     let pages = |start| [Read::Children(start, Direction::Forward, 6)];
-    for above in [Vec::new(), at(&[1])] {
+    // The guard is a debug build's assertion: a release build of the tests
+    // has none to trip.
+    let aboves = if cfg!(debug_assertions) {
+        vec![Vec::new(), at(&[1])]
+    } else {
+        Vec::new()
+    };
+    for above in aboves {
         for read in [
             Read::Subtree,
             Read::Subtrees(Start::Unbounded, Direction::Backward, 6),
