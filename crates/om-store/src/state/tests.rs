@@ -1375,8 +1375,8 @@ fn open_refuses_what_it_cannot_trust() {
 
     // A copy of a newer format, whole: refused rather than passed over.
     let mut copy = encode(99, state_values());
-    copy[8] = 5;
-    let end = HEADER + BODY_V4;
+    copy[8] = 6;
+    let end = HEADER + BODY_V5;
     let hash = digest::digest(&digest::SHA256, &copy[..end]);
     copy[end..end + HASH].copy_from_slice(hash.as_ref());
     let file = fs.open(FILE, FileOptions::PLAIN).unwrap();
@@ -1384,7 +1384,7 @@ fn open_refuses_what_it_cannot_trust() {
     drop(file);
     assert!(matches!(
         open(&sim),
-        Err(StateError::NewerFormat { version: 5 })
+        Err(StateError::NewerFormat { version: 6 })
     ));
 }
 
@@ -1518,6 +1518,7 @@ fn a_version_1_copy_is_read_with_no_cuts() {
         let mut copy = encode(20, &values);
         copy.truncate(HEADER + BODY_V3);
         copy[8..10].copy_from_slice(&version.to_le_bytes());
+        copy[12..16].copy_from_slice(&(BODY_V3 as u32).to_le_bytes());
         let hash = digest::digest(&digest::SHA256, &copy);
         copy.extend_from_slice(hash.as_ref());
         copy
@@ -1903,6 +1904,7 @@ fn state_values() -> &'static Values {
         cut_count: 0,
         repair: None,
         mark: None,
+        install: None,
     };
     &VALUES
 }

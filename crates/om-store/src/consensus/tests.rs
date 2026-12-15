@@ -1263,6 +1263,10 @@ impl World {
         if let Some(installed) = installed {
             self.check_installed(i, installed)?;
             self.cov.installs += 1;
+            if self.nodes[i].member.is_none() {
+                // It lost power during the check's reads.
+                return Ok(());
+            }
             let left = self.core_of(i).repair().is_none();
             if in_repair && left {
                 self.cov.left_by_install += 1;
@@ -2761,6 +2765,11 @@ impl World {
                 )
             })
             .unwrap();
+        // A crash placed at a disk call these reads made: the member lost
+        // power there, and nothing is judged of a disk it no longer reads.
+        if self.power_lost(i)? {
+            return Ok(());
+        }
         if let Err(e) = whole {
             return Err(self.fail(
                 Check::Installed,
@@ -4767,7 +4776,7 @@ const MEASURED: [Plant; 5] = [
 /// whose leader's state lies before or at its required end): each must be
 /// found by a case of its fixed schedule ([`scheduled_case`]), whatever the
 /// seeds find, and the seeded runs only measure them.
-const SCHEDULED: [Plant; 13] = [
+const SCHEDULED: [Plant; 14] = [
     Plant::EndOfEarlierTerm,
     Plant::EndOfEarlierStart,
     Plant::EndNotReplaced,
@@ -4781,6 +4790,7 @@ const SCHEDULED: [Plant; 13] = [
     Plant::LeaveByStateBeforeEnd,
     Plant::LeaveByStateEarlierTerm,
     Plant::AckBeforeStateClearing,
+    Plant::InstallUnrecorded,
 ];
 
 /// How many cases the fixed schedule that must find `plant` has.
@@ -4788,6 +4798,7 @@ fn scheduled_cases(plant: Plant) -> usize {
     match plant {
         Plant::LeaveUnreadable => 2,
         Plant::UncomparedAnswerCounts | Plant::EndOfEarlierStart => 1,
+        Plant::InstallUnrecorded => 61,
         _ if copy_case(plant).is_some() => 1,
         _ => late_orders().len(),
     }
@@ -4813,6 +4824,13 @@ fn scheduled_case(plant: Plant, k: usize) -> Outcome<World> {
         Plant::LeaveUnreadable => unreadable_end_left_behind(Some(plant), k == 1),
         Plant::UncomparedAnswerCounts => answer_past_own_checkpoint(Some(plant)),
         Plant::EndOfEarlierStart => answer_of_earlier_start(Some(plant)),
+        // A crash at each of the last 61 disk calls of the copy over M's
+        // own log.
+        Plant::InstallUnrecorded => {
+            let (_, calls) = copy_over_own_tail(Some(plant), None)?;
+            let at = (calls + k as u64).saturating_sub(60);
+            copy_over_own_tail(Some(plant), Some(at)).map(|(w, _)| w)
+        }
         _ if copy_case(plant).is_some() => {
             copy_behind(Some(plant), copy_case(plant).unwrap_or_default())
         }
@@ -4957,6 +4975,9 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
         // does not allow, and the leaving it gives.
         Plant::LeaveByStateEarlierTerm => (&[Check::FenceLeave, Check::StateTaken], &[]),
         Plant::AckBeforeStateClearing => (&[Check::FenceAnswer], &[]),
+        // An install cut short that the open cannot finish: the member does
+        // not start again.
+        Plant::InstallUnrecorded => (&[Check::Start], &[]),
         // What a member in repair stored counted as acknowledged, seen in
         // the leader's count, or as a commit the record does not count.
         Plant::StoredCounted => (&[Check::Counted, Check::EarlyCommit], &[]),
@@ -9157,4 +9178,139 @@ fn a_member_takes_an_offer_only_from_its_leader_of_its_term_and_start() {
         required_end: Some(7),
     }));
     assert!(begins(&c.receive(offer(1, 2, 3, format, 9))));
+}
+
+/// A copy over a member's own log past the state (section 7.5, "State, as
+/// built"; the review by experiment's R1c and R1d): of three, M leads term
+/// 1 with A and B, a file and 3 changes committed everywhere; cut off, M
+/// appends 60 changes of its own, never committed, its marker at 65; A
+/// wins term 2 with B, commits 30 changes, and both checkpoint twice; M
+/// comes back behind and copies A's newest checkpoint, at an entry where
+/// M's own log holds another entry, so the install discards M's log while
+/// M's marker lies past the state until the install's last step. With
+/// `crash`, M loses power at that disk call counted from the copy's start
+/// (its first page write), and must start again, on its old state or the
+/// installed one, and catch up. The disk calls of the whole copy and
+/// install are returned.
+fn copy_over_own_tail(plant: Option<Plant>, crash: Option<u64>) -> Outcome<(World, u64)> {
+    let (a, b, m) = (0, 1, 2);
+    let mut w = World::scripted_with(3, plant, 8, (40, 1));
+    let election = w.timing.0;
+    w.win(m, &[a, b])?;
+    w.exchange(m, &[a, b])?;
+    w.write(
+        m,
+        Payload::File(FileEvent::Added {
+            name: b"tail".to_vec(),
+            flags: 0,
+            page0: vec![7; 16],
+        }),
+    )?;
+    w.exchange(m, &[a, b])?;
+    let file = w.core_of(m).last().index;
+    let change = |w: &mut World, at: usize, k: u64| -> Outcome {
+        assert!(w.nodes[at]
+            .member
+            .as_mut()
+            .unwrap()
+            .propose(file, copy_change(k)));
+        w.drain(at)
+    };
+    for k in 0..3 {
+        change(&mut w, m, k)?;
+        w.exchange(m, &[a, b])?;
+    }
+    w.tick_member(m, 1)?;
+    w.exchange(m, &[a, b])?;
+    // M alone: 60 changes of its own, which reach no one.
+    for k in 100..160 {
+        change(&mut w, m, k)?;
+        w.take(|_, f, _| f == m);
+    }
+    assert!(w.nodes[m].member.as_ref().unwrap().store.durable_entry().0 >= 65);
+    // A leads term 2 with B, commits 30 changes, and both checkpoint twice.
+    w.take(|_, f, t| f == m || t == m);
+    w.win(a, &[b])?;
+    w.take(|_, f, t| f == m || t == m);
+    // A's `empty` committed and published, so that it serves.
+    w.exchange(a, &[b])?;
+    w.tick_member(a, 1)?;
+    w.exchange(a, &[b])?;
+    w.take(|_, f, t| f == m || t == m);
+    let more = |w: &mut World, from: u64, to: u64| -> Outcome {
+        for k in from..to {
+            change(w, a, k)?;
+            w.exchange(a, &[b])?;
+            w.take(|_, f, t| f == m || t == m);
+        }
+        w.tick_member(a, 1)?;
+        w.exchange(a, &[b])?;
+        w.take(|_, f, t| f == m || t == m);
+        Ok(())
+    };
+    more(&mut w, 3, 18)?;
+    w.checkpoint(a)?;
+    w.checkpoint(b)?;
+    more(&mut w, 18, 33)?;
+    w.checkpoint(a)?;
+    w.checkpoint(b)?;
+    let state_at = w.core_of(a).published();
+    assert!(
+        state_at < 65,
+        "A's state at {state_at} lies past M's own log"
+    );
+    // M comes back: it hears A's term 2, is behind, and copies.
+    let copying = |w: &World| {
+        w.nodes[m]
+            .member
+            .as_ref()
+            .is_some_and(|x| x.core.receiving().is_some())
+    };
+    if !w.run_until(20 * election, copying)? {
+        return Err(w.fail(Check::Settle, "M began no copy of A's state"));
+    }
+    let begin = w.nodes[m].sim.steps();
+    if let Some(k) = crash {
+        w.nodes[m].sim.place(begin + k, Fault::Crash);
+    }
+    let caught_up = |w: &World| {
+        let l = w.core_of(a);
+        w.nodes[m].member.as_ref().is_some_and(|x| {
+            x.core.published() >= l.committed()
+                && x.core.receiving().is_none()
+                && !l.behind().contains(&x.core.me())
+        })
+    };
+    let mut calls = None;
+    for _ in 0..60 * election {
+        if w.run_until(1, caught_up)? {
+            break;
+        }
+        if calls.is_none() && w.cov.installs > 0 {
+            calls = Some(w.nodes[m].sim.steps() - begin);
+        }
+    }
+    if !caught_up(&w) {
+        let text = format!(
+            "M did not catch up over its own log: published {:?}, {:?}",
+            w.nodes[m].member.as_ref().map(|x| x.core.published()),
+            w.nodes[m].member.as_ref().map(|x| x.core.receiving())
+        );
+        return Err(w.fail(Check::Settle, text));
+    }
+    let calls = calls.unwrap_or_else(|| w.nodes[m].sim.steps() - begin);
+    Ok((w, calls))
+}
+
+/// [`copy_over_own_tail`] whole, and with M's power lost at each of the
+/// last 60 disk calls of its copy and install: every open comes up, on the
+/// old state or the installed one, and M catches up, every check holding.
+#[test]
+fn a_member_whose_own_log_runs_past_the_state_copies_it_through_a_crash_at_every_disk_call() {
+    let (w, calls) = copy_over_own_tail(None, None).unwrap_or_else(|e| panic!("{e}"));
+    assert!(w.cov.installs >= 1, "{:?}", w.cov);
+    for k in calls.saturating_sub(60)..=calls {
+        copy_over_own_tail(None, Some(k))
+            .unwrap_or_else(|e| panic!("crash at {k} of {calls}: {e}"));
+    }
 }

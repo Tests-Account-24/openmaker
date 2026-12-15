@@ -225,9 +225,35 @@ impl Store {
         if self.pages.waiting() > 0 {
             self.checkpoint_member()?;
         }
+        // Whether the log is kept: it holds the state's entry, durable, with
+        // its hash. Decided now, and recorded with the install in `state`,
+        // both slots flushed, before the install's checkpoint: an open after
+        // a crash finishes the install as the record says, never by the
+        // shape of the disk (format section 6.8).
+        let holds = at.index <= self.log.durable().index
+            && self.entry_at(at.index)? == Some((at.term, at.hash.0));
+        let record = crate::state::Install {
+            index: at.index,
+            term: at.term,
+            hash: at.hash.0,
+            keep_log: holds,
+        };
+        #[cfg(test)]
+        let unrecorded = self.copy_plant == Some(super::CopyPlant::Unrecorded);
+        #[cfg(not(test))]
+        let unrecorded = false;
+        if !unrecorded {
+            if let Err(e) = self.log.update_state(|v| v.install = Some(record)) {
+                return Err(self.stop_log(format!("the install's record: {e}"), &e));
+            }
+        }
         match r.into_copy().install(&trees, &released) {
             Ok(_) => {}
             Err(CopyError::Space(_) | CopyError::Root { .. }) if !self.pages.failed() => {
+                // The install never took effect: its record goes.
+                if let Err(e) = self.log.update_state(|v| v.install = None) {
+                    return Err(self.stop_log(format!("the install's record: {e}"), &e));
+                }
                 return Ok(None);
             }
             Err(CopyError::Refused(why)) if !self.pages.failed() => {
@@ -253,8 +279,6 @@ impl Store {
             term: at.term,
             hash: at.hash.0,
         };
-        let holds = at.index <= self.log.durable().index
-            && self.entry_at(at.index)? == Some((at.term, at.hash.0));
         #[cfg(test)]
         let marker_kept = self.copy_plant == Some(super::CopyPlant::MarkerKept);
         #[cfg(not(test))]
@@ -263,11 +287,13 @@ impl Store {
         let log_kept = self.copy_plant == Some(super::CopyPlant::LogKept);
         #[cfg(not(test))]
         let log_kept = false;
-        if log_kept {
-            // Planted: the log left as it is.
-        } else if holds {
-            if self.log.committed() < at.index {
+        if log_kept || holds {
+            // Planted (`log_kept`): the log left as it is, whatever it holds.
+            if holds && self.log.committed() < at.index {
                 self.set_committed(at.index)?;
+            }
+            if let Err(e) = self.log.update_state(|v| v.install = None) {
+                return Err(self.stop_log(format!("the install's record: {e}"), &e));
             }
         } else if let Err(e) = self.log.discard_as(position, !marker_kept) {
             return Err(self.stop_log(format!("the log's discard for an install: {e}"), &e));

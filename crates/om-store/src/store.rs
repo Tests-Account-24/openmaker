@@ -808,6 +808,8 @@ pub(crate) enum CopyPlant {
     LogKept,
     /// The marker left where it was by an install that discards the log.
     MarkerKept,
+    /// No record of the install in `state` before its checkpoint.
+    Unrecorded,
 }
 
 /// The bytes the log keeps at the end of its segment while `groups` groups
@@ -1419,13 +1421,34 @@ impl Store {
             _ => None,
         };
         let FirstSteps {
-            state,
+            mut state,
             mut journal,
             pages,
             checkpoint,
             passed_over_state,
         } = Store::first_steps(&fs, config, approval, recorded)?;
         let start = start_of(&checkpoint);
+        // An install `state` records as under way (format section 6.8). With
+        // the newest checkpoint at its entry, its checkpoint took effect,
+        // and the open finishes it as the record says: the log discarded,
+        // or kept and the record cleared once it is open. With another
+        // checkpoint the install never took effect: the record is cleared,
+        // and the open goes on with the old state. The open never takes an
+        // install from the shape of the disk alone.
+        let install = state.values().install;
+        let finish = install
+            .filter(|i| i.index == start.index && i.term == start.term && i.hash == start.hash);
+        if install.is_some() && finish.is_none() {
+            state
+                .update(|v| v.install = None)
+                .map_err(OpenError::State)?;
+        }
+        if finish.is_some() && matches!(how, How::AcceptDamage(_)) {
+            return Err(OpenError::Refused(
+                "an install is under way: open the store first, which finishes it",
+            ));
+        }
+        let discard = finish.filter(|i| !i.keep_log);
         // 3. The log from that checkpoint, checked against the marker, and
         // what an explicit call gives up, each recorded before it is. From
         // the moment `state` records a decision, every error says what it
@@ -1500,6 +1523,11 @@ impl Store {
                     }
                 }
             }
+            How::Normal | How::GiveUp(_) | How::GiveUpPages(_) if discard.is_some() => {
+                let (log, opened) = Log::open_discarding(fs.clone(), state, config.log, start)
+                    .map_err(|f| failed(f.error))?;
+                (log, opened, None)
+            }
             How::Normal | How::GiveUp(_) | How::GiveUpPages(_) => {
                 let (log, opened) = match Log::open(fs.clone(), state, config.log, start) {
                     Ok(opened) => opened,
@@ -1540,31 +1568,21 @@ impl Store {
                             Log::open_settling(fs.clone(), f.state, config.log, start)
                                 .map_err(|f| failed(f.error))?
                         }
-                        // An install cut short between its checkpoint and
-                        // its update of `state` (format section 6.8): the
-                        // newest checkpoint is past the marker, and the log
-                        // ends before its entry or holds another there. The
-                        // open finishes it, discarding the log; with the
-                        // mark of a passed-over copy set, the same update
-                        // records the member in repair.
-                        LogError::Damaged(d)
-                            if member
-                                && matches!(
-                                    d.kind,
-                                    log::DamageKind::Gap | log::DamageKind::Start
-                                )
-                                && start.index > f.state.values().marker.index =>
-                        {
-                            found |= f.state.values().mark.is_some();
-                            Log::open_discarding(fs.clone(), f.state, config.log, start)
-                                .map_err(|f| failed(f.error))?
-                        }
                         e => return Err(failed(e)),
                     },
                 };
                 (log, opened, None)
             }
         };
+        // An install that keeps its log, finished: the log holds the
+        // installed entry, which is committed; the record is cleared.
+        if finish.is_some_and(|i| i.keep_log) {
+            if log.committed() < start.index {
+                log.set_committed(start.index).map_err(OpenError::Log)?;
+            }
+            log.update_state(|v| v.install = None)
+                .map_err(OpenError::Log)?;
+        }
         match (how, log_opened.unreadable_end) {
             (How::GiveUp(named), Some(end)) => {
                 let durable = log.durable();

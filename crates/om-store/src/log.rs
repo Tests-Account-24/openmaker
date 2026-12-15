@@ -63,7 +63,7 @@ mod tests;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::state::{Marker, Repair, Segments, State, StateError, Values};
+use crate::state::{Marker, Segments, State, StateError, Values};
 use crate::sys::{self, ErrorKind, File, FileOptions, Fs};
 
 use format::{encode_entry, segment_number, segment_path, BatchHeader, SegmentHeader};
@@ -1424,9 +1424,13 @@ impl WriteBack {
 /// Writes the header of segment file `file`, the next after run `old`, to
 /// begin after `base`, then lists it alone in `state` with the marker and
 /// the committed position at `base`, in one update written to both slots
-/// (format section 6.8, step 5). The same update settles a mark of a
-/// passed-over copy: what was confirmed after the marker may be lost, so
-/// the server is recorded in repair, its required end not yet known.
+/// that also clears the install record (format section 6.8, step 5). The
+/// same update settles a mark of a passed-over copy, with no repair
+/// recorded: the log discarded did not hold `base` with its hash, so
+/// nothing it held past `base` was ever committed, and the installed state
+/// covers everything committed through `base` (server-storage.md 7.5,
+/// "State, as built"); nothing the server acknowledged and is gone could
+/// be needed.
 fn begin_after(
     state: &mut State,
     file: &dyn File,
@@ -1464,9 +1468,8 @@ fn begin_after(
                     committed: base.index,
                 };
             }
-            if v.mark.take().is_some() {
-                v.repair.get_or_insert(Repair { required_end: None });
-            }
+            v.mark = None;
+            v.install = None;
         })
         .map_err(LogError::State)?;
     Ok((number, header))
@@ -3215,13 +3218,13 @@ impl Log {
         Ok(())
     }
 
-    /// [`Log::discard`] for an open that finishes an install cut short
-    /// between its checkpoint and its update of `state` (format section
-    /// 6.8): the log is not open, and `state` is the one its open handed
-    /// back. The next segment is made as [`Log::prepare`] makes it; the
-    /// update also settles `state`'s mark of a passed-over copy, recording
-    /// the server in repair, its required end not yet known, when the mark
-    /// is set. Then the log is opened from `base` as usual.
+    /// [`Log::discard`] for an open that finishes an install `state` records
+    /// as under way, discarding the log, with the newest checkpoint at its
+    /// entry (format section 6.8): the log is not open, and `state` is the
+    /// one its open handed back. The next segment is made as
+    /// [`Log::prepare`] makes it; the update clears the record and settles a
+    /// mark of a passed-over copy ([`begin_after`]). Then the log is opened
+    /// from `base` as usual.
     pub fn open_discarding(
         fs: Arc<dyn Fs>,
         mut state: State,

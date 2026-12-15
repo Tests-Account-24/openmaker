@@ -320,6 +320,9 @@ pub enum Plant {
     /// A member in repair that leaves on an install acknowledges the next
     /// append before its clearing runs.
     AckBeforeStateClearing,
+    /// An install records nothing in `state` before its checkpoint, so an
+    /// open after a crash cannot tell that it was under way.
+    InstallUnrecorded,
 }
 
 /// How a member's open keeps the fence, by the planted defect.
@@ -2730,6 +2733,7 @@ impl Member {
                 Some(Plant::InstalledPartWay) => Some(CopyPlant::PartWay),
                 Some(Plant::LogKeptAcrossInstall) => Some(CopyPlant::LogKept),
                 Some(Plant::MarkerNotMoved) => Some(CopyPlant::MarkerKept),
+                Some(Plant::InstallUnrecorded) => Some(CopyPlant::Unrecorded),
                 _ => None,
             };
             if let Some(copy) = copy {

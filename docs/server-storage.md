@@ -5077,6 +5077,12 @@ is marked as OpenMaker's decision, with its reason.
   disk). The copy's pages were never part of a version, and the map on
   disk counts them free.
 - **The install** (`Store::install`) is like a checkpoint, in this order:
+  0. The install is recorded in `state`, both slots flushed: the state's
+     entry, and whether the log is kept. It is kept when it holds the
+     state's entry durable with the same term and hash, and discarded
+     otherwise (OpenMaker's decision: the open after a crash must know
+     that an install was under way, and what it decided, from a record,
+     since the shape of the disk alone can be the same as a loss's).
   1. Every page of the copy is written and the file flushed. Each tree's
      new root is read back and checked.
   2. One unit at the state's entry gives the trees their new roots. Trees
@@ -5090,26 +5096,30 @@ is marked as OpenMaker's decision, with its reason.
      installed state has open then hold the room for their later
      application, as at an open (section 6.9), and what the old state's
      groups held goes back.
-  5. The log. When it holds the installed entry durable, with the same
-     term and hash, it keeps what follows. Otherwise it is discarded:
+  5. The log, as the record says. Kept, it keeps what follows, and an
+     update of `state` clears the record. Discarded:
      - a new segment is made that begins after the installed entry;
      - one update of `state`, written to both slots, lists that segment
        alone, with the marker and the committed position at the installed
-       entry;
+       entry, and clears the record;
      - then the old segment files are removed.
   6. The published entry becomes the installed one.
 
   Until the superblock of step 3, the old checkpoints stand and the
   copy's pages are free pages.
 
-  A crash after that superblock and before the update of step 5 leaves a
-  checkpoint past the marker, whose entry the log does not hold. The next
-  open finishes the install by discarding the log, and records the member
-  in repair as well when `state` carries the mark of a passed-over copy.
-  Only an install leaves that shape. A checkpoint is of a published
-  entry, which the marker covers. The one exception is a copy of `state`
-  that was passed over, and then the log still holds the checkpoint's
-  entry (section 6.7, step 3).
+  The open acts on the record, never on the shape of the disk
+  (server-storage-format.md 6.8). With the newest checkpoint at the
+  recorded entry, the install took effect, and the open does step 5 as
+  the record says. With another checkpoint the newest, the install never
+  took effect: the open clears the record and comes up on the old state.
+  The discard settles a mark of a passed-over copy with no repair
+  recorded: a log the record discards did not hold the state's entry with
+  its hash, so nothing it held past that entry was ever committed, and
+  the state holds everything committed through it. A newest checkpoint
+  whose entry the log does not hold with no record is damage, as before
+  state transfer: the open fails, and coming up in repair there is
+  [#1227](https://github.com/OpenMaker-Dev/openmaker/issues/1227)'s.
 - **Never at or before the published entry.** A member never installs a
   state at or before its published entry, in repair too (OpenMaker's
   decision). A member whose next entry is at or before the leader's base
@@ -6274,12 +6284,27 @@ M comes back behind. The cases:
 - B elected in term 2 with M's vote while M copies A's state of term 1,
   so that M drops that copy and copies B's.
 
-The store's own tests cover three more things:
+A second fixed schedule (`copy_over_own_tail`, the review by
+experiment's) copies over a member's own log past the state: M leads
+term 1 and, cut off, appends 60 entries of its own; A leads term 2 with
+B, commits 30 and both checkpoint twice; M comes back behind, and its
+install discards its log while its marker lies past the state. Whole,
+and with M's power lost at each of the last 60 disk calls of its copy
+and install, M starts again and catches up.
+
+The store's own tests cover four more things:
 - **A crash at every disk call** of a copy's pages, of an install and of
-  the open that finishes one. After each, the member opens on its old
-  state or on the installed one, each whole, with the root hashes of its
-  entry. Without the open's finishing, a crash after the install's
-  checkpoint leaves a member that cannot open.
+  the open that finishes one, under every fate of what was not flushed,
+  for three members: one whose log ends before the installed entry, one
+  whose own log runs past it (its marker past it until the install's last
+  step), and one whose log holds it and is kept. After each, the member
+  opens on its old state or on the installed one, each whole, with the
+  root hashes of its entry and no record left. Without the record, a
+  crash after the install's checkpoint leaves a member that cannot open.
+- **No record, no install.** A member that loses, with the newest copy
+  of `state`, the batch after the surviving marker, its newest
+  checkpoint past that marker, fails to open as before state transfer,
+  rather than discarding its log and forgetting what it acknowledged.
 - **Hostile answers.** The member refuses each of them:
   - a page that does not hash to what its parent names;
   - an unknown format version;
