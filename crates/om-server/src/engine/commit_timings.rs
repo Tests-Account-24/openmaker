@@ -140,7 +140,7 @@ fn commit(
         &HostEnvironment,
     );
     tx.settle();
-    let Transaction { mut journal, .. } = tx;
+    let mut journal = tx.backing.into_journal();
     store.follow_accounts(Some(&mut journal));
     let elapsed = started.elapsed();
     assert!(

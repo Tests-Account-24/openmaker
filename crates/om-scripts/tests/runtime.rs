@@ -1283,12 +1283,27 @@ fn data_file_steps_use_the_indexed_variable_and_keep_the_read_position_on_error(
 #[test]
 fn file_results_replace_the_selected_field_and_an_index_error_keeps_the_file_open() {
     let mut h = host();
+    let mut global = FieldInfo::stored(ValueType::Text, 3);
+    global.storage = om_calc::eval::Storage::Global;
+    h.add_field(1, 3, "Scratch", global);
     let path = "file:existing.txt";
     h.data_files.insert(path.into(), b"123".to_vec());
     let mut exists = ScriptStep::new(188);
     set_path(&mut exists, path);
     exists.set_field_spec(0, set_age(&h, "0", 0).field_spec());
     exists.set_calculation(10, Some(&calc(&h, "Let ( $$calls = $$calls + 1 ; 2 )")));
+    let mut wrapped = exists.clone();
+    wrapped.set_calculation(10, Some(&calc(&h, "18446744073709551618")));
+    let mut stored = wrapped.clone();
+    stored.set_calculation(10, Some(&calc(&h, "65537")));
+    wrapped.set_field_spec(
+        0,
+        Some(FieldSpec::new(
+            StoredKey::from_id(PEOPLE).unwrap(),
+            StoredKey::from_id(3).unwrap(),
+            0,
+        )),
+    );
     let mut open = ScriptStep::new(191);
     set_path(&mut open, path);
     open.set_field_spec(0, exists.field_spec());
@@ -1298,6 +1313,10 @@ fn file_results_replace_the_selected_field_and_an_index_error_keeps_the_file_ope
         set_age(&h, "11", 1),
         set_age(&h, "22", 2),
         exists,
+        wrapped,
+        set_var(&h, "$$scratch", "People::Scratch[2]"),
+        stored,
+        set_var(&h, "$$stored", "Get ( LastError )"),
         open,
         set_var(&h, "$$open", "Get ( LastError )"),
         // The memory host gives the first open file ID 1.
@@ -1308,6 +1327,8 @@ fn file_results_replace_the_selected_field_and_an_index_error_keeps_the_file_ope
     let mut rt = Runtime::default();
     run(&mut h, &mut rt, 1);
     assert_eq!(g(&mut rt, "$$calls"), "1");
+    assert_eq!(g(&mut rt, "$$scratch"), "1");
+    assert_eq!(g(&mut rt, "$$stored"), "3");
     assert_eq!(age_is(&h, 1), "11");
     let second = h.calc.field_value(PEOPLE, 1, AGE, 2).unwrap();
     let cx = om_calc::Ctx::new(h.locale(), h.today());

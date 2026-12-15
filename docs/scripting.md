@@ -314,42 +314,81 @@ When a target index fails, the variable stays unchanged but a successful
 read has already advanced the file position. Open Data File leaves the
 file open. Its ID is available in `Get ( OpenDataFileInfo )`.
 
+For field repetitions, all six data file steps truncate the calculated
+index toward zero. If the result is positive, they use its low 16 bits.
+For example,
+[65537 selects repetition 1](https://github.com/OpenMaker-Dev/openmaker/issues/1846)
+and 65538.7 selects repetition 2. With three repetitions, 65539 selects
+the third. **A read can replace the first value and a write can
+export it.** A positive multiple of 65536 selects no repetition.
+OpenMaker infers this rule for any repetition count from local
+FileMaker Pro trials with three repetitions. Variable indices keep
+their full range.
+
+The desktop allows a wrapped index to select an existing repetition
+on global Text data fields. In Browse mode on a local file, it also
+allows [stored Text, stored Number and global Number](https://github.com/OpenMaker-Dev/openmaker/issues/1851)
+data fields on the layout's table occurrence. For other fields,
+including [global calculations](https://github.com/OpenMaker-Dev/openmaker/issues/1854)
+and summaries, the desktop returns 3 if wrapping would redirect the
+operation to an existing value.
+
 Write to Data File evaluates a [field repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1835)
 after the file ID. Fixed 2 and a calculation of 2 in slot 10 both
-export the second value. If a calculated index is missing, empty or
-`?`, or the repetition is past the last one, the step writes empty
-data. Append line feed still writes LF. Zero and negative indices
-give 3 and write nothing.
+export the second value. A missing, empty or invalid (`?`) calculation
+or a positive index that selects no repetition supplies empty data.
+Append line feed still writes LF. An index that truncates to zero
+or below gives 3 and writes nothing.
 
 Get File Exists, Get File Size, Open Data File, Get Data File Position
 and Read from Data File [replace the selected field repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1840).
 For a 12-byte file, Get File Size replaces 11 with 12.
-An absent, empty or invalid index calculation or an index past the last
-repetition gives 111. Zero and [negative indices of any magnitude](https://github.com/OpenMaker-Dev/openmaker/issues/1842)
-give 102. An index error leaves the field unchanged. The file stays
-open after Open Data File and a successful read still advances the
-position. The desktop refuses non-global related targets.
+An absent, empty or invalid index calculation gives 111, as does a
+positive integer that selects no repetition after wrapping. An index
+error leaves the field unchanged. The file stays open after Open Data
+File and a successful read still advances the position. The desktop
+refuses non-global related targets.
+
+When the calculated index truncates to zero or is
+[negative](https://github.com/OpenMaker-Dev/openmaker/issues/1842),
+the five result steps give 102 on a closed record. In local Browse
+mode, [a pending edit on an existing record](https://github.com/OpenMaker-Dev/openmaker/issues/1853)
+changes the error to 408 for Text and Number data fields on the
+layout's occurrence. Editing a different stored field counts, even
+for a global target. Set Field on a global alone leaves the record
+closed. OpenMaker counts direct assignments to the record's stored
+fields and pending typing on the current record, including
+[typing in a later repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1862).
+An assignment through a self-join alone does not count, even if it
+reaches the same record. The trials with a different edited field
+covered Read and Get File Exists after Set Field. Applying that result
+to the other three steps, keyboard input and global Text targets is
+inferred. Typing into a global field was not tested.
+
+Starting a script from OpenMaker's Scripts menu leaves the editor.
+Whether FileMaker Pro's Scripts menu does the same is unmeasured.
+If an [editor is still active](https://github.com/OpenMaker-Dev/openmaker/issues/1865),
+OpenMaker keeps the error and leaves the text alone. In FileMaker Pro
+an AppleScript call started a script with the editor still active
+after Insert Text entered 7. Get File Exists at -1 or 0 appended 1
+there and returned 0. The specified Number field stayed empty.
 
 Without a [calculation schema](https://github.com/OpenMaker-Dev/openmaker/issues/1841),
 the desktop knows a field's name but cannot tell how many repetitions
-it has. For any later repetition, [including 2³² and above](https://github.com/OpenMaker-Dev/openmaker/issues/1844),
+it has. The desktop checks the index before wrapping. For any later
+repetition, [including 2³² and above](https://github.com/OpenMaker-Dev/openmaker/issues/1844),
 Write to Data File returns 3 before writing any bytes, including LF.
 The five result steps return 3 after the operation and leave the field
 unchanged. This is an OpenMaker safeguard.
 
-With a schema, OpenMaker checks the full index against the field's
-repetition count. FileMaker Pro used [repetition 1 for index 65537](https://github.com/OpenMaker-Dev/openmaker/issues/1846)
-on both Read and Write. OpenMaker treats that index as absent to avoid
-replacing or exporting another value.
-
 The [comparison](re/script-runtime.md#136-variables-s03-u11-in-part)
-used local files, UTF-8 and global Text fields. OpenMaker looks up the
-target field and evaluates its index after the operation succeeds.
-A missing field then gives 102. This order for missing fields and
-competing errors is inferred, as is the order of the argument and
-index expressions on the five result steps. On the four file
-information steps, empty, invalid (`?`), slot-32-only, negative and
-oversized index cases are inferred. Other field types, other
+used local files, UTF-8 and Text and Number data fields. On the five result
+steps, OpenMaker looks up the target field and evaluates its index
+after the operation succeeds. A missing field then gives 102.
+This order for missing fields and competing errors is inferred, as
+is the order of the argument and index expressions on the five result
+steps. On the four file information steps, empty, invalid (`?`) and
+slot-32-only index cases are inferred. Other field types, other
 encodings, hosted execution, mobile and XML import in Pro are unverified.
 
 Insert File, Insert from URL and Execute FileMaker Data API use
@@ -400,6 +439,19 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
 - Go to Portal Row, Go to Object, Delete Portal Row, Set Field into the
   active row (or a new related record), and `Get` of the active row; a
   parent's related edits commit and revert with it.
+  Go to Portal Row keeps the active portal. With none active it uses
+  the [first portal in stacking order](https://github.com/OpenMaker-Dev/openmaker/issues/1867),
+  visiting children before the next object. On a local invoice with
+  prices 33 and 7, selecting row 2 and setting the price to 11 gave
+  11 and 7 with the found-set portal first, and 33 and 11 with the
+  price portal first. Both matched FileMaker Pro. OpenMaker includes
+  hidden objects and inactive panels in this search. That choice is
+  inferred. See the [layout tests](re/script-runtime.md#1324-portal-rows-s35-portals).
+  In a [found-set portal](https://github.com/OpenMaker-Dev/openmaker/issues/1873),
+  OpenMaker moves the current record but can leave the active row at
+  zero. A request past the end goes to the last record. FileMaker Pro
+  kept the selected row and returned 101 for an out-of-range number.
+
   In a related portal with a known order, Set Field and Delete Portal
   Row check a numbered position before acting. Both keep the
   old number and return 101 if the position has disappeared
@@ -1633,12 +1685,25 @@ new matches and carrying readings across scripts are inferred.
 
 ## Aggregates on a saved related row
 
-Under the same local relationship and field conditions, Count, Sum,
-Average, Min and Max with a single related Number normally keep its saved
-value until commit. This includes an [edit](https://github.com/OpenMaker-Dev/openmaker/issues/1534)
-that clears the amount. Direct references and List see the edit immediately.
-A field save script that stores Sum before commit can leave the previous
-total on the parent even after the edit is saved.
+Under the same local relationship and field conditions, if the
+[first Sum](https://github.com/OpenMaker-Dev/openmaker/issues/1818)
+is read after Set Field on a saved Number, it includes that edit.
+With saved prices 33 and 7, replacing 7 with 11 gives 44. Clearing
+the 7 gives 33.
+Reading Sum before the edit keeps it at 40, even if the read was
+in the [preceding script](https://github.com/OpenMaker-Dev/openmaker/issues/1534)
+in the same window after its last commit or revert. A script copying
+that Sum to the parent can therefore save the earlier total.
+
+Count, Sum, Min and Max each keep their first reading. Average uses
+Count and Sum. Reading Min before the edit keeps Min at 7 while Sum
+gives 44. Reading Sum at 44 and then replacing 11 with 17 keeps Sum
+at 44 while a first Min gives 17. Changing the other price from 33
+to 17 instead also keeps Sum at 44. Direct references and List see
+the edit immediately. Reverting the edit starts the readings over.
+These comparisons enter the price portal explicitly. On a layout
+with multiple portals, [omitting Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1867)
+changed the first price in FileMaker Pro and the second in OpenMaker.
 
 [Delete Portal Row](https://github.com/OpenMaker-Dev/openmaker/issues/1808)
 starts those readings over for Number inputs in the same related
@@ -1651,18 +1716,27 @@ creation row leaves 40.
 The first reading after deletion includes assignments up to that read.
 After deleting the 33, reading Sum before replacing 11 with 17 keeps
 Sum at 11. Waiting until after the replacement gives 17. Revert restores
-40. A later edit in the same script starts with the ordinary saved-row
-rule. With no aggregate read between Revert and that edit, OpenMaker
-gave 40 and FileMaker Pro gave 44. The same [difference](https://github.com/OpenMaker-Dev/openmaker/issues/1818)
-occurred without any deletion or Revert.
+the original total of 40.
 
-The local comparison used Set Field on a price with a lookup and read
-all five functions together. Separate reads, other defaults such as serial
-numbers and constants, validation, repeated deletions, deleting a typed
-draft and commit are inferred. Surviving new lines keep their earlier
-readings. The rule excludes typed inputs, calculated fields, auto-enter
-calculations, full-access and report reads, and hosted files. Deleting
-a row from the [Records menu](https://github.com/OpenMaker-Dev/openmaker/issues/1817)
+The local price trials agreed with the lookup enabled and disabled.
+With a new line of 13, changing 7 to 11 and then 33 to 17 gives
+Sum 57 if first read between the edits and 41 if first read afterwards.
+Reading Sum before changing either price keeps it at 53 with the new
+line, or at 40 with only a change to another field on a saved line.
+Set Field by Name, separate reads across a deletion, other defaults
+such as serial numbers and constants, validation, repeated deletions,
+deleting a typed draft and commit are inferred. OpenMaker also assumes
+surviving new lines keep their earlier readings. The rule excludes
+typed inputs, calculated fields, auto-enter calculations, full-access
+and report reads, and hosted files.
+
+Switching to [keyboard or dialog input](https://github.com/OpenMaker-Dev/openmaker/issues/1870)
+on the same cell can make a later total use the stored price again.
+This is unmeasured in both clients. OpenMaker stops at
+[Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1869)
+on that same cell after Set Field. FileMaker Pro accepted 17 and kept
+the earlier Sum of 44. Deleting a row from the
+[Records menu](https://github.com/OpenMaker-Dev/openmaker/issues/1817)
 does not restart the readings. That case is unmeasured in FileMaker Pro.
 See the [saved-row readings](re/script-runtime.md#aggregates-while-editing-a-saved-portal-row).
 

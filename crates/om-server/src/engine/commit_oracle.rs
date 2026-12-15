@@ -11,7 +11,9 @@
 //! ```
 //!
 //! `OM_ORACLE_FIRST` sets the first seed (0), `OM_ORACLE_SEEDS` the number
-//! of seeds (96), and `OM_ORACLE_VERBOSE` prints the start of each reply.
+//! of seeds (96), `OM_ORACLE_VERBOSE` prints the start of each reply, and
+//! `OM_STORE_SHADOW` runs every operation again on the store engine's
+//! backing and compares (`engine::shadow`).
 //! Each seed hosts a file
 //! of its own: the Tasks fixture with 6 to 21 records, a photo in record
 //! 1's library and record ids issued past them, its value indexes of Name,
@@ -742,10 +744,15 @@ fn commit_oracle() {
         connection: 0x4000_0001,
         txn: 1,
     };
+    let mut shadowed = super::super::ShadowCounts::default();
     for seed in first..first + seeds {
         let mut draws = Draws64::new(seed);
         let tree = oracle_tree(seed, &mut draws);
         let engine = engine();
+        // The store engine's backing run as a shadow, when asked.
+        if super::super::shadow::asked() {
+            engine.shadow_writes();
+        }
         let tag = format!("commit-oracle-{seed}");
         let (mut disk, mut file) = host(&tag, &tree);
         let indexes = [
@@ -952,8 +959,15 @@ fn commit_oracle() {
         );
         println!("{line}");
         all.update(line.as_bytes());
+        if let Some(counts) = engine.shadow_counts() {
+            shadowed.add(&counts);
+        }
         drop(file);
         drop(disk);
     }
     println!("all seeds: {}", hex(all.finish()));
+    // What the shadow compared and did not, over every seed, when it is on.
+    if super::super::shadow::asked() {
+        println!("{}", shadowed.line());
+    }
 }

@@ -625,14 +625,20 @@ pub fn value_range_finder(
 
 /// One indexed predicate of a relationship hop for [`checked_related_program`].
 ///
-/// `definite` holds finders whose union is a subset of the predicate's
-/// matches once records also matching `borderline` (including invalid and
-/// truncated index keys) are subtracted. `borderline` holds finders whose
-/// union covers every remaining candidate that requires client verification.
+/// `definite` holds finders whose union (or whose table complement `[T, 0d] \ union`,
+/// when `invert_definite` is set) is a subset of the predicate's matches once
+/// records also matching `borderline` (including invalid and truncated index
+/// keys) are subtracted. `borderline` holds finders whose union covers every
+/// remaining candidate that requires client verification.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct RelatedClause {
     pub definite: Vec<Vec<u8>>,
     pub borderline: Vec<Vec<u8>>,
+    /// When true, `definite` holds finders for records to exclude (`01` empty
+    /// and exact `eq`) and the clause's definite set is computed with
+    /// `InvertRidList` (`[T, 0d] \ union(definite)`), avoiding full-index
+    /// range scans for broad `≠` on single-valued number fields.
+    pub invert_definite: bool,
 }
 
 /// A checked op86 query program for a relationship hop's indexed predicates.
@@ -700,7 +706,7 @@ pub fn checked_related_program<'a>(
         ));
         id
     };
-    let mut clause_spots: Vec<(Vec<u64>, Vec<u64>)> = Vec::with_capacity(clauses.len());
+    let mut clause_spots: Vec<(Vec<u64>, Vec<u64>, bool)> = Vec::with_capacity(clauses.len());
     for clause in clauses {
         let def = clause
             .definite
@@ -712,7 +718,7 @@ pub fn checked_related_program<'a>(
             .iter()
             .map(|f| upload_finder(f))
             .collect::<Vec<_>>();
-        clause_spots.push((def, bord));
+        clause_spots.push((def, bord, clause.invert_definite));
     }
 
     // Scratch RID-list spots under `[2, ...]` after uploaded finder lists.
@@ -757,6 +763,17 @@ pub fn checked_related_program<'a>(
         push_access(&mut instr, num);
         instructions.push(instr);
     };
+    let emit_invert = |instructions: &mut Vec<Vec<OwnedNode>>, dest: &[u8]| {
+        let num = instructions.len() as u32 + 1;
+        let mut instr = vec![
+            leaf(0x00, vec![crate::program::opcode::INVERT]),
+            leaf(0x02, dest.to_vec()),
+            leaf(0x04, file_bytes.clone()),
+            leaf(0x05, table_seg.clone()),
+        ];
+        push_access(&mut instr, num);
+        instructions.push(instr);
+    };
     let emit_union = |instructions: &mut Vec<Vec<OwnedNode>>, finders: &[u64], dest: &[u8]| {
         let (&first, rest) = finders
             .split_first()
@@ -767,13 +784,36 @@ pub fn checked_related_program<'a>(
             emit_bin(instructions, crate::program::opcode::OR, &spot_tmp, dest);
         }
     };
+    let emit_definite =
+        |instructions: &mut Vec<Vec<OwnedNode>>, finders: &[u64], invert: bool, dest: &[u8]| {
+            emit_union(instructions, finders, dest);
+            if invert {
+                emit_invert(instructions, dest);
+            }
+        };
+    let emit_candidates = |instructions: &mut Vec<Vec<OwnedNode>>,
+                           def: &[u64],
+                           bord: &[u64],
+                           invert: bool,
+                           dest: &[u8]| {
+        if invert && !def.is_empty() {
+            emit_definite(instructions, def, true, dest);
+            if !bord.is_empty() {
+                emit_union(instructions, bord, &spot_b_cur);
+                emit_bin(instructions, crate::program::opcode::OR, &spot_b_cur, dest);
+            }
+        } else {
+            let all: Vec<u64> = def.iter().chain(bord.iter()).copied().collect();
+            emit_union(instructions, &all, dest);
+        }
+    };
 
-    let compute_definite = all_exact && clause_spots.iter().all(|(def, _)| !def.is_empty());
+    let compute_definite = all_exact && clause_spots.iter().all(|(def, _, _)| !def.is_empty());
 
     if clause_spots.len() == 1 {
-        let (def, bord) = &clause_spots[0];
+        let (def, bord, invert) = &clause_spots[0];
         if compute_definite {
-            emit_union(&mut instructions, def, &spot_def);
+            emit_definite(&mut instructions, def, *invert, &spot_def);
             if !bord.is_empty() {
                 emit_union(&mut instructions, bord, &spot_bord);
                 emit_bin(
@@ -784,14 +824,13 @@ pub fn checked_related_program<'a>(
                 );
             }
         } else {
-            let all: Vec<u64> = def.iter().chain(bord.iter()).copied().collect();
-            emit_union(&mut instructions, &all, &spot_bord);
+            emit_candidates(&mut instructions, def, bord, *invert, &spot_bord);
         }
     } else if compute_definite {
-        for (i, (def, bord)) in clause_spots.iter().enumerate() {
+        for (i, (def, bord, invert)) in clause_spots.iter().enumerate() {
             let d_dest = if i == 0 { &spot_def } else { &spot_d_cur };
             let p_dest = if i == 0 { &spot_p_acc } else { &spot_p_cur };
-            emit_union(&mut instructions, def, d_dest);
+            emit_definite(&mut instructions, def, *invert, d_dest);
             emit_bin(
                 &mut instructions,
                 crate::program::opcode::COPY_NODE,
@@ -841,10 +880,9 @@ pub fn checked_related_program<'a>(
             &spot_bord,
         );
     } else {
-        for (i, (def, bord)) in clause_spots.iter().enumerate() {
-            let all: Vec<u64> = def.iter().chain(bord.iter()).copied().collect();
+        for (i, (def, bord, invert)) in clause_spots.iter().enumerate() {
             let dest = if i == 0 { &spot_bord } else { &spot_p_cur };
-            emit_union(&mut instructions, &all, dest);
+            emit_candidates(&mut instructions, def, bord, *invert, dest);
             if i > 0 {
                 emit_bin(
                     &mut instructions,
@@ -2119,6 +2157,7 @@ mod tests {
                 value_range_finder(TABLE, 1, &k("10"), false, &k("10.000000000001"), true).unwrap(),
                 value_match_finder(TABLE, 1, inv).unwrap(),
             ],
+            invert_definite: false,
         };
         let prog = checked_related_program(
             7,
@@ -2139,6 +2178,7 @@ mod tests {
         let c2 = RelatedClause {
             definite: vec![value_match_finder(TABLE, 2, &k("100")).unwrap()],
             borderline: vec![value_match_finder(TABLE, 2, inv).unwrap()],
+            invert_definite: false,
         };
         let prog = checked_related_program(
             7,
@@ -2170,10 +2210,40 @@ mod tests {
         assert!(def.is_empty());
         assert_eq!(bord.iter().collect::<Vec<_>>(), [3, 4, 5, 6]);
 
+        // Inverted definite clause: f1 != 10 excludes empty (rec 6 -> empty? wait:
+        // rec 2 has 10, rec 7 has empty), borderline has strip + invalid (4, 5, 6),
+        // so definite = [1, 3] and borderline = [4, 5, 6].
+        let c_ne = RelatedClause {
+            definite: vec![
+                value_match_finder(TABLE, 1, crate::keys::EMPTY_TEXT_KEY).unwrap(),
+                value_match_finder(TABLE, 1, &k("10")).unwrap(),
+            ],
+            borderline: vec![
+                value_range_finder(TABLE, 1, &k("9.999999999999"), true, &k("10"), false).unwrap(),
+                value_range_finder(TABLE, 1, &k("10"), false, &k("10.000000000001"), true).unwrap(),
+                value_match_finder(TABLE, 1, inv).unwrap(),
+            ],
+            invert_definite: true,
+        };
+        let prog = checked_related_program(
+            7,
+            TABLE,
+            &[(1, IndexKind::Value)],
+            std::slice::from_ref(&c_ne),
+            true,
+            None,
+        )
+        .unwrap();
+        let reply = crate::execute(&mem, &prog, &ctx).slots;
+        let (def, bord) = related_found(&reply).unwrap();
+        assert_eq!(def.iter().collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(bord.iter().collect::<Vec<_>>(), [4, 5, 6]);
+
         // Missing index check reports false.
         let missing = RelatedClause {
             definite: vec![value_match_finder(TABLE, 9, &k("100")).unwrap()],
             borderline: Vec::new(),
+            invert_definite: false,
         };
         let prog =
             checked_related_program(7, TABLE, &[(9, IndexKind::Value)], &[missing], true, None)

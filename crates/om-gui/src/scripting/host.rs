@@ -448,6 +448,16 @@ impl<'a> WorkerHost<'a> {
         Some(grown.unwrap_or_else(|| Arc::clone(own)))
     }
 
+    /// Scope of the local field repetition trials (script-runtime.md 13.6).
+    fn local_data_file_field(&self, field: FieldRef, def: &om_data::host::FieldDef) -> bool {
+        let file = &self.s.file;
+        file.context.local.is_some()
+            && file.window.state.mode == Mode::Browse
+            && file.occurrence == Some(field.occurrence)
+            && def.class == FieldClass::Data
+            && matches!(def.value_type, ValueType::Text | ValueType::Number)
+    }
+
     pub(super) fn p(&mut self) -> &mut dyn DataProvider {
         self.provider.get_mut().as_mut()
     }
@@ -4292,7 +4302,7 @@ impl CalcHost for WorkerHost<'_> {
         let cx = Ctx::new(&schema.locale, self.today);
         for index in 0..state.uncommitted.related.len() {
             let draft = &self.s.file.window.state.uncommitted.related[index];
-            if draft.occurrence != field.occurrence {
+            if draft.occurrence != field.occurrence || draft.record.is_some() {
                 continue;
             }
             let Some(current) = self.new_line_total(draft, field.field) else {
@@ -4341,6 +4351,15 @@ impl CalcHost for WorkerHost<'_> {
                 counted,
             });
         }
+        // A pending change to a different field or a new line does not
+        // stop this read from fixing the saved prices. Record it after
+        // including new lines. Deletion has its own readings (13.24).
+        let open = &self.s.file.window.state.uncommitted;
+        if !open.refreshed_totals.contains_key(&field.occurrence)
+            && portals::plain_number(&schema, field.occurrence, field.field)
+        {
+            self.remember_line_total(context, field, function);
+        }
         values
     }
 
@@ -4382,10 +4401,18 @@ impl CalcHost for WorkerHost<'_> {
             let cx = Ctx::new(&self.schema()?.locale, self.today);
             return Some(Ok(stored_value(&text, ValueType::Number, &cx)));
         }
-        if let Some((index, current)) = self
-            .line_calculation(context, field.occurrence, record, field.field)
-            .or_else(|| self.refreshed_input(context, field, record))
-        {
+        let input = self.aggregate_draft(
+            context.occurrence?,
+            context.record?,
+            field.occurrence,
+            field.field,
+            Some(record),
+        );
+        let line = match input {
+            Some((index, draft)) => self.saved_input(draft, field.field).map(|v| (index, v)),
+            None => self.line_calculation(context, field.occurrence, record, field.field),
+        };
+        if let Some((index, current)) = line {
             // Only an edited line needs the old value. Both paths above
             // have checked the relationship and field access.
             let window = &self.s.file.window;
@@ -4393,15 +4420,18 @@ impl CalcHost for WorkerHost<'_> {
             let key = (context.occurrence?, context.record?, field);
             let early = if draft.first_totals.contains_key(&field.field) {
                 None
-            } else if portals::plain_number(self.schema()?, field.occurrence, field.field) {
-                window
+            } else {
+                // Deletion restarts saved inputs only. An empty set of
+                // readings since deletion also supersedes earlier reads.
+                match window
                     .state
                     .uncommitted
                     .refreshed_totals
                     .get(&field.occurrence)
-                    .and_then(|fields| fields.get(&field.field))
-            } else {
-                window.early_line_totals.get(&key)
+                {
+                    Some(fields) if input.is_some() => fields.get(&field.field),
+                    _ => window.early_line_totals.get(&key),
+                }
             };
             let prior = if let Some(early) = early {
                 let stored = self.stored_values(draft.table, record)?;
@@ -4425,13 +4455,7 @@ impl CalcHost for WorkerHost<'_> {
             let cx = Ctx::new(&self.schema()?.locale, self.today);
             return Some(Ok(stored_value(&text, ValueType::Number, &cx)));
         }
-        self.aggregate_draft(
-            context.occurrence?,
-            context.record?,
-            field.occurrence,
-            field.field,
-            Some(record),
-        )?;
+        input?;
         // Read through the same provider cache without the window's
         // pending edits. List and direct reads keep using the overlays.
         let fetch = |needs: &[CalcNeed]| self.provider.borrow_mut().calc_data(needs).ok();
@@ -6035,6 +6059,35 @@ impl Fields for WorkerHost<'_> {
 
     fn knows_field_repetitions(&self) -> bool {
         self.schema().is_some()
+    }
+
+    fn supports_wrapped_data_file_field(&self, field: FieldRef, info: &FieldInfo) -> bool {
+        let schema = self.current_schema();
+        let Some(def) = schema
+            .as_ref()
+            .and_then(|s| s.field(field.occurrence, field.field))
+        else {
+            return false;
+        };
+        (def.class == FieldClass::Data && def.global && info.value_type == ValueType::Text)
+            || self.local_data_file_field(field, def)
+    }
+
+    fn nonpositive_data_file_target_error(&self, field: FieldRef) -> ErrorCode {
+        // An edit to a different stored field also gives 408, even for
+        // a global target. Setting a global alone leaves the record closed.
+        let window = &self.s.file.window;
+        if window.state.record.is_some()
+            && !window.is_new()
+            && window.has_own_field_edits()
+            && self
+                .schema()
+                .and_then(|s| s.field(field.occurrence, field.field))
+                .is_some_and(|def| self.local_data_file_field(field, def))
+        {
+            return ErrorCode(408);
+        }
+        ErrorCode::FIELD_MISSING
     }
 
     fn set_data_file_field(&mut self, field: FieldRef, value: Value) -> HostResult {

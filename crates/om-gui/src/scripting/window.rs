@@ -492,8 +492,8 @@ pub(crate) struct Window {
     table_sorts: HashMap<u64, TableSort>,
     /// The fields of the record last left (Insert from Last Visited).
     last_visited: HashMap<String, String>,
-    /// Totals read before any related edit, by parent occurrence, record
-    /// and line field. Record ids alone can repeat across layout contexts.
+    /// Totals read before a line's first edit, by parent occurrence, record
+    /// and line field. Already edited lines keep their own first readings.
     pub early_line_totals: HashMap<(u64, u64, FieldId), Vec<NumericAggregate>>,
     /// The record of the active portal row, by its occurrence, as the
     /// step's calculations read it (`Rel::Field` is that row's value;
@@ -942,6 +942,23 @@ impl Window {
             .insert(field.to_owned(), (!text.is_empty()).then_some(text));
         self.touch();
         Ok(())
+    }
+
+    /// Typing in a later repetition uses the related edit buffer even
+    /// for the current record. Edits to other records don't count here.
+    pub fn has_own_field_edits(&self) -> bool {
+        if !self.state.drafts.is_empty() || !self.cells().is_empty() {
+            return true;
+        }
+        let Some(record) = self.state.record.and_then(|id| u64::try_from(id).ok()) else {
+            return false;
+        };
+        self.state.uncommitted.related.iter().any(|d| {
+            Some(d.table) == self.table
+                && d.record == Some(record)
+                && !d.deleted
+                && !d.typed.is_empty()
+        })
     }
 
     /// Whether leaving the record needs to run its record triggers.

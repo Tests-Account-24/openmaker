@@ -1755,10 +1755,6 @@ value with 88. Opening and closing each file gave 0.
 | 4, 32000, 32001, 65536, 2147483647, 2147483648, 4294967295, 4294967296, 9223372036854775808, 10²⁰ | 0, LF only | 111, none |
 | -1, -4294967295, -9223372036854775809, -10²⁰ | 3, no bytes | 102, none |
 
-[I] The positive indices in these trials behaved as if only the low
-16 bits selected the field repetition. The negative indices failed
-even when those bits would have selected a value.
-
 [O] Four more local copies on FileMaker Pro 26.1.1 for macOS used the
 same three-repetition global Text field. Each trial began with 11 and
 22 in the first two repetitions. Get File Exists (188), Get File Size
@@ -1772,6 +1768,79 @@ gave 111. A calculated zero gave 102. Both values stayed unchanged
 on each error. Open Data File still listed the file in
 `Get ( OpenDataFileInfo )` in all six trials. The script used the
 listed ID to close the file each time.
+
+[O] Six further copies on FileMaker Pro 26.1.1 for macOS ran 18
+calculated indices each on the same three-repetition global Text
+field. The first two values started at 11 and 22. Write used Append
+line feed and Read consumed two bytes per trial, including on errors.
+The four other results were 1, 72, the open file ID and 5. Each open
+file remained listed until the script closed it.
+
+| Calculated index | Write to Data File | Read and the four file information steps |
+| --- | --- | --- |
+| 1, 65537, 131073, 2147483649, 2⁶³ + 1, 10²⁰ + 1 | 11 and LF | Replaced the first value |
+| 2, 65538.7, 131074, 4294967298, 2⁶⁴ + 2, 10³⁰ + 2 | 22 and LF | Replaced the second value |
+| 65539 | LF only | Returned 0 and left the first two values intact |
+| 32769, 65535, 65536, 65540 | LF only | Returned 111 and left both values intact |
+| -65535 | Error 3 and no bytes | Returned 102 and left both values intact |
+
+[O] Six more local copies on FileMaker Pro 26.1.1 for macOS tested
+stored Text, stored Number and global Number fields on the current
+record of the layout's table occurrence. Each trial set
+three repetitions to 41, 52 and 63, checked all three after the step,
+then reverted. Indices 1 and 65537 selected the first value, 2 and
+65538.7 the second, and 65539 the third. Write exported that value
+and LF. The other five steps replaced only that value with 88 (Read),
+1 (Exists), 96 (Size), the open file ID or 5 (Position).
+
+[O] At 65536 and 65540, Write exported just LF and the other steps
+gave 111. At -65535, Write gave 3 without writing bytes. The other
+five steps gave 408 on both stored fields and 102 on the global
+Number. No error changed any value. Read consumed two bytes each
+time, and every Open left the file listed until the script closed it.
+
+[O] Six further copies repeated that setup with 0, -1, -0.5, 0.5,
+-65535, -65536 and -10²⁰. All seven gave the same errors and file
+effects as -65535 above. The control at 2 used the second value.
+On a fresh copy without the three initial assignments, Read instead
+gave 102 on all three fields for the seven indices. The record stayed
+closed and the position still advanced two bytes.
+
+[O] Two more copies isolated the preceding edit. Before Read and Get
+File Exists at -1 and 0, the script set just the first repetition of
+one field to 41 or made no edit. It recorded `Get ( RecordOpenState )`
+before and after each step and reverted after each trial.
+
+| Preceding edit | State before and after | Error on stored Text, stored Number and global Number targets |
+| --- | --- | --- |
+| Set Field on either stored field | 2 | 408 |
+| Set Field on the global only, or no edit | 0 | 102 |
+
+[O] In two local Browse copies on FileMaker Pro 26.1.1 for macOS,
+AppleScript started each of two scripts with `do script`. In the
+first, Go to Field entered repetition 1 or 2 of the stored Text field
+and Insert Text put 7 there. The second script started with that
+editor still active and record state 2. Get File Exists for an existing
+file targeted the stored Number field at -1 and returned 0. After
+Revert the same step gave 102 in state 0. Set Field put 7 in Text
+repetition 2 without entering it. The state was then 2 and the same
+step gave 408.
+
+[O] Repeating the active editor trial and reading all three values
+of both fields showed where the result went. At -1 and 0 the active
+Text value became 71 and the Number field stayed empty. At 2 the
+Text value stayed 7 and the second Number value became 1. All three
+steps returned 0.
+
+[I] With no active editor, a pending edit to the record appears to
+determine the error, even when the result goes to a different field
+or a global. For Get File Exists a nonpositive index appears to
+redirect the result to the active editor when there is one.
+
+[I] The six steps appear to truncate positive indices toward zero
+and use the low 16 bits as the field repetition. A zero remainder
+behaves like a repetition past the end. Negative indices failed even
+when the low bits would have selected a value.
 
 **Other result steps.** [O] In FileMaker Pro 26.1.1 on macOS, Insert
 File (131), Insert from URL (160, a local file URL) and Execute FileMaker
@@ -2294,6 +2363,31 @@ creating Attachments; its option word is 257.
   repetition 1), Previous 101 (nothing active). With Select On the row is
   active without a field (`ActiveLayoutObjectName` the portal, repetition
   0).
+- [O] In three local invoice copies in FileMaker Pro 26.1.1 on macOS,
+  the [first portal](https://github.com/OpenMaker-Dev/openmaker/issues/1867)
+  defined in the object store showed prices. The layout had two named
+  portals (the found set and prices) and an unnamed portal in a tab
+  panel. None had a Hide calculation. With no active portal on record 2,
+  Go to Portal Row by number 2 with Select returned 0 and made row 2
+  active. Set Field on the related price to 11 also returned 0. Only
+  the order of the root object IDs varied. The first of the three in
+  that order determined the active object name and List of prices.
+
+  | First in the root list | Active object name | Prices after Set Field |
+  |---|---|---|
+  | Found-set portal | Found-set portal | 11, 7 |
+  | Price portal | Price portal | 33, 11 |
+  | Tab control | Empty | 11, 7 |
+
+  Revert left five stored record sets unchanged in each copy.
+- [O] On another copy with the found-set portal first, selecting rows
+  1 and 2 moved to records 1 and 2 and named that portal each time.
+  Selecting row 4 returned 101 and kept record and row 2. Choosing
+  row 2 without Select then activated a field.
+- [I] Scan the layout in stacking order, visiting children before the
+  next sibling. The empty name is consistent with the unnamed portal.
+- [U] The effect of changing the visible tab, hiding a portal by
+  calculation or putting it in a closed popover.
 - Rows: the related records, then one empty **creation row** when the
   relationship allows creating records and the portal scrolls (option bit
   `0x1`); a portal that does not scroll reaches only its visible rows.
@@ -2717,8 +2811,10 @@ matches, unindexed fields, transaction and hosted reads, and mobile.
 indexed Number as above ([saved edits](https://github.com/OpenMaker-Dev/openmaker/issues/1534)).
 Each row below shows the reads after Set Field and before Commit Records
 or Revert Record. Commas in List separate lines. The scripts selected
-the row by number. Omitting the initial reads still gave Sum 17 when
-changing 7 to 9 or 10 to 30 in the two-row set.
+the row by number. Omitting the initial reads in the editing script
+still gave Sum 17 when changing 7 to 9 or 10 to 30 in the two-row set.
+In each case the preceding script had read the aggregates after Commit
+Records or Revert Record in the same open window.
 
 | Saved | Edit | Direct | Count | Sum | Average | Min | Max | List | Last |
 |---|---|---:|---:|---:|---:|---:|---:|---|---:|
@@ -2777,10 +2873,73 @@ last copy the first read after the assignment gave 44 and deleting
 the untouched creation row kept 44. The final Revert restored 40
 in all eight copies.
 
+[O] Two more local invoice copies in FileMaker Pro 26.1.1 on macOS
+gave identical readings in 14 cases. One kept the lookup. Clearing
+the lookup bit in the other changed the option word from `0x80000400`
+to `0x80000000`. Each case ended with Revert Record.
+After the optional initial read, Go to Field entered
+the price, Go to Portal Row selected row 2 by number and Set Field
+replaced 7 with 11. The last column gives Count, Sum, Average, Min
+and Max before Revert.
+
+| Before the edit | After the edit | Five readings |
+|---|---|---|
+| None, Count or Max | No further step | 2/44/22/11/33 |
+| Sum or Average | No further step | 2/40/20/11/33 |
+| Min | No further step | 2/44/22/7/33 |
+| None | Direct reference gave 11 or List gave 33 and 11 | 2/44/22/11/33 |
+| None | Sum gave 44, then Set Field to 17 | 2/44/22/17/33 |
+| None | Count gave 2 or Max gave 33, then Set Field to 17 | 2/50/25/17/33 |
+
+[O] With no initial read, turning Select off also gave `2/44/22/11/33`.
+Omitting Go to Field gave `2/18/9/7/11` with ActivePortalRowNumber 2.
+Clearing the second price instead of assigning 11 gave `1/33/33/33/33`.
+The final Revert restored `2/40/20/7/33` on both copies.
+
+[O] On a layout with multiple portals in a separate invoice copy, List confirmed that
+[omitting Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1867)
+left prices 11 and 7. Entering the price first left 33 and 11. LastError
+was 0 and the active row was 2 in both cases. Two more runs entered
+the price, assigned 11 on row 2 and then 17 on row 1. Reading Sum
+between assignments gave 44 and the final readings were
+`2/44/22/11/17`. Waiting until after both assignments gave
+`2/28/14/11/17`. List showed 17 and 11 both times. Each run reverted.
+
+[O] Another copy included a new line of 13 alongside the same two
+assignments. Creating it first and reading Sum between the edits gave
+57 both then and after the second edit. Waiting until all three
+assignments were done gave 41. Creating the line after reading Sum
+at 44 kept Sum at 44. All three final reads gave Count 3, Min 11,
+Max 17 and List 17, 11, 13. Each case ended with Revert Record.
+
+[O] In a further local invoice copy with the lookup, setting a different
+Number on row 2 before reading Sum of the prices gave 40. Changing
+the second price to 11 kept Sum at 40. Starting a new line of 13
+instead gave 53 before and after changing the second price. In both
+cases List showed the 11 and Min gave 11. In a third run Set Field
+changed 7 to 11, Sum gave 44 and Insert Calculated Result with Select
+replaced the 11 with 17 on that row. The insert returned 0. Before
+and after moving to row 1, Sum gave 44, Min gave 17 and List showed
+33 and 17. Each run reverted. Five stored record sets were unchanged.
+
+[O] On two freshly opened copies, one from each relationship above,
+four successive script runs entered a portal field, selected row 2,
+set 7 to 11, read the values and reverted. Only runs 1, 2 and 4 also
+read the five functions after Revert. The direct read gave 11 every
+time. With 30 and 7 saved on the earlier plain Number, Sum before
+Revert gave 41, 37, 37 and 41. With 33 and 7 on the invoice with the
+lookup it gave 44, 40, 40 and 44. After Revert it always gave 37
+and 40 respectively. Five stored record sets on each copy matched
+their contents before the runs.
+
+[I] After Set Field on a saved Number, Count, Sum, Min and Max each
+keep their first reading. Average shares Count and Sum. A read in
+an earlier script can supply that reading. Reverting the edit starts
+the readings over. This accounts for the earlier Sum of 17.
+
 [U] Reading the functions separately across a deletion, typing instead
 of Set Field, repeated deletions, commit, deletion from the Records menu,
-other relationships and hosted files. Whether the lookup explains the
-difference between the two first-read trials is unknown.
+other relationships and hosted files.
 
 [O] [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1555)
 with Select on replaced 10 with 20 on row 1. On moving to another column,
@@ -2823,10 +2982,11 @@ all gave 2. Count gave 1. These readings held immediately after the
 insert, in OnObjectSave, in the next column and after Commit Records.
 RecordOpenState was 2 at the first three points and 0 after commit.
 
-[I] For the plain Number above, Count, Sum, Average, Min and Max read
-saved amounts until commit. List reads the edited values and Last
-follows the active row. The Units trial does not isolate which field
-or relationship settings explain the different Sum reading.
+[I] For the plain Number in the Insert Calculated Result trials,
+the numeric aggregates kept the saved amounts until commit.
+List reads the edited values and Last follows the active row.
+The Units trial does not isolate which field or relationship settings
+explain the different Sum reading.
 
 [U] Other defaults, inserting into a creation row with this default,
 empty results, inserting the stored value again, typing after
@@ -3925,12 +4085,19 @@ returned the four. It ran in FileMaker Pro and by Perform Script on Server
   two inserts give 102. Hosted execution of these inserts and data file
   steps is unmeasured. For data file variables (13.6), other encodings,
   competing file and index errors and side effects in the index
-  expression are unmeasured. For field sources and targets, non-global
+  expression are unmeasured. For field sources and targets, related
   fields, competing errors (including a missing field), other encodings
   and hosted execution remain unmeasured. The field trials establish
   which effects survive a bad index. The order of the argument and
   index expressions on Read and the four file information steps remains
-  open. Large indices on those four steps are also unmeasured.
+  open. Large indices were tested only on Text and Number data fields.
+  The error for a nonpositive index on a new record, after a portal
+  edit or after keyboard entry is unknown. Only Read and Get File
+  Exists were tested with an edit to a different field. Only Get File
+  Exists was tested with the editor still active after Insert Text.
+  Whether starting the script from Pro's Scripts menu keeps the
+  editor active is unknown. Other selections and cursor positions
+  remain untested.
   The order of result assignment and host operations for steps 131,
   160 and 203, other variable targets and the editor's treatment of
   an old slot 32 calculation remain open.
