@@ -5937,10 +5937,11 @@ fn a_copy_and_its_install_outlast_a_crash_at_every_disk_call() {
 
 /// The cost of a copy (section 7.5, "State, as built"), between two
 /// simulated disks: a leader's state of `OM_COPY_MB` megabytes (300 by
-/// default) copied to a member with nothing in common, and to one holding
-/// the state 2% of the entries before it; the pages given and kept, the
+/// default), its last 2% of entries changes to values spread over the
+/// whole key range, copied to a member with nothing in common and to one
+/// holding the state before those changes; the pages given and kept, the
 /// bytes and the time; and what the leader's pin keeps while the leader
-/// writes 2% more and checkpoints twice. A measurement:
+/// changes 2% more and checkpoints twice. A measurement:
 /// `cargo test --release -p om-store --lib copy_cost -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement: run in release, OM_COPY_MB to size"]
@@ -5962,15 +5963,15 @@ fn copy_cost() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(300);
-    // Changes of eight values of 3,900 bytes each, over keys that spread
-    // them: about 31 KB of tree a change.
-    let change = |k: u64| {
+    // Changes of eight values of 3,900 bytes each, keys `k * 8` on: about
+    // 31 KB of tree a change. `salt` changes the values, not the keys.
+    let change = |k: u64, salt: u64| {
         let edits = (0..8u64)
             .map(|j| {
                 let n = k * 8 + j;
                 let mut v = vec![0u8; 3_900];
                 for (i, b) in v.iter_mut().enumerate() {
-                    *b = (n.wrapping_mul(2_654_435_761) >> (i % 24)) as u8 ^ i as u8;
+                    *b = ((n ^ salt).wrapping_mul(2_654_435_761) >> (i % 24)) as u8 ^ i as u8;
                 }
                 Edit::leaf(vec![b"v".to_vec(), n.to_be_bytes().to_vec()], v)
             })
@@ -5981,6 +5982,16 @@ fn copy_cost() {
         })
     };
     let entries = mb * 1024 / 31;
+    let updates = entries * 2 / 100;
+    // Entry `k`: a change of new keys, then, past `entries`, a change of
+    // values over keys spread across the whole range.
+    let nth = |k: u64, salt: u64| {
+        if k < entries {
+            change(k, 0)
+        } else {
+            change((k - entries) * 49 % entries, salt)
+        }
+    };
     let build = |seed: u64, upto: u64| {
         let sim = Sim::new(seed);
         let fs: Arc<dyn Fs> = Arc::new(sim.fs());
@@ -5996,8 +6007,11 @@ fn copy_cost() {
             }),
         )
         .unwrap();
+        let d = s.flush_member(0).unwrap();
+        s.set_committed(d.index).unwrap();
+        s.publish(d.index).unwrap();
         for k in 0..upto {
-            s.propose(1, 1, &change(k)).unwrap();
+            s.propose(1, 1, &nth(k, 1)).unwrap();
             if k % 16 == 15 || k + 1 == upto {
                 let d = s.flush_member(0).unwrap();
                 s.set_committed(d.index).unwrap();
@@ -6011,14 +6025,14 @@ fn copy_cost() {
         (sim, s)
     };
     let started = Instant::now();
-    let (_lsim, mut leader) = build(81, entries);
+    let (_lsim, mut leader) = build(81, entries + updates);
     let pages = leader.trees_whole().unwrap();
     eprintln!(
         "the leader: {entries} entries, {pages} pages of trees ({} MB), built in {:.1} s",
         pages * 16 / 1024,
         started.elapsed().as_secs_f64()
     );
-    for (name, common) in [("nothing in common", 0), ("2% behind", entries * 98 / 100)] {
+    for (name, common) in [("nothing in common", 0), ("before the 2% changes", entries)] {
         let (_msim, mut member) = build(82, common);
         let to = member.server();
         let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
@@ -6050,12 +6064,12 @@ fn copy_cost() {
         );
         leader.unpin(None);
     }
-    // What a pin keeps: the leader pins its newest checkpoint, writes 2%
-    // more over the same keys, and checkpoints twice.
+    // What a pin keeps: the leader pins its newest checkpoint, changes 2%
+    // more over keys spread across the range, and checkpoints twice.
     let to = [9u8; 16];
     leader.offer_state(to, 2, 1).unwrap().unwrap();
-    for k in 0..entries * 2 / 100 {
-        leader.propose(1, 1, &change(k)).unwrap();
+    for k in 0..updates {
+        leader.propose(1, 1, &nth(entries + k, 2)).unwrap();
         if k % 16 == 15 {
             let d = leader.flush_member(0).unwrap();
             leader.set_committed(d.index).unwrap();

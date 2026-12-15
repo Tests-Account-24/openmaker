@@ -204,6 +204,13 @@ impl Store {
             return Ok(None);
         };
         let at = r.at();
+        // Refused before anything is written: the log discards no batch
+        // that is open (a member's appends are flushed by the actions that
+        // follow them, before anything else).
+        if self.log.batch_len() > 0 {
+            self.copying = Some(r);
+            return Err(WriteError::Rule("a copy installed while a batch is open"));
+        }
         if r.own_entry() != self.published.position.index || at.index <= r.own_entry() {
             return Err(WriteError::Rule(
                 "a copy installed over another version than the one it was compared with",

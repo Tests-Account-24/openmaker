@@ -386,6 +386,11 @@ struct Coverage {
     page_damage: u64,
     copy_losses: u64,
     pins_most: u64,
+    /// Requests of a copy held back for three election timeouts, longer
+    /// than a pin lasts unasked; and pins ended while their member was
+    /// still behind (by those bounds, or its restart).
+    wants_held: u64,
+    pins_ended_behind: u64,
 }
 
 impl Coverage {
@@ -468,6 +473,8 @@ impl Coverage {
         self.page_damage += o.page_damage;
         self.copy_losses += o.copy_losses;
         self.pins_most = self.pins_most.max(o.pins_most);
+        self.wants_held += o.wants_held;
+        self.pins_ended_behind += o.pins_ended_behind;
     }
 }
 
@@ -1228,6 +1235,11 @@ impl World {
         {
             self.cov.copies += 1;
         }
+        if let Some(Action::Unpin(Some(to))) = &front {
+            if self.core_of(i).behind().contains(to) {
+                self.cov.pins_ended_behind += 1;
+            }
+        }
         if result.is_ok() {
             self.performed(i, front.as_ref(), in_repair, unreadable, recorded);
             // A clearing that returned has cleared both copies on the device.
@@ -1357,7 +1369,18 @@ impl World {
                         }
                     );
                     let storm = self.faults && self.storm.weight > 0;
-                    if success && self.churn && storm && self.rng.one_in(6) {
+                    let want = matches!(m.body, Body::StateWant { .. });
+                    if want && self.faults && self.rng.one_in(40) {
+                        // A copy's request held back for longer than the
+                        // leader's pin lasts unasked: the pin ends, and the
+                        // leader offers a new copy (section 7.5).
+                        let delay = 3 * self.timing.0;
+                        self.seq += 1;
+                        self.cov.sent += 1;
+                        self.cov.wants_held += 1;
+                        self.cov.faults += 1;
+                        self.flight.push((self.now + delay, self.seq, m));
+                    } else if success && self.churn && storm && self.rng.one_in(6) {
                         // An acknowledgement held back for several election
                         // timeouts, its leader cut off at once: the leader
                         // may be deposed, cut and elected again before it
