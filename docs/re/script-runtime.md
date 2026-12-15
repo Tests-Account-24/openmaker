@@ -2182,8 +2182,10 @@ creating Attachments; its option word is 257.
   are 101 and keep the row; By calculation truncates (1.5 is 1, `"2"` is
   2), and 0, -1, past the last row, `abc` and empty are 101 and change
   nothing. Exit after last leaves the loop with 101 as LastError.
-- [U] Which record Set Field changes after a second client deletes a
-  record during a pause. A script's numbered row may
+- [U] What a field reference reads, which record Set Field changes
+  and where [Go to Related Record](https://github.com/OpenMaker-Dev/openmaker/issues/1753)
+  lands after another client deletes a record during a pause. A
+  script's numbered row may
   [disappear](https://github.com/OpenMaker-Dev/openmaker/issues/1749)
   or [show another record or the creation row](https://github.com/OpenMaker-Dev/openmaker/issues/1752).
   The original record might also move if an earlier record is deleted.

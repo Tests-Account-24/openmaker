@@ -36,7 +36,7 @@ use om_layout::ScriptTrigger;
 
 use super::session::Shared;
 use super::window::Window;
-use super::{files, Answer, PortalRow, Prompt, ScriptEvent, View};
+use super::{files, Answer, PortalIdentity, PortalRow, Prompt, ScriptEvent, View};
 use crate::script_workspace::BrowseSort;
 use crate::worker::{self, Job, Reply, Request, Response};
 
@@ -1229,8 +1229,8 @@ impl<'a> WorkerHost<'a> {
             .schema()
             .and_then(|s| s.table_of(row.occurrence))
             .map(|t| t.id);
-        let index = match self.active_row_record(row.occurrence) {
-            Some(record) => self
+        let index = match self.active_row_target(row.occurrence).ok()?? {
+            PortalIdentity::Record(record) => self
                 .s
                 .file
                 .window
@@ -1239,7 +1239,8 @@ impl<'a> WorkerHost<'a> {
                 .related
                 .iter()
                 .position(|d| Some(d.table) == table && d.record == Some(record)),
-            None => self.active_begun_row(row.occurrence),
+            PortalIdentity::New(key) => self.s.file.window.state.uncommitted.draft_index(key),
+            PortalIdentity::Creation => None,
         }?;
         Some((index, cell))
     }
@@ -4900,11 +4901,18 @@ impl ScriptHost for WorkerHost<'_> {
         let occurrence = self.s.file.occurrence;
         self.s.file.window.row_record = match self.s.file.window.state.portal {
             Some(row) if row.row > 0 => {
-                let record = self.active_row_record(row.occurrence).or_else(|| {
-                    // A row begun in the creation row: its draft (#1014).
-                    let index = self.active_begun_row(row.occurrence)?;
-                    BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)
-                });
+                let record = match self.active_row_target(row.occurrence) {
+                    Ok(Some(PortalIdentity::Record(id))) => Some(id),
+                    Ok(Some(PortalIdentity::New(key))) => self
+                        .s
+                        .file
+                        .window
+                        .state
+                        .uncommitted
+                        .draft_index(key)
+                        .and_then(|index| BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)),
+                    _ => None,
+                };
                 Some((row.occurrence, record))
             }
             _ => None,

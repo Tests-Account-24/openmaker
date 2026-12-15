@@ -878,7 +878,7 @@ impl WorkerHost<'_> {
     }
 
     /// A peer can move a draft or the blank row just as it can move a
-    /// saved record. Refuse a write or deletion with 101 if the old
+    /// saved record. Refuse the operation with 101 if the old
     /// number no longer identifies the selected row.
     fn checked_position(&mut self, portal: &Portal, active: PortalRow) -> HostResult<Row> {
         self.row_of(portal, active.row)?
@@ -898,7 +898,7 @@ impl WorkerHost<'_> {
     }
 
     /// The active row of a portal of `occurrence`, if any, and its portal.
-    fn active_row(&mut self, occurrence: u64) -> Option<(Portal, u64)> {
+    fn active_row(&mut self, occurrence: u64) -> Option<(Portal, PortalRow)> {
         let active = self
             .s
             .file
@@ -906,7 +906,7 @@ impl WorkerHost<'_> {
             .state
             .portal
             .filter(|r| r.occurrence == occurrence && r.row > 0)?;
-        Some((self.portal_by_id(active.object)?, active.row))
+        Some((self.portal_by_id(active.object)?, active))
     }
 
     /// [`Self::check_order`] for the active row of a portal of
@@ -1350,21 +1350,8 @@ impl WorkerHost<'_> {
         let render = self.render(state.layout?)?;
         let spec = render.layout.objects.get(row.field?)?.field_spec()?;
         let occurrence = om_layout::occurrence_id(spec.table_key)?;
-        let portal = self.portal_by_id(row.object)?;
         let field = spec.field_id()?;
-        // A row the window identified (a button's click, the user's focus)
-        // is that row in any order; another one only in the relationship's
-        // order (#1027).
-        let identified = match self.clicked_record(&portal).ok()? {
-            Some(record) => Some(Row::Record(record)),
-            None => self.clicked_unsaved(&portal),
-        };
-        let row_kind = match identified {
-            Some(identified) => identified,
-            None if portal.ordered => return None,
-            None => self.row_of(&portal, row.row).ok()??,
-        };
-        let record = match row_kind {
+        let record = match self.active_row_target(row.occurrence).ok()?? {
             Row::Record(record) => record,
             // A record begun in the creation row: what it holds so far.
             Row::New(key) => {
@@ -1546,43 +1533,38 @@ impl WorkerHost<'_> {
         Ok(())
     }
 
-    /// The record of the active row of a portal of `occurrence`: what a
-    /// related field reads and where `Go to Related Record` starts from
-    /// (Claris: the related record of the selected row). `None` without
-    /// one, on a row a script is creating, on the creation row, and in a
-    /// portal that sorts or filters its rows.
-    pub(super) fn active_row_record(&mut self, occurrence: u64) -> Option<u64> {
-        let (portal, row) = self.active_row(occurrence)?;
-        match self.clicked_record(&portal) {
-            Ok(Some(record)) => return Some(record),
-            Err(_) => return None,
-            Ok(None) => {}
+    /// A scalar read and Go to Related Record must agree on which row
+    /// the script chose. A stale position has no value and cannot supply
+    /// the destination record, even when another row took its place.
+    pub(super) fn active_row_target(&mut self, occurrence: u64) -> HostResult<Option<Row>> {
+        let Some((portal, active)) = self.active_row(occurrence) else {
+            return Ok(None);
+        };
+        if let Some(record) = self.clicked_record(&portal)? {
+            return Ok(Some(Row::Record(record)));
         }
-        if portal.ordered || self.clicked_unsaved(&portal).is_some() {
-            return None;
+        if let Some(unsaved) = self.clicked_unsaved(&portal) {
+            if let Row::New(key) = unsaved {
+                self.draft_target(key)?;
+            }
+            return Ok(Some(unsaved));
         }
-        match self.row_of(&portal, row).ok()?? {
-            Row::Record(id) => Some(id),
-            Row::New(_) | Row::Creation => None,
+        if portal.ordered {
+            return Err(ErrorCode::UNAVAILABLE.into());
         }
+        if Some(occurrence) == self.s.file.occurrence {
+            return self.row_of(&portal, active.row);
+        }
+        self.checked_position(&portal, active).map(Some)
     }
 
-    /// The related draft (its index in `Uncommitted::related`) a begun
-    /// active row of a portal of `occurrence` is creating, as
-    /// [`Self::active_row_record`] answers a stored row's record; `None`
-    /// for another row, and in a portal that sorts or filters its rows.
-    pub(super) fn active_begun_row(&mut self, occurrence: u64) -> Option<usize> {
-        let (portal, row) = self.active_row(occurrence)?;
-        // A row the window identified is that row in any order (#1027).
-        let row = match self.clicked_unsaved(&portal) {
-            Some(row) => row,
-            None if portal.ordered => return None,
-            None => self.row_of(&portal, row).ok()??,
-        };
-        match row {
-            Row::New(key) => self.s.file.window.state.uncommitted.draft_index(key),
-            Row::Record(_) | Row::Creation => None,
-        }
+    /// A valid creation row or draft has no saved record. A stale
+    /// position is an error instead of a request for the first match.
+    pub(super) fn active_row_record(&mut self, occurrence: u64) -> HostResult<Option<u64>> {
+        Ok(match self.active_row_target(occurrence)? {
+            Some(Row::Record(id)) => Some(id),
+            _ => None,
+        })
     }
 
     /// A script's write of `text` into `cell` of a related record of
@@ -3292,7 +3274,7 @@ impl WorkerHost<'_> {
     pub(super) fn item_through_row(&mut self, row: PortalRow, related: u64) -> HostResult<u64> {
         self.check_row_order(row.occurrence)?;
         let id = self
-            .active_row_record(row.occurrence)
+            .active_row_record(row.occurrence)?
             .ok_or(ErrorCode::RECORD_MISSING)?;
         if row.identity.is_some_and(|saved| saved != Row::Record(id)) {
             return Err(ErrorCode::RECORD_MISSING.into());
