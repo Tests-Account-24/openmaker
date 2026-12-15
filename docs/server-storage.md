@@ -5121,6 +5121,23 @@ is marked as OpenMaker's decision, with its reason.
   what changed (op89). That is a duty of whatever runs the member
   (`consensus::Member`). It is not built here, since `om-server` does not
   use the member yet.
+- **What it costs.** Measured between two simulated disks held in memory,
+  so without a device's latency (`store::tests::copy_cost`, release
+  build). The leader's state is 19,902 pages of trees, 310 MB.
+  - To a member with nothing in common: 19,902 pages, 298 MB of
+    regions, in 314 answers of up to 1 MB. The walk took 3.8 s and the
+    install 0.7 s.
+  - To a member that holds the state from before its last 2% of entries
+    (198 changes of eight values each, spread over the whole key range):
+    477 pages, 7 MB, in 11 answers, with 18,917 places kept. The walk
+    took 1.0 s, reading and checking every kept page included, and the
+    install 0.1 s.
+  - The pin: while the leader changes 2% more of the state the same way
+    and checkpoints twice, its pin keeps 478 pages, 7.5 MB, that the
+    changes released. Without the pin they are free.
+- **A page that moved.** The walk compares by place, so a page that a
+  change moved to another place, under a split or a join, is sent again
+  though the member holds it.
 
 **In repair.** A server that cannot produce what it confirmed - its log
 does not hold every entry through its marker, neither checkpoint on disk
@@ -6152,25 +6169,26 @@ its leader is cut off and the answer arrives once the member took a
 higher term (an answer of an earlier term), and else it arrives up to two
 election timeouts late. A fenced member leaves repair only with a leader
 in office, so a schedule can still end with a majority fenced. Of 240
-seeds, 82 draw the faults that lead to repair: 99 copies damaged and 63
-unreadable at a start, 24 tails after them (7 damaged, 7 cut short, 10
-emptied) and 71 places at a log's end that fail reads (none is drawn on a
+seeds, 82 draw the faults that lead to repair: 100 copies damaged and 65
+unreadable at a start, 23 tails after them (7 damaged, 7 cut short, 9
+emptied) and 72 places at a log's end that fail reads (none is drawn on a
 disk whose cache shows other bytes than the device, after a stop with a
-write pending, since the open reads the cache); 159 opens found a
-passed-over copy with no whole batch after the marker and 109 an
+write pending, since the open reads the cache); 162 opens found a
+passed-over copy with no whole batch after the marker and 111 an
 unreadable end (the first count includes signs the crashes made on their
-own, in every kind of schedule), and 673 opens came up fenced. Members in
-repair sent 2,356 requests for their required end (one at most per
+own, in every kind of schedule), and 676 opens came up fenced. Members in
+repair sent 2,092 requests for their required end (one at most per
 append taken: a member asks again after an answer it cannot compare) and
-leaders 1,932 answers; 101 required ends were recorded and 5 lowered by
+leaders 1,666 answers; 106 required ends were recorded and 5 lowered by
 a later answer whose leader's log ended before them, 3 check points
-compared equal, 16 unreadable ends were given up by a leader's cut, and
-82 members left repair, 50 of them in a steady phase. The faults drawn where those rules
-are at stake: 147 power losses of a member in repair, 104 members cut
-off with their leader after asking, 122 leaders cut off after an answer
-(76 of them while the end they gave, or the entry stored toward it, lay
-past what every other member held), and 197 answers held back; 91
-answers of an earlier start and 23 of an earlier term reached a member in
+compared equal, 17 unreadable ends were given up by a leader's cut, and
+90 members left repair, 57 of them in a steady phase and 3 on an install
+of their leader's state. The faults drawn where those rules
+are at stake: 141 power losses of a member in repair, 111 members cut
+off with their leader after asking, 117 leaders cut off after an answer
+(70 of them while the end they gave, or the entry stored toward it, lay
+past what every other member held), and 197 answers held back; 87
+answers of an earlier start and 24 of an earlier term reached a member in
 repair, each changing nothing. 27 runs ended with a majority fenced,
 skipping the steady phase's election and the minority phase, all of them
 schedules that draw the faults; before state transfer, in 3 more (seeds
@@ -6178,54 +6196,101 @@ schedules that draw the faults; before state transfer, in 3 more (seeds
 reached their leader's base. Of the 158 schedules that draw none
 of the faults, none ends with a member in repair: a member the crashes
 alone fenced recovers. No run ends with a leader that cannot commit. Of
-the minority phases judged, 211 took the leader down and 2 kept it.
+the minority phases judged, all 213 took the leader down.
 
 **State copies** (section 7.5, "State, as built"). A member that is down
 or cut off while its leader's checkpoints retire the log comes back
 behind the leader's base, and copies the leader's state; so does a
-member in repair there, once its required end is recorded. Where a copy
-is at stake, the schedules draw:
-- a power loss of the member that copies, in the middle of its copy and
-  of its install;
-- a power loss and a restart of the leader while a copy runs;
-- the two cut apart part way, and the copy's messages held back,
-  repeated or out of order, as any message;
-- a leader change part way;
-- two members copying at once;
-- a copy held back for longer than a pin lasts, so that the pin ends and
-  the leader offers again.
+member in repair there, once its required end is recorded. Besides what
+every schedule draws (power losses, restarts, splits, messages held back,
+repeated and out of order, leader changes), the schedules draw where a
+copy is at stake:
+- a power loss of the member that copies, right before it takes an answer
+  (one in thirty) and right before it installs (one in four), and of the
+  leader right before it gives an answer (one in thirty);
+- a page of an answer damaged in flight (one answer in twenty);
+- a request held back for three election timeouts, longer than a pin
+  lasts unasked (one in forty), so that the pin ends and the leader
+  offers a new copy.
 
-What the simulator checks of a copy and an install, after every step,
-judged by the disks:
-- **A committed state.** An installed state is one the record calls
-  committed at its entry, with the root hashes of every member that
-  applied that entry.
-- **Only a state the rule allows** (state check). The member installs
-  only a state offered by the leader it follows in its term, naming its
-  start, past its published entry, and, in repair, with its required end
-  recorded. This is judged by the record of the offer the install came
-  from.
-- **The disk after an install.** Every page of the installed trees reads
-  back and checks against the hash its parent holds. Both copies of
-  `state` have the marker at or after the installed entry. The log's base
-  is the installed entry, or the log holds that entry with the same hash
-  and everything after it chains from it.
+What the simulator checks of a copy and an install:
+- **Only a copy the rule allows** (copy check, after every step). A
+  member holds a copy only of the leader it follows in its term, of a
+  state past its published entry.
+- **The disk after an install** (install check). Every page of the
+  installed trees reads back and checks against the hash its parent
+  holds. Both copies of `state` have the marker at or after the installed
+  entry. The log begins after the installed entry, or holds it with its
+  hash.
+- **A committed state.** An install is an applied entry for the record:
+  it must be committed (check 4), and its root hashes must be every other
+  member's at that entry (check 3).
 - **Leaving repair by an install** (leave check). A member in repair
-  leaves on an install only at or past its required end, and only on a
-  state its term's leader offered.
+  leaves on an install only at or past its required end.
 - **Nothing between the install and the clearing** (fenced answer check,
   by both copies). The member votes and acknowledges nothing until its
   clearing is durable.
-- **Pins** (pin check). A leader holds a pin only for a member it reports
-  behind and that asked within the bound. A leader that gives a state
-  keeps the entry after it in its log while the copy runs.
-- **Progress.** The progress check no longer excuses a member that is
-  behind: it must copy and catch up within its deadline.
+- **Pins** (pin check). A leader holds a pin only while its core holds
+  the copy, for a member it reports behind, asked within the bound. It
+  gives pages only from a state it pins and its log still reaches.
+- **Progress.** The progress check excuses no member behind, and neither
+  does the end of a run or the minority phase: a member behind copies the
+  leader's state and catches up within its deadline. That deadline adds
+  four ticks for every page of the leader's state, and eight election
+  timeouts for a copy that has to begin again.
 
-The store's own tests put a crash at every disk call of a copy's pages,
-of an install, and of the open that finishes one. After each, the member
-opens either on its old state or on the installed one, each whole, with
-the root hashes of its entry.
+Of the 240 seeds, the members made 85 copies from 374 offers. Leaders gave
+363 pages, and 48 copies were installed, 3 of them by members that left
+repair on the install. Along the way, 22 power losses hit either side
+part way, 1 page was damaged in flight, 3 requests were held past a pin's
+bound, and 10 pins ended while their member was still behind. Two copies
+were pinned at once at most.
+
+On `main` before this, 32 runs of the 240 ended with a member behind, 3
+(seeds 71, 74 and 169) with a member in repair and behind, and 28
+minority phases were passed only because a barrier excused them. Now
+none: every member behind recovers, and all 213 minority phases commit.
+
+Over 3,000 seeds not run before (4000000 to 4002999) the counts were:
+- 4,454 offers, 1,007 copies, 4,946 pages given and 603 installs, 31 of
+  them leaving repair;
+- 31 pages damaged in flight, 215 power losses part way, 60 requests held
+  past a pin's bound and 142 pins ended early;
+- no run ended with a member behind, and all 2,631 minority phases
+  committed.
+
+A fixed schedule plays the copies by hand (`copy_behind`), and fails with
+none planted if any of its four cases goes wrong. Of three members, A
+leads, M stops while A and B commit 30 entries and checkpoint twice, and
+M comes back behind. The cases:
+- a page below a root damaged in flight, which M must not take;
+- M in repair, A checkpointing at M's required end, so that M leaves on
+  the install;
+- M in repair, A's state before M's required end, so that M leaves by
+  A's entries after the install;
+- B elected in term 2 with M's vote while M copies A's state of term 1,
+  so that M drops that copy and copies B's.
+
+The store's own tests cover three more things:
+- **A crash at every disk call** of a copy's pages, of an install and of
+  the open that finishes one. After each, the member opens on its old
+  state or on the installed one, each whole, with the root hashes of its
+  entry. Without the open's finishing, a crash after the install's
+  checkpoint leaves a member that cannot open.
+- **Hostile answers.** The member refuses each of them:
+  - a page that does not hash to what its parent names;
+  - an unknown format version;
+  - a level past 40, or not one below its parent's;
+  - a page of the wrong kind for its place;
+  - an empty or short region;
+  - a row out of its turn, or a page not asked for.
+
+  The copy then completes from honest answers.
+- **Places the pin does not hold.** The leader answers no place its
+  pinned state does not have.
+
+A core-level test holds the rule for taking an offer. Another holds the
+messages' bounds.
 
 What is committed is the simulator's own record, taken from the disks
 and not from any member's core. Each term has one chain: every entry of
@@ -6289,18 +6354,21 @@ every step it checks:
   the watch began (its target), by a deadline fixed then, which later
   writes do not move, and a follower in repair must also have left it
   by then (its `state` records no repair). A follower the leader reports
-  behind or blocked is exempt only once the disks confirm it: their logs
-  agree nowhere at or after the leader's base (what it lacks is retired
-  there), or the entry it refused is in the leader's log and larger than
-  its own largest. Being in repair exempts nothing: a member in repair
-  recovers from the leader in office (section 7.5). The deadline is six
+  blocked is exempt only once the disks confirm it: the entry it refused
+  is in the leader's log and larger than its own largest. Being behind or
+  in repair exempts nothing: a member behind copies the leader's state,
+  and a member in repair recovers from the leader in office (section
+  7.5). The deadline is six
   election timeouts and ten ticks, plus a round trip of the slowest
   healthy network (four ticks) for each entry of the follower's log past
   where the two logs meet on the disks, which a probe may have to step
   back over one at a time, and for each batch it lacks from there, and
   for a follower in repair a heartbeat and one more round trip, its
-  request for its required end; the watch arms a new target from each
-  target reached, so it holds while writes go on (the progress check);
+  request for its required end, and for a follower whose log meets the
+  leader's nowhere the leader still holds, four ticks for each page of the
+  leader's state and eight election timeouts for a copy that begins
+  again; the watch arms a new target from each target reached, so it
+  holds while writes go on (the progress check);
 - that in the steady phase below a leader is in office within an
   election's bound (the election check);
 - that every server starts (check 11);
@@ -6362,7 +6430,11 @@ every step it checks:
   crash cut short may land or not, and either is accepted at the next
   start. A member counts as fenced for the first two checks from the
   start at which it came up so until the clearing has run, whatever its
-  core says.
+  core says;
+- that a member holds a copy of its leader's state only as the rule
+  allows, that an install leaves the disk as server-storage-format.md 6.8
+  says, and that a leader pins and gives a state only as section 7.5 says
+  (the copy, install and pin checks, "State copies" above).
 
 The progress check needs writes while the network is healthy: in a calm
 phase the client writes only now and then, and the settle phase below
@@ -6478,23 +6550,23 @@ Only where more members are fenced than may go down, as their disks
 record, is the phase skipped, counted: whoever goes down, what is left
 cannot elect.
 
-Forty planted defects (`consensus::Plant`) each name the checks they
-must break, and each must be found by one of them: thirty-three by a seed
-of the default run, and seven of leaving repair by a case of a fixed
-schedule (below). A leader counting a success of an earlier term needs
+Fifty-one planted defects (`consensus::Plant`) each name the checks they
+must break, and each must be found by one of them: thirty-eight by a seed
+of the default run, and thirteen by a case of a fixed schedule (below):
+seven of leaving repair and six of copies. A leader counting a success of an earlier term needs
 the returning-leader history and then an acknowledgement past the new
 `empty`; since the count check bounds a leader's count by the
 acknowledgements of its own term and start, it sees the wrong count
-itself, and 21 seeds of 240 find it (the first 5), where 5 did (the first
+itself, and 22 seeds of 240 find it (the first 5), where 5 did (the first
 15) when only a commit before the disks showed it. Its guard is still the
 fixed returning-leader test, which plays that history by hand and fails
 with the plant in. Seven plants of leaving repair need a history the
 seeded runs draw too rarely to rest on, though the faults drawn where
 their rules are at stake make it likelier: an answer of an earlier term
-taken (3 seeds of 240), and one of an earlier start (9, a single one
+taken (3 seeds of 240), and one of an earlier start (10, a single one
 among the first 60), a required end left as it was when the leader's
 log ends before it (5), leaving with nothing checked against the leader
-(9), what was checked against an earlier term's leader kept after a
+(10), what was checked against an earlier term's leader kept after a
 higher term (none: it needs a later leader on another branch of the log,
 whose first append the member refuses), leaving while the log ends at a
 place it could not read (none) and an answer it cannot compare counted
@@ -6546,7 +6618,21 @@ and leave, and planted it stays in repair, which the progress check finds
 (the leader in office on a healthy network, M short of leaving by its
 deadline). The seeded runs draw each step of that history but hardly
 their order: an answer held past the member's own checkpoint, with no
-entry written after it. The plants:
+entry written after it. Six plants of copies are required of a case of
+the copy schedule (`copy_behind`, "State copies" above), each found by
+the case of its own and by few seeds of 240:
+- a copy kept across a higher term (12 seeds, 4 of the first 60, case 3);
+- an install of what is taken before the copy is complete (1, case 0);
+- a page taken without its hash compared (none: the seeds damage a page in
+  flight once in 240 runs; case 0);
+- leaving repair on a state before the required end (1, case 2);
+- leaving on a state of an earlier term's leader (12, case 3: the copy
+  kept across the term is the copy check's finding before any leaving);
+- the acknowledgement that follows the install before the clearing (3,
+  case 1).
+
+The other five plants of copies are found by 34 to 39 seeds of 240 and by
+10 of the first 60, and are required of the seeds. The plants:
 - a vote answered before it is recorded; the term recorded with a vote
   but not the vote; a follower answering an append without recording the
   leader's term; an acknowledgement sent before its flush (what a member
@@ -6613,7 +6699,23 @@ entry written after it. The plants:
   acknowledgement (the count check, or a commit before the disks show
   it: what a member in repair holds is not counted there);
 - a term recorded alone in one slot of `state`, as a marker advance is
-  (the term check).
+  (the term check);
+- of copies (section 7.5, "State, as built"):
+  - a copy taken of a state not past the published entry, and one kept
+    across a higher term (the copy check);
+  - an install of what is taken before the copy is complete (the install
+    check, or the page file's refusal of a tree whose root was never
+    received);
+  - a page taken without its hash compared with its parent's, a log kept
+    across an install it does not connect to, and an install that leaves
+    the marker where it was (the install check);
+  - a pin released as soon as the copy is offered, and pins never
+    released (the pin check);
+  - leaving repair on a state before the required end (the leave check),
+    or on a state of an earlier term's leader (the copy check, the copy
+    being kept across the term);
+  - the acknowledgement that follows the install sent before the clearing
+    has run (the fenced answer check).
 
 Five are measured but not required, and a fixed test holds each: a
 leader counting a success past what it sent (only a member that lies
