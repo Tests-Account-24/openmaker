@@ -2545,6 +2545,36 @@ After committing 30, Sum was 37 and [Last](https://github.com/OpenMaker-Dev/open
 was 7 with no row selected. Reverting either clear restored List to
 10, 7.
 
+[O] [Delete Portal Row](https://github.com/OpenMaker-Dev/openmaker/issues/1808)
+changed which prices the aggregates used in a local invoice in FileMaker
+Pro 26.1.1 on macOS. Each script selected row 2 by number with Select on
+and set its price from 7 to 11. The five readings below are Count, Sum,
+Average, Min and Max of the related price. Before and after Set Field
+they were `2/40/20/7/33`. Each action used a separate copy.
+
+| Next action | Readings before Revert Record |
+|---|---|
+| Select row 1 without deleting it | 2/40/20/7/33 |
+| Delete the untouched creation row | 2/40/20/7/33 |
+| Delete row 1 (price 33) | 1/11/11/11/11 |
+| Set the creation row to 13 and delete it | 2/44/22/11/33 |
+| Also set row 1 to 17 before creating and deleting the 13 | 2/28/14/11/17 |
+
+[O] Repeating the saved-row and draft deletions without earlier reads
+gave the same results. In two more copies the script deleted row 1 and
+then set the remaining price to 17. Reading the aggregates between the
+delete and the second assignment gave `1/11/11/11/11` both times. With
+no reads until after the second assignment they gave `1/17/17/17/17`.
+
+[O] Two controls left 7 untouched until after deleting row 1. Reading
+the totals then and again after setting 17 gave `1/7/7/7/7` twice.
+Waiting until after setting 17 gave `1/17/17/17/17`. Revert Record
+restored `2/40/20/7/33` in all eleven copies.
+
+[U] Reading the functions separately across a deletion, typing instead
+of Set Field, repeated deletions, commit, other relationships and hosted
+files.
+
 [O] [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1555)
 with Select on replaced 10 with 20 on row 1. On moving to another column,
 OnObjectSave saw direct 20 and Sum 10. Revert restored 10. With 10 and 7

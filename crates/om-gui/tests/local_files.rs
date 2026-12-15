@@ -2405,6 +2405,45 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     let mut second = first.clone();
     second.value = 5;
     second.set_calculation(0, Some(&fixture::calc("2")));
+    let mut delete = ScriptStep::new(104);
+    delete.flags |= flag::NO_INTERACT;
+    let prices = reading(
+        r#""prices " & Count ( Notes::Amount ) & "/" & Sum ( Notes::Amount )
+           & "/" & Average ( Notes::Amount ) & "/" & Max ( Notes::Amount )"#,
+    );
+    let edit_then_delete = vec![
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "11"),
+        prices.clone(),
+        first.clone(),
+        delete.clone(),
+        prices.clone(),
+        first.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "17"),
+        prices.clone(),
+        revert.clone(),
+        first.clone(),
+        delete.clone(),
+        first.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "17"),
+        prices.clone(),
+        revert.clone(),
+        first.clone(),
+        delete.clone(),
+        prices.clone(),
+        first.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "17"),
+        prices.clone(),
+        revert.clone(),
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "12"),
+        last.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "13"),
+        delete,
+        prices.clone(),
+        revert.clone(),
+        prices,
+    ];
     let mut replace = insert.clone();
     replace.set_calculation(0, Some(&fixture::calc("9")));
     let mut units = insert.clone();
@@ -2695,6 +2734,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             vec![ScriptStep::new(62), listed_units, enter_body],
         ),
         fixture::script(16, "Remember line on commit", vec![remember_line]),
+        fixture::script(17, "Delete another line", edit_then_delete),
     ]);
     fixture::add_field(
         &mut root,
@@ -2899,6 +2939,27 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         }
     };
     save(&mut app, Some("0|1|20|20/10|10"), "10", "1", "10");
+
+    // Saved prices 20 and 10. A deletion exposes the other line's edit
+    // before commit, even when the deleted line was only a draft.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Delete another line");
+    for label in [
+        "prices 2/30/15/20",
+        "prices 1/11/11/11",
+        "prices 1/11/11/11",
+        "prices 1/17/17/17",
+        "prices 1/10/10/10",
+        "prices 1/10/10/10",
+        "prices 2/32/16/20",
+        "prices 2/30/15/20",
+    ] {
+        common::wait_for_label(&mut app, label);
+        common::click(&mut app, "OK");
+    }
+    common::wait_until(&mut app, "the reverted prices", |app| {
+        !app.state().script_running() && !common::unsaved(app)
+    });
 
     // The first Sum of Extended can be in a separate script before any edit.
     common::open_menu(&mut app, "Scripts");

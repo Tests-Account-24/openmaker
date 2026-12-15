@@ -289,6 +289,9 @@ pub(crate) struct Uncommitted {
     pub assignments: Option<om_data::ScriptAssignments>,
     /// Set Field's calculated history, including its style.
     pub assigned_history: Option<om_data::rules::HistoryAssignment>,
+    /// Functions read since Delete Portal Row, by occurrence and field.
+    /// Only saved Numbers restart. New lines still use early_line_totals.
+    pub refreshed_totals: BTreeMap<u64, BTreeMap<u64, Vec<NumericAggregate>>>,
     /// Related records changed, created or deleted through the record.
     pub related: Vec<RelatedDraft>,
     /// New Record made the record: Revert Record removes it. The fields
@@ -989,6 +992,10 @@ impl Window {
             transaction: transaction.filter(|_| !self.state.uncommitted.session),
         };
         let committed = self.commit_record(provider, write);
+        if committed.is_ok() {
+            // Discarding the only draft can leave no writes to commit.
+            self.state.uncommitted.refreshed_totals.clear();
+        }
         if entered {
             provider.leave_record_session();
         }
