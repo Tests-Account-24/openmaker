@@ -6015,24 +6015,24 @@ struct Unread {
 /// which keep their own rules. Listed here apart from `file::unread_rule`,
 /// which the sweep checks against it.
 fn under_the_rule(operation: &Operation) -> bool {
-    match operation {
+    matches!(
+        operation,
         Operation::ReserveRecordIds(_)
-        | Operation::EditDesign(_)
-        | Operation::SetNextSerial(_)
-        | Operation::ChangePassword(_)
-        | Operation::ResetPassword(_)
-        | Operation::EnableAccount(_)
-        | Operation::DeleteAccount(_)
-        | Operation::SaveFoundSet(_)
-        | Operation::AdvanceSerial(_)
-        | Operation::UploadToCatalog(_)
-        | Operation::ChangeSchema(_)
-        | Operation::StoreIndexes(_)
-        | Operation::StoreContainerData(_)
-        | Operation::AdjustContainerCount(_)
-        | Operation::SaveFile => true,
-        _ => false,
-    }
+            | Operation::EditDesign(_)
+            | Operation::SetNextSerial(_)
+            | Operation::ChangePassword(_)
+            | Operation::ResetPassword(_)
+            | Operation::EnableAccount(_)
+            | Operation::DeleteAccount(_)
+            | Operation::SaveFoundSet(_)
+            | Operation::AdvanceSerial(_)
+            | Operation::UploadToCatalog(_)
+            | Operation::ChangeSchema(_)
+            | Operation::StoreIndexes(_)
+            | Operation::StoreContainerData(_)
+            | Operation::AdjustContainerCount(_)
+            | Operation::SaveFile
+    )
 }
 
 fn each_failed_read_is_not_stored(tag: &str, tree: &OwnedNode) -> Option<Unread> {
