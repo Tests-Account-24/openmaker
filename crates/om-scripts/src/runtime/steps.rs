@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use om_calc::eval::{Repetition, Storage, VarScope};
+use om_calc::eval::{Repetition, VarScope};
 use om_calc::{Ctx, Value, ValueType};
 
 use super::host::{encoding, visibility, Bar, StepArg};
@@ -504,17 +504,14 @@ impl Runtime {
         if repetition == 0 || repetition > info.repetitions {
             return Ok(None);
         }
-        // Only global Text was measured. Do not redirect an access to a
-        // saved value or another field type based on those observations.
-        if wrapped
-            && (!matches!(info.storage, Storage::Global) || info.value_type != ValueType::Text)
-        {
-            return Err(ErrorCode::UNAVAILABLE);
-        }
-        Ok(Some(FieldRef {
+        let target = FieldRef {
             repetition,
             ..field
-        }))
+        };
+        if wrapped && !host.supports_wrapped_data_file_field(target, &info) {
+            return Err(ErrorCode::UNAVAILABLE);
+        }
+        Ok(Some(target))
     }
 
     /// Write to Data File resolves its source after the file ID, before

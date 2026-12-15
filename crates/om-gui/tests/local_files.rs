@@ -619,6 +619,54 @@ fn show(text: &str) -> om_scripts::ScriptStep {
     step
 }
 
+/// A calculated data file index of 65537 can replace a stored value
+/// even on a field with only one repetition (script-runtime.md 13.6).
+#[test]
+fn a_local_data_file_result_wraps_to_the_first_stored_repetition() {
+    use om_scripts::{flag, ScriptStep, StepData};
+
+    let folder = Folder::new("wrapped-result");
+    let mut exists = ScriptStep::new(188);
+    exists.flags |= flag::FILE_PATH;
+    exists.set_data_leaf(
+        StepData::PATH_STRING,
+        Some(om_scripts::text_node(&[StepData::PATH_STRING], "$path")),
+    );
+    exists.set_field_spec(
+        0,
+        Some(om_scripts::FieldSpec::new(
+            om_scripts::StoredKey::from_id(fixture::OCCURRENCE).unwrap(),
+            om_scripts::StoredKey::from_id(fixture::NAME).unwrap(),
+            0,
+        )),
+    );
+    exists.set_calculation(10, Some(&fixture::calc("65537")));
+    let mut revert = ScriptStep::new(51);
+    revert.set_flag(flag::NO_INTERACT, true);
+    let scripts = [fixture::script(
+        1,
+        "Check file",
+        vec![
+            fixture::on(86, true),
+            fixture::set_variable("$path", "Get ( FilePath )"),
+            exists,
+            fixture::set_variable("$result", "Get ( LastError ) & \"/\" & Tasks::Name"),
+            revert,
+            show("$result & \"/\" & Tasks::Name"),
+        ],
+    )];
+    let mut root = fixture::tree(&scripts, true);
+    fixture::add_local_accounts(&mut root);
+    add_name_field(&mut root);
+    fixture::write_tree(&folder.file(), &root);
+    let mut app = app();
+    common::show_open_file(&mut app);
+    choose(&mut app, &folder.file());
+    sign_in(&mut app, fixture::PASSWORD);
+    wait_open(&mut app);
+    run_and_read(&mut app, "Check file", "0/1/Write tests");
+}
+
 /// Save a Copy as [ `path` ; `kind` ] (37), the path a variable's.
 #[cfg(target_os = "linux")]
 fn save_a_copy(variable: &str, kind: u16) -> om_scripts::ScriptStep {
