@@ -2547,9 +2547,10 @@ was 7 with no row selected. Reverting either clear restored List to
 
 [O] [Delete Portal Row](https://github.com/OpenMaker-Dev/openmaker/issues/1808)
 changed which prices the aggregates used in a local invoice in FileMaker
-Pro 26.1.1 on macOS. Each script selected row 2 by number with Select on
-and set its price from 7 to 11. The five readings below are Count, Sum,
-Average, Min and Max of the related price. Before and after Set Field
+Pro 26.1.1 on macOS. The price was an indexed Number with a lookup
+(options `0x80000400`). Each script selected row 2 by number with Select
+on and set its price from 7 to 11. The five readings below are Count,
+Sum, Average, Min and Max of the related price. Before and after Set Field
 they were `2/40/20/7/33`. Each action used a separate copy.
 
 | Next action | Readings before Revert Record |
@@ -2571,9 +2572,24 @@ the totals then and again after setting 17 gave `1/7/7/7/7` twice.
 Waiting until after setting 17 gave `1/17/17/17/17`. Revert Record
 restored `2/40/20/7/33` in all eleven copies.
 
+[O] Eight more copies tested the [first read](https://github.com/OpenMaker-Dev/openmaker/issues/1818)
+after setting 7 to 11. With no earlier aggregate read or deletion,
+the five functions gave `2/44/22/11/33`. This differs from the earlier
+trial with 10 and 7. The same 44 appeared when the script first ran
+Revert Record on an unchanged parent, a new draft of 13, a deleted
+saved line or a draft of 13 that Delete Portal Row had removed.
+
+[O] Three variants also discarded the 13 and reverted before assigning
+11. Reading the totals before creating the draft gave 40 then 44.
+Reading them between Revert and the assignment gave 40 then 40. In the
+last copy the first read after the assignment gave 44 and deleting
+the untouched creation row kept 44. The final Revert restored 40
+in all eight copies.
+
 [U] Reading the functions separately across a deletion, typing instead
-of Set Field, repeated deletions, commit, other relationships and hosted
-files.
+of Set Field, repeated deletions, commit, deletion from the Records menu,
+other relationships and hosted files. Whether the lookup explains the
+difference between the two first-read trials is unknown.
 
 [O] [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1555)
 with Select on replaced 10 with 20 on row 1. On moving to another column,

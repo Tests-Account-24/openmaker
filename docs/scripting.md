@@ -1520,18 +1520,29 @@ A field save script that stores Sum before commit can leave the previous
 total on the parent even after the edit is saved.
 
 [Delete Portal Row](https://github.com/OpenMaker-Dev/openmaker/issues/1808)
-starts those readings over for plain Number fields in the same related
+starts those readings over for Number inputs in the same related
 occurrence when it removes a saved line or a draft. With saved prices
-33 and 7, Set Field changing 7 to 11 leaves Sum at 40. Deleting the 33
-then gives 11. Keeping the 33 and creating then deleting a draft gives
-44. Deleting an untouched creation row leaves 40.
+33 and 7, reading Sum before changing 7 to 11 keeps it at 40 until
+the deletion. Deleting the 33 then gives 11. Keeping the 33 and
+creating then deleting a draft gives 44. Deleting an untouched
+creation row leaves 40.
 
 The first reading after deletion includes assignments up to that read.
 After deleting the 33, reading Sum before replacing 11 with 17 keeps
 Sum at 11. Waiting until after the replacement gives 17. Revert restores
-40. The local comparison used Set Field and read all five functions
-together. Separate reads, repeated deletions and commit are inferred.
-This rule excludes typing, calculated fields, defaults and hosted files.
+40. A later edit in the same script starts with the ordinary saved-row
+rule. With no aggregate read between Revert and that edit, OpenMaker
+gave 40 and FileMaker Pro gave 44. The same [difference](https://github.com/OpenMaker-Dev/openmaker/issues/1818)
+occurred without any deletion or Revert.
+
+The local comparison used Set Field on a price with a lookup and read
+all five functions together. Separate reads, other defaults such as serial
+numbers and constants, validation, repeated deletions, deleting a typed
+draft and commit are inferred. Surviving new lines keep their earlier
+readings. The rule excludes typed inputs, calculated fields, auto-enter
+calculations, full-access and report reads, and hosted files. Deleting
+a row from the [Records menu](https://github.com/OpenMaker-Dev/openmaker/issues/1817)
+does not restart the readings. That case is unmeasured in FileMaker Pro.
 See the [saved-row readings](re/script-runtime.md#aggregates-while-editing-a-saved-portal-row).
 
 [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1555)

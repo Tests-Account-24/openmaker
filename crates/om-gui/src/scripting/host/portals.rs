@@ -66,6 +66,8 @@ use super::{data_error, note_failure, Act, WorkerHost, BEGUN_RECORD};
 use crate::scripting::PortalIdentity as Row;
 use crate::worker::{LineParent, LinePreview};
 
+// The measured price has a lookup. Only auto-enter calculations take
+// the separate default path here (script-runtime.md 13.24).
 pub(super) fn plain_number(schema: &CalcSchema, related: u64, field: u64) -> bool {
     schema.field(related, field).is_some_and(|f| {
         f.class == FieldClass::Data
@@ -1573,10 +1575,12 @@ impl WorkerHost<'_> {
     ) {
         let file = &self.s.file;
         let state = &file.window.state;
-        if !state
-            .uncommitted
-            .refreshed_totals
-            .contains_key(&field.occurrence)
+        if self.elevated
+            || self.report_record.is_some()
+            || !state
+                .uncommitted
+                .refreshed_totals
+                .contains_key(&field.occurrence)
             || context.occurrence != file.occurrence
             || context.record != state.record.and_then(|r| u64::try_from(r).ok())
             || !self
@@ -1602,7 +1606,10 @@ impl WorkerHost<'_> {
         record: u64,
     ) -> Option<(usize, String)> {
         let open = &self.s.file.window.state.uncommitted;
-        if !open.refreshed_totals.contains_key(&field.occurrence) {
+        if self.elevated
+            || self.report_record.is_some()
+            || !open.refreshed_totals.contains_key(&field.occurrence)
+        {
             return None;
         }
         let (index, draft) = self.aggregate_draft(

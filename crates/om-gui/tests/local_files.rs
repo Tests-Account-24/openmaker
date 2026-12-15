@@ -2409,9 +2409,23 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     delete.flags |= flag::NO_INTERACT;
     let prices = reading(
         r#""prices " & Count ( Notes::Amount ) & "/" & Sum ( Notes::Amount )
-           & "/" & Average ( Notes::Amount ) & "/" & Max ( Notes::Amount )"#,
+           & "/" & Average ( Notes::Amount ) & "/" & Min ( Notes::Amount )
+           & "/" & Max ( Notes::Amount )"#,
     );
     let edit_then_delete = vec![
+        // Discarding the only draft leaves no pending writes. Revert
+        // must still end the deletion's effect on later assignments.
+        last.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "13"),
+        delete.clone(),
+        revert.clone(),
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "11"),
+        prices.clone(),
+        last.clone(),
+        delete.clone(),
+        prices.clone(),
+        revert.clone(),
         second.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "11"),
         prices.clone(),
@@ -2945,14 +2959,16 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Delete another line");
     for label in [
-        "prices 2/30/15/20",
-        "prices 1/11/11/11",
-        "prices 1/11/11/11",
-        "prices 1/17/17/17",
-        "prices 1/10/10/10",
-        "prices 1/10/10/10",
-        "prices 2/32/16/20",
-        "prices 2/30/15/20",
+        "prices 2/30/15/10/20",
+        "prices 2/30/15/10/20",
+        "prices 2/30/15/10/20",
+        "prices 1/11/11/11/11",
+        "prices 1/11/11/11/11",
+        "prices 1/17/17/17/17",
+        "prices 1/10/10/10/10",
+        "prices 1/10/10/10/10",
+        "prices 2/32/16/12/20",
+        "prices 2/30/15/10/20",
     ] {
         common::wait_for_label(&mut app, label);
         common::click(&mut app, "OK");

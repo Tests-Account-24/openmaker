@@ -5655,9 +5655,12 @@ impl Records for WorkerHost<'_> {
         }
         // A new record reverts even unchanged: it goes (6.3 O3).
         if !self.s.file.window.is_modified() && !self.s.file.window.is_new() {
+            // Discarding the only draft can leave no writes. A later
+            // edit in this script must start with ordinary saved totals.
+            let state = &mut self.s.file.window.state;
+            state.uncommitted.refreshed_totals.clear();
             // Revert still exits an active portal row. Otherwise Go to
             // Field re-enters that row instead of the first (13.24).
-            let state = &self.s.file.window.state;
             // A script can start with a remembered row while the user
             // is already in a field of the layout's own record.
             if state.mode == Mode::Browse
