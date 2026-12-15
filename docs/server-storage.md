@@ -6172,34 +6172,34 @@ its leader is cut off and the answer arrives once the member took a
 higher term (an answer of an earlier term), and else it arrives up to two
 election timeouts late. A fenced member leaves repair only with a leader
 in office, so a schedule can still end with a majority fenced. Of 240
-seeds, 82 draw the faults that lead to repair: 100 copies damaged and 65
-unreadable at a start, 23 tails after them (7 damaged, 7 cut short, 9
-emptied) and 72 places at a log's end that fail reads (none is drawn on a
+seeds, 82 draw the faults that lead to repair: 102 copies damaged and 64
+unreadable at a start, 24 tails after them (7 damaged, 8 cut short, 9
+emptied) and 76 places at a log's end that fail reads (none is drawn on a
 disk whose cache shows other bytes than the device, after a stop with a
-write pending, since the open reads the cache); 162 opens found a
-passed-over copy with no whole batch after the marker and 111 an
+write pending, since the open reads the cache); 163 opens found a
+passed-over copy with no whole batch after the marker and 117 an
 unreadable end (the first count includes signs the crashes made on their
-own, in every kind of schedule), and 676 opens came up fenced. Members in
-repair sent 2,092 requests for their required end (one at most per
+own, in every kind of schedule), and 681 opens came up fenced. Members in
+repair sent 2,077 requests for their required end (one at most per
 append taken: a member asks again after an answer it cannot compare) and
-leaders 1,666 answers; 106 required ends were recorded and 5 lowered by
+leaders 1,653 answers; 103 required ends were recorded and 5 lowered by
 a later answer whose leader's log ended before them, 3 check points
-compared equal, 17 unreadable ends were given up by a leader's cut, and
-90 members left repair, 57 of them in a steady phase and 3 on an install
+compared equal, 16 unreadable ends were given up by a leader's cut, and
+86 members left repair, 55 of them in a steady phase and 3 on an install
 of their leader's state. The faults drawn where those rules
-are at stake: 141 power losses of a member in repair, 111 members cut
-off with their leader after asking, 117 leaders cut off after an answer
-(70 of them while the end they gave, or the entry stored toward it, lay
-past what every other member held), and 197 answers held back; 87
+are at stake: 142 power losses of a member in repair, 106 members cut
+off with their leader after asking, 116 leaders cut off after an answer
+(68 of them while the end they gave, or the entry stored toward it, lay
+past what every other member held), and 196 answers held back; 86
 answers of an earlier start and 24 of an earlier term reached a member in
-repair, each changing nothing. 27 runs ended with a majority fenced,
+repair, each changing nothing. 29 runs ended with a majority fenced,
 skipping the steady phase's election and the minority phase, all of them
 schedules that draw the faults; before state transfer, in 3 more (seeds
 71, 74 and 169) members stayed in repair because their logs no longer
 reached their leader's base. Of the 158 schedules that draw none
 of the faults, none ends with a member in repair: a member the crashes
 alone fenced recovers. No run ends with a leader that cannot commit. Of
-the minority phases judged, all 213 took the leader down.
+the minority phases judged, all 211 took the leader down.
 
 **State copies** (section 7.5, "State, as built"). A member that is down
 or cut off while its leader's checkpoints retire the log comes back
@@ -6242,24 +6242,24 @@ What the simulator checks of a copy and an install:
   four ticks for every page of the leader's state, and eight election
   timeouts for a copy that has to begin again.
 
-Of the 240 seeds, the members made 85 copies from 374 offers. Leaders gave
-363 pages, and 48 copies were installed, 3 of them by members that left
+Of the 240 seeds, the members made 82 copies from 375 offers. Leaders gave
+380 pages, and 49 copies were installed, 3 of them by members that left
 repair on the install. Along the way, 22 power losses hit either side
-part way, 1 page was damaged in flight, 3 requests were held past a pin's
+part way, 1 page was damaged in flight, 2 requests were held past a pin's
 bound, and 10 pins ended while their member was still behind. Two copies
 were pinned at once at most.
 
 On `main` before this, 32 runs of the 240 ended with a member behind, 3
 (seeds 71, 74 and 169) with a member in repair and behind, and 28
 minority phases were passed only because a barrier excused them. Now
-none: every member behind recovers, and all 213 minority phases commit.
+none: every member behind recovers, and all 211 minority phases commit.
 
-Over 3,000 seeds not run before (4000000 to 4002999) the counts were:
-- 4,454 offers, 1,007 copies, 4,946 pages given and 603 installs, 31 of
+Over 3,000 seeds not run before (5000000 to 5002999) the counts were:
+- 4,413 offers, 938 copies, 4,550 pages given and 553 installs, 33 of
   them leaving repair;
-- 31 pages damaged in flight, 215 power losses part way, 60 requests held
-  past a pin's bound and 142 pins ended early;
-- no run ended with a member behind, and all 2,631 minority phases
+- 24 pages damaged in flight, 194 power losses part way, 60 requests held
+  past a pin's bound and 131 pins ended early;
+- no run ended with a member behind, and all 2,608 minority phases
   committed.
 
 A fixed schedule plays the copies by hand (`copy_behind`), and fails with
@@ -6624,12 +6624,12 @@ their order: an answer held past the member's own checkpoint, with no
 entry written after it. Six plants of copies are required of a case of
 the copy schedule (`copy_behind`, "State copies" above), each found by
 the case of its own and by few seeds of 240:
-- a copy kept across a higher term (12 seeds, 4 of the first 60, case 3);
+- a copy kept across a higher term (11 seeds, 4 of the first 60, case 3);
 - an install of what is taken before the copy is complete (1, case 0);
 - a page taken without its hash compared (none: the seeds damage a page in
   flight once in 240 runs; case 0);
 - leaving repair on a state before the required end (1, case 2);
-- leaving on a state of an earlier term's leader (12, case 3: the copy
+- leaving on a state of an earlier term's leader (11, case 3: the copy
   kept across the term is the copy check's finding before any leaving);
 - the acknowledgement that follows the install before the clearing (3,
   case 1).
