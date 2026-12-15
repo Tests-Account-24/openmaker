@@ -5447,7 +5447,12 @@ stored when it ends reports the commit's error, not 0.
   when it hosts the file, at a start or at the Admin Console's open of a
   closed file: what is written to the `.fmp12` later is found the next
   time, as a file with another digest, imported again, its old tree
-  dropped. The store keeps the tree of every name it ever hosted: a file
+  dropped. Once the store's copy of a file has taken changes, that is
+  decided otherwise (2026-12-15,
+  [#1600](https://github.com/OpenMaker-Dev/openmaker/issues/1600)): a
+  start serves the store's copy and raises an alert when the `.fmp12`
+  changed after the import, and never imports over stored changes. The
+  store keeps the tree of every name it ever hosted: a file
   the server no longer hosts keeps its tree in the store, and in every
   later version's table of roots, until the store folder is removed
   ([#853](https://github.com/OpenMaker-Dev/openmaker/issues/853)).
