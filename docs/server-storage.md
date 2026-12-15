@@ -5792,32 +5792,33 @@ its leader is cut off and the answer arrives once the member took a
 higher term (an answer of an earlier term), and else it arrives up to two
 election timeouts late. A fenced member leaves repair only with a leader
 in office, so a schedule can still end with a majority fenced. Of 240
-seeds, 82 draw the faults that lead to repair: 99 copies damaged and 62
-unreadable at a start, 23 tails after them (9 damaged, 4 cut short, 10
-emptied) and 72 places at a log's end that fail reads (none is drawn on a
+seeds, 82 draw the faults that lead to repair: 99 copies damaged and 63
+unreadable at a start, 24 tails after them (7 damaged, 7 cut short, 10
+emptied) and 71 places at a log's end that fail reads (none is drawn on a
 disk whose cache shows other bytes than the device, after a stop with a
-write pending, since the open reads the cache); 157 opens found a
-passed-over copy with no whole batch after the marker and 114 an
+write pending, since the open reads the cache); 159 opens found a
+passed-over copy with no whole batch after the marker and 109 an
 unreadable end (the first count includes signs the crashes made on their
-own, in every kind of schedule), and 609 opens came up fenced. Members in
-repair sent 821 requests for their required end and leaders 610 answers;
-108 required ends were recorded and 5 lowered by a later answer whose
-leader's log ended before them, 6 check points compared equal, 14
-unreadable ends were given up by a leader's cut, and 96 members left
-repair, 54 of them in a steady phase. The faults drawn where those rules
-are at stake: 122 power losses of a member in repair, 70 members cut off
-with their leader after asking, 81 leaders cut off after an answer (46 of
-them while the end they gave, or the entry stored toward it, lay past
-what every other member held), and 134 answers held back; 58
-answers of an earlier start and 15 of an earlier term reached a member in
-repair, each changing nothing. 22 runs ended with a majority fenced,
+own, in every kind of schedule), and 673 opens came up fenced. Members in
+repair sent 2,356 requests for their required end (one at most per
+append taken: a member asks again after an answer it cannot compare) and
+leaders 1,932 answers; 101 required ends were recorded and 5 lowered by
+a later answer whose leader's log ended before them, 3 check points
+compared equal, 16 unreadable ends were given up by a leader's cut, and
+82 members left repair, 50 of them in a steady phase. The faults drawn where those rules
+are at stake: 147 power losses of a member in repair, 104 members cut
+off with their leader after asking, 122 leaders cut off after an answer
+(76 of them while the end they gave, or the entry stored toward it, lay
+past what every other member held), and 197 answers held back; 91
+answers of an earlier start and 23 of an earlier term reached a member in
+repair, each changing nothing. 27 runs ended with a majority fenced,
 skipping the steady phase's election and the minority phase, all of them
-schedules that draw the faults; in 3 more (seeds 4, 71 and 144) one
-member stayed in repair because its log no longer reaches its leader's
-base (state transfer is not built). Of the 158 schedules that draw none
+schedules that draw the faults; in 3 more (seeds 71, 74 and 169) members
+stayed in repair because their logs no longer reach their leader's base
+(state transfer is not built). Of the 158 schedules that draw none
 of the faults, none ends with a member in repair: a member the crashes
 alone fenced recovers. No run ends with a leader that cannot commit. Of
-the minority phases judged, 216 took the leader down and 2 kept it.
+the minority phases judged, 211 took the leader down and 2 kept it.
 
 What is committed is the simulator's own record, taken from the disks
 and not from any member's core. Each term has one chain: every entry of
@@ -5985,9 +5986,9 @@ At a timeout of 4 the delay is one
 tick: one round trip takes two ticks, the pre-vote's and the vote's
 together four, so a member that does not restart its timer on standing
 has its votes processed after the tick a timeout drawn at 4 falls due,
-and the seeded runs find it there too: of 240 seeds with that plant, 114
-fail, all by this timing check, 46 of the 142 schedules with a timeout
-of 4, 34 of 52 with 10 and 34 of 46 with 16 (106 while fenced members
+and the seeded runs find it there too: of 240 seeds with that plant, 115
+fail, all by this timing check, 50 of the 142 schedules with a timeout
+of 4, 31 of 52 with 10 and 34 of 46 with 16 (106 while fenced members
 could not leave repair, 126 before part 2's faults: where members are
 fenced, fewer elections run). The fixed test below holds it on a
 network that delays every message two ticks. Then
@@ -6076,25 +6077,27 @@ record, is the phase skipped, counted: whoever goes down, what is left
 cannot elect.
 
 Forty planted defects (`consensus::Plant`) each name the checks they
-must break, and each must be found by one of them: thirty-four by a seed
-of the default run, and six of leaving repair by a case of a fixed
-schedule (below). A leader counting a success of an earlier term is
-thin: it needs
+must break, and each must be found by one of them: thirty-three by a seed
+of the default run, and seven of leaving repair by a case of a fixed
+schedule (below). A leader counting a success of an earlier term needs
 the returning-leader history and then an acknowledgement past the new
-`empty`, and only 5 seeds of 240 find it (the first 15). Under round 4's
-schedules no seed of the default run found it, and a search pinned to its
-first seed stood in; any change to the schedules can move it out again.
-Its guard is the fixed returning-leader test, which plays that history by
-hand and fails with the plant in. Four plants of leaving repair need a
-history the seeded runs draw too rarely to rest on, though the faults
-drawn where their rules are at stake make it likelier: an answer of an
-earlier term taken (3 seeds of 240), a required end left as it was when
-the leader's log ends before it (5), leaving with nothing checked against
-the leader (13), and what was checked against an earlier term's leader
-kept after a higher term (none: it needs a later leader on another branch
-of the log, whose first append the member refuses). The seeded runs only
-measure them; the schedule across two leaders must find each, whatever
-the seeds find. That schedule (`across_two_leaders`), the first review's,
+`empty`; since the count check bounds a leader's count by the
+acknowledgements of its own term and start, it sees the wrong count
+itself, and 21 seeds of 240 find it (the first 5), where 5 did (the first
+15) when only a commit before the disks showed it. Its guard is still the
+fixed returning-leader test, which plays that history by hand and fails
+with the plant in. Seven plants of leaving repair need a history the
+seeded runs draw too rarely to rest on, though the faults drawn where
+their rules are at stake make it likelier: an answer of an earlier term
+taken (3 seeds of 240), and one of an earlier start (9, a single one
+among the first 60), a required end left as it was when the leader's
+log ends before it (5), leaving with nothing checked against the leader
+(9), what was checked against an earlier term's leader kept after a
+higher term (none: it needs a later leader on another branch of the log,
+whose first append the member refuses), leaving while the log ends at a
+place it could not read (none) and an answer it cannot compare counted
+(none). The seeded runs only measure them; each must be found by a case
+of its fixed schedule, whatever the seeds find. That schedule (`across_two_leaders`), the first review's,
 runs five members A, B, C, D and M with real stores, appends of two
 entries, a timeout of 40 and every message delivered by hand: A leads term
 1, its `empty` entry committed everywhere; M starts again with a place
@@ -6108,9 +6111,15 @@ themselves), A's held answer and a restart of M, both ways, everything
 flows until M leaves. B's first append is refused at M, whose entry 2 is
 A's, so what M checked against A is still there when B's answer lowers its
 end to 3. With nothing planted every order leaves, M holding B's log
-through 3, every check holding; the four plants are found by 19, 40, 20
-and 10 of the 40 orders, by the end check, the end check, the leave check
-and the leave check. A fifth, a member that leaves while its log still
+through 3, every check holding; four plants are found by 10, 40, 20 and
+10 of the 40 orders (an answer of an earlier term, an end not replaced,
+leaving unchecked, an earlier term's evidence kept), by the end check,
+the end check, the leave check and the leave check. An answer of an
+earlier start has a schedule of its own (`answer_of_earlier_start`):
+three members, M started again with a place after entry 1 it cannot read
+asks, its leader's answer is held, M starts again, hears that leader and
+asks again, and the held answer then arrives; it must change nothing, and
+planted the end check sees M take it. A sixth, a member that leaves while its log still
 ends at a place it could not read, has a schedule of its own (the second
 review's, `unreadable_end_left_behind`): three members, entry 1 committed
 everywhere, M started again with a place right after it that cannot be
@@ -6122,7 +6131,7 @@ for nothing and nobody is elected until A returns, while planted M leaves
 at the comparison, is elected with B's vote and its store refuses its
 `empty` entry. Both cases find the plant: the election by that refusal,
 the other by the schedule's own check that M stays in repair until the
-cut. A sixth, an answer whose entry the member cannot compare counted as
+cut. A seventh, an answer whose entry the member cannot compare counted as
 its term's answer, has one too (`answer_past_own_checkpoint`): three
 members; M, started again with a place after entry 1 it cannot read,
 records the end 2 it does not hold yet; A writes 3 to 10, large enough to

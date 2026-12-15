@@ -4461,7 +4461,7 @@ fn long_clusters_keep_the_rules_of_consensus() {
 }
 
 /// The planted defects a seed of the default run must find.
-const PLANTS: [Plant; 34] = [
+const PLANTS: [Plant; 33] = [
     Plant::VoteUnflushed,
     Plant::CountOlderTerm,
     Plant::CommitUnchecked,
@@ -4489,7 +4489,6 @@ const PLANTS: [Plant; 34] = [
     Plant::RepairClearedByRestart,
     Plant::MarkUnsettled,
     Plant::UnreadableUnrecorded,
-    Plant::EndOfEarlierStart,
     Plant::EndRecordedLate,
     Plant::EndLoweredByRestart,
     Plant::LeaveUndurable,
@@ -4527,8 +4526,9 @@ const MEASURED: [Plant; 5] = [
 /// leader): each must be found by a case of its fixed schedule
 /// ([`scheduled_case`]), whatever the seeds find, and the seeded runs only
 /// measure them.
-const SCHEDULED: [Plant; 6] = [
+const SCHEDULED: [Plant; 7] = [
     Plant::EndOfEarlierTerm,
+    Plant::EndOfEarlierStart,
     Plant::EndNotReplaced,
     Plant::LeaveUnchecked,
     Plant::LeaveCheckedEarlierTerm,
@@ -4540,18 +4540,20 @@ const SCHEDULED: [Plant; 6] = [
 fn scheduled_cases(plant: Plant) -> usize {
     match plant {
         Plant::LeaveUnreadable => 2,
-        Plant::UncomparedAnswerCounts => 1,
+        Plant::UncomparedAnswerCounts | Plant::EndOfEarlierStart => 1,
         _ => late_orders().len(),
     }
 }
 
 /// Case `k` of the fixed schedule that must find `plant`, with `plant` in:
-/// [`unreadable_end_left_behind`] (the election first), or
-/// [`answer_past_own_checkpoint`], or an order of [`across_two_leaders`].
+/// [`unreadable_end_left_behind`] (the election first),
+/// [`answer_past_own_checkpoint`], [`answer_of_earlier_start`], or an order
+/// of [`across_two_leaders`].
 fn scheduled_case(plant: Plant, k: usize) -> Outcome<World> {
     match plant {
         Plant::LeaveUnreadable => unreadable_end_left_behind(Some(plant), k == 1),
         Plant::UncomparedAnswerCounts => answer_past_own_checkpoint(Some(plant)),
+        Plant::EndOfEarlierStart => answer_of_earlier_start(Some(plant)),
         _ => {
             let (order, before) = late_orders()[k];
             across_two_leaders(Some(plant), order, before)
@@ -7271,6 +7273,72 @@ fn a_member_whose_log_ends_unreadable_leaves_only_once_its_leader_cut_it() {
         unreadable_end_left_behind(None, same_term)
             .unwrap_or_else(|e| panic!("same term {same_term}: {e}"));
     }
+}
+
+/// An answer to a request of an earlier start (section 7.5): of three, A
+/// leads with B and M, entry 1 committed; M starts again with a place after
+/// entry 1 that cannot be read and asks A, whose answer is held back; M
+/// starts again, hears A's heartbeat in its new start, and asks again; then
+/// the held answer arrives. It names the earlier start and must change
+/// nothing; M leaves on the answer of its new start. Planted
+/// (`EndOfEarlierStart`), M takes it, which the end check sees.
+fn answer_of_earlier_start(plant: Option<Plant>) -> Outcome<World> {
+    let (a, b, m) = (0, 1, 2);
+    let mut w = World::scripted_with(3, plant, 8, (40, 1));
+    let election = w.timing.0;
+    let is_append = |x: &Message| matches!(x.body, Body::Append { .. });
+    let is_answer = |x: &Message| matches!(x.body, Body::EndReply { .. });
+    w.win(a, &[b, m])?;
+    w.exchange(a, &[b, m])?;
+    w.tick_member(a, 1)?;
+    w.exchange(a, &[b, m])?;
+    w.nodes[m].member = None;
+    w.nodes[m].sim.crash(Fates::KeepAll);
+    w.nodes[m].sim.restart();
+    let Some((None, None, Some(place))) = injure(&w.nodes[m].sim, 4, 0, 0) else {
+        panic!("no place after M's marker");
+    };
+    w.nodes[m].bad = Some(place);
+    w.take(|_, f, t| f == m || t == m);
+    w.open(m)?;
+    // M asks; A's answer is held.
+    let ask = |w: &mut World| -> Outcome {
+        w.tick_member(a, 1)?;
+        w.take(|x, f, t| f == a && t != m && is_append(x));
+        assert!(w.one(|x, f, t| f == a && t == m && is_append(x))?);
+        w.pass(|_, f, t| f == m && t == a)
+    };
+    ask(&mut w)?;
+    let held = w.take(|x, f, t| f == a && t == m && is_answer(x));
+    assert_eq!(held.len(), 1);
+    // M starts again, hears A and asks again; the held answer arrives.
+    w.restart(m)?;
+    ask(&mut w)?;
+    let fresh = w.take(|x, f, t| f == a && t == m && is_answer(x));
+    w.flight.push((w.now, 0, held.into_iter().next().unwrap()));
+    assert!(w.one(|x, f, t| f == a && t == m && is_answer(x))?);
+    assert_eq!(w.core_of(m).repair(), Some(Repair { required_end: None }));
+    for x in fresh {
+        w.flight.push((w.now, 0, x));
+    }
+    let left = |w: &World| {
+        w.nodes[m]
+            .member
+            .as_ref()
+            .is_some_and(|x| x.core.repair().is_none() && x.store.repair_record().is_none())
+    };
+    if !w.run_until(40 * election, left)? {
+        return Err(w.fail(
+            Check::Settle,
+            "M did not leave repair on its new start's answer",
+        ));
+    }
+    Ok(w)
+}
+
+#[test]
+fn an_answer_of_an_earlier_start_changes_nothing() {
+    answer_of_earlier_start(None).unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// A member in repair caught up behind an idle leader (the second review of
