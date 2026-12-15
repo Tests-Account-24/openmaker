@@ -1083,7 +1083,9 @@ impl WorkerHost<'_> {
         };
         // Without Select the active field and repetition stay put (13.24).
         // A peer may have replaced the record at this number during a pause.
+        // Go to Record can also leave the field in a different found-set row.
         if !select
+            && (!found || row == current)
             && identity.is_some()
             && kept.is_some_and(|r| {
                 r.occurrence == portal.occurrence && r.row == row && r.identity == identity
@@ -1747,8 +1749,9 @@ impl WorkerHost<'_> {
     }
 
     /// A scalar read and Go to Related Record must agree on which row
-    /// the script chose. A stale position has no value and cannot supply
-    /// the destination record, even when another row took its place.
+    /// the script chose. In a related portal a stale position has no
+    /// value and cannot supply the destination record. A found-set
+    /// portal still reads by position.
     pub(super) fn active_row_target(&mut self, occurrence: u64) -> HostResult<Option<Row>> {
         let Some((portal, active)) = self.active_row(occurrence) else {
             return Ok(None);

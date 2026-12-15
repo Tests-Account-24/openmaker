@@ -2385,6 +2385,14 @@ creating Attachments; its option word is 257.
   that portal each time.
   Selecting row 4 returned 101 and kept record and row 2. Choosing
   row 2 without Select then activated a field.
+- [O] On a fresh local copy starting on record 2 of 2, Go to Portal Row
+  by number 1 without Select made record and row 1 active.
+  [Go to Record](https://github.com/OpenMaker-Dev/openmaker/issues/1881)
+  with Last made record and row 2 active. Choosing portal row 1 again
+  returned to record and row 1. Last again made record and row 2
+  active. Go to Portal Row with Previous returned to record and row 1.
+  All five steps returned 0 with a nonempty ActiveFieldName. The records
+  in five tables were unchanged.
 - [I] Scan the layout in stacking order, visiting children before the
   next sibling. The empty name is consistent with the unnamed portal.
 - [U] The effect of changing the visible tab, hiding a portal by
@@ -2443,9 +2451,9 @@ creating Attachments; its option word is 257.
   without a dialog returned 0. RecordNumber, ActivePortalRowNumber
   and FoundCount were all 1. Revert Transaction restored record 2,
   row 0 and both records. The records in five tables were unchanged.
-- [U] A found set changed by the trigger or a second client, new records,
-  deleting the last or only record, and found-set portals with a sort,
-  filter or initial row above 1.
+- [U] A found set changed by the trigger or a [second client](https://github.com/OpenMaker-Dev/openmaker/issues/1882),
+  new records, deleting the last or only record, and found-set portals with a
+  [sort, filter or initial row above 1](https://github.com/OpenMaker-Dev/openmaker/issues/1880).
 - [O] In [four local invoice copies](https://github.com/OpenMaker-Dev/openmaker/issues/1795)
   in Browse in FileMaker Pro 26.1.1 on macOS, two saved lines had
   prices 33 and 7. A script with error capture on assigned price 11
@@ -2729,9 +2737,9 @@ creating Attachments; its option word is 257.
   commit are unmeasured in FileMaker Pro.
 - Go to Related Record from the active row: that row's record is current
   in the related layout (Show only related records on or off).
-- Go to Record keeps the active row number on the next record (101 after
-  moving when that record lacks the row); Go to Layout away and back
-  clears it, Go to Layout to the current layout keeps it.
+- In a related portal, Go to Record keeps the active row number on the
+  next record (101 after moving when that record lacks the row). Go to
+  Layout away and back clears it. Going to the current layout keeps it.
 
 #### Aggregates before the first related commit
 

@@ -1914,13 +1914,16 @@ fn a_found_set_portal_commits_only_when_moving_to_another_record() {
             &[&[4], &[5], &uint_segment(PORTALS), &[7]],
             OwnedNode::leaf(Vec::new(), portal_only_store(OCCURRENCE, NAME)),
         );
-        add_layout_trigger_script(root, TriggerEvent::RecordCommit, 92, "veto");
+        add_layout_trigger_script(root, TriggerEvent::RecordCommit, 92, "refuse once");
         add_script(
             root,
             &hidden(fixture::script(
                 92,
-                "Veto",
-                vec![note("$$calls", "$$calls + 1"), fixture::exit_with("0")],
+                "Refuse once",
+                vec![
+                    note("$$calls", "$$calls + 1"),
+                    fixture::exit_with("$$calls > 1"),
+                ],
             )),
         );
         let select = |n| {
@@ -1952,20 +1955,33 @@ fn a_found_set_portal_commits_only_when_moving_to_another_record() {
                     note("$second", state),
                     go_to_portal_row(3),
                     note("$previous", state),
+                    note("$field", "Get ( ActiveFieldName )"),
+                    // Even if Go to Record kept the field in row 1, choosing
+                    // that row again must also make its record current.
+                    fixture::go_to_record(2),
+                    note("$last", "Get ( RecordNumber )"),
+                    go_to_portal_row_number("1"),
+                    note("$back", state),
+                    set_field(OCCURRENCE, NAME, 1, r#""saved""#),
+                    select("2"),
+                    note("$saved", state),
                     show(
-                        r#""found " & $same & " " & $past & " " & $veto & " " & $second & " " &
-                $previous & " " & Get ( ActiveFieldName )"#,
+                        r#""found " & $same & " " & $past & " " & $veto & " " & $second &
+                            " " & $previous & " " & $field & " " & $last & " " & $back & " " & $saved"#,
                     ),
                 ],
             ),
         );
     });
     let mut app = open(&hosted);
+    let mut expected = stored(&hosted, TABLE, &[(NAME, 1)]);
+    expected[0].1[0] = "saved".into();
     expect(
         &mut app,
         "Found rows",
-        "found 0/1/1/2/0 101/1/1/2/0 20/1/0/2/1 0/2/2/0/1 0/1/1/0/1 Name",
+        "found 0/1/1/2/0 101/1/1/2/0 20/1/0/2/1 0/2/2/0/1 0/1/1/0/1 Name 2 0/1/1/0/1 0/2/2/0/2",
     );
+    assert_eq!(stored(&hosted, TABLE, &[(NAME, 1)]), expected);
 }
 
 #[test]
