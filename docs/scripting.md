@@ -314,31 +314,40 @@ When a target index fails, the variable stays unchanged but a successful
 read has already advanced the file position. Open Data File leaves the
 file open. Its ID is available in `Get ( OpenDataFileInfo )`.
 
-For global Text fields, all six data file steps truncate the calculated
+For field repetitions, all six data file steps truncate the calculated
 index toward zero. If the result is positive, they use its low 16 bits.
 For example,
 [65537 selects repetition 1](https://github.com/OpenMaker-Dev/openmaker/issues/1846)
-and 65538.7 selects repetition 2. **A read can replace the first
-value and a write can export it.** A positive multiple of 65536
-selects no repetition. This rule is inferred from local FileMaker Pro
-trials. If wrapping would select an existing repetition of
-[another field type or a stored field](https://github.com/OpenMaker-Dev/openmaker/issues/1851),
-OpenMaker returns 3 to avoid redirecting the operation. Variable
-indices keep their full range.
+and 65538.7 selects repetition 2. With three repetitions, 65539 selects
+the third. **A read can replace the first value and a write can
+export it.** A positive multiple of 65536 selects no repetition.
+OpenMaker infers this rule for any repetition count from local
+FileMaker Pro trials with three repetitions. Variable indices keep
+their full range.
+
+The desktop allows a wrapped index to select an existing repetition
+on global Text data fields. In Browse mode on a local file, it also
+allows [stored Text, stored Number and global Number](https://github.com/OpenMaker-Dev/openmaker/issues/1851)
+data fields on the layout's table occurrence. For other fields,
+including [global calculations](https://github.com/OpenMaker-Dev/openmaker/issues/1854)
+and summaries, the desktop returns 3 if wrapping would redirect the
+operation to an existing value.
 
 Write to Data File evaluates a [field repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1835)
 after the file ID. Fixed 2 and a calculation of 2 in slot 10 both
-export the second value. If a calculated index is missing, empty or
-`?`, or the repetition is past the last one, the step writes empty
-data. Append line feed still writes LF. Zero and negative indices
-give 3 and write nothing.
+export the second value. A missing, empty or invalid (`?`) calculation
+or a positive index that selects no repetition supplies empty data.
+Append line feed still writes LF. Zero and negative indices give 3
+and write nothing.
 
 Get File Exists, Get File Size, Open Data File, Get Data File Position
 and Read from Data File [replace the selected field repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1840).
 For a 12-byte file, Get File Size replaces 11 with 12.
-An absent, empty or invalid index calculation or an index past the last
-repetition gives 111. Zero and [negative indices of any magnitude](https://github.com/OpenMaker-Dev/openmaker/issues/1842)
-give 102. An index error leaves the field unchanged. The file stays
+An absent, empty or invalid index calculation or a positive index that
+selects no repetition gives 111. Zero and [negative indices of any magnitude](https://github.com/OpenMaker-Dev/openmaker/issues/1842)
+give 102 in OpenMaker. At -65535, FileMaker Pro gave 102 on globals
+and [408 on stored Text and Number fields](https://github.com/OpenMaker-Dev/openmaker/issues/1853).
+An index error leaves the field unchanged. The file stays
 open after Open Data File and a successful read still advances the
 position. The desktop refuses non-global related targets.
 
@@ -351,7 +360,7 @@ The five result steps return 3 after the operation and leave the field
 unchanged. This is an OpenMaker safeguard.
 
 The [comparison](re/script-runtime.md#136-variables-s03-u11-in-part)
-used local files, UTF-8 and global Text fields. On the five result
+used local files, UTF-8 and Text and Number data fields. On the five result
 steps, OpenMaker looks up the target field and evaluates its index
 after the operation succeeds. A missing field then gives 102.
 This order for missing fields and competing errors is inferred, as

@@ -1784,11 +1784,24 @@ file remained listed until the script closed it.
 | 32769, 65535, 65536, 65540 | LF only | Returned 111 and left both values intact |
 | -65535 | Error 3 and no bytes | Returned 102 and left both values intact |
 
+[O] Six more local copies on FileMaker Pro 26.1.1 for macOS tested
+stored Text, stored Number and global Number fields. Each trial set
+three repetitions to 41, 52 and 63, checked all three after the step,
+then reverted. Indices 1 and 65537 selected the first value, 2 and
+65538.7 the second, and 65539 the third. Write exported that value
+and LF. The other five steps replaced only that value with 88 (Read),
+1 (Exists), 96 (Size), the open file ID or 5 (Position).
+
+[O] At 65536 and 65540, Write exported just LF and the other steps
+gave 111. At -65535, Write gave 3 without writing bytes. The other
+five steps gave 408 on both stored fields and 102 on the global
+Number. No error changed any value. Read consumed two bytes each
+time, and every Open left the file listed until the script closed it.
+
 [I] The six steps appear to truncate positive indices toward zero
 and use the low 16 bits as the field repetition. A zero remainder
-behaves like a repetition past the end. The 65539 result fits
-repetition 3, which was empty and was not read back. Negative indices
-failed even when the low bits would have selected a value.
+behaves like a repetition past the end. Negative indices failed even
+when the low bits would have selected a value.
 
 **Other result steps.** [O] In FileMaker Pro 26.1.1 on macOS, Insert
 File (131), Insert from URL (160, a local file URL) and Execute FileMaker
@@ -3942,12 +3955,13 @@ returned the four. It ran in FileMaker Pro and by Perform Script on Server
   two inserts give 102. Hosted execution of these inserts and data file
   steps is unmeasured. For data file variables (13.6), other encodings,
   competing file and index errors and side effects in the index
-  expression are unmeasured. For field sources and targets, non-global
+  expression are unmeasured. For field sources and targets, related
   fields, competing errors (including a missing field), other encodings
   and hosted execution remain unmeasured. The field trials establish
   which effects survive a bad index. The order of the argument and
   index expressions on Read and the four file information steps remains
-  open. Large indices on fields other than global Text are unmeasured.
+  open. Large indices were tested only on Text and Number data fields.
+  The range of stored field indices that give 408 is unknown.
   The order of result assignment and host operations for steps 131,
   160 and 203, other variable targets and the editor's treatment of
   an old slot 32 calculation remain open.

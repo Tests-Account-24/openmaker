@@ -6037,6 +6037,29 @@ impl Fields for WorkerHost<'_> {
         self.schema().is_some()
     }
 
+    fn supports_wrapped_data_file_field(&self, field: FieldRef, info: &FieldInfo) -> bool {
+        let schema = self.current_schema();
+        let Some(def) = schema
+            .as_ref()
+            .and_then(|s| s.field(field.occurrence, field.field))
+        else {
+            return false;
+        };
+        if def.class != FieldClass::Data {
+            return false;
+        }
+        if def.global && info.value_type == ValueType::Text {
+            return true;
+        }
+        // The stored Text, stored Number and global Number trials used
+        // the current occurrence of a local file (script-runtime.md 13.6).
+        let file = &self.s.file;
+        file.context.local.is_some()
+            && file.window.state.mode == Mode::Browse
+            && file.occurrence == Some(field.occurrence)
+            && matches!(info.value_type, ValueType::Text | ValueType::Number)
+    }
+
     fn set_data_file_field(&mut self, field: FieldRef, value: Value) -> HostResult {
         // A named insert cannot distinguish repetitions. Use the same
         // checked cell assignment as a dialog result in Browse mode.
