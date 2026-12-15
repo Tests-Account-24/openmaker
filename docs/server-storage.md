@@ -5770,19 +5770,19 @@ its leader is cut off and the answer arrives once the member took a
 higher term (an answer of an earlier term), and else it arrives up to two
 election timeouts late. A fenced member leaves repair only with a leader
 in office, so a schedule can still end with a majority fenced. Of 240
-seeds, 82 draw the faults that lead to repair: 98 copies damaged and 62
-unreadable at a start, 24 tails after them (10 damaged, 4 cut short, 10
-emptied) and 71 places at a log's end that fail reads (none is drawn on a
+seeds, 82 draw the faults that lead to repair: 99 copies damaged and 62
+unreadable at a start, 23 tails after them (9 damaged, 4 cut short, 10
+emptied) and 72 places at a log's end that fail reads (none is drawn on a
 disk whose cache shows other bytes than the device, after a stop with a
-write pending, since the open reads the cache); 156 opens found a
-passed-over copy with no whole batch after the marker and 113 an
+write pending, since the open reads the cache); 157 opens found a
+passed-over copy with no whole batch after the marker and 114 an
 unreadable end (the first count includes signs the crashes made on their
-own, in every kind of schedule), and 603 opens came up fenced. Members in
-repair sent 820 requests for their required end and leaders 608 answers;
-107 required ends were recorded and 5 lowered by a later answer whose
+own, in every kind of schedule), and 609 opens came up fenced. Members in
+repair sent 821 requests for their required end and leaders 610 answers;
+108 required ends were recorded and 5 lowered by a later answer whose
 leader's log ended before them, 6 check points compared equal, 14
-unreadable ends were given up by a leader's cut, and 95 members left
-repair, 53 of them in a steady phase. The faults drawn where those rules
+unreadable ends were given up by a leader's cut, and 96 members left
+repair, 54 of them in a steady phase. The faults drawn where those rules
 are at stake: 122 power losses of a member in repair, 70 members cut off
 with their leader after asking, 81 leaders cut off after an answer (46 of
 them while the end they gave, or the entry stored toward it, lay past
@@ -6124,7 +6124,7 @@ and the leave check. The plants:
 - a passed-over copy with no whole batch after the marker whose mark is
   removed with no record and no fence (the sign check);
 - a repair recorded only after the start's first answer has gone out
-  (the record check, at that answer: 76 seeds of 240; in 5 more the
+  (the record check, at that answer: 75 seeds of 240; in 6 more the
   member starts again before answering anyone, the late record never
   comes, and only the fence kept check sees it, which counts as not found
   by the plant's own check);
