@@ -1076,8 +1076,23 @@ fn scan_hop_impl<S: CalcSource + ?Sized>(
             .filter(|v| !v.is_empty())
             .collect()
     };
-    let from_globals = source.globals(from.id)?;
-    let to_globals = source.globals(to.id)?;
+    let needs_from_globals = hop
+        .predicates
+        .iter()
+        .any(|p| p.op != JoinOp::Cartesian && from.fields.get(&p.left).is_some_and(|f| f.global));
+    let needs_to_globals = hop
+        .predicates
+        .iter()
+        .any(|p| p.op != JoinOp::Cartesian && to.fields.get(&p.right).is_some_and(|f| f.global));
+    let from_globals = needs_from_globals
+        .then(|| source.globals(from.id))
+        .transpose()?;
+    let to_globals = needs_to_globals
+        .then(|| source.globals(to.id))
+        .transpose()?;
+    let empty_globals = RecordValues::default();
+    let from_globals = from_globals.as_deref().unwrap_or(&empty_globals);
+    let to_globals = to_globals.as_deref().unwrap_or(&empty_globals);
     may_read_hop_records(source, from.id, sources.iter().copied())?;
     source.prefetch_records(from.id, sources);
     // Bound both the number and total length of cached line keys by
@@ -1099,7 +1114,7 @@ fn scan_hop_impl<S: CalcSource + ?Sized>(
                     {
                         source.source_match_values(schema, hop.from, r, p.left, cx)?
                     } else {
-                        values(from, row.as_deref(), &from_globals, p.left)
+                        values(from, row.as_deref(), from_globals, p.left)
                     };
                     let text_equality = p.op == JoinOp::Equal
                         && to
@@ -1135,7 +1150,7 @@ fn scan_hop_impl<S: CalcSource + ?Sized>(
             to.fields
                 .get(&p.right)
                 .filter(|f| f.global)
-                .map(|_| values(to, None, &to_globals, p.right))
+                .map(|_| values(to, None, to_globals, p.right))
         })
         .collect();
     let matches = |theirs: &[Vec<Value>]| {
@@ -1195,7 +1210,7 @@ fn scan_hop_impl<S: CalcSource + ?Sized>(
                     .zip(&global)
                     .map(|(p, global)| match global {
                         Some(_) => Vec::new(),
-                        None => values(to, row.as_deref(), &to_globals, p.right),
+                        None => values(to, row.as_deref(), to_globals, p.right),
                     })
                     .collect();
                 if matches(&theirs) {
@@ -1227,7 +1242,7 @@ fn scan_hop_impl<S: CalcSource + ?Sized>(
             .zip(&global)
             .map(|(p, global)| match global {
                 Some(_) => Vec::new(),
-                None => values(to, row.as_deref(), &to_globals, p.right),
+                None => values(to, row.as_deref(), to_globals, p.right),
             })
             .collect();
         if matches(&theirs) {
@@ -1326,7 +1341,15 @@ impl<'a, S: CalcSource + ?Sized> Recorder<'a, S> {
                 self.related_ids(schema, from, record, to, cx)?;
             }
             CalcNeed::RelatedFirst { from, record, to } => {
-                self.related_first(schema, from, record, to, cx)?;
+                let first = self.note(self.inner.related_first(schema, from, record, to, cx))?;
+                if let (Some(first), Some(table)) = (first, schema.table_of(to).map(|t| t.id)) {
+                    self.record(table, first)?;
+                }
+                // A failed body read must never mark this answer complete.
+                self.data
+                    .borrow_mut()
+                    .related_first
+                    .insert((from, record, to), first);
             }
             CalcNeed::Lookup {
                 table,

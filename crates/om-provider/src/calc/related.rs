@@ -1025,6 +1025,7 @@ fn build_predicate_clause(
 ) -> Option<RelatedClause> {
     let mut definite = Vec::new();
     let mut borderline = Vec::new();
+    let mut invert_definite = false;
     match right.value_type {
         ValueType::Text => {
             if op != CompareOp::Eq {
@@ -1037,9 +1038,56 @@ fn build_predicate_clause(
             }
         }
         ValueType::Number | ValueType::Date | ValueType::Time | ValueType::Timestamp => {
-            for value in source_values {
-                let bounds = ordered_bounds(value, right.value_type)?;
-                push_ordered_finders(wire, right.id, op, &bounds, &mut definite, &mut borderline)?;
+            // For a single-repetition Number field with `≠` and one exact
+            // source value, every record of the table has exactly one key in
+            // the number value index (`01` empty, a number key, or `fe ff`
+            // invalid; query-program.md 7.3). Inverting `empty ∪ eq` via
+            // `InvertRidList` (op 8) avoids scanning every distinct key in
+            // broad inequality matches (#1714), while the rounding strip and
+            // `fe ff` still go to `borderline` and are subtracted from
+            // `definite`.
+            if op == CompareOp::Ne
+                && right.value_type == ValueType::Number
+                && right.repetitions == 1
+                && source_values.len() == 1
+            {
+                let bounds = ordered_bounds(&source_values[0], right.value_type)?;
+                if bounds.eq_definite {
+                    definite.push(value_match_finder(wire, right.id, EMPTY_TEXT_KEY)?);
+                    definite.push(value_match_finder(wire, right.id, &bounds.eq)?);
+                    invert_definite = true;
+                    // Push only the rounding strip into `borderline`.
+                    let mut ignored = Vec::new();
+                    push_ordered_finders(
+                        wire,
+                        right.id,
+                        CompareOp::Eq,
+                        &bounds,
+                        &mut ignored,
+                        &mut borderline,
+                    )?;
+                } else {
+                    push_ordered_finders(
+                        wire,
+                        right.id,
+                        op,
+                        &bounds,
+                        &mut definite,
+                        &mut borderline,
+                    )?;
+                }
+            } else {
+                for value in source_values {
+                    let bounds = ordered_bounds(value, right.value_type)?;
+                    push_ordered_finders(
+                        wire,
+                        right.id,
+                        op,
+                        &bounds,
+                        &mut definite,
+                        &mut borderline,
+                    )?;
+                }
             }
             // Invalid values (`fe ff`, e.g. `"abc"`, `"?"`, date-only
             // timestamps) always go to borderline and are subtracted from
@@ -1054,6 +1102,7 @@ fn build_predicate_clause(
     Some(RelatedClause {
         definite,
         borderline,
+        invert_definite,
     })
 }
 
@@ -1363,28 +1412,28 @@ fn indexed_hop_first<S: CalcSource + RecordOrder + ?Sized>(
     if definite.is_empty() && borderline.is_empty() {
         return Ok(Some(None));
     }
-    let def_set: BTreeSet<u64> = definite.iter().collect();
-    let bord_set: BTreeSet<u64> = borderline.iter().collect();
     let (first_definite, to_check): (Option<u64>, Vec<u64>) = match source.known_records(to_table) {
         Some(all) => {
             let mut check = Vec::new();
             let mut first = None;
             for &id in all.iter() {
-                if def_set.contains(&id) {
+                if definite.contains(id) {
                     first = Some(id);
                     break;
                 }
-                if bord_set.contains(&id) {
+                if borderline.contains(id) {
                     check.push(id);
                 }
             }
             (first, check)
         }
         None if source.records_in_id_order() => {
-            let first = def_set.iter().next().copied();
+            // RidList iterates in ascending record-ID order, so the lowest
+            // definite ID is O(1) without materializing a BTreeSet (#1714).
+            let first = definite.iter().next();
             let check = match first {
-                Some(fd) => bord_set.range(..fd).copied().collect(),
-                None => bord_set.into_iter().collect(),
+                Some(fd) => borderline.iter().take_while(|&id| id < fd).collect(),
+                None => borderline.iter().collect(),
             };
             (first, check)
         }
@@ -1393,11 +1442,11 @@ fn indexed_hop_first<S: CalcSource + RecordOrder + ?Sized>(
             let mut check = Vec::new();
             let mut first = None;
             for &id in all.iter() {
-                if def_set.contains(&id) {
+                if definite.contains(id) {
                     first = Some(id);
                     break;
                 }
-                if bord_set.contains(&id) {
+                if borderline.contains(id) {
                     check.push(id);
                 }
             }
