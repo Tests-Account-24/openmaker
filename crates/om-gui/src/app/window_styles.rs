@@ -199,11 +199,14 @@ impl OpenMakerApp {
             && dialog.is_none()
             && matches!(
                 self.presentation,
-                Some(super::windows::Presentation::Window { pending: false, .. })
+                Some(
+                    super::windows::Presentation::Window { pending: false, .. }
+                        | super::windows::Presentation::Window { deferred: true, .. }
+                )
             )
         {
             let focus_elsewhere = matches!(self.presentation,
-                Some(super::windows::Presentation::Window { id: target, pending: false, .. })
+                Some(super::windows::Presentation::Window { id: target, .. })
                     if self.base_window(target) != id);
             let user_input = ui.input(|i| {
                 i.pointer.any_pressed()
@@ -213,7 +216,13 @@ impl OpenMakerApp {
                     })
             });
             if user_input {
-                self.presentation = Some(super::windows::Presentation::User);
+                let last = matches!(
+                    self.presentation,
+                    Some(super::windows::Presentation::Window { last: true, .. })
+                );
+                // Clear a one-shot post-completion request rather than leaving
+                // a User marker that could affect a later script.
+                self.presentation = (!last).then_some(super::windows::Presentation::User);
                 if !self.bring_to_front(top) {
                     let viewport = self.viewport_of(self.w.id);
                     ui.ctx()
