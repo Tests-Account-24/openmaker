@@ -449,7 +449,9 @@ enum CloseStep {
 
 /// Requests one connection may hold for paused files, and their bytes; one
 /// more is refused with [`LIMIT_EXCEPTION`] (OpenMaker's choice: FileMaker
-/// Pro waits for one request at a time and goes on tickling).
+/// Pro waits for one request at a time and goes on tickling, while
+/// `om-session`'s pipelined shared-connection loader sends waves of up to 32
+/// Opens/Logins or 32 `op63`s plus 8 downloads, which fit within 64).
 const MAX_HELD: usize = 64;
 const MAX_HELD_BYTES: usize = 8 << 20;
 

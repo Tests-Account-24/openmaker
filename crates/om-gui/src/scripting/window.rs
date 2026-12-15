@@ -673,29 +673,35 @@ impl Window {
                     }
                 }
             }
-            self.record_stale = false;
-            self.found = Some(page.total);
-            if let Some(record) = page.records.into_iter().next() {
-                if self.state.record != Some(record.id) {
-                    if self.state.record.is_some() {
-                        // A different record arrived in place of the one requested.
-                        self.early_line_totals.clear();
-                        self.state.drafts.clear();
-                        self.stray_session |= self.state.uncommitted.session;
-                        self.state.uncommitted = Uncommitted::default();
-                        self.state.portal = None;
-                    }
-                    self.state.record_version = page.versions.get(&record.id).copied();
-                    self.state.record = Some(record.id);
-                }
-                self.record = Some((page.fields, record));
-            } else {
-                self.record = None;
-                self.state.record = None;
-                self.early_line_totals.clear();
-            }
+            self.accept_current_page(page);
         }
         Ok(self.record.as_ref())
+    }
+
+    /// Accept the page checked at the current index. Keep its values and
+    /// version together, including when a portal move already read it.
+    pub(super) fn accept_current_page(&mut self, page: om_data::RecordPage) {
+        self.record_stale = false;
+        self.found = Some(page.total);
+        if let Some(record) = page.records.into_iter().next() {
+            if self.state.record != Some(record.id) {
+                if self.state.record.is_some() {
+                    // A different record arrived in place of the one requested.
+                    self.early_line_totals.clear();
+                    self.state.drafts.clear();
+                    self.stray_session |= self.state.uncommitted.session;
+                    self.state.uncommitted = Uncommitted::default();
+                    self.state.portal = None;
+                }
+                self.state.record_version = page.versions.get(&record.id).copied();
+                self.state.record = Some(record.id);
+            }
+            self.record = Some((page.fields, record));
+        } else {
+            self.record = None;
+            self.state.record = None;
+            self.early_line_totals.clear();
+        }
     }
 
     /// The found set's size.
@@ -2121,6 +2127,7 @@ impl Window {
         // Each window has its own `Get ( WindowUUID )`.
         window.state.uuid = om_data::host::window::new_window_uuid();
         window.state.uncommitted = Uncommitted::default();
+        window.state.omitted_edit = None;
         window.record = None;
         window.frozen = false;
         window.scroll.clear();

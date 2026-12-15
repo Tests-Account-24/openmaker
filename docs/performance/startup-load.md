@@ -81,9 +81,47 @@ startup wall-time effect has not been measured.
 A related file's recovery creation stamp is read from its completed metadata
 tree, after its privilege checks and source bindings, rather than rebuilding
 the tree for that scalar. This removes one tree construction per successful
-related-file load; its wall-time effect has not been measured. Loads on a
-shared connection still run in order, including cancellation checks,
-authentication, privilege reads and publication.
+related-file load; its wall-time effect has not been measured.
+
+## Shared-connection GIOP pipelining
+
+Release build before (`c20db7de2`) and after pipelining shared-connection
+operations ([#237](https://github.com/OpenMaker-Dev/openmaker/issues/237)):
+`om-session` sends bounded waves of GIOP requests on one TLS connection and
+matches replies by `request_id` in any arrival order (capping concurrent
+in-flight `op90`/`op92` downloads at 8 per connection to stay within OpenMaker
+Server's `MAX_TRANSFERS = 8` table and retrying any refused paged continuation
+serially), `om-provider` pipelines root open catalogs/privileges into two waves
+after Login, pipelines related-file opens on a shared connection in five waves
+(ramping from 4 to 32 files per batch, checking close cancellation before every
+wave), and pipelines op62 file closes per shared connection on File > Close.
+
+Before: single release run on `c20db7de2`. After: median of 3 release runs
+on the same host (`OM_LOAD_CASES="60 files, 10 ms each way"`, plus earlier
+loopback and 1 ms runs before the 8-download cap). Request counts and received
+KB are unchanged (646 requests / 428.9 KB eager, 120 requests / 69.1 KB on
+demand).
+
+| Case | Open | Before opened ms | After opened ms | Before usable ms | After usable ms | Speedup |
+|---|---|---:|---:|---:|---:|---:|
+| 60 files, 10 ms each way | cold, eager | 413 | 238 | 14026 | 2243 | 6.3x |
+| 60 files, 10 ms each way | repeated, eager | 1710 | 266 | 15287 | 2239 | 6.8x |
+| 60 files, 10 ms each way | cold, on demand | 431 | 232 | 2772 | 1172 | 2.4x |
+| 60 files, 10 ms each way | repeated, on demand | 573 | 255 | 2800 | 1202 | 2.3x |
+
+At 10 ms each way (20 ms RTT), pipelining cuts eager 60-file startup from
+14.0 s to 2.24 s (6.3x) and cuts repeated close + reopen time from 1.71 s
+to 0.27 s (6.4x). On-demand startup drops from 2.77 s to 1.17 s (2.4x); its
+remaining latency is dominated by serial per-file record reads (`[129, 13]`
+and op92 `[129, 5]`) for the 8 shown related fields after the files open.
+
+Limits: GIOP pipelining is gated on hosts that advertise OpenMaker's
+extension via `_is_a(IDL:OpenMaker/Authoring:1.0)` (one cached probe per
+connection). FileMaker Server's handling of pipelined `op78` Opens, `op80`
+Logins, concurrent paged transfers and held replies is unmeasured
+([#1860](https://github.com/OpenMaker-Dev/openmaker/issues/1860)), so
+FileMaker Server hosts remain on the serial open path; paired FileMaker Pro
+timings are also unmeasured.
 
 ## Measurements
 

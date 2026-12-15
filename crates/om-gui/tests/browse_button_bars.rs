@@ -469,10 +469,18 @@ fn segments_run_their_actions_and_show_the_active_segment_of_each_layout() {
     // A segment performs its script with its parameter, calculated in the
     // window's layout and record.
     press(&mut app, "STAMP");
-    common::wait_for_value(&mut app, "Entry stamp");
+    common::wait_until(&mut app, "Entry stamp and script idle", |app| {
+        !app.state().script_running()
+            && common::find_text_field(app, "Given")
+                .and_then(|f| f.value())
+                .as_deref()
+                == Some("Entry stamp")
+    });
     common::save_record(&mut app);
-    common::wait_until(&mut app, "the stamp saved", |_| {
+    common::wait_until(&mut app, "the stamp saved", |app| {
         state.lock().unwrap().events == ["update:Entry stamp"]
+            && !common::editing(app)
+            && !app.state().script_running()
     });
 
     // The user's typing is saved before a segment goes to another layout.

@@ -33,15 +33,21 @@
 //! open found a sign that it may have lost what it acknowledged, or whose
 //! `state` records it in repair, is fenced ([`Core::repair`]): it casts no
 //! vote, grants no pre-vote, does not stand, acknowledges nothing and does
-//! not serve, and answers its leader's appends with [`Body::Fenced`],
-//! taking nothing of them. It still takes and records a higher term. The
-//! leader reports it ([`Core::fenced`]) and sends it empty heartbeats.
+//! not serve, and answers its leader's appends with [`Body::Fenced`]. It
+//! still takes and records a higher term. It asks each leader it follows
+//! for its required end ([`Body::End`]), records the end the answer gives
+//! ([`Body::EndReply`], [`Action::RecordEnd`]) before it stores anything,
+//! then stores the leader's log as a follower does without acknowledging
+//! it, and leaves repair ([`Action::Leave`]) once its durable log is the
+//! log of its term's leader through the required end, by the hash chain.
+//! The leader reports it ([`Core::fenced`]), sends it entries once it
+//! says it stores them, and counts none of its answers.
 //!
 //! Not built here, and where it will act:
-//! - leaving repair (section 7.5): a fenced member stays fenced; it asks
-//!   no leader for its required end and stores nothing from one. A member
-//!   whose log does not hold every entry through its marker, or that has
-//!   no usable checkpoint, does not open at all;
+//! - state transfer to a member in repair whose log no longer reaches the
+//!   leader's base: it stays in repair (section 7.5). A member whose log
+//!   does not hold every entry through its marker, or that has no usable
+//!   checkpoint, does not open at all;
 //! - the members of section 7.6: [`Config::members`] is the fixed set
 //!   given when the cluster is made. The latest `members` entry in the log
 //!   would replace it in [`Core::members`], which elections, votes and
@@ -239,6 +245,42 @@ pub enum Plant {
     /// member it reports in repair toward staying in office, so that fenced
     /// members keep it in office though it cannot commit.
     FencedKeepsLeader,
+    /// A member in repair takes a leader's answer of a term below its own.
+    EndOfEarlierTerm,
+    /// A member in repair takes an answer to a request of an earlier start.
+    EndOfEarlierStart,
+    /// A member in repair records the required end an answer gave only
+    /// after the flush of the entries it stores next.
+    EndRecordedLate,
+    /// A restart lowers a known required end to the marker's index.
+    EndLoweredByRestart,
+    /// A known required end is not replaced when the leader's log ends
+    /// before it.
+    EndNotReplaced,
+    /// A member in repair leaves once its appended log reaches its required
+    /// end, before it is durable (and its store does not refuse it).
+    LeaveUndurable,
+    /// A member in repair leaves once its durable log reaches its required
+    /// end, with nothing of it checked against the leader.
+    LeaveUnchecked,
+    /// What a member in repair checked against a leader still counts after
+    /// it learned a higher term.
+    LeaveCheckedEarlierTerm,
+    /// A member that leaves repair sends the acknowledgement that follows
+    /// before the clearing of its record has run.
+    AckBeforeClearing,
+    /// A leader counts what a member in repair says it stored as an
+    /// acknowledgement.
+    StoredCounted,
+    /// A term or a vote recorded alone is written to one slot of `state`,
+    /// as a marker advance is.
+    TermOneSlot,
+    /// A member in repair leaves while its log still ends at a place it
+    /// could not read, and so takes no append.
+    LeaveUnreadable,
+    /// An answer whose check point the member cannot compare still counts
+    /// as its term's answer: the member asks no more in that term.
+    UncomparedAnswerCounts,
 }
 
 /// How a member's open keeps the fence, by the planted defect.
@@ -251,6 +293,7 @@ fn fencing(cfg: &Config) -> Fencing {
             Some(Plant::RepairClearedByRestart) => Fencing::ClearedByRestart,
             Some(Plant::MarkUnsettled) => Fencing::MarkUnsettled,
             Some(Plant::UnreadableUnrecorded) => Fencing::UnreadableUnrecorded,
+            Some(Plant::EndLoweredByRestart) => Fencing::EndLoweredByRestart,
             _ => Fencing::Kept,
         }
     }
@@ -356,12 +399,42 @@ pub enum Body {
         size: u64,
         limit: u64,
     },
-    /// The append `echo` names reached a member in repair (section 7.5):
-    /// it took nothing of it, and acknowledges nothing until it leaves
-    /// repair.
+    /// The append `echo` names reached a member in repair (section 7.5),
+    /// which acknowledges nothing until it leaves repair. `found`: `None`
+    /// when it took nothing of the append (its required end not yet known);
+    /// otherwise what the append's consistency check found, as
+    /// [`Body::AppendReply`] gives it, which counts for nothing.
     Fenced {
         echo: Echo,
+        found: Option<Finding>,
     },
+    /// A member in repair asks its leader for its required end (section
+    /// 7.5), its start count in the envelope: `at` is `None` while that end
+    /// is not yet known, otherwise the later of its required end and its
+    /// log's base, the entry it asks the leader for.
+    End {
+        at: Option<u64>,
+    },
+    /// The leader's answer to the request of the member's start `start`:
+    /// `last`, its last durable entry; `at` and `hash`, its entry at the
+    /// index asked, held within its log (its base when that index is
+    /// retired, its last durable entry when its log ends before it or none
+    /// was asked).
+    EndReply {
+        start: u64,
+        last: u64,
+        at: Pos,
+        hash: [u8; 32],
+    },
+}
+
+/// What an append's consistency check found at a member in repair: the
+/// last entry the append checked, which the member now holds durable, or,
+/// `None`, where to try next (`hint`), as [`Body::AppendReply`] says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Finding {
+    pub matched: Option<u64>,
+    pub hint: u64,
 }
 
 /// An entry a follower refused for its size: its index, its payload's size
@@ -405,7 +478,15 @@ impl Body {
             Body::AppendTooLarge { echo, index, .. } => {
                 echo.term <= MAX_TERM && echo.prev <= MAX_INDEX && *index <= MAX_INDEX
             }
-            Body::Fenced { echo } => echo.term <= MAX_TERM && echo.prev <= MAX_INDEX,
+            Body::Fenced { echo, found } => {
+                echo.term <= MAX_TERM
+                    && echo.prev <= MAX_INDEX
+                    && found.is_none_or(|c| {
+                        c.matched.is_none_or(|m| m <= MAX_INDEX) && c.hint <= MAX_INDEX
+                    })
+            }
+            Body::End { at } => at.is_none_or(|a| a <= MAX_INDEX),
+            Body::EndReply { last, at, .. } => *last <= MAX_INDEX && at.bounded(),
         }
     }
 }
@@ -443,6 +524,30 @@ pub enum Action {
     /// report how far ([`Core::published_to`]).
     Publish(u64),
     Send(Message),
+    /// Record `end` as the required end of the repair in force, both
+    /// slots of `state` flushed (section 7.5).
+    RecordEnd(u64),
+    /// Compare the log's durable entry at `at` with `hash`, a leader's
+    /// answer's of term `term`; then report it when equal
+    /// ([`Core::compared`]).
+    Compare {
+        term: u64,
+        at: Pos,
+        hash: [u8; 32],
+    },
+    /// Clear the repair record, both slots of `state` flushed: the member
+    /// leaves repair (section 7.5).
+    Leave,
+    /// Answer the request for a required end of `to`'s start `asked`
+    /// ([`Body::EndReply`]): the last durable entry, and the entry at `at`
+    /// held within the log, with its hash.
+    SendEnd {
+        to: ServerId,
+        term: u64,
+        start: u64,
+        asked: u64,
+        at: Option<u64>,
+    },
     /// Send `to` the durable entries from `first`, at most through `last`
     /// and within `batch_bytes`, none past `max_entry`, after `prev`, as
     /// [`Body::Append`] (none when `last < first`: a heartbeat); then
@@ -497,11 +602,26 @@ struct Progress {
     /// An entry it refused for its size: nothing more is sent to it but
     /// empty heartbeats until it starts again.
     blocked: Option<Oversize>,
-    /// It answered as a member in repair ([`Body::Fenced`]): nothing more
-    /// is sent to it but empty heartbeats, across its restarts, until it
-    /// acknowledges an entry, and it does not count toward staying in
-    /// office.
+    /// It answered as a member in repair ([`Body::Fenced`]), and has not
+    /// acknowledged an entry since: reported across its restarts, sent
+    /// only empty heartbeats unless it `stores`, and not counted toward
+    /// staying in office.
     fenced: bool,
+    /// Reported in repair, its last answer said what the append's check
+    /// found: it stores the leader's entries, which are sent to it as to
+    /// any follower.
+    stores: bool,
+    /// The last entry the follower said it holds: by an acknowledgement, or
+    /// by a member in repair's answer, which counts for nothing else. The
+    /// next entry sent never goes back before it.
+    held: u64,
+    /// It acknowledged an entry in this start: it is out of repair for the
+    /// rest of the start, and a `Fenced` of the start is old.
+    acked: bool,
+    /// What the leader had sent the follower before its start count last
+    /// rose, kept until the leader sends it an append: a `Fenced` that
+    /// answers an append sent before the restart is tested against it.
+    before_rise: Option<u64>,
     /// The leader's tick when the follower last answered: a new leader
     /// takes every follower as heard when it begins.
     heard_at: u64,
@@ -518,6 +638,10 @@ impl Progress {
             probing: true,
             blocked: None,
             fenced: false,
+            stores: false,
+            held: 0,
+            acked: false,
+            before_rise: None,
             heard_at: now,
         }
     }
@@ -571,8 +695,23 @@ pub struct Core {
     pending: Option<Pending>,
     behind: BTreeSet<ServerId>,
     /// This member is in repair, and so fenced (section 7.5): what its
-    /// open left in force. Nothing here lowers or clears it.
+    /// open left in force, its required end as an answer gave it since,
+    /// until it leaves.
     repair: Option<Repair>,
+    /// The term of the leader's answer this member in repair took, in this
+    /// start: it asks the leader of its term until it has one.
+    answered: Option<u64>,
+    /// Its log through this index is the log of the leader of this term,
+    /// by the hash chain: entries appended from that leader in that term,
+    /// or that leader's answer compared equal (section 7.5, leaving).
+    chain: Option<(u64, u64)>,
+    /// The log ends at a place it could not read (section 6.3): it takes
+    /// no entry until a cut gives up what may follow.
+    unreadable: bool,
+    /// Planted (`Plant::EndRecordedLate`): the required end taken is
+    /// recorded after the next flush.
+    #[cfg(test)]
+    late_end: bool,
     rng: u64,
 }
 
@@ -617,6 +756,11 @@ impl Core {
             pending: None,
             behind: BTreeSet::new(),
             repair: rec.repair,
+            answered: None,
+            chain: None,
+            unreadable: rec.unreadable,
+            #[cfg(test)]
+            late_end: false,
             rng,
             cfg,
         })
@@ -708,8 +852,8 @@ impl Core {
     /// The followers that answered the leader as members in repair
     /// ([`Body::Fenced`]), until they acknowledge an entry (a restart ends
     /// no repair): they count neither for a commit nor toward staying in
-    /// office, and are sent only empty heartbeats. Whatever drives the
-    /// cluster reports them.
+    /// office, and are sent entries only once they say they store them.
+    /// Whatever drives the cluster reports them.
     pub fn fenced(&self) -> Vec<ServerId> {
         self.progress
             .iter()
@@ -971,18 +1115,46 @@ impl Core {
             }
         }
         if let Some(p) = self.pending.take() {
+            // Planted: the required end taken recorded only now, after the
+            // flush of what was stored.
+            #[cfg(test)]
+            if std::mem::take(&mut self.late_end) {
+                if let Some(end) = self.repair.and_then(|r| r.required_end) {
+                    out.push(Action::RecordEnd(end));
+                }
+            }
+            // A member in repair leaves once this flush made its log
+            // durable through its required end (section 7.5): the clearing
+            // runs before the acknowledgement that answers the append.
+            let leave = self.leave_if_due();
+            let late = planted!(self, AckBeforeClearing);
+            if !late {
+                out.extend(leave.clone());
+            }
             if p.term == self.term && self.leader == Some(p.leader) && !p.answered {
                 let matched = if planted!(self, AckLastEntry) {
                     self.last().index
                 } else {
                     p.checked
                 };
-                let body = Body::AppendReply {
-                    echo: p.echo,
-                    matched: Some(matched.min(self.durable)),
-                    hint: self.last().index,
+                let matched = Some(matched.min(self.durable));
+                let hint = self.last().index;
+                let body = if self.repair.is_some() {
+                    Body::Fenced {
+                        echo: p.echo,
+                        found: Some(Finding { matched, hint }),
+                    }
+                } else {
+                    Body::AppendReply {
+                        echo: p.echo,
+                        matched,
+                        hint,
+                    }
                 };
                 self.send(&mut out, p.leader, body);
+            }
+            if late {
+                out.extend(leave);
             }
             let through = if planted!(self, PublishDurable) {
                 self.durable
@@ -999,6 +1171,63 @@ impl Core {
     /// The publish the core asked for is done, through `published`.
     pub fn published_to(&mut self, published: u64) {
         self.published = self.published.max(published);
+    }
+
+    /// The comparison the core asked for ([`Action::Compare`]) found this
+    /// log's entry `index` equal, by its hash, to the answer of the leader
+    /// of term `term`: the log through it is that leader's (section 7.5).
+    pub fn compared(&mut self, term: u64, index: u64) -> Vec<Action> {
+        let mut out = Vec::new();
+        if self.repair.is_none() || term != self.term {
+            return out;
+        }
+        let through = match self.chain {
+            Some((t, i)) if t == term => i.max(index),
+            _ => index,
+        };
+        self.chain = Some((term, through));
+        out.extend(self.leave_if_due());
+        out
+    }
+
+    /// Whether this member in repair leaves now (section 7.5): its
+    /// required end known, its durable log through it, and its log through
+    /// at least it the log of the leader of its term, by the hash chain.
+    /// Leaving, the core is out of repair at once, and the clearing it
+    /// returns runs before whatever it asks after it.
+    fn leave_if_due(&mut self) -> Option<Action> {
+        let end = self.repair?.required_end?;
+        #[cfg(test)]
+        if self.late_end {
+            return None;
+        }
+        // A log that takes no append is not one to leave with: it ends at a
+        // place it could not read until its leader's check reaches its last
+        // readable entry and the cut that gives the place up is made (the
+        // cut is queued ahead of whatever follows it).
+        if self.unreadable && !planted!(self, LeaveUnreadable) {
+            return None;
+        }
+        let checked = if planted!(self, LeaveUnchecked) {
+            u64::MAX
+        } else {
+            match self.chain {
+                Some((t, i)) if t == self.term || planted!(self, LeaveCheckedEarlierTerm) => i,
+                _ => return None,
+            }
+        };
+        let held = if planted!(self, LeaveUndurable) {
+            self.last().index
+        } else {
+            self.durable
+        };
+        if checked < end || held < end {
+            return None;
+        }
+        self.repair = None;
+        self.chain = None;
+        self.answered = None;
+        Some(Action::Leave)
     }
 
     /// The append to `to` that named `prev` went with the entries through
@@ -1047,10 +1276,10 @@ impl Core {
             return;
         };
         let next = p.next.max(base.index + 1);
-        // Behind or blocked: empty heartbeats only. Probed: one position
-        // at a time, a heartbeat sending it again with what the log holds
-        // from there.
-        let empty = self.behind.contains(&to) || p.blocked.is_some() || p.fenced;
+        // Behind, blocked, or in repair and storing nothing: empty
+        // heartbeats only. Probed: one position at a time, a heartbeat
+        // sending it again with what the log holds from there.
+        let empty = self.behind.contains(&to) || p.blocked.is_some() || (p.fenced && !p.stores);
         if (empty || (p.probing && p.probe.is_some())) && !heartbeat {
             return;
         }
@@ -1069,6 +1298,9 @@ impl Core {
         let p = self.progress.get_mut(&to).expect("looked up above");
         p.next = next;
         p.probe = Some(prev_index);
+        // Sent something since the member's restart: its answers are tested
+        // against what is sent from now on.
+        p.before_rise = None;
         // A probe checks its `prev`; entries count once they are sent.
         p.sent = p.sent.max(prev_index);
         if last >= next && !p.probing {
@@ -1122,10 +1354,6 @@ impl Core {
         if m.start < *seen {
             return out;
         }
-        // What this leader had sent the member before its start rose: the
-        // bound the member's answer to an append sent before its restart
-        // is tested against, when that answer says it is in repair.
-        let mut sent_before_rise = None;
         if m.start > *seen {
             let rose = *seen > 0;
             *seen = m.start;
@@ -1134,16 +1362,22 @@ impl Core {
             let keep_blocked = planted!(self, BlockedKeptAcrossRestart);
             if let Some(p) = self.progress.get_mut(&m.from).filter(|_| rose) {
                 let (heard_at, blocked, fenced) = (p.heard_at, p.blocked, p.fenced);
-                sent_before_rise = Some(p.sent);
+                // What this leader had sent the member before its start
+                // rose, kept until it sends the member an append: the bound
+                // the member's answer to an append sent before its restart
+                // is tested against, when that answer says it is in repair
+                // (section 7.1, "Repair, as built").
+                let before = p.before_rise.map_or(p.sent, |b| b.max(p.sent));
                 *p = Progress::new(next, now);
                 p.heard_at = heard_at;
                 if keep_blocked {
                     p.blocked = blocked;
                 }
                 // A restart ends no repair (section 7.5): the member stays
-                // reported, and on empty heartbeats, until it acknowledges
-                // an entry.
+                // reported, and on empty heartbeats, until it says again
+                // that it stores entries or acknowledges one.
                 p.fenced = fenced;
+                p.before_rise = Some(before);
             }
         }
         // Raft's rule, for every message: a higher term is taken and
@@ -1243,7 +1477,26 @@ impl Core {
                 let oversize = Oversize { index, size, limit };
                 self.on_too_large(&mut out, m.from, echo, oversize);
             }
-            Body::Fenced { echo } => self.on_fenced(m.from, echo, sent_before_rise),
+            Body::Fenced { echo, found } => self.on_fenced(&mut out, m.from, echo, found),
+            Body::End { at } => {
+                // A leader answers a request of its own term at once, from
+                // its store (section 7.5).
+                if self.role == Role::Leader && m.term == self.term {
+                    out.push(Action::SendEnd {
+                        to: m.from,
+                        term: self.term,
+                        start: self.start,
+                        asked: m.start,
+                        at,
+                    });
+                }
+            }
+            Body::EndReply {
+                start,
+                last,
+                at,
+                hash,
+            } => self.on_end(&mut out, m.from, m.term, start, last, at, hash),
         }
         out
     }
@@ -1262,8 +1515,10 @@ impl Core {
     /// refusal in the term it repeats names where to try next before the
     /// entry the append named; a size refusal is of an entry after the one
     /// named, larger than the limit it gives; a fenced answer's term is at
-    /// least the term it repeats. What is not changes nothing
-    /// (section 7.1). An entry past this member's largest is not
+    /// least the term it repeats, and what it says the append's check found
+    /// keeps a reply's relations; an answer for a required end gives an
+    /// entry at or before the last it gives, of no later term than its
+    /// sender's. What is not changes nothing (section 7.1). An entry past this member's largest is not
     /// malformed: it is refused with its reason ([`Body::AppendTooLarge`]).
     // Each relation is a named binding, the single ones too.
     #[allow(clippy::let_and_return)]
@@ -1338,9 +1593,27 @@ impl Core {
                 let too_large_size = size > limit;
                 too_large_term && too_large_index && too_large_size
             }
-            Body::Fenced { echo } => {
+            Body::Fenced { echo, found } => {
                 let fenced_term = m.term >= echo.term;
-                fenced_term
+                let (fenced_reaches, fenced_hint, fenced_refusal) = match found {
+                    None => (true, true, true),
+                    Some(Finding {
+                        matched: Some(k),
+                        hint,
+                    }) => (*k >= echo.prev, *hint >= *k, true),
+                    Some(Finding {
+                        matched: None,
+                        hint,
+                    }) => (true, true, m.term > echo.term || *hint < echo.prev),
+                };
+                fenced_term && fenced_reaches && fenced_hint && fenced_refusal
+            }
+            Body::End { .. } => true,
+            Body::EndReply { last, at, .. } => {
+                let end_position = pos(at);
+                let end_within = at.index <= *last;
+                let end_term = at.term <= m.term;
+                end_position && end_within && end_term
             }
         }
     }
@@ -1388,49 +1661,65 @@ impl Core {
             p.blocked = Some(oversize);
             p.probe = None;
             p.probing = true;
-            p.next = p.matched.max(echo.prev) + 1;
+            p.next = p.held.max(echo.prev) + 1;
         }
         self.replicate(out, from, true);
     }
 
     /// A follower answered as a member in repair (section 7.5): taken only
-    /// for an append this leader sent it ([`Core::answers`]). It is reported
-    /// ([`Core::fenced`]) and sent only empty heartbeats; it counts for no
-    /// commit, and not toward staying in office, since it could elect no
-    /// other leader (section 7.1, "Repair, as built").
+    /// for an append this leader sent it ([`Core::answers`]), and not after
+    /// it acknowledged an entry in the same start (it left repair). It is
+    /// reported ([`Core::fenced`]); with no finding it is sent only empty
+    /// heartbeats; with one, its finding moves the next entry sent, as an
+    /// append reply would, and entries go to it. Nothing of it counts: not
+    /// for a commit, not as hearing from it, and a reported member not
+    /// toward staying in office, since it could elect no other leader
+    /// (section 7.1, "Repair, as built").
     ///
-    /// The answer that brings a higher start count of the member (it
-    /// restarted into repair) is tested against what the leader had sent it
-    /// before (`sent_before_rise`), the old match and probe being forgotten
-    /// all the same: so the leader learns of the repair from the first
-    /// answer that says so.
-    fn on_fenced(&mut self, from: ServerId, echo: Echo, sent_before_rise: Option<u64>) {
-        let answers_before_rise = sent_before_rise.is_some_and(|sent| {
-            echo.term == self.term
-                && echo.start == self.start
-                && echo.prev >= self.floor
-                && echo.prev <= sent
-        });
-        if self.role != Role::Leader || !(self.answers(from, &echo) || answers_before_rise) {
+    /// An answer of a member that restarted, before the leader sent it
+    /// anything since, is tested against what the leader had sent it before
+    /// the rise (`before_rise`): so the leader learns of the repair from
+    /// the first answer that says so, whatever message of that start came
+    /// first. Its finding, of a log before the restart's, moves nothing.
+    fn on_fenced(
+        &mut self,
+        out: &mut Vec<Action>,
+        from: ServerId,
+        echo: Echo,
+        found: Option<Finding>,
+    ) {
+        if self.role != Role::Leader {
             return;
         }
-        let now = self.ticks;
+        let current = self.answers(from, &echo);
+        let (term, start, floor, now) = (self.term, self.start, self.floor, self.ticks);
         let heard = planted!(self, FencedKeepsLeader);
-        if let Some(p) = self.progress.get_mut(&from) {
-            if heard {
-                p.heard_at = now;
-            }
-            p.fenced = true;
+        let Some(p) = self.progress.get_mut(&from) else {
+            return;
+        };
+        if p.acked {
+            // It acknowledged an entry in this start: an older answer.
+            return;
+        }
+        let before_rise = p.before_rise.is_some_and(|sent| {
+            echo.term == term && echo.start == start && echo.prev >= floor && echo.prev <= sent
+        });
+        if !current && !before_rise {
+            return;
+        }
+        if heard {
+            p.heard_at = now;
+        }
+        p.fenced = true;
+        p.stores = found.is_some();
+        if let (Some(c), true) = (found, current) {
+            self.on_check(out, from, echo, c.matched, c.hint, false);
         }
     }
 
     /// A leader takes a follower's answer to an append it sent it
-    /// ([`Core::answers`]). A success counts no further than the leader
-    /// sent and holds, and only if it then still reaches the entry it
-    /// names. A refusal of an entry the follower acknowledged is old news.
-    /// While appends follow one another, a refusal of any of them puts the
-    /// follower to probing at once; while it is probed, only the refusal
-    /// of the probe out now moves it (section 7.1).
+    /// ([`Core::answers`]): an acknowledgement or a refusal
+    /// ([`Core::on_check`]).
     fn on_reply(
         &mut self,
         out: &mut Vec<Action>,
@@ -1446,11 +1735,34 @@ impl Core {
         if !self.answers(from, &echo) && !stale_counted {
             return;
         }
+        self.on_check(out, from, echo, matched, hint, true);
+    }
+
+    /// What an append's check found at follower `from`, the answer taken:
+    /// an acknowledgement (`ack`), or a member in repair's finding, which
+    /// moves what is sent next and counts for nothing else. A success
+    /// counts no further than the leader sent and holds, and only if it
+    /// then still reaches the entry it names. A refusal of an entry the
+    /// follower said it holds is old news. While appends follow one
+    /// another, a refusal of any of them puts the follower to probing at
+    /// once; while it is probed, only the refusal of the probe out now
+    /// moves it (section 7.1).
+    fn on_check(
+        &mut self,
+        out: &mut Vec<Action>,
+        from: ServerId,
+        echo: Echo,
+        matched: Option<u64>,
+        hint: u64,
+        ack: bool,
+    ) {
         let base = self.base.index;
         let durable = self.durable;
         let now = self.ticks;
         let past_sent = planted!(self, CountPastSent);
         let latest_only = planted!(self, RefusalLatestOnly);
+        // Planted: what a member in repair stored counted as acknowledged.
+        let counted = ack || planted!(self, StoredCounted);
         let Some(p) = self.progress.get_mut(&from) else {
             return;
         };
@@ -1466,23 +1778,33 @@ impl Core {
                     // Not a success of anything this leader sent.
                     return;
                 }
-                p.heard_at = now;
-                p.fenced = false;
-                p.matched = p.matched.max(k);
+                if ack {
+                    // It left repair, if it was in it: the report ends.
+                    p.heard_at = now;
+                    p.fenced = false;
+                    p.stores = false;
+                    p.acked = true;
+                }
+                if counted {
+                    p.matched = p.matched.max(k);
+                }
+                p.held = p.held.max(k);
                 if !p.probing {
                     p.next = p.next.max(k + 1);
                 } else if p.probe.is_some_and(|probe| k >= probe) {
                     // The probe found where the logs meet: appends follow one
                     // another from there.
                     p.probing = false;
-                    p.next = p.matched + 1;
+                    p.next = p.held + 1;
                 }
                 self.behind.remove(&from);
-                self.advance(out);
+                if counted {
+                    self.advance(out);
+                }
             }
             None => {
-                if echo.prev <= p.matched {
-                    // It acknowledged that entry since: old news.
+                if echo.prev <= p.held {
+                    // It said it holds that entry since: old news.
                     return;
                 }
                 let answers_probe = p.probe == Some(echo.prev);
@@ -1491,13 +1813,15 @@ impl Core {
                     // repeats it.
                     return;
                 }
-                p.heard_at = now;
+                if ack {
+                    p.heard_at = now;
+                }
                 p.probe = None;
                 p.probing = true;
                 // Before the entry the append named, never before what the
-                // follower acknowledged.
+                // follower said it holds.
                 let before = hint.min(echo.prev - 1);
-                p.next = before.max(p.matched) + 1;
+                p.next = before.max(p.held) + 1;
                 if echo.prev == base && hint < base {
                     // A probe at the base, as it is now, refused: what it
                     // needs is gone.
@@ -1508,7 +1832,91 @@ impl Core {
         self.replicate(out, from, false);
     }
 
-    /// A follower takes the leader's entries (section 7.1).
+    /// A member in repair takes the answer `from` gave, in term `term`, to
+    /// a request of start `start` (section 7.5): only while in repair, of
+    /// its own term once it took any higher one, from the leader it follows
+    /// in it, naming its start. The leader's log ending at `last` gives its
+    /// required end when that is not yet known or lies past it, recorded
+    /// first; the entry `at`, at or after the required end, is compared
+    /// with its own by the hash (`hash`).
+    #[allow(clippy::too_many_arguments)]
+    fn on_end(
+        &mut self,
+        out: &mut Vec<Action>,
+        from: ServerId,
+        term: u64,
+        start: u64,
+        last: u64,
+        at: Pos,
+        hash: [u8; 32],
+    ) {
+        let Some(repair) = self.repair else {
+            return;
+        };
+        let current = term == self.term && self.leader == Some(from);
+        let earlier = term < self.term && planted!(self, EndOfEarlierTerm);
+        let ours = start == self.start || planted!(self, EndOfEarlierStart);
+        if !(current || earlier) || !ours {
+            return;
+        }
+        let end = match repair.required_end {
+            None => Some(last),
+            Some(e) if last < e && !planted!(self, EndNotReplaced) => Some(last),
+            Some(_) => None,
+        };
+        if let Some(e) = end {
+            self.repair = Some(Repair {
+                required_end: Some(e),
+            });
+            if planted!(self, EndRecordedLate) {
+                // Planted: recorded after the next flush.
+                #[cfg(test)]
+                {
+                    self.late_end = true;
+                }
+            } else {
+                out.push(Action::RecordEnd(e));
+            }
+        }
+        let end = self.repair.and_then(|r| r.required_end).unwrap_or(last);
+        let held = at.index >= end
+            && at.index >= self.base.index
+            && at.index <= self.durable
+            && self.term_at(at.index) == Some(at.term);
+        if held {
+            // The term's answer: no more requests in this term.
+            self.answered = Some(self.term);
+            out.push(Action::Compare {
+                term: self.term,
+                at,
+                hash,
+            });
+        } else {
+            // A point it cannot compare (retired since it asked, past its
+            // durable log, or of another term here) is no answer to rest
+            // on: the next append asks again, at the later of its end and
+            // its base, as entries appended meanwhile may leave it anyway.
+            if planted!(self, UncomparedAnswerCounts) {
+                self.answered = Some(self.term);
+            }
+            out.extend(self.leave_if_due());
+        }
+    }
+
+    /// The comparison the core asked for found no entry where it asked
+    /// (none can be retired or cut while it waits, so this is a guard):
+    /// nothing was checked, and the member asks again.
+    pub fn uncompared(&mut self, term: u64) {
+        if term == self.term {
+            self.answered = None;
+        }
+    }
+
+    /// A follower takes the leader's entries (section 7.1). A member in
+    /// repair asks that leader for its required end until it has an answer
+    /// of this term, takes nothing while that end is not yet known, and
+    /// otherwise takes the append as a follower does but answers it with
+    /// [`Body::Fenced`], acknowledging nothing (section 7.5).
     fn on_append(
         &mut self,
         out: &mut Vec<Action>,
@@ -1542,13 +1950,41 @@ impl Core {
         if !planted!(self, AppendTermUnsaved) {
             self.persist(out);
         }
-        // A fenced member takes nothing from a leader while its required end
-        // is not yet known, which every fence built so far is, and
-        // acknowledges nothing (section 7.5): it says so.
-        if self.repair.is_some() && !planted!(self, FenceAcknowledges) {
-            self.send(out, from, Body::Fenced { echo });
-            return;
+        let fenced = self.repair.is_some() && !planted!(self, FenceAcknowledges);
+        if fenced {
+            // It takes nothing from a leader while its required end is not
+            // yet known, and acknowledges nothing (section 7.5): it says so.
+            let known = self.repair.and_then(|r| r.required_end);
+            if known.is_none() {
+                self.send(out, from, Body::Fenced { echo, found: None });
+            }
+            if self.answered != Some(self.term) {
+                let at = known.map(|e| e.max(self.base.index));
+                self.send(out, from, Body::End { at });
+            }
+            if known.is_none() {
+                return;
+            }
         }
+        // A refusal: an ordinary one, or a member in repair's finding.
+        let refuse = |core: &Core, out: &mut Vec<Action>, hint: u64| {
+            let body = if fenced {
+                Body::Fenced {
+                    echo,
+                    found: Some(Finding {
+                        matched: None,
+                        hint,
+                    }),
+                }
+            } else {
+                Body::AppendReply {
+                    echo,
+                    matched: None,
+                    hint,
+                }
+            };
+            core.send(out, from, body);
+        };
         // An entry past this member's largest is refused with its reason:
         // nothing of the append is taken. An entry at or before its base is
         // retired (committed and applied) and is not taken anyway.
@@ -1568,12 +2004,7 @@ impl Core {
         }
         let last = self.last();
         if prev.index > last.index {
-            let body = Body::AppendReply {
-                echo,
-                matched: None,
-                hint: last.index,
-            };
-            self.send(out, from, body);
+            refuse(self, out, last.index);
             return;
         }
         if prev.index >= self.base.index {
@@ -1589,12 +2020,7 @@ impl Core {
                     .max(self.committed)
                     .max(self.base.index)
                     .min(prev.index.saturating_sub(1));
-                let body = Body::AppendReply {
-                    echo,
-                    matched: None,
-                    hint,
-                };
-                self.send(out, from, body);
+                refuse(self, out, hint);
                 return;
             }
         }
@@ -1617,6 +2043,13 @@ impl Core {
             }
             new.push(e);
         }
+        // A log that ends at a place it could not read: once the leader has
+        // checked its last readable entry, it cuts from the entry after it,
+        // which gives up what may follow that place, whether or not the
+        // leader has an entry to send there (sections 6.3 and 7.1).
+        if cut.is_none() && self.unreadable && checked >= self.durable {
+            cut = Some(self.durable + 1);
+        }
         if let Some(c) = cut {
             // Every entry before `c` matches the leader's: the committed
             // position given first, which confirms one for this start, is
@@ -1635,9 +2068,25 @@ impl Core {
             let keep = usize::try_from(from - self.base.index - 1).unwrap_or(usize::MAX);
             self.terms.truncate(keep);
             self.durable = self.durable.min(from - 1);
+            // Whatever the cut, what lay past an unreadable end is gone.
+            self.unreadable = false;
+            if let Some((t, i)) = self.chain {
+                self.chain = Some((t, i.min(from - 1)));
+            }
         }
         if !new.is_empty() {
             self.terms.extend(new.iter().map(|e| e.term));
+            // The log appends an entry only with the hash the leader sent,
+            // which covers every entry before it: through the last one, the
+            // log is this leader's (section 7.5, leaving).
+            if self.repair.is_some() {
+                let through = new.last().map_or(0, |e| e.index);
+                let through = match self.chain {
+                    Some((t, i)) if t == self.term => i.max(through),
+                    _ => through,
+                };
+                self.chain = Some((self.term, through));
+            }
             out.push(Action::Append(new));
         }
         // The committed position recorded: the leader's, never past the
@@ -1649,7 +2098,7 @@ impl Core {
         };
         let record = committed.min(bound);
         self.committed = self.committed.max(record);
-        let answered = planted!(self, AckBeforeFlush);
+        let answered = planted!(self, AckBeforeFlush) && !fenced;
         if answered {
             let body = Body::AppendReply {
                 echo,
@@ -1657,6 +2106,11 @@ impl Core {
                 hint: self.last().index,
             };
             self.send(out, from, body);
+        }
+        // Planted: a member in repair that leaves once its appended log
+        // reaches its required end, before the flush.
+        if planted!(self, LeaveUndurable) {
+            out.extend(self.leave_if_due());
         }
         out.push(Action::Flush { committed: record });
         self.pending = Some(Pending {
@@ -1758,8 +2212,13 @@ impl Member {
                 "the largest entry is past what the store's log takes",
             ));
         }
-        let (store, opened) =
+        #[allow(unused_mut)]
+        let (mut store, opened) =
             Store::open_member(fs, config, fencing(&cfg)).map_err(MemberError::Open)?;
+        #[cfg(test)]
+        if cfg.plant == Some(Plant::TermOneSlot) {
+            store.plant_term_once();
+        }
         if store.server() != cfg.me {
             return Err(MemberError::Config("the store is another member's"));
         }
@@ -1955,6 +2414,58 @@ impl Member {
             Action::Committed(c) => {
                 self.store.set_committed(c)?;
                 done.committed = Some(c);
+            }
+            Action::RecordEnd(end) => self.store.record_required_end(end)?,
+            Action::Compare { term, at, hash } => match self.store.entry_at(at.index)? {
+                Some((t, h)) if t == at.term && h == hash => {
+                    let next = self.core.compared(term, at.index);
+                    self.queue.extend(next);
+                }
+                Some((t, _)) if t == at.term => {
+                    return Err(WriteError::Rule(
+                        "the log holds another entry than its leader's of the same index and term",
+                    ));
+                }
+                // No longer held as the core asked: nothing is checked.
+                _ => self.core.uncompared(term),
+            },
+            Action::Leave => {
+                if planted!(self.core, LeaveUndurable) {
+                    self.store.leave_repair_as(false)?;
+                } else {
+                    self.store.leave_repair()?;
+                }
+            }
+            Action::SendEnd {
+                to,
+                term,
+                start,
+                asked,
+                at,
+            } => {
+                let (last, _, _) = self.store.durable_entry();
+                let base = self.store.log_base().index;
+                let index = at.map_or(last, |a| a.clamp(base, last));
+                let Some((entry_term, hash)) = self.store.entry_at(index)? else {
+                    return Err(WriteError::Rule(
+                        "the log holds no entry between its base and its durable one",
+                    ));
+                };
+                done.sent = Some(Message {
+                    from: self.core.me(),
+                    to,
+                    term,
+                    start,
+                    body: Body::EndReply {
+                        start: asked,
+                        last,
+                        at: Pos {
+                            index,
+                            term: entry_term,
+                        },
+                        hash,
+                    },
+                });
             }
             Action::Publish(through) => {
                 // Planted, the store's own bound goes too.
