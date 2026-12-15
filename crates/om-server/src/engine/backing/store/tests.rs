@@ -224,7 +224,16 @@ fn steps(rng: &mut Rng, count: u64, depth: u64, lent: Option<&[Vec<u8>]>) -> Vec
                 let root = lent.is_none()
                     && rng.percent(10)
                     && matches!(kind, Read::Children(..) | Read::Subtrees(..) | Read::Count);
-                Step::Read(if root { Vec::new() } else { at }, kind)
+                match lent {
+                    // While a loan lasts, now and then the head of a node
+                    // above the lent path, but the root: the one read
+                    // above it that answers the same on both backings.
+                    Some(lent) if lent.len() > 1 && rng.percent(15) => {
+                        let above = 1 + rng.below(lent.len() as u64 - 1) as usize;
+                        Step::Read(lent[..above].to_vec(), Read::Node)
+                    }
+                    _ => Step::Read(if root { Vec::new() } else { at }, kind),
+                }
             }
             17 if depth < 2 => {
                 let count = 1 + rng.below(6);
@@ -404,7 +413,7 @@ fn run(tx: &mut Transaction<'_>, steps: &[Step], out: &mut Vec<String>, pages: O
 /// The whole tree, its root's children (the root's own flags are no
 /// content), read once a run is over: a read above a lent path while the
 /// loan lasts differs, as the file engine moves the lent node out of its
-/// tree (`Transaction::lend`), and no operation makes one.
+/// tree (`Transaction::lend`), and a debug build panics on one.
 fn whole(tx: &Transaction<'_>, out: &mut Vec<String>) {
     let root = View::subtree(tx, &[], NO_LIMIT).map(|n| n.map(|n| n.into_owned().children));
     out.push(format!("tree: {root:?}"));
@@ -860,4 +869,77 @@ fn a_read_that_fails_while_the_derived_state_is_read_again_refuses_the_change() 
         }
         assert!(tx.backing.is_refused(), "read {n} failing");
     }
+}
+
+/// While a loan lasts, a listing, a count, a walk or a subtree at a proper
+/// ancestor of the lent path, which would answer otherwise on each backing
+/// (the file engine's tree lacks the lent node), panics in a debug build on
+/// either; the head of an ancestor answers the same on both.
+#[test]
+fn a_read_above_a_lent_path_panics_and_its_head_answers_alike() {
+    let mut start = OwnedNode::list(Vec::new(), Vec::new());
+    start.put(&[&[1], &[2], &[3]], leaf(b"x"));
+    start.put(&[&[1], &[4]], leaf(b"y"));
+    let file = store_of(start.clone());
+    let lent = at(&[1, 2]);
+    // A transaction over the store backing, or over the file backing of
+    // a store of the tree put in `file_store`.
+    fn over<'s>(
+        store: bool,
+        start: &OwnedNode,
+        file: &Store,
+        file_store: &'s mut Option<Store>,
+    ) -> Transaction<'s> {
+        match store {
+            true => Transaction::over(Backing::store(store_backing(start, file, None))),
+            false => Transaction::new(file_store.insert(store_of(start.clone()))),
+        }
+    }
+    let pages = |start| [Read::Children(start, Direction::Forward, 6)];
+    for above in [Vec::new(), at(&[1])] {
+        for read in [
+            Read::Subtree,
+            Read::Subtrees(Start::Unbounded, Direction::Backward, 6),
+            Read::Walk(4, 2),
+            Read::Count,
+        ]
+        .into_iter()
+        .chain(pages(Start::Unbounded))
+        .chain(pages(Start::Excluded(vec![2])))
+        {
+            for store in [false, true] {
+                let mut file_store = None;
+                let mut tx = over(store, &start, &file, &mut file_store);
+                let read_above = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    tx.lend(&lent, |tx, _| {
+                        reads(tx, &above, &read, &mut Vec::new());
+                        Ok(())
+                    })
+                }));
+                let said = read_above.err().and_then(|panic| {
+                    panic
+                        .downcast_ref::<String>()
+                        .map(|said| said.starts_with("a read above"))
+                });
+                assert_eq!(said, Some(true), "{read:?} at {above:?}, store {store}");
+            }
+        }
+    }
+    let heads: Vec<_> = [false, true]
+        .map(|store| {
+            let mut file_store = None;
+            let mut tx = over(store, &start, &file, &mut file_store);
+            tx.lend(&lent, |tx, _| {
+                Ok(View::node(&*tx, &[&[1][..]])?.map(Head::into_owned))
+            })
+        })
+        .into();
+    assert_eq!(heads[0], heads[1]);
+    assert_eq!(
+        heads[0],
+        Ok(Some(Head {
+            list: true,
+            value: None
+        }))
+    );
 }

@@ -2188,8 +2188,10 @@ answers every call as the file engine's does:
   loan then fails as a read that failed. A read that fails while the
   derived state or the accounts are read again refuses the change. While a
   loan lasts the file engine's tree lacks the lent node, which it moved
-  out, and the store engine's holds it: a read above the lent path would
-  differ, and no operation makes one.
+  out, and the store engine's holds it: a listing, a count, a walk or a
+  subtree at a proper ancestor of the lent path would differ, and a debug
+  build panics on one (`Transaction::lend`); a head read of an ancestor
+  answers the same on both.
 - **The state beside the tree** (the derived state with its marks and
   kept counts, the bases, and the count of changes against which the
   accounts were last decoded) is kept by each savepoint level as the

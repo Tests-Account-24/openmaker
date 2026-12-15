@@ -374,7 +374,7 @@ impl<'a> Transaction<'a> {
         node: OwnedNode,
         how: Writing,
     ) -> Result<(), String> {
-        self.assert_not_lent(&path);
+        self.assert_not_lent(&path, false);
         #[cfg(debug_assertions)]
         let recorded = self.check.as_ref().map(|_| node.clone());
         let Some(written) = self.backing.write(&path, Some(node), how)? else {
@@ -401,7 +401,7 @@ impl<'a> Transaction<'a> {
     /// Remove the node at `path` and everything under it
     /// (`om_store::tree::Edit::Delete`).
     pub fn remove(&mut self, path: Vec<Vec<u8>>) -> Result<(), String> {
-        self.assert_not_lent(&path);
+        self.assert_not_lent(&path, false);
         let how = Writing {
             upkeep: self.upkeep,
             counted: false,
@@ -470,11 +470,13 @@ impl<'a> Transaction<'a> {
     /// table's library this way while it rewrites the table's records
     /// (`engine::field_work`). While the loan lasts `work` writes elsewhere
     /// and nothing writes beneath `path` (a debug build panics if it does);
-    /// nothing reads `path` or beneath it through the transaction either
-    /// (a debug build panics), so that every read of the lent subtree is
-    /// one of the loan's. A read of the loan that failed (the store
-    /// engine's) fails the loan: `work`'s answer is replaced by that read's
-    /// error.
+    /// nothing reads `path` or beneath it through the transaction either,
+    /// so that every read of the lent subtree is one of the loan's, nor
+    /// lists, counts, walks or reads whole a node above it, which would
+    /// answer otherwise on each backing (a debug build panics on either; a
+    /// head read above it answers the same). A read of the loan that failed
+    /// (the store engine's) fails the loan: `work`'s answer is replaced by
+    /// that read's error.
     ///
     /// The file engine moves the node out of its tree, uncopied, into the
     /// loan, and puts it back where it was at the end, as the store's work
@@ -530,17 +532,26 @@ impl<'a> Transaction<'a> {
     }
 
     /// A debug build's guard of a loan ([`Self::lend`]): nothing writes or
-    /// reads at or beneath the lent path while it lasts.
-    fn assert_not_lent<S: AsRef<[u8]>>(&self, path: &[S]) {
+    /// reads at or beneath the lent path while it lasts, and, for a read
+    /// that is `above` (a listing, a count, a walk or a subtree), nothing
+    /// reads at a proper ancestor of it either. The file engine's tree
+    /// lacks the lent node while the loan lasts, as it moved it out, and
+    /// the store engine's holds it: such a read would answer otherwise on
+    /// each backing. A head read of an ancestor answers the same on both.
+    fn assert_not_lent<S: AsRef<[u8]>>(&self, path: &[S], above: bool) {
         if let Some(lent) = &self.lent {
-            let beneath = path.len() >= lent.len()
-                && lent
-                    .iter()
-                    .zip(path)
-                    .all(|(l, p)| l.as_slice() == p.as_ref());
+            let shared = lent
+                .iter()
+                .zip(path)
+                .take_while(|(l, p)| l.as_slice() == p.as_ref())
+                .count();
             debug_assert!(
-                !beneath,
+                shared < lent.len(),
                 "a write or read beneath the subtree lent out at {lent:02x?}"
+            );
+            debug_assert!(
+                !(above && shared == path.len()),
+                "a read above the subtree lent out at {lent:02x?}"
             );
         }
     }
@@ -979,7 +990,7 @@ impl View for Transaction<'_> {
     }
 
     fn node(&self, path: &[&[u8]]) -> Result<Option<Head<'_>>, ReadError> {
-        self.assert_not_lent(path);
+        self.assert_not_lent(path, false);
         #[cfg(test)]
         self.read_fault(path)?;
         let ours = self.backing.head(path)?;
@@ -998,7 +1009,7 @@ impl View for Transaction<'_> {
         path: &[&[u8]],
         limit: usize,
     ) -> Result<Option<Cow<'_, OwnedNode>>, ReadError> {
-        self.assert_not_lent(path);
+        self.assert_not_lent(path, true);
         #[cfg(test)]
         self.read_fault(path)?;
         let ours = self.backing.subtree(path, limit);
@@ -1021,7 +1032,7 @@ impl View for Transaction<'_> {
         max: usize,
         out: &mut Vec<Child<'v>>,
     ) -> Result<bool, ReadError> {
-        self.assert_not_lent(path);
+        self.assert_not_lent(path, true);
         #[cfg(test)]
         self.read_fault(path)?;
         let given = out.len();
@@ -1053,7 +1064,7 @@ impl View for Transaction<'_> {
         limit: usize,
         out: &mut Vec<Cow<'v, OwnedNode>>,
     ) -> Result<bool, ReadError> {
-        self.assert_not_lent(path);
+        self.assert_not_lent(path, true);
         #[cfg(test)]
         self.read_fault(path)?;
         let given = out.len();
@@ -1087,7 +1098,7 @@ impl View for Transaction<'_> {
         max: usize,
         out: &mut Vec<Step<'v>>,
     ) -> Result<Option<Vec<Vec<u8>>>, ReadError> {
-        self.assert_not_lent(path);
+        self.assert_not_lent(path, true);
         #[cfg(test)]
         self.read_fault(path)?;
         let given = out.len();
@@ -1115,7 +1126,7 @@ impl View for Transaction<'_> {
     }
 
     fn count_children(&self, path: &[&[u8]]) -> Result<usize, ReadError> {
-        self.assert_not_lent(path);
+        self.assert_not_lent(path, true);
         #[cfg(test)]
         self.read_fault(path)?;
         let ours = self.backing.count_children(path)?;
