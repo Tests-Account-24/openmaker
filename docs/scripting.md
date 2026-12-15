@@ -276,6 +276,22 @@ Arithmetic still produces elapsed time even with CurrentTime on the left
 ([#1514](https://github.com/OpenMaker-Dev/openmaker/issues/1514),
 [FileMaker comparison](re/calc-functions.md#614-currenttime-as-text)).
 
+Insert Current Date, Insert Current Time, Insert Current User Name,
+Insert Text and Insert Calculated Result resolve a
+[variable repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1824)
+before evaluating the value to insert. For `$v[$i]`, the target stores
+the name in text slot 32 and the calculation in slot 10. Pasting step
+text or XML with repetition position 32 writes the calculation at 10.
+This mapping follows [local Pro runs](re/script-runtime.md#136-variables-s03-u11-in-part).
+An older stored step with repetition 0 and a calculation only at 32
+keeps those bytes as unclassified data. It returns error 5 and leaves
+the variable untouched. A calculated index that truncates to zero or
+below gives 102. Insert Text and Insert Calculated Result gave this
+error for zero and negative one in Pro. Other nonpositive cases, XML
+import in Pro, hosted files and mobile are unverified. Data file steps
+can still [use the first repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1827)
+when the index is calculated.
+
 Go to Related Record's "Table by Calculation" (FileMaker Pro 26.1: step
 flag `0x400` with the occurrence's name in calculation slot 8,
 script-steps.md 12.4) goes to the occurrence that name gives, found as
