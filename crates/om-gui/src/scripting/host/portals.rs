@@ -244,12 +244,12 @@ const ROW_GONE: &str = "The portal row whose button was clicked is no longer in 
                         the button did not run.";
 
 impl super::Held {
-    /// Only a return to the active row follows changes made by an exit
-    /// trigger. An explicit Go to Portal Row keeps its own destination.
-    fn returning_row(&mut self, window: u32, owner: Option<(u32, i64)>) -> Option<&mut PortalRow> {
+    /// An exit trigger can start or commit a draft while the move waits.
+    /// Only rebind a target belonging to this window and parent.
+    fn held_row(&mut self, window: u32, owner: Option<(u32, i64)>) -> Option<&mut PortalRow> {
         match &mut self.act {
             Act::Portal {
-                returning: Some(parent),
+                row_owner: Some(parent),
                 row: Some(row),
                 ..
             } if self.window == window && Some(*parent) == owner => Some(row),
@@ -996,9 +996,9 @@ impl WorkerHost<'_> {
         }
         // The rows are numbered from the initial row, the first a step
         // reaches; `rows` is the last one's number.
-        let (offset, rows) = self.numbered_rows(&portal)?;
+        let (offset, targets) = self.numbered_rows(&portal)?;
         let (rows, first) = (
-            offset.saturating_add(rows.len() as u64),
+            offset.saturating_add(targets.len() as u64),
             offset.saturating_add(1),
         );
         let current = active
@@ -1030,30 +1030,41 @@ impl WorkerHost<'_> {
                 None => (self.portal_fields(portal.object).first().copied(), 1),
             }
         };
-        // The field the focus is in is left first: its OnObjectExit may
-        // keep the focus there, or begin a row that moves the destination,
-        // which the move then finds by what it shows.
+        // Choose from the same rows we numbered. A trigger may remove
+        // this record or draft before the step can enter it.
         let identity = if portal.ordered {
             None
         } else {
-            self.row_of(&portal, row)?
+            Some(
+                row.checked_sub(first)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .and_then(|index| targets.get(index).copied())
+                    .ok_or(ErrorCode::RECORD_MISSING)?,
+            )
         };
-        self.run_act(
-            Act::Portal {
-                returning: None,
-                row: Some(PortalRow {
-                    object: portal.object,
-                    occurrence: portal.occurrence,
-                    row,
-                    identity,
-                    binding: crate::scripting::PortalBinding::Position,
-                    field,
-                    repetition,
-                }),
-                select,
-            },
-            0,
-        )?;
+        let target = PortalRow {
+            object: portal.object,
+            occurrence: portal.occurrence,
+            row,
+            identity,
+            binding: crate::scripting::PortalBinding::Position,
+            field,
+            repetition,
+        };
+        if matches!(identity, Some(Row::Record(_) | Row::New(_))) {
+            self.enter_bound_row(target, select)?;
+        } else {
+            // An explicit move to the blank row still wants the blank
+            // row if the trigger starts a draft there.
+            self.run_act(
+                Act::Portal {
+                    row_owner: None,
+                    row: Some(target),
+                    select,
+                },
+                0,
+            )?;
+        }
         Ok(true)
     }
 
@@ -1134,11 +1145,11 @@ impl WorkerHost<'_> {
             if let Some(mut row) = self.active_related_row(&portal) {
                 row.field = None;
                 row.repetition = 1;
-                return self.return_to_row(row, false);
+                return self.enter_bound_row(row, false);
             }
             return self.run_act(
                 Act::Portal {
-                    returning: None,
+                    row_owner: None,
                     row: Some(PortalRow {
                         object: portal.object,
                         occurrence: portal.occurrence,
@@ -1215,7 +1226,7 @@ impl WorkerHost<'_> {
     pub(super) fn leave_objects(&mut self) -> HostResult {
         self.run_act(
             Act::Portal {
-                returning: None,
+                row_owner: None,
                 row: None,
                 select: false,
             },
@@ -1234,7 +1245,7 @@ impl WorkerHost<'_> {
         })
     }
 
-    fn return_to_row(&mut self, row: PortalRow, select: bool) -> HostResult {
+    fn enter_bound_row(&mut self, row: PortalRow, select: bool) -> HostResult {
         // Refresh Portal may already have lost the record.
         if row.identity.is_none() {
             return Err(ErrorCode::RECORD_MISSING.into());
@@ -1246,7 +1257,7 @@ impl WorkerHost<'_> {
             .ok_or(ErrorCode::RECORD_MISSING)?;
         self.run_act(
             Act::Portal {
-                returning: Some(owner),
+                row_owner: Some(owner),
                 row: Some(row),
                 select,
             },
@@ -1266,7 +1277,7 @@ impl WorkerHost<'_> {
         if let Some(mut row) = self.active_related_row(&portal) {
             row.field = Some(object);
             row.repetition = repetition;
-            return self.return_to_row(row, select);
+            return self.enter_bound_row(row, select);
         }
         // Its first drawn row: the initial row.
         let (offset, rows) = self.numbered_rows(&portal)?;
@@ -1285,7 +1296,7 @@ impl WorkerHost<'_> {
         let some = rows >= first;
         self.run_act(
             Act::Portal {
-                returning: None,
+                row_owner: None,
                 row: Some(PortalRow {
                     object: portal.object,
                     occurrence: portal.occurrence,
@@ -1846,7 +1857,7 @@ impl WorkerHost<'_> {
             .s
             .held
             .values_mut()
-            .filter_map(|h| h.returning_row(window, owner))
+            .filter_map(|h| h.held_row(window, owner))
         {
             if to.object == active.object
                 && to.occurrence == occurrence
@@ -1859,7 +1870,7 @@ impl WorkerHost<'_> {
     }
 
     /// Commit Records in an exit trigger replaces a draft with a saved
-    /// record. A held return must follow its assigned id, never its position.
+    /// record. A held move follows the assigned id, never the old position.
     pub(super) fn bind_committed_rows(&mut self, pending: &super::super::window::Pending) {
         let window = &self.s.file.window;
         let owner = window.state.layout.zip(window.state.record);
@@ -1867,7 +1878,7 @@ impl WorkerHost<'_> {
             .s
             .held
             .values_mut()
-            .filter_map(|h| h.returning_row(window.id(), owner))
+            .filter_map(|h| h.held_row(window.id(), owner))
         {
             let Some(Row::New(key)) = to.identity else {
                 continue;

@@ -2320,6 +2320,62 @@ fn delete_portal_row_deletes_the_active_rows_record() {
     assert_eq!(ids, [1, 3]);
 }
 
+/// The target of Go to Portal Row can disappear while the field's
+/// exit runs. A second step must not edit the first note by default.
+#[test]
+fn a_failed_portal_move_keeps_a_missing_target_after_an_exit() {
+    for (tag, row, discard) in [
+        ("exit-reverts-selected-draft", "3", 51),
+        ("exit-deletes-saved-note", "2", 104),
+    ] {
+        let hosted = host_with(tag, |root| {
+            add_object_exit_trigger(root, PORTAL_BODY, 92);
+            add_script(
+                root,
+                &hidden(fixture::script(
+                    92,
+                    "Discard note",
+                    vec![without_dialog(discard), fixture::exit_with("1")],
+                )),
+            );
+            let mut steps = vec![
+                fixture::on(86, true),
+                go_to_object(r#""Notes portal""#),
+                go_to_portal_row_number(row),
+            ];
+            if row == "3" {
+                steps.push(set_field(NOTES_OCCURRENCE, BODY, 0, r#""draft""#));
+            }
+            let mut enter = go_to_portal_row_number(row);
+            enter.set_flag(flag::SELECT_ALL, true);
+            steps.extend([
+                enter,
+                note(
+                    "$move",
+                    r#"Get ( LastError ) & "/" & Get ( ActivePortalRowNumber )"#,
+                ),
+                set_field(NOTES_OCCURRENCE, BODY, 0, r#""wrong""#),
+                note("$write", "Get ( LastError )"),
+                without_dialog(75),
+                show(r#""discard " & $move & "/" & $write & "/" & Get ( LastError )"#),
+            ]);
+            add_script(root, &fixture::script(91, "Revisit note", steps));
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        let mut expected = stored(&hosted, NOTES, &[(BODY, 1)]);
+        if discard == 104 {
+            expected.retain(|(id, _)| *id != 3);
+        }
+        expect(
+            &mut app,
+            "Revisit note",
+            &format!("discard 101/{row}/101/0"),
+        );
+        assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), expected, "{tag}");
+    }
+}
+
 /// Returning to this row follows the draft an exit trigger starts, even
 /// through Commit Records. Revert must not redirect a write to note one.
 #[test]

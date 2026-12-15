@@ -153,9 +153,9 @@ pub(crate) enum Act {
     /// Row's Select; the record stays open (Go to Field [ ] commits; this
     /// does not).
     Portal {
-        /// Layout and parent when returning to the active related row.
-        /// Go to Portal Row instead chooses a destination explicitly.
-        returning: Option<(u32, i64)>,
+        /// Layout and parent of a related record or draft that the move
+        /// must keep across exit triggers.
+        row_owner: Option<(u32, i64)>,
         row: Option<PortalRow>,
         select: bool,
     },
@@ -1629,10 +1629,10 @@ impl<'a> WorkerHost<'a> {
             Act::Portal {
                 row,
                 select,
-                returning,
+                row_owner,
             } => {
                 let state = &self.s.file.window.state;
-                if returning.is_some() && returning != state.layout.zip(state.record) {
+                if row_owner.is_some() && row_owner != state.layout.zip(state.record) {
                     return Err(ErrorCode::RECORD_MISSING.into());
                 }
                 let row = match row {
@@ -1651,7 +1651,7 @@ impl<'a> WorkerHost<'a> {
                                 // next write cannot use the first related record.
                                 let window = &mut self.s.file.window;
                                 if number.is_err()
-                                    && returning.is_some()
+                                    && row_owner.is_some()
                                     && window.state.portal.is_none()
                                     && window.state.focus.is_none()
                                 {
