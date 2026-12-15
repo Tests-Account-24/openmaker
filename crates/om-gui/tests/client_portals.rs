@@ -2320,6 +2320,77 @@ fn delete_portal_row_deletes_the_active_rows_record() {
     assert_eq!(ids, [1, 3]);
 }
 
+/// A different note, the creation row or nothing can take the place
+/// of the saved note the script selected before it paused.
+#[test]
+fn delete_portal_row_refuses_a_stale_position() {
+    for (tag, replacement) in [
+        ("delete-replaced", Some("third")),
+        ("delete-blank", Some("")),
+        ("delete-missing", None),
+    ] {
+        let hosted = host_with(tag, |root| {
+            match replacement {
+                Some("") => {}
+                Some(body) => append_notes(root, &[(4, body)]),
+                None => relationship_options(root, 1, 0),
+            }
+            add_script(
+                root,
+                &fixture::script(
+                    90,
+                    "Pause before delete",
+                    vec![
+                        fixture::on(86, true),
+                        go_to_object(r#""Notes portal""#),
+                        go_to_portal_row_number("2"),
+                        ScriptStep::new(62),
+                        without_dialog(104),
+                        note(
+                            "$result",
+                            r#"Get ( LastError ) & "/" & Get ( ActivePortalRowNumber )"#,
+                        ),
+                        without_dialog(75),
+                        show(r#""delete result " & $result & "/" & Get ( LastError )"#),
+                    ],
+                ),
+            );
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        common::wait_for_label(&mut app, "Portal Row 2");
+        run_to_pause(&mut app, "Pause before delete");
+        let mut other = hosted.opened();
+        other.records(fixture::NOTES_LAYOUT as u32, 0, 10).unwrap();
+        other
+            .delete_record(fixture::NOTES_LAYOUT as u32, 3)
+            .unwrap();
+        other.close();
+        let before = stored(&hosted, NOTES, &[(BODY, 1)]);
+        common::open_menu(&mut app, "Records");
+        common::click(&mut app, "Refresh Window");
+        common::wait_until(&mut app, "the second note to disappear", |app| {
+            let mut bodies = app
+                .query_all(
+                    By::new()
+                        .role(egui::accesskit::Role::TextInput)
+                        .label("Notes::Body"),
+                )
+                .map(|n| n.accesskit_node().value().unwrap_or_default());
+            app.state().script_paused()
+                && bodies.next().as_deref() == Some("first")
+                && bodies.next().as_deref() == replacement
+        });
+        common::click(&mut app, "Continue");
+        common::wait_until(&mut app, "the deletion result", |app| {
+            app.query(By::new().label_contains("delete result "))
+                .is_some()
+        });
+        assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), before, "{tag}");
+        expect_shown(&mut app, "delete result 101/2/0");
+    }
+}
+
 #[test]
 fn a_related_records_validation_fails_the_commit() {
     let hosted = host("invalid");
