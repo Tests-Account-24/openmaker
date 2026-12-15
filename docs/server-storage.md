@@ -2181,6 +2181,17 @@ answers every call as the file engine's does:
   nested as the file engine's journals nest: kept, the record goes into
   the one around it; taken back, the draft and the state beside the tree
   are put back as `Store::roll_back` puts them back.
+- **A read that fails** beneath its draft, where the backing made the read
+  for itself (a write's own read, the derived state's or the accounts'
+  read again) or a batch or a take-back left the draft broken, is the
+  change's, not a savepoint's: no savepoint taken back or unwound forgets
+  it, and the change is refused from then on and never stored, while a
+  refusal of what the file cannot hold stays with its savepoint, as in the
+  file engine's journal. Not built: a write's error does not tell a failed
+  read from such a refusal, so op73's per-record container store takes one
+  for a library refusal and goes on to the end of its work before the
+  change fails
+  ([#1833](https://github.com/OpenMaker-Dev/openmaker/issues/1833)).
 - **Its loan** is a frozen version taken once the waiting writes are
   applied, read at the lent path. A read that fails as the backing looks
   for the lent node fails the loan before any work runs; a read of the

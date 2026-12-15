@@ -526,6 +526,9 @@ fn failed(answer: &str) -> bool {
 /// After a read beneath the store backing's draft was made to fail, the
 /// first answer that differs may say that a read failed, and nothing after
 /// it is compared: the operation fails there, and its change is taken back.
+/// Once the store backing refused the change for a failed read (or a write
+/// said its read failed), it stays refused to the end of the run, through
+/// savepoints kept and taken back.
 fn compare(seed: u64, plant: Option<Plant>) -> Result<(), String> {
     let mut rng = Rng(seed);
     let start = tree(&mut rng);
@@ -542,6 +545,20 @@ fn compare(seed: u64, plant: Option<Plant>) -> Result<(), String> {
     let mut tx = Transaction::over(Backing::store(backing));
     run(&mut tx, &steps, &mut ours, Some(&pages));
     whole(&tx, &mut ours);
+    let failed_read =
+        |a: &String| a.ends_with("refused true") || a.contains("a read the write needed failed");
+    if let Some(first) = ours.iter().position(failed_read) {
+        if let Some(after) = ours[first..]
+            .iter()
+            .position(|a| a.ends_with("refused false"))
+        {
+            return Err(format!(
+                "seed {seed}, answer {}: refused for a failed read at answer {first}, then not: {}",
+                first + after,
+                ours[first + after]
+            ));
+        }
+    }
     match theirs.iter().zip(&ours).position(|(a, b)| a != b) {
         Some(at) if failed(&ours[at]) && ours[..at].iter().any(|a| a.starts_with("fault ")) => {
             Ok(())
@@ -1011,4 +1028,71 @@ fn a_read_above_a_lent_path_panics_and_its_head_answers_alike() {
             value: None
         }))
     );
+}
+
+/// A read beneath the store backing's draft that fails while a savepoint
+/// lasts is the change's, not the savepoint's. Whichever read fails, once,
+/// the change is refused once the savepoint is taken back or unwound, and
+/// stays refused after a later write: a read of the savepoint's two writes
+/// (the first write's own read, the batch the second write's read applies,
+/// the second write's own read), or one of the batch of a write before the
+/// savepoint that the savepoint's beginning applies, which leaves the draft
+/// broken.
+#[test]
+fn a_read_that_fails_in_a_savepoint_taken_back_still_refuses_the_change() {
+    let mut start = OwnedNode::list(Vec::new(), Vec::new());
+    for top in 1..=6 {
+        for child in 1..=8 {
+            start.put(&[&[top], &[child]], leaf(&[child; 400]));
+        }
+    }
+    let file = store_of(start.clone());
+    // A write that waits, then one above it, whose read applies it.
+    let writes = |tx: &mut Transaction<'_>| -> Result<(), String> {
+        tx.replace(at(&[5, 3]), leaf(b"x"))?;
+        let mut five = named(5, OwnedNode::list(Vec::new(), Vec::new()));
+        five.put(&[&[1]], leaf(b"y"));
+        tx.replace(at(&[5]), five)
+    };
+    for case in ["taken back", "unwound", "begun over a batch"] {
+        for n in 0.. {
+            let (backing, pages) = store_backing_over(&start, &file, None);
+            let mut tx = Transaction::over(Backing::store(backing));
+            if case == "begun over a batch" {
+                tx.replace(at(&[5, 3]), leaf(b"x")).unwrap();
+            }
+            let before = pages.calls();
+            pages.fail_call(Some(n));
+            let ended: Result<(), String> = match case {
+                "taken back" => tx.savepoint(|tx| {
+                    writes(tx)?;
+                    Err("taken back".to_owned())
+                }),
+                "unwound" => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    tx.savepoint(|tx| -> Result<(), String> {
+                        let _ = writes(tx);
+                        panic!("the savepoint's work unwinds");
+                    })
+                }))
+                .unwrap_or(Err("unwound".to_owned())),
+                _ => tx.savepoint(|_| Err("taken back".to_owned())),
+            };
+            assert!(ended.is_err());
+            if pages.calls() - before <= n {
+                // Every read made, and none failed.
+                assert!(n > 0, "{case}: nothing read");
+                assert!(!tx.backing.is_refused());
+                break;
+            }
+            assert!(
+                tx.backing.is_refused() && tx.past_first_write(),
+                "{case}, read {n} failing: the change is not refused"
+            );
+            let _ = tx.replace(at(&[2, 1]), leaf(b"z"));
+            assert!(
+                tx.backing.is_refused(),
+                "{case}, read {n} failing: a later write"
+            );
+        }
+    }
 }

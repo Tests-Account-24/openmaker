@@ -79,9 +79,14 @@
 //! refuses only one past 4 GiB). The store engine is to split such a value
 //! as the writer does or refuse the write before it is logged (#764); the
 //! shadow counts each such write as a difference. A read that fails beneath
-//! the draft (a page that does not read or check) fails the read; met by a
-//! write, it refuses the write and records the refusal, so the change is
-//! not stored.
+//! the draft (a page that does not read or check) fails the read, and met
+//! by a write it refuses the write. One the backing made for itself (a
+//! write's own read, the derived state's or the accounts' read again), or a
+//! batch or a take-back that leaves the draft broken, is the change's, not
+//! a savepoint's: no savepoint taken back or unwound forgets it, and the
+//! change is refused from then on and never stored
+//! ([`StoreBacking::failed`]). A refusal of what the file cannot hold stays
+//! with its savepoint, as in the file engine's journal.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -231,7 +236,10 @@ pub(crate) struct Record {
     mark: Mark<Beneath>,
     /// Whether a write of the level changed the tree, or was counted.
     wrote: bool,
-    /// Why a write of the change was refused.
+    /// Why a write of the level was refused: what the file cannot hold
+    /// (`Transaction::refuse`), which a take-back of the level forgets, as
+    /// the file engine's journal does. A read that failed is not here
+    /// ([`StoreBacking::failed`]).
     refused: Option<String>,
     /// Whether the change counts the tree as changed all the same.
     counted: bool,
@@ -689,6 +697,14 @@ pub(crate) struct StoreBacking {
     /// the file engine accepts (the module doc's "Bounds"): the first such
     /// write.
     beyond: Option<String>,
+    /// The first read beneath the draft that failed where the backing made
+    /// it for itself: a write's own read of what it replaces, the derived
+    /// state's or the accounts' read again. With a draft a failed batch or
+    /// take-back left broken (`Work::broken`), it is the change's, not a
+    /// savepoint's: no savepoint taken back or unwound forgets it, and it
+    /// refuses the change from then on ([`Self::is_refused`]), which is
+    /// never stored, since what it read is not the tree.
+    failed: Option<String>,
 }
 
 /// Where a savepoint began on the store engine: the change's record around
@@ -846,6 +862,7 @@ impl StoreBacking {
             version,
             read_only,
             beyond: None,
+            failed: None,
         })
     }
 
@@ -1056,7 +1073,7 @@ impl StoreBacking {
             Err(Refused::Put(reason)) => return Err(reason),
             Err(Refused::Read(error)) => {
                 let reason = format!("a read the write needed failed: {error}");
-                self.record.refused.get_or_insert(reason.clone());
+                self.fail(reason.clone());
                 return Err(reason);
             }
         };
@@ -1078,10 +1095,9 @@ impl StoreBacking {
             work.waiting.add(path, put, edits);
         }
         if work.waiting.edits.len() >= WAITING_EDITS || work.waiting.bytes >= WAITING_BYTES {
-            if let Err(why) = work.apply_waiting() {
-                self.record.refused.get_or_insert(why.clone());
-                return Err(why);
-            }
+            // A batch that fails leaves the draft broken, which refuses the
+            // change ([`Self::failed`]).
+            work.apply_waiting()?;
         }
         self.record.wrote = true;
         if !how.upkeep {
@@ -1175,7 +1191,19 @@ impl StoreBacking {
     }
 
     pub(crate) fn is_refused(&self) -> bool {
-        self.record.refused.is_some()
+        self.record.refused.is_some() || self.read_failed()
+    }
+
+    /// A read beneath the draft failed for the change ([`Self::failed`]).
+    fn fail(&mut self, why: String) {
+        self.failed.get_or_insert(why);
+    }
+
+    /// Whether a read beneath the draft failed for the change: one the
+    /// backing made for itself, or a batch or take-back that broke the
+    /// draft ([`Self::failed`]).
+    fn read_failed(&self) -> bool {
+        self.failed.is_some() || self.work().broken.is_some()
     }
 
     pub(crate) fn wrote_tree(&self) -> bool {
@@ -1185,10 +1213,7 @@ impl StoreBacking {
     /// As `Journal::changed`.
     #[cfg(debug_assertions)]
     pub(crate) fn changed(&self) -> bool {
-        self.record.wrote
-            || self.record.bases.is_some()
-            || self.record.refused.is_some()
-            || self.record.counted
+        self.record.wrote || self.record.bases.is_some() || self.is_refused() || self.record.counted
     }
 
     /// The derived state before the level's first change of it.
@@ -1234,7 +1259,7 @@ impl StoreBacking {
         let current = self.state.derived.clone();
         let work = self.work.get_mut().unwrap_or_else(PoisonError::into_inner);
         // `Err((unreadable, why))`: a page of the draft that does not read
-        // (the change is refused: what it reads is not the tree), or a
+        // (the change's failed read: what it reads is not the tree), or a
         // catalog that does not decode or is past a limit (the schema last
         // read is kept, as the file engine keeps it).
         let read = work
@@ -1254,11 +1279,7 @@ impl StoreBacking {
             Ok(derived) => self.state.derived = Arc::new(derived),
             // `why` names a path, an offset or a fixed reason, never a
             // node's value (`om_hbam::Error`, `ReadError`).
-            Err((true, why)) => {
-                self.record
-                    .refused
-                    .get_or_insert(format!("a read the derived state needed failed: {why}"));
-            }
+            Err((true, why)) => self.fail(format!("a read the derived state needed failed: {why}")),
             Err((false, why)) => debug!("the store backing kept the schema it last read: {why}"),
         }
     }
@@ -1281,12 +1302,11 @@ impl StoreBacking {
             Err(error) => Err(error),
         };
         // A page of the draft that does not read is no answer about the
-        // accounts: the change is refused, and the accounts stay to be read
-        // again. Accounts past their limit are the file engine's answer too.
+        // accounts: it is the change's failed read, and the accounts stay to
+        // be read again. Accounts past their limit are the file engine's
+        // answer too.
         if let Err(error @ ReadError::Unreadable { .. }) = &accounts {
-            self.record
-                .refused
-                .get_or_insert(format!("a read of the accounts failed: {error}"));
+            self.fail(format!("a read of the accounts failed: {error}"));
             return;
         }
         self.keep_schema();
@@ -1402,12 +1422,9 @@ impl StoreBacking {
     /// A savepoint begins: the tree as written is marked, with the state
     /// beside it, and a record of its own begins.
     pub(crate) fn begin_savepoint(&mut self) -> StoreSavepoint {
-        let work = self.work.get_mut().unwrap_or_else(PoisonError::into_inner);
-        if let Err(why) = work.apply_waiting() {
-            // The draft is broken: every later read fails, and so does the
-            // change.
-            self.record.refused.get_or_insert(why);
-        }
+        // A batch that fails leaves the draft broken: every later read
+        // fails, and the change is refused ([`Self::failed`]).
+        let _ = self.work_mut().apply_waiting();
         let mark = self.work_mut().draft.mark();
         StoreSavepoint {
             outer: std::mem::replace(&mut self.record, Record::begin(mark)),
@@ -1447,6 +1464,8 @@ impl StoreBacking {
             return;
         }
         work.waiting.take();
+        // A take-back that fails leaves the draft broken, which refuses the
+        // change ([`Self::failed`]).
         if let Err(error) = work.draft.restore(&record.mark) {
             work.broken = Some(format!("a savepoint could not be taken back: {error}"));
         }
@@ -1475,10 +1494,9 @@ impl StoreBacking {
     pub(crate) fn lend(&mut self, path: &[&[u8]]) -> Result<Option<StoreLoan>, ReadError> {
         let version = self.version;
         let work = self.work.get_mut().unwrap_or_else(PoisonError::into_inner);
-        work.apply_waiting().map_err(|why| {
-            self.record.refused.get_or_insert(why.clone());
-            unreadable(path, why)
-        })?;
+        // A batch that fails leaves the draft broken, which refuses the
+        // change ([`Self::failed`]).
+        work.apply_waiting().map_err(|why| unreadable(path, why))?;
         // Whether the node is there decides whether there is a loan at all:
         // a read of it that fails is the loan's failure, answered before any
         // work runs, never taken for "there" or "not there" (a fault that
