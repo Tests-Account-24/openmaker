@@ -5086,7 +5086,10 @@ is marked as OpenMaker's decision, with its reason.
   3. A checkpoint of that version, at the entry, writes its meta stream
      and its superblock into the pair the newest checkpoint does not hold.
   4. The other pair is cleared. This retires the older checkpoint, from
-     which the log no longer leads to the installed entry.
+     which the log no longer leads to the installed entry. The groups the
+     installed state has open then hold the room for their later
+     application, as at an open (section 6.9), and what the old state's
+     groups held goes back.
   5. The log. When it holds the installed entry durable, with the same
      term and hash, it keeps what follows. Otherwise it is discarded:
      - a new segment is made that begins after the installed entry;

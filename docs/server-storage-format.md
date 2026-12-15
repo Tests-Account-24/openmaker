@@ -3274,7 +3274,9 @@ over.
    already, so the checkpoint writes only the pages still in memory that
    the new trees reach.
 4. Both slots of the other pair are cleared (zeros, 4.2), each flushed:
-   the older checkpoint is retired.
+   the older checkpoint is retired. In memory, the room held for open
+   groups (4.8) becomes what the installed state's open groups hold, as at
+   an open (6.2); nothing of it is written.
 5. The log, when it does not hold the state's entry durable with the same
    term and hash:
    - the next segment is made (3.7) with its header (3.2) giving the
