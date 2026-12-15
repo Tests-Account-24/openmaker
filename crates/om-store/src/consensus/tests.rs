@@ -7474,12 +7474,15 @@ fn a_member_restarting_into_repair_is_reported_by_its_first_answer() {
 /// leader it follows in its term, naming its start (section 7.5), records
 /// the end first, and replaces a known end only by a lower one: answers of
 /// another member, an earlier start or an earlier term change nothing (the
-/// term of a higher one is still taken). What it checked against the leader
-/// of an earlier term counts for nothing after a higher term: planted
+/// term of a higher one is still taken). Planted, an answer of an earlier
+/// term is taken (`EndOfEarlierTerm`) and a lower end is not
+/// (`EndNotReplaced`). What it checked against the leader of an earlier
+/// term counts for nothing after a higher term: planted
 /// (`LeaveCheckedEarlierTerm`), it leaves on it. The simulator's schedules
-/// cannot show that plant: a member asks a new term's leader only while it
-/// takes that leader's first append, which carries the leader's `empty`
-/// entry and so replaces what it checked before any answer arrives.
+/// almost never show that plant: a member asks a new term's leader only
+/// while it takes that leader's first append, which carries the leader's
+/// `empty` entry and, where the two logs agree before it, replaces what the
+/// member checked before any answer arrives (section 12).
 #[test]
 fn a_member_in_repair_takes_its_required_end_only_from_its_leader_of_its_start() {
     let follow = |plant| {
@@ -7546,6 +7549,20 @@ fn a_member_in_repair_takes_its_required_end_only_from_its_leader_of_its_start()
     // Compared equal: its log through 9 is its leader's, and it leaves.
     assert_eq!(f.compared(2, 9), vec![Action::Leave]);
     assert!(f.repair().is_none());
+
+    // Planted, an answer of an earlier term gives the end; a lower end is
+    // not taken.
+    let mut g = follow(Some(Plant::EndOfEarlierTerm));
+    assert_eq!(
+        g.receive(answer(1, 1, start, 12)),
+        vec![Action::RecordEnd(12)]
+    );
+    let mut g = follow(Some(Plant::EndNotReplaced));
+    g.receive(answer(1, 2, start, 12));
+    assert!(!g
+        .receive(answer(1, 2, start, 9))
+        .contains(&Action::RecordEnd(9)));
+    assert_eq!(g.repair().unwrap().required_end, Some(12));
 
     // What it checked against term 2's leader, through 9, does not count in
     // term 3, where that leader's log ends at 8; planted, it does.

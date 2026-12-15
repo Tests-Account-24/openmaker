@@ -3288,8 +3288,8 @@ cluster the leader's consistency check has the follower cut from the entry
 after the last one it read, under the rule above; a cut from further on
 removes nothing. What followed that place may have been acknowledged, so
 the member is in repair until it holds the leader's log again (section
-7.5; as built it is fenced, and the cut is not made yet: section 7.1,
-"Repair, as built"). On a single server the store stops and reports (section
+7.5), and makes the cut once it has recorded its required end (section
+7.1, "Repair, as built"). On a single server the store stops and reports (section
 6.12), and the administrator opens it again later, restores, or accepts
 the loss of whatever may follow that place. Accepting it discards only what
 lies after the last entry the start verified, never an entry the marker
@@ -5762,22 +5762,33 @@ the answer arrives once the member, started again, follows that leader
 its leader is cut off and the answer arrives once the member took a
 higher term (an answer of an earlier term), and else it arrives up to two
 election timeouts late. A fenced member leaves repair only with a leader
-in office, so a schedule can still end with a majority fenced. Of 240 seeds, 82 draw the faults that lead to repair: 92 copies
-damaged and 64 unreadable at a start, 24 tails after them (8 damaged, 6
-cut short, 10 emptied) and 73 places at a log's end that fail reads (none
-is drawn on a disk whose cache shows other bytes than the device, after
-a stop with a write pending, since the open reads the cache); 152 opens
-found a passed-over copy with no whole batch after the marker and 106 an
-unreadable end (the first counts include signs the crashes made on their
-own, in every kind of schedule), 563 opens came up fenced, 153 members
-were fenced when their cluster settled, and 38 runs ended with a
-majority fenced, skipping the steady phase's election and the minority
-phase, all of them schedules that draw the faults. Of the other 158, 7
-end with a member fenced by the crashes alone, and none skips a phase.
-In 3 runs (seeds 142, 176 and 182, three members each, one fenced and one
-behind) the leader in office could not commit: it stays on the answers
-of the follower that is behind, not the fenced one's. Of the minority
-phases judged, 174 took the leader down and 28 kept it.
+in office, so a schedule can still end with a majority fenced. Of 240
+seeds, 82 draw the faults that lead to repair: 98 copies damaged and 62
+unreadable at a start, 24 tails after them (10 damaged, 4 cut short, 10
+emptied) and 71 places at a log's end that fail reads (none is drawn on a
+disk whose cache shows other bytes than the device, after a stop with a
+write pending, since the open reads the cache); 156 opens found a
+passed-over copy with no whole batch after the marker and 113 an
+unreadable end (the first count includes signs the crashes made on their
+own, in every kind of schedule), and 603 opens came up fenced. Members in
+repair sent 820 requests for their required end and leaders 608 answers;
+107 required ends were recorded and 5 lowered by a later answer whose
+leader's log ended before them, 6 check points compared equal, 14
+unreadable ends were given up by a leader's cut, and 95 members left
+repair, 53 of them in a steady phase. The faults drawn where those rules
+are at stake: 122 power losses of a member in repair, 70 members cut off
+with their leader after asking, 81 leaders cut off after an answer (46 of
+them while the end they gave, or the entry stored toward it, lay past
+what every other member held), and 134 answers held back; 58
+answers of an earlier start and 15 of an earlier term reached a member in
+repair, each changing nothing. 22 runs ended with a majority fenced,
+skipping the steady phase's election and the minority phase, all of them
+schedules that draw the faults; in 3 more (seeds 4, 71 and 144) one
+member stayed in repair because its log no longer reaches its leader's
+base (state transfer is not built). Of the 158 schedules that draw none
+of the faults, none ends with a member in repair: a member the crashes
+alone fenced recovers. No run ends with a leader that cannot commit. Of
+the minority phases judged, 216 took the leader down and 2 kept it.
 
 What is committed is the simulator's own record, taken from the disks
 and not from any member's core. Each term has one chain: every entry of
@@ -5943,10 +5954,11 @@ At a timeout of 4 the delay is one
 tick: one round trip takes two ticks, the pre-vote's and the vote's
 together four, so a member that does not restart its timer on standing
 has its votes processed after the tick a timeout drawn at 4 falls due,
-and the seeded runs find it there too: of 240 seeds with that plant, 106
-fail, all by this timing check, 39 of the 142 schedules with a timeout
-of 4, 33 of 52 with 10 and 34 of 46 with 16 (126 before part 2's faults:
-where members are fenced, fewer elections run). The fixed test below holds it on a
+and the seeded runs find it there too: of 240 seeds with that plant, 114
+fail, all by this timing check, 46 of the 142 schedules with a timeout
+of 4, 34 of 52 with 10 and 34 of 46 with 16 (106 while fenced members
+could not leave repair, 126 before part 2's faults: where members are
+fenced, fewer elections run). The fixed test below holds it on a
 network that delays every message two ticks. Then
 the client writes on every tick for twenty election timeouts (after five
 more for the member with a smaller largest entry, which then starts
@@ -6032,7 +6044,7 @@ Only where more members are fenced than may go down, as their disks
 record, is the phase skipped, counted: whoever goes down, what is left
 cannot elect.
 
-Thirty-eight planted defects (`consensus::Plant`) each name the checks
+Thirty-seven planted defects (`consensus::Plant`) each name the checks
 they must break, and a seed of the default run must find each one by one
 of them. A leader counting a success of an earlier term is thin: it needs
 the returning-leader history and then an acknowledgement past the new
@@ -6040,7 +6052,13 @@ the returning-leader history and then an acknowledgement past the new
 schedules no seed of the default run found it, and a search pinned to its
 first seed stood in; any change to the schedules can move it out again.
 Its guard is the fixed returning-leader test, which plays that history by
-hand and fails with the plant in. The plants:
+hand and fails with the plant in. Three plants of leaving repair are thin
+too, each needing a history that the faults drawn where its rule is at
+stake make likelier but not common: an answer of an earlier term taken
+(3 seeds of 240, the first 21), a required end left as it was when the
+leader's log ends before it (5, the first 21), and leaving with nothing
+checked against the leader (13, the first 22); the core-level test of
+the answer rules holds the first two. The plants:
 - a vote answered before it is recorded; the term recorded with a vote
   but not the vote; a follower answering an append without recording the
   leader's term; an acknowledgement sent before its flush (what a member
@@ -6115,20 +6133,23 @@ fenced core never leads, and which a core-level test holds; the fence
 taken away whole (the member's open records the possible loss as a single
 server does and goes on, as before part 2), run with the fence's own
 checks off so that the checks of consensus must find what it costs, which
-needs a double fault followed by the right election and is found by 4
+needs a double fault followed by the right election and is found by 5
 seeds of 240, the first 58, by the completeness check (its guard is the
 fixed schedule below); and a leader that counts a fenced
 member's answer as hearing from it, which costs nothing on a network
 split in two sides, the only kind the simulator draws, and which the
 fixed test of one cut link holds; and a member that keeps what it checked
-against the leader of an earlier term after a higher term, which can
-have no effect where leaders follow the protocol: a member asks a new
-term's leader only while it takes that leader's first append, which
-carries that leader's `empty` entry (a term of its own at an index of the
-member's log at or before what it stored of the earlier leader's), so
-the member's log is cut there and what it checked replaced before any
-answer of that term arrives; the core-level test of the answer rules
-holds it. The checks that a leader keeps
+against the leader of an earlier term after a higher term, which matters
+only where a later term's answer lowers the required end to or below what
+the member stored of the earlier leader's log, and is then almost always
+too late: a member asks a new term's leader only while it takes that
+leader's first append, which carries the new leader's `empty` entry, and
+where the two logs agree before it the member cuts its log there and
+checks against the new leader before any answer of that term arrives.
+Only a new leader on another branch, whose log the member's disagrees
+with before its `empty` entry, leaves the earlier evidence in place; no
+seed of 240 draws that, and the core-level test of the answer rules holds
+it. The checks that a leader keeps
 its entries, that logs match, that states are equal, that held views
 keep reading and that every server starts have no planted defect. Nor
 are four rules checked whose breach only disturbs on these disks: a
