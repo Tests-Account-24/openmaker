@@ -1,8 +1,9 @@
 //! Recomputing stored calculations after a schema change, as FileMaker
 //! Server does (schema-path.md 7.2 and "Implementation notes
 //! (recalculation)"): which fields' stored values a Manage Database save
-//! made stale, and the walk over a table's records that recomputes them
-//! with `om_data::rules::recalc`.
+//! made stale, and what a recomputation reports. The walk over a table's
+//! records that recomputes them with `om_data::rules::recalc` is op73's
+//! (`engine::field_work`).
 //!
 //! The server keeps, per table, the definitions its stored values were last
 //! computed with (its *basis*: kind, type, storage, repetitions and formula
@@ -17,7 +18,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use om_data::rules::recalc::{ContainerResult, Recalculation};
+use om_data::rules::recalc::ContainerResult;
 use om_data::rules::{self, RecordEnvironment};
 use om_hbam::slot::{be_uint, uint_segment};
 use om_hbam::{Cell, Field, OwnedNode, Table};
@@ -154,7 +155,7 @@ pub fn changed_fields(
 /// calculations of another result type in `old`: their cells hold derived
 /// values of the old type (a calculation keeps its old text until it is
 /// recomputed), which name no member they counted, so the type change
-/// drops them before the recompute ([`crate::store::Store`]'s
+/// drops them before the recompute (`engine::field_work`'s
 /// `update_table`). A field that held entered values (a normal field
 /// made a container calculation) keeps them until the recompute writes
 /// its results, so that a calculation the recompute cannot evaluate loses
@@ -200,8 +201,8 @@ pub struct Outcome {
     pub exhausted: usize,
     /// Per record (its key under `[T, 05]`), the container results that
     /// changed, by cell: stored in the table's library after the walk,
-    /// which reads the library while it runs ([`crate::store::Store`]'s
-    /// `recalculate`).
+    /// which reads the library lent to it while it runs
+    /// (`engine::field_work`'s `recalculate`).
     pub containers: Vec<(Vec<u8>, BTreeMap<u64, ContainerResult>)>,
 }
 
@@ -211,99 +212,6 @@ pub struct Outcome {
 /// formula making large data on every row cannot hold rows times its size
 /// in memory (#427's review).
 pub const CONTAINER_BUDGET: usize = 256 << 20;
-
-/// Recompute `recalc`'s calculations on every record under `records`
-/// (`[T, 05]`), in place, one record at a time: a record whose values
-/// change gets them and its modification count one higher (as op73's
-/// other record work, schema-path.md 7.3). A calculation that fails on a
-/// record leaves that record's value as it was. `environment` gives what
-/// `Get` answers; it is asked once, or per record when a calculation reads
-/// `Get ( UUID )`, for the record's own UUID and clock reading. The first
-/// one's sources ([`rules::WriteSources`]: `Random`'s generator, the
-/// conversion date, the stopwatch) serve the whole recalculation, so that
-/// it draws one `Random` sequence, as one operation does. A record node
-/// that holds a value is not a record
-/// FileMaker writes and is left as it is: setting a cell would make a list
-/// of the value (`om_hbam::writer::holds_value`). `before_change` sees each
-/// record as it is just before it changes, for a journal that may have to
-/// put it back.
-pub fn recompute_records(
-    records: &mut OwnedNode,
-    recalc: &Recalculation,
-    environment: &mut dyn FnMut() -> RecordEnvironment,
-    before_change: &mut dyn FnMut(&OwnedNode),
-) -> Outcome {
-    let per_record = recalc.uses_uuid();
-    let mut shared = environment();
-    let mut outcome = Outcome::default();
-    let mut budget = CONTAINER_BUDGET;
-    for record in &mut records.children {
-        if om_hbam::writer::holds_value(record) {
-            continue;
-        }
-        outcome.records += 1;
-        if per_record {
-            let sources = shared.sources.take();
-            shared = RecordEnvironment {
-                sources,
-                ..environment()
-            };
-        }
-        let queue = &mut outcome.containers;
-        let growth = if queue.len() == queue.capacity() {
-            queue.capacity().max(1)
-        } else {
-            0
-        };
-        let overhead = growth * std::mem::size_of::<(Vec<u8>, BTreeMap<u64, ContainerResult>)>()
-            + record.segment.len();
-        let mut available = budget.saturating_sub(overhead);
-        let result = recalc.recompute(&texts(record), &shared, &mut available);
-        // A calculation failing in several repetitions of the record is
-        // one record it failed on.
-        let mut seen = BTreeSet::new();
-        for (field, error) in result.failed {
-            if !seen.insert(field) {
-                continue;
-            }
-            let entry = outcome
-                .failed
-                .entry(field)
-                .or_insert_with(|| (0, error.to_string()));
-            entry.0 += 1;
-        }
-        if result.values.is_empty() && result.containers.is_empty() {
-            continue;
-        }
-        before_change(record);
-        // Changed without a new count, a client's copy would not show as
-        // stale: a record whose count cannot advance keeps its values (#361).
-        if modcount::bump(record, 1).is_none() {
-            outcome.exhausted += 1;
-            continue;
-        }
-        if !result.containers.is_empty() {
-            // A result costs at least one node, so a nonempty map means
-            // its costs and the record's queue allocation both fit.
-            budget = available;
-            if growth != 0 {
-                queue.reserve_exact(growth);
-            }
-            queue.push((record.segment.clone(), result.containers));
-        }
-        for (field, text) in &result.values {
-            let key = uint_segment(*field);
-            match text {
-                Some(text) => record.set_child(om_scripts::text_node(&key, text)),
-                None => {
-                    record.remove(&[&key]);
-                }
-            }
-        }
-        outcome.changed += 1;
-    }
-    outcome
-}
 
 /// The text of every stored cell of a record but its modification count,
 /// by cell id (repetition n of field F under `F * 256 + n`).
@@ -387,6 +295,9 @@ fn clock_environment(account: &str, uuid: String, now: &jiff::Zoned) -> RecordEn
             creation_utc_clock: None,
             sequence: om_data::rules::WriteSequence::Unmeasured,
             assignments: None,
+            assigned_history: None,
+            commit_locals: None,
+            creation_defaults: None,
             file_variables: None,
             other_globals: None,
         },

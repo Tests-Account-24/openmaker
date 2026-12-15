@@ -182,15 +182,21 @@
 
 #[cfg(debug_assertions)]
 mod checking;
+#[cfg(test)]
+mod commit_timings;
 #[cfg(debug_assertions)]
 mod copies;
 #[cfg(debug_assertions)]
 pub use copies::Compared;
 pub(crate) mod export;
+mod field_work;
+#[cfg(all(test, target_os = "linux"))]
+mod field_work_timings;
 mod file;
 mod overlay;
 pub(crate) mod paged;
 mod reading;
+pub(crate) mod records;
 mod running;
 mod schema;
 mod state;
@@ -306,7 +312,7 @@ pub enum Operation {
     /// Delete Account (135).
     DeleteAccount(DeleteAccount),
     /// Finish the deferred field work the file records as pending
-    /// (schema-path.md 7.2; `Store::recover`), and save it: a server's
+    /// (schema-path.md 7.2; `field_work::recover`), and save it: a server's
     /// file as it is loaded, before it is served, a local file when an
     /// account it admits first logs in (`Hosted::recover`), so that closing
     /// a local file before that leaves the file as it was.
@@ -650,7 +656,7 @@ pub enum Draft {
 
 /// op73: do the field work the client listed for a table, recomputing the
 /// stored calculations the change made stale (schema-path.md 3.6, 7.2;
-/// `Store::update_table`). The other clients learn of it when the client
+/// `field_work::update_table`). The other clients learn of it when the client
 /// releases the table's lock, after the reply (schema-path.md 9).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateTable {
@@ -760,7 +766,7 @@ pub enum Reply {
     /// indexes it left waiting were stored. Those that were not wait again.
     StoreIndexes(Result<(), StorageError>),
     /// Whether the work changed the file, or why it was refused, which
-    /// leaves the file hosted read-only (`Store::update_table`), or why it
+    /// leaves the file hosted read-only (`field_work::update_table`), or why it
     /// was not stored.
     UpdateTable(Result<bool, String>),
     /// op88's reply as the wire has it (containers.md 3.2).
@@ -786,7 +792,7 @@ pub enum Reply {
     EnableAccount(Result<bool, AccountEditError>),
     DeleteAccount(Result<(), AccountEditError>),
     /// Whether the work changed the file. Work that cannot be done is
-    /// kept, and the file is hosted read-only (`Store::recover`); so is
+    /// kept, and the file is hosted read-only (`field_work::recover`); so is
     /// work that could not be stored, which is taken back.
     FinishDeferredWork(Result<bool, StorageError>),
     /// Whether the file holds the window's found set: not on a read-only
@@ -1115,7 +1121,7 @@ fn not_run(operation: Operation, error: &StorageError) -> Outcome {
 /// (docs/server-storage.md 12). [`run`] reads them only through this, and
 /// so do the formulas an operation evaluates (a privilege set's record
 /// limit, `writes::refused_action`; the stored calculations op73 and the
-/// deferred work finished at opening recompute, `Store::update_table`):
+/// deferred work finished at opening recompute, `field_work::update_table`):
 /// their record environment ([`crate::recalc::record_environment_in`])
 /// takes from it one clock reading (the date and time `Get` selectors, and
 /// today for a year text leaves out), a UUID, the seed of `Random`'s
@@ -1295,13 +1301,14 @@ pub fn run(
         (Operation::UpdateTable(op), Hold::Transaction(tx)) => {
             match schema::update_table(op, tx, environment) {
                 Ok(changed) => Outcome::new(Reply::UpdateTable(Ok(changed))),
-                Err(not_updated) => {
+                Err(schema::NotDone::NotUpdated(not_updated)) => {
                     let outcome = Outcome::new(Reply::UpdateTable(Err(not_updated.why().into())));
                     match not_updated {
                         crate::store::NotUpdated::Kept(_) => outcome.work_kept(),
                         crate::store::NotUpdated::ReadOnly => outcome,
                     }
                 }
+                Err(schema::NotDone::Unread(why)) => Outcome::new(Reply::UpdateTable(Err(why))),
             }
         }
         (Operation::StoreContainerData(op), Hold::Transaction(tx)) => Outcome::new(
@@ -1387,7 +1394,7 @@ pub fn run(
         (Operation::FinishDeferredWork, Hold::Transaction(tx)) => {
             match schema::finish_deferred_work(tx, environment) {
                 Ok(changed) => Outcome::new(Reply::FinishDeferredWork(Ok(changed))),
-                // Nothing done, as nothing changed before (`Store::recover`).
+                // Nothing done, as nothing changed before (`field_work::recover`).
                 Err(crate::store::WorkKept(_)) => {
                     Outcome::new(Reply::FinishDeferredWork(Ok(false))).work_kept()
                 }

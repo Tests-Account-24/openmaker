@@ -18,7 +18,8 @@ use std::sync::Arc;
 
 use om_calc::eval::{Pending, StoredContainer};
 use om_calc::ops::{self, CompareOp};
-use om_calc::{CalcError, Container, Ctx, Text, Value, ValueType};
+use om_calc::{CalcError, Container, Ctx, Text, Timestamp, Value, ValueType};
+use om_query::keys::VALUE_SEPARATORS;
 use om_scripts::specs::SortSpec;
 
 use crate::containers::{self, MemberInfo};
@@ -76,6 +77,11 @@ pub fn stored_text(text: Text, ty: ValueType, cx: &Ctx) -> Value {
     }
     match ty {
         ValueType::Text => Value::Text(text),
+        ValueType::Timestamp => match Timestamp::parse_stored(text.as_str(), cx.locale, cx.today) {
+            Ok(Some(stamp)) => Value::Timestamp(stamp),
+            Ok(None) => Value::empty(ty),
+            Err(_) => Value::Text(text),
+        },
         // Text a script put into the field is text (script oracle s34:
         // `GetContainerAttribute`'s file name is empty, `Length` counts
         // characters).
@@ -160,6 +166,9 @@ pub enum CalcNeed {
     /// Only the ordered IDs of a related set. Matching and sorting may
     /// still need records; result bodies are requested separately.
     RelatedIds { from: u64, record: u64, to: u64 },
+    /// Only the first related record in the relationship's order (for
+    /// `Rel::field` and `Lookup`), without committing to the full related set.
+    RelatedFirst { from: u64, record: u64, to: u64 },
     /// A table's global field values.
     Globals { table: u64 },
     /// The records of a table whose stored `field` may hold `text` (a find
@@ -216,6 +225,9 @@ pub struct CalcData {
     pub related: HashMap<(u64, u64, u64), Arc<[u64]>>,
     /// Ordered IDs, without a promise that result bodies are present.
     pub related_ids: HashMap<(u64, u64, u64), Arc<[u64]>>,
+    /// First related record in the relationship's order, without promising the
+    /// complete set or its body.
+    pub related_first: HashMap<(u64, u64, u64), Option<u64>>,
     pub globals: HashMap<u64, Arc<RecordValues>>,
     /// Lookups; `None`: the host has no index to answer it (scan instead).
     pub lookups: HashMap<LookupKey, Option<Arc<[u64]>>>,
@@ -234,6 +246,12 @@ pub struct CalcData {
     /// after this long, when the provider tries the host again. It
     /// describes one answer, so [`CalcData::merge`] ignores it.
     pub retry_after: Option<std::time::Duration>,
+    /// Needs left unread because reading them would scan a whole table
+    /// ([`crate::DataProvider::calc_data_without_scans`], #1245): they
+    /// are not failures, and are to be asked again by a read that may
+    /// scan (a window's, once the script it waited for yields). It
+    /// describes one answer, so [`CalcData::merge`] ignores it.
+    pub deferred: Vec<CalcNeed>,
 }
 
 /// A window's request to stop a calculation read it no longer needs (#987):
@@ -285,6 +303,7 @@ impl CalcData {
             && self.sorts.is_empty()
             && self.related.is_empty()
             && self.related_ids.is_empty()
+            && self.related_first.is_empty()
             && self.globals.is_empty()
             && self.lookups.is_empty()
             && self.library.members.is_empty()
@@ -302,6 +321,7 @@ impl CalcData {
         if flush_joins {
             self.tables.clear();
             self.related_ids.clear();
+            self.related_first.clear();
             self.lookups.clear();
         } else {
             // An eager answer can no longer promise fresh result bodies.
@@ -318,6 +338,7 @@ impl CalcData {
         self.refresh_window(false);
         if let Some(join) = join {
             self.related_ids.remove(&join);
+            self.related_first.remove(&join);
             self.tables.clear();
             self.lookups.clear();
         }
@@ -345,7 +366,11 @@ impl CalcData {
         self.tables.extend(other.tables);
         self.found.extend(other.found);
         self.sorts.extend(other.sorts);
-        // New IDs supersede an older eager answer for the same key.
+        // New full sets supersede an older first-only answer for the same key.
+        // A first-only answer never drops an already-held full set.
+        for key in other.related_ids.keys().chain(other.related.keys()) {
+            self.related_first.remove(key);
+        }
         for key in other.related_ids.keys() {
             self.related.remove(key);
         }
@@ -353,6 +378,11 @@ impl CalcData {
         self.related_ids
             .extend(other.related.iter().map(|(k, v)| (*k, Arc::clone(v))));
         self.related.extend(other.related);
+        for (key, value) in other.related_first {
+            if !self.related_ids.contains_key(&key) && !self.related.contains_key(&key) {
+                self.related_first.insert(key, value);
+            }
+        }
         self.globals.extend(other.globals);
         self.lookups.extend(other.lookups);
         let LibraryData { members, data } = *other.library;
@@ -377,6 +407,12 @@ impl CalcData {
             CalcNeed::RelatedIds { from, record, to } => {
                 self.related_ids.contains_key(&(*from, *record, *to))
                     || self.related.contains_key(&(*from, *record, *to))
+            }
+            CalcNeed::RelatedFirst { from, record, to } => {
+                let key = (*from, *record, *to);
+                self.related_first.contains_key(&key)
+                    || self.related_ids.contains_key(&key)
+                    || self.related.contains_key(&key)
             }
             CalcNeed::Globals { table } => self.globals.contains_key(table),
             CalcNeed::Lookup { table, field, text } => {
@@ -404,6 +440,7 @@ impl CalcData {
         self.sorts.clear();
         self.related.clear();
         self.related_ids.clear();
+        self.related_first.clear();
         self.lookups.clear();
     }
 }
@@ -541,6 +578,17 @@ pub trait CalcSource {
         None
     }
 
+    /// A relationship read is about to read `table`'s records in bulk:
+    /// every record of a hop's target table, having no rows kept for it
+    /// ([`CalcSource::scan_rows`]), or a previous hop's records past the
+    /// first ([`may_read_hop_records`]). A source that must not wait for
+    /// that now refuses (1224: the related set waits) and counts the
+    /// refusal among its [`CalcSource::pending`] reads; by default the
+    /// read goes ahead.
+    fn may_scan_table(&self, _table: u64) -> Result<(), CalcError> {
+        Ok(())
+    }
+
     /// How many bytes of match values ([`scan_values_bytes`]) the source
     /// would keep from a new scan. A scan collects rows only up to it, and
     /// offers them only when they all fit; the default, 0, keeps none, so
@@ -579,6 +627,22 @@ pub trait CalcSource {
         cx: &Ctx,
     ) -> Result<Arc<[u64]>, CalcError> {
         self.related(schema, from, record, to, cx)
+    }
+
+    /// Only the first related record in the relationship's order. Implementations
+    /// may bound unsorted scans to stop as soon as the first match is found.
+    fn related_first(
+        &self,
+        schema: &CalcSchema,
+        from: u64,
+        record: u64,
+        to: u64,
+        cx: &Ctx,
+    ) -> Result<Option<u64>, CalcError> {
+        Ok(self
+            .related_ids(schema, from, record, to, cx)?
+            .first()
+            .copied())
     }
 
     /// Nonempty repetitions of a source-side relationship match field.
@@ -683,9 +747,42 @@ pub fn relationship_missing() -> CalcError {
     CalcError::from_code(103).expect("nonzero")
 }
 
+/// Uncached records a table-wide read (a later hop after `×` or a range/scan,
+/// its sort, or an eager `Related` body fetch on such a set) may fetch before
+/// [`may_read_hop_records`] defers it during a running script (#1245, #1299).
+/// Kept small so a hop past the first cannot issue many sequential queries
+/// while a script waits, while small reads (e.g. <= 8 rows) still proceed.
+const BULK_READ_UNCACHED_LIMIT: usize = 8;
+
+/// Progressive batch sizes for [`scan_hop_first`]: small initial fetches so an
+/// early match downloads only a handful of rows, ramping up to a full 500-row
+/// batch when the match is late or absent.
+const FIRST_SCAN_BATCHES: &[usize] = &[16, 64, 256];
+const FULL_SCAN_BATCH: usize = 500;
+
+/// Check whether reading `records` of `table` (a later hop's sources, a
+/// relationship sort, or an eager `Related` body fetch) would download more
+/// than [`BULK_READ_UNCACHED_LIMIT`] uncached records: if so,
+/// [`CalcSource::may_scan_table`] decides whether the read may run now or
+/// must be deferred while a script runs (#1245, #1299).
+pub fn may_read_hop_records<S: CalcSource + ?Sized>(
+    source: &S,
+    table: u64,
+    records: impl IntoIterator<Item = u64>,
+) -> Result<(), CalcError> {
+    let missing = records
+        .into_iter()
+        .filter(|&record| !source.has_record(table, record))
+        .nth(BULK_READ_UNCACHED_LIMIT);
+    match missing {
+        Some(_) => source.may_scan_table(table),
+        None => Ok(()),
+    }
+}
+
 /// The related set by scanning: for each hop of the path, the records of
 /// the next table that some record so far matches through every
-/// predicate (file-metadata.md 4.3). A predicate holds when some
+/// applied predicate (file-metadata.md 4.3). A predicate holds when some
 /// repetition of one side compares to some repetition of the other with
 /// its operator; empty values match nothing, also for `≠` and the
 /// inequalities, while `×` relates every record. The set is in creation
@@ -698,18 +795,67 @@ pub fn related_by_scan<S: CalcSource + ?Sized>(
     to: u64,
     cx: &Ctx,
 ) -> Result<Arc<[u64]>, CalcError> {
-    let path = schema.path(from, to).ok_or_else(relationship_missing)?;
+    let path = schema
+        .related_read_path(from, to)
+        .ok_or_else(relationship_missing)?;
+    scan_path(source, schema, &path, record, cx)
+}
+
+/// Scan the path chosen by the caller. A write can plan a narrower
+/// set of predicates than the relationship stored in the file.
+pub(crate) fn scan_path<S: CalcSource + ?Sized>(
+    source: &S,
+    schema: &CalcSchema,
+    path: &[Hop],
+    record: u64,
+    cx: &Ctx,
+) -> Result<Arc<[u64]>, CalcError> {
     let mut records = vec![record];
-    for hop in &path {
+    for hop in path {
         records = scan_hop(source, schema, hop, &records, cx)?;
         if records.is_empty() {
             break;
         }
     }
-    if let Some(sort) = path.last().and_then(|hop| hop.sort.as_ref()) {
-        records = super::sort::sort_records(source, schema, to, records, sort, cx)?;
+    if let Some(hop) = path.last() {
+        if let Some(sort) = &hop.sort {
+            if hop_is_cartesian(hop) {
+                if let Some(table) = schema.table_of(hop.to) {
+                    may_read_hop_records(source, table.id, records.iter().copied())?;
+                }
+            }
+            records = super::sort::sort_records(source, schema, hop.to, records, sort, cx)?;
+        }
     }
     Ok(records.into())
+}
+
+/// Whether `hop` has only `×` predicates (returns every record of its target).
+fn hop_is_cartesian(hop: &Hop) -> bool {
+    !hop.predicates.is_empty() && hop.predicates.iter().all(|p| p.op == JoinOp::Cartesian)
+}
+
+/// Whether `hop` has no value-indexed `=` predicate on a stored same-type
+/// target field (for example pure `×`, range/inequality-only, or unindexed),
+/// so its result can span most or all of the target table.
+fn hop_may_be_table_wide(schema: &CalcSchema, hop: &Hop) -> bool {
+    let (Some(from), Some(to)) = (schema.table_of(hop.from), schema.table_of(hop.to)) else {
+        return true;
+    };
+    !hop.predicates.iter().any(|p| {
+        if p.op != JoinOp::Equal {
+            return false;
+        }
+        let (Some(left), Some(right)) = (from.fields.get(&p.left), to.fields.get(&p.right)) else {
+            return false;
+        };
+        left.class != super::FieldClass::Summary
+            && right.class != super::FieldClass::Summary
+            && !right.is_unstored_calculation()
+            && !right.global
+            && right.value_indexed()
+            && left.value_type == right.value_type
+    })
 }
 
 /// Whether `field` of `table` holds other match values in `now` than in
@@ -765,12 +911,124 @@ pub fn join_compare_op(op: JoinOp) -> Option<CompareOp> {
     })
 }
 
-fn scan_hop<S: CalcSource + ?Sized>(
+fn lines(s: &str) -> impl Iterator<Item = &str> {
+    s.split(VALUE_SEPARATORS).filter(|line| !line.is_empty())
+}
+
+/// Compare one pair of repetitions. Only equality between Text keys
+/// matches by line (file-metadata.md 4.3). Keep the calculation's
+/// collation and leave the other operators and types to the evaluator.
+pub fn join_matches(a: &Value, op: CompareOp, b: &Value, cx: &Ctx) -> bool {
+    use om_calc::text::{text_eq, text_eq_key};
+
+    let (CompareOp::Eq, Value::Text(a), Value::Text(b)) = (op, a, b) else {
+        return op.holds(ops::compare(a, b, cx));
+    };
+    let (a, b) = (a.as_str(), b.as_str());
+    let language = cx.locale.language;
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let contains = |list: &str, single: &str| {
+        let key = text_eq_key(single, language);
+        lines(list).any(|line| text_eq_key(line, language) == key)
+    };
+    match (a.contains(VALUE_SEPARATORS), b.contains(VALUE_SEPARATORS)) {
+        (false, false) => return text_eq(a, b, language),
+        (true, false) => return contains(a, b),
+        (false, true) => return contains(b, a),
+        (true, true) => {}
+    }
+    // Avoid comparing every pair of lines. Bound the number of keys
+    // kept at once even when both cells contain large lists.
+    let (small, large) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    let mut keys = lines(small)
+        .map(|line| text_eq_key(line, language))
+        .peekable();
+    while keys.peek().is_some() {
+        let batch: BTreeSet<_> = keys.by_ref().take(4096).collect();
+        if lines(large).any(|line| batch.contains(&text_eq_key(line, language))) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A multiline source can filter thousands of records. Collate its
+/// lines once for the scan, keeping the original for mixed types.
+struct ScanKey {
+    value: Value,
+    lines: Option<BTreeSet<Vec<u32>>>,
+}
+
+impl ScanKey {
+    fn new(value: Value, text_equality: bool, cx: &Ctx, budget: &mut usize) -> Option<Self> {
+        let mut prepared = None;
+        if let (true, Value::Text(text)) = (text_equality, &value) {
+            let text = text.as_str();
+            if text.contains(VALUE_SEPARATORS) {
+                lines(text).next()?;
+                if text.len() <= *budget {
+                    *budget -= text.len();
+                    prepared = Some(
+                        lines(text)
+                            .map(|line| om_calc::text::text_eq_key(line, cx.locale.language))
+                            .collect(),
+                    );
+                }
+            }
+        }
+        Some(Self {
+            value,
+            lines: prepared,
+        })
+    }
+
+    fn matches(&self, op: CompareOp, other: &Value, cx: &Ctx) -> bool {
+        if let (Some(keys), Value::Text(text)) = (&self.lines, other) {
+            return lines(text.as_str())
+                .any(|line| keys.contains(&om_calc::text::text_eq_key(line, cx.locale.language)));
+        }
+        join_matches(&self.value, op, other, cx)
+    }
+}
+
+/// One hop of [`related_by_scan`]: the records of `hop.to` that any record
+/// in `sources` (of `hop.from`) matches through all predicates of `hop`, in
+/// creation order.
+pub fn scan_hop<S: CalcSource + ?Sized>(
     source: &S,
     schema: &CalcSchema,
     hop: &Hop,
     sources: &[u64],
     cx: &Ctx,
+) -> Result<Vec<u64>, CalcError> {
+    scan_hop_impl(source, schema, hop, sources, cx, false)
+}
+
+/// Bounded first-match scan of one unsorted hop: stops after the first
+/// creation-order match, fetching target records in progressive chunks
+/// ([`FIRST_SCAN_BATCHES`], then [`FULL_SCAN_BATCH`]) rather than
+/// prefetching the whole target table upfront.
+pub fn scan_hop_first<S: CalcSource + ?Sized>(
+    source: &S,
+    schema: &CalcSchema,
+    hop: &Hop,
+    sources: &[u64],
+    cx: &Ctx,
+) -> Result<Option<u64>, CalcError> {
+    Ok(scan_hop_impl(source, schema, hop, sources, cx, true)?
+        .into_iter()
+        .next())
+}
+
+fn scan_hop_impl<S: CalcSource + ?Sized>(
+    source: &S,
+    schema: &CalcSchema,
+    hop: &Hop,
+    sources: &[u64],
+    cx: &Ctx,
+    first_only: bool,
 ) -> Result<Vec<u64>, CalcError> {
     // A side waiting for its file or its table's fields is asked for, and
     // the set waits for it (1224), rather than matching no keys.
@@ -793,6 +1051,13 @@ fn scan_hop<S: CalcSource + ?Sized>(
     if !hop.predicates.is_empty() && hop.predicates.iter().all(|p| p.op == JoinOp::Cartesian) {
         return if sources.is_empty() {
             Ok(Vec::new())
+        } else if first_only {
+            Ok(source
+                .records(to.id)?
+                .first()
+                .copied()
+                .into_iter()
+                .collect())
         } else {
             Ok(source.records(to.id)?.to_vec())
         };
@@ -813,26 +1078,40 @@ fn scan_hop<S: CalcSource + ?Sized>(
     };
     let from_globals = source.globals(from.id)?;
     let to_globals = source.globals(to.id)?;
+    may_read_hop_records(source, from.id, sources.iter().copied())?;
     source.prefetch_records(from.id, sources);
-    let mut keys: Vec<Vec<Vec<Value>>> = Vec::with_capacity(sources.len());
+    // Bound both the number and total length of cached line keys by
+    // their source bytes across the hop. Larger lists still match in
+    // bounded batches through join_matches.
+    let mut budget = 256 * 1024;
+    let mut keys: Vec<Vec<Vec<ScanKey>>> = Vec::with_capacity(sources.len());
     for &r in sources {
         let row = source.record(from.id, r)?;
         keys.push(
             hop.predicates
                 .iter()
                 .map(|p| {
-                    if p.op != JoinOp::Cartesian
+                    let own = if p.op != JoinOp::Cartesian
                         && from
                             .fields
                             .get(&p.left)
                             .is_some_and(|f| f.is_unstored_calculation())
                     {
-                        source.source_match_values(schema, hop.from, r, p.left, cx)
+                        source.source_match_values(schema, hop.from, r, p.left, cx)?
                     } else {
-                        Ok(values(from, row.as_deref(), &from_globals, p.left))
-                    }
+                        values(from, row.as_deref(), &from_globals, p.left)
+                    };
+                    let text_equality = p.op == JoinOp::Equal
+                        && to
+                            .fields
+                            .get(&p.right)
+                            .is_some_and(|field| field.value_type == ValueType::Text);
+                    Ok(own
+                        .into_iter()
+                        .filter_map(|v| ScanKey::new(v, text_equality, cx, &mut budget))
+                        .collect())
                 })
-                .collect::<Result<_, _>>()?,
+                .collect::<Result<_, CalcError>>()?,
         );
     }
     // A compared predicate whose source values are all empty matches no
@@ -866,11 +1145,9 @@ fn scan_hop<S: CalcSource + ?Sized>(
                     return true;
                 };
                 let theirs = global[i].as_deref().unwrap_or(&theirs[i]);
-                ours[i].iter().any(|a| {
-                    theirs
-                        .iter()
-                        .any(|b| ops::compare_op(a, op, b, cx).is_true(cx))
-                })
+                ours[i]
+                    .iter()
+                    .any(|a| theirs.iter().any(|b| a.matches(op, b, cx)))
             })
         })
     };
@@ -880,18 +1157,68 @@ fn scan_hop<S: CalcSource + ?Sized>(
     let targets: Vec<u64> = hop.predicates.iter().map(|p| p.right).collect();
     let mut out = Vec::new();
     if let Some(rows) = source.scan_rows(to.id, &targets) {
-        out.extend(
-            rows.iter()
-                .filter(|(_, theirs)| matches(theirs))
-                .map(|(id, _)| *id),
-        );
+        if first_only {
+            if let Some((id, _)) = rows.iter().find(|(_, theirs)| matches(theirs)) {
+                out.push(*id);
+            }
+        } else {
+            out.extend(
+                rows.iter()
+                    .filter(|(_, theirs)| matches(theirs))
+                    .map(|(id, _)| *id),
+            );
+        }
         return Ok(out);
     }
+    source.may_scan_table(to.id)?;
     let candidates = source.records(to.id)?;
-    source.prefetch_records(to.id, &candidates);
     let budget = source.scan_keep_budget();
     let mut collected = (budget > 0).then(Vec::new);
     let mut bytes = 0usize;
+    if first_only {
+        let mut offset = 0usize;
+        let mut step = 0usize;
+        while offset < candidates.len() {
+            let chunk_len = FIRST_SCAN_BATCHES
+                .get(step)
+                .copied()
+                .unwrap_or(FULL_SCAN_BATCH);
+            step = step.saturating_add(1);
+            let end = offset.saturating_add(chunk_len).min(candidates.len());
+            let chunk = &candidates[offset..end];
+            source.prefetch_records(to.id, chunk);
+            for &candidate in chunk {
+                let row = source.record(to.id, candidate)?;
+                let theirs: Vec<Vec<Value>> = hop
+                    .predicates
+                    .iter()
+                    .zip(&global)
+                    .map(|(p, global)| match global {
+                        Some(_) => Vec::new(),
+                        None => values(to, row.as_deref(), &to_globals, p.right),
+                    })
+                    .collect();
+                if matches(&theirs) {
+                    return Ok(vec![candidate]);
+                }
+                if let Some(rows) = collected.as_mut() {
+                    bytes = bytes.saturating_add(scan_values_bytes(&theirs));
+                    if bytes > budget {
+                        collected = None;
+                    } else {
+                        rows.push((candidate, theirs));
+                    }
+                }
+            }
+            offset = end;
+        }
+        // Only keep scan rows when the entire table was scanned without an early exit.
+        if let Some(rows) = collected {
+            source.keep_scan_rows(to.id, &targets, rows.into(), bytes);
+        }
+        return Ok(Vec::new());
+    }
+    source.prefetch_records(to.id, &candidates);
     for &candidate in candidates.iter() {
         let row = source.record(to.id, candidate)?;
         let theirs: Vec<Vec<Value>> = hop
@@ -977,6 +1304,13 @@ impl<'a, S: CalcSource + ?Sized> Recorder<'a, S> {
             CalcNeed::Related { from, record, to } => {
                 let related = self.related(schema, from, record, to, cx)?;
                 if let Some(table) = schema.table_of(to).map(|t| t.id) {
+                    if schema
+                        .related_read_path(from, to)
+                        .and_then(|path| path.last().cloned())
+                        .is_none_or(|last| hop_may_be_table_wide(schema, &last))
+                    {
+                        may_read_hop_records(self, table, related.iter().copied())?;
+                    }
                     self.prefetch(table, &related)?;
                     for &r in related.iter() {
                         self.record(table, r)?;
@@ -990,6 +1324,9 @@ impl<'a, S: CalcSource + ?Sized> Recorder<'a, S> {
             }
             CalcNeed::RelatedIds { from, record, to } => {
                 self.related_ids(schema, from, record, to, cx)?;
+            }
+            CalcNeed::RelatedFirst { from, record, to } => {
+                self.related_first(schema, from, record, to, cx)?;
             }
             CalcNeed::Lookup {
                 table,
@@ -1059,6 +1396,10 @@ impl<S: CalcSource + ?Sized> CalcSource for Recorder<'_, S> {
         self.inner.scan_rows(table, fields)
     }
 
+    fn may_scan_table(&self, table: u64) -> Result<(), CalcError> {
+        self.inner.may_scan_table(table)
+    }
+
     fn scan_keep_budget(&self) -> usize {
         self.inner.scan_keep_budget()
     }
@@ -1110,6 +1451,22 @@ impl<S: CalcSource + ?Sized> CalcSource for Recorder<'_, S> {
             .borrow_mut()
             .related_ids
             .insert((from, record, to), Arc::clone(&r));
+        Ok(r)
+    }
+
+    fn related_first(
+        &self,
+        schema: &CalcSchema,
+        from: u64,
+        record: u64,
+        to: u64,
+        cx: &Ctx,
+    ) -> Result<Option<u64>, CalcError> {
+        let r = self.note(self.inner.related_first(schema, from, record, to, cx))?;
+        self.data
+            .borrow_mut()
+            .related_first
+            .insert((from, record, to), r);
         Ok(r)
     }
 
@@ -1340,7 +1697,7 @@ impl<'a> CachedSource<'a> {
         if self.overlay.is_empty() && !held_new {
             return stored();
         }
-        let Some(path) = schema.path(from, to) else {
+        let Some(path) = schema.related_read_path(from, to) else {
             return stored();
         };
         // Only sets the overlays changed are kept: the others are the
@@ -1689,6 +2046,44 @@ impl CalcSource for CachedSource<'_> {
                     .or_else(|| d.related.get(&(from, record, to)))
                     .cloned()
             })
+        })
+    }
+
+    fn related_first(
+        &self,
+        schema: &CalcSchema,
+        from: u64,
+        record: u64,
+        to: u64,
+        cx: &Ctx,
+    ) -> Result<Option<u64>, CalcError> {
+        let key = (from, record, to);
+        let held_new = self.held_new(schema, from, record);
+        if !self.overlay.is_empty() || held_new {
+            if let Some(path) = schema.related_read_path(from, to) {
+                if let Some(records) = self
+                    .scans
+                    .and_then(|scans| scans.borrow().get(&key).cloned())
+                {
+                    return Ok(records.first().copied());
+                }
+                if held_new
+                    || self.relates_differently(schema, &path, record, cx)
+                    || path.last().and_then(|hop| hop.sort.as_ref()).is_some()
+                {
+                    return Ok(self
+                        .related_ids(schema, from, record, to, cx)?
+                        .first()
+                        .copied());
+                }
+            }
+        }
+        self.cached(CalcNeed::RelatedFirst { from, record, to }, |d| {
+            d.related_first
+                .get(&key)
+                .copied()
+                .or_else(|| d.related_ids.get(&key).map(|ids| ids.first().copied()))
+                .or_else(|| d.related.get(&key).map(|ids| ids.first().copied()))
         })
     }
 

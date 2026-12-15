@@ -300,7 +300,7 @@ fn plan(copy: &Path) -> Result<Vec<Plan>, String> {
         .calc_schema()
         .map_err(|e| e.message)?
         .ok_or("no calculation schema")?;
-    let (tables, prohibited) = super::tables(copy, &schema)?;
+    let (tables, prohibited) = super::tables(copy, &schema, true)?;
     let read_only: BTreeSet<&str> = tables
         .iter()
         .filter(|t| !t.writable)

@@ -65,6 +65,7 @@ pub(super) mod opc {
     pub const EVALUATION_ERROR: Opcode = Opcode(0x4a);
     pub const IS_EMPTY: Opcode = Opcode(0x4e);
     pub const IS_VALID: Opcode = Opcode(0x4f);
+    pub const LIST: Opcode = Opcode(0x87);
     pub const EXTEND: Opcode = Opcode(0x88);
     pub const LAST: Opcode = Opcode(0x8a);
     pub const GET_NTH_RECORD: Opcode = Opcode(0x8b);
@@ -639,6 +640,15 @@ impl<'h> Solver<'h> {
         if op == Opcode::NEGATE {
             return Ok(ops::negate(&a, &self.cx()));
         }
+        if op == Opcode::CONCAT && args.len() > 2 {
+            // Keep intermediate size checks and conversions in evaluation order.
+            let mut value = a;
+            for next in &args[1..] {
+                let tail = self.eval(next)?;
+                value = self.built(ops::concat_within(value, tail, &self.cx()))?;
+            }
+            return Ok(value);
+        }
         let b = self.eval(arg(args, 1))?;
         let cx = self.cx();
         let r = match op {
@@ -749,7 +759,7 @@ impl<'h> Solver<'h> {
         // arguments stand for, in order.
         let values = if is_aggregate(op) {
             match self.aggregate_arguments(op, args)? {
-                Some(lists) => lists.into_iter().flatten().collect(),
+                Some(args) => args.lists.into_iter().flatten().collect(),
                 None => return Ok(Value::invalid()),
             }
         } else if name.eq_ignore_ascii_case("ExecuteSQL")
@@ -827,7 +837,12 @@ impl<'h> Solver<'h> {
                 pure(&values, &self.cx())
             }
             Implementation::Aggregate(f) => match self.aggregate_arguments(op, args)? {
-                Some(lists) => f(&lists, &self.cx()),
+                Some(args) if args.average_adjustment != 0 => functions::average_with_adjustment(
+                    &args.lists,
+                    &self.cx(),
+                    args.average_adjustment,
+                ),
+                Some(args) => f(&args.lists, &self.cx()),
                 None => return Ok(Value::invalid()),
             },
         };

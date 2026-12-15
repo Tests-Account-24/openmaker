@@ -963,6 +963,17 @@ impl CalcSource for CursorSource<'_> {
         self.inner.related_ids(schema, from, record, to, cx)
     }
 
+    fn related_first(
+        &self,
+        schema: &CalcSchema,
+        from: u64,
+        record: u64,
+        to: u64,
+        cx: &Ctx,
+    ) -> Result<Option<u64>, CalcError> {
+        self.inner.related_first(schema, from, record, to, cx)
+    }
+
     fn has_record(&self, table: u64, record: u64) -> bool {
         self.inner.has_record(table, record)
     }

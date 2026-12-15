@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use om_calc::eval::{
-    CalcHost, CustomFunction, FieldId, FieldInfo, HostFunction, LookupDirection, VarScope,
-    Variables,
+    CalcHost, CustomFunction, DraftNumber, FieldId, FieldInfo, HostFunction, LastSource,
+    LookupDirection, NumericAggregate, VarScope, Variables,
 };
 use om_calc::{CalcError, Date, Locale, Value};
 use om_formula::Names;
@@ -209,6 +209,15 @@ impl CalcHost for ScriptCalc<'_> {
         self.host.relationship_origin(context, related)
     }
 
+    fn last_source(
+        &self,
+        context: &om_calc::eval::Context,
+        related: u64,
+        field: u64,
+    ) -> LastSource {
+        self.host.last_source(context, related, field)
+    }
+
     fn related_records(
         &self,
         occurrence: u64,
@@ -216,6 +225,54 @@ impl CalcHost for ScriptCalc<'_> {
         related: u64,
     ) -> Result<Vec<u64>, CalcError> {
         self.host.related_records(occurrence, record, related)
+    }
+
+    fn aggregate_records(
+        &mut self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+        _variables: Option<(&Variables, &Variables)>,
+    ) -> Result<Vec<u64>, CalcError> {
+        self.host.aggregate_records(
+            occurrence,
+            record,
+            related,
+            field,
+            Some((self.locals, self.globals)),
+        )
+    }
+
+    fn append_list_drafts(
+        &self,
+        occurrence: u64,
+        record: u64,
+        field: FieldId,
+        records: &mut Vec<u64>,
+    ) {
+        self.host
+            .append_list_drafts(occurrence, record, field, records);
+    }
+
+    fn number_drafts(
+        &mut self,
+        function: NumericAggregate,
+        context: &om_calc::eval::Context,
+        field: FieldId,
+        first: u64,
+    ) -> Vec<DraftNumber> {
+        self.host.number_drafts(function, context, field, first)
+    }
+
+    fn aggregate_number(
+        &mut self,
+        function: NumericAggregate,
+        context: &om_calc::eval::Context,
+        field: FieldId,
+        record: u64,
+    ) -> Option<Result<Value, CalcError>> {
+        self.host.aggregate_number(function, context, field, record)
     }
 
     fn related_record(
@@ -226,6 +283,10 @@ impl CalcHost for ScriptCalc<'_> {
         index: usize,
     ) -> Result<Option<u64>, CalcError> {
         self.host.related_record(occurrence, record, related, index)
+    }
+
+    fn pending_reference(&self, occurrence: u64, record: u64, field: FieldId) -> Option<u64> {
+        self.host.pending_reference(occurrence, record, field)
     }
 
     fn referenced_record(

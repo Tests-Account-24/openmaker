@@ -9,6 +9,7 @@
 //! Script selectors (`ScriptParameter`, `LastError`, ...) belong to the
 //! script runtime and `CalculationRepetitionNumber` to the evaluator.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -234,6 +235,10 @@ pub struct SessionInfo {
     /// The current layout: name, 1-based number in the layout list, and
     /// its table occurrence's name.
     pub layout_name: String,
+    /// The client window's layout id. A layout name need not be unique.
+    pub window_layout_id: Option<u32>,
+    /// Explicit panel selections by control on this layout.
+    pub front_panels: BTreeMap<u64, u64>,
     pub layout_number: Option<u64>,
     pub layout_table_name: String,
     pub layout_count: Option<u64>,
@@ -358,6 +363,17 @@ pub struct OpenFile {
 const NO_PANEL: &str = "0\r";
 
 impl SessionInfo {
+    /// A panel query needs the same layout that owns the window's selection.
+    pub(super) fn panel_layout<'a>(
+        &self,
+        schema: &'a CalcSchema,
+    ) -> Option<&'a super::LayoutEntry> {
+        match self.window_layout_id {
+            Some(id) => schema.listed_layouts().find(|l| l.id == id),
+            None => schema.layout_named(&self.layout_name),
+        }
+    }
+
     /// The platform answers of the machine this runs on (calc-functions.md
     /// 6: 1 macOS, -2 Windows; 8 is FileMaker's Ubuntu host value).
     pub fn for_this_machine() -> SessionInfo {
@@ -506,6 +522,8 @@ impl SessionInfo {
             window_mode,
             window,
             layout_name,
+            window_layout_id,
+            front_panels,
             layout_number,
             layout_table_name,
             layout_count,
@@ -571,6 +589,8 @@ impl SessionInfo {
             && *window_mode == other.window_mode
             && *window == other.window
             && *layout_name == other.layout_name
+            && *window_layout_id == other.window_layout_id
+            && *front_panels == other.front_panels
             && *layout_number == other.layout_number
             && *layout_table_name == other.layout_table_name
             && *layout_count == other.layout_count
@@ -780,7 +800,6 @@ impl SessionInfo {
             {
                 number(0)
             }
-            ALLOW_FORMATTING_BAR_STATE if desktop => number(1),
             // macOS's light appearance (FileMaker Pro on Windows says
             // `Light`; Linux has none).
             SYSTEM_APPEARANCE if desktop => text(if cfg!(target_os = "macos") {
@@ -958,7 +977,7 @@ pub fn date_at(utc_micros: i128, utc_offset: i64) -> Date {
 /// The local time of day to the second (`Get ( CurrentTime )`).
 fn time_of_day(utc_offset: i64) -> Time {
     let seconds = local_micros(utc_offset).rem_euclid(86_400_000_000) / 1_000_000;
-    Time::from_micros(seconds * 1_000_000, TimeStyle::default())
+    Time::from_micros(seconds * 1_000_000, TimeStyle::TimeOfDay)
 }
 
 /// The local date and time to the second (`Get ( CurrentTimestamp )`).

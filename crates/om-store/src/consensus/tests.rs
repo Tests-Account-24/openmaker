@@ -8,11 +8,16 @@
 //! the clock, a client's entry at the serving leader, a checkpoint, a view
 //! taken and held, and a fault. The network delays, drops, repeats and
 //! reorders messages, and splits the members in two for a while. The
-//! faults of this part are power losses between steps and in the middle
-//! of a disk call, a process that stops with the cache kept, and failed
-//! writes and flushes: faults after which a disk still holds what it
-//! flushed, as Raft assumes. Faults that break that assumption, and the
-//! repair they lead to (section 7.5), are not drawn.
+//! faults are power losses between steps and in the middle of a disk call,
+//! a process that stops with the cache kept, and failed writes and flushes:
+//! faults after which a disk still holds what it flushed, as Raft assumes.
+//! One schedule in three also draws, at a member's start, faults that
+//! break it where the store can see it and the member is fenced (section
+//! 7.5, [`World::injure`]): a copy of `state` damaged or unreadable, with
+//! or without the log's tail after it damaged, cut short or missing, and
+//! a place at the log's end that cannot be read. Never a flushed batch lost
+//! with both copies of `state` whole and agreeing, which no store can see
+//! (section 6.12).
 //!
 //! **What is committed** is the simulator's own record, taken from the
 //! disks, not from any member's core: an entry of term `t` is committed
@@ -46,19 +51,30 @@
 //!   leader's durable entry within a bound ([`World::watch_progress`]);
 //! - every member starts from what the faults left, and every error a
 //!   member's store returns follows a fault its disk injected during that
-//!   very call: an operation the store refuses otherwise is a defect.
+//!   very call: an operation the store refuses otherwise is a defect;
+//! - a fenced member sends no vote or pre-vote grant and no
+//!   acknowledgement, stands for nothing, leads nothing and serves nothing;
+//!   an open that found a sign comes up fenced, and so does every later
+//!   start of a member that came up fenced once.
 //!
 //! At the end the faults stop and the network heals: the client writes at
 //! every tick for a while ([`World::steady`]); every member must start,
 //! one leader must serve, and every member must hold and publish
 //! everything committed, or be one the leader reports as behind
-//! ([`Core::behind`], state transfer not built). Then a minority goes down
-//! for good, and the rest must commit a new entry unless the disks show
-//! one of them behind.
+//! ([`Core::behind`], state transfer not built) or fenced ([`Core::fenced`],
+//! its disk recording the repair). With a majority fenced no leader can be
+//! elected, and only the checks of every step are asked. Then a minority
+//! goes down for good, and the rest must commit a new entry unless the
+//! disks show one of them behind, or too few of them free to vote.
 //!
 //! `OM_STORE_SCALE=<n>` runs `n` times as many seeds, `OM_STORE_SEEDS=<n>`
 //! seeds 0 to `n - 1` and `OM_STORE_SEEDS=<a>..<b>` seeds `a` to `b - 1`,
-//! `OM_STORE_SEED=<s>` seed `s` alone.
+//! `OM_STORE_SEED=<s>` seed `s` alone; `OM_STORE_PLAIN` keeps of them only
+//! the seeds whose schedules draw none of the faults that lead to repair.
+//! The plant measurement takes `OM_PLANT=<name>[,<name>...]` to measure
+//! those defects alone, and `OM_PLANT_LIST` to list each seed's verdict;
+//! the cluster run takes `OM_STORE_LIST` to list each seed that ends with a
+//! member fenced.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -156,6 +172,21 @@ enum Check {
     Election,
     /// The cluster did not settle once the faults stopped.
     Settle,
+    /// A fenced member (section 7.5) sent a vote grant, a pre-vote grant or
+    /// an acknowledgement, answered an append of its own term otherwise
+    /// than with `Fenced`, or took an entry.
+    FenceAnswer,
+    /// A member released its first message after a start that found a sign
+    /// or came up fenced before both copies of its `state` held the repair.
+    FenceRecorded,
+    /// A fenced member stood for election, led or served.
+    FenceStand,
+    /// A member that was fenced at an earlier start came up unfenced: its
+    /// repair did not outlast a restart or a crash.
+    FenceKept,
+    /// A member's open found a sign that it may have lost what it
+    /// acknowledged, and the member came up unfenced.
+    FenceFound,
 }
 
 /// A failed check, with what the simulator saw.
@@ -242,6 +273,45 @@ struct Coverage {
     /// until the steady phase, and the size refusals sent.
     small_limit: u64,
     size_refusals: u64,
+    /// Schedules that draw the faults that lead to repair, and those faults
+    /// by kind: a copy of `state` damaged, or unreadable, at a start; with
+    /// the log's tail damaged, cut short or missing its last batch; a place
+    /// at the log's end that cannot be read.
+    repair_schedules: u64,
+    state_damaged: u64,
+    state_unreadable: u64,
+    tail_damaged: u64,
+    tail_torn: u64,
+    tail_missing: u64,
+    end_unreadable: u64,
+    /// Opens that found each sign (section 7.5), and that came up fenced.
+    signs_lost_batch: u64,
+    signs_unreadable_end: u64,
+    fenced_opens: u64,
+    /// `Fenced` answers sent.
+    fenced_answers: u64,
+    /// Members fenced when the cluster settled; ends in which a majority
+    /// was fenced, so that no leader could be elected; and ends with a
+    /// minority down for good in which the rest could not commit for the
+    /// fences among them.
+    fenced_at_end: u64,
+    majority_fenced: u64,
+    minority_fenced: u64,
+    /// Ends in which a leader served but the members neither fenced nor
+    /// behind, with it, were fewer than a majority: it could not commit.
+    stuck_at_end: u64,
+    /// Ends with a minority down for good, judged: with the leader among
+    /// them (an election follows), and without it (the fenced went down,
+    /// as many as may).
+    minority_leader_down: u64,
+    minority_leader_kept: u64,
+    /// Of the ends with a majority fenced, and of those that skipped the
+    /// minority phase, the schedules that draw none of the faults that lead
+    /// to repair (the crashes alone fenced them).
+    majority_fenced_plain: u64,
+    minority_fenced_plain: u64,
+    /// Steady phases that opened with a majority fenced: no election.
+    steady_skipped: u64,
 }
 
 impl Coverage {
@@ -283,6 +353,26 @@ impl Coverage {
         self.leaderless_tenths = self.leaderless_tenths.max(o.leaderless_tenths);
         self.small_limit += o.small_limit;
         self.size_refusals += o.size_refusals;
+        self.repair_schedules += o.repair_schedules;
+        self.state_damaged += o.state_damaged;
+        self.state_unreadable += o.state_unreadable;
+        self.tail_damaged += o.tail_damaged;
+        self.tail_torn += o.tail_torn;
+        self.tail_missing += o.tail_missing;
+        self.end_unreadable += o.end_unreadable;
+        self.signs_lost_batch += o.signs_lost_batch;
+        self.signs_unreadable_end += o.signs_unreadable_end;
+        self.fenced_opens += o.fenced_opens;
+        self.fenced_answers += o.fenced_answers;
+        self.fenced_at_end += o.fenced_at_end;
+        self.majority_fenced += o.majority_fenced;
+        self.minority_fenced += o.minority_fenced;
+        self.stuck_at_end += o.stuck_at_end;
+        self.minority_leader_down += o.minority_leader_down;
+        self.minority_leader_kept += o.minority_leader_kept;
+        self.majority_fenced_plain += o.majority_fenced_plain;
+        self.minority_fenced_plain += o.minority_fenced_plain;
+        self.steady_skipped += o.steady_skipped;
     }
 }
 
@@ -312,6 +402,22 @@ struct Node {
     /// In the opening election, the members whose pre-vote grant it last
     /// counted though grant or request did not go under that delay.
     unruled: BTreeSet<ServerId>,
+    /// The tick of the first start at which it came up fenced or found a
+    /// sign that it may have lost what it acknowledged (section 7.5): it
+    /// is fenced at every start from then on.
+    fenced_at: Option<u64>,
+    /// A place of its disk that fails every read, for its next start.
+    bad: Option<(String, u64)>,
+    /// This start found a sign or came up fenced, and the member has not
+    /// yet released a message since: its first must find the repair in
+    /// both copies of `state`.
+    first_fenced_message: bool,
+    /// The last entry of its log when it opened: a fenced member takes no
+    /// entry.
+    last_at_open: u64,
+    /// The last message it sent was an acknowledgement: a fault at its next
+    /// start is drawn more often, where a lost write matters.
+    acked: bool,
 }
 
 /// The simulator's own record (module docs): the committed entries, entry
@@ -491,6 +597,12 @@ struct World {
     /// phase, when it starts again with the cluster's (an operator's
     /// mistake and its correction, section 7.1).
     small: Option<usize>,
+    /// Whether the schedule draws the faults that lead to repair (section
+    /// 7.5), at a member's start, from a stream of its own.
+    repair: Option<Rng>,
+    /// Whether the checks of the fence are made: not with the fence planted
+    /// away, where the checks of consensus must find what it costs.
+    judge_fence: bool,
     /// Power losses right after a member answered a vote or an append,
     /// the window in which the answer must already be durable.
     after_answer: u64,
@@ -536,6 +648,10 @@ impl World {
             let mut r = Rng::stream(seed, 11);
             r.one_in(5).then(|| r.below(setup.members as u64) as usize)
         };
+        // One schedule in three draws the faults that lead to repair, from
+        // a stream of its own, so that the others are the schedules they
+        // would be without them.
+        let repair = draws_repair(seed).then(|| Rng::stream(seed, 14));
         let mut rng = Rng::stream(seed, 7);
         // One schedule in three churns leaders: short timeouts, one entry
         // an append, and new leaders often cut off (Raft's figure 8).
@@ -569,6 +685,12 @@ impl World {
             opening: BTreeSet::new(),
             ruled: BTreeSet::new(),
             small,
+            judge_fence: setup.plant != Some(Plant::Unfenced),
+            cov: Coverage {
+                repair_schedules: u64::from(repair.is_some()),
+                ..Coverage::default()
+            },
+            repair,
             after_answer: 0,
             after_append: 0,
             rng,
@@ -587,7 +709,6 @@ impl World {
             },
             client: Client::default(),
             views: Vec::new(),
-            cov: Coverage::default(),
         };
         for (i, sim) in sims.into_iter().enumerate() {
             let fs: Arc<dyn crate::sys::Fs> = Arc::new(sim.fs());
@@ -608,6 +729,11 @@ impl World {
                 up_since: 0,
                 answering: None,
                 unruled: BTreeSet::new(),
+                fenced_at: None,
+                bad: None,
+                first_fenced_message: false,
+                last_at_open: 0,
+                acked: false,
             });
         }
         Ok(w)
@@ -685,6 +811,13 @@ impl World {
             if self.nodes[i].member.is_none() {
                 self.open(i)?;
             }
+        }
+        // With a majority fenced no leader can be elected (section 7.5):
+        // the phase has nothing to judge but what every step checks.
+        if self.majority_fenced(&self.up()) {
+            self.cov.steady_judged += 1;
+            self.cov.steady_skipped += 1;
+            return Ok(());
         }
         self.writing = true;
         self.leaderless = None;
@@ -767,16 +900,11 @@ impl World {
             return Ok(());
         }
         let up = self.up();
-        let top = up.iter().map(|i| self.core_of(*i).term()).max();
-        let in_office = up.iter().copied().find(|i| {
-            let c = self.core_of(*i);
-            c.role() == Role::Leader && Some(c.term()) == top
-        });
-        if let Some(l) = in_office {
+        if let Some(l) = in_office(up.iter().map(|i| (*i, self.core_of(*i)))) {
             if let Some(since) = self.leaderless.take() {
                 let spell = self.now - since;
                 self.cov.leaderless_ticks = self.cov.leaderless_ticks.max(spell);
-                let tenths = spell * 10 / (self.election_deadline() / ATTEMPTS);
+                let tenths = spell * 10 / attempt_ticks(self.timing.0);
                 self.cov.leaderless_tenths = self.cov.leaderless_tenths.max(tenths);
             }
             if self.electing && !self.ruled.contains(&(self.ids[l], self.core_of(l).term())) {
@@ -811,15 +939,15 @@ impl World {
         Ok(())
     }
 
-    /// How long an election may take in the steady phase: [`ATTEMPTS`]
-    /// attempts, each a member's timeout running out (at most `2 *
-    /// election - 1` ticks) and two round trips, the pre-vote's and the
-    /// vote's, each at most twice the phase's largest delay. Randomized
-    /// timeouts make split votes rare but not impossible, which the
-    /// attempts allow for.
+    /// How long an election may take in the steady phase, by the members
+    /// free of a repair ([`election_bound`], measured). Randomized timeouts
+    /// make split votes rare in a full cluster but not impossible, and
+    /// frequent with no voter to spare.
     fn election_deadline(&self) -> u64 {
-        let delay = self.electing_delay().max(2);
-        ATTEMPTS * (2 * self.timing.0 - 1 + 2 * 2 * delay)
+        let voters = (0..self.nodes.len())
+            .filter(|i| !self.fenced_on_disk(*i))
+            .count();
+        election_bound(self.timing.0, self.nodes.len(), voters)
     }
 
     /// The delay of every message during the steady phase's opening
@@ -920,6 +1048,16 @@ impl World {
                     if matches!(m.body, Body::AppendTooLarge { .. }) {
                         self.cov.size_refusals += 1;
                     }
+                    if matches!(m.body, Body::Fenced { .. }) {
+                        self.cov.fenced_answers += 1;
+                    }
+                    self.nodes[i].acked = matches!(
+                        m.body,
+                        Body::AppendReply {
+                            matched: Some(_),
+                            ..
+                        }
+                    );
                     answered = match m.body {
                         Body::VoteReply { granted: true } => 6,
                         Body::AppendReply {
@@ -935,6 +1073,7 @@ impl World {
                             .map(|e| e.kind == empty)
                             .reduce(|a, b| a || b);
                     }
+                    self.check_first_fenced_message(i)?;
                     self.check_answer(i, &m)?;
                     let carries =
                         matches!(&m.body, Body::Append { entries, .. } if !entries.is_empty());
@@ -1179,6 +1318,7 @@ impl World {
     /// log and not ending before its committed position; an acknowledgement
     /// is at or before the durable entry.
     fn check_answer(&self, i: usize, m: &Message) -> Outcome {
+        self.check_fenced_answer(i, m)?;
         let store = &self.nodes[i].member.as_ref().unwrap().store;
         let (term, vote) = store.saved_term();
         let (durable, durable_term, _) = store.durable_entry();
@@ -1301,6 +1441,82 @@ impl World {
                 }
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    /// Whether member `i` is fenced (section 7.5): its core says so, or it
+    /// was at an earlier start, which nothing undoes yet.
+    fn fenced(&self, i: usize) -> bool {
+        self.nodes[i].fenced_at.is_some()
+            || self.nodes[i]
+                .member
+                .as_ref()
+                .is_some_and(|m| m.core.repair().is_some())
+    }
+
+    /// A fenced member sends no vote grant, no pre-vote grant and no
+    /// acknowledgement, and asks for no vote or pre-vote (it does not
+    /// stand).
+    fn check_fenced_answer(&self, i: usize, m: &Message) -> Outcome {
+        if !self.judge_fence || !self.fenced(i) {
+            return Ok(());
+        }
+        let what = match m.body {
+            Body::VoteReply { granted: true } => "granted a vote",
+            Body::PreVoteReply { granted: true, .. } => "granted a pre-vote",
+            Body::AppendReply {
+                matched: Some(_), ..
+            } => "acknowledged an entry",
+            // An append of its own term is answered with `Fenced`: an
+            // ordinary refusal is only for an append of an earlier term.
+            Body::AppendReply { echo, .. } if echo.term == m.term => {
+                "refused an append of its own term instead of answering `Fenced`"
+            }
+            Body::AppendTooLarge { .. } => {
+                "refused an entry for its size instead of answering `Fenced`"
+            }
+            Body::PreVote { .. } | Body::Vote { .. } => {
+                return Err(self.fail(
+                    Check::FenceStand,
+                    format!(
+                        "member {i}, fenced, asked for a vote in round {}",
+                        m.term + 1
+                    ),
+                ));
+            }
+            _ => return Ok(()),
+        };
+        Err(self.fail(Check::FenceAnswer, format!("member {i}, fenced, {what}")))
+    }
+
+    /// The first message member `i` releases after a start that found a
+    /// sign, or came up fenced, finds its repair in both copies of `state`
+    /// on its disk (section 7.5: recorded before the server answers anyone).
+    fn check_first_fenced_message(&mut self, i: usize) -> Outcome {
+        if !self.judge_fence || !self.nodes[i].first_fenced_message {
+            return Ok(());
+        }
+        self.nodes[i].first_fenced_message = false;
+        let image = self.nodes[i].sim.image();
+        let state = image
+            .iter()
+            .find(|(p, _)| p == crate::state::FILE)
+            .and_then(|(_, b)| b.as_ref())
+            .map(|b| crate::state::copies_in(b))
+            .unwrap_or([None, None]);
+        let held = state
+            .iter()
+            .filter(|c| c.is_some_and(|(_, v)| v.repair.is_some()))
+            .count();
+        if held < 2 {
+            return Err(self.fail(
+                Check::FenceRecorded,
+                format!(
+                    "member {i} released its first message after a start that found a sign \
+                     with its repair in {held} of the two copies of its state"
+                ),
+            ));
         }
         Ok(())
     }
@@ -1658,6 +1874,11 @@ impl World {
     /// `f`'s largest.
     fn excused(&self, l: usize, f: usize) -> Outcome<bool> {
         let core = self.core_of(l);
+        // Fenced (section 7.5), reported by the leader and recorded on the
+        // follower's disk: it takes nothing from a leader yet.
+        if core.fenced().contains(&self.ids[f]) && self.fenced_on_disk(f) {
+            return Ok(true);
+        }
         // `meet` finds only a place at or after both logs' bases: none
         // means the logs agree nowhere the leader still holds, so what the
         // follower lacks is retired there.
@@ -1708,14 +1929,28 @@ impl World {
         self.now + 6 * election + 4 * (back + forward) + 10
     }
 
-    /// Opens member `i`'s store again.
+    /// Opens member `i`'s store again. In a schedule that draws them, a
+    /// fault that leads to repair is drawn first ([`World::injure`]). The
+    /// open must come up fenced when it found a sign that the member may
+    /// have lost what it acknowledged, and at every start after one that
+    /// came up fenced (section 7.5): nothing clears a repair yet.
     fn open(&mut self, i: usize) -> Outcome {
         let cfg = self.config(i);
         let store = self.setup.store;
+        self.nodes[i].sim.restart();
+        if self.faults {
+            self.injure(i);
+        }
         let node = &mut self.nodes[i];
-        node.sim.restart();
         let before = disk_faults(&node.sim);
-        let fs: Arc<dyn crate::sys::Fs> = Arc::new(node.sim.fs());
+        let fs: Arc<dyn crate::sys::Fs> = match &node.bad {
+            Some(place) => {
+                let flaky = crate::store::tests::Flaky::new(&node.sim);
+                *flaky.bad.lock().unwrap() = Some(place.clone());
+                Arc::new(flaky)
+            }
+            None => Arc::new(node.sim.fs()),
+        };
         let opened = Member::open(fs, store, cfg).map_err(|e| e.to_string());
         let halted = node.sim.halted();
         let faulted = disk_faults(&node.sim) != before;
@@ -1730,7 +1965,43 @@ impl World {
                 if opened.passed_over_state.is_some() {
                     self.cov.passed_over_state += 1;
                 }
+                let lost_batch = opened.last_batch_may_be_lost;
+                let unreadable = opened.log.unreadable_end.is_some();
+                self.cov.signs_lost_batch += u64::from(lost_batch);
+                self.cov.signs_unreadable_end += u64::from(unreadable);
+                let fenced = member.core().repair().is_some();
+                self.cov.fenced_opens += u64::from(fenced);
+                let earlier = self.nodes[i].fenced_at;
+                if self.judge_fence {
+                    if (lost_batch || unreadable) && !fenced {
+                        return Err(self.fail(
+                            Check::FenceFound,
+                            format!(
+                                "member {i}'s open found a sign that it may have lost what it \
+                                 acknowledged (no whole batch after a copy of state passed \
+                                 over: {lost_batch}; an unreadable end: {unreadable}), and it \
+                                 came up unfenced"
+                            ),
+                        ));
+                    }
+                    if let Some(at) = earlier.filter(|_| !fenced) {
+                        return Err(self.fail(
+                            Check::FenceKept,
+                            format!(
+                                "member {i} was fenced at its start at tick {at}, and came up \
+                                 unfenced"
+                            ),
+                        ));
+                    }
+                }
+                let now = self.now;
+                let last = member.core().last().index;
                 let node = &mut self.nodes[i];
+                if fenced || lost_batch || unreadable {
+                    node.fenced_at.get_or_insert(now);
+                }
+                node.first_fenced_message = fenced || lost_batch || unreadable;
+                node.last_at_open = last;
                 node.member = Some(member);
                 node.seen_committed = 0;
                 node.seen_published = 0;
@@ -1740,11 +2011,15 @@ impl World {
                 node.up_since = self.now;
                 node.answering = None;
                 node.unruled.clear();
+                node.acked = false;
                 self.cov.restarts += 1;
                 self.check(i)
             }
             Err(e) => {
-                if !halted && !faulted {
+                // With the fence planted away, an unreadable end fails the
+                // open, as it did before part 2.
+                let unfenced = !self.judge_fence && self.nodes[i].bad.is_some();
+                if !halted && !faulted && !unfenced {
                     return Err(self.fail(
                         Check::Start,
                         format!("member {i} did not start, with no fault: {e}"),
@@ -1756,6 +2031,70 @@ impl World {
                 Ok(())
             }
         }
+    }
+
+    /// In a schedule that draws them, a fault that leads to repair (section
+    /// 7.5) on member `i`'s disk before it starts, each leaving what a real
+    /// disk could leave: the newest copy of `state` damaged, or unreadable,
+    /// alone, or with the log's tail after the marker the other copy holds
+    /// damaged, cut short or missing its batch; a place at the log's end
+    /// that cannot be read, alone or with a damaged copy. Never a flushed
+    /// batch lost with both copies whole and agreeing (section 6.12, "What
+    /// is not found"), never both copies, and never a place at or before
+    /// the marker. Drawn more often after the member acknowledged an entry,
+    /// where a lost advance matters. An unreadable place in a fenced member's
+    /// log stays for the next start half the time; one in `state` lasts a
+    /// start, since the open writes over the slot it passed over.
+    fn injure(&mut self, i: usize) {
+        let Some(mut r) = self.repair.take() else {
+            return;
+        };
+        let node = &mut self.nodes[i];
+        // A place stays only where nothing writes over it: in the log of a
+        // fenced member, which appends nothing. One in `state` lasts a
+        // start: the open writes a new copy over the slot it passed over,
+        // and a sector that failed that copy's reads too would be a second
+        // fault, which with the other slot torn by a crash leaves no valid
+        // copy (seed 1000202), a case the simulator does not draw.
+        let stays = node
+            .bad
+            .as_ref()
+            .is_some_and(|(path, _)| path != crate::state::FILE && node.fenced_at.is_some());
+        if node.bad.is_some() && (!stays || r.one_in(2)) {
+            node.bad = None;
+        }
+        let acked = node.acked;
+        node.acked = false;
+        if node.bad.is_none() && r.one_in(if acked { 2 } else { 10 }) {
+            // After an acknowledgement, mostly a lost advance with its batch.
+            let shape = if acked && r.one_in(2) {
+                [2, 3, 5][r.below(3) as usize]
+            } else {
+                r.below(6)
+            };
+            let tail = r.below(3);
+            node.sim.set_rates(Rates::default());
+            let done = injure(&node.sim, shape, tail, node.seen_published);
+            if let Some((state, tail, bad)) = done {
+                node.bad = bad;
+                let c = &mut self.cov;
+                match state {
+                    Some(true) => c.state_unreadable += 1,
+                    Some(false) => c.state_damaged += 1,
+                    None => {}
+                }
+                match tail {
+                    Some(0) => c.tail_damaged += 1,
+                    Some(1) => c.tail_torn += 1,
+                    Some(_) => c.tail_missing += 1,
+                    None => {}
+                }
+                if shape >= 4 {
+                    c.end_unreadable += 1;
+                }
+            }
+        }
+        self.repair = Some(r);
     }
 
     /// A client's entry at the serving leader, if one serves and is idle.
@@ -2436,6 +2775,29 @@ impl World {
         let member = self.nodes[i].member.as_ref().unwrap();
         let core = &member.core;
         let (role, term, id) = (core.role(), core.term(), core.me());
+        // A fenced member takes no entry from a leader (section 7.5).
+        let last = core.last().index;
+        if self.judge_fence && self.fenced(i) && last != self.nodes[i].last_at_open {
+            return Err(self.fail(
+                Check::FenceAnswer,
+                format!(
+                    "member {i}, fenced, took entries: its log ends at {last}, at {} when it \
+                     opened",
+                    self.nodes[i].last_at_open
+                ),
+            ));
+        }
+        // A fenced member stands for nothing, leads nothing and serves
+        // nothing (section 7.5).
+        if self.judge_fence && self.fenced(i) && (role != Role::Follower || core.serving()) {
+            return Err(self.fail(
+                Check::FenceStand,
+                format!(
+                    "member {i}, fenced, is {role:?} in term {term}, serving: {}",
+                    core.serving()
+                ),
+            ));
+        }
         let decided = core.committed();
         let (d_index, _, d_hash) = member.store.durable_entry();
         self.cov.highest_term = self.cov.highest_term.max(term);
@@ -2582,7 +2944,15 @@ impl World {
             }
         }
         if self.run_until(600, |w| w.settled().is_some())? {
-            self.cov.behind += self.settled().unwrap_or(0);
+            let (behind, fenced, stuck) = self.settled().unwrap_or_default();
+            self.cov.behind += behind;
+            self.cov.fenced_at_end += fenced;
+            if self.majority_fenced(&self.up()) {
+                self.cov.majority_fenced += 1;
+                self.cov.majority_fenced_plain += u64::from(self.repair.is_none());
+            } else if stuck {
+                self.cov.stuck_at_end += 1;
+            }
             return Ok(());
         }
         let state: Vec<String> = self
@@ -2590,14 +2960,18 @@ impl World {
             .iter()
             .map(|n| match &n.member {
                 Some(m) => format!(
-                    "{:?} term {} start {} last {} committed {} published {} base {}{}",
+                    "{:?} term {} start {} last {} durable {} committed {} published {} base {} \
+                     repair {:?} (recorded {:?}){}",
                     m.core.role(),
                     m.core.term(),
                     m.core.start(),
                     m.core.last().index,
+                    m.store.durable_entry().0,
                     m.core.committed(),
                     m.core.published(),
                     m.core.base().index,
+                    m.core.repair(),
+                    m.store.repair_record(),
                     if m.core.role() == Role::Leader {
                         // What the leader knows of each follower.
                         let progress: Vec<String> = m
@@ -2606,8 +2980,8 @@ impl World {
                             .values()
                             .map(|p| {
                                 format!(
-                                    "next {} matched {} sent {} probe {:?}",
-                                    p.next, p.matched, p.sent, p.probe
+                                    "next {} matched {} sent {} probe {:?} probing {} fenced {}",
+                                    p.next, p.matched, p.sent, p.probe, p.probing, p.fenced
                                 )
                             })
                             .collect();
@@ -2625,19 +2999,37 @@ impl World {
         ))
     }
 
-    /// After the cluster settled, a minority goes down for good, the leader
-    /// first: the rest must elect a leader that serves and commit a new
+    /// After the cluster settled, a minority goes down for good, the fenced
+    /// first, then the leader if the number allows: the rest must elect a
+    /// leader that serves, or keep the one in office, and commit a new
     /// entry. Where they cannot because one of them is behind (its log ends
     /// before another's base: state transfer, #849, is not built), the end
     /// is counted, not failed.
     fn settle_minority(&mut self) -> Outcome {
         let n = self.nodes.len();
-        let mut order: Vec<usize> = (0..n).collect();
-        if let Some(l) = self.leading() {
-            order.retain(|i| *i != l);
-            order.insert(0, l);
+        let minority = (n - 1) / 2;
+        // More fenced than may go down (section 7.5): what is left cannot
+        // elect, whoever goes down, and the run is counted, not judged.
+        let fenced: Vec<usize> = (0..n).filter(|i| self.fenced_on_disk(*i)).collect();
+        if fenced.len() > minority {
+            self.cov.minority_fenced += 1;
+            self.cov.minority_fenced_plain += u64::from(self.repair.is_none());
+            return Ok(());
         }
-        for &i in order.iter().take((n - 1) / 2) {
+        // The fenced first, as part of the minority the cluster can lose,
+        // then the leader if the number allows, then the lowest-numbered.
+        let leader = self.leading();
+        let mut order = fenced.clone();
+        order.extend(leader.filter(|l| !fenced.contains(l)));
+        let rest: Vec<usize> = (0..n).filter(|i| !order.contains(i)).collect();
+        order.extend(rest);
+        let down: Vec<usize> = order.into_iter().take(minority).collect();
+        if leader.is_some_and(|l| down.contains(&l)) {
+            self.cov.minority_leader_down += 1;
+        } else {
+            self.cov.minority_leader_kept += 1;
+        }
+        for &i in &down {
             self.nodes[i].member = None;
             self.nodes[i].down_until = u64::MAX;
         }
@@ -2771,9 +3163,26 @@ impl World {
         self.faults = false;
         self.split = None;
         self.release();
-        for n in &self.nodes {
+        for n in &mut self.nodes {
             n.sim.set_rates(Rates::default());
+            n.bad = None;
         }
+    }
+
+    /// Whether member `i`'s disk records it in repair (section 7.5).
+    fn fenced_on_disk(&self, i: usize) -> bool {
+        self.nodes[i]
+            .member
+            .as_ref()
+            .is_some_and(|m| m.store.repair_record().is_some())
+    }
+
+    /// Whether, of the members `up`, too few are free of a repair their
+    /// disks record to make a majority of all members: no leader can be
+    /// elected, since fenced members neither vote nor stand (section 7.5).
+    fn majority_fenced(&self, up: &[usize]) -> bool {
+        let free = up.iter().filter(|i| !self.fenced_on_disk(**i)).count();
+        free < self.nodes.len() / 2 + 1
     }
 
     /// Runs the members with everything due delivered and done before
@@ -2825,23 +3234,59 @@ impl World {
         Ok(false)
     }
 
-    /// Whether the cluster settled, and how many members are behind.
-    fn settled(&self) -> Option<u64> {
+    /// Whether the cluster settled: how many members are behind and fenced,
+    /// and whether those leave too few to commit. A fenced member (its disk
+    /// recording it in repair, the leader reporting it) is accepted as one
+    /// behind is. With a majority fenced no leader can be elected, and
+    /// nothing more is asked; with the leader in office and the members
+    /// neither fenced nor behind fewer than a majority, the leader cannot
+    /// commit its last entries (its `empty` among them, so that it may not
+    /// serve), and each of those members must hold its log and what it
+    /// committed.
+    fn settled(&self) -> Option<(u64, u64, bool)> {
+        let fenced: Vec<usize> = (0..self.nodes.len())
+            .filter(|i| self.fenced_on_disk(*i))
+            .collect();
+        if self.majority_fenced(&self.up()) {
+            return Some((0, fenced.len() as u64, true));
+        }
         let members: Vec<&Member> = self
             .nodes
             .iter()
             .filter_map(|n| n.member.as_ref())
             .collect();
-        let leaders: Vec<&&Member> = members.iter().filter(|m| m.core.serving()).collect();
-        let [leader] = leaders[..] else {
-            return None;
+        // The one leader that serves; with members fenced, which can keep
+        // a leader from committing its `empty`, the leader in office, of
+        // the newest term any member leads.
+        let serving: Vec<&&Member> = members.iter().filter(|m| m.core.serving()).collect();
+        let lead = match serving[..] {
+            [leader] => &leader.core,
+            _ if !fenced.is_empty() => {
+                let top = members
+                    .iter()
+                    .filter(|m| m.core.role() == Role::Leader)
+                    .map(|m| m.core.term())
+                    .max()?;
+                let leaders: Vec<&&Member> = members
+                    .iter()
+                    .filter(|m| m.core.role() == Role::Leader && m.core.term() == top)
+                    .collect();
+                let [leader] = leaders[..] else {
+                    return None;
+                };
+                &leader.core
+            }
+            _ => return None,
         };
-        let lead = &leader.core;
-        if lead.committed() != lead.last().index {
-            return None;
-        }
         let mut behind = 0;
+        let mut able = Vec::new();
         for m in &members {
+            if fenced.contains(&self.who(m.core.me())) {
+                if !lead.fenced().contains(&m.core.me()) {
+                    return None;
+                }
+                continue;
+            }
             if lead.behind().contains(&m.core.me()) {
                 // Behind only when the leader's log no longer holds the
                 // entry after the last it knows is committed.
@@ -2851,6 +3296,16 @@ impl World {
                 behind += 1;
                 continue;
             }
+            able.push(m);
+        }
+        // Too few to commit for the fences among them: the leader's last
+        // entries, its `empty` among them perhaps, wait, and it may not
+        // serve. With nothing fenced the rule is as before part 2.
+        let stuck = !fenced.is_empty() && able.len() < self.nodes.len() / 2 + 1;
+        if !stuck && (!lead.serving() || lead.committed() != lead.last().index) {
+            return None;
+        }
+        for m in able {
             if m.core.committed() != lead.committed()
                 || m.core.published() != lead.committed()
                 || m.core.last() != lead.last()
@@ -2858,8 +3313,186 @@ impl World {
                 return None;
             }
         }
-        Some(behind)
+        Some((behind, fenced.len() as u64, stuck))
     }
+}
+
+/// The member in office among `cores` (index and core): one that leads in
+/// the highest term any of them has. The steady phase's election check
+/// ([`World::watch_election`]) and the measurement its deadlines come from
+/// ([`election_ticks_by_voters`]) both stop at it.
+fn in_office<'a>(cores: impl IntoIterator<Item = (usize, &'a Core)>) -> Option<usize> {
+    let cores: Vec<(usize, &Core)> = cores.into_iter().collect();
+    let top = cores.iter().map(|(_, c)| c.term()).max()?;
+    cores
+        .iter()
+        .find(|(_, c)| c.role() == Role::Leader && c.term() == top)
+        .map(|(i, _)| *i)
+}
+
+/// What [`injure`] did: the copy of `state` it made unreadable (`true`) or
+/// damaged (`false`), the log's tail it damaged (0), cut short (1) or
+/// emptied (2), and the place left failing every read.
+type Injured = (Option<bool>, Option<u64>, Option<(String, u64)>);
+
+/// The batches of a segment's bytes, one after the other from its header
+/// (format sections 3.2 and 3.3): each one's offset, first index, entry
+/// count and the bytes its entries take, as far as headers follow.
+fn batches_in(seg: &[u8]) -> Vec<(u64, u64, u64, u64)> {
+    batches_in_from(seg, 128)
+}
+
+/// [`batches_in`] from offset `from` of the segment.
+fn batches_in_from(seg: &[u8], from: u64) -> Vec<(u64, u64, u64, u64)> {
+    let mut out = Vec::new();
+    let mut at = from as usize;
+    let u64_at = |i: usize| u64::from_le_bytes(seg[i..i + 8].try_into().unwrap());
+    while at + 136 <= seg.len() && seg[at..at + 8] == *b"OMBATCH\0" {
+        let count = u64::from(u32::from_le_bytes(
+            seg[at + 12..at + 16].try_into().unwrap(),
+        ));
+        let (first, len) = (u64_at(at + 16), u64_at(at + 24));
+        let Some(end) = (at as u64)
+            .checked_add(136 + len)
+            .filter(|e| *e <= seg.len() as u64)
+        else {
+            break;
+        };
+        out.push((at as u64, first, count, len));
+        at = end as usize;
+    }
+    out
+}
+
+/// The place right after entry `index` in the segments `segs` (paths and
+/// bytes, in order): found by the batch headers to the batch that holds it,
+/// then by its entries' lengths (format section 3.4: 32 fixed bytes, the
+/// payload, whose length is at byte 28, and a 32-byte hash).
+fn place_after(segs: &[(String, Vec<u8>)], index: u64) -> Option<(String, u64)> {
+    for (path, seg) in segs {
+        for (at, first, count, _) in batches_in(seg) {
+            if !(first..first.saturating_add(count)).contains(&index) {
+                continue;
+            }
+            let mut place = at + 136;
+            for k in first..=index {
+                let p = place as usize;
+                let len = seg.get(p + 28..p + 32)?;
+                let len = u64::from(u32::from_le_bytes(len.try_into().ok()?));
+                place += 32 + len + 32;
+                if k == index {
+                    return Some((path.clone(), place));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Brings about one shape of fault that leads to repair on `sim`'s device
+/// (the member stopped, its disk as the device holds it): 0, the newest
+/// copy of `state` damaged; 1, it unreadable; 2 and 3, the same with the
+/// batch after the marker the other copy holds damaged, cut short or
+/// emptied (`tail` 0, 1, 2); 4, the place right after the marker's entry
+/// failing every read; 5, the newest copy damaged and that place, after
+/// the other copy's marker, failing. The log is touched only after the
+/// marker's own entry, and only when that entry is at or past `published`
+/// (a checkpoint can cover what is published, and a log cannot be read
+/// short of its checkpoint's entry); nothing is done unless both copies
+/// are valid, and unless the device holds what the next open will read of
+/// `state` and of every listed segment (no write pending on them). `None`
+/// when the disk does not allow the shape.
+fn injure(sim: &Sim, shape: u64, tail: u64, published: u64) -> Option<Injured> {
+    let image = sim.image();
+    // What the device holds of a file, when the next open reads the same:
+    // a process that stopped with a write pending leaves the system's cache
+    // showing other bytes, which the open reads and which damage to the
+    // device does not reach, so nothing is planned on such a file.
+    let bytes = |path: &str| {
+        image
+            .iter()
+            .find(|(p, _)| p == path)
+            .and_then(|(_, b)| b.clone())
+            .filter(|b| sim.visible(path).as_ref() == Some(b))
+    };
+    let [Some(a), Some(b)] = crate::state::copies_in(&bytes(crate::state::FILE)?) else {
+        return None;
+    };
+    let newest = usize::from(b.0 > a.0);
+    let (new, old) = if newest == 1 { (b.1, a.1) } else { (a.1, b.1) };
+    let hits_state = shape != 4;
+    // The copy the open will read.
+    let read = if hits_state { old } else { new };
+    let marker = read.marker.index;
+    let run = read.segments;
+    let mut segs: Vec<(String, Vec<u8>)> = Vec::new();
+    for n in run.first..run.first.saturating_add(run.count) {
+        let path = format!("{}/{n:016x}", crate::log::FOLDER);
+        segs.push((path.clone(), bytes(&path)?));
+    }
+    // The place right after the marker's entry, where the open reads next
+    // (a cut can leave the marker inside a batch), and the batch that
+    // begins there, if one does. Nothing at or before the published entry
+    // is touched: a checkpoint can cover it.
+    let touches_log = shape >= 2;
+    if touches_log && marker < published.max(1) {
+        return None;
+    }
+    let end_place = place_after(&segs, marker);
+    if touches_log && end_place.is_none() {
+        return None;
+    }
+    let header = |seg: &[u8], at: u64| {
+        batches_in_from(seg, at)
+            .first()
+            .copied()
+            .filter(|b| b.1 == marker + 1)
+    };
+    let after = end_place.as_ref().and_then(|(path, place)| {
+        let k = segs.iter().position(|(p, _)| p == path)?;
+        header(&segs[k].1, *place)
+            .map(|b| (path.clone(), b))
+            .or_else(|| {
+                // The marker ends its segment: the batch after it begins
+                // the next one.
+                let (next, seg) = segs.get(k + 1)?;
+                header(seg, 128).map(|b| (next.clone(), b))
+            })
+    });
+    let unreadable = matches!(shape, 1 | 3);
+    let mut bad = None;
+    if hits_state {
+        if unreadable {
+            bad = Some((
+                crate::state::FILE.to_owned(),
+                (newest * crate::state::SLOT + 100) as u64,
+            ));
+        } else {
+            crate::store::tests::damage_newest_state(sim);
+        }
+    }
+    let mut done_tail = None;
+    if let (2 | 3, Some((path, (at, _, _, len)))) = (shape, &after) {
+        let zero = |from: u64, to: u64| {
+            let file = sim.fs().open(path, crate::sys::FileOptions::PLAIN).unwrap();
+            file.write_at(from, &vec![0; (to - from) as usize]).unwrap();
+            file.flush().unwrap();
+        };
+        let end = at + 136 + len;
+        match tail {
+            // The first entry's term: its hash no longer matches.
+            0 => sim.damage(path, at + 136 + 8, 8).unwrap(),
+            // Its second half never reached the device.
+            1 => zero(at + 136 + len / 2, end),
+            // None of it did.
+            _ => zero(*at, end),
+        }
+        done_tail = Some(tail);
+    }
+    if shape >= 4 {
+        bad = end_place;
+    }
+    Some((hits_state.then_some(unreadable), done_tail, bad))
 }
 
 /// Whether a tree name is an open group's (`group:` and its id).
@@ -2872,11 +3505,24 @@ fn is_group(name: &TreeName) -> bool {
 
 /// Runs one schedule.
 fn run(seed: u64, setup: Setup) -> Outcome<Coverage> {
-    let mut w = World::new(seed, setup)?;
-    w.run()?;
-    w.settle_minority()?;
-    for (_, view) in &w.views {
-        w.check_view(view)?;
+    run_counting(seed, setup).0
+}
+
+/// [`run`], and how many opens came up fenced, whatever the outcome.
+fn run_counting(seed: u64, setup: Setup) -> (Outcome<Coverage>, u64) {
+    let mut w = match World::new(seed, setup) {
+        Ok(w) => w,
+        Err(e) => return (Err(e), 0),
+    };
+    let outcome = w.run().and_then(|()| w.settle_minority()).and_then(|()| {
+        for (_, view) in &w.views {
+            w.check_view(view)?;
+        }
+        Ok(())
+    });
+    let fenced = w.cov.fenced_opens;
+    if let Err(e) = outcome {
+        return (Err(e), fenced);
     }
     w.cov.schedules = 1;
     w.cov.steps = w.step;
@@ -2885,11 +3531,27 @@ fn run(seed: u64, setup: Setup) -> Outcome<Coverage> {
     w.cov.after_append = w.after_append;
     w.cov.disk_faults = w.nodes.iter().map(|n| disk_faults(&n.sim)).sum();
     w.cov.faults += w.cov.disk_faults;
-    Ok(w.cov)
+    (Ok(w.cov), fenced)
 }
 
-/// The seeds of a run: `default` of them, scaled.
+/// Whether seed `seed`'s schedule draws the faults that lead to repair
+/// ([`World::new`]).
+fn draws_repair(seed: u64) -> bool {
+    Rng::stream(seed, 13).one_in(3)
+}
+
+/// The seeds of a run: `default` of them, scaled; with `OM_STORE_PLAIN`
+/// set, only those whose schedules draw none of the faults that lead to
+/// repair.
 fn seeds(default: u64) -> Vec<u64> {
+    let mut all = all_seeds(default);
+    if std::env::var("OM_STORE_PLAIN").is_ok() {
+        all.retain(|s| !draws_repair(*s));
+    }
+    all
+}
+
+fn all_seeds(default: u64) -> Vec<u64> {
     let read = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok());
     if let Some(seed) = read("OM_STORE_SEED") {
         return vec![seed];
@@ -2933,9 +3595,25 @@ fn report(name: &str, cov: &Coverage, secs: f64) {
 fn run_all(name: &str, seeds: Vec<u64>, steps: u64) {
     let started = Instant::now();
     let mut total = Coverage::default();
+    // With `OM_STORE_LIST`, a line for each seed whose run ends with a
+    // member fenced.
+    let list = std::env::var("OM_STORE_LIST").is_ok();
     for seed in seeds {
         match run(seed, setup(seed, steps, None)) {
-            Ok(cov) => total.add(&cov),
+            Ok(cov) => {
+                if list && cov.fenced_at_end > 0 {
+                    eprintln!(
+                        "seed {seed}: repair faults {}, fenced at the end {}, steady phase \
+                         skipped {}, minority phase skipped {}, stuck {}",
+                        draws_repair(seed),
+                        cov.fenced_at_end,
+                        cov.steady_skipped,
+                        cov.minority_fenced,
+                        cov.stuck_at_end
+                    );
+                }
+                total.add(&cov)
+            }
             Err(e) => panic!("{e}"),
         }
     }
@@ -2949,8 +3627,50 @@ fn run_all(name: &str, seeds: Vec<u64>, steps: u64) {
 /// The largest entry of the member given a smaller one (`World::small`).
 const SMALL_ENTRY: u64 = 512;
 
-/// The election attempts the steady phase allows ([`World::election_deadline`]).
-const ATTEMPTS: u64 = 8;
+/// The longest an election attempt of the steady phase takes, with an
+/// election timeout of `election` ticks, the unit the runs give the longest
+/// spell without a leader in: a timeout running out (at most twice the
+/// election timeout less a tick) and two round trips, the pre-vote's and
+/// the vote's, each at most twice the larger of the opening election's
+/// delay and the phase's later largest delay, two ticks.
+fn attempt_ticks(election: u64) -> u64 {
+    2 * election - 1 + 2 * 2 * longest_delay(election)
+}
+
+/// The longest a message takes in the steady phase, with an election
+/// timeout of `election` ticks: the opening election's delay, or the two
+/// ticks of later in the phase.
+fn longest_delay(election: u64) -> u64 {
+    ((election - 1) / 2).max(1).max(2)
+}
+
+/// How long an election may take in the steady phase, with an election
+/// timeout of `election` ticks and `voters` of `members` free of a repair
+/// ([`World::election_deadline`]), from what [`election_ticks_by_voters`]
+/// measured: the ticks from a leader's restart to a leader in office, over
+/// 200,000 elections of each case, at the phase's longest delays. The
+/// deadline is half again the largest count seen, rounded up to ten ticks:
+/// an empirical choice, which says nothing of how rare a longer election
+/// is. Fewer voters leave fewer to break a tie, and their elections take
+/// longer.
+fn election_bound(election: u64, members: usize, voters: usize) -> u64 {
+    // The largest of 200,000 at timeouts of 4, 10 and 16.
+    let largest: [u64; 3] = match (members, voters) {
+        (3, 3) => [79, 329, 600],
+        (3, 2) => [231, 651, 1189],
+        (5, 5) => [92, 292, 595],
+        (5, 4) => [140, 382, 776],
+        // Three of five, and what the simulator does not draw.
+        _ => [315, 1063, 2308],
+    };
+    let at = match election {
+        4 => 0,
+        10 => 1,
+        // 16, and timings the simulator does not draw.
+        _ => 2,
+    };
+    (largest[at] * 3 / 2).div_ceil(10) * 10
+}
 
 #[test]
 fn clusters_keep_the_rules_of_consensus() {
@@ -2964,7 +3684,7 @@ fn long_clusters_keep_the_rules_of_consensus() {
 }
 
 /// The planted defects a seed of the default run must find.
-const PLANTS: [Plant; 19] = [
+const PLANTS: [Plant; 27] = [
     Plant::VoteUnflushed,
     Plant::CountOlderTerm,
     Plant::CommitUnchecked,
@@ -2984,18 +3704,39 @@ const PLANTS: [Plant; 19] = [
     Plant::OpenWithoutEmpty,
     Plant::StandWithoutRestart,
     Plant::BlockedKeptAcrossRestart,
+    Plant::FenceGrantsVote,
+    Plant::FenceGrantsPreVote,
+    Plant::FenceAcknowledges,
+    Plant::FenceStands,
+    Plant::RepairAfterAnswer,
+    Plant::RepairClearedByRestart,
+    Plant::MarkUnsettled,
+    Plant::UnreadableUnrecorded,
 ];
 
-/// Planted defects measured but not required, each held by a core-level
-/// test instead: a success past what the leader sent comes only from a
-/// member that lies, which the trust rule leaves out; and a follower that
-/// follows the protocol never refuses for its size an entry it has
-/// acknowledged within one start (it refuses before it takes anything, and
-/// a new start makes the leader forget what it acknowledged).
-const MEASURED: [Plant; 2] = [Plant::CountPastSent, Plant::SizeRefusalAtMatched];
+/// Planted defects measured but not required, each held by a fixed test
+/// instead: a success past what the leader sent comes only from a member
+/// that lies, which the trust rule leaves out; a follower that follows the
+/// protocol never refuses for its size an entry it has acknowledged within
+/// one start (it refuses before it takes anything, and a new start makes
+/// the leader forget what it acknowledged); a fenced core never leads, so
+/// whether it would serve is reached only by another defect; and the fence
+/// taken away whole is found only through a double fault followed by the
+/// right election, which few seeds draw (its guard is the fixed schedule
+/// of a member that lost an acknowledged entry); and a leader kept in
+/// office by fenced members, which costs nothing on a network split in two
+/// sides, the only kind the simulator draws (its guard is the fixed test of
+/// one cut link).
+const MEASURED: [Plant; 5] = [
+    Plant::CountPastSent,
+    Plant::SizeRefusalAtMatched,
+    Plant::FenceServes,
+    Plant::Unfenced,
+    Plant::FencedKeepsLeader,
+];
 
-/// The checks a planted defect must break, and for a refusal what the
-/// store must have refused.
+/// The checks a planted defect must break, and for a refusal (when the
+/// list is not empty) what the store must have refused.
 fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
     match plant {
         // A vote answered before its record: the answer disagrees with the
@@ -3049,13 +3790,51 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
             (&[Check::Grant], &[])
         }
         Plant::ServeBeforeEmpty => (&[Check::Serving], &[]),
+        // A fenced member's grant or acknowledgement, seen as it is sent; a
+        // fenced member that takes entries past an unreadable end has them
+        // refused by its log.
+        Plant::FenceGrantsVote | Plant::FenceGrantsPreVote => (&[Check::FenceAnswer], &[]),
+        // A fenced member that takes entries, refuses or acknowledges as a
+        // follower does: seen as it takes them, or as it answers.
+        Plant::FenceAcknowledges => (&[Check::FenceAnswer], &[]),
+        Plant::FenceStands | Plant::FenceServes => (&[Check::FenceStand], &[]),
+        // A first answer out before the record.
+        Plant::RepairAfterAnswer => (&[Check::FenceRecorded], &[]),
+        // A repair that does not outlast the start that found it.
+        Plant::RepairClearedByRestart => (&[Check::FenceKept], &[]),
+        // A fence never recorded: seen at the member's first answer, or,
+        // when it starts again before answering anyone and the place then
+        // reads, at that start.
+        Plant::UnreadableUnrecorded => (&[Check::FenceRecorded, Check::FenceKept], &[]),
+        Plant::MarkUnsettled => (&[Check::FenceFound], &[]),
+        // A leader kept in office by fenced members, which cannot elect
+        // another: the simulator's splits put every member on one side or
+        // the other, where staying costs nothing, so only the fixed test of
+        // a cut link holds it; were it found, by a missing election.
+        Plant::FencedKeepsLeader => (&[Check::Election, Check::Settle], &[]),
+        // No fence: a member that lost an acknowledged entry helps elect a
+        // leader without it, and what follows from that.
+        Plant::Unfenced => (
+            &[
+                Check::Completeness,
+                Check::EarlyCommit,
+                Check::LogMatching,
+                Check::RecordedCommitted,
+                Check::Published,
+                Check::Refused,
+                Check::Settle,
+            ],
+            &[],
+        ),
     }
 }
 
 fn is_expected(plant: Plant, failure: &Failure) -> bool {
     let (checks, reasons) = expected(plant);
     checks.contains(&failure.check)
-        && (reasons.is_empty() || reasons.iter().any(|r| failure.text.contains(r)))
+        && (failure.check != Check::Refused
+            || reasons.is_empty()
+            || reasons.iter().any(|r| failure.text.contains(r)))
 }
 
 /// Every planted defect is found by a seed of the default run, by the
@@ -3091,16 +3870,30 @@ fn planted_defects_are_found() {
 #[test]
 #[ignore = "a measurement: run in release, OM_STORE_SCALE to scale"]
 fn planted_defects_found_by_how_many_seeds() {
-    // `OM_PLANT=<name>` measures that defect alone.
+    // `OM_PLANT=<name>[,<name>...]` measures those defects alone.
     let only = std::env::var("OM_PLANT").ok();
     for plant in PLANTS.into_iter().chain(MEASURED) {
-        if only.as_ref().is_some_and(|o| *o != format!("{plant:?}")) {
+        let name = format!("{plant:?}");
+        if only
+            .as_ref()
+            .is_some_and(|o| !o.split(',').any(|n| n == name))
+        {
             continue;
         }
         let seeds = seeds(SEEDS);
         let mut kinds: BTreeMap<String, (u64, u64, String)> = BTreeMap::new();
+        // With `OM_PLANT_LIST`, each seed's verdict, and whether an open of
+        // that run came up fenced.
+        let list = std::env::var("OM_PLANT_LIST").is_ok();
+        let mut listed = Vec::new();
         for seed in &seeds {
-            if let Err(e) = run(*seed, setup(*seed, STEPS, Some(plant))) {
+            let (outcome, fenced) = run_counting(*seed, setup(*seed, STEPS, Some(plant)));
+            if list {
+                let fenced = if fenced > 0 { "fenced" } else { "unfenced" };
+                let found = if outcome.is_err() { "found" } else { "missed" };
+                listed.push(format!("{seed} {found} {fenced}"));
+            }
+            if let Err(e) = outcome {
                 let what = e.text.split_once(": ").map_or(e.text.as_str(), |(_, w)| w);
                 let what: String = what
                     .chars()
@@ -3120,6 +3913,9 @@ fn planted_defects_found_by_how_many_seeds() {
         }
         let found: u64 = kinds.values().map(|k| k.0).sum();
         eprintln!("{plant:?}: found by {found} of {} seeds", seeds.len());
+        if list {
+            eprintln!("  each seed: {}", listed.join(", "));
+        }
         for (kind, (n, first, text)) in kinds {
             eprintln!("  {n} seeds, the first {first}: {kind}");
             eprintln!("    in full: {text}");
@@ -3155,6 +3951,7 @@ fn core_of(me: u8, terms: &[u64], term: u64) -> Core {
         committed: 0,
         published: 0,
         largest: None,
+        repair: None,
     };
     Core::new(cfg, &rec).unwrap()
 }
@@ -3751,6 +4548,7 @@ impl Net {
                     committed: 0,
                     published: 0,
                     largest: None,
+                    repair: None,
                 };
                 Core::new(cfg, &rec).unwrap()
             })
@@ -3916,6 +4714,7 @@ impl Net {
             committed: c.committed(),
             published: c.published(),
             largest: None,
+            repair: None,
         };
         self.cores[i] = Core::new(cfg, &rec).unwrap();
     }
@@ -4255,6 +5054,7 @@ fn a_size_refusal_counts_only_for_an_entry_carried_and_not_acknowledged() {
         committed: 4,
         published: 4,
         largest: None,
+        repair: None,
     };
     net.cores[b] = Core::new(cfg, &rec).unwrap();
     // A hears B's new start and its success through 4.
@@ -4704,6 +5504,11 @@ fn a_message_that_breaks_one_relation_changes_nothing() {
         ("too_large_term", l, too_large(1, 4, 2048)),
         ("too_large_index", l, too_large(2, 3, 2048)),
         ("too_large_size", l, too_large(2, 4, 1024)),
+        (
+            "fenced_term",
+            l,
+            message(3, 1, 1, Body::Fenced { echo: echo(3) }),
+        ),
     ];
     let receivers = [follower, leader, precandidate];
     for (relation, to, m) in cases {
@@ -4843,6 +5648,7 @@ fn core_of_five(me: u8, plant: Option<Plant>) -> Core {
         committed: 0,
         published: 0,
         largest: None,
+        repair: None,
     };
     Core::new(cfg, &rec).unwrap()
 }
@@ -5058,4 +5864,906 @@ fn a_vote_asked_in_the_opening_election_is_judged_after_it_ends() {
     eprintln!("planted: {failure}");
     assert_eq!(failure.check, Check::Election, "{failure}");
     run(None).unwrap();
+}
+
+/// A change of one leaf at `k`, for the fixed schedules.
+fn put(k: &[u8]) -> Payload {
+    Payload::Change(Change {
+        edits: vec![Edit::leaf(vec![k.to_vec()], b"v".to_vec())],
+        ..Change::default()
+    })
+}
+
+/// Of three members, B acknowledges entry 3 and A commits it with B, C not
+/// having it; B's power fails right after its acknowledgement, and the
+/// fault drawn at its start is shape `shape` of [`injure`]: 2, its newest
+/// copy of `state` (the marker's advance over entry 3) damaged and entry
+/// 3's batch emptied, so that it lost what it acknowledged; 4, a place
+/// right after entry 3's batch that cannot be read, which loses nothing.
+/// Returns the world with B down and A up, B's place that fails reads
+/// set.
+fn acknowledged_then_lost(plant: Option<Plant>, shape: u64) -> Result<World, Failure> {
+    let (a, b, c) = (0, 1, 2);
+    let mut w = World::scripted(3, plant);
+    w.win(a, &[b, c])?;
+    w.exchange(a, &[b, c])?;
+    let added = FileEvent::Added {
+        name: b"f".to_vec(),
+        flags: 0,
+        page0: vec![7; 16],
+    };
+    w.write(a, Payload::File(added))?;
+    w.exchange(a, &[b, c])?;
+    // A heartbeat gives both A's committed position.
+    w.tick_member(a, w.timing.1)?;
+    w.exchange(a, &[b, c])?;
+    // Entry 3 reaches B only.
+    w.write(a, put(b"k"))?;
+    w.take(|m, f, t| f == a && t == c && matches!(m.body, Body::Append { .. }));
+    w.pass(|m, f, t| f == a && t == b && matches!(m.body, Body::Append { .. }))?;
+    // B's power fails right after it acknowledged; A counts the
+    // acknowledgement and commits entry 3.
+    w.nodes[b].sim.crash(Fates::KeepAll);
+    w.nodes[b].member = None;
+    w.nodes[b].down_until = u64::MAX;
+    w.pass(|_, f, t| f == b && t == a)?;
+    assert_eq!(w.core_of(a).committed(), 3);
+    assert_eq!(w.oracle.max(), 3);
+    // What B's next start finds.
+    w.nodes[b].sim.restart();
+    let injured = injure(&w.nodes[b].sim, shape, 2, 0);
+    match shape {
+        2 => assert!(
+            matches!(injured, Some((Some(false), Some(2), None))),
+            "{injured:?}"
+        ),
+        _ => {
+            let Some((None, None, Some(place))) = injured else {
+                panic!("{injured:?}");
+            };
+            w.nodes[b].bad = Some(place);
+        }
+    }
+    Ok(w)
+}
+
+/// The fence's purpose (section 7.5): B, having lost entry 3 that it
+/// acknowledged and A committed, starts again while A is down. Without the
+/// fence B and C, neither holding entry 3, elect one of them (the
+/// completeness check: B is elected with C's vote). With it, no leader is elected without A; A, back,
+/// leads with C and commits, reporting B fenced, so one fenced member of
+/// three costs nothing. Then C's start finds an unreadable end too: with two
+/// of three fenced nothing more commits, no leader is elected once A starts
+/// again, and every check holds.
+#[test]
+fn a_member_that_lost_an_acknowledged_entry_helps_elect_no_leader_without_it() {
+    let (a, b, c) = (0, 1, 2);
+    let start = |plant| -> Result<World, Failure> {
+        let mut w = acknowledged_then_lost(plant, 2)?;
+        w.nodes[a].member = None;
+        w.nodes[a].down_until = u64::MAX;
+        w.take(|_, f, t| f == a || t == a);
+        w.open(b)?;
+        Ok(w)
+    };
+    let mut planted = start(Some(Plant::Unfenced)).unwrap();
+    let election = planted.timing.0;
+    let failure = planted
+        .run_until(20 * election, |w| w.leading().is_some())
+        .expect_err("without the fence, a leader is elected without entry 3");
+    eprintln!("{failure}");
+    assert_eq!(failure.check, Check::Completeness, "{failure}");
+
+    let mut w = start(None).unwrap();
+    assert!(w.core_of(b).repair().is_some());
+    assert!(!w
+        .run_until(20 * election, |w| w.leading().is_some())
+        .unwrap());
+    // A starts again, leads with C, and commits; B answers it fenced.
+    w.nodes[a].down_until = 0;
+    let serving = |w: &World| w.leading().is_some_and(|l| w.core_of(l).serving());
+    assert!(w.run_until(20 * election, serving).unwrap());
+    assert_eq!(w.leading(), Some(a));
+    assert!(w.nodes[a]
+        .member
+        .as_mut()
+        .unwrap()
+        .propose(2, put(b"after")));
+    w.drain(a).unwrap();
+    let target = w.core_of(a).last().index;
+    let committed = |w: &World| w.core_of(a).committed() >= target;
+    assert!(w.run_until(20 * election, committed).unwrap());
+    assert_eq!(w.core_of(a).fenced(), vec![w.ids[b]]);
+    assert!(w.core_of(b).repair().is_some());
+    // C's next start finds an unreadable end: two of three fenced.
+    w.nodes[c].member = None;
+    w.nodes[c].sim.crash(Fates::KeepAll);
+    w.nodes[c].sim.restart();
+    let injured = injure(&w.nodes[c].sim, 4, 0, 0);
+    let Some((None, None, Some(place))) = injured else {
+        panic!("{injured:?}");
+    };
+    w.nodes[c].bad = Some(place);
+    w.open(c).unwrap();
+    assert!(w.core_of(c).repair().is_some());
+    let held = w.oracle.max();
+    assert!(w.nodes[a]
+        .member
+        .as_mut()
+        .unwrap()
+        .propose(2, put(b"stuck")));
+    w.drain(a).unwrap();
+    assert!(!w
+        .run_until(20 * election, |w| w.oracle.max() > held)
+        .unwrap());
+    // A stops and starts again: nothing can be elected.
+    w.restart(a).unwrap();
+    assert!(!w
+        .run_until(20 * election, |w| w.leading().is_some())
+        .unwrap());
+    assert!(w.majority_fenced(&w.up()));
+    assert_eq!(w.oracle.max(), held);
+    w.check_entry(a, held, Check::Completeness, "kept").unwrap();
+}
+
+/// Member B's open in [`acknowledged_then_lost`]'s world, with its disk's
+/// place that fails reads, if any.
+fn open_member(w: &World, i: usize) -> Result<(Member, Opened), MemberError> {
+    let node = &w.nodes[i];
+    let fs: Arc<dyn crate::sys::Fs> = match &node.bad {
+        Some(place) => {
+            let flaky = crate::store::tests::Flaky::new(&node.sim);
+            *flaky.bad.lock().unwrap() = Some(place.clone());
+            Arc::new(flaky)
+        }
+        None => Arc::new(node.sim.fs()),
+    };
+    Member::open(fs, w.setup.store, w.config(i))
+}
+
+/// What the copy of `state` the next open reads holds of the fence: its
+/// mark, or a copy it will pass over (and so mark again), and its repair
+/// (format section 1.3).
+fn fence_on_disk(sim: &Sim) -> (bool, bool) {
+    let image = sim.image();
+    let state = image
+        .iter()
+        .find(|(p, _)| p == crate::state::FILE)
+        .and_then(|(_, b)| b.clone())
+        .unwrap();
+    let copies = crate::state::copies_in(&state);
+    let passed_over = copies.iter().any(|c| c.is_none());
+    let read = copies
+        .into_iter()
+        .flatten()
+        .max_by_key(|(number, _)| *number)
+        .unwrap()
+        .1;
+    (read.mark.is_some() || passed_over, read.repair.is_some())
+}
+
+/// The repair outlasts a crash at every step of the open that records it
+/// (section 7.5), each settled three ways. After a passed-over copy with no
+/// whole batch after the marker, every crash leaves the mark or the record
+/// in the copy the next open reads, and that open is fenced. After an
+/// unreadable end, the next open is fenced while the place cannot be read;
+/// once it reads, the open is fenced exactly when the crashed one had made
+/// its record durable, and otherwise judges the log as it reads it, the
+/// batch after entry 2 there.
+#[test]
+fn the_repair_outlasts_a_crash_at_every_step_of_the_open_that_records_it() {
+    let b = 1;
+    for shape in [2, 4] {
+        let steps = {
+            let w = acknowledged_then_lost(None, shape).unwrap();
+            w.nodes[b].sim.restart();
+            let begin = w.nodes[b].sim.steps();
+            let (member, _) = open_member(&w, b).unwrap();
+            assert!(member.core().repair().is_some());
+            w.nodes[b].sim.steps() - begin
+        };
+        let mut fenced_after_healing = [0u64; 2];
+        for step in 1..=steps {
+            for fates in [Fates::KeepAll, Fates::LoseAll, Fates::Drawn] {
+                for healed in [false, true] {
+                    if shape == 2 && healed {
+                        continue;
+                    }
+                    let mut w = acknowledged_then_lost(None, shape).unwrap();
+                    let sim = w.nodes[b].sim.clone();
+                    sim.restart();
+                    sim.set_crash_fates(fates);
+                    sim.place(sim.steps() + step, Fault::Crash);
+                    let crashed = open_member(&w, b);
+                    assert!(
+                        sim.halted(),
+                        "shape {shape}, step {step}: {:?}",
+                        crashed.err()
+                    );
+                    drop(crashed);
+                    sim.restart();
+                    sim.set_crash_fates(Fates::Drawn);
+                    let (mark, recorded) = fence_on_disk(&sim);
+                    if shape == 2 {
+                        assert!(mark || recorded, "shape {shape}, step {step}");
+                    }
+                    if healed {
+                        w.nodes[b].bad = None;
+                    }
+                    let (member, opened) = open_member(&w, b).unwrap();
+                    let fenced = member.core().repair().is_some();
+                    if healed {
+                        assert_eq!(fenced, recorded, "step {step}");
+                        fenced_after_healing[usize::from(fenced)] += 1;
+                        if !fenced {
+                            // Read as it is: the batch after entry 2 is there.
+                            assert!(opened.log.unreadable_end.is_none());
+                            assert_eq!(member.core().durable().index, 3, "step {step}");
+                        }
+                    } else {
+                        assert!(fenced, "shape {shape}, step {step}");
+                        assert!(member.store.repair_record().is_some());
+                    }
+                }
+            }
+        }
+        if shape == 4 {
+            // Both outcomes were reached.
+            assert!(
+                fenced_after_healing.iter().all(|n| *n > 0),
+                "{fenced_after_healing:?}"
+            );
+        }
+    }
+}
+
+/// A fenced core (section 7.5): it refuses a pre-vote and a vote, takes and
+/// records a higher term, answers an append with `Fenced` and takes nothing
+/// of it, does not stand when its timer runs out, and does not serve even
+/// as a leader. Planted, it serves: no seed can find that, since a fenced
+/// core never leads, so this test holds it.
+#[test]
+fn a_fenced_core_votes_acknowledges_stands_and_serves_for_nothing() {
+    let fenced = |plant| {
+        let mut core = core_of(3, &[1, 1], 1);
+        core.repair = Some(Repair { required_end: None });
+        core.cfg.plant = plant;
+        core
+    };
+    let message = |term, body| Message {
+        from: id(1),
+        to: id(3),
+        term,
+        start: 1,
+        body,
+    };
+    let last = Pos { index: 2, term: 1 };
+    let mut f = fenced(None);
+    let out = f.receive(message(1, Body::PreVote { round: 2, last }));
+    assert!(
+        matches!(
+            &out[..],
+            [Action::Send(Message {
+                body: Body::PreVoteReply { granted: false, .. },
+                ..
+            })]
+        ),
+        "{out:?}"
+    );
+    let out = f.receive(message(2, Body::Vote { last }));
+    assert!(
+        matches!(
+            &out[..],
+            [
+                Action::SaveTerm {
+                    term: 2,
+                    vote: None
+                },
+                Action::Send(Message {
+                    body: Body::VoteReply { granted: false },
+                    ..
+                })
+            ]
+        ),
+        "{out:?}"
+    );
+    let entry = Wire {
+        index: 3,
+        term: 3,
+        kind: crate::entry::Kind::Empty.code(),
+        file: 0,
+        payload: Vec::new(),
+        hash: [0; 32],
+    };
+    let append = Body::Append {
+        prev: last,
+        entries: vec![entry],
+        committed: 3,
+    };
+    let out = f.receive(message(3, append));
+    let echo = Echo {
+        term: 3,
+        start: 1,
+        prev: 2,
+    };
+    assert_eq!(
+        out,
+        vec![
+            Action::SaveTerm {
+                term: 3,
+                vote: None
+            },
+            Action::Send(Message {
+                from: id(3),
+                to: id(1),
+                term: 3,
+                start: 1,
+                body: Body::Fenced { echo },
+            }),
+        ]
+    );
+    assert_eq!(
+        (f.last().index, f.committed(), f.leader()),
+        (2, 0, Some(id(1)))
+    );
+    for _ in 0..100 {
+        assert!(f.tick().is_empty());
+        assert_eq!(f.role(), Role::Follower);
+    }
+    f.role = Role::Leader;
+    assert!(!f.serving());
+    // Planted, each rule gives way.
+    let mut g = fenced(Some(Plant::FenceServes));
+    g.role = Role::Leader;
+    assert!(g.serving());
+    let mut g = fenced(Some(Plant::FenceGrantsPreVote));
+    let out = g.receive(message(1, Body::PreVote { round: 2, last }));
+    assert!(matches!(
+        &out[..],
+        [Action::Send(Message {
+            body: Body::PreVoteReply { granted: true, .. },
+            ..
+        })]
+    ));
+    let mut g = fenced(Some(Plant::FenceStands));
+    assert!((0..100).any(|_| !g.tick().is_empty()));
+}
+
+/// A leader takes `Fenced` only for an append it sent that follower: then
+/// it reports the follower and sends it only empty heartbeats while the
+/// other follower gets the entries, across the follower's restart, until it
+/// acknowledges an entry (section 7.1, "Repair, as built").
+#[test]
+fn a_leader_reports_a_fenced_follower_and_sends_it_nothing() {
+    let mut a = core_of(1, &[1, 1, 1], 1);
+    let sent = elect(&mut a, id(2));
+    let term = a.term();
+    let (_, prev, _, _) = sent.iter().copied().find(|s| s.0 == id(3)).unwrap();
+    let fenced = |start, echo_term, echo_start, prev| Message {
+        from: id(3),
+        to: id(1),
+        term,
+        start,
+        body: Body::Fenced {
+            echo: Echo {
+                term: echo_term,
+                start: echo_start,
+                prev,
+            },
+        },
+    };
+    // Answering no append it sent: another term or start of the leader, or
+    // an entry past what it sent.
+    for m in [
+        fenced(1, term - 1, 1, prev.index),
+        fenced(1, term, 9, prev.index),
+        fenced(1, term, 1, prev.index + 5),
+    ] {
+        assert!(a.receive(m).is_empty());
+    }
+    assert!(a.fenced().is_empty());
+    assert!(a.receive(fenced(1, term, 1, prev.index)).is_empty());
+    assert_eq!(a.fenced(), vec![id(3)]);
+    // B commits the leader's `empty`; the leader serves and writes.
+    recv(&mut a, reply(2, term, prev.index, Some(4), 4));
+    a.published_to(4);
+    assert!(a.serving());
+    let out = a.propose(4, put(b"k")).unwrap();
+    let out = {
+        assert!(matches!(
+            out[..],
+            [Action::Propose { .. }, Action::Flush { .. }]
+        ));
+        let flushed = a.flushed(Pos { index: 5, term });
+        sends(&mut a, &flushed)
+    };
+    assert_eq!(out.iter().map(|s| s.0).collect::<Vec<_>>(), vec![id(2)]);
+    // A heartbeat to it carries nothing.
+    let beats: Vec<_> = (0..2)
+        .flat_map(|_| {
+            let out = a.tick();
+            sends(&mut a, &out)
+        })
+        .collect();
+    let to_c: Vec<_> = beats.into_iter().filter(|s| s.0 == id(3)).collect();
+    assert!(!to_c.is_empty(), "{to_c:?}");
+    assert!(to_c
+        .iter()
+        .all(|(_, prev, first, last)| *last < *first && prev.index == first - 1));
+    assert_eq!(a.fenced(), vec![id(3)]);
+    // It starts again, still in repair: still reported, and sent nothing
+    // but empty heartbeats, though its first answer repeats an append of
+    // before its restart, which the leader no longer takes.
+    a.receive(fenced(2, term, 1, prev.index));
+    assert_eq!(a.fenced(), vec![id(3)]);
+    let out = a.propose(4, put(b"j")).unwrap();
+    assert!(matches!(
+        out[..],
+        [Action::Propose { .. }, Action::Flush { .. }]
+    ));
+    let flushed = a.flushed(Pos { index: 6, term });
+    let out = sends(&mut a, &flushed);
+    assert_eq!(out.iter().map(|s| s.0).collect::<Vec<_>>(), vec![id(2)]);
+    let beat = a.tick();
+    let to_c: Vec<_> = sends(&mut a, &beat)
+        .into_iter()
+        .filter(|s| s.0 == id(3))
+        .collect();
+    assert!(to_c.iter().all(|(_, _, first, last)| *last < *first));
+    // An ordinary acknowledgement ends the report: the member left repair.
+    let (_, beat_prev, _, _) = to_c[0];
+    let ack = reply_to(
+        3,
+        term,
+        2,
+        term,
+        1,
+        beat_prev.index,
+        Some(beat_prev.index),
+        6,
+    );
+    recv(&mut a, ack);
+    assert!(a.fenced().is_empty());
+}
+
+/// Bare cores on a network the test drives tick by tick, as the steady
+/// phase does: every message takes a delay drawn from `delay` (inclusive),
+/// links can be cut both ways, and flushes and publications are done at
+/// once, as [`Net`] does them. Members `fenced` are in repair from their
+/// start (section 7.5).
+struct Timed {
+    cores: Vec<Core>,
+    /// Messages in flight: when due, a number for order, the message.
+    flight: Vec<(u64, u64, Message)>,
+    now: u64,
+    seq: u64,
+    cut: BTreeSet<(usize, usize)>,
+    delay: (u64, u64),
+    rng: Rng,
+}
+
+impl Timed {
+    fn new(n: usize, fenced: &[usize], timing: (u64, u64), delay: (u64, u64), seed: u64) -> Timed {
+        Timed::planted(n, fenced, timing, delay, seed, None)
+    }
+
+    fn planted(
+        n: usize,
+        fenced: &[usize],
+        timing: (u64, u64),
+        delay: (u64, u64),
+        seed: u64,
+        plant: Option<Plant>,
+    ) -> Timed {
+        let members: Vec<ServerId> = (1..=n as u8).map(id).collect();
+        let cores = (0..n)
+            .map(|i| {
+                let cfg = Config {
+                    me: members[i],
+                    members: members.clone(),
+                    election: timing.0,
+                    heartbeat: timing.1,
+                    batch: 8,
+                    batch_bytes: 1 << 10,
+                    max_entry: 1 << 10,
+                    seed,
+                    plant,
+                };
+                let rec = Recovered {
+                    server: members[i],
+                    start_count: 1,
+                    term: 1,
+                    vote: None,
+                    base: Pos::default(),
+                    terms: vec![1],
+                    committed: 0,
+                    published: 0,
+                    largest: None,
+                    repair: fenced.contains(&i).then_some(Repair { required_end: None }),
+                };
+                Core::new(cfg, &rec).unwrap()
+            })
+            .collect();
+        Timed {
+            cores,
+            flight: Vec::new(),
+            now: 0,
+            seq: 0,
+            cut: BTreeSet::new(),
+            delay,
+            rng: Rng::stream(seed, 31),
+        }
+    }
+
+    fn post(&mut self, m: Message) {
+        let (from, to) = (usize::from(m.from[0]) - 1, usize::from(m.to[0]) - 1);
+        if self.cut.contains(&(from, to)) {
+            return;
+        }
+        let (lo, hi) = self.delay;
+        let delay = lo + self.rng.below(hi - lo + 1);
+        self.seq += 1;
+        self.flight.push((self.now + delay, self.seq, m));
+    }
+
+    /// Member `i` does `actions`, as [`Net::act`] does.
+    fn act(&mut self, i: usize, actions: Vec<Action>) {
+        let mut queue: VecDeque<Action> = actions.into();
+        while let Some(a) = queue.pop_front() {
+            let c = &mut self.cores[i];
+            match a {
+                Action::Flush { .. } => {
+                    let last = c.last();
+                    queue.extend(c.flushed(last));
+                }
+                Action::Publish(through) => {
+                    let to = through.min(c.durable().index);
+                    c.published_to(to);
+                }
+                Action::Send(m) => self.post(m),
+                Action::SendAppend {
+                    to,
+                    term,
+                    start,
+                    prev,
+                    first,
+                    last,
+                    committed,
+                } => {
+                    let entries: Vec<Wire> = (first..=last)
+                        .map(|index| Wire {
+                            index,
+                            term: c.term_at(index).unwrap(),
+                            kind: crate::entry::Kind::Empty.code(),
+                            file: 0,
+                            payload: Vec::new(),
+                            hash: [0; 32],
+                        })
+                        .collect();
+                    c.sent(to, prev.index, last.max(prev.index));
+                    let body = Body::Append {
+                        prev,
+                        entries,
+                        committed,
+                    };
+                    let m = Message {
+                        from: c.me(),
+                        to,
+                        term,
+                        start,
+                        body,
+                    };
+                    self.post(m);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// One tick: every message due delivered, in order, then every member
+    /// ticks (a message sent now is due a tick later at the earliest).
+    fn step(&mut self) {
+        while let Some(k) = (0..self.flight.len())
+            .filter(|k| self.flight[*k].0 <= self.now)
+            .min_by_key(|k| (self.flight[*k].0, self.flight[*k].1))
+        {
+            let (_, _, m) = self.flight.remove(k);
+            let to = usize::from(m.to[0]) - 1;
+            let actions = self.cores[to].receive(m);
+            self.act(to, actions);
+        }
+        self.now += 1;
+        for i in 0..self.cores.len() {
+            let actions = self.cores[i].tick();
+            self.act(i, actions);
+        }
+    }
+
+    /// Member `i` starts again from what it holds: a fresh timer, its next
+    /// start count, its messages in flight left to arrive.
+    fn restart(&mut self, i: usize) {
+        let c = &self.cores[i];
+        let rec = Recovered {
+            server: c.me(),
+            start_count: c.start() + 1,
+            term: c.term(),
+            vote: c.vote,
+            base: c.base(),
+            terms: c.terms.clone(),
+            committed: c.committed(),
+            published: c.published(),
+            largest: None,
+            repair: c.repair(),
+        };
+        self.cores[i] = Core::new(c.cfg.clone(), &rec).unwrap();
+    }
+
+    /// The leader of the newest term any member leads.
+    fn leader(&self) -> Option<usize> {
+        (0..self.cores.len())
+            .filter(|i| self.cores[*i].role() == Role::Leader)
+            .max_by_key(|i| self.cores[*i].term())
+    }
+
+    /// Steps until a leader is in office as the steady phase's election
+    /// check counts one ([`in_office`]), at most `ticks`.
+    fn elect(&mut self, ticks: u64) -> Option<usize> {
+        for _ in 0..ticks {
+            if let Some(l) = in_office(self.cores.iter().enumerate()) {
+                return Some(l);
+            }
+            self.step();
+        }
+        in_office(self.cores.iter().enumerate())
+    }
+
+    /// A client's entry at leader `l`, when it serves.
+    fn write(&mut self, l: usize) -> bool {
+        match self.cores[l].propose(0, Payload::Empty) {
+            Some(actions) => {
+                self.act(l, actions);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// The review by experiment's cut link (section 7.1, "Repair, as built"):
+/// five members, two fenced; a leader of the other three commits; then the
+/// link between it and one of its unfenced followers is cut both ways. The
+/// leader hears only one member that may vote, steps down after an election
+/// timeout, and the follower that still heard it is elected with the votes
+/// of the old leader and the cut-off follower, and commits. Planted, the
+/// fenced members' answers keep the old leader in office, where it can
+/// never commit, and no other leader is elected: no seed finds that (the
+/// simulator splits members into two sides, where staying costs nothing),
+/// so this test holds it.
+fn cut_link(plant: Option<Plant>) -> (u64, u64) {
+    let mut net = Timed::planted(5, &[1, 2], (10, 3), (1, 1), 4, plant);
+    let l = net.elect(1_000).expect("the three unfenced elect a leader");
+    assert!(![1, 2].contains(&l));
+    for _ in 0..20 {
+        net.step();
+    }
+    assert!(net.cores[l].serving());
+    let before = net.cores[l].committed();
+    // The link to one unfenced follower, cut both ways.
+    let e = [0, 3, 4].into_iter().find(|i| *i != l).unwrap();
+    net.cut.insert((l, e));
+    net.cut.insert((e, l));
+    let mut written = 0;
+    for _ in 0..1_000 {
+        net.step();
+        if let Some(k) = net.leader().filter(|k| net.cores[*k].serving()) {
+            if net.cores[k].last().index < net.cores[k].committed() + 4 && net.write(k) {
+                written += 1;
+            }
+        }
+    }
+    let after = (0..5).map(|i| net.cores[i].committed()).max().unwrap();
+    assert!(written > 0);
+    (before, after)
+}
+
+/// A member the leader reports in repair does not count toward staying in
+/// office, however recently it answered before (section 7.1): of three,
+/// the leader hears C's acknowledgements while B is silent, past its first
+/// election timeout; C then answers `Fenced`, with the same start count or
+/// (`restarted`) a higher one, answering an append sent before its restart;
+/// the leader reports it at once and steps down at its next tick, not an
+/// election timeout after C's last acknowledgement. Planted (a fenced
+/// answer counted as hearing, round 0's rule), it stays.
+fn reported_member_counts(plant: Option<Plant>, restarted: bool) -> Role {
+    let mut a = core_of(1, &[1, 1, 1], 1);
+    a.cfg.plant = plant;
+    let sent = elect(&mut a, id(2));
+    let term = a.term();
+    let (_, mut prev, _, _) = sent.iter().copied().find(|s| s.0 == id(3)).unwrap();
+    for _ in 0..6 {
+        let last = a.last().index;
+        recv(&mut a, reply(3, term, prev.index, Some(last), last));
+        let beat = a.tick();
+        let to_c = sends(&mut a, &beat).into_iter().find(|s| s.0 == id(3));
+        prev = to_c.expect("a heartbeat to C").1;
+    }
+    assert_eq!(a.role(), Role::Leader);
+    // C's last acknowledgement, then its restart in repair.
+    let last = a.last().index;
+    recv(&mut a, reply(3, term, prev.index, Some(last), last));
+    let beat = a.tick();
+    prev = sends(&mut a, &beat)
+        .into_iter()
+        .find(|s| s.0 == id(3))
+        .unwrap()
+        .1;
+    let fenced = Message {
+        from: id(3),
+        to: id(1),
+        term,
+        start: if restarted { 2 } else { 1 },
+        body: Body::Fenced {
+            echo: Echo {
+                term,
+                start: 1,
+                prev: prev.index,
+            },
+        },
+    };
+    a.receive(fenced);
+    assert_eq!(a.fenced(), vec![id(3)]);
+    a.tick();
+    a.role()
+}
+
+#[test]
+fn a_member_reported_in_repair_counts_not_toward_staying_in_office() {
+    for restarted in [false, true] {
+        assert_eq!(reported_member_counts(None, restarted), Role::Follower);
+        assert_eq!(
+            reported_member_counts(Some(Plant::FencedKeepsLeader), restarted),
+            Role::Leader
+        );
+    }
+}
+
+/// A member not yet reported in repair that restarts into repair is
+/// reported by its first answer, though that answer repeats an append sent
+/// before its restart, which the leader's new record of it no longer
+/// reaches (section 7.1): from then on the leader sends it only empty
+/// heartbeats while the other follower gets the entries. An answer of the
+/// same restart that repeats an append of another term or start of the
+/// leader, or names an entry it never sent, changes nothing.
+#[test]
+fn a_member_restarting_into_repair_is_reported_by_its_first_answer() {
+    let setup = || {
+        let mut a = core_of(1, &[1, 1, 1], 1);
+        let sent = elect(&mut a, id(2));
+        let term = a.term();
+        for (to, prev, _, _) in sent {
+            recv(&mut a, reply(to[0], term, prev.index, Some(4), 4));
+        }
+        a.published_to(4);
+        assert!(a.serving());
+        let beat = a.tick();
+        let beats = sends(&mut a, &beat);
+        let prev = beats.iter().find(|s| s.0 == id(3)).unwrap().1;
+        (a, term, prev.index)
+    };
+    let restarted = |term, echo_term, echo_start, prev| Message {
+        from: id(3),
+        to: id(1),
+        term,
+        start: 2,
+        body: Body::Fenced {
+            echo: Echo {
+                term: echo_term,
+                start: echo_start,
+                prev,
+            },
+        },
+    };
+    for (echo_term, echo_start, past) in [(0, 1, 0), (1, 9, 0), (1, 1, 5)] {
+        let (mut a, term, prev) = setup();
+        let echo_term = if echo_term == 0 { term - 1 } else { term };
+        assert!(a
+            .receive(restarted(term, echo_term, echo_start, prev + past))
+            .is_empty());
+        assert!(a.fenced().is_empty());
+    }
+    let (mut a, term, prev) = setup();
+    assert!(a.receive(restarted(term, term, 1, prev)).is_empty());
+    assert_eq!(a.fenced(), vec![id(3)]);
+    let out = a.propose(4, put(b"k")).unwrap();
+    assert!(matches!(
+        out[..],
+        [Action::Propose { .. }, Action::Flush { .. }]
+    ));
+    let flushed = a.flushed(Pos { index: 5, term });
+    let out = sends(&mut a, &flushed);
+    assert_eq!(out.iter().map(|s| s.0).collect::<Vec<_>>(), vec![id(2)]);
+    let beat = a.tick();
+    let to_c: Vec<_> = sends(&mut a, &beat)
+        .into_iter()
+        .filter(|s| s.0 == id(3))
+        .collect();
+    assert!(!to_c.is_empty());
+    assert!(to_c.iter().all(|(_, _, first, last)| *last < *first));
+}
+
+#[test]
+fn a_leader_whose_majority_is_fenced_or_cut_off_gives_way() {
+    let (before, after) = cut_link(None);
+    assert!(after > before + 100, "{before} -> {after}");
+    let (before, after) = cut_link(Some(Plant::FencedKeepsLeader));
+    assert_eq!(after, before, "planted, nothing more is committed");
+}
+
+/// How long the steady phase's elections take (section 12, the election
+/// check), by the members free of a repair: bare cores of `members`,
+/// `fenced` of them in repair, a leader in office that its followers have
+/// heard for a while, every message taking the phase's longest delay at
+/// that timing (the opening election's; at a timeout of 4, whose opening
+/// delay is one tick, the later network's one or two ticks, drawn); then
+/// the leader starts again, with a
+/// fresh timer and its messages in flight still delivered, as the steady
+/// phase restarts a leader, and the ticks until a leader is in office are
+/// counted, as the steady phase's election check counts them ([`in_office`]:
+/// a leader of the highest term any member has), the cores carrying their
+/// timers and messages from one attempt to the next. Prints, for each timing, the largest count seen, the
+/// counts that 1 in 10,000 and 1 in 100,000 elections exceed, and the
+/// deadline in force ([`election_bound`]), with how many passed it.
+#[test]
+#[ignore = "a measurement: run in release"]
+fn election_ticks_by_voters() {
+    let trials: usize = std::env::var("OM_TRIALS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(200_000);
+    for (members, fenced) in [(3, 0), (3, 1), (5, 0), (5, 1), (5, 2)] {
+        let fenced: Vec<usize> = (1..=fenced).collect();
+        for timing in [(4, 1), (10, 3), (16, 4)] {
+            // The phase's longest messages: the opening election's delay;
+            // at a timeout of 4 (an opening delay of one tick), the later
+            // network's one or two ticks.
+            let opening = ((timing.0 - 1) / 2).max(1);
+            let delay = if opening >= 2 {
+                (opening, opening)
+            } else {
+                (1, 2)
+            };
+            let bound = election_bound(timing.0, members, members - fenced.len());
+            let mut ticks = Vec::with_capacity(trials);
+            for seed in 0..trials as u64 {
+                let mut net = Timed::new(members, &fenced, timing, delay, seed);
+                net.elect(100_000).expect("a first leader");
+                // Heard a while, for a random part of a timeout more.
+                let heard = 2 * timing.0 + net.rng.below(2 * timing.0);
+                for _ in 0..heard {
+                    net.step();
+                }
+                let l = net.elect(100_000).expect("a leader in office");
+                net.restart(l);
+                let from = net.now;
+                net.elect(1_000_000).expect("a leader");
+                ticks.push(net.now - from);
+            }
+            ticks.sort_unstable();
+            let n = ticks.len();
+            let (largest, one_in_10k, one_in_100k) = (
+                ticks[n - 1],
+                ticks[n - 1 - n / 10_000],
+                ticks[n - 1 - n / 100_000],
+            );
+            let over = ticks.iter().filter(|t| **t > bound).count();
+            eprintln!(
+                "members {members}, fenced {}, timeout {}, delay {delay:?}: median {}, largest \
+                 {largest}, exceeded by 1 in 10,000: {one_in_10k}, by 1 in 100,000: \
+                 {one_in_100k}; deadline {bound}, passed by {over} of {n}",
+                fenced.len(),
+                timing.0,
+                ticks[n / 2],
+            );
+        }
+    }
 }

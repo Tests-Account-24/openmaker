@@ -369,11 +369,12 @@ changes and why, which file on disk it last read or saved) it offers
 itself ("The engine's state of a file", below). `export` is built
 ("Exports", below): it copies the file on disk where that holds the
 version and walks a view otherwise, and backup schedules and the
-desktop's Save a Copy as make their copies with it. The operations read
-and write through their transaction ("The operations' transaction",
-below), but for a commit's records, op73's field work and the indexes a
-find stores, which still hold the store; "Moving the other readers"
-below lists them and what they need. The server runs one engine for all
+desktop's Save a Copy as make their copies with it. Every operation
+reads and writes through its transaction alone ("The operations'
+transaction", below); op73's field work and the deferred work a file is
+opened with were the last to move
+([#808](https://github.com/OpenMaker-Dev/openmaker/issues/808); "Moving
+the other readers", item 5). The server runs one engine for all
 its files, chosen when it starts (`--engine`, section 11): the file
 engine, or the store engine, which hosts each file read-only from a tree
 in its store folder, imported from the `.fmp12` when the server starts
@@ -1378,9 +1379,11 @@ by the derived state's version now), and the read-only flag and the
 file's identity on disk.
 
 **The verified-index marks.** A commit keeps a table's stored indexes
-current only where they agree with its records (`put_record`;
-write-path.md 5): `Store::index_agrees` checks an index against every
-record once (`Store::check_index`) and keeps the answer as a mark. The
+current only where they agree with its records (`engine::records`;
+write-path.md 5): an index without a mark is checked against every record
+once (`engine::records::check_index`: an index built from the records,
+compared with the stored one in one walk that stops at the first
+difference) and the answer kept as its mark. The
 marks are derived state: whether an index agrees can always be checked
 again from the version's tree, so a mark may be missing (after a load,
 once forgotten) but is never wrong. They are kept in the derived state of
@@ -1389,13 +1392,15 @@ are carried to the next version with it, and the derived state the
 journal keeps from before the change's first change of it
 (`Journal::schema_from`) puts them back on a roll-back. They are
 forgotten by what can make them wrong: every mark by a write the derived
-state reads and by op73's field work (where the store's generation used
-to empty them); a table's, a field's or an index's by a write at, above
+state reads and by op73's field work that changed the file
+(`Transaction::forget_marks`, with the generation, as the store's own
+work always forgot them); a table's, a field's or an index's by a write at, above
 or below its records, its record list or its index postings
 (`Store::forget_verified`; "The operations' transaction", below); an
 index's when a save that failed took the index out
-(`Store::drop_unwritable_indexes`). A commit's own upkeep keeps them true:
-the check and a commit's plan of index moves take a record's keys from
+(`Store::drop_unwritable_indexes`). A commit's own upkeep keeps them true
+(its writes forget none, "The operations' transaction", below): the check
+and a commit's plan of index moves take a record's keys from
 one rule (`derived::record_keys`), which also says whether the keys
 account for its value, and a commit of a value the rules key to nothing
 (a date that does not parse, a time past the hour's minutes) leaves the
@@ -1416,6 +1421,46 @@ them the same way, as a cache each server holds for itself: they are not
 logged, a restart begins without them, and a version an entry makes
 carries them, forgotten by the entry's writes by the same rules.
 
+**The kept counts.** Each commit that changes an index writes its counts
+leaf `[T, 01, F, 10 | 11]` anew: the records its entries hold together
+and its entries (write-path.md 5.5; FileMaker Server's own counts drift,
+so they are never taken from the leaf). Counting them read the whole
+index on every such commit: of a commit of one changed record in a table
+of 1,000,000 records, 55 of its 61 ms went to counting the value index of
+a field every record holds another value of
+([commit-records-on-the-transaction](performance/commit-records-on-the-transaction.md)).
+So each index's counts are kept by version beside the marks
+(`Derived::counts`), the same kind of cache: a commit that knows an
+index's counts adds to them what its own moves change, and one that does
+not counts the index whole, in one walk, and keeps the counts from then
+on (`engine::records::recount_index`). A commit knows an index's counts
+when the version keeps them, when it checked the index without a mark
+and the check walked all of it (the index agrees, or is not there), or
+when it swept the index, which walks every entry; it adds to them only
+the moves of a record between entries it checked plain beforehand (each
+a record list in the form OpenMaker writes, `store::plain_entry`), so
+that every entry's records before and after are exact. An entry that is
+there and holds no record (an upload can leave one) counts as an entry:
+a move or a sweep that removes or replaces it takes it out of the counts,
+whatever it held, and one that makes an entry where there was none adds
+one. Anything else
+that writes an index's postings forgets its counts, by the rules that
+forget its mark: an upload into the index or the records, a stored
+index (a find's), a write the derived state reads, op73's field work, a
+failed save that took the index out. A commit taken back takes its
+counts back with the derived state that holds them. The checking
+transaction counts each kept count again (`checking::counts_hold`) where
+it checks the marks. That the counts leaf a commit writes is still the
+one it wrote before the counts were kept was compared, not proved: the
+commit oracle of
+[#1239](https://github.com/OpenMaker-Dev/openmaker/issues/1239)
+(`engine::tests::commit_oracle`) ran 20,000 seeds (240,000 operations,
+among them entries an upload left empty, swept and moved into) on `main`
+and on the change, with the same replies, trees, marks and files on both.
+The review of [#1241](https://github.com/OpenMaker-Dev/openmaker/pull/1241) found the one case its first 96 seeds had missed, a
+sweep that filled an entry left empty counting it twice, now counted once
+(`engine::tests::a_sweep_that_fills_an_empty_entry_counts_it_once`).
+
 **The basis of stored calculations.** The basis is a version's own state,
 not derived from its tree. It is what each table's stored values were
 last computed with, per field: kind, data type, the options that change
@@ -1426,12 +1471,13 @@ tree holds the new definitions and the stored values the old ones gave,
 and only the basis says what those were: the deferred list `[T, 03, 01,
 fd]` names a formula change (`0x40`) but not the old formula, kind or type
 that op73 compares with (`recalc::changed_fields`,
-`recalc::retyped_to_container`, and `Store::deferred_work`'s check of a
+`recalc::retyped_to_container`, and `engine::field_work`'s check of a
 value removal against the old storage), and a new stored calculation is
 named by nothing. So the bases are kept by version as state of their own
 (`Store::bases`), changed only by writes of them, as the tree is by its
 writes: op73 and the deferred work set a table's when they finish its
-work (`Store::set_basis_in`, still on the store), Create Field adds a
+work (`Transaction::set_basis`, after the values they drop and before
+the calculations they recompute), Create Field adds a
 new field's (op240, `Transaction::add_field_basis` through
 `Transaction::set_basis`), and a write of a table's own node `[T]`, its
 delete or an upload that replaces it whole, forgets the table's basis
@@ -1446,7 +1492,7 @@ keeps the bases from before the change's first write of them, so a
 roll-back puts them back; a write that sets a basis to what it is
 changes nothing. They are taken from the file when it is loaded, except
 for a table with deferred field work, which gets none and has every
-stored calculation recomputed (`Store::recover`).
+stored calculation recomputed (`engine::field_work::recover`).
 So an `UpdateTable` replays to the same result from the same bases, and
 the file engine, which keeps them in memory only, loses them when it
 stops between op13 and op73: deferred work names a formula change, which
@@ -2036,6 +2082,66 @@ state, the bases of stored calculations (`Transaction::set_basis`; "The
 basis of stored calculations", above), which the store engine's entry has
 to carry as well.
 
+Three more things the transaction offers, for op73's field work and the
+deferred work a file is opened with (`engine::field_work`), each what the
+store's own work did beside its writes:
+
+- **A loan** (`Transaction::lend`): a subtree lent, whole and read-only,
+  to what cannot borrow the transaction (the calculations' container
+  reader, which the evaluator holds as `'static`) for a stretch in which
+  the operation writes elsewhere, and taken back when the stretch ends or
+  unwinds. op73's recalculation reads its table's library this way while
+  it rewrites the table's records: every calculation of the
+  recalculation reads the library as it stood before any of the
+  recalculation's own stores, which come after every record was
+  recomputed. The file engine moves the node out of its tree, uncopied,
+  and puts it back where it was, as the store's work always lent its
+  library; nothing of it is a change or goes into the journal. The
+  checking transaction takes the same node out of its tree for the loan.
+  While it lasts nothing writes or reads at or beneath the lent path
+  through the transaction (a debug build panics if anything does). The
+  store engine will give an owned, read-only view of the subtree as the
+  transaction holds it at the loan: the version's pages with the
+  transaction's earlier writes beneath the path laid over (op73 releases
+  container data before its recalculation lends the library), frozen for
+  the loan. A read of it that fails there is noted by the loan and
+  answered as a member the library does not hold, and the operation then
+  counts it as a read that failed, which takes its change back ("Moving
+  the other readers", item 5). A loan ends with the closure that holds
+  it, so it cannot outlive the operation, and loans do not nest.
+- **A savepoint** (`Transaction::savepoint`): a part of the change that
+  an error takes back to where it began, in the tree and beside it (the
+  derived state with its marks and kept counts, the bases, whether the
+  file counts as changed, the log lines waiting for the change to be
+  stored, the libraries released or emptied, whether the derived state is
+  to be read again), while the rest of the change stands. op73 and the
+  deferred work at opening run whole from one, so that a read that fails
+  takes back whatever they changed ("Moving the other readers", item 5),
+  and op73 stores each record's recomputed container data from one, so
+  that a refusal of the library's leaves that record's container values
+  as they were and the work goes on. It is the store's nesting of
+  journals, which its work always used for it: the writes go into a
+  journal begun at the savepoint, which `Store::roll_back` takes back or
+  the change's journal takes in (`Journal::absorb`), a node written before
+  the savepoint and again after it kept by both.
+  `Transaction::past_first_write` counts the writes made before the
+  savepoint. The checking transaction checks a change taken back to a
+  savepoint as it checks a roll-back: the tree, the bases, the marks, the
+  kept counts and whether the file counts as changed must be those at the
+  savepoint. In the store engine's entry the writes taken back are not
+  there.
+- **The file counted as changed** (`Transaction::count_as_changed`), and
+  **every mark and kept count forgotten** (`Transaction::forget_marks`):
+  op73 that changed the file always counted it as changed since its save,
+  whether or not a write changed the tree (an index it could not build in
+  its language, values it found nothing to remove from), so its save
+  writes the file and a save that fails answers that it was not stored;
+  and it forgot every verified-index mark and kept count of the file and
+  advanced the generation, so the accounts are decoded again. Both are
+  kept in the journal; the store engine has no unsaved count (its change
+  is the entry, empty or not) and keeps the marks as each server's own
+  cache.
+
 What the transaction answers about its own writes is the contract every
 engine's transaction keeps: every read gives the tree as written so far;
 a write that leaves the tree as it was (the same node put where it is, a
@@ -2043,10 +2149,19 @@ missing node removed) is no change, with nothing to store or take back;
 `Transaction::derived` is the state of the tree as written, its catalog
 and its accounts both; `changed_since` is true for a path at, above or
 below one the transaction changed, a parent a put created or turned into
-a list included (so for that parent's other children too), and for every
-path once a store helper ran (it may be true where nothing changed, never
-false where something did); and the transaction's version stays the one
-the operation started on.
+a list included (so for that parent's other children too) (it may be
+true where nothing changed, never false where something did); and the
+transaction's version stays the one the operation started on. The
+transaction keeps the paths it changed in path order with a count of
+those beneath each ancestor (`Transaction::wrote`, `Changed`): a write
+costs a lookup of its path's prefixes, whatever the number of writes
+before it, and at most 1,024 paths are kept; past that, the paths beneath
+the deepest ancestor of the newest one with two or more beneath it are
+kept as that ancestor (a table's records `[T, 05]` once over a thousand
+records were written, a library's members `[T, 1f, 05]`, at worst the
+root), so `changed_since` grows coarser, never wrong. Nothing but tests
+asks a transaction `changed_since` today; the store engine will, where a
+coarse answer costs a read again.
 
 In the file engine each write is applied to the store's tree at once,
 under the commit's journal (`Store::write_in`), so a failed operation or
@@ -2066,17 +2181,30 @@ file cannot hold there (`om_hbam::writer::put_refusals`, checked on the
 node where it is: beneath a value, or a node the writer cannot write) is
 refused and changes nothing; an operation logs it as before, or, where its
 own checks leave no refusal to expect (op87, op88, op240), fails its
-commit with it (`Transaction::refuse`). Whether a write reaches the
+commit with it (`Transaction::refuse`). Two kinds of write are not
+checked so, each made as the operation always made it, in place, its
+questions asked before: the writes of the upkeep scope
+(`Transaction::upkeep`), which a commit's upkeep of its records, record
+lists, index entries and counts opens, its questions asked of the tree as
+it stands before each record is written, and op73's field work and the
+deferred work at opening, every write of theirs, their questions asked
+where the store's own work asked them; and a server script's commit's
+change to a container library, beneath whatever the library holds,
+asking only the library's own rules (`Transaction::replace_unchecked`;
+all in "Moving the other readers", item 5). Whether a write reaches the
 derived state is decided by its path (`store::feeds_derived`): everything
 outside the tables and the file's container library `[1f]` does, and in a
 table its root and its field catalog `[T, 03]` do, but for a field's next
 serial value `[T, 03, 05, F, 0c]` and the deferred field work `[T, 03, 01,
 fd]`, which the derived state leaves out; a put that creates a parent or
 turns one that is not a list yet into one counts by that parent's path
-too. Such a write advances the store's generation, which the accounts
-follow, forgets every verified-index mark, and has the schema and the
-accounts read again before the derived state is next used, or when the
-operation ends (`Transaction::settle`). A write forgets the
+too, but in a commit's upkeep, whose parents (a table's node the tree
+lacked among them) hold no catalog the derived state reads, and for which
+the commit never read the schema again. Such a write advances the
+store's generation, which the accounts follow, forgets every
+verified-index mark, and has the schema and the accounts read again
+before the derived state is next used, or when the operation ends
+(`Transaction::settle`). A write forgets the
 verified-index marks it can make wrong (`Store::forget_verified`): at,
 above or below a table's records `[T, 05]` or its record list `[T, 0d]`,
 or at or above its indexes `[T, 01]` and a field's `[T, 01, F]`, those
@@ -2084,11 +2212,30 @@ of the table or the field; at or below a field's postings, value `[T, 01,
 F, 00]` or word `[T, 01, F, 01]`, that index's. The agreement check reads
 the postings and the records alone, so a field's counts `[T, 01, F, 10]`
 and `[T, 01, F, 11]` touch no mark, nor does a serial value, a library
-member or the rest of a table. A commit keeps its own marks as it keeps
-the indexes, but for a value the rules key to nothing, which marks its
-index as disagreeing; an upload into an index or a record does not keep
-them. Every write
-that changed the tree counts it as changed since its save.
+member or the rest of a table; the kept counts ("The kept counts",
+above) are forgotten with the marks. Two kinds of operation write in a
+scope of their own (`Transaction::upkeep`), whose writes forget no mark
+and no count by their paths: inside it the operation answers for them. A
+commit's upkeep of its records, their record list and their indexes
+(`engine::records`) keeps the mark of an index it kept current entry by
+entry and says the others itself (`Transaction::mark_index`: a value the
+rules key to nothing marks its index as disagreeing, and an index marked
+so stays so, swept rather than kept), and keeps the counts it knows
+(`Transaction::keep_counts`). op73's field work and the deferred work at
+opening (`engine::field_work`) keep none: when they changed anything they
+forget every mark and count of the file at their end
+(`Transaction::forget_marks`), as the store's own work always did, and
+nothing they do in between reads a mark or a count. An upload into an
+index or a record does not open the scope. Every write that changed the tree counts it
+as changed since its save, and a record a commit writes counts as a
+change even when it is the record there (`Transaction::replace_counted`):
+the commit is saved, and a save that fails answers that it was not
+stored, as a commit always answered for the records it wrote. That is
+OpenMaker's behaviour kept: what FileMaker Server does with a record
+uploaded as it is stored is unmeasured
+([#1008](https://github.com/OpenMaker-Dev/openmaker/issues/1008)). The
+store engine's entry would carry it as any put of the record, the
+record's node and then each node under it.
 
 Before, each operation changed the tree through the store's own helpers,
 which read the schema again after any upload or schema write, whatever
@@ -2098,7 +2245,7 @@ effect, and which writes do it now:
 | Side effect | Before, after | Now, after |
 | --- | --- | --- |
 | The derived state read again (the catalog, the calculation catalogs, whether the locale record is there; the locale, date order and file language stay those the file was loaded with), and with it the server script sessions' schema, which they keep by the derived state's version | every op13 upload, op86 write and op240 edit, and the account edits (not saved found sets, op71, op72, op87, op88, member keys) | a write at a path the derived state reads, or one that creates or turns such a parent; read at `Transaction::settle` |
-| The verified-index marks forgotten (`Store::index_agrees`) | each of those and a saved found set (the generation), op73's field work, a roll-back | all of them: a write the derived state reads, op73's field work; a table's: a write at, above or below `[T, 05]` or `[T, 0d]`, or at `[T, 01]`; a field's: a write at `[T, 01, F]`; an index's: a write at or below `[T, 01, F, 00]` or `[T, 01, F, 01]`, not the counts `[T, 01, F, 10]`, `[T, 01, F, 11]` (`Store::forget_verified`), and a failed save that took the index out. They are kept with the derived state ("The verified-index marks", above), so a roll-back puts back those from before the change instead of forgetting them |
+| The verified-index marks forgotten (`engine::records`) | each of those and a saved found set (the generation), op73's field work, a roll-back | all of them: a write the derived state reads, op73's field work; a table's: a write at, above or below `[T, 05]` or `[T, 0d]`, or at `[T, 01]`; a field's: a write at `[T, 01, F]`; an index's: a write at or below `[T, 01, F, 00]` or `[T, 01, F, 01]`, not the counts `[T, 01, F, 10]`, `[T, 01, F, 11]` (`Store::forget_verified`), and a failed save that took the index out. They are kept with the derived state ("The verified-index marks", above), so a roll-back puts back those from before the change instead of forgetting them |
 | The accounts decoded again (`Store::follow_accounts`) | after the operation, when the generation moved | at `Transaction::settle` with the schema, so `derived()` gives an account as written; after the operation when a later write moved the generation |
 | The tree counted as changed | every such write, one equal to what was there included, and an op86 batch of writes even when every one was refused (op13 returned before it on a refusal) | a write that changed the tree |
 | The derived state kept for a roll-back (`Journal::schema_from`) | at each such write | at `Transaction::settle`, before it changes |
@@ -2160,27 +2307,25 @@ A difference
 panics, naming paths only (an account's node holds its password's
 verifier). It checks the version's own state and the marks too: the
 bases must be those the transaction's basis writes made; whatever of the
-bases and the verified-index marks changed, the journal must keep as it
-was, to put back; every mark that an index agrees must hold for the tree
-at the end, and again once the change is stored or kept with a save
-whose outcome is unknown, after what the save writes last (a commit's
-record ids, its sweeps, its counts; `Settled::after_stored`); no basis
+bases, the verified-index marks and the kept counts changed, the journal
+must keep as it was, to put back; every mark that an index agrees must
+hold for the tree, and every kept count must be what its index holds, at
+the end (but for a change with a refused write, which its save takes back
+part way as it may be: its roll-back is checked), and again once the
+change is stored or kept with a save whose outcome is unknown
+(`Settled::after_stored`); no basis
 may be of a table the tree does not hold; and after a save that failed,
 whether or not the operation had anything of its own to take back, the
-bases must be those the operation started with, and the marks exactly
-those it started with, less those of the indexes the failed save took
-out, which the store lists for it (`Store::dropped_indexes`, debug
-builds; `Settled::after_roll_back`). The server's,
-`om-author`'s and `om-gui`'s tests run with it. An operation not moved at
-all (a commit's records, op73, the deferred work) has its tree writes
-left unchecked, since it changes the tree through the store's helpers
-alone, and only its bases and marks checked. In one that moved and calls
-a store helper (none does now), the helper changes the tree without
-saying what; the check does not see the helper's own run, and nothing
-else: when the helper starts, the tree must be what the writes made of
-it, since the start or since the last helper returned
-(`Check::before_store`), and when it returns the check takes the tree as
-it left it (`Check::after_store`). It found
+bases must be those the operation started with, and the marks and the
+counts exactly those it started with, less those of the indexes the
+failed save took out, which the store lists for it
+(`Store::dropped_indexes`, debug builds; `Settled::after_roll_back`). The server's,
+`om-author`'s and `om-gui`'s tests run with it, every operation's writes
+checked: no operation changes the tree through the store's helpers any
+more. A loan (`Transaction::lend`) takes the lent node out of the check's
+tree too, and a savepoint taken back must leave the tree, the bases, the
+marks, the kept counts and whether the file counts as changed as they
+were there (`Check::taken_back`). It found
 one write that bypassed the derived state while the operations moved:
 op13's upload to `[T, 03, 01, fd]` created the missing `[T, 03, 01]`,
 which the calculation catalogs read, without reading the schema again.
@@ -2193,12 +2338,12 @@ without harm; a mark between writes (one a commit consumed while wrong
 and forgot before the end, or one wrong in the middle of an operation and
 true again by its end), since it checks marks at the end, after the save
 and after a roll-back only; the derived state between writes, which it compares only at the end, and not at all when the
-catalog does not decode; what a store helper changed; and whatever the
+catalog does not decode; and whatever the
 test suite does not run.
 
-**Moving the other readers.** The readers below, but those marked moved,
-still hold the store (`Hosted::read_store`, or
-`Transaction::view() -> &Store` inside `run`). Each is listed
+**Moving the other readers.** The readers below are all moved: none holds
+the store (`Hosted::read_store`) or reaches the store's helpers from inside
+`run` any more. Each is listed
 with the `Store` helpers it reads through, what it reads (one node, a
 list a node's children make, or a subtree whole), and what it needs that
 views and derived state do not give yet. No connection handler is among
@@ -2223,47 +2368,200 @@ first, each with the test view's runs of its tests:
    op60's modification count, op71's and op72's counters and Set Next
    Serial Value, op13's upload, op86's member keys and schema writes,
    op87's and op88's library members, op240's edits, the account edits,
-   the desktop's saved found sets, and the indexes a find stores (op86's
+   the desktop's saved found sets, the indexes a find stores (op86's
    `StoreIndexes` and its program's indexes, `schema::store_indexes`:
    the table's records read through the transaction, each index written
-   whole) ("The operations' transaction", above). Still on the store,
-   through `Transaction::view() -> &Store` and the transaction's
-   delegates to the store's helpers, whose tree writes the checking
-   transaction does not check:
-   - a commit's records (op70 and a server script's commit,
-     `writes::commit`): one record whole each, with `Store::record_limit`
-     and `views::hidden_fields`, written by `Store::write_record`, which
-     keeps `[T, 0d]` and the stored indexes current (`put_record`: index
-     entries by key, and `Store::index_agrees`, which checks an index
-     whole once), and stores, counts and releases container data. The
-     verified-index marks it reads and keeps are by version now ("The
-     verified-index marks", above). Needs: the indexes' upkeep moved onto
-     the reads `om_query::upkeep` gives over the listing a find reads an
-     index through
-     ([#783](https://github.com/OpenMaker-Dev/openmaker/issues/783)), so
-     that it reads and writes index entries through the transaction: a
-     commit's entries by key (`entries_at`), whether an index holds more
-     entries than a move leaves (`holds_more_than`: keys only, in pages no
-     larger than the keys still wanted), the check of an index against one
-     built from the records in one pass that stops at the first
-     difference, an entry's records read only when its key agrees
-     (`holds_exactly`), and a sweep's entries in key order (`entries`);
-     which fields have which indexes from the heads of `[T, 01, F]`'s
-     children, and an index node's own value from its head;
-   - op73's field work and the deferred work a file is opened with
-     (`Store::update_table`, `Store::recover`): every record of a table,
-     listed with each record whole, the bases of stored calculations (by
-     version now, "The basis of stored calculations", above), and the
-     indexes it drops and builds whole (writes the transaction can say,
-     as `StoreIndexes` shows; container data it stores and releases goes
-     through the library's rules). Needs: its recalculation over a
-     listing of the records with each changed record written through the
-     transaction, and the container data it reads through a view rather
-     than the library node whole
-     ([#808](https://github.com/OpenMaker-Dev/openmaker/issues/808)). The
-     read-only hold for work it cannot do is its outcome now, decided from
-     the version before anything changes, which the engine applies ("The
-     engine's state of a file", above).
+   whole), and a commit's records (op70 and a server script's commit,
+   `engine::records`) ("The operations' transaction", above). A commit
+   reads a record's presence from its head and the record whole
+   (`View::subtree`), the last issued id from `[T, 00]`'s head, a
+   privilege set's record limits (`derived::record_limit`) and hidden
+   fields from the derived state; which fields have which indexes from
+   the heads of `[T, 01]`'s and each `[T, 01, F]`'s children; the entries
+   a move changes by their keys (`om_query::upkeep::entries_at`), each
+   written by its key, and whether an index is left without entries from
+   a page of one child; an index node's own value from its head, and a
+   value in pieces along a path from its children's heads
+   (`derived::value_on_path`, which reads no subtree to rule one out);
+   the record list `[T, 0d]` from a listing of its heads, written whole;
+   and every pass over a whole index (the check of an index without a
+   mark, a sweep, a count it does not know, "The kept counts", above) in
+   one walk of the index (`View::walk`), reading each entry as the walk
+   lends it and copying none, not through the listing a find reads an
+   index through. On the file engine a walk of a value index of
+   1,000,000 keys took 122 ms, listing its keys and reading each entry by
+   its key (`om_query::upkeep::entries`) 624 ms, and the index read
+   whole, as before, 59.5 ms; the store engine's own measurements give
+   2.3 to 2.6 s for a walk of such an index against 3.7 to 4.2 s for the
+   check through the listing ([store-engine-file.md](performance/store-engine-file.md),
+   "Hosting on the store engine"). A server script's container data is
+   stored, counted and released as the library's rules decide it
+   (`library::store_changes`, `adjust_changes`), as op87's and op88's
+   are, a refusal of `library::refusal` refusing the commit; and written as
+   the commit always wrote it, in place, beneath whatever the library
+   holds, without the transaction's check of what the file can hold
+   (`Transaction::replace_unchecked`): a release beneath a header held as
+   a value is made as before, and fails the save where the file cannot
+   hold what it leaves, as before, with the save's error, where the check
+   would have refused it with another text
+   ([#1242](https://github.com/OpenMaker-Dev/openmaker/issues/1242)). The
+   commit's other writes, its upkeep (its records, record lists, index
+   entries and counts, `Transaction::upkeep`), are made the same way, in
+   place, without that check: before it writes a record the commit asks
+   the questions it always asked, of the tree as it stands then (the
+   record's own and each index's, `engine::records::record_refusal`),
+   and none of its writes after them is asked again, so that none is
+   refused part way by a shape the commit's own writes left a moment
+   before. A move that takes a record out of the last entry beside a
+   length header leaves the index node reading as a value of length zero
+   (`OwnedNode::assembled`); the entry it joins is put beneath it all the
+   same, as when the commit edited the store's tree in place, where the
+   check refused it (the second review of
+   [#1241](https://github.com/OpenMaker-Dev/openmaker/pull/1241)). A record that a later
+   record of the same commit, or a later commit, would write beneath
+   such a node is refused by its own questions, as before. A node the
+   file cannot hold fails the save, as before. What a commit's save did before
+   it wrote the file (each table's record list, the sweeps, the counts)
+   is the end of the operation now, so the checking transaction checks
+   it and an entry would carry it, and the save writes only the file.
+   Nothing a client or a script can see changed: the operation and its
+   save run under one hold of the store's write lock, one journal for
+   each operation, and no reading can be taken between them; and the
+   bookkeeping writes what it wrote, after every record, as before. A
+   read that fails (the store engine's; the file engine's never fail)
+   refuses the commit. Before its first write, as the transaction's
+   journal tells it (`Transaction::past_first_write`: a write made, or a
+   write refused, as a record its own questions refused), wherever the
+   read is (in the checks before the commit begins or among its writes
+   before the first), it is refused as one that cannot be stored and not
+   saved, its journal let go rather than taken back: before its first
+   write a commit has changed nothing beside the tree but verified-index
+   marks of the checks it completed, true of the tree as it is (it sets
+   no basis, keeps counts only at its end, after its records, and logs
+   only once stored; `Transaction::withdraw_commit`, which a debug build
+   checks):
+   nothing written, every upload of op70's left staged (the one a record
+   write had taken out put back), op70 answering with its system
+   exception and a server script's step with 802, as a read that fails
+   ends a script run ("A read that fails ends the run", above). After
+   it, the commit is taken back whole and answered as not stored, op70's
+   system exception and the step's 800, and an upload it had taken out
+   is lost with those it wrote, as a save that fails loses them; a write
+   refused before the read keeps its reason, which the failed save logs
+   and answers with, as it does without the read.
+   That is OpenMaker's own rule: FileMaker has no such failure to compare
+   (`engine::tests::a_read_that_fails_refuses_the_commit_and_changes_nothing`
+   fails each read of a commit in turn).
+
+   op73's field work and the deferred work a file is opened with
+   (`engine::field_work`, [#808](https://github.com/OpenMaker-Dev/openmaker/issues/808))
+   moved last. They read the work list `[T, 03, 01, fd]` whole (it holds
+   one entry per field the change named, as op13 uploaded it), the bases
+   (`Transaction::basis`) and each field's formula for the basis the work
+   leaves (`recalc::field_basis`), the table's global values `[T, 08]`
+   whole, the catalogs a calculation reads (`[3]`, `[16]`, `[T, 03]`,
+   `derived::with_calc_inputs`), the heads of the field definitions and of
+   their indexes, and the records in pages of 512 of a listing of `[T, 05]`
+   (`View::subtrees_page`; FileMaker Server's own walk commits every 512
+   records, schema-path.md 7.2), each record whole and each that changes
+   written whole, in passes as the store's work made them (values of a
+   deleted or retyped field dropped, values converted to dates or
+   timestamps, stored calculations recomputed), each pass seeing what the
+   passes before it wrote. A container library is read by member, by key:
+   its reference counts for a release (`library::reference_count_at`), a
+   member a recomputed value names, of any table's library, by its key and
+   its MD5, and the library's own rules over it (`library::refusal`,
+   `plan`, `store_changes`, `adjust_changes`). An index is built from the
+   records (`derived::index_entries`, as a find's on demand), whole in
+   memory, and written whole with its counts. Every write is made in the
+   upkeep scope, in place as the store's work made it, asking only the
+   questions it asked, where it asked them, of the tree as it stood then:
+   none before the work list's removal, a global's or a record's values
+   dropped or converted, an index dropped, or a recomputed value (but
+   whether the record holds a value of its own, which is passed over);
+   the library's own question before each release, each store of a
+   recomputed value's data and each count it adjusts (a release refused is
+   logged and not made; a store or count refused takes that record's
+   stores back to their savepoint and the record keeps its container
+   values, logged); and before an index is written, with the field's old
+   index removed, whether its counts leaf and then its node can go beneath
+   the field's node (`put_refusals`, read through the transaction), a
+   refusal logged and nothing written. A record whose modification count
+   is the largest a serial key holds keeps its values, as before, with
+   one exception, also as before: where a field's type changed to
+   container, its cells hold values of the old type, which are no
+   container values, and such a record loses them without counting the
+   change, logged (`field_work::drop_retyped_cells`). A value rewritten
+   as a date or a timestamp is written to the cell it was read from: a
+   record that held no modification count gets one, before the cells
+   whose keys follow the count's, and the rewrite is made where its cell
+   then lies (written at the place noted before, it replaced another
+   cell: the review of
+   [#1513](https://github.com/OpenMaker-Dev/openmaker/pull/1513)). The
+   calculations read their table's library lent to them for the whole of
+   the recomputation (`Transaction::lend`), as it stands before any of the
+   recomputation's stores: a calculation reads a member by its key,
+   whatever text named it (a container cell, a global, a text value in a
+   reference's form, text a formula built), and the results are stored
+   after every record was recomputed, record by record in record order,
+   each from a savepoint, so that what a later record's calculation reads
+   does not depend on an earlier record's results. The environment is
+   drawn as the store's work drew it: one record environment for a
+   conversion, one for a recomputation (none for a table without its
+   records node) or one per record for `Get ( UUID )`, and the unique ids
+   of new members in record order; the log lines that say what changed are
+   written once the change is stored, in the same order. When the work
+   changed the file, it counts the file as changed and forgets every mark
+   and kept count of the file (`Transaction::count_as_changed`,
+   `Transaction::forget_marks`). Compared with the store's helpers: the
+   seeded field-work oracle (`engine::tests::field_work_oracle`, one seed
+   in fifty a table of 500 to 1,100 records) over 20,000 seeds on `main`
+   and on the change; op73 over 1,025 records, unusual records either side
+   of the first page's end, against the digest `main` left
+   (`field_work_oracle::field_work_over_pages`); and every op73 and
+   deferred work of the suites of `om-server`, `om-author` and `om-gui`
+   run again with the store's helpers on a copy and compared at the end of
+   the operation (docs/performance/field-work-on-the-transaction.md).
+
+   A read that fails (the store engine's; the file engine's never fail)
+   ends the work and takes back everything it changed, wherever the read
+   came: the work runs whole from a savepoint (`Transaction::savepoint`),
+   which puts back the tree and what the change keeps beside it, the
+   bases, the derived state with its marks and kept counts, whether the
+   file counts as changed, the log lines waiting for the change to be
+   stored and the libraries released. Nothing is saved. op73 answers the
+   client with its refusal (the reply's error text says a read failed, and
+   that nothing changed and the work stays pending), logged as a warning;
+   the deferred work at opening is kept and the file held read-only, as
+   work that cannot be done is, logged. Run again, the work does what it
+   would have done. Whether the read came before the work's first write
+   does not matter: a change beside the tree before any tree write (the
+   table's basis, set before its records are read; the log line of the
+   deferred work at opening, noted before its first table's work) is
+   taken back as a tree write is. The schema generation, by which readers
+   know to read the schema again, only advances: a change taken back
+   advances it, as a failed save's does, and a reader then reads the same
+   schema again. A read of the library lent to the calculations that fails
+   (the store engine's) counts as such a read. That is OpenMaker's own
+   rule (`engine::tests::a_read_that_fails_ends_field_work_and_changes_nothing`
+   fails each read of one op73 and of its work pending at opening in turn;
+   `engine::tests::field_work_faults` fails each read of every op73 and
+   every opening of the field-work oracle's seeds 0 to 299, each file
+   compared after the failure with itself before and, run again, with a
+   twin that saw no failure).
+
+   What the store engine will need of this: no step holds a table's
+   records or its library whole, but three things are held in memory
+   whole, as they were before: an index built for the work (about 730 MB
+   at 1,000,000 records of distinct keys), the container results of every
+   record until the walk ends (within the 256 MB budget of
+   `recalc::CONTAINER_BUDGET`; bounding them otherwise would change which
+   references a release sees), and the count of each member named, for the
+   releases ([#1525](https://github.com/OpenMaker-Dev/openmaker/issues/1525)).
+   An op73 that recomputes a calculation on every record of a table writes
+   every record, so its entry is as large as the table; FileMaker Server's
+   own walk commits every 512 records. The store engine will need entries
+   that large or the walk split into groups.
 
 For finds, what `om-query` still asks whole (see "Views") moves with the
 store engine: a measure of a subtree for UploadMultiple's work without
@@ -2377,7 +2675,7 @@ save's outcome ("Failed saves", below):
   that is left as it was. A failed save takes the work back: the file is
   served as its disk holds it, the work list there and the stored values
   as stored, read-only, as when the work cannot be done
-  (`Store::recover`), and the failure is logged and alerted. Hosting the
+  (`engine::field_work::recover`), and the failure is logged and alerted. Hosting the
   file again tries again. Where the work stands is one state, under a
   mutex of its own: due, begun, or ended with an outcome (saved, nothing
   to do, taken back, or unknown). Checking it and doing the work are one
@@ -2527,9 +2825,9 @@ one journal (`store::Journal`, which `engine::Transaction` holds), which
 keeps what each change replaced; `Store::roll_back` puts it back, newest
 first, byte for byte and kind for kind, the root's list flag included: a
 record as it was kept too, never through the checks of a client's write
-(`put_record`, which makes a record a list and refused one held as a
-value, leaving it deleted), the index entries, record lists and counts it
-moved being nodes the journal kept before it. Each entry keeps,
+(a commit's record write, which makes a record a list and refuses one
+held as a value, would leave it deleted), the index entries, record
+lists and counts it moved being nodes the journal kept before it. Each entry keeps,
 with the node a change writes, the first of its parents the change
 creates (as absent), so that taking it back removes what it created: the
 first record of a table takes its record list `[T, 05]` back with it.
@@ -2611,12 +2909,14 @@ change of the tree sets it, and a save that renamed its new copy over the
 file clears it, its folder flush confirmed or not. A roll-back of a change
 whose save was not written puts back what it was before the change: the
 change is taken back exactly, each node and record as it was kept, and
-every change of the operation is in its journal (deferred work's journal
-of each record it recomputes is taken back with it when the work is left
-by a panic, `Store::guarded`, and absorbed into it otherwise). A run left
+every change of the operation is in its journal (the journal of each
+record's container stores that op73 begins at a savepoint is taken back
+with it when the work is left by a panic, and absorbed into it
+otherwise, `Transaction::savepoint`). A run left
 by an unwind is taken back the same way but leaves the record set,
 whatever it was (`Store::roll_back_unwound`, in every unwind handler: the
-engine's, `Transaction::guarded`, `Store::guarded`): a panic can leave
+engine's, `Transaction::guarded`, `Transaction::savepoint`,
+`Store::guarded`): a panic can leave
 what no journal holds, so memory is no longer known to equal the disk;
 the next save writes the tree, and an export walks it. A member-key draft
 whose keys a write already passed changes nothing and sets nothing.
@@ -2844,11 +3144,10 @@ possible loss first; what it then writes and publishes comes from its
 own walk, as any open's does. A
 crash therefore cannot hide that a copy was lost (server-storage-format.md
 1.3). On a single server the loss is reported by recording it in the
-incident journal (section 6.12) before the mark is settled. The repair
-record a cluster member needs, in repair with a required end not yet
-known (section 7.5), is not built: until it is, a member's open records
-the possible loss as a single server's does and goes on (section 7.1, "As
-built"). A server
+incident journal (section 6.12) before the mark is settled. On a cluster
+member it is recorded instead as the repair record of section 7.5, in
+repair with a required end not yet known, written to both slots while
+the mark is still set (section 7.1, "Repair, as built"). A server
 without a valid copy does not know what it confirmed, and does not start
 (section 7.5). The format and what the copies protect against are in
 [server-storage-format.md](server-storage-format.md) section 1
@@ -2968,7 +3267,8 @@ cluster the leader's consistency check has the follower cut from the entry
 after the last one it read, under the rule above; a cut from further on
 removes nothing. What followed that place may have been acknowledged, so
 the member is in repair until it holds the leader's log again (section
-7.5). On a single server the store stops and reports (section
+7.5; as built it is fenced, and the cut is not made yet: section 7.1,
+"Repair, as built"). On a single server the store stops and reports (section
 6.12), and the administrator opens it again later, restores, or accepts
 the loss of whatever may follow that place. Accepting it discards only what
 lies after the last entry the start verified, never an entry the marker
@@ -3112,6 +3412,28 @@ entry, or one group (section 6.9).
 
 New pages stay in memory until a checkpoint writes them, so a commit costs
 its share of two flushes and the pages on its path.
+
+**The draft** (`om_store::draft`; server-storage-format.md 6.7). What an
+operation reads while it runs is a draft of its file's tree: a working
+copy over a view of the published version, which the operation's writes
+change by `tree::apply` itself into pages of the draft's own, in memory,
+and which changes nothing the store holds. So what the operation reads
+is what its entry will make. A mark of the draft keeps its version while
+it is held, which a savepoint puts back; a frozen draft is a version a
+loan holds while the operation writes elsewhere. A draft holds exactly
+the pages its present version, its marks and its frozen versions reach,
+and releases each as the last of them lets it go. The entry the
+operation appends carries the draft's net edits: the deletes and puts
+that make the view's version into the draft's, a function of the two
+versions alone, found by a walk that skips every subtree the two share
+(by page number and hash) and so reads what the operation changed, not
+the file. A node the operation wrote many times is in the entry once,
+and one it wrote as it was is not in it, unless it lies under a node
+whose kind or value changed: the put of a node that had children
+removes them, so each node still under it is put again. Built in
+`om-store`; no
+operation of the server uses it yet
+([#1600](https://github.com/OpenMaker-Dev/openmaker/issues/1600)).
 
 ### 6.6 Reading
 
@@ -3306,7 +3628,8 @@ If the log does not hold every entry through the marker, or neither
 checkpoint can be used, the server cannot produce what it confirmed. A
 single server stops and reports (section 6.12). A cluster member is **in
 repair** (section 7.5), as is one that `state` already records as in
-repair.
+repair. As built, a member's open fails for these two, and does not come
+up in repair (section 7.1, "Repair, as built").
 
 ### 6.8 Clones
 
@@ -3498,7 +3821,7 @@ use a group, and what is marked *not built* below, are not.
 FileMaker Server commits such a walk every 512 records under an exclusive
 lock (schema-path.md 7.2), so a crash can leave a table partly converted
 with its deferred list still present. OpenMaker shows the change at once.
-The file engine already does, since `Store::update_table` runs under the
+The file engine already does, since op73 runs under the
 write lock, and an export or backup taken from a view then never holds a
 half-converted table.
 
@@ -3607,9 +3930,9 @@ store take unbounded memory or disk:
 | Fault | Found by | Response |
 |---|---|---|
 | The log after the marker is damaged or incomplete | entry and batch hashes | cut after the last entry of the last whole batch kept, or at the later of the marker and the checkpoint's entry when none is (which can be before the first bad entry), and log the cut. Nothing after the marker was acknowledged, unless the same start passed over a copy of `state`, or found the mark of an earlier start that did (below) |
-| The log does not hold, whole, every entry through the marker: an entry is damaged, the log ends early, or a segment `state` lists is missing | the hash chain, against the marker and the segment list | never cut. A cluster member is in repair (section 7.5). A single server stops the store and reports; the administrator restores (section 11) or explicitly accepts the loss: first shown what would be kept and given up (a plan that writes nothing to the log; making it runs an open's first steps, which raise the start count and can give up a damaged newest checkpoint, recording it first), then that plan done exactly, recorded first, or refused. It can be refused at two points. Before anything is written: a fresh plan differs (the log changed since), or the journal cannot take the record; nothing of the acceptance remains, and the start's first steps do. After the decision is durable: the record, the files set aside, the tail copied, the files lengthened and `state` holding the decision remain, and the open that follows fails when its own walk does not find the log as planned (`AfterGivingUp`, with the decision recorded); the next open starts from that decision. The plan is made from the checkpoint the store opens on: the chain from it through every segment that still reads is kept, only what cannot be checked is given up, and every file given up is kept, set aside under a name no open removes (server-storage-format.md 6.2) |
-| The log cannot be read at a place after the marker | the device's error | the log ends there for that start, cuts nothing and takes no appends (section 6.3). A cluster member is in repair and is cut there by its leader (sections 7.1 and 7.5). A single server stops the store and reports; the administrator opens it again, restores (section 11), or explicitly accepts the loss of what may follow |
-| One copy of `state` is damaged or cannot be read, and the other is valid | its hash, the device's error | the valid copy counts and is written to both slots with a mark that one was passed over (section 6.1). Its marker can be one advance behind, which the server cannot tell. The open first walks the log writing nothing, to decide. When it finds a whole batch after `N`, the later of the marker and the checkpoint's entry, the marker is moved over it, and no entry the lost advance can have covered is lost (a committed position recorded alone can still be forgotten, and is learned again). Otherwise, whether the log's tail was cut or it ends at the marker, a cluster member is in repair (section 7.5), and a single server records in its incident journal that no whole batch was found after `N` (a read that failed there counts as not found), so whatever it confirmed after `N` may be lost, before it writes `state`, and reports it until acknowledged. That record covers whatever the open then finds after `N`, which can be a whole batch a read failed to find before. An open whose first walk found a whole batch there and whose own walk does not fails before writing `state`, having written again only bytes it had just read and checked (a checked prefix of the batch it then finds incomplete), and the loss is recorded. A marked open that cannot reach the marker fails before any of this, and records nothing |
+| The log does not hold, whole, every entry through the marker: an entry is damaged, the log ends early, or a segment `state` lists is missing | the hash chain, against the marker and the segment list | never cut. A cluster member is in repair (section 7.5); as built, its open fails and it does not come up (section 7.1, "Repair, as built"). A single server stops the store and reports; the administrator restores (section 11) or explicitly accepts the loss: first shown what would be kept and given up (a plan that writes nothing to the log; making it runs an open's first steps, which raise the start count and can give up a damaged newest checkpoint, recording it first), then that plan done exactly, recorded first, or refused. It can be refused at two points. Before anything is written: a fresh plan differs (the log changed since), or the journal cannot take the record; nothing of the acceptance remains, and the start's first steps do. After the decision is durable: the record, the files set aside, the tail copied, the files lengthened and `state` holding the decision remain, and the open that follows fails when its own walk does not find the log as planned (`AfterGivingUp`, with the decision recorded); the next open starts from that decision. The plan is made from the checkpoint the store opens on: the chain from it through every segment that still reads is kept, only what cannot be checked is given up, and every file given up is kept, set aside under a name no open removes (server-storage-format.md 6.2) |
+| The log cannot be read at a place after the marker | the device's error | the log ends there for that start, cuts nothing and takes no appends (section 6.3). A cluster member is in repair, recorded before it answers anyone, and is to be cut there by its leader (sections 7.1 and 7.5; the cut is not built: section 7.1, "Repair, as built"). A single server stops the store and reports; the administrator opens it again, restores (section 11), or explicitly accepts the loss of what may follow |
+| One copy of `state` is damaged or cannot be read, and the other is valid | its hash, the device's error | the valid copy counts and is written to both slots with a mark that one was passed over (section 6.1). Its marker can be one advance behind, which the server cannot tell. The open first walks the log writing nothing, to decide. When it finds a whole batch after `N`, the later of the marker and the checkpoint's entry, the marker is moved over it, and no entry the lost advance can have covered is lost (a committed position recorded alone can still be forgotten, and is learned again). Otherwise, whether the log's tail was cut or it ends at the marker, a cluster member records that it is in repair, its required end not yet known, before it writes anything else to `state` (section 7.5), and a single server records in its incident journal that no whole batch was found after `N` (a read that failed there counts as not found), so whatever it confirmed after `N` may be lost, before it writes `state`, and reports it until acknowledged. That record covers whatever the open then finds after `N`, which can be a whole batch a read failed to find before. An open whose first walk found a whole batch there and whose own walk does not fails before writing `state`, having written again only bytes it had just read and checked (a checked prefix of the batch it then finds incomplete), and the loss is recorded. A marked open that cannot reach the marker fails before any of this, and records nothing |
 | `state` has no valid copy | its hashes | the server does not start: it does not know what it confirmed. A cluster member comes back only as a new server (section 7.5). A single server is restored (section 11). A folder that holds a store's log or page file and no `state` at all is the same fault, and is never created over; only what a creation cut short left is (server-storage-format.md 6.1) |
 | A page is damaged, misplaced or missing | its parent's hash | on a cluster, fetch it (section 7.5). On one server, reads of that range fail, the file is marked damaged and the event is logged |
 | A blob or a kept original image is damaged or missing | the hashes in its reference, checked whenever it is read (section 8) | on a cluster, fetch it. On one server, the read or export fails and the event is logged; damaged bytes are never served or exported |
@@ -3690,7 +4013,9 @@ in `om-store`, with these rules as the paper gives them:
   has nothing readable there to compare. Once the leader has checked the
   follower's last readable entry against its own log, the follower cuts
   from the entry after it, under the same conditions, whether or not the
-  leader has an entry to send for that index.
+  leader has an entry to send for that index. Such a follower is in
+  repair (section 7.5), and as built it stores nothing from a leader yet,
+  so this cut is not made (section 7.1, "Repair, as built").
 - The leader counts servers only for entries of its own term. An entry is
   **committed** when the leader holds acknowledgements for it from a
   majority, its own durable copy counting as one, and it is of the
@@ -3806,6 +4131,10 @@ the term is the envelope's, the sender's own):
   refuses is after the one the append named, and larger than the limit
   it gives. Checked. Whether the entry was one the append carried is
   correlation, below.
+- Fenced (a member in repair took nothing of the append it repeats):
+  its term is at least the term it repeats, since the member records an
+  append's term before it answers. Checked. Whether it answers an append
+  the leader sent is correlation, below, as for any reply.
 - Left to members that follow the protocol, because no field of the
   message can show it: that a reply answers the very append it names
   (below), that a hint is where the follower's log really diverges, and
@@ -3943,7 +4272,9 @@ Beyond the rules above, these are OpenMaker's own choices:
   minority acknowledged it (of five, A leading and B, while C, D and E
   elect a leader that replaces B's entries before B's old reply reaches
   A), A counts B but reaches two of five. A restart that loses a flushed
-  write breaks the premise; repair must fence it (part 2).
+  write breaks the premise; the fence of section 7.5 keeps the argument
+  whole where the restart can see the loss (below, "A restart that loses
+  a flushed, acknowledged entry").
   This is how "a reply counts only against the request it answers" is
   kept, with no request numbers to age out, repeat or run out (round 1's
   numbered requests did all three, and were replaced).
@@ -4005,6 +4336,124 @@ Beyond the rules above, these are OpenMaker's own choices:
   pages on demand and acknowledging incidents are refused. A member's
   checkpoint frees what it can as any checkpoint does.
 
+**Repair, as built** (section 7.5). What a member's open does for each
+way into repair that section names:
+
+- A start that passed over a copy of `state`, or found the mark of an
+  earlier start that did, and whose first walk of the log found no whole
+  batch after the later of the marker and the checkpoint's entry
+  (`LogError::LossNotRecorded`): the open records in `state` that the
+  member is in repair with its required end not yet known, both slots
+  flushed, while the mark is still set, and only then opens the log as
+  `Log::open_settling` does, whose update settles the mark. A crash
+  before the record leaves the mark, and the next start decides again
+  from its own walk; a crash after it leaves the record. A single server
+  records the same finding in its incident journal instead (section
+  6.12); a member records no incident for it: the repair record says it,
+  and a running member's incidents cannot be acknowledged.
+- A log that ended at a place it could not read (`Opened::unreadable_end`),
+  whatever `state` showed: the open records the same, both slots
+  flushed, before it returns, so before the member answers anyone. The
+  log keeps refusing appends. A crash before the record leaves the place
+  for the next start to find, or to read. The sign is where the log ends
+  as the open opens it: a place that failed to read in the first walk of
+  a marked open, after a whole batch that settled the mark, and reads in
+  the open's own walk, is read (section 7.5).
+- A member that `state` records in repair opens fenced, whatever its
+  open finds. Nothing a member does lowers or clears the record yet:
+  leaving repair is not built (below).
+- A log that does not hold, whole, every entry through the marker
+  (`LogError::Damaged`), or no usable checkpoint: the open fails, as
+  before, and the member does not run, which keeps it from voting or
+  acknowledging as surely, but it does not come up in repair. Section 7.5
+  puts such a member in repair with its required end at its marker, and
+  does not say what its log is meanwhile: the log cannot be opened short
+  of its marker, and section 6.12 says a member's log is never cut there.
+  Coming up would need a member's own giving up of what does not check,
+  which that rule would have to allow, or, with no checkpoint, a state
+  copied from the leader (state transfer, below). Both are left open
+  ([#1227](https://github.com/OpenMaker-Dev/openmaker/issues/1227)).
+- No space to apply a committed entry: the member stops, and an open
+  that cannot replay as far as its recorded committed position fails and
+  says to free space, as before. It is not fenced: its log holds what it
+  acknowledged.
+- No valid copy of `state`: the member does not start (section 7.5).
+
+Both signs give a required end "not yet known" (section 7.5), which
+`state` records as a state of its own (server-storage-format.md 1.2), so
+no fence built so far has a known required end. The member's core
+(`Core::repair`) is fenced from that open on:
+
+- It casts no vote and grants no pre-vote: a grant promises the vote it
+  would cast, and it casts none.
+- It does not stand: its election timer runs out without a pre-vote.
+  It never leads, so it never serves; `Core::serving` says no for a
+  fenced member all the same.
+- It takes a higher term from any message and records it before it
+  answers, as any member does.
+- It answers an append of its leader's term with `Fenced`, which repeats
+  the append as a reply does (`echo`), and takes nothing of it: no entry,
+  no committed position, no cut. It follows that leader, its timer
+  restarted, as any follower. It stores nothing from a leader because
+  its required end is not yet known (section 7.5: the leader's answer is
+  recorded first), and every fence built so far is such. An append of an
+  earlier term is refused as any member refuses one, which is no
+  acknowledgement.
+
+The leader takes `Fenced` only as it takes any reply (its own term and
+start repeated, an entry no later than `sent` named), but for the answer
+that brings a higher start count of the member, which is tested against
+what the leader had sent the member before (the record of what it held
+is forgotten all the same): a member that restarts into repair is
+reported by its first answer, though it repeats an append sent before
+the restart. It then reports the
+member (`Core::fenced`, beside `Core::behind` and `Core::blocked`) and
+sends it only empty heartbeats, which read nothing from the log, across
+the member's restarts (a restart ends no repair), until it acknowledges
+an entry: a member that leaves repair answers those heartbeats as any
+follower, its refusals moving the probe back as for any follower, and its
+first acknowledgement ends the report. The leader does not count the
+answer as hearing from the member, nor the member, once reported, toward
+staying in office, however recently it answered before (OpenMaker's
+decision): a leader stays in office on the word of members that could
+elect another, so that one that cannot reach such a majority gives way
+to one that can, and a fenced member votes for no one and grants no
+pre-vote, so its answer says nothing either way. Counted, it would keep in
+office a leader that cannot commit and block the election that would let
+another commit: of five, two fenced, a leader that heard only one member
+that may vote and the two fenced ones would stay, unable to commit, while
+the member it could not hear stood in vain, the other refusing its
+pre-vote for still hearing the leader (the review by experiment's cut
+link). Not counted, that leader steps down after an election timeout and
+the member that still heard it is elected with the other two's votes.
+What it costs: a leader whose majority is fenced steps down, and no
+leader can be elected after it, so the cluster waits for an
+administrator, which is what section 7.5 says of a majority fenced; a
+leader kept in office could have let the fenced members recover from it
+once leaving repair is built. With one member of three fenced the other
+two commit; with a majority fenced no leader is in office (fenced
+members neither vote nor stand).
+
+**A restart that loses a flushed, acknowledged entry.** The leader keeps
+counting a follower's acknowledgements across its restart until it hears
+the new start count (above), so it can count a copy the restart lost. A
+restart loses a flushed entry in one of two ways. Either the copy of
+`state` that holds the marker advance over it is lost with it, damaged
+or unreadable at the start, beside a log whose tail is cut, damaged or
+ends at the older marker: the start passes over the copy and finds no
+whole batch after the marker, a sign, and the member is fenced from that
+open, before it answers anyone, and at every start after. Or the device
+reported both flushes done and holds neither the batch nor the advance,
+both copies of `state` whole and agreeing with the shortened log: no
+sign, the loss section 6.12 says cannot be found ("What is not found").
+In the first case the count stands for what Raft counts, an
+acknowledgement sent while the copy existed, and the fence keeps the
+majority argument whole: a later leader needs the votes of a majority,
+which meets every majority that acknowledged a committed entry in a
+member that votes, and a member that lost its copy does not vote, so the
+member met still holds the entry. The cluster simulator injects the
+first and never the second (section 12).
+
 Not built yet, and what stands in for it:
 
 - Checking an operation against the leader's working state before it is
@@ -4012,14 +4461,14 @@ Not built yet, and what stands in for it:
   outside `om-store`; an entry that cannot be applied would stop every
   member that learns it is committed
   ([#862](https://github.com/OpenMaker-Dev/openmaker/issues/862)).
-- Repair (section 7.5). A member's open that passed over a copy of
-  `state` and found no whole batch after the marker records the possible
-  loss as a single server's does and goes on, which is safe only while
-  flushed writes stay on the disk; the cluster simulator injects no other
-  faults yet. Repair must fence a restart that loses a flushed write: the
-  leader keeps a follower's acknowledgements across an ordinary restart
-  until it hears the new start count. An unreadable end is not handled
-  for a member: its open fails.
+- Leaving repair (section 7.5). A fenced member stays fenced: it asks no
+  leader for its required end, stores nothing from one, is not cut past
+  an unreadable end, and nothing clears its record. A cluster with a
+  majority fenced therefore waits for an administrator even where the
+  members could recover by themselves. A member whose log does not hold
+  every entry through its marker, or that has no usable checkpoint, does
+  not come up in repair: its open fails (Repair, as built, above;
+  [#1227](https://github.com/OpenMaker-Dev/openmaker/issues/1227)).
 - Members (section 7.6). The members are a fixed set given when the
   cluster is made (`consensus::Config::members`); `Core::members` is
   where the latest `members` entry will take their place for elections,
@@ -4040,7 +4489,10 @@ Not built yet, and what stands in for it:
   7.4). The transport must keep at most one unanswered append per
   follower queued, a newer one replacing an older repetition, because the
   core sends a probed follower one more at every heartbeat and does not
-  count them (part 2).
+  count them (part 2). What serves clients must ask `Core::serving`
+  before it reads: `Member::view` is the member's own published state,
+  for inspection and comparison, and gives it of a follower and of a
+  member in repair too, which `Core::serving` answers no.
 
 ### 7.2 Who executes
 
@@ -4230,7 +4682,16 @@ it.
   every later start honors it. A place that cannot be read is still
   there for the next start to find; if a crash comes before the record
   below is durable and the place then reads, that start judges the log
-  as it reads it, and nothing was passed over unseen. The
+  as it reads it, and nothing was passed over unseen. The sign is where
+  the log ends as the start opens it. A start whose copy was passed over
+  first walks the log writing nothing, to decide whether it must record
+  a possible loss; a place that failed to read in that walk and reads in
+  the walk the open then makes is read, and is no sign. Nor can that
+  walk's failure hide what the server acknowledged: when it came after a
+  whole batch after the marker, that batch makes up for the one advance a
+  passed-over copy can lose, and nothing past it was acknowledged; when
+  it came before one, no whole batch was found, and the server is in
+  repair anyway. The
   update of `state` that removes the mark is the one that settles it: it
   moves the marker over a whole batch the log held, or records the server
   in repair with its required end not yet known. A log that ended at a
@@ -4262,8 +4723,22 @@ it.
   above. A server that learns of a higher term while it recovers records
   that term first and begins again with that term's leader: what it had
   checked against the earlier one no longer counts toward leaving.
-- **Fenced.** It casts no vote, acknowledges no entry and serves no
-  client, across restarts.
+- **Fenced.** It casts no vote, grants no pre-vote, does not stand for
+  election, acknowledges no entry and serves no client, across restarts.
+  A pre-vote grant promises the vote the server would cast (section 7.1),
+  and a fenced server casts none: granting it would only let a candidate
+  stand, raising the term, on a vote it cannot have. It takes a higher
+  term from any message and records it before it answers, as every server
+  does, so that it holds back no term and leaves repair against the leader
+  of the term it is in. It stores nothing from a leader until it has
+  recorded its required end. From then on it may store the leader's
+  entries without acknowledging them (OpenMaker's decision), which is
+  safe: an entry it holds counts for nothing, no vote and no
+  acknowledgement, until it leaves, and leaving checks every entry against
+  the leader's log by the hash chain. It answers its leader's appends with
+  an answer of its own that says it is in repair and took nothing
+  (section 7.1, `Fenced`), so that the leader can report it to whatever
+  runs the cluster.
 - **Leaving.** It clears the record only when it holds a usable state
   and, durable, the log of the current term's leader through at least the
   required end, each entry checked by the hash chain against what the
@@ -5100,6 +5575,47 @@ follower whose acknowledgements are held back, the rest elect a leader
 that cuts its entries, and it leads again, with one real follower, before
 the held acknowledgements arrive.
 
+One schedule in three, drawn from a stream of its own so that the others
+are the schedules they would be without it, also draws the faults that
+lead to repair (section 7.5), each on a member's disk as it starts and
+each leaving what a real disk could leave (they reuse the store's own
+test machinery: its damage of the newest copy of `state`, and its disk
+with a place that fails every read): the newest copy of `state` damaged,
+or unreadable, alone; either with the batch after the marker the other
+copy holds damaged, cut short or emptied; and a place right after the
+marker's batch that fails every read, alone or with a damaged copy. One
+start in ten draws one, one in two right after the member acknowledged
+an entry, and then half the time a lost advance with its batch, where a
+lost write matters. A place that fails reads stays for the next start
+half the time where nothing writes over it, in a fenced member's log; one
+in `state` lasts a start, since the open writes a new copy over the slot
+it passed over (kept longer, with the other slot torn by a crash, it left
+no valid copy: seed 1000202 of the review's). Never drawn: a flushed batch lost with both copies whole
+and agreeing (section 6.12, "What is not found"), both copies at once (no
+valid copy: the member would not start), and anything at or before the
+marker or the member's published entry, where the log, or its checkpoint,
+cannot be opened short of it (#1227's case, not built). The other faults
+make a sign too, now and then: a crash that tears a write of `state` that
+covers no new batch leaves a damaged copy beside a log that ends at the
+marker, and the member is fenced though it lost nothing (section 7.5).
+Since nothing clears a repair yet, a schedule can end with a majority
+fenced. Of 240 seeds, 82 draw the faults that lead to repair: 92 copies
+damaged and 64 unreadable at a start, 24 tails after them (8 damaged, 6
+cut short, 10 emptied) and 73 places at a log's end that fail reads (none
+is drawn on a disk whose cache shows other bytes than the device, after
+a stop with a write pending, since the open reads the cache); 152 opens
+found a passed-over copy with no whole batch after the marker and 106 an
+unreadable end (the first counts include signs the crashes made on their
+own, in every kind of schedule), 563 opens came up fenced, 153 members
+were fenced when their cluster settled, and 38 runs ended with a
+majority fenced, skipping the steady phase's election and the minority
+phase, all of them schedules that draw the faults. Of the other 158, 7
+end with a member fenced by the crashes alone, and none skips a phase.
+In 3 runs (seeds 142, 176 and 182, three members each, one fenced and one
+behind) the leader in office could not commit: it stays on the answers
+of the follower that is behind, not the fenced one's. Of the minority
+phases judged, 174 took the leader down and 28 kept it.
+
 What is committed is the simulator's own record, taken from the disks
 and not from any member's core. Each term has one chain: every entry of
 term `t` that any member's disk held while its `state` recorded `t`,
@@ -5159,10 +5675,12 @@ every step it checks:
   member up, delivery keeping up) and one leader leads the newest term,
   every follower comes to hold the leader's durable entry, as it was when
   the watch began (its target), by a deadline fixed then, which later
-  writes do not move. A follower the leader reports behind or blocked is
-  exempt only once the disks confirm it: their logs agree nowhere at or
-  after the leader's base (what it lacks is retired there), or the entry
-  it refused is in the leader's log and larger than its own largest. The
+  writes do not move. A follower the leader reports behind, blocked or
+  fenced is exempt only once the disks confirm it: their logs agree
+  nowhere at or after the leader's base (what it lacks is retired there),
+  the entry it refused is in the leader's log and larger than its own
+  largest, or its `state` records it in repair (it takes nothing from a
+  leader yet). The
   deadline is
   six election timeouts and ten ticks, plus a round trip of the slowest
   healthy network (four ticks) for each entry of the follower's log past
@@ -5174,7 +5692,26 @@ every step it checks:
   election's bound (the election check);
 - that every server starts (check 11);
 - that every error a member's store returns follows a fault its disk
-  injected during that very call.
+  injected during that very call;
+- that a fenced member (section 7.5) sends no vote grant, no pre-vote
+  grant and no acknowledgement, answers an append of its own term only
+  with `Fenced`, and takes no entry, its log ending where its start left
+  it (the fenced answer check), seen as it sends or takes;
+- that the first message a member releases after a start that found a
+  sign, or came up fenced, finds the repair in both copies of `state` on
+  its disk (the record check: recorded before the member answers
+  anyone);
+- that a fenced member asks for no vote or pre-vote, and is never a
+  pre-candidate, candidate or leader, and never serves (the fenced role
+  check);
+- that a member's open that found a sign, a passed-over copy with no
+  whole batch after the marker or an unreadable end, comes up fenced (the
+  sign check);
+- that a member that came up fenced at a start comes up fenced at every
+  later one, across stops, power losses and crashes inside its opens (the
+  fence kept check): nothing clears a repair yet. A member counts as
+  fenced for the first two checks from the start at which it came up so,
+  whatever its core says later.
 
 The progress check needs writes while the network is healthy: in a calm
 phase the client writes only now and then, and the settle phase below
@@ -5205,9 +5742,10 @@ At a timeout of 4 the delay is one
 tick: one round trip takes two ticks, the pre-vote's and the vote's
 together four, so a member that does not restart its timer on standing
 has its votes processed after the tick a timeout drawn at 4 falls due,
-and the seeded runs find it there too: of 240 seeds with that plant, 126
-fail, all by this timing check, 48 of the 142 schedules with a timeout
-of 4, 36 of 52 with 10 and 42 of 46 with 16. The fixed test below holds it on a
+and the seeded runs find it there too: of 240 seeds with that plant, 106
+fail, all by this timing check, 39 of the 142 schedules with a timeout
+of 4, 33 of 52 with 10 and 34 of 46 with 16 (126 before part 2's faults:
+where members are fenced, fewer elections run). The fixed test below holds it on a
 network that delays every message two ticks. Then
 the client writes on every tick for twenty election timeouts (after five
 more for the member with a smaller largest entry, which then starts
@@ -5217,16 +5755,47 @@ answer arrives before the next entry's append has gone out: the history
 in which round 2's rule left a follower behind. The phase must also have
 a leader: a leader of the highest term any member has must be in office
 within an election's bound of the phase's start and of any leader's fall
-(the election check). The bound is eight attempts, each a timeout running
-out (at most twice the election timeout less a tick) and two round trips,
-the pre-vote's and the vote's, each of at most twice the larger of the
-opening election's delay and the phase's later largest delay, two ticks:
-120, 280 and 472 ticks for timeouts of 4, 10 and 16. Randomized
-timeouts make split votes rare but not impossible, which the attempts allow for; the longest time without a
-leader the runs measure, in attempts, is given with them. At the phase's close the writes go on until every member has
+(the election check). The bound is measured, and depends on how many
+members may vote, those free of a repair, since fewer voters leave fewer
+to break a tie: with two voters of three, or three of five, any second
+member that stands within a delay of the first splits the vote. Bare
+cores (`election_ticks_by_voters`), a leader in office that its
+followers have heard for a while, then restarted as the phase restarts a
+leader, its messages in flight still delivered, every message taking the
+phase's longest delay at the timing (the opening election's, 4 and 7
+ticks at timeouts of 10 and 16; at 4, whose opening delay is one tick,
+the later network's one or two), and the cores carrying their timers and
+messages from one attempt to the next: over 200,000 elections of each
+case, the ticks from the restart to a leader in office (a leader of the
+highest term any member has, the election check's own condition, by one
+shared predicate), largest seen,
+exceeded by 1 in 10,000 and by 1 in 100,000 elections, at timeouts of 4,
+10 and 16, are 79/62/71, 329/215/284 and 600/391/497 with three voters of
+three; 231/141/169, 651/465/569 and 1189/827/1019 with two of three;
+92/66/88, 292/202/252 and 595/354/470 with five of five; 140/105/124,
+382/319/376 and 776/569/699 with four of five; 315/221/273,
+1063/760/878 and 2308/1361/1682 with three of five. Each case's deadline
+is half again the largest seen, rounded up to ten ticks: 120, 500 and 900
+ticks with three of three; 350, 980 and 1790 with two of three; 140, 440
+and 900 with five of five; 210, 580 and 1170 with four of five; 480, 1600
+and 3470 with three of five: an empirical choice, which says nothing of
+how rare a longer election is. The bound it replaces (eight
+attempts of a timeout and two round trips each, more for fewer voters, by
+the share of failed attempts raised to the number of attempts) was a rule
+of thumb: a failed pre-vote uses time without raising a term, and a split
+vote leaves the next attempt the timers and messages of the one before.
+With all members voting it was passed by 3 and 4 of the 200,000 elections
+of three at timeouts of 10 and 16 (a seed of the review by experiment,
+1001340, failed it with two voters of three). A tie-break between
+concurrent pre-candidates would remove most of the splits
+([#1238](https://github.com/OpenMaker-Dev/openmaker/issues/1238)). The longest time without a leader the runs measure,
+in attempts, is given with them. At the phase's close the writes go on until every member has
 its verdict under a leader in office: a target reached, or the disks
-confirming it behind or blocked (a target dropped because the leader
-changed is armed again under the next one). The election and progress
+confirming it behind, blocked or fenced (a target dropped because the
+leader changed is armed again under the next one). A steady phase that
+opens with a majority of members fenced, as their disks say, has no
+leader to elect (fenced members neither vote nor stand) and nothing to
+judge but what every step checks. The election and progress
 deadlines bound the close, so every steady phase ends with a verdict on
 every member or the run fails; none is excused. The deadline is the
 simulator's, not a measured latency. It first counted only the entries a
@@ -5236,8 +5805,20 @@ step back one entry, slower than that bound but not stuck.
 
 At the end the faults stop: one leader must serve, and every member must
 hold and publish everything committed or be one the leader reports as
-behind. Then a minority goes down for good, the leader first, and the
-rest must elect a leader that serves and commit a new entry. A run where
+behind or fenced (a fenced one also recorded in repair on its disk); with
+a majority fenced no leader is asked for, and the run passes on the
+checks every step made, the fenced counted. Where the leader in office
+and the members neither fenced nor behind are fewer than a majority, the
+leader cannot commit its last entries, its `empty` perhaps among them, so
+that it may not serve: each of those members must hold its log and what
+it committed, and no more is asked. Then a minority goes down for
+good: the fenced members first, as part of the minority the cluster can
+lose, then the leader if the number allows, then the lowest-numbered
+others; the rest must elect a leader that serves, or keep the one in
+office, and commit a new entry. With as many fenced as may go down (one
+of three, two of five) the leader stays up, and the run checks that the
+cluster goes on committing without the fenced, but not an election after
+the leader's loss; the runs of each kind are counted. A run where
 they cannot is passed only where the disks show a barrier: some survivor's
 log agrees nowhere at or after the base of the log that would have to
 send it what it lacks, so what it lacks is retired there (state transfer
@@ -5245,10 +5826,13 @@ is not built). That log is the leader's in office, which a behind follower
 keeps in office by answering its empty heartbeats; with none in office,
 it is each survivor's that could be elected (the most up to date: every
 survivor's vote is needed). The leader's own report does not decide it.
+Only where more members are fenced than may go down, as their disks
+record, is the phase skipped, counted: whoever goes down, what is left
+cannot elect.
 
-Nineteen planted defects (`consensus::Plant`) each name the checks they
-must break, and a seed of the default run must find each one by one of
-them. A leader counting a success of an earlier term is thin: it needs
+Twenty-seven planted defects (`consensus::Plant`) each name the checks
+they must break, and a seed of the default run must find each one by one
+of them. A leader counting a success of an earlier term is thin: it needs
 the returning-leader history and then an acknowledgement past the new
 `empty`, and only 5 seeds of 240 find it (the first 15). Under round 4's
 schedules no seed of the default run found it, and a search pinned to its
@@ -5282,21 +5866,50 @@ hand and fails with the plant in. The plants:
 - a member that stands without restarting its election timer (the
   election check);
 - a leader that keeps a follower blocked when it starts again with a
-  larger limit (the progress check, in the steady phase).
+  larger limit (the progress check, in the steady phase);
+- a fenced member that grants a vote, that grants a pre-vote, and that
+  takes its leader's entries and refuses or acknowledges them as any
+  follower does (the fenced answer check, as it takes them or answers);
+- a fenced member that stands when its timer runs out (the fenced role
+  check);
+- a passed-over copy with no whole batch after the marker whose mark is
+  removed with no record and no fence (the sign check);
+- a repair recorded only after the start's first answer has gone out
+  (the record check, at that answer: 76 seeds of 240; in 5 more the
+  member starts again before answering anyone, the late record never
+  comes, and only the fence kept check sees it, which counts as not found
+  by the plant's own check);
+- a record cleared by a start that finds no sign (the fence kept check);
+- an unreadable end that fences its own start and is never recorded (the
+  record check at the member's first answer, or, when it starts again
+  before answering anyone and the place then reads, the fence kept
+  check).
 
-Two are measured but cannot be found, and a core-level test holds each:
-a leader counting a success past what it sent (only a member that lies
+Five are measured but not required, and a fixed test holds each: a
+leader counting a success past what it sent (only a member that lies
 claims more than it was sent), and a leader taking a size refusal of an
 entry the follower acknowledged (a follower that follows the protocol
 refuses before it takes anything, and a new start makes the leader forget
-what it acknowledged, so it never sends one). The checks that a leader keeps
+what it acknowledged, so it never sends one), each held at the level of
+the core; a fenced member that serves, which no seed can reach, since a
+fenced core never leads, and which a core-level test holds; the fence
+taken away whole (the member's open records the possible loss as a single
+server does and goes on, as before part 2), run with the fence's own
+checks off so that the checks of consensus must find what it costs, which
+needs a double fault followed by the right election and is found by 4
+seeds of 240, the first 58, by the completeness check (its guard is the
+fixed schedule below); and a leader that counts a fenced
+member's answer as hearing from it, which costs nothing on a network
+split in two sides, the only kind the simulator draws, and which the
+fixed test of one cut link holds. The checks that a leader keeps
 its entries, that logs match, that states are equal, that held views
 keep reading and that every server starts have no planted defect. Nor
 are four rules checked whose breach only disturbs on these disks: a
 pre-vote that raises the asker's term, a pre-vote granted while hearing
 from a leader, a leader that keeps leading without a majority, and the
-start count ignored, which becomes unsafe where flushed copies can be
-lost, with repair. Fixed schedules check, at the level of the core or on
+start count ignored, which only lengthens the time a leader counts a copy
+a restart lost: safety rests on the fence (section 7.1, "A restart that
+loses a flushed, acknowledged entry"). Fixed schedules check, at the level of the core or on
 the members themselves, a reply that answers no request or claims more
 than was sent, every check of a message's shape (one message breaking
 each relation of section 7.1's list alone, which changes nothing, the
@@ -5331,8 +5944,36 @@ where the first wins and the other's timer runs out with a grant on its
 way (caught with the timer not restarted on standing; without that
 plant every check holds), and the checker's own hand-built
 cases for the commit record, an acknowledgement at the base and an unconfirmed report of
-behind. Checks 1, 2, 5 to 9, 12 and 13,
-and check 10's repair, are not run on a cluster yet.
+behind; and part 2's: a member that acknowledged entry 3, which its
+leader committed with it, loses its newest copy of `state` and entry 3's
+batch at a restart while the leader is down; without the fence it is
+elected with the third member's vote, neither holding entry 3 (the
+completeness check), and with it no leader is elected until the old
+leader returns, which then leads and commits with the third member (one
+fenced member of three costs nothing); then the third member's start
+finds an unreadable end too, and with two of three fenced nothing more
+is committed, no leader is elected once the leader starts again, and
+nothing committed is lost. The repair outlasts a crash at every step of
+the open that records it, each settled three ways: after a passed-over
+copy with no whole batch the copy the next open reads holds the mark or
+the record and that open is fenced; after an unreadable end the next open
+is fenced while the place cannot be read, and once it reads, exactly
+when the crashed open had made its record durable, judging the log as it
+reads it otherwise. A fenced core refuses a vote and a pre-vote, records
+a higher term, answers an append with `Fenced` taking nothing, does not
+stand and does not serve; a leader takes `Fenced` only for an append it
+sent, reports the member and sends it only empty heartbeats, across its
+restarts, until it acknowledges an entry; a member reported in repair
+counts not toward staying in office, however recently it answered (the
+leader steps down at its next tick; with round 0's rule planted it
+stays). Of five bare cores, two fenced, a leader cut off from one
+unfenced follower, on a link cut both ways, steps down, and the follower
+that still heard it is elected and commits (the review by experiment's
+cut link; with the fenced members' answers counted as hearing, the old
+leader stays and nothing more is committed). And a measurement, not a
+test that fails: elections of bare cores by the members free of a repair,
+the ticks they take to elect, from which the bound above is set. Checks 1, 2, 5 to 9, 12 and 13 are not run on a cluster
+yet, and of check 10 only the fence is: leaving repair is not built.
 
 **Both engines behind one server.** Every server test runs against both
 engines, and generated request sequences are sent to both through the real
@@ -5394,7 +6035,7 @@ for the file engine.
   with the old records and the deferred list, as the protocol leaves the
   file then. SQL refuses such a table (section 10). An export taken then
   holds the deferred list; OpenMaker finishes that work when it hosts the
-  file (`Store::recover`), and what FileMaker does on opening such a file
+  file (`engine::field_work::recover`), and what FileMaker does on opening such a file
   is unmeasured.
 - **Identity of catalog members.** Deploys match objects by kind and id
   against a base (section 9). Whether a member carries an id of its own

@@ -62,12 +62,17 @@ pub fn typed_text_self_default(field: &FieldDef) -> Option<&str> {
         || field.global
         || field.value_type != ValueType::Text
         || field.repetitions != 1
-        || !matches!(field.options, 0x0000_0088 | 0xa000_0088)
+        || !matches!(field.options, 0x0000_0088 | 0x8000_0088 | 0xa000_0088)
         || field.validation_options != 0
     {
         return None;
     }
-    let (default, fallback) = text_self_branches(&field.auto_enter.as_ref()?.polish)?;
+    identity_default(&field.auto_enter.as_ref()?.polish)
+}
+
+/// A literal default whose other branch returns Self without changing it.
+pub(super) fn identity_default(expr: &Expr) -> Option<&str> {
+    let (default, fallback) = text_self_branches(expr)?;
     self_value(fallback).then_some(default)
 }
 

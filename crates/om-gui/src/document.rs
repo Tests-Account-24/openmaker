@@ -31,10 +31,11 @@ pub(crate) mod data_format;
 mod drop_down;
 mod layout_cache;
 mod line;
-mod options;
+pub(crate) mod options;
 mod popup;
 pub(crate) mod portals;
 mod rich_text;
+pub(crate) use rich_text::substitute;
 mod scaled_text;
 pub(crate) mod scroll;
 mod slide;
@@ -70,6 +71,9 @@ pub(crate) enum FieldEdit {
 struct EditorSelection {
     field: String,
     editor: egui::Id,
+    // Worker replies arrive in the main viewport. Only this document's
+    // own pass can tell whether its editor still has keyboard focus.
+    focused: bool,
     range: (usize, usize),
 }
 
@@ -120,6 +124,8 @@ pub(crate) struct DocumentState {
     /// painted, as `first_candidates` (place, paint order, target): the
     /// stops Tab and Shift-Tab move through (#848).
     tab_stops: Vec<TabStop>,
+    /// Tab can start an enter trigger in a portal this frame.
+    portal_tab_trigger: bool,
     /// `tab_stops` as the last frame painted them.
     painted_stops: Vec<TabStop>,
     /// A Tab or Shift-Tab taken in the last frame (`resolve_tab`): its
@@ -197,6 +203,16 @@ pub(crate) struct DocumentState {
     /// Delete Record deletes its record. A field's focus, a click on the
     /// layout or another record or layout ends it.
     pub selected_row: Option<SelectedRow>,
+    /// The row background took a click in this frame, even if the row
+    /// was already selected.
+    pub row_clicked: bool,
+    /// The refreshed portal no longer contains the selected record.
+    pub selected_record_gone: bool,
+    /// This frame's highlight for a click that entered no editor. Unlike
+    /// selected_row, it has no bearing on Delete Record.
+    clicked_row: Option<(u64, i64, u64, RelatedRow)>,
+    /// Position of the saved record behind that highlight on a fresh read.
+    clicked_row_number: Option<usize>,
     /// The related records the current record deletes with its next commit
     /// (Delete Record on a portal row, Delete Portal Row), by base table and
     /// record: portals leave them out.
@@ -206,6 +222,11 @@ pub(crate) struct DocumentState {
     /// A field of a portal row a script put the focus in: its editor takes
     /// the keyboard when the row paints.
     pub portal_focus: Option<PortalFocus>,
+    /// The requested option set was drawn with the portal's old rows.
+    waiting_portal_set: bool,
+    /// The worker left a portal field, possibly keeping the row selected.
+    /// Until the next frame only the exit trigger needs the old editor.
+    pub portal_field_exit_pending: bool,
     /// The related field editor whose text a script's Go to Field [Select]
     /// selects as it gets the focus.
     related_select: Option<egui::Id>,
@@ -229,10 +250,11 @@ pub(crate) struct DocumentState {
     /// occurrence, `(id, table, cells)`. Calculations see them, and begun
     /// records show as rows.
     pub related_drafts: RelatedDrafts,
-    /// The current record's later repetitions a script set and no commit
-    /// has kept: its base table, id and those cells (`related_drafts` shows
-    /// them too, under the user's typing). Their editors open with them.
-    pub scripted: Option<(u64, u64, crate::scripting::Cells)>,
+    /// Editor baselines underneath typing in later repetitions of the
+    /// current record and in Text and Number fields assigned on saved lines.
+    pub scripted: RelatedDrafts,
+    /// Display text by portal occurrence, saved or begun record and field.
+    pub line_display: BTreeMap<(u64, u64, u64), String>,
     pub begun_rows: BegunRows,
     /// The field of the current record that has the focus, as of the last
     /// frame, and what this frame saw (object triggers).
@@ -243,6 +265,8 @@ pub(crate) struct DocumentState {
     /// When `active` is a related field object's: which, and its row.
     pub active_related: Option<RelatedFocus>,
     seen_related: Option<RelatedFocus>,
+    /// The portal editor last drawn with focus and its two cursor positions.
+    portal_selection: Option<(RelatedFocus, (usize, usize))>,
     /// The related field object the focus last left (`end_frame`).
     pub left_related: Option<RelatedFocus>,
     /// The related field (and its name) a trigger of the user's edit
@@ -448,6 +472,16 @@ pub(crate) struct RelatedFocus {
     pub repetition: u32,
 }
 
+impl RelatedFocus {
+    /// A re-read can move the same record to another display row.
+    pub(crate) fn same_editor(&self, other: &Self) -> bool {
+        self.object == other.object
+            && self.field == other.field
+            && self.portal == other.portal
+            && self.repetition == other.repetition
+    }
+}
+
 /// A button bar's active segment as Browse shows it (layout-model.md 5.5):
 /// in the theme's active state, and selected for accessibility.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -611,6 +645,15 @@ pub(crate) struct PortalFocus {
     pub row: u64,
     pub field: u64,
     pub select: bool,
+}
+
+impl PortalFocus {
+    pub(crate) fn targets(self, editor: RelatedFocus) -> bool {
+        self.layout == editor.field.layout
+            && self.parent == editor.field.parent
+            && self.field == editor.object
+            && Some(self.row) == editor.row
+    }
 }
 
 /// A portal row the user selected: of portal `portal` (of `occurrence`,
@@ -1068,7 +1111,7 @@ impl DocumentState {
                     // chosen, and the record had something to commit: not
                     // held for later, when the focus may have moved.
                 } else {
-                    retained.push(action);
+                    retained.push(action.held());
                 }
             }
             *actions = cancellation;
@@ -1162,10 +1205,7 @@ impl DocumentState {
         target: (u64, i64, u64),
         widget: egui::Id,
     ) {
-        let enters = object
-            .field_obj
-            .as_ref()
-            .is_some_and(|field| field.field_entry(false) == om_layout::FieldEntry::Edit);
+        let enters = allows_browse_entry(object);
         if enters {
             self.note_tab_stop(object.tab_order, target, widget, true);
         }
@@ -1174,6 +1214,78 @@ impl DocumentState {
             self.first_candidates
                 .push((object.tab_order, order, target));
         }
+    }
+
+    /// Translate the window's row identity back to the painter's record
+    /// or creation-row id. A vanished draft never highlights its successor.
+    pub fn show_clicked_row(
+        &mut self,
+        portal: Option<(u32, i64, crate::scripting::PortalRow)>,
+        open: &crate::scripting::Uncommitted,
+    ) {
+        use crate::scripting::PortalIdentity;
+        self.clicked_row_number = None;
+        self.clicked_row = portal.and_then(|(layout, parent, row)| {
+            if !row.protected_click() {
+                return None;
+            }
+            let occurrence = row.occurrence;
+            let related = match row.identity? {
+                PortalIdentity::Record(id) => RelatedRow::Record(id),
+                PortalIdentity::New(key) => RelatedRow::New {
+                    occurrence,
+                    id: open
+                        .related
+                        .iter()
+                        .find(|draft| draft.key == key && !draft.deleted)?
+                        .begun?,
+                },
+                PortalIdentity::Creation => RelatedRow::New {
+                    occurrence,
+                    id: self.next_new,
+                },
+            };
+            Some((u64::from(layout), parent, row.object, related))
+        });
+    }
+
+    /// A relative Go to Portal Row uses the number even for a click
+    /// bound to a record. Only renumber the click we actually painted.
+    pub fn renumber_clicked_row(
+        &self,
+        portal: &mut Option<(u32, i64, crate::scripting::PortalRow)>,
+    ) {
+        let (Some(number), Some((layout, parent, row))) = (self.clicked_row_number, portal) else {
+            return;
+        };
+        let Some(crate::scripting::PortalIdentity::Record(id)) = row.identity else {
+            return;
+        };
+        let clicked = (
+            u64::from(*layout),
+            *parent,
+            row.object,
+            RelatedRow::Record(id),
+        );
+        if row.protected_click() && self.clicked_row == Some(clicked) {
+            row.row = number as u64;
+        }
+    }
+
+    /// The portal paints its background before its fields. Look up the
+    /// focused widget among the last frame's fields (including option sets)
+    /// and follow the record if a re-read moved it to another row.
+    fn focused_portal_row(
+        &self,
+        ui: &Ui,
+        layout: u64,
+        parent: i64,
+        portal: u64,
+    ) -> Option<RelatedRow> {
+        let id = ui.memory(|memory| memory.focused())?;
+        let stop = self.painted_stops.iter().find(|stop| stop.widget == id)?;
+        let (field, _) = stop.key?;
+        ((field.layout, field.parent, stop.row?.0) == (layout, parent, portal)).then_some(field.row)
     }
 
     /// A related field object of the current record, on `parent`, that
@@ -1185,14 +1297,18 @@ impl DocumentState {
         row: Option<u64>,
         widget: egui::Id,
     ) {
-        let enters = object
-            .field_obj
-            .as_ref()
-            .is_some_and(|field| field.field_entry(false) == om_layout::FieldEntry::Edit);
+        let enters = allows_browse_entry(object);
         // Also while the portal's rows are read again, so that the row with
         // the keyboard is one; a Tab enters a row only once it is fresh
         // (`tab_goal`).
         if enters {
+            if row.is_some() && !self.portal_tab_trigger {
+                self.portal_tab_trigger = object.triggers.iter().any(|trigger| {
+                    trigger.event == om_data::runtime::TriggerEvent::ObjectEnter.id()
+                        && trigger.script.is_some()
+                        && trigger.modes & 1 != 0
+                });
+            }
             let order = self.tab_stops.len();
             self.tab_stops.push(TabStop {
                 place: object.tab_order,
@@ -1380,6 +1496,15 @@ impl DocumentState {
         self.tab_held.is_some() || self.tab_goal.is_some()
     }
 
+    /// A portal option set can have the keyboard without entering a text
+    /// editor. Check the actual Tab stop, as resolve_tab does.
+    pub(crate) fn tab_can_start_portal_trigger(&self, ctx: &egui::Context) -> bool {
+        self.portal_tab_trigger
+            && ctx
+                .memory(|m| m.focused())
+                .is_some_and(|id| self.tab_stops.iter().any(|stop| stop.widget == id))
+    }
+
     /// The second frame of [`Self::resolve_tab`]: `from`, the stop that had
     /// the focus when Tab was pressed, gives it to the next stop of those
     /// the last frame painted.
@@ -1504,7 +1629,7 @@ impl DocumentState {
         }
     }
 
-    /// Button `object`'s click in a portal row waits to find its row again
+    /// Object `object`'s click in a portal row waits to find its row again
     /// (its record's row as the window paints it next), on its record made
     /// current when `moved`; a later click replaces it.
     pub fn wait_portal_click(&mut self, object: u64, click: PortalClick, moved: bool) {
@@ -1600,11 +1725,26 @@ impl DocumentState {
         }
     }
 
-    /// A trigger refused the exit from portal row field `focus` (named
+    /// An exit leaves the user in the original portal field `focus` (named
     /// `name`): the editor showing its record takes the focus back, in
     /// whichever row shows it now, as a held field does once its script
     /// ended (#1050). It is let go when no frame paints that portal.
     pub(crate) fn refocus_related(&mut self, name: String, focus: RelatedFocus) {
+        // A redirect to another editor wins, or the exit could run again.
+        if self.focus.is_some() || self.portal_focus.is_some_and(|r| !r.targets(focus)) {
+            return;
+        }
+        // The field never lost the focus. Restoring its editor must
+        // not start another exit and enter in the opposite direction.
+        if self
+            .active_related
+            .is_some_and(|active| active.portal == focus.portal)
+        {
+            self.active = Some(name.clone());
+            self.active_object = Some(focus.object);
+            self.painted_object = Some(focus.object);
+            self.active_related = Some(focus);
+        }
         self.held_related = Some(HeldRelated {
             name,
             focus,
@@ -1622,6 +1762,27 @@ impl DocumentState {
     /// The related field object the user's focus is held in, if any.
     pub(crate) fn held_related_object(&self) -> Option<u64> {
         self.held_related.as_ref().map(|held| held.focus.object)
+    }
+
+    /// The portal editor whose enter or modify trigger is queued or
+    /// running. A refused exit can also restore focus, after the fact.
+    pub(crate) fn portal_trigger_holds_focus(&self) -> bool {
+        self.held_related.as_ref().is_some_and(|held| {
+            !held.released
+                && held.focus.portal.is_some()
+                && self
+                    .active_related
+                    .is_some_and(|f| held.focus.same_editor(&f))
+        })
+    }
+
+    /// Only the current record's editor can take back the keyboard.
+    /// List view can still be drawing a previous record's portal.
+    pub(crate) fn restoring_related_focus(&self, current: Option<(u64, i64)>) -> bool {
+        self.held_related.as_ref().is_some_and(|held| {
+            let field = held.focus.field;
+            held.released && current == Some((field.layout, field.parent))
+        })
     }
 
     /// Restore the exact object's editor after its exit trigger refuses
@@ -1688,26 +1849,62 @@ impl DocumentState {
         }
     }
 
-    /// The waiting click of button `object` in `row` of `portal` on
-    /// `parent` (the current record or not), at the row's number now,
-    /// when nothing holds it.
+    /// Keep the identity of the row that received the click. The next
+    /// id has no draft until a user types in the blank creation row.
+    fn protected_click(
+        &mut self,
+        (layout, object): (&Layout, u64),
+        field: RelatedField,
+        occurrence: u64,
+        number: Option<u64>,
+        current: bool,
+        clicked: bool,
+    ) -> Option<PortalClick> {
+        use crate::app::UnsavedRow;
+        if !clicked && self.portal_click.is_none() {
+            return None;
+        }
+        let row = number?;
+        let (record, unsaved) = match field.row {
+            RelatedRow::Record(record) => (record, None),
+            RelatedRow::New { id, .. } if id == self.next_new => {
+                (NO_RECORD, Some(UnsavedRow::Creation))
+            }
+            RelatedRow::New { id, .. } => {
+                (crate::calc::begun_record(id), Some(UnsavedRow::Begun(id)))
+            }
+        };
+        let shown = PortalClick {
+            layout: layout.id,
+            portal: portals::enclosing(layout, object)?,
+            occurrence,
+            parent: u64::try_from(field.parent).ok()?,
+            record,
+            row,
+            unsaved,
+            current: !self.painting_stale && !self.pending && !self.clicks_held,
+        };
+        self.take_portal_click(object, shown, current)
+            .or_else(|| clicked.then_some(shown))
+    }
+
+    /// Match a delayed click by the record painted now, even when the
+    /// row number changed during a save or a fresh read.
     fn take_portal_click(
         &mut self,
-        layout: u64,
-        portal: u64,
-        (parent, current): (u64, bool),
         object: u64,
-        row: PortalRow,
+        shown: PortalClick,
+        current: bool,
     ) -> Option<PortalClick> {
         let wait = self.portal_click.as_mut()?;
         let click = wait.click;
         if wait.object != object
-            || click.layout != layout
-            || click.portal != portal
-            || click.parent != parent
-            || click.occurrence != row.occurrence
-            || click.record != row.record
-            || click.unsaved != self.painting_unsaved
+            || click.layout != shown.layout
+            || click.portal != shown.portal
+            || click.parent != shown.parent
+            || click.occurrence != shown.occurrence
+            || click.record != shown.record
+            || click.unsaved != shown.unsaved
         {
             return None;
         }
@@ -1722,7 +1919,7 @@ impl DocumentState {
             return None;
         }
         Some(PortalClick {
-            row: row.number as u64,
+            row: shown.row,
             current: true,
             ..click
         })
@@ -1750,8 +1947,20 @@ impl DocumentState {
         self.portal_click.is_some() || self.field_click.is_some()
     }
 
+    fn clear_seen_focus(&mut self) {
+        self.seen_active = None;
+        self.seen_object = None;
+        self.seen_related = None;
+        self.waiting_portal_set = false;
+        if let Some(editor) = &mut self.editor_selection {
+            editor.focused = false;
+        }
+    }
+
     /// A frame starts: focus and edits are seen again.
     pub fn begin_frame(&mut self) {
+        self.row_clicked = false;
+        self.selected_record_gone = false;
         self.edit_preparations
             .retain(|key, _| self.buffers.contains_key(key));
 
@@ -1765,10 +1974,9 @@ impl DocumentState {
         if let Some(wait) = &mut self.option_wait {
             wait.seen = false;
         }
-        self.seen_active = None;
-        self.seen_object = None;
-        self.seen_related = None;
+        self.clear_seen_focus();
         self.painted_stops = std::mem::take(&mut self.tab_stops);
+        self.portal_tab_trigger = false;
         // Keys that waited for a Tab's field far longer than Browse would
         // let them (it is not drawn) are dropped rather than typed later.
         if self.tab_goal.is_some() || !self.tab_goal_keys.is_empty() {
@@ -1815,6 +2023,10 @@ impl DocumentState {
             self.seen_active = Some(held.field.clone());
             self.seen_object = held.object;
         }
+        // A trigger can hold a row active without drawing its editor.
+        if self.seen_related.is_none() {
+            self.portal_selection = None;
+        }
         // A held field whose record its portal, read again, no longer
         // shows is left (its exit triggers run).
         if let Some(held) = &mut self.held_related {
@@ -1842,7 +2054,14 @@ impl DocumentState {
         if self.seen_active.is_some() {
             // A field's editor has the focus.
             self.container = None;
-            self.portal_focus = None;
+            // While the portal refreshes, seeing the same editor again
+            // does not cancel the step. A move to another editor does.
+            if !self.waiting_portal_set
+                || self.seen_object != self.painted_object
+                || self.seen_related != self.active_related
+            {
+                self.portal_focus = None;
+            }
             self.selected_row = None;
         } else if let Some(selection) = self.container.as_ref().filter(|s| s.row.is_none()) {
             // A related container in a portal row is no active field of
@@ -1853,6 +2072,7 @@ impl DocumentState {
         let changed = std::mem::take(&mut self.changed);
         let painted = std::mem::replace(&mut self.painted_object, self.seen_object);
         self.active_object = self.seen_object;
+        self.portal_field_exit_pending = false;
         let was_related = std::mem::replace(&mut self.active_related, self.seen_related);
         // The focus went from one object of a field to another of it, or
         // from one related record's row to another's in one portal.
@@ -1954,14 +2174,15 @@ impl DocumentState {
         }
     }
 
-    /// What a script left uncommitted in `field`, a later repetition of
-    /// the current record (`scripted`): "" for one it cleared.
+    /// What a script left in this editor, including "" for a clear.
     fn scripted_value(&self, field: &RelatedField) -> Option<String> {
-        let (table, record, cells) = self.scripted.as_ref()?;
-        if field.table != *table || field.row != RelatedRow::Record(*record) {
+        let RelatedRow::Record(record) = field.row else {
             return None;
-        }
-        cells
+        };
+        self.scripted
+            .iter()
+            .find(|(t, r, _)| (*t, *r) == (field.table, record))?
+            .2
             .get(&field.field)
             .map(|value| value.clone().unwrap_or_default())
     }
@@ -2054,6 +2275,7 @@ impl DocumentState {
                 EditorSelection {
                     field: field.to_owned(),
                     editor: response.id,
+                    focused: true,
                     range: range.map_or((0, 0), |range| {
                         (range.primary.index.0, range.secondary.index.0)
                     }),
@@ -2071,15 +2293,26 @@ impl DocumentState {
         }
     }
 
-    /// The active field `field`'s selection, 1-based start and length, as
-    /// a script reads it (`Get ( ActiveSelectionStart )`; the Insert steps
-    /// insert there).
-    pub(crate) fn selection(&self, field: &str) -> Option<(u64, u64)> {
-        let selection = self.editor_selection.as_ref()?;
-        if selection.field != field {
-            return None;
-        }
-        let (a, b) = selection.range;
+    /// The active editor's selection as a script reads it (1-based
+    /// start and length). An exit trigger can borrow the previous row's
+    /// focus while the user is in the next editor of the same field.
+    pub(crate) fn selection(&self, layout: Option<u32>, record: Option<i64>) -> Option<(u64, u64)> {
+        let (a, b) = if let Some(active) = self.active_related {
+            let (editor, range) = self.portal_selection?;
+            if editor != active
+                || editor.field.layout != u64::from(layout?)
+                || editor.field.parent != record?
+            {
+                return None;
+            }
+            range
+        } else {
+            let selection = self.editor_selection.as_ref()?;
+            if self.active.as_ref() != Some(&selection.field) {
+                return None;
+            }
+            selection.range
+        };
         Some((a.min(b) as u64 + 1, a.abs_diff(b) as u64))
     }
 
@@ -2211,7 +2444,9 @@ impl DocumentState {
         let Some(editor) = self
             .editor_selection
             .as_mut()
-            .filter(|selection| selection.field == field)
+            // An editor on a hidden tab can still have a cached range.
+            // TextEdit collapses it if drawn before it gets focus back.
+            .filter(|selection| selection.field == field && selection.focused)
         else {
             // Its editor takes it as it gets the focus.
             self.pending_selection = Some((layout, record, field.to_owned(), selection));
@@ -2520,9 +2755,7 @@ impl DocumentState {
             .collect()
     }
 
-    /// A user's edit of related field `field`: `value` over the stored
-    /// `original`, the record shown at `version`.
-    #[cfg(test)]
+    /// An edit of a related field, including one left entered by a script.
     pub fn put_related_edit(
         &mut self,
         field: RelatedField,
@@ -4254,11 +4487,7 @@ fn paint_portal_web_viewers(
                 .filter_map(|id| state.layout_cache.object(layout, *id))
                 .filter(|o| matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel))
                 .collect();
-            let active = state
-                .panels
-                .get(&(layout.id, object.id))
-                .copied()
-                .unwrap_or_else(|| default_panel(object, &panels));
+            let active = selected_panel(state, layout, object, &panels);
             let panel_ids: Vec<u64> = panels.iter().map(|p| p.id).collect();
             children.retain(|id| !panel_ids.contains(id) || *id == active);
         }
@@ -4310,12 +4539,48 @@ fn paint_template_box(
     }
 }
 
+/// The layout formats the text outside the editor. The editor and the
+/// draft keep the value in the file's locale (data-format.md).
+fn field_display<'a>(
+    value: &'a str,
+    object: &LayoutObject,
+    calc: Option<&Evaluator<'_>>,
+) -> Cow<'a, str> {
+    let Some((calc, spec)) = calc.zip(object.field_spec()) else {
+        return Cow::Borrowed(value);
+    };
+    let Some(kind) = calc.field_type(spec) else {
+        return Cow::Borrowed(value);
+    };
+    data_format::display(value, kind, object.data_format.as_ref(), &calc.context())
+}
+
+fn allows_browse_entry(object: &LayoutObject) -> bool {
+    object
+        .field_obj
+        .as_ref()
+        .is_some_and(|field| field.field_entry(false) == om_layout::FieldEntry::Edit)
+}
+
+/// A click in a placeholder or a formatted value has no corresponding
+/// offset in the editor. Put the caret at the end of the actual value.
+fn field_click_cursor(
+    value: &str,
+    shown: &str,
+    cursor: Option<egui::text::CCursor>,
+) -> egui::text::CCursor {
+    if shown == value {
+        cursor.unwrap_or_default()
+    } else {
+        egui::text::CCursor::new(value.chars().count())
+    }
+}
+
 /// Object `id` of a portal row of a record the user began in the creation
 /// row (`row`) through record `parent`, or of the creation row itself: a
 /// field of the portal's occurrence the user may edit has an editor,
-/// which a click enters, or its value-list control, as in a saved row;
-/// everything else shows as the creation row does, outlines without
-/// values.
+/// which a click enters, or its value-list control, as in a saved row.
+/// Other objects see the pending record or the empty creation row.
 #[allow(clippy::too_many_arguments)]
 fn paint_new_row(
     ui: &mut Ui,
@@ -4490,7 +4755,14 @@ fn paint_new_row(
     // starts from it.
     let mut target = target;
     if let (true, Some(spec), Some(parent_id)) = (begun, object.field_spec(), parent_id) {
-        if let Some(stored) =
+        // A default is the editor's starting text, not a user edit.
+        // Never put it in the draft just because the row was painted.
+        if let Some(text) = state
+            .line_display
+            .get(&(occurrence, portal_row.record, target.cell))
+        {
+            target.stored.clone_from(text);
+        } else if let Some(stored) =
             calc.field_value_in_portal(object.id, spec, parent_id, Some(portal_row))
         {
             target.stored = calc.display(&stored);
@@ -4552,13 +4824,20 @@ fn paint_new_row(
         calendar: is_calendar.then(|| calc.context()),
         with_arrow: drop_down::has_arrow(object),
     });
+    let formatted = field_display(&value, object, Some(calc));
     let Some(preview) = related_field(
         ui,
         state,
         (layout, object, rect),
-        (field, Some(number as u64), record_index == session.current),
+        (
+            field,
+            Some(number as u64),
+            record_index == session.current,
+            record_index,
+        ),
+        actions,
         &target,
-        (&value, placeholder.as_deref()),
+        (&formatted, placeholder.as_deref()),
         list.as_ref(),
     ) else {
         return;
@@ -4566,7 +4845,7 @@ fn paint_new_row(
     // An empty field shows its placeholder, in its placeholder style
     // (state 18), as in a saved row, beside its arrow or calendar icon.
     let placeholder = placeholder.as_deref().filter(|_| value.is_empty());
-    let shown = placeholder.unwrap_or(&value);
+    let shown = placeholder.unwrap_or(&formatted);
     let state_id = if placeholder.is_some() { 18 } else { 1 };
     let text_style = field_text_box(
         object,
@@ -4579,12 +4858,9 @@ fn paint_new_row(
         paint_field_icon(ui, object, rect, text_style.color.map(color));
     }
     let cursor = paint_rich_text(ui, text_rect, shown, &text_style, None, Some(&preview));
-    if preview.clicked() && preview.interact_pointer_pos().is_some() {
-        state.pending_cursor = Some(if placeholder.is_some() {
-            egui::text::CCursor::default()
-        } else {
-            cursor.unwrap_or_default()
-        });
+    if preview.sense.is_focusable() && preview.clicked() && preview.interact_pointer_pos().is_some()
+    {
+        state.pending_cursor = Some(field_click_cursor(&value, shown, cursor));
     }
 }
 
@@ -4723,6 +4999,7 @@ fn paint_object_repetition(
     let Some(object) = state.layout_cache.object(layout, id) else {
         return;
     };
+    let original = object;
     let mut repeated;
     let object = if repetitions > 1 {
         repeated = object.clone();
@@ -4823,6 +5100,9 @@ fn paint_object_repetition(
     let unseen = !has_hide && !ui.clip_rect().intersects(rect);
     let calculated = match calc.zip(evaluated) {
         _ if finding || masked || unseen => Some(ObjectCalcState::default()),
+        Some((calc, record)) if repetition_index > 0 => {
+            calc.cell_state(original, object, record, portal)
+        }
         Some((calc, record)) => calc.object_state_in_portal(object, record, portal, || {
             object_value(session, document, calc, object, record_index, portal)
         }),
@@ -4899,13 +5179,7 @@ fn paint_object_repetition(
         .layout_cache
         .formatted_style(layout, object, conditions, 1, style_state);
     if !finding && object.kind() == ObjectKind::Text {
-        // Browse draws no Text edge without a line style, even when the
-        // definition retained its width and color (layout-model.md 6.2).
-        for (width, line_style) in style.border_width.iter_mut().zip(style.border_style) {
-            if line_style.is_none() {
-                *width = None;
-            }
-        }
+        omit_unstyled_text_borders(&mut style);
     }
     if object.kind() == ObjectKind::Line {
         line::paint(ui.painter(), rect, object.flags, &style);
@@ -5062,15 +5336,8 @@ fn paint_object_repetition(
             Some(tip) => response.on_hover_text(tip),
             None => response,
         };
-        let resumed = click.zip(portal).and_then(|(click, row)| {
-            let current = record_index == session.current;
-            state.take_portal_click(
-                layout.id,
-                click.portal,
-                (click.parent, current),
-                object.id,
-                row,
-            )
+        let resumed = click.and_then(|click| {
+            state.take_portal_click(object.id, click, record_index == session.current)
         });
         if let Some(click) = resumed {
             actions.push(Action::RunButton {
@@ -5189,13 +5456,19 @@ fn paint_object_repetition(
                 let table = calc
                     .zip(occurrence)
                     .and_then(|(calc, occurrence)| calc.table_of(occurrence));
-                let selected = state
-                    .selected_row
-                    .filter(|row| {
-                        (row.layout, Some(row.parent), row.portal)
-                            == (layout.id, parent_id, object.id)
-                    })
-                    .map(|row| row.record);
+                let selection = state.selected_row.filter(|row| {
+                    (row.layout, Some(row.parent), row.portal) == (layout.id, parent_id, object.id)
+                });
+                let selected = selection.map(|row| row.record);
+                let clicked = state.clicked_row.and_then(|(l, p, portal, row)| {
+                    (selected.is_none()
+                        && (l, Some(p), portal) == (layout.id, parent_id, object.id))
+                        .then_some(row)
+                });
+                let tracked = match clicked {
+                    Some(RelatedRow::Record(record)) => Some(record),
+                    _ => selected,
+                };
                 let deleted: Vec<u64> = state
                     .deleted_related
                     .iter()
@@ -5208,15 +5481,23 @@ fn paint_object_repetition(
                 let read = calc.and_then(|calc| calc.portal_records(object, parent));
                 let pending = calc.is_some() && read.is_none();
                 let records = state.portal_records((layout.id, object.id, parent), read);
-                // A selected row whose record the records as read now leave
-                // out is not selected any more: Delete Record acts on it.
-                let selected = selected.filter(|record| {
-                    let kept = pending || records.as_ref().is_some_and(|r| r.contains(record));
-                    if !kept {
-                        state.selected_row = None;
+                // Field focus uses the same style as a selected row, but
+                // must never give Delete Record a related record to delete.
+                let focused = draft_context.and_then(|((_, occurrence), parent)| {
+                    let row = state
+                        .focused_portal_row(ui, layout.id, parent, object.id)
+                        .or(clicked)?;
+                    match row {
+                        RelatedRow::Record(record) => Some(portals::ActiveRow::Record(record)),
+                        RelatedRow::New { occurrence: of, id } if of == occurrence => new_rows
+                            .binary_search(&id)
+                            .ok()
+                            .or_else(|| (can_create && id == next).then_some(new_rows.len()))
+                            .map(portals::ActiveRow::New),
+                        _ => None,
                     }
-                    kept
                 });
+                let active = focused.or_else(|| selected.map(portals::ActiveRow::Record));
                 let outer_stale = state.painting_stale;
                 let shown = portals::show(
                     ui,
@@ -5225,7 +5506,7 @@ fn paint_object_repetition(
                     object,
                     rect,
                     (parent, new_rows.len()),
-                    (selected, &deleted),
+                    (active, tracked, &deleted),
                     calc,
                     (records, pending),
                     |ui, row| {
@@ -5282,12 +5563,41 @@ fn paint_object_repetition(
                 if shown.pending {
                     state.visibility_undecided();
                 }
+                if matches!(clicked, Some(RelatedRow::Record(_))) {
+                    state.clicked_row_number = shown.tracked_number;
+                }
+                // Keep the number a paused script reads with the record
+                // that Delete Record targets. Painting a field can have
+                // cleared the selection already.
+                if let Some(row) = state
+                    .selected_row
+                    .as_mut()
+                    .filter(|row| !pending && selection.as_ref() == Some(*row))
+                {
+                    if let Some(number) = shown.tracked_number {
+                        row.number = number;
+                    } else {
+                        state.selected_record_gone = true;
+                        state.selected_row = None;
+                    }
+                }
                 // A click in a row outside its fields selects the row, on the
                 // current record.
                 if let (Some((record, number)), Some(parent), Some(occurrence), Some(table)) =
                     (shown.selected, parent_id, occurrence, table)
                 {
                     if record_index == session.current {
+                        // AccessKit can activate a row without taking focus
+                        // from the editor. It may already have painted this
+                        // pass. Keep the previous focus for end_frame to
+                        // run the field's exit triggers.
+                        if !state.clicks_held
+                            && (state.active.is_some() || state.seen_active.is_some())
+                        {
+                            ui.memory_mut(|memory| memory.stop_text_input());
+                            state.clear_seen_focus();
+                        }
+                        state.row_clicked = true;
                         state.selected_row = Some(SelectedRow {
                             layout: layout.id,
                             parent,
@@ -5334,16 +5644,10 @@ fn paint_object_repetition(
                 .filter_map(|id| state.layout_cache.object(layout, *id))
                 .filter(|o| matches!(o.kind(), ObjectKind::TabPanel | ObjectKind::SlidePanel))
                 .collect();
-            let selected = state
-                .panels
-                .entry((layout.id, object.id))
-                .or_insert_with(|| default_panel(object, &panels));
-            if !panels.iter().any(|p| p.id == *selected) {
-                *selected = default_panel(object, &panels);
-            }
-            // Paint only the active panel. Hidden panels contain overlapping
-            // field objects and must never bleed into the selected panel.
-            let active = *selected;
+            // Drawing a default is not a change of selection. Inserting
+            // it in the map would expire session calculations on first paint.
+            let active = selected_panel(state, layout, object, &panels);
+            let mut selected = active;
             let clip = ui.clip_rect();
             let contents = if !finding && object.kind() == ObjectKind::SlideControl {
                 slide::paint_contents(ui, layout, object, rect)
@@ -5379,10 +5683,6 @@ fn paint_object_repetition(
                 ui.set_clip_rect(clip);
             }
             if object.kind() == ObjectKind::TabControl {
-                let selected = state
-                    .panels
-                    .get_mut(&(layout.id, object.id))
-                    .expect("selected panel");
                 let focus_record = session
                     .current_record()
                     .filter(|_| !finding && portal.is_none() && record_index == session.current)
@@ -5395,17 +5695,13 @@ fn paint_object_repetition(
                     object,
                     &panels,
                     (rect, keyboard),
-                    selected,
+                    &mut selected,
                 );
                 if let Some((record, widget)) = focus_record.zip(widget) {
                     let target = (layout.id, record, object.id);
                     state.note_tab_stop(object.tab_order, target, widget, false);
                 }
             } else if !finding && object.shows_slide_dots() {
-                let selected = state
-                    .panels
-                    .get_mut(&(layout.id, object.id))
-                    .expect("selected panel");
                 slide::navigation(
                     ui,
                     layout,
@@ -5413,8 +5709,11 @@ fn paint_object_repetition(
                     &panels,
                     rect,
                     ui.scope_id().with((record_index, portal)),
-                    selected,
+                    &mut selected,
                 );
+            }
+            if selected != active {
+                state.panels.insert((layout.id, object.id), selected);
             }
             return;
         }
@@ -5511,7 +5810,15 @@ fn paint_object_repetition(
                 (style_state, style.border_color[0]),
             );
             if let Some(label) = label {
-                let _ = paint_rich_text(ui, label, &text, &text_style, rich.as_deref(), None);
+                let _ = paint_turned_text(
+                    ui,
+                    label,
+                    &text,
+                    &text_style,
+                    rich.as_deref(),
+                    None,
+                    LabelTurn::read(object).unwrap_or_default(),
+                );
             }
         }
         ObjectKind::Graphic => {
@@ -5546,7 +5853,7 @@ fn paint_object_repetition(
                 actions.push(Action::ClickEmptyField(layout.id));
             }
             let (mut value, mut rich_value, data) =
-                field_content(session, document, calc, object, record_index, portal);
+                field_content(session, document, calc, object, record_index, portal, state);
             // The value the editor begins from: a Refresh Object's, or a
             // global's, the session's value, as calculations read it, not
             // the one the record's page holds.
@@ -5657,14 +5964,7 @@ fn paint_object_repetition(
                 }
             }
             let value = value.as_str();
-            // Data formatting changes the text the field shows, never the
-            // value its editor opens with (data-format.md).
-            let formatted = calc
-                .zip(object.field_spec())
-                .and_then(|(calc, spec)| Some((calc.field_type(spec)?, calc.context())))
-                .map_or(Cow::Borrowed(value), |(kind, cx)| {
-                    data_format::display(value, kind, object.data_format.as_ref(), &cx)
-                });
+            let formatted = field_display(value, object, calc);
             let placeholder_text = calc_state
                 .placeholder
                 .clone()
@@ -5981,7 +6281,9 @@ fn paint_object_repetition(
                         field,
                         portal.map(|row| row.number as u64),
                         record_index == session.current,
+                        record_index,
                     ),
+                    actions,
                     target,
                     (&formatted, placeholder_text.as_deref()),
                     related_list.as_ref(),
@@ -5991,11 +6293,23 @@ fn paint_object_repetition(
                 }
             }
             if editable && !editing {
-                let response = ui.interact(rect, edit_id.unwrap(), Sense::click());
+                // The table can allow edits while this placement refuses
+                // entry. Consume its click without focusing an editor or
+                // passing the click to the background to commit the record.
+                let enters = object
+                    .field_obj
+                    .as_ref()
+                    .is_some_and(|field| field.field_entry(false) == om_layout::FieldEntry::Edit);
+                let id = edit_id.unwrap();
+                let response = if enters {
+                    ui.interact(rect, id, Sense::click())
+                } else {
+                    ui.interact(rect, id.with("protected"), Sense::CLICK)
+                };
                 let name = &document.field_bindings[&object.id];
                 response.widget_info(|| {
                     let mut info = egui::WidgetInfo::text_edit(
-                        !state.pending,
+                        enters && !state.pending,
                         &*formatted,
                         &*formatted,
                         placeholder_text.as_deref().unwrap_or(""),
@@ -6003,7 +6317,7 @@ fn paint_object_repetition(
                     info.label = Some(name.clone());
                     info
                 });
-                if response.clicked() || response.gained_focus() {
+                if enters && (response.clicked() || response.gained_focus()) {
                     response.request_focus();
                     state.pending_focus = target;
                     state.pending_cursor = None;
@@ -6014,10 +6328,10 @@ fn paint_object_repetition(
                 }
                 // A click on a drop-down list's arrow enters the field as a
                 // click on its text does, and opens the list once it is
-                // entered. Without the arrow, entering it by a click or Tab
-                // opens the list.
+                // entered. Without the arrow, a click into the field
+                // opens the list or calendar.
                 if let (Some(set), Some((layout_id, record_id, object_id))) =
-                    (&list_control, target)
+                    (list_control.as_ref().filter(|_| enters), target)
                 {
                     let opens = if with_arrow {
                         response.clicked()
@@ -6045,12 +6359,21 @@ fn paint_object_repetition(
                         });
                     }
                 }
-                state.saw(
-                    &response,
-                    name,
-                    record_index == session.current,
-                    Some(object.id),
-                );
+                if enters {
+                    state.saw(
+                        &response,
+                        name,
+                        record_index == session.current,
+                        Some(object.id),
+                    );
+                } else if response.clicked() {
+                    state.selected_row = None;
+                    // This placement took the click over the List row's
+                    // body. It still makes that record current.
+                    if record_index != session.current {
+                        actions.push(Action::GoToRecord(record_index));
+                    }
+                }
                 preview = Some(response);
             }
             // A related field's list is the related editor's
@@ -6102,13 +6425,14 @@ fn paint_object_repetition(
                     }
                     edit.remember_version(session, record_index);
                     let buffer = &mut edit.value;
+                    let tab_entry = pending_focus && std::mem::take(&mut state.tab_entry);
                     if pending_focus {
                         ui.memory_mut(|memory| memory.request_focus(edit_id.unwrap()));
                         // Entered by Tab: the insertion point goes after
                         // the text, or a calendar's text is selected, before
                         // the editor takes this frame's keys, which the
                         // Tab's frame held for it.
-                        if std::mem::take(&mut state.tab_entry) {
+                        if tab_entry {
                             let mut edit = egui::TextEdit::load_state(ui.ctx(), edit_id.unwrap())
                                 .unwrap_or_default();
                             edit.cursor
@@ -6159,9 +6483,11 @@ fn paint_object_repetition(
                         info.label = Some(name.clone());
                         info
                     });
+                    let named_focus = state.focus.as_deref() == Some(name);
+                    let select_on_entry = named_focus && state.select_all;
                     if record_index == session.current
                         && !session.is_loading_records()
-                        && (state.focus.as_deref() == Some(name) || pending_focus)
+                        && (named_focus || pending_focus)
                     {
                         response.request_focus();
                         state.scroll.resolve_focus(name, response.id);
@@ -6264,6 +6590,10 @@ fn paint_object_repetition(
                                 value,
                                 shift: false,
                             }),
+                            // Go to Field and Tab select the date with
+                            // the calendar closed (client-ui.md). An open
+                            // calendar would trap the next Tab.
+                            None if is_calendar && (tab_entry || select_on_entry) => None,
                             // Without its arrow, the list opens as the
                             // field is entered other than through its
                             // preview above (Go to Field), or once the
@@ -6372,17 +6702,11 @@ fn paint_object_repetition(
                     )
                 };
                 if preview.as_ref().is_some_and(|response| {
-                    response.clicked() && response.interact_pointer_pos().is_some()
+                    response.sense.is_focusable()
+                        && response.clicked()
+                        && response.interact_pointer_pos().is_some()
                 }) {
-                    state.pending_cursor = Some(if placeholder.is_some() {
-                        egui::text::CCursor::default()
-                    } else if formatted != value {
-                        // No offset in the formatted text addresses the
-                        // value the editor opens with: start at its end.
-                        egui::text::CCursor::new(value.chars().count())
-                    } else {
-                        cursor.unwrap_or_default()
-                    });
+                    state.pending_cursor = Some(field_click_cursor(value, shown, cursor));
                 }
             }
         }
@@ -6638,14 +6962,16 @@ fn paint_related_option_set(
     // set has no control to take it (out of view, its items still being
     // read) and while the row is one shown before its portal's records
     // were read again, whose number may belong to another record now.
-    if !state.painting_stale
-        && state.portal_focus.is_some_and(|focus| {
-            (focus.layout, focus.parent, focus.field, Some(focus.row))
-                == (layout.id, field.parent, object.id, number)
-        })
-    {
-        state.portal_focus = None;
-        response.request_focus();
+    if state.portal_focus.is_some_and(|focus| {
+        (focus.layout, focus.parent, focus.field, Some(focus.row))
+            == (layout.id, field.parent, object.id, number)
+    }) {
+        if state.painting_stale {
+            state.waiting_portal_set = true;
+        } else {
+            state.portal_focus = None;
+            response.request_focus();
+        }
     }
     if enabled && response.clicked() && response.interact_pointer_pos().is_some() {
         response.request_focus();
@@ -6673,6 +6999,11 @@ fn paint_related_option_set(
                 ui.ctx().request_repaint();
             }
         }
+    }
+    // A set handles its own focus instead of entering the text editor.
+    // Never leave Delete Record aimed at a previously selected row.
+    if current && (response.has_focus() || (enabled && shown.input.is_some())) {
+        state.selected_row = None;
     }
     // It keeps Tab from egui, as the record's own sets do (#859).
     if current && editable && response.has_focus() {
@@ -6764,7 +7095,8 @@ fn related_field(
     ui: &mut Ui,
     state: &mut DocumentState,
     (layout, object, rect): (&Layout, &LayoutObject, Rect),
-    (field, number, current): (RelatedField, Option<u64>, bool),
+    (field, number, current, record_index): (RelatedField, Option<u64>, bool, u64),
+    actions: &mut Vec<Action>,
     target: &crate::calc::RelatedRecord,
     (shown, placeholder): (&str, Option<&str>),
     list: Option<&RelatedList<'_, '_>>,
@@ -6805,10 +7137,17 @@ fn related_field(
         (focus.layout, focus.parent, focus.field, Some(focus.row))
             == (layout.id, field.parent, object.id, number)
     }) {
-        state.portal_focus = None;
-        ui.memory_mut(|memory| memory.request_focus(id));
-        state.related_select = focus.select.then_some(id);
-        state.related_click = None;
+        // A dismissed modal can still block the editor for one frame.
+        // egui would discard the request and the next user save would
+        // miss this field's OnObjectSave.
+        if ui.memory(|memory| memory.allows_interaction(ui.layer_id())) {
+            state.portal_focus = None;
+            ui.memory_mut(|memory| memory.request_focus(id));
+            state.related_select = focus.select.then_some(id);
+            state.related_click = None;
+        } else if !state.keys_held {
+            ui.ctx().request_repaint();
+        }
     }
     // A record begun in a creation row has no stored values to refresh from.
     let scripted = state.scripted_value(&field);
@@ -6827,10 +7166,17 @@ fn related_field(
         // A field of the row has the focus, not the row.
         state.selected_row = None;
     } else {
-        let response = ui.interact(rect, id, Sense::click());
+        // Consume a click on a protected field without focusing the
+        // editor or selecting the row behind it for deletion.
+        let enters = allows_browse_entry(object);
+        let response = if enters {
+            ui.interact(rect, id, Sense::click())
+        } else {
+            ui.interact(rect, id.with("protected"), Sense::CLICK)
+        };
         response.widget_info(|| {
             let mut info = egui::WidgetInfo::text_edit(
-                !state.pending,
+                enters && !state.pending,
                 shown,
                 shown,
                 placeholder.unwrap_or(""),
@@ -6838,6 +7184,26 @@ fn related_field(
             info.label = Some(target.name.clone());
             info
         });
+        if !enters {
+            if response.clicked() {
+                state.selected_row = None;
+            }
+            if let Some(click) = state.protected_click(
+                (layout, object.id),
+                field,
+                target.occurrence,
+                number,
+                current,
+                response.clicked(),
+            ) {
+                actions.push(Action::ActivatePortalRow {
+                    object_id: object.id,
+                    record_index,
+                    click,
+                });
+            }
+            return Some(response);
+        }
         // A row shown while its portal's records are read again takes no
         // new editor yet: its record may have left the portal. One with the
         // keyboard keeps it (above). A click waits for the row of the
@@ -6893,7 +7259,7 @@ fn related_field(
     let open = list.is_some() && drop_down::is_open(ui, id);
     // Entered: the list's items are read now.
     let refusal = list.and_then(|list| related_refusal(state, list.set, target, true));
-    // A later repetition a script set opens with the script's value.
+    // Open with the assignment the user saw before entering the field.
     let scripted = state.scripted_value(&field);
     let edit = state.related.entry(field).or_insert_with(|| {
         RelatedBuffer::new(target.occurrence, target.version, &target.stored, scripted)
@@ -7071,6 +7437,14 @@ fn related_field(
         let open = drop_down::is_open(ui, id);
         ui.memory_mut(|memory| {
             memory.set_focus_lock_filter(id, related_keys(current, open));
+        });
+    }
+    if current && response.has_focus() {
+        state.portal_selection = state.seen_related.and_then(|focus| {
+            focus.portal?;
+            let editor = egui::TextEdit::load_state(ui.ctx(), id)?;
+            let range = editor.cursor.char_range()?;
+            Some((focus, (range.primary.index.0, range.secondary.index.0)))
         });
     }
     response.widget_info(|| {
@@ -8942,15 +9316,18 @@ fn svg_root_content_offset(svg: &str) -> Option<usize> {
     }
 }
 
-fn default_panel(object: &LayoutObject, panels: &[&LayoutObject]) -> u64 {
-    let tab = object.tab.as_ref();
-    [
-        tab.map_or(0, |t| t.default_panel_key),
-        tab.map_or(0, |t| t.current_panel_key),
-    ]
-    .into_iter()
-    .find(|key| panels.iter().any(|p| p.id == *key))
-    .unwrap_or_else(|| panels.first().map_or(0, |p| p.id))
+fn selected_panel(
+    state: &DocumentState,
+    layout: &Layout,
+    control: &LayoutObject,
+    panels: &[&LayoutObject],
+) -> u64 {
+    om_data::host::layout_objects::window_panel(
+        control,
+        state.panels.get(&(layout.id, control.id)).copied(),
+        panels.iter().map(|p| p.id),
+    )
+    .unwrap_or(0)
 }
 
 fn tab_headers(
@@ -9058,6 +9435,7 @@ fn field_content(
     object: &LayoutObject,
     record_index: u64,
     portal: Option<PortalRow>,
+    state: &DocumentState,
 ) -> (
     String,
     Option<om_layout::StyledText>,
@@ -9111,6 +9489,18 @@ fn field_content(
     else {
         return (page.to_owned(), None, None);
     };
+    if let Some(row) = portal.filter(|row| {
+        record_index == session.current
+            && spec.repetition <= 1
+            && om_layout::occurrence_id(spec.table_key) == Some(row.occurrence)
+    }) {
+        if let Some(text) = spec
+            .field_id()
+            .and_then(|id| state.line_display.get(&(row.occurrence, row.record, id)))
+        {
+            return (text.clone(), None, None);
+        }
+    }
     match calc.field_value_in_portal(object.id, spec, record, portal) {
         // Its file name stays the field's value for assistive technology.
         Some(Value::Container(data)) if !data.streams.is_empty() || data.library.is_some() => {
@@ -9601,6 +9991,7 @@ pub(crate) fn text_style(
         font_family,
         font_size,
         font_weight,
+        font_stretch,
         font_style,
         text_align,
         vertical_align,
@@ -9759,6 +10150,17 @@ fn paint_box(ui: &Ui, rect: Rect, style: &ResolvedStyle, kind: ObjectKind) {
     }
 }
 
+/// Clear the widths a Text object retains on edges without a resolved
+/// line style (layout-model.md 6.5). Apply this after the
+/// cascade so inherited and conditional lines still draw.
+pub(crate) fn omit_unstyled_text_borders(style: &mut ResolvedStyle) {
+    for (width, line_style) in style.border_width.iter_mut().zip(style.border_style) {
+        if line_style.is_none() {
+            *width = None;
+        }
+    }
+}
+
 /// The width of the rule `style` draws on `side` (top, right, bottom,
 /// left), `None` when it draws none: no positive width, or border style 0
 /// or 1 (none, layout-model.md). Painting and the space a frame takes from
@@ -9772,6 +10174,58 @@ fn paint_text(ui: &mut Ui, rect: Rect, text: &str, style: &ResolvedStyle) {
     let _ = paint_rich_text(ui, rect, text, style, None, None);
 }
 
+/// A vertical Text label is laid out horizontally, then turned about
+/// the center of its saved frame. Keep the clip in page coordinates.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum LabelTurn {
+    #[default]
+    Upright,
+    Clockwise,
+    Counterclockwise,
+}
+
+impl LabelTurn {
+    pub(crate) fn read(object: &LayoutObject) -> Option<Self> {
+        if object.rotation != 0 {
+            return None;
+        }
+        match object
+            .style
+            .as_ref()
+            .map_or(Some(0), om_layout::ObjectStyle::local_rotation)
+        {
+            Some(0) => Some(Self::Upright),
+            Some(900) if object.kind() == ObjectKind::Text => Some(Self::Counterclockwise),
+            Some(2700) if object.kind() == ObjectKind::Text => Some(Self::Clockwise),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn angle(self) -> f32 {
+        match self {
+            Self::Upright => 0.0,
+            Self::Clockwise => std::f32::consts::FRAC_PI_2,
+            Self::Counterclockwise => -std::f32::consts::FRAC_PI_2,
+        }
+    }
+
+    pub(crate) fn point(self, center: egui::Pos2, point: egui::Pos2) -> egui::Pos2 {
+        let d = point - center;
+        match self {
+            Self::Upright => point,
+            Self::Clockwise => center + vec2(-d.y, d.x),
+            Self::Counterclockwise => center + vec2(d.y, -d.x),
+        }
+    }
+
+    pub(crate) fn rect(self, center: egui::Pos2, rect: Rect) -> Rect {
+        if self == Self::Upright {
+            return rect;
+        }
+        Rect::from_two_pos(self.point(center, rect.min), self.point(center, rect.max))
+    }
+}
+
 fn paint_rich_text(
     ui: &mut Ui,
     rect: Rect,
@@ -9780,6 +10234,20 @@ fn paint_rich_text(
     rich: Option<&om_layout::StyledText>,
     field: Option<&egui::Response>,
 ) -> Option<egui::text::CCursor> {
+    paint_turned_text(ui, rect, text, style, rich, field, LabelTurn::Upright)
+}
+
+fn paint_turned_text(
+    ui: &mut Ui,
+    rect: Rect,
+    text: &str,
+    style: &ResolvedStyle,
+    rich: Option<&om_layout::StyledText>,
+    field: Option<&egui::Response>,
+    turn: LabelTurn,
+) -> Option<egui::text::CCursor> {
+    let center = rect.center();
+    let rect = turn.rect(center, rect);
     if text.is_empty() {
         return None;
     }
@@ -9805,7 +10273,8 @@ fn paint_rich_text(
         _ => Align::Min,
     };
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-    child.set_clip_rect(ui.clip_rect().intersect(rect));
+    let visible = turn.rect(center, rect);
+    child.set_clip_rect(ui.clip_rect().intersect(visible));
     let scale = child
         .ctx()
         .layer_transform_to_global(child.layer_id())
@@ -9828,7 +10297,7 @@ fn paint_rich_text(
         Align::Center => rect.center().x,
         Align::Max => rect.right(),
     };
-    let response = child.allocate_rect(rect, Sense::hover());
+    let response = child.allocate_rect(visible, Sense::hover());
     if field.is_none() {
         response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, child.is_enabled(), text));
@@ -9843,7 +10312,10 @@ fn paint_rich_text(
                 galley.cursor_from_pos(pointer - pos2(x, y)),
             )
         });
-    child.painter().galley(pos2(x, y), galley, color);
+    let origin = turn.point(center, pos2(x, y));
+    child
+        .painter()
+        .add(egui::epaint::TextShape::new(origin, galley, color).with_angle(turn.angle()));
     cursor
 }
 
@@ -9879,6 +10351,38 @@ mod visibility_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_script_selection_in_another_window_precedes_the_next_key() {
+        let ctx = egui::Context::default();
+        let mut state = DocumentState::default();
+        let mut text = String::from("abc");
+        let viewport = egui::ViewportId::from_hash_of("second window");
+        let mut draw = |state: &mut DocumentState, events| {
+            let mut input = egui::RawInput {
+                viewport_id: viewport,
+                events,
+                ..Default::default()
+            };
+            input.viewports.insert(viewport, Default::default());
+            ctx.run_ui(input, |ui| {
+                state.begin_frame();
+                let response = ui.text_edit_singleline(&mut text);
+                response.request_focus();
+                state.saw(&response, "Name", true, None);
+                state.end_frame();
+            })
+            .drop_without_applying_deltas();
+        };
+        draw(&mut state, vec![]);
+        // Worker replies for all windows arrive in the main window's pass.
+        ctx.run_ui(Default::default(), |ui| {
+            state.place_cursor(ui.ctx(), (1, 1), "Name", Some((1, 2)), Some(3));
+        })
+        .drop_without_applying_deltas();
+        draw(&mut state, vec![egui::Event::Text("x".into())]);
+        assert_eq!(text, "xc");
+    }
 
     #[test]
     fn a_refresh_preserves_an_override_cleared_to_the_stored_value() {

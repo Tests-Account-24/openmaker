@@ -236,6 +236,63 @@ fn calculated_list(schema: &CalcSchema, list: &om_data::meta::ValueList) -> bool
         .any(|def| def.is_unstored_calculation())
 }
 
+/// In Pro's exported portal a sort on a disconnected occurrence left
+/// the rows in relationship order (layout-model.md 5.3.2). Keep Browse
+/// and script row numbers in step with the report. Do not ask the
+/// provider to follow a nonexistent relationship for each row.
+pub(crate) fn disconnected_portal_sort(
+    schema: &CalcSchema,
+    parent: u64,
+    occurrence: u64,
+    sort: &om_data::specs::SortSpec,
+) -> bool {
+    let [key] = sort.fields.as_slice() else {
+        return false;
+    };
+    let Some(target) = key.field.occurrence else {
+        return false;
+    };
+    if target == occurrence
+        || schema.relationships_unreadable
+        || key.field.repetition != 1
+        || key.summary.is_some()
+        || key.value_list.is_some()
+        || key.locale != 0
+    {
+        return false;
+    }
+    let (Some(rows), Some(table)) = (schema.table_of(occurrence), schema.table_of(target)) else {
+        return false;
+    };
+    let Some(field) = table.fields.get(&key.field.field) else {
+        return false;
+    };
+    if table.id == rows.id
+        || field.global
+        || field.class != om_data::host::FieldClass::Data
+        || !matches!(
+            field.value_type,
+            om_data::calc::ValueType::Date | om_data::calc::ValueType::Number
+        )
+        || [parent, occurrence, target].into_iter().any(|id| {
+            schema.is_pending(id)
+                || schema.external_occurrence(id).is_some()
+                || schema.occurrence_table_file(id).is_some()
+        })
+    {
+        return false;
+    }
+    let Some(path) = schema.path(parent, occurrence) else {
+        return false;
+    };
+    let [hop] = path.as_slice() else { return false };
+    // The observed order also fits equal keys tied by record ID.
+    // A relationship with its own sort could distinguish the two.
+    !hop.sorted()
+        && matches!(hop.predicates.as_slice(), [p] if p.op == om_data::host::JoinOp::Equal)
+        && schema.path(occurrence, target).is_none()
+}
+
 /// The record id a portal row of a begun record (`RelatedRow::New` id
 /// `id`) reads through: calculations see its uncommitted values there
 /// (`Evaluator`'s overlays). No stored record has it: it is at or above
@@ -300,6 +357,10 @@ struct CachedObjectState {
 /// ([`Calculations::observe_context`]).
 type SessionResult<T> = (T, bool);
 
+/// Only the conditions differ between visible repetitions of one field.
+/// The first cell's conditions already live in the object's state.
+type CellFormats = HashMap<(ObjectKey, i32), SessionResult<Vec<usize>>>;
+
 /// A merge field's value, by (layout, record, portal row, the field as
 /// the text names it).
 type MergeKey = (u64, u64, Option<PortalRow>, String);
@@ -309,6 +370,7 @@ type MergeKey = (u64, u64, Option<PortalRow>, String);
 #[derive(Default)]
 struct LastResults {
     states: HashMap<ObjectKey, CachedObjectState>,
+    cell_formats: CellFormats,
     values: HashMap<(ObjectKey, i32), SessionResult<Value>>,
     named_values: HashMap<(u64, u64, u64), SessionResult<Value>>,
     merge_values: HashMap<MergeKey, SessionResult<Value>>,
@@ -318,6 +380,7 @@ struct LastResults {
 impl LastResults {
     fn len(&self) -> usize {
         self.states.len()
+            + self.cell_formats.len()
             + self.values.len()
             + self.named_values.len()
             + self.merge_values.len()
@@ -391,6 +454,13 @@ pub(crate) struct Calculations {
     waiting: BTreeSet<CalcNeed>,
     /// When [`Self::waiting`] is asked again.
     retry_at: Option<std::time::Instant>,
+    /// Needs the provider left unread because they would scan a whole
+    /// table while a script ran on its thread (#1245): not failed, and
+    /// not asked again until the script yields ([`Self::ask_deferred`])
+    /// or, as [`Self::failed`], the data they read changes (a key the
+    /// script changed may let the index answer). The results drawn before
+    /// stay drawn meanwhile.
+    deferred: BTreeSet<CalcNeed>,
     /// Bodies already read by pending evaluations, retained across their
     /// subsequent branch downloads even over the soft byte budget.
     library_pins: RefCell<BTreeSet<MemberKey>>,
@@ -404,6 +474,7 @@ pub(crate) struct Calculations {
     /// Results by (layout, object, record) since the data, the variables or
     /// the record being edited last changed.
     states: RefCell<HashMap<ObjectKey, CachedObjectState>>,
+    cell_formats: RefCell<CellFormats>,
     /// The calculated icons' text the results above and the kept ones
     /// ([`LastResults`]) took, in bytes, as counted when each was stored
     /// ([`ICON_BUDGET`]).
@@ -661,6 +732,7 @@ impl Calculations {
         self.failed.clear();
         self.waiting.clear();
         self.retry_at = None;
+        self.deferred.clear();
         self.lists.get_mut().clear();
         self.drop_built_lists(None);
         self.drop_host_lists();
@@ -709,6 +781,7 @@ impl Calculations {
         self.drop_host_lists();
         self.library_pins.get_mut().clear();
         self.failed.clear();
+        self.deferred.clear();
         self.field_overrides.clear();
         self.forget_results();
     }
@@ -758,6 +831,7 @@ impl Calculations {
         self.drop_host_lists();
         self.library_pins.get_mut().clear();
         self.failed.clear();
+        self.deferred.clear();
         self.field_overrides.clear();
         self.forget_results();
     }
@@ -794,6 +868,8 @@ impl Calculations {
             *last = LastResults::default();
         }
         last.states.extend(self.states.borrow_mut().drain());
+        last.cell_formats
+            .extend(self.cell_formats.borrow_mut().drain());
         last.values.extend(self.values.borrow_mut().drain());
         last.named_values
             .extend(self.named_values.borrow_mut().drain());
@@ -840,6 +916,7 @@ impl Calculations {
         self.drop_host_lists();
         self.cache.get_mut().generation = refresh.generation;
         self.failed.clear();
+        self.deferred.clear();
         self.library_pins.get_mut().clear();
         for &id in &refresh.objects {
             let Some(object) = render.layout.objects.get(id) else {
@@ -870,6 +947,9 @@ impl Calculations {
                 true
             }
         });
+        self.cell_formats
+            .get_mut()
+            .retain(|((l, o, _, _), _), _| !values.contains(&(*l, *o)));
         // Its list of related values, if any, is built again: every one,
         // as the objects' lists are not known here, and without the wait
         // its last build earned.
@@ -935,6 +1015,10 @@ impl Calculations {
             let before = values.len();
             values.retain(|_, (_, session)| !*session);
             dropped |= values.len() != before;
+            let mut formats = self.cell_formats.borrow_mut();
+            let before = formats.len();
+            formats.retain(|_, (_, session)| !*session);
+            dropped |= formats.len() != before;
             let mut named = self.named_values.borrow_mut();
             let before = named.len();
             named.retain(|_, (_, session)| !*session);
@@ -981,6 +1065,7 @@ impl Calculations {
     fn clear_results(&self) {
         self.keep_last_results();
         self.states.borrow_mut().clear();
+        self.cell_formats.borrow_mut().clear();
         self.values.borrow_mut().clear();
         self.named_values.borrow_mut().clear();
         self.merge_values.borrow_mut().clear();
@@ -1020,18 +1105,23 @@ impl Calculations {
                 self.see_generation(data.generation);
                 let failures = std::mem::take(&mut data.failures);
                 let retry = data.retry_after.take();
+                let deferred = std::mem::take(&mut data.deferred);
                 let cache = self.cache.get_mut();
                 refreshed = data.generation.is_some() && cache.generation != data.generation;
                 if refreshed {
                     self.failed.clear();
+                    self.deferred.clear();
                     self.library_pins.get_mut().clear();
                 }
                 cache.merge_with_members(data, self.library_pins.get_mut());
                 for need in needs {
                     if !cache.has(need) {
-                        // Waiting for a host that could not be reached:
-                        // asked again then, not failed (#740).
-                        if retry.is_some() {
+                        if deferred.contains(need) {
+                            // Left for when the script yields (#1245).
+                            self.deferred.insert(need.clone());
+                        } else if retry.is_some() {
+                            // Waiting for a host that could not be reached:
+                            // asked again then, not failed (#740).
                             self.waiting.insert(need.clone());
                         } else {
                             self.failed.insert(need.clone());
@@ -1097,7 +1187,9 @@ impl Calculations {
             | CalcNeed::FoundSet { table, .. }
             | CalcNeed::Globals { table }
             | CalcNeed::Lookup { table, .. } => Some(*table),
-            CalcNeed::Related { to, .. } | CalcNeed::RelatedIds { to, .. } => of(*to),
+            CalcNeed::Related { to, .. }
+            | CalcNeed::RelatedIds { to, .. }
+            | CalcNeed::RelatedFirst { to, .. } => of(*to),
             CalcNeed::Member { .. } | CalcNeed::MemberData { .. } => None,
             // A related file to open or a layout's member to read: a schema
             // answers it.
@@ -1394,12 +1486,14 @@ impl Calculations {
     }
 
     /// Whether data the window painted is not in yet: asked for and not
-    /// answered, or found missing and about to be asked for. Data that
+    /// answered, or found missing and about to be asked for, or left for
+    /// when the running script yields ([`Self::deferred`]). Data that
     /// waits for an unreachable related host, or that the provider could
     /// not supply, is not waited for here: it is asked again later, or
     /// only after the data changes.
     pub fn awaiting_data(&self) -> bool {
         !self.requested.is_empty()
+            || !self.deferred.is_empty()
             || !self.wanted.borrow().is_empty()
             || !self.building.borrow().is_empty()
             || !self.related_building.borrow().is_empty()
@@ -1415,6 +1509,13 @@ impl Calculations {
         self.wanted.get_mut().extend(needs);
     }
 
+    /// The script running on the provider's thread paused, waits at a
+    /// dialog or ended: what would have scanned a whole table while it
+    /// ran ([`Self::deferred`]) is asked for again if still wanted.
+    pub fn ask_deferred(&mut self) {
+        self.deferred.clear();
+    }
+
     /// What to ask the provider for now.
     pub fn take_wanted(&mut self) -> Vec<CalcNeed> {
         if self
@@ -1428,7 +1529,10 @@ impl Calculations {
         let needs: Vec<CalcNeed> = wanted
             .into_iter()
             .filter(|n| {
-                !self.requested.contains(n) && !self.failed.contains(n) && !self.waiting.contains(n)
+                !self.requested.contains(n)
+                    && !self.failed.contains(n)
+                    && !self.waiting.contains(n)
+                    && !self.deferred.contains(n)
             })
             .collect();
         self.requested.extend(needs.iter().cloned());
@@ -1439,8 +1543,8 @@ impl Calculations {
     }
 }
 
-/// Preview's measurement of a report plan: each object's text and
-/// container data on the found set's records, through the window's cache.
+/// Preview measures text, conditional formats and containers on the
+/// found set's records through the window's cache.
 /// What is still being read leaves the plan pending.
 struct Measure<'e, 'a> {
     calc: &'e Evaluator<'a>,
@@ -1492,6 +1596,21 @@ impl crate::report::ReportContent for Measure<'_, '_> {
         }
     }
 
+    fn checked_conditions(
+        &mut self,
+        object: &LayoutObject,
+        context: crate::report::ContentContext,
+    ) -> Result<Option<Vec<usize>>, crate::report::ReportError> {
+        let record = self.record(context)?;
+        match self.calc.report_conditions(object, record, context, true) {
+            Err(error) if error.code == -1 => {
+                self.pending = true;
+                Ok(Some(Vec::new()))
+            }
+            result => result.map(Some),
+        }
+    }
+
     fn container(
         &mut self,
         object: &LayoutObject,
@@ -1509,6 +1628,21 @@ impl crate::report::ReportContent for Measure<'_, '_> {
             other => other,
         }
     }
+}
+
+/// Only the current layout's controls can answer a panel query. Object
+/// identifiers can repeat on another layout in the same window.
+pub(crate) fn front_panels(
+    panels: &BTreeMap<(u64, u64), u64>,
+    layout: Option<u32>,
+) -> BTreeMap<u64, u64> {
+    let Some(id) = layout.map(u64::from) else {
+        return BTreeMap::new();
+    };
+    panels
+        .range((id, 0)..=(id, u64::MAX))
+        .map(|((_, control), panel)| (*control, *panel))
+        .collect()
 }
 
 /// What the window tells `Get`: the file, account, layout, mode and found
@@ -1553,6 +1687,7 @@ pub(crate) fn session_info(
         },
         window_mode: mode,
         layout_name: session.layout_name().unwrap_or_default().to_owned(),
+        window_layout_id: session.layout,
         layout_number,
         layout_count: Some(session.layouts.len() as u64),
         // The account's set on this layout and its current record
@@ -2091,6 +2226,7 @@ impl<'a> Evaluator<'a> {
             &mut locals,
             &mut globals,
         );
+        host.window_match_keys = !self.hosted && overlays.is_empty() && self.unformed.is_empty();
         let result = f(&mut host);
         let mut reads = host.read_provenance();
         let missing = source.missing();
@@ -2144,6 +2280,46 @@ impl<'a> Evaluator<'a> {
                     && relationship.left == occurrence
                     && relationship.options & 0x20 != 0)
         })
+    }
+
+    /// A sorted report cannot use Browse's cached fallback to relationship
+    /// order on a failed read. Pending reads still schedule the next frame.
+    pub(crate) fn report_portal_records(
+        &self,
+        object: &LayoutObject,
+        parent: u64,
+    ) -> Result<Vec<u64>, crate::report::ReportError> {
+        use crate::report::{self, ReportError};
+        let pending = || ReportError {
+            code: -1,
+            message: "Loading report values…".into(),
+        };
+        let Some(sort) = report::portal_sort(object)? else {
+            return self
+                .portal_records(object, parent)
+                .map(|rows| rows.to_vec())
+                .ok_or_else(pending);
+        };
+        let failed =
+            || ReportError::unsupported("A report portal's related records could not be read");
+        let occurrence = object
+            .portal
+            .as_ref()
+            .and_then(|p| om_layout::occurrence_id(p.table_alias_key))
+            .ok_or_else(failed)?;
+        let (rows, reads) = self
+            .with_host_reads(|host| {
+                let records = host
+                    .file
+                    .related_records(self.occurrence, parent, occurrence)
+                    .map_err(|_| failed())?;
+                report::sorted_portal_rows(&host.file, self.occurrence, occurrence, &records, &sort)
+            })
+            .ok_or_else(pending)?;
+        if reads.unknown {
+            return Err(failed());
+        }
+        rows
     }
 
     /// Resolve the displayed set before row painting: relationship order,
@@ -2202,7 +2378,11 @@ impl<'a> Evaluator<'a> {
             .as_ref()
             .filter(|portal| portal.flags & 0x8 != 0)
             .and(object.calcs.portal_sort.as_deref())
-            .and_then(om_data::specs::SortSpec::decode);
+            .and_then(om_data::specs::SortSpec::decode)
+            .filter(|sort| {
+                object.calcs.portal_filter.is_some()
+                    || !disconnected_portal_sort(self.schema, self.occurrence, occurrence, sort)
+            });
         let records = if let Some(sort) = sort {
             // sort_records lists every missing sort row together. A row the
             // provider failed to supply has no key; the rows keep the
@@ -2514,9 +2694,8 @@ impl<'a> Evaluator<'a> {
                 report::MAX_GROUPED_RECORDS
             ))));
         }
-        let fields: Vec<u64> = breaks.iter().map(|b| b.field).collect();
         let found_groups = match self.with_host(|host| {
-            host.with_file_variables(|file| file.found_groups(self.occurrence, &fields))
+            host.with_file_variables(|file| file.found_groups(self.occurrence, &breaks.sort_fields))
         })? {
             Ok(groups) => groups,
             Err(error) => return Some(Err(report::group_error(error))),
@@ -2560,7 +2739,7 @@ impl<'a> Evaluator<'a> {
                 .map(|ids| (ids.len(), source.found_sort(self.occurrence)))
         })? {
             Ok((count, sort)) => sort
-                .is_some_and(|sort| breaks.iter().any(|b| sort.contains(&b.field)))
+                .is_some_and(|sort| breaks.sort_fields.iter().any(|f| sort.contains(f)))
                 .then_some(count),
             Err(error) => {
                 let error = om_data::host::GroupError::Calc(error);
@@ -2576,9 +2755,8 @@ impl<'a> Evaluator<'a> {
                 report::MAX_GROUPED_RECORDS
             )));
         }
-        let fields: Vec<u64> = breaks.iter().map(|b| b.field).collect();
         let found_groups = match self.with_host(|host| {
-            host.with_file_variables(|file| file.found_groups(self.occurrence, &fields))
+            host.with_file_variables(|file| file.found_groups(self.occurrence, &breaks.sort_fields))
         })? {
             Ok(groups) => groups,
             Err(error) => return Some(Err(report::group_error(error).message)),
@@ -2731,6 +2909,7 @@ impl<'a> Evaluator<'a> {
         group: Option<om_layout::BreakField>,
     ) -> Result<String, crate::report::ReportError> {
         self.report_text_in(object, record, page, group, None)
+            .map(|text| text.value)
     }
 
     /// [`Self::report_text`] in portal row `row`, if any.
@@ -2741,10 +2920,39 @@ impl<'a> Evaluator<'a> {
         page: u64,
         group: Option<om_layout::BreakField>,
         row: Option<crate::report::PortalRowContext>,
-    ) -> Result<String, crate::report::ReportError> {
+    ) -> Result<crate::report::ReportText, crate::report::ReportError> {
         (self.report_eval(page))
             .report_shown(object, record, group, row)
             .map(|(text, _)| text)
+    }
+
+    pub fn report_checkbox_values(
+        &self,
+        object: &LayoutObject,
+    ) -> Result<Vec<&str>, crate::report::ReportError> {
+        crate::report::checkbox::values(self.schema, object)
+    }
+
+    pub fn report_hidden(
+        &self,
+        object: &LayoutObject,
+        record: u64,
+        context: crate::report::ContentContext,
+    ) -> Result<bool, crate::report::ReportError> {
+        use crate::report::{visibility, ReportError};
+        let (result, reads) = self
+            .report_eval(context.page as u64)
+            .with_host_reads(|host| {
+                visibility::hidden(host, object, self.occurrence, record, context)
+            })
+            .ok_or_else(|| ReportError {
+                code: -1,
+                message: "Loading report values…".into(),
+            })?;
+        if reads.unknown {
+            return Err(visibility::unresolved());
+        }
+        result
     }
 
     /// The conditional formats of `object` that hold on a report `record`
@@ -2755,28 +2963,35 @@ impl<'a> Evaluator<'a> {
         &self,
         object: &LayoutObject,
         record: u64,
-        page: u64,
-        group: Option<om_layout::BreakField>,
-        row: Option<crate::report::PortalRowContext>,
+        at: crate::report::ContentContext,
+        checked: bool,
     ) -> Result<Vec<usize>, crate::report::ReportError> {
         if object.calcs.conditions.is_empty() {
             return Ok(Vec::new());
         }
-        let report_eval = self.report_eval(page);
-        let (text, own) = report_eval.report_shown(object, record, group, row)?;
-        let context = crate::report::in_row(Context::record(self.occurrence, record), row)
-            .with_self(own.unwrap_or_else(|| Value::text(text)));
+        let report_eval = self.report_eval(at.page as u64);
+        let (text, own) = report_eval.report_shown(object, record, at.group, at.portal)?;
+        let context = crate::report::in_row(Context::record(self.occurrence, record), at.portal)
+            .with_self(own.unwrap_or_else(|| Value::text(text.value)));
+        let context = crate::report::format_context(object, context);
         // `LayoutObjectUUID` is the object's, as in Browse.
         let uuid = (object.uuid.as_ref()).map(om_data::host::layout_objects::uuid_text);
-        report_eval
-            .with_host(|host| {
+        let (conditions, reads) = report_eval
+            .with_host_reads(|host| {
                 host.layout_object = uuid;
                 layout::conditions(host, object, &context)
             })
             .ok_or_else(|| crate::report::ReportError {
                 code: -1,
                 message: "Loading report values…".into(),
-            })
+            })?;
+        // A fallback can select the wrong cells or change the page breaks.
+        if checked && reads.unknown {
+            return Err(crate::report::ReportError::unsupported(
+                "A report field's conditional format could not be evaluated",
+            ));
+        }
+        Ok(conditions)
     }
 
     /// This evaluator for report page `page`: its page number, and caches
@@ -2806,7 +3021,7 @@ impl<'a> Evaluator<'a> {
         record: u64,
         group: Option<om_layout::BreakField>,
         row: Option<crate::report::PortalRowContext>,
-    ) -> Result<(String, Option<Value>), crate::report::ReportError> {
+    ) -> Result<(crate::report::ReportText, Option<Value>), crate::report::ReportError> {
         use crate::report::{self, ReportError};
         let report_eval = self;
         let mut own = None;
@@ -2831,19 +3046,12 @@ impl<'a> Evaluator<'a> {
                         });
                 }
             };
-            let def = self
-                .schema
-                .field(field.occurrence, field.field)
-                .ok_or_else(|| ReportError::unsupported("A report field is missing"))?;
-            // A container field object prints its data
-            // ([`Self::report_container`]); a merge field has no text for it.
+            // Check the binding even when the value is empty. Preview
+            // reports a missing field as an unsupported report.
+            let def = report::field_def(self.schema, field, object)
+                .map_err(|error| ReportError::unsupported(error.message))?;
             if def.value_type == ValueType::Container {
-                return match object.kind() {
-                    om_layout::ObjectKind::Field => Ok(String::new()),
-                    _ => Err(ReportError::unsupported(
-                        "Container merge fields in reports are unsupported",
-                    )),
-                };
+                return Ok(String::new());
             }
             let expr = om_data::formula::Expr::Field(om_data::formula::Field::new(
                 field.occurrence,
@@ -2882,6 +3090,11 @@ impl<'a> Evaluator<'a> {
                     evaluated.value
                 }
             };
+            if report::checkbox::is_set(object) {
+                let text = self.display(&value);
+                own = Some(value);
+                return Ok(text);
+            }
             let text = crate::document::data_format::display(
                 &self.display(&value),
                 def.value_type,
@@ -3041,10 +3254,10 @@ impl<'a> Evaluator<'a> {
                 Some(row) => (row.occurrence == occurrence
                     && !om_data::host::unsaved_record(row.record))
                 .then_some(row.record)?,
-                None => *self
+                None => self
                     .with_host(|host| {
                         let cx = host.file.cx();
-                        host.file.source.related_ids(
+                        host.file.source.related_first(
                             self.schema,
                             self.occurrence,
                             parent,
@@ -3052,8 +3265,7 @@ impl<'a> Evaluator<'a> {
                             &cx,
                         )
                     })?
-                    .ok()?
-                    .first()?,
+                    .ok()??,
             }
         };
         let own = self.schema.table_of(self.occurrence).map(|t| t.id);
@@ -3296,6 +3508,82 @@ impl<'a> Evaluator<'a> {
             })
     }
 
+    /// A repetition after the first visible one shares the field's
+    /// visibility and other calculations. Never borrow another cell's
+    /// format while the data for this one is loading.
+    pub fn cell_state(
+        &self,
+        field: &LayoutObject,
+        cell: &LayoutObject,
+        record: u64,
+        portal: Option<PortalRow>,
+    ) -> Option<ObjectCalcState> {
+        let mut state =
+            self.object_state_in_portal(field, record, portal, || Value::empty(ValueType::Text))?;
+        if state.visibility != Visibility::Shown || cell.calcs.conditions.is_empty() {
+            return Some(state);
+        }
+        // An unbound object has no per-cell data to wait for.
+        let Some(spec) = cell.field_spec() else {
+            return Some(state);
+        };
+        let key = (
+            (self.layout, cell.id, record, portal),
+            spec.repetition.max(1),
+        );
+        if !state.kept {
+            if let Some((formats, _)) = self.calcs.cell_formats.borrow().get(&key) {
+                state.state.conditions.clone_from(formats);
+                return Some(state);
+            }
+            if let Some((formats, reads)) = self.read_cell_formats(cell, spec, record, portal) {
+                self.calcs
+                    .cell_formats
+                    .borrow_mut()
+                    .insert(key, (formats.clone(), reads.session));
+                state.state.conditions = formats;
+                return Some(state);
+            }
+        }
+        let last = self.calcs.last.borrow();
+        state.state.conditions = last
+            .cell_formats
+            .get(&key)
+            .map(|(v, _)| v.clone())
+            .unwrap_or_default();
+        Some(state)
+    }
+
+    fn read_cell_formats(
+        &self,
+        cell: &LayoutObject,
+        spec: &FieldSpec,
+        record: u64,
+        portal: Option<PortalRow>,
+    ) -> Option<(Vec<usize>, HostReads)> {
+        let mut context = self.portal_context(record, portal);
+        let mut self_reads = HostReads::default();
+        if cell
+            .calcs
+            .conditions
+            .iter()
+            .filter_map(|c| c.formula.as_ref())
+            .any(|f| f.polish.may_read_self())
+        {
+            let (value, reads) = self.read_field_value_with_reads(spec, record, portal)?;
+            context = context.with_self(value);
+            self_reads = reads;
+        }
+        self.with_host_reads(|host| {
+            host.layout_object = cell
+                .uuid
+                .as_ref()
+                .map(om_data::host::layout_objects::uuid_text);
+            host.self_reads = self_reads;
+            layout::display_conditions(host, cell, &context)
+        })
+    }
+
     /// [`Self::object_state_in_portal`] from the data read since the last
     /// change, `None` while it is being read.
     fn fresh_object_state(
@@ -3370,7 +3658,7 @@ impl<'a> Evaluator<'a> {
                 let (holds, reads) = self.with_host_reads(|host| {
                     host.layout_object.clone_from(&uuid);
                     host.self_reads = self_reads;
-                    layout::holds(host, hide, &context)
+                    layout::holds(host, hide, &layout::condition_context(object, &context))
                 })?;
                 session |= reads.session;
                 if reads.unknown {
@@ -4080,6 +4368,86 @@ mod tests {
         assert!(calcs.awaiting_data());
     }
 
+    /// A portal whose related set the provider left for when the script
+    /// running on its thread yields, because it would scan a whole table
+    /// (#1245): its need is not failed, is not asked for again on frames
+    /// that change nothing, and the results drawn before are kept. It is
+    /// asked for again once the script yields, or once its data changes:
+    /// a key the script commits that the index can answer brings the
+    /// portal's rows while the script still runs.
+    #[test]
+    fn a_portal_deferred_while_a_script_runs_is_asked_again_when_it_yields_or_its_data_changes() {
+        let schema = portal_schema();
+        let portal = portal_object();
+        let mut calcs = Calculations::default();
+        let ask = |calcs: &mut Calculations| {
+            assert!(evaluator(calcs, &schema)
+                .portal_records(&portal, 1)
+                .is_none());
+            calcs.take_wanted()
+        };
+        let needs = ask(&mut calcs);
+        assert_eq!(
+            needs,
+            [CalcNeed::RelatedIds {
+                from: OCCURRENCE,
+                record: 1,
+                to: ROW_OCCURRENCE
+            }]
+        );
+        let defer = |calcs: &mut Calculations, generation| {
+            let deferred = CalcData {
+                generation,
+                deferred: needs.clone(),
+                ..CalcData::default()
+            };
+            assert_eq!(calcs.accept_data(&needs, Ok(deferred)), None);
+        };
+        defer(&mut calcs, None);
+        for _ in 0..2 {
+            assert!(ask(&mut calcs).is_empty(), "not asked while it runs");
+            assert!(calcs.awaiting_data(), "the last results are kept");
+        }
+        calcs.ask_deferred();
+        assert_eq!(ask(&mut calcs), needs, "asked again, not failed");
+
+        // The script commits the parent's key: the window's data changes.
+        defer(&mut calcs, None);
+        calcs.data_changed();
+        assert_eq!(ask(&mut calcs), needs, "asked again while it runs");
+        // A newer generation in another answer changes it too.
+        defer(&mut calcs, Some(1));
+        let row = CalcNeed::Record {
+            table: ROW_TABLE,
+            record: 10,
+        };
+        let newer = CalcData {
+            generation: Some(2),
+            ..CalcData::default()
+        };
+        calcs.accept_data(std::slice::from_ref(&row), Ok(newer));
+        assert_eq!(
+            ask(&mut calcs),
+            needs,
+            "asked again after a newer generation"
+        );
+        let mut answer = CalcData {
+            generation: Some(2),
+            ..CalcData::default()
+        };
+        answer
+            .related_ids
+            .insert((OCCURRENCE, 1, ROW_OCCURRENCE), Arc::from([10, 20]));
+        calcs.accept_data(&needs, Ok(answer));
+        assert_eq!(
+            evaluator(&calcs, &schema)
+                .portal_records(&portal, 1)
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
     /// A read the window no longer needs stops (#987): the token stays the
     /// same while the window's context does and is cancelled when it
     /// changes; a superseded answer applies and reports nothing, and its
@@ -4620,9 +4988,20 @@ mod tests {
 
     #[test]
     fn portal_fields_and_calculations_keep_each_rows_record_and_parent() {
-        let schema = portal_schema();
+        let mut schema = portal_schema();
+        schema.add_field(
+            ROW_TABLE,
+            FieldDef::data(1, "Label", ValueType::Text).with_repetitions(3),
+        );
         let mut calcs = Calculations::default();
         portal_data(&mut calcs);
+        let item = calcs
+            .cache
+            .get_mut()
+            .records
+            .get_mut(&(ROW_TABLE, 10))
+            .unwrap();
+        Arc::make_mut(item.as_mut().unwrap()).set(1, 3, Value::text("Oak"));
         let evaluator = evaluator(&calcs, &schema);
         let spec = FieldSpec {
             table_key: ROW_LAYOUT_OCCURRENCE,
@@ -4637,7 +5016,7 @@ mod tests {
         }
         let computed = FieldSpec {
             field_key: 3,
-            ..spec
+            ..spec.clone()
         };
         for (record, expected) in [(10, "Alder:4"), (20, "Birch:0")] {
             let value = evaluator
@@ -4672,7 +5051,95 @@ mod tests {
                 .state
                 .hidden
         );
+        // The two visible cells start at repetition 2. Only the second
+        // one in the first portal row meets all four conditions.
+        let mut grid = LayoutObject {
+            id: 8,
+            object_type: 1,
+            field_obj: Some(om_layout::FieldObject {
+                num_of_reps: -2,
+                field_spec: Some(FieldSpec {
+                    repetition: 2,
+                    ..spec
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        grid.calcs.hide = Some(formula(
+            &schema,
+            r#"Items::Amount = 0 or Self = "Oak" or Items::Label = "Alder"
+               or Get ( CalculationRepetitionNumber ) <> 2"#,
+        ));
+        grid.calcs.conditions.push(om_layout::ConditionalFormat {
+            formula: Some(formula(
+                &schema,
+                r#"Self = "Oak" and Get ( CalculationRepetitionNumber ) = 3
+                   and Items::Label = "Oak" and Items::Amount = 4"#,
+            )),
+            ..Default::default()
+        });
+        let mut later = grid.clone();
+        later
+            .field_obj
+            .as_mut()
+            .unwrap()
+            .field_spec
+            .as_mut()
+            .unwrap()
+            .repetition = 3;
+        let first = || {
+            evaluator
+                .object_state_in_portal(&grid, 1, row(10), || unreachable!())
+                .unwrap()
+                .state
+        };
+        let cell = |id| {
+            evaluator
+                .cell_state(&grid, &later, 1, row(id))
+                .unwrap()
+                .state
+        };
+        assert!(first().conditions.is_empty());
+        assert_eq!(cell(10).conditions, [0]);
+        assert!(cell(20).hidden);
+        assert!(cell(30).conditions.is_empty());
+        assert_eq!(cell(10).conditions, [0]);
+        assert!(first().conditions.is_empty());
         assert!(calcs.wanted.borrow().is_empty());
+
+        // An unbound field has no cell to fetch. A portal click must
+        // not wait for a visibility decision that has already been made.
+        let mut unbound = grid.clone();
+        unbound.id = 9;
+        unbound.calcs.hide.clone_from(&object.calcs.hide);
+        unbound.field_obj.as_mut().unwrap().field_spec = None;
+        assert_eq!(
+            evaluator
+                .cell_state(&unbound, &unbound, 1, row(10))
+                .unwrap()
+                .visibility,
+            Visibility::Shown
+        );
+
+        // A reload keeps each cell's own format until the changed row arrives.
+        calcs.forget_results();
+        let mut item = calcs
+            .cache
+            .borrow_mut()
+            .records
+            .remove(&(ROW_TABLE, 10))
+            .unwrap()
+            .unwrap();
+        assert_eq!(cell(10).conditions, [0]);
+        assert!(first().conditions.is_empty());
+        Arc::make_mut(&mut item).set(1, 3, Value::text("Pine"));
+        calcs
+            .cache
+            .borrow_mut()
+            .records
+            .insert((ROW_TABLE, 10), Some(item));
+        assert!(cell(10).conditions.is_empty());
     }
 
     #[test]
@@ -4725,7 +5192,22 @@ mod tests {
 
     #[test]
     fn portal_sort_order_overrides_relationship_order_before_filtering() {
-        let schema = portal_schema();
+        let mut schema = portal_schema();
+        let other = 0xd00003;
+        schema.add_field(TABLE, FieldDef::data(2, "Total", ValueType::Number));
+        schema.add_table(0x8003, "Other");
+        schema.add_occurrence(other, "Other", 0x8003);
+        schema.add_field(0x8003, FieldDef::data(2, "Amount", ValueType::Number));
+        schema.add_relationship(om_data::host::RelationshipDef::new(
+            1,
+            OCCURRENCE,
+            ROW_OCCURRENCE,
+            vec![om_data::host::JoinPredicate {
+                left: 1,
+                right: 1,
+                op: om_data::host::JoinOp::Equal,
+            }],
+        ));
         let mut calcs = Calculations::default();
         portal_data(&mut calcs);
         let evaluator = evaluator(&calcs, &schema);
@@ -4736,12 +5218,57 @@ mod tests {
             &*evaluator.portal_records(&portal, 1).unwrap(),
             &[30, 10, 20]
         );
+        assert_eq!(
+            evaluator.report_portal_records(&portal, 1).unwrap(),
+            [30, 10, 20]
+        );
         calcs.forget_results();
         portal.portal.as_mut().unwrap().flags = 0x8;
         assert_eq!(
             &*evaluator.portal_records(&portal, 1).unwrap(),
             &[10, 20, 30]
         );
+        assert_eq!(
+            evaluator.report_portal_records(&portal, 1).unwrap(),
+            [10, 20, 30]
+        );
+        // A disconnected key must not sort on the local field of the
+        // same number. The related parent and a missing key still refuse.
+        let mut sort = om_data::specs::SortSpec::decode(&label_sort()).unwrap();
+        sort.fields[0].field.occurrence = Some(other);
+        sort.fields[0].field.field = 2;
+        portal.calcs.portal_sort = Some(sort.encode());
+        calcs.forget_results();
+        assert_eq!(
+            &*evaluator.portal_records(&portal, 1).unwrap(),
+            &[30, 10, 20]
+        );
+        assert!(calcs.wanted.borrow().is_empty());
+        assert_eq!(
+            evaluator.report_portal_records(&portal, 1).unwrap(),
+            [30, 10, 20]
+        );
+        let mut incomplete = schema.clone();
+        incomplete.relationships_unreadable = true;
+        assert!(!super::disconnected_portal_sort(
+            &incomplete,
+            OCCURRENCE,
+            ROW_OCCURRENCE,
+            &sort
+        ));
+        for (key, field) in [(other, 1), (OCCURRENCE, 2)] {
+            sort.fields[0].field.occurrence = Some(key);
+            sort.fields[0].field.field = field;
+            portal.calcs.portal_sort = Some(sort.encode());
+            assert_eq!(
+                evaluator
+                    .report_portal_records(&portal, 1)
+                    .unwrap_err()
+                    .code,
+                3
+            );
+        }
+        portal.calcs.portal_sort = Some(label_sort());
         calcs.forget_results();
         portal.calcs.portal_filter = Some(formula(&schema, "Items::Amount > 0"));
         assert_eq!(&*evaluator.portal_records(&portal, 1).unwrap(), &[10, 30]);
@@ -4761,6 +5288,13 @@ mod tests {
         portal.portal.as_mut().unwrap().flags = 0x8;
         portal.calcs.portal_sort = Some(label_sort());
         assert!(evaluator.portal_records(&portal, 1).is_none());
+        assert_eq!(
+            evaluator
+                .report_portal_records(&portal, 1)
+                .unwrap_err()
+                .code,
+            -1
+        );
         let wanted = calcs.wanted.borrow();
         assert_eq!(wanted.len(), 1000);
         assert!(wanted.contains(&CalcNeed::Record {
@@ -5173,6 +5707,51 @@ mod tests {
     }
 
     #[test]
+    fn a_sliding_field_waits_for_its_format_and_refuses_a_failed_read() {
+        let schema = portal_schema();
+        let mut calcs = Calculations::default();
+        portal_data(&mut calcs);
+        // The field itself is loaded. Only the format needs the related row.
+        let mut field = LayoutObject {
+            object_type: 1,
+            flags: om_layout::sliding::UP | om_layout::sliding::RESIZE_PART,
+            field_obj: Some(om_layout::FieldObject {
+                field_spec: Some(FieldSpec {
+                    table_key: LAYOUT_OCCURRENCE,
+                    field_key: 1,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        field.calcs.conditions.push(om_layout::ConditionalFormat {
+            formula: Some(formula(&schema, "Items::Amount > 0")),
+            ..Default::default()
+        });
+        let at = crate::report::ContentContext {
+            record: 0,
+            page: 0,
+            group: None,
+            portal: None,
+        };
+        let formats =
+            |calcs: &Calculations| evaluator(calcs, &schema).report_conditions(&field, 1, at, true);
+        assert_eq!(formats(&calcs).unwrap(), [0]);
+        calcs.cache.get_mut().records.remove(&(ROW_TABLE, 30));
+        assert_eq!(formats(&calcs).unwrap_err().code, -1);
+        calcs.failed.insert(CalcNeed::Record {
+            table: ROW_TABLE,
+            record: 30,
+        });
+        assert_eq!(formats(&calcs).unwrap_err().code, 3);
+        // The same flags in a header have no effect on the height.
+        assert!(evaluator(&calcs, &schema)
+            .report_conditions(&field, 1, at, false)
+            .is_ok());
+    }
+
+    #[test]
     fn pending_portal_filters_stay_pending_rather_than_empty() {
         let schema = portal_schema();
         let calcs = Calculations::default();
@@ -5214,6 +5793,14 @@ mod tests {
         assert_eq!(
             &*evaluator.portal_records(&portal, 1).unwrap(),
             &[30, 10, 20]
+        );
+        // Preview must not reuse the fallback Browse just cached.
+        assert_eq!(
+            evaluator
+                .report_portal_records(&portal, 1)
+                .unwrap_err()
+                .code,
+            3
         );
     }
 
@@ -7036,13 +7623,13 @@ mod tests {
 
     #[test]
     fn pending_related_sets_wait_before_skipping_unstored_targets_or_running_fallbacks() {
-        for call in [
-            "Items::Inner",
-            "Lookup ( Items::Inner ; Let ( $n = 1 ; 0 ) )",
-            "LookupNext ( Items::Inner ; Higher )",
-            "Sum ( Items::Inner )",
-            "Last ( Items::Inner )",
-            "GetNthRecord ( Items::Inner ; 1 )",
+        for (call, first_only) in [
+            ("Items::Inner", true),
+            ("Lookup ( Items::Inner ; Let ( $n = 1 ; 0 ) )", true),
+            ("LookupNext ( Items::Inner ; Higher )", true),
+            ("Sum ( Items::Inner )", false),
+            ("Last ( Items::Inner )", false),
+            ("GetNthRecord ( Items::Inner ; 1 )", true),
         ] {
             let (mut schema, mut calcs) = pending_container_fixture();
             schema.add_relationship(om_data::host::RelationshipDef::new(
@@ -7061,15 +7648,20 @@ mod tests {
                 .named_field_value("Outer", 1)
                 .is_none());
             let needs = calcs.take_wanted();
-            assert_eq!(
-                needs,
-                [CalcNeed::RelatedIds {
+            let expected = if first_only {
+                CalcNeed::RelatedFirst {
                     from: OCCURRENCE,
                     record: 1,
-                    to: ROW_OCCURRENCE
-                }],
-                "{call}"
-            );
+                    to: ROW_OCCURRENCE,
+                }
+            } else {
+                CalcNeed::RelatedIds {
+                    from: OCCURRENCE,
+                    record: 1,
+                    to: ROW_OCCURRENCE,
+                }
+            };
+            assert_eq!(needs, [expected], "{call}");
             let mut data = CalcData::default();
             data.related
                 .insert((OCCURRENCE, 1, ROW_OCCURRENCE), Arc::from([10]));
@@ -7120,7 +7712,7 @@ mod tests {
             let needs = calcs.take_wanted();
             assert_eq!(
                 needs,
-                [CalcNeed::RelatedIds {
+                [CalcNeed::RelatedFirst {
                     from: OCCURRENCE,
                     record: 1,
                     to: ROW_OCCURRENCE

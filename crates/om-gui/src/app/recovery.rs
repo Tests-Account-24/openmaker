@@ -2189,6 +2189,10 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let draft = |deleted: bool| RelatedDraft {
+            first_totals: Default::default(),
+            inserted_original: None,
+            line_display: Default::default(),
+            assigned_inputs: Default::default(),
             key: crate::scripting::DraftKey::fresh(),
             reserved: None,
             matched_cells: Default::default(),
@@ -2208,6 +2212,7 @@ mod tests {
             version: Some(4),
             begun: None,
             matched: false,
+            initial_number: None,
             creation_parent: None,
             first_related_key: None,
             related_self: None,

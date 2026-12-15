@@ -1245,7 +1245,7 @@ impl NativeProvider {
         }
         if owners.is_empty() && unreached.is_none() && open.settled.is_empty() {
             if keep {
-                return self.commit_keeping(skip_validation);
+                return self.commit_keeping(skip_validation, None).map(drop);
             }
             return match outcome(self.commit(skip_validation)) {
                 (_, None) => Ok(()),
@@ -1993,7 +1993,9 @@ fn routed_write(
         prepared: write.prepared,
         creation: om_data::RecordCreation::Other,
         single_field_step: false,
+        commit_locals: None,
         assignments: None,
+        assigned_history: None,
     };
     match plan {
         Some(plan) => {

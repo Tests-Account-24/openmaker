@@ -1935,6 +1935,53 @@ pub(crate) fn indexed_find(
     Ok(missing.is_empty().then_some(found))
 }
 
+/// Run a [`finders::checked_related_program`] on `session` for `table`,
+/// returning `Ok(Some((definite, borderline)))` only when every checked value
+/// index already existed, the program fit one request page, and the host ran
+/// it without error. Returns `Ok(None)` when any index is missing, the program
+/// does not fit, or the host refuses it (leaving the caller to scan the hop).
+pub(crate) fn indexed_related_query(
+    session: &mut om_session::Session,
+    table: u64,
+    checks: &[FieldIndex],
+    clauses: &[finders::RelatedClause],
+    all_exact: bool,
+) -> Result<Option<(RidList, RidList)>, DataError> {
+    let file_id = session
+        .opened_file()
+        .ok_or_else(|| DataError::new("No hosted file is open."))?
+        .reply
+        .file_id;
+    let mut reads = Vec::new();
+    for &check in checks {
+        if !reads.contains(&check) {
+            reads.push(check);
+        }
+    }
+    let conn_key = session.connection_key();
+    let key_fn = |instruction: u32| om_crypto::query_access_key(instruction, conn_key, file_id);
+    let Some(program) =
+        finders::checked_related_program(file_id, table, &reads, clauses, all_exact, Some(&key_fn))
+            .filter(|program| program.len() <= om_protocol::PAGE_LIMIT)
+    else {
+        return Ok(None);
+    };
+    let reply = session
+        .query(&program)
+        .map_err(|e| failure("find related records", e))?;
+    if query_error(&reply.slots).is_some() {
+        return Ok(None);
+    }
+    let unreadable = || DataError::new("The host's related-query reply could not be read.");
+    let existed = finders::indexes_existed(&reply.slots, reads.len()).ok_or_else(unreadable)?;
+    if !existed.iter().all(|&present| present) {
+        return Ok(None);
+    }
+    finders::related_found(&reply.slots)
+        .map(Some)
+        .ok_or_else(unreadable)
+}
+
 /// The duplicate-state accounting budget for a client find ([`ClientFind`]).
 const CLIENT_FIND_BUDGET: usize = 64 << 20;
 
@@ -2090,7 +2137,10 @@ fn related_keys(
     // value, file-metadata.md 4).
     let filled: Vec<String> = texts
         .iter()
-        .filter(|t| t.split(['\r', '\n']).any(|line| !line.is_empty()))
+        .filter(|t| {
+            t.split(om_query::keys::VALUE_SEPARATORS)
+                .any(|line| !line.is_empty())
+        })
         .map(|t| part(t).to_owned())
         .collect();
     if filled.is_empty() {

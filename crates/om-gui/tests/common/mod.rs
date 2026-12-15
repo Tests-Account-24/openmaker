@@ -188,6 +188,22 @@ pub fn save_record(app: &mut App) {
     app.run_steps(2);
 }
 
+/// A click on the Portals layout's background, right of the Name field and
+/// above the portal.
+pub fn click_portal_background(app: &mut App) {
+    let name = text_field(app, "Name").rect();
+    let background = egui::pos2(name.max.x + 200.0, name.center().y);
+    for pressed in [true, false] {
+        app.event(egui::Event::PointerButton {
+            pos: background,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+    }
+    app.run_steps(2);
+}
+
 /// Records > Revert Record..., confirmed in its dialog (#871), and
 /// waited for: the menu runs Revert Record/Request (51) as a script step,
 /// which reverts on the worker.
@@ -438,5 +454,59 @@ impl DataProvider for LargeLayoutProvider {
     }
     fn close(&mut self) {
         self.0.close();
+    }
+}
+
+/// Bind each object event to its script in the layout cache.
+pub fn add_object_triggers(
+    root: &mut om_hbam::OwnedNode,
+    layout: u64,
+    object: u64,
+    triggers: &[(om_data::runtime::TriggerEvent, u64)],
+) {
+    use om_hbam::{serial, slot::uint_segment};
+    let (layout, object) = (uint_segment(layout), serial::encode(object));
+    let cache: [&[u8]; 6] = [&[4], &[5], &layout, &[5], &object, &[0x30]];
+    bind_triggers(root, &cache, triggers);
+}
+
+/// Bind layout events using the same trigger records as object events.
+pub fn add_layout_triggers(
+    root: &mut om_hbam::OwnedNode,
+    layout: u64,
+    triggers: &[(om_data::runtime::TriggerEvent, u64)],
+) {
+    let layout = om_hbam::slot::uint_segment(layout);
+    bind_triggers(root, &[&[4], &[5], &layout, &[0x30]], triggers);
+}
+
+fn bind_triggers(
+    root: &mut om_hbam::OwnedNode,
+    cache: &[&[u8]],
+    triggers: &[(om_data::runtime::TriggerEvent, u64)],
+) {
+    use om_hbam::{slot::uint_segment, OwnedNode};
+    let mut count = cache.to_vec();
+    count.push(&[4]);
+    root.put(
+        &count,
+        OwnedNode::leaf(Vec::new(), (triggers.len() as u16).to_be_bytes().to_vec()),
+    );
+    for (event, script) in triggers {
+        let event = event.id();
+        let record = om_layout::triggers::encode_record(&om_layout::ScriptTrigger {
+            event,
+            script: Some(*script),
+            file_reference: None,
+            external: false,
+            modes: 1,
+            option: 0,
+            extra: Vec::new(),
+            parameter: None,
+        });
+        let event = uint_segment(u64::from(event));
+        let mut entry = cache.to_vec();
+        entry.extend([&[5][..], &event, &[1]]);
+        root.put(&entry, OwnedNode::leaf(Vec::new(), record));
     }
 }

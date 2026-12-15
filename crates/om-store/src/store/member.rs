@@ -13,6 +13,11 @@
 //! pages on demand and acknowledging incidents are refused on a member
 //! (`Store::not_member`); a member's own checkpoint frees what it can as
 //! any checkpoint does.
+//!
+//! A member's open records it in repair, its required end not yet known,
+//! when it finds a sign that the member may have lost what it acknowledged
+//! (section 7.5; section 7.1, "Repair, as built"), and says so to the core
+//! ([`Recovered::repair`]), which fences it.
 
 use std::sync::Arc;
 
@@ -26,6 +31,7 @@ use crate::entry::{Entry, ServerId};
 use crate::log::LogError;
 use crate::page::{Hash, TreeName};
 use crate::pagefile::SpaceError;
+use crate::state::Repair;
 use crate::sys::Fs;
 use crate::sys::Random;
 
@@ -68,6 +74,70 @@ pub struct Recovered {
     pub published: u64,
     /// The log's largest entry after `base`: its index and payload size.
     pub largest: Option<(u64, u64)>,
+    /// The member is in repair (section 7.5), and so fenced: what its open
+    /// left in force ([`super::Opened::repair`]).
+    pub repair: Option<Repair>,
+}
+
+/// How a member's open keeps the fence of section 7.5: as that section
+/// says, or, in the simulator, with one of its planted defects
+/// (`consensus::Plant`), each the breach of one of its rules. Outside the
+/// simulator only [`Fencing::Kept`] is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum Fencing {
+    /// Every sign recorded before anything it guards, and the record kept.
+    Kept,
+    /// No fence: a passed-over copy with no whole batch after the marker
+    /// is recorded as an incident, as on a single server, and the member
+    /// goes on; an unreadable end fails the open (before part 2).
+    Unfenced,
+    /// A sign is in force for the start that found it, and recorded only
+    /// after its first answer to another member has gone out.
+    AfterAnswer,
+    /// A start that finds no sign clears the record of an earlier one.
+    ClearedByRestart,
+    /// A passed-over copy with no whole batch after the marker settles the
+    /// mark with no record, and fences nothing.
+    MarkUnsettled,
+    /// An unreadable end is in force for the start that found it, and never
+    /// recorded.
+    UnreadableUnrecorded,
+}
+
+impl Fencing {
+    /// Whether a sign fences the member at all.
+    pub(crate) fn fences(self) -> bool {
+        self != Fencing::Unfenced
+    }
+
+    /// Whether a passed-over copy with no whole batch after the marker is
+    /// recorded before the mark is settled.
+    pub(crate) fn records_lost_batch(self) -> bool {
+        !matches!(self, Fencing::AfterAnswer | Fencing::MarkUnsettled)
+    }
+
+    /// Whether an unreadable end is recorded before the open returns.
+    pub(crate) fn records_unreadable_end(self) -> bool {
+        !matches!(self, Fencing::AfterAnswer | Fencing::UnreadableUnrecorded)
+    }
+
+    /// Whether a passed-over copy left unrecorded is in force all the same.
+    pub(crate) fn in_force_unrecorded(self) -> bool {
+        self != Fencing::MarkUnsettled
+    }
+
+    /// Whether a start that finds no sign clears the record.
+    pub(crate) fn clears_on_restart(self) -> bool {
+        self == Fencing::ClearedByRestart
+    }
+
+    /// Whether a sign left unrecorded is recorded once the member has
+    /// answered another member.
+    #[cfg(test)]
+    pub(crate) fn records_after_answer(self) -> bool {
+        self == Fencing::AfterAnswer
+    }
 }
 
 impl Store {
@@ -85,12 +155,52 @@ impl Store {
 
     /// Opens the store as a member of a cluster (section 7.1): the replay
     /// applies as far as the committed position its marker recorded, the
-    /// term is the one `state` recorded, and the open writes no entry.
+    /// term is the one `state` recorded, and the open writes no entry. A
+    /// sign that the member may have lost what it acknowledged is recorded
+    /// as a repair, before anything it guards, as `fencing` says (section
+    /// 7.5).
     pub(crate) fn open_member(
         fs: Arc<dyn Fs>,
         config: super::Config,
+        fencing: Fencing,
     ) -> Result<(Store, Opened), OpenError> {
-        Store::start_as(fs, config, super::How::Normal, true)
+        Store::start_as(fs, config, super::How::Normal, Some(fencing))
+    }
+
+    /// The repair `state` records (section 7.5): what the next start of
+    /// this member will find in force, whatever it finds besides.
+    pub fn repair_record(&self) -> Option<Repair> {
+        self.log.state().values().repair
+    }
+
+    /// Whether the repair in force is not recorded yet: a planted defect
+    /// ([`Fencing::AfterAnswer`]).
+    #[cfg(test)]
+    pub(crate) fn repair_unrecorded(&self) -> bool {
+        self.fence_unrecorded
+    }
+
+    /// Records the repair in force, if it is not recorded yet: a planted
+    /// defect's late record ([`Fencing::AfterAnswer`]).
+    #[cfg(test)]
+    pub(crate) fn record_late_repair(&mut self) -> Result<(), WriteError> {
+        if !self.fence_unrecorded {
+            return Ok(());
+        }
+        self.usable()?;
+        let fence = self.fence;
+        let result = self.log.update_state(|v| {
+            if v.repair.is_none() {
+                v.repair = fence;
+            }
+        });
+        match result {
+            Ok(()) => {
+                self.fence_unrecorded = false;
+                Ok(())
+            }
+            Err(e) => Err(self.stop_log(format!("the repair's record failed: {e}"), &e)),
+        }
     }
 
     /// Whether the store is a member of a cluster.
@@ -129,6 +239,7 @@ impl Store {
             committed: self.log.committed(),
             published: self.published.position.index,
             largest,
+            repair: self.fence,
         })
     }
 

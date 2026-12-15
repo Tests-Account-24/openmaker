@@ -1,9 +1,9 @@
 //! Report pagination in layout points, independent of a screen or PDF backend.
 //!
-//! One column with indivisible body records, repeated headers/footers,
-//! first-page title replacements, once-only grand summaries and sorted
-//! sub-summary groups. Navigation parts never print. Advanced part rules
-//! are refused rather than approximated. Placements retain source part and
+//! One column with repeated headers and footers, first-page title
+//! replacements, once-only grand summaries and sorted sub-summary groups.
+//! Only a single fixed body can continue on a second page. Navigation
+//! parts never print. Placements retain source part and
 //! record indexes so Preview and printing can reuse exactly the same plan.
 //! A part whose sliding objects resize it ([`paginate_with`]) is measured
 //! for each record, on the physical page it is placed on.
@@ -66,8 +66,16 @@ impl PageSize {
 /// layouts set and their list layouts do not. Its meaning is not decoded:
 /// FileMaker Pro 26 shows the same Part Setup row-state options for both
 /// kinds of body, and prints a Details body the same on every page
-/// (layout-model.md 4.3). It changes no page plan and no part style.
+/// (layout-model.md 4.3). The fixed body observed across two pages also
+/// had this bit. Whether it controls that break is unknown.
 pub const DETAILS_BODY_FLAG: u64 = 0x400;
+
+// Its meaning is unknown. The paired PDFs in layout-model.md 4.3 agree
+// for whole parts, but differ for a body taller than the printable page.
+const PART_FLAG_80: u64 = 0x80;
+// Also observed alone on a body, with and without a visible group
+// heading. Neither bit changed the page breaks there (layout-model.md 4.3).
+const BODY_FLAG_8: u64 = 0x8;
 
 /// `LayoutDef.flags` bit `0x400`: Layout Setup > Printing's "Print in 2
 /// columns" is checked (layout-model.md 4.2, #925). The stored column count
@@ -81,7 +89,10 @@ pub struct Placement {
     pub record: usize,
     /// Top edge on the physical page, including the top margin.
     pub top: f64,
-    /// Printed height: the part's own unless sliding resized it.
+    /// Source offset for either piece of a body spanning two pages.
+    /// A whole part, even one shortened by sliding, has no offset.
+    pub body_offset: Option<f64>,
+    /// Printed height of this placement on the page.
     pub height: f64,
 }
 
@@ -176,6 +187,32 @@ pub fn paginate_with<E: From<String>>(
             String::from("The first-page header and footer exceed the printable height").into(),
         );
     }
+    // One body with ordinary headers and footers has just one page
+    // capacity. With 0x80, let the whole-part check below use its height
+    // after sliding (layout-model.md 4.3). Elsewhere the effect on page
+    // breaks is unknown, so check the saved height before reading records.
+    let single_body = records == 1
+        && layout.parts.iter().all(|p| {
+            matches!(
+                p.kind(),
+                PartKind::Header | PartKind::Body | PartKind::Footer
+            )
+        });
+    let available = capacity(true).min(capacity(false));
+    if layout.parts.iter().any(|p| {
+        matches!(p.flags, PART_FLAG_80 | BODY_FLAG_8)
+            && matches!(
+                p.kind(),
+                PartKind::Body | PartKind::LeadingSubSummary | PartKind::TrailingGrandSummary
+            )
+            && p.height > available
+            && !(single_body && p.kind() == PartKind::Body && p.flags == PART_FLAG_80)
+    }) {
+        return Err(String::from(
+            "A part with flag 0x80 or 0x8 that exceeds the space between the header and footer on the first or an ordinary page is unsupported",
+        )
+        .into());
+    }
     let mut measure = |part: usize, record: usize, page: usize| -> Result<f64, E> {
         let measured = height(part, record, page)?;
         if !measured.is_finite() || measured < 0.0 || measured > layout.parts[part].height + 0.001 {
@@ -184,10 +221,12 @@ pub fn paginate_with<E: From<String>>(
         Ok(measured)
     };
     let too_tall = || -> E {
-        String::from("A report part is taller than the page; splitting parts is unsupported").into()
+        String::from("A report part is taller than the page. OpenMaker cannot split it here.")
+            .into()
     };
     // The flowing content is independent of the source part order/offsets.
-    // Each item is placed whole, or moved once to a fresh ordinary page.
+    // Only a fixed body at a clear break can span two pages. Other
+    // items move at most once to a fresh ordinary page.
     // This also permits a title-only cover and a trailing-grand-only last page.
     let mut pages = Vec::new();
     let mut flow_parts: Vec<Placement> = Vec::new();
@@ -203,6 +242,7 @@ pub fn paginate_with<E: From<String>>(
                 part,
                 record: first_record,
                 top: paper.margins.top,
+                body_offset: None,
                 height: layout.parts[part].height,
             });
         }
@@ -218,6 +258,7 @@ pub fn paginate_with<E: From<String>>(
                     last_record
                 },
                 top: paper.height - paper.margins.bottom - layout.parts[part].height,
+                body_offset: None,
                 height: layout.parts[part].height,
             });
         }
@@ -226,6 +267,27 @@ pub fn paginate_with<E: From<String>>(
     let leading_sub = |part: usize| layout.parts[part].kind() == PartKind::LeadingSubSummary;
     for (index, &(part, record)) in flow.items.iter().enumerate() {
         let mut part_height = measure(part, record, pages.len())?;
+        let cut = paper.printable_height();
+        if records == 1
+            && part_height > cut + 0.001
+            && part_height == layout.parts[part].height
+            && can_continue_body(layout, cut)
+        {
+            if measure(part, record, 1)? != part_height {
+                return Err(too_tall());
+            }
+            let piece = |offset, height| {
+                vec![Placement {
+                    part,
+                    record,
+                    top: paper.margins.top,
+                    body_offset: Some(offset),
+                    height,
+                }]
+            };
+            let pages = vec![piece(0.0, cut), piece(cut, part_height - cut)];
+            return Ok(ReportPlan { paper, pages });
+        }
         // A leading sub-summary prints on the page of the first record it
         // heads: with any leading sub-summaries after it, it moves to the next
         // page together with that record's body when the body does not fit
@@ -274,12 +336,49 @@ pub fn paginate_with<E: From<String>>(
             part,
             record,
             top: paper.margins.top + stored(header) + used,
+            body_offset: None,
             height: part_height,
         });
         used += part_height;
     }
     finish_page(&mut pages, &mut flow_parts);
     Ok(ReportPlan { paper, pages })
+}
+
+/// FileMaker continued a fixed body at the printable height when the
+/// break was clear. Even a label starting exactly on the break changed
+/// the second page's origin (layout-model.md 4.3). Keep portals whole.
+fn can_continue_body(layout: &Layout, cut: f64) -> bool {
+    let [body] = layout.parts.as_slice() else {
+        return false;
+    };
+    if body.flags != DETAILS_BODY_FLAG || body.top != 0.0 || body.height > 2.0 * cut {
+        return false;
+    }
+    // Index portal ids once. A linear parent lookup for each child
+    // would make planning a large portal quadratic.
+    let portals: std::collections::BTreeSet<_> = layout
+        .objects
+        .objects
+        .iter()
+        .filter(|o| o.parent.is_none() && o.kind() == crate::ObjectKind::Portal)
+        .map(|o| o.id)
+        .collect();
+    layout.objects.objects.iter().all(|object| {
+        if object.flags & crate::sliding::NON_PRINTING != 0 {
+            return true;
+        }
+        if object.flags & (crate::sliding::LEFT | crate::sliding::UP) != 0 {
+            return false;
+        }
+        if let Some(parent) = object.parent {
+            return portals.contains(&parent);
+        }
+        object
+            .bounds
+            .as_ref()
+            .is_some_and(|r| (r.top < cut && r.bottom <= cut) || r.top > cut)
+    })
 }
 
 /// A report's printing parts and its flowing (part, record) items, in order.
@@ -343,12 +442,24 @@ fn report_flow(
             return Err("Overlapping layout parts are unsupported".into());
         }
         ranges.push((p.top, p.bottom()));
-        // FileMaker prints a body with this bit as it prints one without.
-        let flags = match p.kind() {
-            PartKind::Body => p.flags & !DETAILS_BODY_FLAG,
-            _ => p.flags,
-        };
-        let unsupported_options = flags != 0 || p.page_break_after != 0 || !p.other.is_empty();
+        // Only the observed single-bit cases. Only can_continue_body
+        // requires a body's 0x400, since that is the case measured in
+        // FileMaker Pro. The height check for flowing parts needs the
+        // header and footer, known in paginate_with.
+        let supported_flags = matches!(
+            (p.kind(), p.flags),
+            (_, 0)
+                | (PartKind::Body, DETAILS_BODY_FLAG | BODY_FLAG_8)
+                | (
+                    PartKind::Header
+                        | PartKind::Body
+                        | PartKind::LeadingSubSummary
+                        | PartKind::TrailingGrandSummary,
+                    PART_FLAG_80
+                )
+        );
+        let unsupported_options =
+            !supported_flags || p.page_break_after != 0 || !p.other.is_empty();
         let slot = match p.kind() {
             PartKind::TopNavigation | PartKind::BottomNavigation => continue,
             PartKind::LeadingSubSummary | PartKind::TrailingSubSummary => {
@@ -758,17 +869,37 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        let groups = BreakGroups {
+        let groups = [BreakGroups {
             field: BreakField {
                 occurrence: 5,
                 field: 1,
             },
             depth: 0,
             groups: (0..60).map(|r| usize::from(r >= 22)).collect(),
-        };
+        }];
         // 720 printable points: the header, 11 bodies and one heading fill
         // page 2 exactly when the heading stays there.
-        let plan = paginate(&layout, 60, PageSize::default(), &[groups]).unwrap();
+        let plan = paginate(&layout, 60, PageSize::default(), &groups).unwrap();
+        // Clearing these two flags kept the heading with its first row
+        // and did not repeat it on continuation pages (layout-model.md 4.3).
+        let mut flagged = layout.clone();
+        flagged.parts[1].flags = 0x80;
+        flagged.parts[2].flags = 0x8;
+        assert_eq!(
+            paginate(&flagged, 60, PageSize::default(), &groups).unwrap(),
+            plan
+        );
+        flagged.parts[2].flags |= 0x80;
+        assert!(paginate(&flagged, 60, PageSize::default(), &groups).is_err());
+        // Even if measurement would shrink the body to fit.
+        flagged.parts[2].flags = 0x8;
+        flagged.parts[2].height = 700.0;
+        assert!(
+            paginate_with::<String>(&flagged, 60, PageSize::default(), &groups, |_, _, _| Ok(
+                1.0
+            ))
+            .is_err()
+        );
         let page = |n: usize| {
             plan.pages[n]
                 .iter()
@@ -882,7 +1013,15 @@ mod tests {
             ..Default::default()
         };
         let paper = PageSize::default();
+        // FileMaker also moves the trailing grand whole with 0x80 set.
+        // Check the same page breaks and placements for the three kinds
+        // observed in the paired PDFs (layout-model.md 4.3).
+        let plain = paginate(&layout, 9, paper.clone(), &[]).unwrap();
+        for i in [1, 3, 4] {
+            layout.parts[i].flags = 0x80;
+        }
         let plan = paginate(&layout, 9, paper.clone(), &[]).unwrap();
+        assert_eq!(plan.pages, plain.pages);
         assert_eq!(plan.paper, paper);
         let parts = |page: usize| {
             plan.pages[page]
@@ -918,6 +1057,9 @@ mod tests {
         );
         assert_eq!(parts(3), [(1, 8, 36.0), (4, 8, 76.0), (5, 8, 716.0)]);
         assert_eq!(plan.pages.len(), 4);
+        layout.parts[4].flags |= 0x40;
+        assert!(paginate(&layout, 9, paper.clone(), &[]).is_err());
+        layout.parts[4].flags = 0x80;
         // A full-page title can be a cover; flow resumes on ordinary paper.
         layout.parts[0].height = 720.0;
         let mut offset = 0.0;
@@ -927,6 +1069,9 @@ mod tests {
         }
         layout.parts.pop(); // No title footer.
         layout.parts.pop(); // No ordinary footer on the cover.
+        assert!(paginate(&layout, 1, paper.clone(), &[]).is_err());
+        layout.parts[3].flags = 0;
+        layout.parts[4].flags = 0;
         let cover = paginate(&layout, 1, paper.clone(), &[]).unwrap();
         assert_eq!(
             cover.pages[0],
@@ -934,14 +1079,23 @@ mod tests {
                 part: 0,
                 record: 0,
                 top: 36.0,
+                body_offset: None,
                 height: 720.0,
             }]
         );
         assert_eq!(cover.pages[1][0].part, 1);
+        layout.parts[0].height = 80.0;
+        layout.parts[4].flags = 0x80;
         layout.parts[4].height = 721.0;
+        // A short measured height must not enable an oversized part
+        // with this bit. FileMaker can change the number of pages.
+        assert!(
+            paginate_with::<String>(&layout, 1, paper.clone(), &[], |_, _, _| Ok(1.0)).is_err()
+        );
+        layout.parts[4].flags = 0;
         assert!(paginate(&layout, 1, paper, &[])
             .unwrap_err()
-            .contains("splitting parts"));
+            .contains("taller than the page"));
     }
 
     #[test]
@@ -1036,5 +1190,23 @@ mod tests {
             .unwrap_err(),
             "pending"
         );
+
+        // One body between a header and footer can fit after sliding,
+        // even when its saved height spans several pages (layout-model.md 4.3).
+        let mut sheet = layout;
+        sheet.parts.remove(2);
+        sheet.parts[1].height = 3348.0;
+        sheet.parts[1].flags = 0x80;
+        sheet.parts[2].top = 3388.0;
+        let plan = |records, height| {
+            paginate_with::<String>(&sheet, records, PageSize::default(), &[], |_, _, _| {
+                Ok(height)
+            })
+        };
+        let page = plan(1, 171.0).unwrap();
+        assert_eq!(page.pages.len(), 1);
+        assert_eq!(page.pages[0][1].height, 171.0);
+        assert!(plan(1, 641.0).is_err());
+        assert!(plan(2, 171.0).is_err());
     }
 }

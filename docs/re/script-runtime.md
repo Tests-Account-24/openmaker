@@ -642,6 +642,56 @@ transaction-skipped steps leave it; a new top-level script starts with 0
 - Server, WebDirect and Data API runtimes never show dialogs and behave as
   if capture were on ((doc) `set-error-capture.html`, `running-scripts-on-server.html`).
 
+#### Show/Hide Menubar on macOS
+
+[O] FileMaker Pro 26.1.1 on macOS, Browse, a disposable local copy.
+From the Scripts menu, a script set error capture Off and ran
+[Show/Hide Menubar](https://github.com/OpenMaker-Dev/openmaker/issues/1715)
+(166) with Show, Hide and Toggle in that order. After each step,
+`Get ( LastError )` was 3 and both `Get ( MenubarState )` and
+`Get ( StatusAreaState )` stayed 1. No alert needed an answer.
+Show/Hide Toolbars [Hide] then returned 0 and the status area state
+became 0. A separate run through AppleScript with error capture On
+also gave 3 for Show and 0 for the next toolbar step.
+
+[U] A single button step, other modes, hosted files and other platforms.
+
+#### Refresh Object on the desktop
+
+[O] FileMaker Pro 26.1.1 on macOS, four batches of four scripts on
+disposable local copies in Browse. AppleScript ran each script and
+read a global that the step immediately after Refresh Object (167) set
+to `Get ( LastError )` and the trial identifier. All 16 identifiers
+matched. No script needed an answer to an alert.
+
+| Object name calculation | Error |
+| --- | --- |
+| Empty string | 116 |
+| `GetValue ( "one" ; 2 )`, repetition 1 | 116 |
+| Name absent from the layout | 116 |
+| No name calculation stored | 116 |
+| Name of the active field object | 0 |
+| Same name with ASCII letter case reversed | 0 |
+
+The first two batches used the first four cases. One ran with Set Error
+Capture On, the other with no capture step. On a second layout, the
+other two batches used Go to Object to enter a named field before each
+refresh. The layout's entry trigger was replaced with a successful exit
+on the disposable copy. The first of these batches used rows 1, 2, 3 and
+5 with no capture step. The second used rows 4, 2, 3 and 6 with capture
+explicitly Off. Go to Object returned 0 each time.
+`Get ( ActiveLayoutObjectName )` matched the field's exact name before
+and after all eight refreshes. The only case-reversed name tested was
+that of the focused field.
+
+[I] Refresh Object leaves a missing target for the script to handle
+through error 116, even when a field has focus. Matching ASCII letters
+without regard to case on other objects is inferred.
+[U] Non-ASCII case differences, duplicate names, other modes, buttons
+and Refresh Portal, including writes after a [scripted position disappears](https://github.com/OpenMaker-Dev/openmaker/issues/1755)
+or through a [portal with a malformed stored sort](https://github.com/OpenMaker-Dev/openmaker/issues/1758).
+These trials did not measure which cached values a successful refresh invalidates.
+
 ### 4.5 MapError (0xa6ec20)
 
 Maps internal engine codes to documented ones before storing (obs, decoded
@@ -787,6 +837,54 @@ also governs unknown-step handling (4.9).
   slices of at most 100 ms until the time has elapsed, aborting if the
   session was disconnected (obs). WebDirect and Data API have their own
   handlers (fmwipd routes 62 specially; doc says avoid it there).
+
+#### Browse commands during a pause
+
+[O] In FileMaker Pro 26.1.1 on macOS, a generated local file opened
+in Browse with one record and full menus
+([#1481](https://github.com/OpenMaker-Dev/openmaker/issues/1481)).
+A script paused indefinitely, set two local variables, paused again,
+then edited and committed the original record, created another and
+committed it. The open Records menu gave these states before the
+script, at both pauses and after the script ended.
+
+| Commands | Before | Paused | After |
+| --- | --- | --- | --- |
+| New Record, Duplicate Record, Delete Record, Delete All Records | On | Off | On |
+| Show Omitted Only, Omit Record, Omit Multiple, Sort Records | On | Off | On |
+| Go to Record, Refresh Window, Modify Last Find | On | On | On |
+| Saved Finds submenu | On | On | On |
+| Show All Records, Unsort | Off | Off | Off |
+| Replace Field Contents, Relookup Field Contents, Revert Record | Off | Off | Off |
+
+In a separate run, Command-N at the first pause and Command-D at the
+second left Continue available. The file closed with just the original
+record and the one the script created, with their respective memos.
+The toolbar's New Record, Delete Record, Sort and Share were enabled
+before and after and disabled at both pauses. Replacing both pauses
+with seven-second pauses gave the same toolbar states and the same
+New, Duplicate and Delete menu states.
+
+[O] A further script created two more records, omitted one and sorted
+the remaining two by Text before pausing. Show All Records, Unsort,
+Delete Found Records and the toolbar's Show All were disabled during
+the pause and enabled after Continue. Go to Record, Refresh Window
+and Modify Last Find stayed enabled.
+
+[O] In another copy, the File menu at the second indefinite pause
+kept Print and Save/Send Records As > PDF enabled. Export Records,
+Save a Copy As, Import Records > File and Save/Send Records As > Excel
+and Snapshot Link were disabled. Both submenu headings stayed enabled.
+After Continue and script completion all these items were enabled.
+The trial read menu states only
+([#1488](https://github.com/OpenMaker-Dev/openmaker/issues/1488)).
+
+[I] The pause restricts these user commands independently of the
+script's ability to perform the corresponding steps.
+[U] Other shortcuts, a field with pending edits, layout buttons,
+selected portal rows, multiple windows or files, restricted menus,
+hosted files, Quick Find, the Find button, switching modes, Find mode
+and FileMaker Go.
 
 ### 6.3 Freeze Window, animation
 
@@ -1146,6 +1244,26 @@ or opened by `WindowFromFileRef`; context changes made by any script are
 visible to its caller afterwards (inf). Server scripts start in the FMSE
 session's window for the file on the file's default (or last) layout with
 all records (doc: "don't have the client's context").
+
+[O] **Go to Layout [original layout] in a subscript.** In two synthetic
+local files in FileMaker Pro 26.1.1 on macOS, three layouts A, B and C
+showed the same table. In Browse in one window, Outer went to B and
+called Inner with Perform Script. Inner went to C, then to the original
+layout. Starting Outer on A or C left the window on B in both files.
+The final layout was read from the layout menu after each script
+([trial and controls](https://github.com/OpenMaker-Dev/openmaker/issues/1478)).
+
+In the second file, omitting Inner's last step left the window on C.
+Adding Go to Layout [original layout] in Outer after the original Inner
+returned took the window back to A or C, whichever Outer started on.
+In a single script, going from A to B to C and then to the original
+layout ended on A. Running Inner directly on B ended on B.
+
+[I] Each script frame remembers its own starting layout. Returning
+from a call leaves the window on the layout the subscript reached.
+
+[U] Switching windows, other files, queued or paused scripts, triggers
+and Go to Related Record's original layout option were not compared.
 
 A file a script in it is performed from is opened for it: "There is no
 need to open an external file when using a script in it—FileMaker Pro
@@ -2046,6 +2164,9 @@ creating Attachments; its option word is 257.
   repetition 1), Previous 101 (nothing active). With Select On the row is
   active without a field (`ActiveLayoutObjectName` the portal, repetition
   0).
+  [U] Set Field after a second client removes the record at a script's
+  [active portal position](https://github.com/OpenMaker-Dev/openmaker/issues/1749)
+  during a pause and the script returns to the portal by name.
 - Rows: the related records, then one empty **creation row** when the
   relationship allows creating records and the portal scrolls (option bit
   `0x1`); a portal that does not scroll reaches only its visible rows.
@@ -2053,6 +2174,78 @@ creating Attachments; its option word is 257.
   are 101 and keep the row; By calculation truncates (1.5 is 1, `"2"` is
   2), and 0, -1, past the last row, `abc` and empty are 101 and change
   nothing. Exit after last leaves the loop with 101 as LastError.
+- [O] In [four local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1731)
+  in Browse in FileMaker Pro 26.1.1 on macOS, a click on a View Only
+  field made one of two saved rows active. A script read the active row
+  and its price, paused for 12 seconds, read both again, set the price
+  to 77, read both prices with GetNthRecord and reverted. With row 2
+  active, leaving it alone or clicking its background during the pause
+  kept row 2 and price 7. Clicking row 1's background instead gave row 1
+  and price 33. Starting on row 1 and clicking row 2 gave row 2 and
+  price 7. RecordOpenState was 0 before and after the pause. Set Field
+  returned 0 and changed only the active row's price. In row order the
+  prices were 33 and 77 with row 2 active, or 77 and 7 with row 1 active.
+  Revert returned 0 and left the record closed in all four copies.
+  [U] Manual Continue, a row button, running another script during the
+  pause, selecting another row after the script ends, the active row
+  number and Go to Portal Row [Next] after a reorder during a pause
+  (both View Only field and background clicks), a
+  [selected record removed by another client](https://github.com/OpenMaker-Dev/openmaker/issues/1742),
+  [Refresh Portal before a related write](https://github.com/OpenMaker-Dev/openmaker/issues/1745)
+  after that removal, unsaved rows, other windows and hosted files.
+- [O] In four local Browse copies in FileMaker Pro 26.1.1 on macOS,
+  clicking a saved row's [background before starting a script](https://github.com/OpenMaker-Dev/openmaker/issues/1744)
+  also made that row active. Clicking row 2 first, or after a View Only
+  field in row 1 or 2, gave active row 2 and price 7. Set Field changed
+  the prices from 33 and 7 to 33 and 77. Clicking a View Only field in
+  row 2 and then the background of row 1 gave active row 1 and price 33.
+  Set Field left 77 and 7. Both steps (Set Field and Revert) returned 0
+  in all four copies. RecordOpenState was 0 at script start and after
+  Revert. [U] A preceding commit or scripted move, a different display
+  order, a click while an edited field is leaving and activation by
+  assistive technology with an editor focused.
+- [O] In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
+  in FileMaker Pro 26.1.1 on macOS, four scripts per copy read
+  `Last ( Related::Value )` through an unsorted Text equality allowing
+  creation. One copy used a stored Number (10, 7), the other stored Text
+  ("101", "707"). Each field had one repetition. Selecting the empty
+  second row gave empty. After Set Field and before commit, Last gave
+  the new second value. With both records saved, selecting row 1 gave
+  the first value and selecting the blank row 3 gave empty. Entering
+  a field on either row kept that result. Revert cleared the selection
+  and Last gave the second value again. In both copies,
+  `GetNthRecord ( Related::Value ; 1 )` kept giving the first value
+  once it was saved, even on row 3.
+  A [stored Number calculation](#a-stored-calculation-on-a-saved-portal-row)
+  also followed the active line.
+  [I] Last reads the active row for that portal's occurrence.
+  [U] Repeating fields, other calculations, unstored calculations on the
+  parent, IsValid on the creation row, other types, other relationships,
+  sorted or filtered portals, transactions, hosted files and mobile clients.
+- [O] Revert Record without a dialog, with no record open, cleared the
+  row and the active field. In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1499)
+  in FileMaker Pro 26.1.1 on macOS the portal had two records and a
+  creation row. Four scripts per copy chose row 2 or 3. One copy had
+  just the row selected, the other had a field entered on it. Revert
+  on either row returned 0, as did Commit Records on row 2. In all
+  three cases ActivePortalRowNumber became 0 and ActiveFieldName was
+  empty. Go to Field then entered row 1. Without either step it stayed
+  on row 2. Asking for row 4 returned 101 and kept the entered field
+  and row in all eight runs. RecordOpenState stayed 0. The next
+  script began on the row the previous one left active.
+  [I] The row and field left by the last step carry over to a script
+  starting immediately in that window. Leaving the portal gives row 0.
+  Selecting just a row keeps that row with no active field.
+  [U] Starting before the next redraw, exit triggers, other initial
+  rows, Revert from a field outside a portal or a portal object at
+  row 0, hosted files and Revert with a dialog.
+- [O] In two local FileMaker Pro 26.1.1 copies, a script left a
+  field entered on row 1 after a request for row 4 returned 101.
+  With no intervening click, the next script reported row 1 at entry
+  and after Go to Field, even when an earlier step had entered the
+  creation row 3 ([comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1508)).
+  [I] A later click in a field outside the portal supersedes the row.
+  [U] Intervening clicks, triggers, other windows and hosted files.
 - Go to Object: a portal becomes the active object (row 0, or the row it
   had); a field in a portal is entered in the active row, else row 1; a
   field in a portal without rows is 101 (the portal active); no such
@@ -2066,9 +2259,82 @@ creating Attachments; its option word is 257.
   focuses the portal as a whole (`AXGroup` "Portal View"), no row or field.
   A pop-up menu in a portal row that a script enters (Go to Object on its
   name: row 1; Go to Portal Row [Last] then Go to Field [Select/perform]:
-  the creation row) takes the focus with its list closed. Slide panels,
-  panels inside panels, and Go to Field into a field on a back panel were
-  not measured.
+  the creation row) takes the focus with its list closed.
+- [O] FileMaker Pro 26.1.1 on macOS, local copies with one saved
+  payment of 10. [Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1685)
+  with Select/perform on the amount in a portal on a back tab panel
+  brought that panel forward. The step returned 0, the active row was
+  1 and the editor had 10 selected. In separate copies a script entered
+  another column of the portal, selected row 2 and entered the amount.
+  The creation row took the typed 7. Tab and closing the file left two
+  payments, 10 and 7.
+  [O] On the same version, a local Number field held 123. When
+  OnObjectExit [refused Go to Field into a portal](https://github.com/OpenMaker-Dev/openmaker/issues/1710)
+  with Select/perform, the step returned 20, the active row stayed 0
+  and the caret stayed at 4. Insert Text without a target or Select
+  inserted a digit, leaving four digits and the caret at 5. In a second
+  copy the three digits were selected before the move and Select/perform
+  was off on the destination. The refusal kept the selection at start 1,
+  size 3. Inserting a digit left one digit and the caret at 2. Both
+  edits were reverted. With Select/perform off on both fields the
+  refusal again kept the caret at 4. When the exit was allowed and
+  the destination requested Select/perform, the step returned 0 and
+  selected both digits in row 1. [U] Partial selections and hosted files.
+  [O] In two more local copies, Go to Field entered a
+  [field of the layout's own table](https://github.com/OpenMaker-Dev/openmaker/issues/1687)
+  outside a portal, with Select/perform in one copy and without it in
+  the other. The fields were on different back tabs. Each step brought
+  its tab forward and returned 0. Get ( ActiveFieldName ) matched the
+  target, ActivePortalRowNumber was 0 and RecordOpenState was 0.
+  [O] In two further copies, [Set Selection](https://github.com/OpenMaker-Dev/openmaker/issues/1691)
+  requested characters 1 through 2 of those fields. Both times the
+  target's tab came forward, the field became active and the portal
+  row and record open state stayed at 0. In a 28-character Text
+  field the step returned 0 and the selection started at 1 with
+  size 2. In an empty Text field on the other tab the step returned
+  5 with start 1 and size 0.
+  [O] Two more copies tested [selection bounds](https://github.com/OpenMaker-Dev/openmaker/issues/1695)
+  in those fields. All eleven ranges in the populated field returned
+  0, including the following cases. Selecting 27 through 30
+  selected the last two characters. Both 29 through 29 and 30 through
+  35 put the caret at 29. Selecting 2 through 1 put it at 2, and
+  0 through 2 put it at 3. The empty field gave error 5, start 1
+  and size 0 for all eleven, including 1 through 0.
+  [O] In two separate copies, Go to Field entered the populated
+  field on the payments tab. Go to Next Field then selected the
+  ten characters of the date in portal row 1. Go to Previous Field
+  from the same starting field entered the empty amount in the
+  creation row (row 2, selection start 1, size 0). Both steps
+  returned 0 and left the payments tab visible and the record closed.
+  [U] Slide panels, nested controls, duplicate field objects, a related
+  field outside a portal, Find mode and a refused exit during the move.
+  Whether the empty field's options affected error 5.
+- [O] Go to Next Field and Go to Previous Field (steps 4 and 5,
+  [#1691](https://github.com/OpenMaker-Dev/openmaker/issues/1691)),
+  FileMaker Pro 26.1.1 on macOS, six local invoice copies. The selected
+  tab stayed in front. The numbers below are positions in the
+  [layout's tab index](layout-model.md#105-a-layout-members-indexes-and-a-new-objects-records).
+  On the payment panel the portal held one saved payment and an empty
+  creation row. One field of the parent (76) fell between the portal's
+  amount (75) and date (77).
+  - From 76, five Next steps reached the date in row 1 (selection size
+    10), then 73, 74 and 75 in row 2, then 76 with no active row.
+    Five Previous steps from 76 visited the same stops in reverse.
+    Every move returned 0 and RecordOpenState stayed 0.
+  - Next from 77 on row 2 reached the date at 78 outside the portal.
+    Previous from 73 on row 1 reached row 2 of the preceding portal
+    (26). With the first panel in front instead, three Next steps from
+    64 reached two dates (selection sizes 10 and 9) and ended at 80.
+    Three Previous steps from 55 gave active rows 2, 0 and 2, ending
+    at 20. The closed copies matched the controls in five tables.
+  [I] Follow the positions on visible panels. From the last field of
+  a portal row go to its first field on the next row if there is one,
+  and conversely for Previous. Enter from outside at the first row
+  going forward and the last going back. The intermediate row 0 on
+  the last route fits position 25, a view-only field shown more than
+  once on the layout. The trace did not identify that object.
+  [U] Other control types, duplicate fields, a change of layout or
+  panel by an exit trigger, Find mode and layouts without a tab order.
 - Set Field into a related field writes the active row's record, else the
   first related record, else (the creation row, or no related record)
   creates one when the relationship allows it, its match field set to the
@@ -2102,6 +2368,1130 @@ creating Attachments; its option word is 257.
   moving when that record lacks the row); Go to Layout away and back
   clears it, Go to Layout to the current layout keeps it.
 
+#### Aggregates before the first related commit
+
+[O] FileMaker Pro 26.1.1 on macOS, local copies
+([first row](https://github.com/OpenMaker-Dev/openmaker/issues/1528),
+[two rows](https://github.com/OpenMaker-Dev/openmaker/issues/1529)).
+One saved parent had no matching children. A single unsorted equality
+joined stored Text keys with child creation enabled. Amount was an
+indexed Number. Scripts selected a portal row by number, used Set Field
+on Amount and read the related field directly and in single-argument
+aggregates. Each step returned 0. The comma in the List column separates
+lines.
+
+| Point of the read | Direct | Count | Sum | Min | Max | List |
+|---|---:|---:|---:|---:|---:|---|
+| Set 10 on row 1 | 10 | 1 | 10 | 10 | 10 | 10 |
+| Then set 7 on row 2 without committing row 1 | 7 | 1 | 10 | 10 | 10 | 10, 7 |
+| Revert both | empty | 0 | empty | empty | empty | empty |
+| Set 10 on row 1 and commit | 10 | 1 | 10 | 10 | 10 | 10 |
+| Set 7 on row 2 after that commit | 7 | 1 | 10 | 10 | 10 | 10, 7 |
+| Revert row 2 | 10 | 1 | 10 | 10 | 10 | 10 |
+
+[O] On a separate local copy, a [Text field](https://github.com/OpenMaker-Dev/openmaker/issues/1547)
+gave an empty List before Set Field on the first creation row. List then
+gave 101 both before and after commit. With that row saved, Set Field
+on the second creation row gave 101 and 707 on separate lines, again
+both before and after commit.
+
+[O] With [no row selected](https://github.com/OpenMaker-Dev/openmaker/issues/1530),
+the first Set Field returned error 0. ActivePortalRowNumber stayed at
+0. Two direct reads before commit gave 10, and a read after Revert was
+empty. Before Revert, Sum gave 10 and Count gave 1.
+Reading the aggregates before the assignment or omitting those initial
+reads gave the same Count and Sum on the selected rows.
+
+[O] In the [saved-row trials](https://github.com/OpenMaker-Dev/openmaker/issues/1534),
+Average gave 10 on the first new row and stayed at 10 when the second
+row held an uncommitted 7. Committing that row gave Count 2, Sum 17 and
+Average 8.5. Setting 5 on row 3 kept Count 2 and Sum 17 until Revert.
+
+[O] Four scripts selected the creation row by number with Select on.
+[Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1533)
+with Select on returned 0 and entered the named field. Immediately after
+inserting 10 on row 1, RecordOpenState was 2 and a direct read gave 10,
+but Count was 0 and Sum empty. Moving to another column ran OnObjectSave
+with row 1, Count 1, Sum 10 and direct 10. Revert left row 0 and no
+match. Committing directly ran OnObjectSave with the same readings and
+kept the 10. With 10 saved, inserting 7 on row 2 gave Count 1, Sum 10
+and direct 7 in OnObjectSave. Revert kept the 10. The Set Field control
+left RecordOpenState at 0 and ran no field save trigger.
+
+[I] When the saved set is empty, the first new match supplies the
+numeric aggregates at field save. Typing and leaving the field should
+give the same result as the insertion.
+
+[U] Typing, ending a script in the entered field and saving by hand,
+OnObjectEnter, OnObjectModify, other trigger reads before OnObjectSave,
+empty results, inserting with Select off or with a field already
+entered, duplicate editors, restricted
+accounts, validation failures, larger sets, two unsaved
+Text rows together, changed keys, deletions, List of other field types,
+other aggregates, sorted relationships, filtered portals, transactions,
+hosted files and mobile clients.
+
+#### Replacing the first amount before commit
+
+[O] FileMaker Pro 26.1.1 on macOS, six local copies with the first-row
+setup above, four scripts per copy ([replacing an amount](https://github.com/OpenMaker-Dev/openmaker/issues/1535)).
+Set Field put 10 in the first creation row. The script read one function
+of Amount, then used Set Field to replace 10 with 7 or clear the field.
+Direct reads and List always showed the replacement. The other functions
+depended on what the script had read before the change.
+
+| First read | Replacement | Count | Sum | Min | Max | Average |
+|---|---:|---:|---:|---:|---:|---:|
+| None | 7 | 1 | 7 | 7 | 7 | 7 |
+| List | 7 | 1 | 7 | 7 | 7 | 7 |
+| Count | 7 | 1 | 7 | 7 | 7 | 7 |
+| Sum | 7 | 1 | 10 | 7 | 7 | 10 |
+| Min | 7 | 1 | 7 | 10 | 7 | 7 |
+| Count | empty | 1 | empty | empty | empty | empty |
+| Sum | empty | 0 | 10 | empty | empty | empty |
+| Average | empty | 1 | 10 | empty | empty | 10 |
+| Max | empty | 0 | empty | empty | 10 | empty |
+
+[O] With Insert Calculated Result instead of the first Set Field,
+moving to another column ran OnObjectSave. Reading only Sum, Min,
+List or none of these in that trigger gave the same results for 7 as
+the corresponding rows above. When the trigger read all five numeric
+functions, they kept 1, 10, 10, 10 and 10 after replacement, even for
+a clear. Commit made all five read the new 7. Revert left no match.
+Replacing the inserted 10 with 7 **before** leaving the field made
+Count 1 and Sum 7 immediately. OnObjectSave then saw 7.
+
+[I] Count, Sum, Min and Max each keep their first reading of this new
+row until commit or revert. Average uses both Count and Sum. A read
+before the inserted field contributes does not fix the result.
+
+[U] Keyboard entry, a second replacement, other keys, multiple new
+matches, unindexed fields, transaction and hosted reads, and mobile.
+
+#### Aggregates while editing a saved portal row
+
+[O] FileMaker Pro 26.1.1 on macOS, five copies with the same relationship and
+indexed Number as above ([saved edits](https://github.com/OpenMaker-Dev/openmaker/issues/1534)).
+Each row below shows the reads after Set Field and before Commit Records
+or Revert Record. Commas in List separate lines. The scripts selected
+the row by number. Omitting the initial reads still gave Sum 17 when
+changing 7 to 9 or 10 to 30 in the two-row set.
+
+| Saved | Edit | Direct | Count | Sum | Average | Min | Max | List | Last |
+|---|---|---:|---:|---:|---:|---:|---:|---|---:|
+| 10 | First to 20 | 20 | 1 | 10 | 10 | 10 | 10 | 20 | 20 |
+| 10, 7 | First to 30 | 30 | 2 | 17 | 8.5 | 7 | 10 | 30, 7 | 30 |
+| 10, 7 | Second to 9 | 9 | 2 | 17 | 8.5 | 7 | 10 | 10, 9 | 9 |
+| 10, 7 | Clear first | empty | 2 | 17 | 8.5 | 7 | 10 | 7 | empty |
+| 10, 7 | Clear second | empty | 2 | 17 | 8.5 | 7 | 10 | 10 | empty |
+
+[O] With no portal row selected, changing the first 10 to 30 gave
+direct 30, Sum 17, List `30, 7` and Last 7. In a separate trial with
+the first row selected, replacing 10 with 20 in the two-row set gave
+direct 20, Count 2 and Sum 17 before Revert.
+After committing 30, Sum was 37 and [Last](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
+was 7 with no row selected. Reverting either clear restored List to
+10, 7.
+
+[O] [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1555)
+with Select on replaced 10 with 20 on row 1. On moving to another column,
+OnObjectSave saw direct 20 and Sum 10. Revert restored 10. With 10 and 7
+saved, inserting 9 on row 2 and committing directly ran OnObjectSave
+on row 2 with direct 9, List `10, 9` and Sum 17. After commit, Sum was 19.
+
+[O] On another local copy, the same four scripts recorded
+RecordOpenState and whether ActiveFieldName was empty. Inserting 20
+or 9 into a saved row gave state 2 and a nonempty field name, also
+during OnObjectSave. Moving to the other column kept state 2.
+Revert and Commit Records gave state 0 and no active field. Setting
+10 and 7 on the creation rows with Set Field gave state 0.
+
+[O] On a sixth copy, changing 7 to 9 gave Sum 17, but
+`Sum ( Amount ; 0 )` gave 9 and StDev, StDevP, Variance and VarianceP
+gave 0.70711, 0.5, 0.5 and 0.25. After reverting and changing 10
+to 30, Sum still gave 17. The two-argument Sum gave 30 and the same
+four functions gave 16.26346, 11.5, 264.5 and 132.25. The scripts
+rounded StDev to five decimal places.
+
+[O] In a keyboard trial on a separate copy, the parent held a total
+copied by a field save script. After replacing the only saved amount
+and pressing Tab, the closed file held the new amount on the child
+and the previous total on the parent. The script's intermediate
+values were not recorded in this trial.
+
+[O] On two other local copies in FileMaker Pro 26.1.1 on macOS, a saved
+row had [a Number with a default](https://github.com/OpenMaker-Dev/openmaker/issues/1578)
+of the form `If ( IsEmpty ( Units ) ; 1 )`, with option word `0x80000008`
+and no validation. After selecting row 1 without entering a field,
+Insert Calculated Result with Select on replaced 1 with 2. LastError
+was 0, ActivePortalRowNumber was 1 and RecordOpenState was 2. On the
+copy with a recording OnObjectSave script, moving to another column
+gave 2 in the trigger. Both closed files held 2 after Commit Records.
+
+[O] On another copy with that default, one saved row and the same
+insert, the direct reference, List, Sum, Min, Max and Average of Units
+all gave 2. Count gave 1. These readings held immediately after the
+insert, in OnObjectSave, in the next column and after Commit Records.
+RecordOpenState was 2 at the first three points and 0 after commit.
+
+[I] For the plain Number above, Count, Sum, Average, Min and Max read
+saved amounts until commit. List reads the edited values and Last
+follows the active row. The Units trial does not isolate which field
+or relationship settings explain the different Sum reading.
+
+[U] Other defaults, inserting into a creation row with this default,
+empty results, inserting the stored value again, typing after
+insertion, timed pauses, ending the script in the field, a dialog
+before returning to Browse, exact trigger reads during typing,
+other aggregates, unindexed fields, drafts and edit sequences beyond
+the [two-input trial](#a-stored-calculation-on-a-saved-portal-row),
+[other keys and creation settings](https://github.com/OpenMaker-Dev/openmaker/issues/1538),
+changed keys, sorted relationships, transactions, hosted and mobile use.
+
+#### Typing over a Text assignment on a saved portal row
+
+[O] FileMaker Pro 26.1.1 on macOS, local file, one saved line.
+The relationship allowed creation and used one unsorted Text
+equality. The Text field's option word `0x20000400` included lookup
+(`0x400`) and no auto-enter calculation. It had no validation.
+The trial did not change the lookup key.
+A script set a Text field to "1" and committed, then selected the
+same line, used Set Field to assign "2" and entered the field with
+Go to Field and Select on. The field read "2" before and after
+entry and the editor showed "2". RecordOpenState was 0.
+After [typing the stored "1" over the assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1586),
+a second script read "1" directly during entry and again after
+Go to Field moved to another column on the same line.
+RecordOpenState was 2 at both points. Commit Records
+returned it to 0. The closed file held "1".
+On a second copy, Set Field By Name instead of Set Field for the
+assignment of "2" gave the same readings and stored text.
+On a third copy with Set Field, typing "3" gave "3" during entry
+and in the other column. Revert Record restored "1" and cleared
+RecordOpenState. The closed file still held "1".
+
+[I] An edit is relative to the assignment, even when the user
+returns the field to its stored text.
+
+[U] Typing back to the assignment, empty text, repeating fields,
+validation, retriggering the lookup, other auto-entry rules,
+other relationships, hosted files and mobile.
+
+#### A stored calculation on a saved portal row
+
+[O] FileMaker Pro 26.1.1 on macOS, one saved line of quantity 1 at
+unit price 33. Quantity had a nonreplacing default
+`If ( IsEmpty ( Quantity ) ; 1 )` (options `0x80000008`, no validation).
+Its [stored Number calculation](https://github.com/OpenMaker-Dev/openmaker/issues/1577)
+multiplied quantity by price. On separate local copies, Insert Calculated
+Result with Select on changed quantity to 2 or price to 41.25. A direct
+read of the input gave the new value immediately. For the calculated
+field, each cell below gives the direct read, List and Sum in that order.
+
+| When read | Quantity to 2 | Price to 41.25 |
+|---|---|---|
+| Still in the input field | 33 / 33 / 33 | 33 / 33 / 33 |
+| In OnObjectSave | 66 / 66 / 33 | 41.25 / 41.25 / 33 |
+| In another column | 66 / 66 / 33 | 41.25 / 41.25 / 33 |
+| After Commit Records | 66 / 66 / 66 | 41.25 / 41.25 / 41.25 |
+
+[O] Six more price inserts on fresh copies varied what the script
+read before leaving the input. In OnObjectSave and the next column,
+the direct reference, List, Last and GetNthRecord at 1 gave 41.25.
+Count was 1 throughout. All four totals below gave 41.25 after commit.
+
+| Early read of the calculation | Sum | Average | Min | Max |
+|---|---|---|---|---|
+| None | 41.25 | 41.25 | 41.25 | 41.25 |
+| Direct reference alone | 41.25 | 41.25 | 41.25 | 41.25 |
+| List alone | 41.25 | 41.25 | 41.25 | 41.25 |
+| Sum alone | 33 | 33 | 41.25 | 41.25 |
+| Min alone | 41.25 | 41.25 | 33 | 41.25 |
+| All four, Count and the four other reads | 33 | 33 | 33 | 33 |
+
+[O] On four more copies the save script copied Sum to the parent.
+With an early Sum, the files held 66 and 41.25 on the respective
+lines after commit but 33 on both parents. Without that read the
+parents held 66 and 41.25. In a separate trial Set Field changed
+the price to 41.25. The calculation and all four totals gave 41.25
+immediately. Moving to another column did not run OnObjectSave.
+
+[O] In a [two-input trial](https://github.com/OpenMaker-Dev/openmaker/issues/1581)
+on another copy, Set Field changed quantity to 2. The direct
+calculated amount was 66. Without committing, Insert Calculated
+Result with Select on changed price to 41.25 on the same line,
+with LastError 0. During entry the price read 41.25 and the
+calculation still read 66. In OnObjectSave and the next column,
+the direct calculation, List, Last and GetNthRecord at 1 gave 82.5.
+Sum, Average, Min and Max first read during entry kept 66 until
+commit. They then gave 82.5, also stored in the closed file.
+Repeating the steps on a fresh copy with Revert Record instead of
+Commit Records gave the same readings through the next column.
+After Revert the price and all four totals were 33, the active row
+and RecordOpenState were 0, and the closed file still held quantity 1,
+price 33 and calculated amount 33.
+
+[O] With the original field save script and no early Sum, the
+calculated amount read 66 after Set Field and during price entry.
+After moving to another column, both the calculation and Sum gave
+82.5. The closed file held 82.5 on the line and its parent, with
+17 paid and 65.5 due.
+
+[O] On two fresh copies, Set Field assigned quantity 2 and price
+41.25 before Go to Field selected the quantity. The editor held 2.
+After [typing 3 over the assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1582),
+a second script read 3 directly and 82.5 for the calculated amount.
+The direct calculation, List, Last and GetNthRecord at 1 gave 123.75
+in OnObjectSave and the next column. Sum, Average, Min and Max first
+read during typing kept 82.5 at both points. RecordOpenState was 2
+at all three points. Commit stored 3, 41.25 and 123.75 on one copy.
+Revert restored 1, 33 and 33 on the other. The four totals then
+matched the stored amount and RecordOpenState was 0.
+
+[O] On a third copy, Insert Calculated Result first entered quantity
+5 at the original price 33. Moving to another column ran OnObjectSave
+and read 165 in Sum, Average, Min and Max. Without committing, the
+same assignments to 2 and 41.25 and keyboard change to 3 gave 82.5
+during entry and 123.75 in OnObjectSave for the direct calculation.
+The four totals kept 165 until commit, then gave 123.75.
+
+[O] On a fourth copy with no initial 5 or early Sum, the original
+field save script copied Sum to the parent and ran Commit Records.
+After the same assignments
+to 2 and 41.25 and typing 3 over 2, the direct calculation read 82.5
+during entry. Both the line and the parent stored 123.75, with 17
+paid and 106.75 due.
+
+[O] On a fresh copy with the same field save script and no early
+Sum, Set Field By Name for both assignments also left 2 in the
+quantity editor. After typing 3, a script read the calculation
+directly during entry (82.5) and in the next column (123.75).
+By then the field save script had committed. The quantity read 3
+and RecordOpenState was 0 both there and after the calling script's
+Commit Records. ActivePortalRowNumber was 1 and then 0.
+The closed file held the same line amount, parent total, paid
+amount and balance due.
+
+[O] On another local copy in FileMaker Pro 26.1.1 on macOS, the
+[portal display](https://github.com/OpenMaker-Dev/openmaker/issues/1585)
+showed unit cost 23, unit price 41.25, cost 46 and price 82.50
+with quantity 2 selected after the same assignments. While typing
+3 over 2, cost and price still showed 46 and 82.50. After commit
+they showed 69 and 123.75. On a fresh copy with the logging
+trigger, Tab moved to the next row. Cost and price already showed
+69 and 123.75 before commit. Revert Record restored quantity 1,
+unit price 33, cost 23 and price 33.
+
+[O] On that blank second row, before and after Go to Field in
+another column, the direct amount and
+[Last](https://github.com/OpenMaker-Dev/openmaker/issues/1588)
+were empty. List, Sum and GetNthRecord at 1 gave 123.75.
+Last had given 123.75 in OnObjectSave on row 1.
+
+[O] On a fresh copy with the triggers removed from all nine portal
+fields, the same assignments and typing 3 still showed cost 46 and
+price 82.50. [Tab without a save trigger](https://github.com/OpenMaker-Dev/openmaker/issues/1591)
+moved to the blank second row and changed the display to 69 and
+123.75 before any further script ran. The next script read
+RecordOpenState 2. Revert restored quantity 1, unit price 33,
+cost 23 and price 33.
+
+[O] On another copy without those triggers, the script set only
+the unit price to 41.25. While typing 3 over the stored quantity
+of 1, cost and price stayed at 23 and 41.25. Tab changed both
+amounts to 69 and 123.75. The next script read RecordOpenState 2,
+then reverted the edit. All four stored values were restored.
+
+[O] In FileMaker Pro 26.1.1 on macOS, two more local copies had the
+same portal without triggers. The script entered the saved quantity
+with Select on and made no assignment. After typing 3 over 1, a second
+script read
+[RecordOpenState](https://github.com/OpenMaker-Dev/openmaker/issues/1559)
+2 during entry and 2 in another column on the same line. On the
+other copy, Tab to the blank second row before starting that script
+also gave 2. The displayed cost and price stayed at 23 and 33 during
+entry and changed to 69 and 99 on Tab. In both trials the state
+returned to 0 after Revert.
+
+[O] On a third copy the script entered the blank creation row.
+Typing quantity 3 with no unit price also gave state 2 during entry
+and in another column, then 0 after Revert. During entry, the
+calculated amount and Last were empty and List gave 33. In the
+next column, direct and Last gave 0 and List gave 33 followed by 0.
+Count stayed 1 and Sum stayed 33. All three closed copies retained
+their 78 business records.
+
+[O] Two further copies repeated the [new line trial](https://github.com/OpenMaker-Dev/openmaker/issues/1606).
+After leaving quantity, Set Field set unit price to 41.25 on the
+new line. The amount and Last changed from 0 to 123.75. List gave
+33 followed by 123.75. Count remained 1 and Sum remained 33.
+Revert on one copy restored the single line and left all 78 business
+records unchanged. Commit Records on the other copy gave Count 2,
+Sum 156.75 and Average 78.375. The closed file kept the original
+78 records and added one linked line with quantity 3, price 41.25
+and amount 123.75.
+
+[O] In another local copy in FileMaker Pro 26.1.1 on macOS, the
+[quantity field's OnObjectSave](https://github.com/OpenMaker-Dev/openmaker/issues/1617)
+recorded the same readings as the script did after Go to Field
+moved to another column on the new line. With quantity 3
+and no price, the direct amount and Last were empty during entry
+and 0 inside the trigger. List changed from 33 to 33 followed by 0.
+Count stayed 1 and Sum stayed 33. In a second copy with no price,
+OnObjectSave returned 0. The move reported 20 and RecordOpenState
+stayed 2. Both inside the trigger and after the refusal, the amount
+and Last gave 0 and List included that 0. Revert kept the original
+records in both copies.
+
+[O] In three more copies, Set Field assigned price 41.25 while
+quantity 3 was still entered. Even before leaving quantity, the
+amount and Last gave 123.75 and List gave 33 followed by 123.75.
+OnObjectSave read the same values on a successful Go to Field, a
+refused Go to Field and Commit Records. Count stayed 1 and Sum stayed 33
+in the trigger. After the refusal the move reported 20, the amount
+remained 123.75 and RecordOpenState was 2. Revert kept the original
+records after both moves. The direct commit added one linked line,
+with Count 2 and Sum 156.75.
+
+[O] Three more local copies in FileMaker Pro 26.1.1 on macOS tested
+entry order and refused exits. Each had one saved line of 33.
+Revert kept the original records.
+
+- A script set price to 5 with quantity 3 still entered. The amount
+  became 15. After typing 7 over 3 in the editor, the direct quantity
+  read 7, but the amount and Last stayed 15 until Go to Field left
+  quantity. Both then gave 35. List followed the amount. Count stayed
+  1 and Sum stayed 33.
+- With price 41.25 set first on the blank line, the default quantity
+  and amount read 1 and 41.25. While typing 3, the amount and Last
+  still gave 41.25. Both gave 123.75 inside OnObjectSave and in the
+  next column. List followed the amount. Count was 2, Sum 74.25,
+  Average 37.125, Min 33 and Max 41.25 at all three points.
+- With no price and OnObjectSave returning 0, List of the quantity
+  with the default gave 1 while typing, then 1 followed by 3 inside
+  the trigger and after Go to Field returned 20.
+
+[O] In four more local copies on FileMaker Pro 26.1.1 on macOS,
+[List of the input](https://github.com/OpenMaker-Dev/openmaker/issues/1620)
+included only the saved line while typing 3 on the creation row.
+It included 3 as the second value inside OnObjectSave and after
+Go to Field, whether the trigger allowed the move or returned 0.
+This held for quantity (saved 1, option word `0x80000008`, the
+named Number default) and price (saved 33, lookup `0x80000400`).
+Revert restored the single value in each copy.
+
+[O] In the quantity copy above and two further local copies on
+FileMaker Pro 26.1.1 for macOS, [repeating Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1630)
+in the same script without editing gave error 20 on the first move
+and 0 on the second. OnObjectSave incremented a counter and returned
+whether it exceeded 1 in the first copy. In the two further copies
+it always returned 0, once with 3 typed in quantity and once with
+3 typed in price. The counter stayed at 1 in all three trials.
+In both further copies Get ( ActiveFieldName ) identified the input
+after the refusal and the destination column after the retry.
+The active row and RecordOpenState stayed at 2. Revert restored
+the earlier records.
+
+[U] OnObjectValidate and OnObjectExit on retry, a different
+destination, a new edit after refusal, a retry by the user,
+a separate script and a retry through Commit Records.
+
+[O] Three more local copies in FileMaker Pro 26.1.1 on macOS tested
+[setting price before typing](https://github.com/OpenMaker-Dev/openmaker/issues/1621).
+Set Field put 41.25 on the creation row. Quantity and amount read
+1 and 41.25. While typing 3, List of quantity gave 1 followed by 3.
+The amount still read 41.25. Inside OnObjectSave and in the next
+column the amount read 123.75. Count gave 2, Min 33 and Max 123.75
+when first read at either of those points.
+
+| First numeric reading of the amount | Sum in the next column | Average in the next column |
+| --- | ---: | ---: |
+| Inside OnObjectSave | 156.75 | 78.375 |
+| In the next column | 156.75 | 78.375 |
+| Only Sum during entry | 74.25 | 37.125 |
+
+[O] Revert restored the single line in all three copies. A fourth
+copy also read only Sum during entry, then committed the new line.
+The stored quantity was 3, price 41.25 and amount 123.75. After
+commit Count gave 2, Sum 156.75, Average 78.375, Min 33 and Max
+123.75. The earlier records were unchanged.
+
+[O] Two local copies in FileMaker Pro 26.1.1 on macOS showed
+[the new portal line](https://github.com/OpenMaker-Dev/openmaker/issues/1631)
+after a script entered quantity with Select on. With the price set
+to 41.25 first, the editor selected 1. The [unit price](https://github.com/OpenMaker-Dev/openmaker/issues/1639)
+showed `$41.25` with the same currency format as the saved line's
+`$33.00`. Cost and amount showed 0.00 and 41.25. They stayed
+there while typing 3. Tab to the next row changed the amount
+to 123.75. Without the assignment, the editor, cost and amount
+started blank. The amounts remained blank while typing 3 and
+both showed 0.00 after Tab.
+
+[O] In a third copy the script entered unit price on the blank
+line instead. The editor showed `3` while quantity, cost and amount
+were blank. Tab to the next column showed unit price `$3.00`,
+quantity 1, cost 0.00 and amount 3.00. In all three copies Revert
+removed the new line and left the stored records unchanged.
+
+[O] Six local copies in FileMaker Pro 26.1.1 on macOS tested
+[Last during entry](https://github.com/OpenMaker-Dev/openmaker/issues/1644).
+The saved line had quantity 1 (named default) and price 33 (lookup).
+On the blank second line the user typed 3 in quantity or price. In
+both cases a direct reference to the input gave 3 immediately. Last
+was empty and List had only the saved value. When Go to Field ran
+OnObjectSave, Last gave 3 and List appended 3. These readings held
+in the next column in two copies and in the input after the trigger
+refused the move with error 20 in two more. In the two controls on
+the saved line, the direct reference, Last and List all gave 3
+during entry. Revert restored the original values in all six copies.
+
+[U] Last during entry of Text or a Number without a default or
+lookup, retyping after a refusal, assignments during entry and
+leaving the field without a trigger.
+
+[O] Three more local copies in FileMaker Pro 26.1.1 on macOS
+tested [the default quantity in scripts](https://github.com/OpenMaker-Dev/openmaker/issues/1642).
+The saved line had quantity 1 and price 33. While typing price 3
+on the blank second line, the direct quantity and Last were empty.
+List contained only the saved 1. Go to Field tried to leave price.
+In OnObjectSave the direct quantity and Last both gave 1, List
+gave two 1s and the new amount was 3. These readings held in the
+next column in two copies and still in price after the trigger
+refused the move with error 20 in the third. Revert removed the line.
+
+[O] In the same three copies the [input totals](https://github.com/OpenMaker-Dev/openmaker/issues/1643)
+depended on when the script first read them. In the accepted and
+refused moves with no early read, OnObjectSave saw Count 2 and Sum 2
+for quantity, Count 2 and Sum 36 for price. The readings held after
+Go to Field. Reading all four during entry in the other copy gave
+1, 1, 1 and 33. They stayed there through the trigger and the move.
+In a fourth copy, typing quantity 3 first gave Count 2 and Sum 4
+for quantity when first read in OnObjectSave and again after the move.
+
+[O] Five further local copies in FileMaker Pro 26.1.1 on macOS
+used the same saved line and Go to Field. The script read the
+indicated functions on both inputs during entry. Each cell below
+gives Count, Sum, Average, Min and Max, in that order. OnObjectSave
+and the next column gave the same results. Revert left the saved
+quantity 1 and price 33 in all five copies.
+
+| Entered | Early read | Quantity | Price |
+|---|---|---|---|
+| Price 3 | None | 2, 2, 1, 1, 1 | 2, 36, 18, 3, 33 |
+| Price 3 | Sum | 2, 1, 0.5, 1, 1 | 2, 33, 16.5, 3, 33 |
+| Price 3 | Count | 1, 2, 2, 1, 1 | 1, 36, 36, 3, 33 |
+| Quantity 3 | None | 2, 4, 2, 1, 3 | 1, 33, 33, 33, 33 |
+| Quantity 3 | All five | 1, 1, 1, 1, 1 | 1, 33, 33, 33, 33 |
+
+[O] A sixth copy repeated the early Sum trial with price 3 and
+committed instead of reverting. In the next column the price Sum
+was still 33 and Average 16.5. After Commit Records they were 36
+and 18. Quantity Sum changed from 1 to 2 and Average from 0.5 to 1.
+The new line stored quantity 1, price 3 and amount 3.
+
+[O] Seven local copies in FileMaker Pro 26.1.1 on macOS tested
+[input totals after Set Field](https://github.com/OpenMaker-Dev/openmaker/issues/1633).
+The saved line had quantity 1 and price 33. Set Field put price
+41.25 on the blank second line. Its quantity defaulted to 1. The
+user typed 3 in quantity and Go to Field moved to another column.
+
+- In four copies the first numeric reads were all five functions,
+  Sum alone or Count alone during entry, or all five in OnObjectSave.
+  During entry Sum already gave 4 for quantity and 74.25 for price
+  when read, and Count gave 2 for each. In OnObjectSave and the
+  next column, Count, Sum, Average, Min and Max gave 2, 4, 2, 1, 3
+  for quantity and 2, 74.25, 37.125, 33, 41.25 for price.
+- A fifth copy read all five after Set Field but before typing.
+  Quantity gave 2, 2, 1, 1, 1. These readings held in OnObjectSave
+  and the next column even though List changed from 1 and 1 to 1
+  and 3. The price readings were the same as above. Revert restored
+  the single saved line in all five copies.
+- Two further copies read all five during entry or before typing,
+  then committed. In both, quantity Sum gave 4 after commit and
+  Average gave 2. Both stored quantity 3, price 41.25 and amount
+  123.75. All earlier records were unchanged.
+
+[O] Six more local copies in FileMaker Pro 26.1.1 on macOS tested
+[a total read before the new line existed](https://github.com/OpenMaker-Dev/openmaker/issues/1632).
+The only saved line had quantity 1, price 33 and amount 33. A script
+went to the parent record, read the indicated totals, then used Set
+Field to put price 41.25 on the blank second line. In one trial a
+separate script on the same record took the earlier reading. The
+user typed quantity 3. These totals of the calculated amount held
+during entry, inside OnObjectSave and in the next column.
+
+| Before starting the line | Sum | Count | Average | Min | Max |
+|---|---:|---:|---:|---:|---:|
+| None | 74.25 | 2 | 37.125 | 33 | 41.25 |
+| Sum, in the same or an earlier script | 33 | 2 | 16.5 | 33 | 41.25 |
+| Count | 74.25 | 1 | 74.25 | 33 | 41.25 |
+| All five | 33 | 1 | 33 | 33 | 33 |
+
+[O] The all-five trial also read all five totals of each input before
+starting the line. They included only the saved quantity and price
+throughout. Without those early input reads, quantity Sum was 4,
+price Sum was 74.25 and both counts were 2. Five copies reverted.
+A sixth repeated the early Sum in the same script and committed.
+Amount Sum became 156.75, Count 2 and Average 78.375. The new line
+stored quantity 3, price 41.25 and amount 123.75. All six files
+kept the earlier records unchanged.
+
+[O] Two more copies repeated the price assignment and quantity
+entry. Before the line started, the script read only Average of
+the calculated amount, plus one total of each input. During entry,
+inside OnObjectSave and in the next column, amount Sum stayed 33,
+Count 1 and Average 33. Min was 33 and Max was 41.25. Each input
+kept the earlier total independently.
+
+| Earlier input totals | Quantity Sum | Quantity Count | Quantity Average | Price Sum | Price Count | Price Average |
+|---|---:|---:|---:|---:|---:|---:|
+| Quantity Sum, price Count | 1 | 2 | 0.5 | 74.25 | 1 | 74.25 |
+| Quantity Count, price Sum | 4 | 1 | 4 | 33 | 2 | 16.5 |
+
+[O] Both copies reverted and kept all earlier records unchanged.
+
+[O] Three more copies used the same saved line. The user started
+the second line by typing price 3. With no earlier reading, the
+amount in OnObjectSave and in the next column gave Sum 36, Count
+2, Average 18, Min 3 and Max 33. Reading just Sum before starting
+the line changed Sum to 33 and Average to 16.5. Reading all five
+totals of the amount and both inputs beforehand kept all fifteen
+at their saved-line readings. Revert left all earlier records
+unchanged in each copy.
+
+[O] A [second payment](https://github.com/OpenMaker-Dev/openmaker/issues/1686)
+in FileMaker Pro 26.1.1 on macOS gave a different result. A local
+invoice for 33 had one payment of 10. A script read Sum and Count
+of the payment amount (a Number without auto-entry) before the user
+typed 7 in row 2. In four copies, two leaving by Tab and two by Go
+to Field, OnObjectSave read 17 and 2. The active row and record open
+state were both 2. Revert left the earlier records unchanged.
+
+[O] In another copy the script read both totals again while 7 was
+being entered, before Go to Field. The amount read 7 directly but
+Sum and Count stayed at 10 and 1 through OnObjectSave. Reading just
+the amount during entry in a separate copy gave 17 and 2 at save.
+Both copies reverted.
+
+[O] Four more copies repeated the read before typing and read just
+one total during entry. Reading Count during entry gave 1 and kept
+it at 1 in OnObjectSave, where Sum was 17 in both copies. Reading
+Sum during entry gave 10 and kept it at 10 in OnObjectSave, where
+Count was 2 in one copy and 1 in the other. All four reverted.
+
+[O] With the invoice's own save script, reading Sum alone before
+typing left both stored payment totals on the invoice at 17 and
+the balance at 16 in two closed copies. With Sum and Count read
+beforehand, eight copies of the same input all saved both payments.
+Five stored 17 paid and 16 due. Three stored 10 paid and 23 due.
+
+[O] A [second series](https://github.com/OpenMaker-Dev/openmaker/issues/1693)
+used 13 local copies in FileMaker Pro 26.1.1 on macOS with the
+invoice's OnObjectSave script in place. After typing 7
+and pressing Tab, both payment records were present in each closed
+copy. Two copies ran no script during entry. One read no payment
+aggregate before typing and one read only Count. Both stored 17
+paid and 16 due. In a third copy the first aggregate read came
+during entry. Sum gave 10. The invoice stored 10 in both paid
+fields and 23 due.
+
+[O] Four copies of the same prepared input read Sum alone before
+typing and ran no script during entry. The interval between sending
+7 and Tab was about 0.7 seconds in one copy, 1.5 seconds in two
+and 6.5 seconds in one. All four stored 10 paid and 23 due,
+unlike the two earlier copies that read Sum alone before typing.
+
+[O] Six more copies read Count and Sum before typing. During entry
+the script read Sum alone in two copies, both totals in one,
+Count alone in one and the amount directly in one. The sixth copy
+ran no script during entry. The amount read 7, Count read 1 and
+Sum read 10 when requested. All six stored 10 paid and 23 due.
+In the earlier trials that reverted, reading Count alone or the
+amount directly during entry gave Sum 17 in OnObjectSave. No
+invoice was saved in those trials.
+
+[O] On invoice lines, typing 7 into the price field with a lookup
+after reading Sum and Count of price and calculated amount gave
+40 and 2 for both fields in three copies and 33 and 1 in a fourth.
+
+[O] On those invoice lines, a direct price read alone during entry
+gave 7, then both totals included the line in OnObjectSave. Reading
+both totals of both fields during entry kept all four unchanged at
+save. In two copies reading only price Sum during entry, price Sum
+stayed at 33 and Count was 2 at save. The calculated amount gave
+40 and 2. Reading only price Count during entry held Count at 1 in
+two more copies. One gave price Sum 40 and amount Sum 40, Count 2.
+The other kept all four earlier totals. All six copies reverted.
+
+[U] What makes the earlier totals persist in some runs, including
+whether the price lookup matters. Varying the delay from 0.7 to
+6.5 seconds did not explain the different balances after an early
+Sum alone. The payment trials did not test
+Average, Min or Max, or Set Field replacing the typed amount.
+
+[O] Two local copies in FileMaker Pro 26.1.1 on macOS tested a
+[click on the layout background](https://github.com/OpenMaker-Dev/openmaker/issues/1649)
+straight from the price input. With one saved line at quantity 1
+and price 33, the user typed price 3 on the blank second line.
+OnObjectSave took the first readings. For both price and amount,
+Sum was 36, Count 2, Average 18, Min 3 and Max 33. For quantity,
+Sum and Count were 2 and Average, Min and Max were 1. List gave
+33 followed by 3 for price and amount, and 1 followed by 1 for
+quantity. ActivePortalRowNumber and RecordOpenState were both 2.
+
+[O] A script after the click read the same totals and lists in
+both copies. When the trigger returned 0, the row and open state
+were still 2. Revert restored the single line. When the trigger
+allowed the save, the row and open state were both 0. Revert
+had nothing to undo. The closed file had one more linked
+line at quantity 1, price 3 and amount 3. Both copies kept the
+earlier records unchanged.
+
+[O] In five further local copies on the same version, OnObjectSave
+refused the background click. The user
+[replaced price 3 with 7](https://github.com/OpenMaker-Dev/openmaker/issues/1658).
+In three copies a script read the line before Go to Field moved to
+another column. Price and its List already gave 7 and 33/7. The
+calculated amount and Last of it still gave 3, and List of the amount
+gave 33/3. In two copies the user pressed Tab instead. In all five
+the second OnObjectSave ran and allowed the move. In that trigger and
+in the next column the amount and Last gave 7, and its List gave
+33/7. Quantity stayed 1 and its List stayed 1/1.
+
+[O] In the three copies photographed during replacement, the
+[portal amount](https://github.com/OpenMaker-Dev/openmaker/issues/1665)
+still showed $3.00 while the price editor held 7. In both copies
+photographed after Tab the amount showed $7.00 in the next column,
+before the user ran another script. The saved line showed $33.00.
+
+The first numeric reads determined the totals through the second
+field exit. Each cell gives Sum, Count, Average, Min and Max.
+
+| First read | Price | Amount |
+| --- | --- | --- |
+| Refused OnObjectSave | 36, 2, 18, 3, 33 | 36, 2, 18, 3, 33 |
+| During the replacement | 40, 2, 20, 7, 33 | 36, 2, 18, 3, 33 |
+| Second OnObjectSave (Go to Field or Tab) | 40, 2, 20, 7, 33 | 40, 2, 20, 7, 33 |
+
+[O] Four copies reverted to the one saved line. The other Tab copy
+committed after first reading totals in the second trigger. It added
+one linked line at quantity 1, price 7 and amount 7. All five kept
+the 78 earlier business records unchanged.
+
+[O] Four more local copies in FileMaker Pro 26.1.1 on macOS tested
+[a further edit](https://github.com/OpenMaker-Dev/openmaker/issues/1667).
+After the background refusal at 3, Tab saved price 7 on the line.
+The user pressed Shift-Tab and replaced 7 with 4. During entry a
+direct reference and Last of price gave 4 and its List gave 33/4.
+The portal, a direct reference and Last of the amount still gave
+7 and its List gave 33/7. In the third OnObjectSave and the next
+column the amount and Last gave 4 and its List gave 33/4.
+
+The first Sum of price and amount held through that third exit.
+With the first read in the refused trigger both gave 36. With it
+in the second trigger both gave 40. During the third entry a first
+Sum gave 37 for price and 40 for amount. Count stayed 2. Average
+gave half the corresponding Sum, Min kept the new line's first
+contribution and Max stayed 33. These three copies left by Go to
+Field and reverted. The fourth used Tab and first read the totals
+in the third trigger. Both sums gave 37. Commit added one linked
+line at quantity 1, price 4 and amount 4. All four kept the earlier
+78 business records unchanged.
+
+[O] In another copy the user clicked the default quantity after Tab
+saved price 7. Typing 4 gave quantity 4 and List 1/4. The portal
+and the direct amount still showed 7. The first Sum of quantity
+gave 5 and the first Sum of amount gave 40. Go to Field ran
+OnObjectSave. In the trigger and the next column the amount and
+Last gave 28, List gave 33/28 and both sums held. Revert restored
+the original records. A second copy used Tab and first read totals
+in OnObjectSave. Sum of amount was 61 and Average was 30.5. Tab
+entered the blank third line. List of amount still gave 33/28.
+Commit added one linked line at quantity 4, price 7 and amount 28,
+leaving all 78 earlier business records unchanged. A third copy
+repeated the Go to Field trial and also read Last of quantity. It
+gave 1 in both price triggers and 4 during quantity entry, in
+OnObjectSave and in the next column. Revert restored the original
+records.
+
+[O] In three local copies on macOS, FileMaker Pro 26.1.1 refused
+the background save of price 3 in OnObjectSave and accepted 7
+on Tab. Three presses of Shift-Tab went back through price and
+cost to a [Text field on the line](https://github.com/OpenMaker-Dev/openmaker/issues/1671).
+The user typed 4 there. During entry and after Go to Field the
+price, amount and Last of both gave 7. Both lists gave 33/7.
+Quantity and Last of quantity gave 1 and its list gave 1/1.
+In the first copy the refused trigger read Sum of price and Sum
+of amount. Both stayed at 36. In the second copy the first read
+during Text entry gave 40 for both. Both copies reverted. The
+third left the Text field by Tab and first read both sums there.
+Both gave 40. Commit added one linked line with the text 4,
+quantity 1, price 7 and amount 7. All three copies kept the 78
+earlier records unchanged.
+
+[O] With the field triggers removed, the same background click
+also left the [active portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1519)
+and open state at 0. On three further copies without field triggers
+a script left the price field on row 1 active. The user clicked
+the blank second row, typed price 3 and clicked the background.
+One copy had no OnRecordCommit trigger. In the other two,
+OnRecordCommit read row 0 and open state 2. The next script
+read row 0 in all three copies. The related key matched the parent
+and direct references gave the first line's price and amount, both
+33. With no trigger or an approving trigger, the open state was 0
+and the new line was stored. When OnRecordCommit returned 0,
+the open state stayed 2 and Revert removed the new line.
+
+[O] On a fourth copy without field or record triggers, the user
+made the same edit and ran a script that issued Commit Records
+instead of clicking the background. It read row 0, open state 0,
+a matching key and price and amount 33. All four copies kept the
+78 earlier records unchanged.
+
+[O] In three more local copies on macOS, FileMaker Pro 26.1.1 ran
+both triggers on a background click. OnObjectSave accepted price
+3 on row 2. [OnRecordCommit refused the save](https://github.com/OpenMaker-Dev/openmaker/issues/1668).
+It read row 0 and open state 2. Direct references to price and
+amount gave 33, [Last gave 3](https://github.com/OpenMaker-Dev/openmaker/issues/1672)
+and List gave 33/3 for both.
+
+The user clicked the second price and replaced 3 with 7. In the
+two copies read during entry, price and Last of price gave 7 and
+List gave 33/7. Quantity and Last of quantity gave 1. The amount,
+Last of amount and the portal still gave 3 and List of amount
+gave 33/3. Go to Field ran OnObjectSave again. In that trigger
+and the next column price and amount gave 7, Last gave 7 and
+both lists gave 33/7. When first read in the initial OnObjectSave,
+both sums stayed at 36.
+With the first Sum during replacement, price gave 40 and amount
+gave 36 through field exit. Both copies reverted.
+
+The third copy used Tab. The portal showed $7.00 for the amount.
+Both sums first read in the second OnObjectSave gave 40.
+Commit Records added one linked line at quantity 1, price 7 and
+amount 7. All three copies kept the 78 earlier records unchanged.
+
+[U] The active row in OnRecordCommit on a keyboard save, on a
+save of an existing line and when the trigger selects another row.
+Last in OnRecordCommit with an empty final value, several pending
+lines or no saved match. A second refusal by OnRecordCommit and
+editing another field after that trigger refuses the save.
+
+[I] Alongside a saved match, a line begun by typing contributes its
+inputs from field save. A line begun by assigning price contributes
+its inputs immediately. Each total can keep its first reading until
+commit, even when that reading predates the line. Average uses the
+separate Sum and Count readings.
+
+[U] Script reads of the default on leaving by Tab without a prior
+refusal, clicking another field, leaving without a field save trigger
+or starting in a Text field. Repeated refusals, editing a different
+field immediately after refusal, Last of price while replacing 3
+with 7 after OnObjectSave refuses the background click, retyping
+after a refused Go to Field, replacing a constant Number default
+after a retry, and input totals on other edits, on several new
+lines, with another assignment order or after Set Field By Name.
+
+[O] Without the price assignment, the first [totals on Tab](https://github.com/OpenMaker-Dev/openmaker/issues/1637)
+inside OnObjectSave included the zero amount. Count gave 2,
+Average 16.5 and Min 0, also in a script after Tab. List gave
+33 followed by 0. In the earlier trial that read totals during
+entry before Go to Field, Count stayed 1.
+
+[O] Four more local copies in FileMaker Pro 26.1.1 on macOS used
+Go to Field after typing 3 in a blank second line. The saved line
+had amount 33. The script read either no numeric total or only the
+one shown below during entry. The totals of the calculated amount
+were the same in OnObjectSave and in the next column.
+
+| Input | During entry | New amount | Sum | Count | Average | Min | Max |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quantity | None | 0 | 33 | 2 | 16.5 | 0 | 33 |
+| Price | None | 3 | 36 | 2 | 18 | 3 | 33 |
+| Price | Sum 33 | 3 | 33 | 2 | 16.5 | 3 | 33 |
+| Price | Count 1 | 3 | 36 | 1 | 36 | 3 | 33 |
+
+[O] List showed 33 followed by the new amount. Revert restored
+the single saved line in all four copies.
+
+[I] The time of the first read explains the difference between
+the Tab and Go to Field trials. Each numeric total of the stored
+calculation keeps its own first reading, including an empty amount
+during entry. Average divides the retained Sum by the retained
+Count. This also fits the line begun by assigning the price.
+
+[U] Reading Min or Max alone before or during entry, and several
+new lines in one commit.
+
+[O] Twelve local copies in FileMaker Pro 26.1.1 on macOS tested
+[replacing an input on a new line](https://github.com/OpenMaker-Dev/openmaker/issues/1618).
+The parent had one saved line of 33. Three pairs of copies tested
+both inputs of the product. In each pair, one copy started with
+the quantity, which had a default of 1. The other started with the
+price, which had no default. After typing 3 and leaving that field,
+Set Field assigned 5 to the other input. The amount was then 15.
+
+- Set Field By Name replaced the 3 with 2. The amount and Last
+  gave 10 and List gave 33 followed by 10.
+- Set Field replaced the 3 with 2. Typing 7 over the 2 gave a
+  direct input of 7, but the amount and Last stayed 10 and List
+  still gave 33 followed by 10. Go to Field left the input and
+  changed all three readings of the new amount to 35.
+- After the same Set Field steps, [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1622)
+  with Select on targeted the assigned input from another column.
+  LastError was 0, the active row stayed 2 and RecordOpenState
+  stayed 2. The input immediately read 7. As with typing, the
+  amount and Last stayed 10 and List gave 33 followed by 10.
+  Go to Field moved to the other column and all three readings
+  of the new amount changed to 35.
+
+[O] Count stayed 1 and Sum stayed 33. Revert kept the original
+records in all six copies. A seventh copy repeated the keyboard
+change to quantity and committed. Count became 2 and Sum became
+68. The closed file kept the earlier records and added one linked
+line with quantity 7, price 5 and amount 35.
+
+[O] Two more copies used quantity 3 and price 5. Typing 7 after
+Set Field By Name assigned 2 gave the same readings as typing
+after Set Field. Typing the original 3 after Set Field assigned
+2 gave an amount of 10 during entry and 15 on leaving the field.
+Both copies kept their original records after Revert.
+
+[O] In two further copies, Set Field replaced quantity 3 with 9
+before the first field exit. Setting price to 5 after typing 3
+gave 15 before the replacement. Setting price first gave 5 while
+typing 3. In both orders the replacement immediately gave 45
+for the amount and Last, and List gave 33 followed by 45. Those
+values held on field exit. Count and Sum stayed 1 and 33 when
+typing started the line, 2 and 38 when price started it. Revert
+kept the original records.
+
+[O] The last copy repeated the Insert Calculated Result trial
+on quantity and used Commit Records after leaving the field.
+Count became 2 and Sum became 68. The closed file kept the
+earlier records and added one linked line with quantity 7,
+price 5 and amount 35.
+
+[U] On new lines, other assignment orders, typing again after a
+refusal, a trigger refusing the move into the insert target,
+changing inputs inside the trigger and totals with no saved lines.
+
+[O] Two scripts on a local copy in FileMaker Pro 26.1.1 on macOS
+read [Last of the calculated amount](https://github.com/OpenMaker-Dev/openmaker/issues/1588).
+The two saved lines had amounts 33 and 17. With no row selected,
+Last gave 17. On rows 1, 2 and the blank creation row it gave
+33, 17 and empty. After Revert Record it gave 17 again. In the
+second script, Set Field changed quantity on row 1 from 1 to 2.
+Last on the three rows then gave 66, 17 and empty. GetNthRecord
+at 1 and 2 gave 66 and 17 on all three rows. Both scripts read
+[Sum before selecting a row](https://github.com/OpenMaker-Dev/openmaker/issues/1590).
+It stayed at 50 throughout. Revert restored the first amount to 33.
+
+[O] In ten more local copies in FileMaker Pro 26.1.1 on macOS,
+the first line had quantity 1 and price 33. The second amount was 17.
+Two scripts tested [totals read before an assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1590).
+Both scripts went to the last parent record. The first script read
+Sum in one copy and no total in the other nine. The second selected
+line 1 and assigned quantity 2 with Set Field, except in the Min
+trial where it assigned 0.5. The
+calculation read 66 or 16.5 on row 1 and 17 on row 2. The totals
+below were the same on both rows. Count was 2.
+
+| Before Set Field | Sum | Average | Min | Max |
+|---|---|---|---|---|
+| No total | 83 | 41.5 | 17 | 66 |
+| Sum in the first script | 50 | 25 | 17 | 66 |
+| Sum in the second script before selecting a row | 50 | 25 | 17 | 66 |
+| Sum on row 1 | 50 | 25 | 17 | 66 |
+| Average | 50 | 25 | 17 | 66 |
+| Max | 83 | 41.5 | 17 | 33 |
+| Min, then quantity 0.5 | 33.5 | 16.75 | 17 | 17 |
+
+[O] Four of the ten copies tested Sum in the second script before
+selecting a row. In two of those four, the script ran Revert Record
+or Commit Records after Sum but before any edit. Both kept the 50
+and 25 readings on the next edit. In the fourth of those four, the
+script committed the quantity change after an early Sum. Sum then
+gave 83 and Average 41.5. The file held 66 on line 1.
+In the other nine copies, Revert Record after the edit, then
+setting quantity to 3 without another early read, gave 99 on the
+line, Sum 116, Average 58, Min 17 and Max 99. A final Revert
+preserved all 80 business records on each copy.
+
+[O] On five fresh copies, script one read Sum 50 on the second
+parent. Before doubling the first quantity, each trial
+[left and returned](https://github.com/OpenMaker-Dev/openmaker/issues/1595)
+in the same window. In one, Go to Record from AppleScript visited
+record 1 and returned to record 2 between the scripts. In two,
+script two went to the first record and back to the last, once
+without reading a total there and once reading Count 1 and Sum 33.
+In the fourth, script two went to another layout of the same table
+occurrence by name and back (layout numbers 84, 86, 84). In the
+fifth it entered Find and then Browse (window modes 0, 1, 0).
+
+[O] In all five, the lines read 66 and 17. On both lines Sum
+remained 50 and Average 25. Min was 17 and Max 66. After Revert,
+setting the quantity to 3 gave Sum 116 and Average 58. The final
+Revert left all 80 business records unchanged on each copy.
+
+[I] A typed input contributes to the stored calculation by the
+start of OnObjectSave. Assigning another input on a new line can
+make the result available earlier. A numeric aggregate can retain
+its earlier reading across scripts until a change is committed or
+reverted. The Sum and Average readings fit the shared Sum
+described under [first amounts](#replacing-the-first-amount-before-commit).
+
+[U] An empty result, Count across a change from empty, Average
+alone during entry, typing back to the stored or assigned value,
+leaving by click or during a pause without a save trigger, the
+open state after Set Field replaces the last typed change, keyboard
+entry before an assignment on a saved line, other formulas and types, edits to
+several lines, Last on a new row begun by Set Field or Insert Calculated
+Result, changing windows, table occurrences or found sets, entering
+Preview, committing or reverting an edit on another parent, a manual
+save or revert of just the parent, reading a total after editing a different
+relationship, other edit sequences, a refused field save on a saved line, hosted
+files and mobile.
+
+#### Rapid Tab and Shift-Tab in a portal row
+
+[O] FileMaker Pro 26.1.1 on macOS, local invoice copies
+([#1677](https://github.com/OpenMaker-Dev/openmaker/issues/1677)).
+The price, cost and description fields had OnObjectEnter triggers.
+On a new line, the price field's OnObjectSave refused 3 on a background
+click. Replacing it with 7 and pressing Tab moved to a checkbox.
+From there, three Shift-Tab presses posted to the application 50 ms
+apart reached the description field. With time between moves the
+stops were price, cost and description. Typing 4 changed the description.
+Price remained 7 and the price save trigger had run twice in all.
+Both copies reverted and kept the earlier records.
+
+[O] FileMaker Pro 26.1.1 on macOS, four local invoice copies
+([#1680](https://github.com/OpenMaker-Dev/openmaker/issues/1680)).
+On a saved line, Tab from cost ran OnObjectExit in cost and then
+OnObjectEnter in price, both on row 1. The exit allowed the move.
+Posting 4 to the application 50 ms or one second after Tab appended
+it to the price, changing 33 to 334. Cost stayed unchanged. The same
+two trials with Refresh Window in both triggers gave the same result.
+In all four, the record was open for editing (state 2). Revert returned
+0 and left the record closed. The earlier records were unchanged.
+
+[O] FileMaker Pro 26.1.1 on macOS, three more local invoice copies
+([#1679](https://github.com/OpenMaker-Dev/openmaker/issues/1679)).
+On row 1, cost held 23, selected, and price held 33. Tab ran
+OnObjectExit in cost. It returned False. OnObjectEnter in price
+did not run. Cost kept the focus on row 1 and the selection
+(start 1, size 2). The record remained closed.
+
+[O] Posting 4 to the application 50 ms or one second after Tab replaced
+the selected cost with 4. The caret was at 2 with no selection. In
+both trials only the exit ran, price stayed 33 and the record state
+was 2. In all three trials Revert returned 0 and the earlier records
+were unchanged.
+
+[U] Whether the later keys arrived during a trigger in FileMaker,
+other key intervals and selection ranges, refusal during validation
+or field save, clicks, moves between rows or portals and scripts that
+move the focus.
+
+#### A related item beyond the portal row
+
+[O] FileMaker Pro 26.1.1, two local copies
+([#1494](https://github.com/OpenMaker-Dev/openmaker/issues/1494)). One
+parent had two lines in a portal, each related to a different item, and a
+blank creation row. Four scripts each used Go to Field in the portal and
+Go to Portal Row by calculation, read fields into variables, then ran Go
+to Related Record to the items (Show only related records, Match current
+record only). They read LastError, RecordID and FoundCount before returning
+to the original layout. A and B denote different item records.
+
+| Requested row | Row error / active row | Item field | Navigation error | Current record / found count |
+| --- | --- | --- | --- | --- |
+| 1 | 0 / 1 | 1 | 0 | A / 2 |
+| 2 | 0 / 2 | 1 | 0 | B / 2 |
+| 3 | 0 / 3 | empty | 101 | parent / 1 |
+| 4 | 101 / 3 | empty | 101 | parent / 1 |
+
+On the second copy the scripts read the item's identifier instead of the
+constant 1. On each saved row it matched both the line's foreign key and
+the identifier read on the destination layout. The two identifiers differed.
+Both fields were empty on the creation row.
+
+[O] On a third copy, the same row selection preceded Set Field into an
+initially empty Number on the item
+([#1497](https://github.com/OpenMaker-Dev/openmaker/issues/1497)).
+The relationship from parent to line allowed creation (`0x10` left to
+right). The relationship from line to item did not (`0x00`). The scripts
+read both lines before Revert Record. Assigning 201 on line
+one returned 0 and only A showed 201. Assigning 202 on line two returned
+0 and only B showed 202. On the creation row the assignment returned 101
+and both Numbers stayed empty. Both items were unchanged on disk after
+the reverts.
+
+[O] In [four more scripts](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
+on a local copy, Last of the line key and Last of the item key both gave
+A on row 1, B on row 2 and empty on the creation row. Asking for row 4
+gave error 101 and kept row 3, with both values still empty. Both keys
+were stored Text.
+
+[O] Four scripts on a local copy read
+[GetNthRecord](https://github.com/OpenMaker-Dev/openmaker/issues/1498)
+at positions 1 and 2 for both stored Text keys. The line key gave A and
+B on every row. The item key gave A and `?` on row 1, B and `?` on row 2
+and two `?` results on the blank row. Asking for row 4 returned 101,
+kept row 3 and gave the same readings as the blank row. The Last scripts
+above gave the same GetNthRecord readings on rows 1 to 3.
+
+[O] In two more local copies, one with a Number and one with Text, the
+first portal row started empty. GetNthRecord at position 1 gave `?`
+before Set Field, the entered value (10 or 101) before commit and the same
+value after commit. With that row saved, selecting a second creation row
+and setting its field left position 1 on the first value.
+
+[O] On a separate local copy the same four row requests gave the
+following results for [Lookup](https://github.com/OpenMaker-Dev/openmaker/issues/1546)
+on the stored Text keys, with a fallback of `"none"`. The same scripts'
+[Count and List readings](calc-values.md#portal-rows-on-an-intermediate-relationship-hop)
+are in the calculation spec.
+
+| Active row | Line Lookup | Item Lookup |
+| --- | --- | --- |
+| 1 | none | A |
+| 2 | none | B |
+| 3, also after requesting 4 | none | none |
+
+[O] Two further local copies in FileMaker Pro 26.1.1 on macOS used
+EvaluationError with no fallback. On both saved rows and the blank row,
+Lookup on the line key or a Number field of that line gave 103. Lookup
+on the item's key or a Number field of the item gave error 0 on a saved
+line and 401 on the blank row. LookupNext on the Text keys (Lower on
+one copy, Higher on the other) gave the same errors. It returned `?`
+on the line, and A, B and `?` on the item for rows 1, 2 and 3.
+
+[O] With Commit Records before each of the four requests, the initial
+row was 0 and Lookup returned A for both keys. Requesting row 4 gave
+101 and left row 1 active after entering the field. Without those
+commits, the previous script's row remained active. Requesting row 4
+gave 101 and left row 3 active. Lookup followed the active row in both
+runs.
+
+[I] In scripts, Lookup and LookupNext give 103 for fields of the
+active portal occurrence, as for a field of the current table in the
+[calculation rules](calc-values.md). The active line selects the
+current item. The parent determines the found set for Go to Related Record. GetNthRecord numbers lines from the
+parent and items from the active line. [Count and List](calc-values.md#portal-rows-on-an-intermediate-relationship-hop)
+of item keys use only the active line's items.
+
+[U] Lookup of parent fields and other branches with a row active,
+Lookup in layout calculations and portal filters, LookupNext on a
+saved line without an exact match, other aggregate functions
+on the item, numbering multiple unsaved lines, an unselected first draft,
+creation of an item through an active line when allowed,
+several items per line, a saved line without an item,
+pending key edits, longer paths, sorted or filtered portals, hosted files,
+unstored calculations on the parent, other navigation options, committed
+edits through the line, container assignments and scripts running on the server.
+
 ### 13.25 Windows (s35-windows)
 
 - New Window copies the current window's layout, found set, record and mode;
@@ -2116,6 +3506,17 @@ creating Attachments; its option word is 257.
   Closing the file's last window is 13 on the server and stops the script.
 - The server's windows are 640 x 480 at 0, 0; New Window's bounds are taken
   as given; `Get ( WindowUUID )` is 32 hex digits, one per window.
+- [O] FileMaker Pro 26.1.1 on macOS, two local copies in Browse.
+  Allow Formatting Bar (115) Off, Off, On, Off returned 0 each time.
+  `Get ( AllowFormattingBarState )` went from 1 to 0, 0, 1, 0.
+  `Get ( StatusAreaState )` stayed 1. The next script still read 0.
+  New Window inherited 0. Turning permission on in the new window
+  gave 1. After closing that window the original still read 0 until
+  Allow Formatting Bar [On] changed it to 1.
+  With permission off, the View menu item was disabled and unchecked
+  and the layout bar toggle was grey. Restoring permission brought back
+  the formatting bar in the copy where it was originally shown and
+  left it hidden in the other. [U] Other modes, cards and hosted files.
 
 ### 13.26 OnWindowTransaction (s35-wintx)
 
@@ -2474,9 +3875,10 @@ Errors
   unless error capture is on (never-suppressed codes always reach it) with
   `confirm` set for `SharedErrorsThatCauseConfirmAlert`. Cancel halts when
   Allow User Abort is On; error 4 halts after the alert when Allow User
-  Abort is On. Which errors FileMaker Pro reports silently (for example 101
-  from Go to Record [Next] at the last record) and the alert texts are the
-  host's choice (U1, unconfirmed); the desktop host stays silent on 101.
+  Abort is On. The desktop host stays silent on 101 from Go to Record
+  [Next] at the last record (unconfirmed) and on 116 when
+  [Refresh Object](#refresh-object-on-the-desktop) finds no matching
+  name. Other silent errors and the alert texts remain unconfirmed (U1).
 - Server-type clients (Server, Custom Web, WebDirect) never alert and
   error capture changes nothing for them; codes below 3000 and 5000-5499 go
   to `ScriptHost::log_error` whether capture is on or off (run 13.2). An
@@ -3521,15 +4923,17 @@ Execution (2.1, 6)
   the window for layout calculations.
 - Go to Layout keeps the current record when the new layout shows the same
   table, and returns to the record a table showed last otherwise.
-  Go to Layout [original layout] is the layout when the top-level script
-  started, not per frame (unconfirmed for sub-scripts).
+  Go to Layout [original layout] uses the current script's starting
+  layout, including in a subscript (9.2).
 
 Errors and dialogs (4.4, U1)
 
 - Error alerts: the message is `script: step line (step name): error
   text`; a confirm code (4.4's list) has Cancel (only while Allow User
   Abort is On) and Continue, others OK, which continues. Esc cancels when
-  Cancel is offered. Go to Record past the last record (101) is silent.
+  Cancel is offered. Go to Record past the last record (101),
+  Refresh Object with no matching object (116) and Show/Hide Menubar
+  in a Mac script (3) are silent.
   FileMaker Pro's alert for a step the user cancelled (error 1) is "<step
   name> has been canceled.  Do you wish to continue with this script?"
   with Cancel and Continue (obs, below); its other alert texts are not
@@ -3542,9 +4946,11 @@ Errors and dialogs (4.4, U1)
   chooses button 1, Esc button 2 when there is one; only a committing
   button stores the inputs. `Get ( LastMessageChoice )` numbers the stored
   buttons 1-3.
-- Pause/Resume: indefinite or timed. While paused the user works in the
-  window (records, edits, buttons; triggers fire); Continue resumes from
-  the window as the user left it, Cancel (or Esc) halts with Allow User
+- Pause/Resume: indefinite or timed. The user can navigate, edit and
+  use buttons, and triggers fire. The desktop disables the
+  [restricted Browse commands](#browse-commands-during-a-pause).
+  Continue resumes from the window as the user left it.
+  Cancel (or Esc) halts with Allow User
   Abort On and resumes otherwise. A script started during the pause runs
   on top of the paused one.
 - "With dialog" confirmations: Delete Record ("Permanently delete this
@@ -3690,14 +5096,13 @@ Triggers (7)
   OnObjectSave's script writes joins the step's own commit. An edit is saved
   once: after its OnObjectSave stage has passed, through a step or the
   user's own exit, leaving the field again without another edit does not
-  run it again (#1040). The stage passes when its trigger lets the action
-  go on, or when no trigger runs; an OnObjectSave that refuses saved
-  nothing, so the next exit runs it again. This is
+  run it again (#1040). In the creation-row trials in section 13.24,
+  repeating Go to Field after a refusal did not run OnObjectSave again.
+  The general order is
   inferred from Claris ("Script triggers can be activated by user actions
   or by scripts"; OnObjectSave "Performs a script after object data has
-  been validated and saved, but before the field is exited"), not measured
-  on FileMaker Pro;
-  the action happens when the last one lets it, then the delayed triggers
+  been validated and saved, but before the field is exited").
+  The action happens when the last one lets it, then the delayed triggers
   queue. For the user's own actions the window holds the action under a
   token, with the id of the window it belongs to, until the worker reports
   the trigger's outcome; the action goes on (or a cancelled field exit
@@ -3706,7 +5111,7 @@ Triggers (7)
   goes with its window when that window closed meanwhile (2026-10-30). A
   navigation's OnRecordCommit approves the save it leads to; the action
   that waited for its save goes on without running its pre-event
-  triggers again, after a refused save nothing is remembered (a retry
+  triggers again, after a refused OnRecordCommit nothing is remembered (a retry
   runs them all), and the delayed triggers of the user's action and the
   save's OnWindowTransaction wait for a running script instead of being
   dropped; OnWindowTransaction starts after the action's own follow-up
@@ -3953,10 +5358,20 @@ Globals (2026-10-29; Claris "Global fields")
   values a script set (`DataProvider::set_global`, by table, field and
   repetition, as stored text) and its calculation source reads them over
   the file's `[T, 08, F]` until the file closes; nothing is sent to the
-  host, so neither the file nor another client sees them. Set Field into
-  a global (any repetition) sets it, in Browse and Find mode (where it is
-  no criterion, 13.19); a global container field is still 201. Before,
-  Set Field into a global was 201 in both modes.
+  host, so neither the file nor another client sees them. Set Field can
+  assign any repetition of a writable global data field in Browse and
+  Find mode. In Find mode this sets no criterion (13.19). A global
+  container field returns 201.
+- [O] FileMaker Pro 26.1.1 on macOS refused Set Field by Name on a
+  Text calculation with global storage. In two disposable local files
+  the calculation `Upper ( MemoText )` had option word `0x00010020` or
+  `0x00050020` and dependency entries of kind `0x82` (schema-path.md
+  5.10). After committing `beta` in MemoText, assigning `override` to
+  the calculation returned 201. The script still read `BETA` and the
+  closed file held `BETA` at `[T, 08, F]`. An unstored calculation
+  control also returned 201. [Local trials](https://github.com/OpenMaker-Dev/openmaker/issues/1450)
+  [I] Calculation fields remain read-only with global storage.
+  [U] Other result types, hosted files and assignments through another file.
 - A global field of a related file's table, named through an occurrence of
   the opened file (file-metadata.md 1.1), is that file's global, so a value
   set through it is the client's session value of that file's global, which
@@ -4460,7 +5875,8 @@ Portals (2026-10-29; 13.24; `scripting/host/portals.rs`)
   related record's values and not a deleted one before the commit; a
   deleted record is its base table's, whichever occurrence reaches it.
 - Go to Related Record from the active row makes that row's record
-  current in the related layout.
+  current in the related layout. For an item reached through the row
+  see [13.24](#a-related-item-beyond-the-portal-row).
 - With dialog: Delete Portal Row asks "Permanently delete this one
   related record?" (client-ui.md, "Delete confirmations"); Go to Portal
   Row's dialog is not shown. Which portal option allows deleting rows is not known (none of

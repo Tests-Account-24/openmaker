@@ -459,3 +459,60 @@ fn layout_calculations_hide_format_and_label_objects() {
         "Record 3, {{9999}}, {{+1020}}, {{01020}}"
     );
 }
+
+#[test]
+fn first_related_record_from_no_record_through_cartesian_is_empty() {
+    const P: u64 = 1;
+    const C: u64 = 2;
+    let mut s = CalcSchema::new("NoRecordCartesian", Locale::en_us());
+    for (id, name) in [(P, "Parents"), (C, "Children")] {
+        s.add_table(id, name);
+        s.add_occurrence(id, name, id);
+        s.add_field(id, FieldDef::data(1, "Key", ValueType::Number));
+        s.add_field(id, FieldDef::data(4, "Label", ValueType::Text));
+    }
+    s.add_relationship(RelationshipDef::new(
+        1,
+        P,
+        C,
+        vec![JoinPredicate {
+            op: JoinOp::Cartesian,
+            left: 1,
+            right: 1,
+        }],
+    ));
+    let mut src = MemorySource::new();
+    for (table, id, label) in [(P, 1, "parent"), (C, 11, "child one"), (C, 12, "child two")] {
+        let mut row = RecordValues::default();
+        row.set(1, 1, Value::number(1));
+        row.set(4, 1, Value::text(label));
+        src.put_record(table, id, row);
+    }
+    assert_eq!(
+        eval_on(&s, &src, P, om_data::host::NO_RECORD, "Children::Label").0,
+        ""
+    );
+    assert_eq!(
+        eval_on(
+            &s,
+            &src,
+            P,
+            om_data::host::NO_RECORD,
+            "Count ( Children::Key )"
+        )
+        .0,
+        "0"
+    );
+    assert_eq!(
+        eval_on(
+            &s,
+            &src,
+            P,
+            om_data::host::NO_RECORD,
+            "GetNthRecord ( Children::Label ; 1 )"
+        ),
+        ("?".into(), 14)
+    );
+    // Sanity check: with a real parent record, Children::Label returns the first child.
+    assert_eq!(eval_on(&s, &src, P, 1, "Children::Label").0, "child one");
+}

@@ -21,11 +21,30 @@ impl WorkerHost<'_> {
     /// The file session's page setup: the one accepted in it, else the one
     /// the file stores (`[2, 87]`) when its common format reads; `None`
     /// before either, for the layout's own defaults.
-    fn page_setup(&self) -> Option<Settings> {
+    pub(super) fn page_setup(&self) -> Option<Settings> {
         self.s.file.page_setup.clone().or_else(|| {
             let bytes = self.schema()?.page_format.as_deref()?;
             Settings::restored(bytes).ok()
         })
+    }
+
+    /// Before the file has a setup, both dialogs start with the layout's
+    /// page orientation, just as report_paper does.
+    pub(super) fn initial_setup(&mut self) -> HostResult<Settings> {
+        if let Some(settings) = self.page_setup() {
+            return Ok(settings);
+        }
+        let id = self
+            .s
+            .file
+            .window
+            .state
+            .layout
+            .ok_or(ErrorCode::RECORD_MISSING)?;
+        let document = self.render(id).ok_or(HostError::Unsupported)?;
+        PaperSettings::initial(&document.layout)
+            .map(Settings::new)
+            .map_err(|e| self.page_setup_error(e))
     }
 
     fn page_setup_error(&mut self, message: String) -> HostError {
@@ -72,22 +91,9 @@ impl WorkerHost<'_> {
         if restored.is_none() && call.step.has_flag(flag::NO_INTERACT) {
             return Ok(());
         }
-        let mut candidate = match restored.or_else(|| self.page_setup()) {
+        let mut candidate = match restored {
             Some(settings) => settings,
-            None => {
-                let id = self
-                    .s
-                    .file
-                    .window
-                    .state
-                    .layout
-                    .ok_or(ErrorCode::RECORD_MISSING)?;
-                let document = self.render(id).ok_or(HostError::Unsupported)?;
-                Settings::new(
-                    PaperSettings::initial(&document.layout)
-                        .map_err(|e| self.page_setup_error(e))?,
-                )
-            }
+            None => self.initial_setup()?,
         };
         let dialog = !call.step.has_flag(flag::NO_INTERACT);
         if dialog {

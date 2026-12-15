@@ -21,7 +21,7 @@ cover only the copy, and what follows a copy's hash is not read.
 | Offset | Size | Field |
 |---:|---:|---|
 | 0 | 8 | `OMSTATE` followed by a zero byte |
-| 8 | 2 | format version, 3 (versions 1 and 2 are read too, 1.2) |
+| 8 | 2 | format version, 4 (versions 1 to 3 are read too, 1.2) |
 | 10 | 2 | zero (reserved) |
 | 12 | 4 | body length `L` |
 | 16 | 8 | copy number |
@@ -38,13 +38,21 @@ hash matches and whose version is newer than the server reads makes the
 open fail ("newer format"): the server does not pass over it as damaged
 and fall back to an older copy.
 
-### 1.2 The body, version 3
+### 1.2 The body, version 4
 
-`L` is 139. Version 2 is the same body without its last two fields, the
-mark (`L` is 130); it is read with no mark. Version 1 is version 2's body
-without the cut count (`L` is 122); it is read with a cut count of 0 and
-no mark. The next copies an open writes are of version 3 (1.3, "A format
-change").
+`L` is 139. Version 3 is the same body, with the repair flag 0 or 1
+only: version 4 adds the flag's value 2, in repair with a required end
+not yet known (server-storage.md 7.5), and takes a new number so that
+code that reads only version 3 refuses such a copy as newer, rather than
+passing it over as malformed and falling back to the other slot, which
+can hold the copy before the repair was recorded (1.1). Version 2 is
+version 3's body without its last two fields, the mark (`L` is 130); it
+is read with no mark. Version 1 is version 2's body without the cut count
+(`L` is 122); it is read with a cut count of 0 and no mark. The next
+copies an open writes are of version 4 (1.3, "A format change"), in
+repair or not, so code that reads only version 3 cannot open a store this
+code has opened once, fenced or not: it refuses it as newer. No store of
+this engine is in use yet.
 
 | Offset | Size | Field |
 |---:|---:|---|
@@ -58,15 +66,19 @@ change").
 | 65 | 8 | marker: the index of the last entry of the last flushed batch (section 6.3) |
 | 73 | 32 | marker: that entry's hash |
 | 105 | 8 | marker: the committed position: the last entry of this server's log known to be committed, never past the marker's index (3.8) |
-| 113 | 1 | 1 while the server is in repair (section 7.5), otherwise 0 |
-| 114 | 8 | the repair's required end, or zero |
+| 113 | 1 | 0 when the server is not in repair; 1 while it is in repair with a required end; 2 while it is in repair with its required end not yet known (server-storage.md 7.5; version 4 only) |
+| 114 | 8 | with 1, the repair's required end; otherwise zero |
 | 122 | 8 | the cut count: how many times the log was cut back over entries the marker covered (section 3.9); it never goes down |
 | 130 | 1 | the mark: 1 from an open that passed over a copy until the update that settles it, otherwise 0 (1.3) |
 | 131 | 8 | with the mark, the marker's index in the copy that open read; otherwise zero |
 
-A flag byte other than 0 or 1, an id, required end or marked index that
-is not zero where its flag is 0, a reserved field that is not zero, or a
-segment number and count whose sum overflows, makes the copy malformed.
+A flag byte other than 0 or 1 (the repair flag: 0 to 2 in version 4,
+0 or 1 before), an id or marked index that is not zero where its flag is
+0, a required end that is not zero where the repair flag is not 1, a
+reserved field that is not zero, or a segment number and count whose sum
+overflows, makes the copy malformed. "Not yet known" is a state of its
+own, not an index: a required end of zero is a known one, the marker's
+index of a server whose log was empty.
 
 **The segments in use** are a contiguous run of numbered files: the log
 retires segments from its front and cuts them from its back
@@ -121,7 +133,8 @@ log.
     mark; an update that sets or changes one is refused. Who settles it is
     the log (the marker moved over a whole batch after it, 3.6) or the
     store, once it has recorded that the last batch confirmed may be lost
-    (section 7; server-storage.md 6.12).
+    (section 7; server-storage.md 6.12), or, on a cluster member, that
+    the member is in repair (server-storage.md 7.5).
   - The folder flush makes `state`'s own name durable, in case an earlier
     creation stopped between its rename and its folder flush.
   - The write back is there because an earlier process may have stopped
@@ -134,7 +147,7 @@ log.
     the copy as it was, of whatever version; the new form reaches the
     disk only as new copies, through the two writes that follow (next
     number into the other slot, flushed, then the first slot, flushed).
-    Version 1 and 2 copies become version 3 this way at the first open by
+    Version 1 to 3 copies become version 4 this way at the first open by
     this code. Every later version keeps this rule.
   - A slot the device fails to read is read again, up to three times in
     all; one that fails every time is passed over like an invalid one,
@@ -156,7 +169,7 @@ log.
 
 ### 1.4 Cost and bounds
 
-- A copy is at most one slot, 4096 bytes; version 3 uses 195 of them.
+- A copy is at most one slot, 4096 bytes; version 4 uses 195 of them.
 - A marker advance is one 195-byte write in place and one flush of the
   file. Any other update is two such writes and two flushes. An open is
   three writes, three file flushes and one folder flush. Before it, the
@@ -207,7 +220,8 @@ What is not covered:
   checkpoint's entry; before it settles the mark it records, in the
   incident journal, that the last batch confirmed may be lost (section
   7, `LastBatch`), and every open that succeeds reports that until it is
-  acknowledged. An open that cannot get that far (the log does not reach
+  acknowledged. A cluster member records instead that it is in repair,
+  its required end not yet known, and is fenced (server-storage.md 7.5). An open that cannot get that far (the log does not reach
   the marker read, for one) records nothing and fails.
   What the batch held is not known. This is a double fault; a single one
   of them is found.
@@ -225,14 +239,12 @@ The seeded tests (`crates/om-store/src/state/tests.rs`) check each of
 these: every open against the copies each slot can hold, and every
 confirmed value against what the open returns.
 
-The design asks for one thing more that the format does not have yet
-(server-storage.md 7.5): a repair record whose required end is not yet
-known, for a cluster member whose start passed over a copy and found no
-whole batch after the marker. Repair is not built
-([issue #673](https://github.com/OpenMaker-Dev/openmaker/issues/673)): on
-one server, and for now on a cluster member too (server-storage.md 7.1,
-"As built"), the mark is settled by the store's record of the possible
-loss instead (section 7).
+A cluster member that may have lost what it acknowledged (server-storage.md
+7.5) settles the mark by recording itself in repair with its required end
+not yet known (flag 2), in an update written to both slots before the one
+that clears the mark; a single server settles it by the store's record of
+the possible loss (section 7). Nothing clears a repair record yet:
+leaving repair is not built (server-storage.md 7.1, "Repair, as built").
 
 ## 2. Pages and trees
 
@@ -3068,7 +3080,151 @@ are past their budget, the caller flushes, checkpoints, and appends
 again: a checkpoint cannot be taken while an entry is applied and not
 published.
 
-### 6.7 Limits
+### 6.7 A draft
+
+A draft (`om_store::draft::Draft`) is a working copy of one file's tree,
+made from a view (`Draft::of`, or over any page store and root,
+`Draft::over`): what an operation reads while it runs, and from which
+the entry that stores it is computed (server-storage.md 6.5). It
+changes nothing the store holds.
+
+- **Its pages.** The draft's tree is built by `tree::apply` itself, the
+  function an entry is applied with, so what the draft reads is what an
+  entry with the same edits makes. Its own pages live in memory, keyed by
+  number and hash and numbered down from the top of the range of page
+  numbers. Its reads look there first, by number and hash, and then in the
+  page store beneath (the view's). A draft never opens a unit of work of
+  the store beneath, never writes, releases or names a page there, and
+  holds the view, whose pin keeps the version's pages from reuse while
+  the draft lives. Dropped, refused, failed or left by a panic, it has
+  changed nothing of the store.
+- **Applying.** `Draft::apply(edits)` applies one batch, in order, in one
+  `tree::apply` into a unit of the draft's own, stamped with a draft index
+  above the tree's last entry and one higher for each batch. When it
+  succeeds the draft's root is the new version's. When it fails (an edit
+  past the tree's bounds, a page beneath that does not read or check, a
+  tree that would grow too tall) the draft is as it was before the call,
+  and nothing of the batch is applied. A batch's stamps appear only in the
+  draft's pages: no entry carries them.
+- **Reading.** `Draft::tree` is a `Tree` of the draft's version, with
+  every read a tree offers (a node, a range, a walk, children,
+  `changed_since` against the view's entry). Every page is checked by its
+  parent's hash, as any. A read that reaches a page beneath that does not
+  read or check fails with that page's fault; the draft's own pages, in
+  memory, cannot fail. A lookup then gives nothing. A range, a walk or a
+  listing gives its items as it reads them, as a tree's cursor does, so
+  one that fails has given the items before the fault, in order, then the
+  error, then nothing more: a caller that needs the whole of a read or
+  none of it collects the items and drops them on an error. A failed read
+  changes nothing, so the draft stays usable: a later read gives the
+  draft's tree or fails, never anything else.
+- **Marks.** `Draft::mark` returns a mark: a handle that keeps the
+  draft's version as it is now, readable and restorable for as long as
+  the handle lives. `Draft::restore` makes the draft that version again,
+  exactly, from any of its marks still held, any number of times and in
+  any order. A savepoint is a mark held until the work it guards ends,
+  then dropped (kept) or restored (taken back); nested savepoints are
+  nested marks. A mark costs no page of its own: what it keeps is the
+  pages its version reaches, which the draft's version shares with it
+  until later batches replace them. Dropping it releases those no other
+  live version reaches (below).
+- **Frozen.** `Draft::frozen` returns an owned, read-only handle of the
+  draft's version as it is now: a loan to a reader that holds it past the
+  draft's borrow (`'static`), on any thread. Later batches write new pages
+  and leave the handle's version as it was. It keeps its version's pages
+  as a mark does, also after the draft is dropped, and releases them when
+  it is dropped.
+- **Releasing pages.** A draft page is held for as long as a live version
+  reaches it: the draft's present version, a mark or a frozen handle still
+  alive. Each draft page counts the live versions and draft pages that
+  refer to it. A batch counts the references of the pages it wrote, then
+  moves the present version to its root. A page whose count falls to zero
+  is released, and so is each draft page it referred to whose count then
+  falls to zero. So the pages a draft holds are exactly those its present
+  version, its marks and its frozen handles reach, whatever the batches,
+  marks and restores before: a page a batch replaced goes at once unless
+  a mark or frozen handle reaches it, and goes when the last of those is
+  dropped. The pages of the view beneath are the view's and are never
+  counted.
+- **The net edits.** `Draft::edits(bounds)` returns the edits of the one
+  entry that makes the view's version into the draft's: the operation's
+  net change, not the sequence of its batches. They are a function of the
+  two versions alone, so two drafts that end equal give the same edits
+  whatever their batches were. Writing V for the view's version and D
+  for the draft's, a node is one path with its kind and value, and a node
+  differs when it is absent from one version, or present in both with
+  another kind or value. In key order (depth first, a node before what is
+  under it):
+  - a **delete** of each node of V that D lacks, whose parent D has and
+    that is under no node the edits put again (below): the top of each
+    subtree that went, one edit for the whole subtree;
+  - a **put** of each node of D that differs from V's, with its kind and
+    value. When V's node had children, the put removes them, so every
+    node of D under it is **put again** after it, in key order, whether it
+    differs or not.
+  No other edit. Applied in this order, each edit finds what it needs:
+  a delete finds its parent; a put's parent is there, as D has it,
+  because it is in both versions alike or was put by an edit before it,
+  so no put makes or changes an ancestor; no put falls under a path
+  deleted by the same entry, since D has nothing under a deleted node.
+  The order therefore needs none of the rules a put applies to the
+  ancestors it makes (5.5), and `tree::apply` applies it to V and makes D
+  node for node. A node that changed from a list to a value is one put,
+  which takes its children with it. A key a page holds that does not
+  decode to a path fails the walk as a malformed page: no edit can name
+  the empty path by accident.
+- **What the walk reads.** Every page a draft writes carries a stamp
+  above the view's entry; every page of D with a stamp at or below it is
+  a page of V, reached unchanged. So the walk first descends the pages of
+  D the draft wrote, and notes each child it reaches whose stamp is the
+  view's (by number and hash): a subtree V and D share. It then reads the
+  leaves of each version outside the shared subtrees, in key order, and
+  merges their items by the rule above, comparing two items of the same
+  key where their pages hold them and reading a node whole only where the
+  bytes differ or spill (a path is decoded only for an edit). An item of a
+  shared subtree is in both versions, alike, and can be no edit: a node
+  that differs, or that one version lacks, is in a leaf the draft wrote or
+  in one of V's that D no longer reaches. Where the rule puts a node again, the walk reads the
+  whole of that node's subtree in D, shared pages included, as the rule
+  needs it; whether V's node had children it asks of V by one seek. The
+  walk reads the pages the draft wrote, the pages of V they replaced, and
+  the leaves of both, so its cost is what the operation changed (each
+  changed leaf, its items compared, and the index pages above it), not
+  the file, with no bound of its own and nothing kept between batches. A
+  delete of a large subtree reads the leaves of V it removes. `Net::walked`
+  counts the items it compared.
+- **Bounds** (`draft::Bounds`). One entry holds at most `MAX_EDITS` edits
+  and a payload of at most the log's largest (`log::Config::max_payload`,
+  16 MiB by default, `MAX_PAYLOAD` at most), of which a change of edits
+  alone takes 26 bytes and each edit `entry::edit_size` (its tag and
+  path, and for a put that is not a list, its value). What else the entry
+  will carry (an operation's id, reply, notices, lock edits: section 5.2)
+  is the caller's to know and to take off the bound
+  (`Bounds::leaving(bytes)`); on one server the store engine's entries
+  carry tree edits alone. `edits(bounds)` refuses past either as its walk
+  passes them, typed (`TooLarge`: the edits or bytes found so far and the
+  bound), and past a number of pages to reserve when one is given (the
+  pages `pagefile::entry_bound` counts for the edits at the tree's height).
+  What a caller knows before the work: each node the operation will put
+  that V lacks, or holds with another kind or value, is one edit, of
+  `edit_size` bytes at least, so a caller that knows how many nodes it
+  will give a new value (op73: a cell at least in each record it
+  recomputes) asks `Bounds::check` of that lower bound and can be refused
+  before it begins. Paths that go give no such bound: a node deleted with
+  everything under it is one edit, however much it held. A change of no
+  edits is a payload too (26 bytes), which `edits(bounds)` checks before
+  anything else, so that what else the entry carries cannot pass the
+  bound behind an empty change. The bound on pages is no bound of the
+  store's own, which admits an entry past its budget of pages waiting for
+  a checkpoint; it is the caller's to set.
+- **Memory.** The pages its live versions reach (above): the page paths
+  its batches changed, about three to five pages a changed leaf at a
+  height of three, and the pages of every leaf rewritten for a batch that
+  rewrites a range. `Draft::pages` counts them. Each batch hashes the
+  pages it writes, as an entry does: a batch of one edit writes and hashes
+  one page path.
+
+### 6.8 Limits
 
 - The store does not keep a mark that a start passed over a copy of
   `state` (a design change under review, not in section 1 or

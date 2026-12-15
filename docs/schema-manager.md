@@ -526,10 +526,11 @@ established:
     or custom, design or plug-in functions;
   - any calculation in a table whose evaluation lists the rebuild does
     not reproduce (a related or summary input it does not model);
-- calculations OpenMaker could not keep computed. OpenMaker Server
-  recomputes a stored calculation only when record rules can evaluate it,
-  and a table with one it cannot compute is read-only to OpenMaker:
-  - global calculations, whose value nothing computes yet;
+- defining a global calculation. OpenMaker can [write records](record-writes.md#limits)
+  in tables with some existing global calculations, but leaves their
+  saved results unchanged. The [local trials](re/auto-entry.md#record-writes-with-global-calculation-fields)
+  did not measure how Manage Database writes those definitions;
+- calculations OpenMaker Server cannot recompute with record rules:
   - repeating calculations;
   - a stored calculation with a container result, over a container field,
     or with a formula record rules do not evaluate (a `Get` selector

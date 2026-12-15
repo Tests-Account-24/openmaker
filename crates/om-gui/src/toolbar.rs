@@ -11,7 +11,7 @@ use egui::{pos2, vec2, Align2, CornerRadius, Rect, Response, Sense, Stroke, Stro
 
 use om_data::scripts::save_records::Format as SaveFormat;
 
-use crate::app::{Action, FindState, LayoutTool, Mode};
+use crate::app::{steps, Action, FindState, LayoutTool, Mode};
 use crate::icons::{self, Icon};
 use crate::session::Session;
 use crate::theme;
@@ -51,8 +51,7 @@ pub(crate) struct ToolbarContext<'a> {
     pub tool: LayoutTool,
     pub inspector: bool,
     pub objects: bool,
-    pub record_create: bool,
-    pub record_delete: bool,
+    pub records: om_data::scripts::BrowseCommands,
     /// The Save Records as commands that can run: the Share menu's and the
     /// Preview toolbar's Save as Excel and Save as PDF.
     pub save_records: &'a [SaveFormat],
@@ -142,15 +141,22 @@ fn browse(
         actions.push(Action::GoToRecord(index));
     }
 
+    let disabled_reason = |reason| {
+        if context.records.paused {
+            "Unavailable while a script is paused."
+        } else {
+            reason
+        }
+    };
     if toolbar_button(
         ui,
         column(bar, 335.0, 76.0),
         Icon::ShowAll,
         "Show All",
-        context.partial(),
+        context.partial() && context.records.allows(steps::SHOW_ALL),
         false,
     )
-    .on_disabled_hover_text("All records are already showing")
+    .on_disabled_hover_text(disabled_reason("All records are already showing"))
     .clicked()
     {
         actions.push(Action::Step(crate::app::steps::SHOW_ALL, 0));
@@ -160,12 +166,12 @@ fn browse(
         column(bar, 418.0, 80.0),
         Icon::NewRecord,
         "New Record",
-        context.record_create && context.commands,
+        context.records.allows(steps::NEW_RECORD) && context.commands,
         false,
     )
-    .on_disabled_hover_text(
+    .on_disabled_hover_text(disabled_reason(
         "Record writes are unavailable on this connection or a save is in progress.",
-    )
+    ))
     .clicked()
     {
         actions.push(Action::NewRecord);
@@ -175,14 +181,14 @@ fn browse(
         column(bar, 502.0, 84.0),
         Icon::DeleteRecord,
         "Delete Record",
-        context.record_delete
+        context.records.allows(steps::DELETE_RECORD)
             && context.commands
             && context.session.total().is_some_and(|total| total > 0),
         false,
     )
-    .on_disabled_hover_text(
+    .on_disabled_hover_text(disabled_reason(
         "Record writes are unavailable on this connection or no record is selected.",
-    )
+    ))
     .clicked()
     {
         actions.push(Action::DeleteRecord);
@@ -261,6 +267,7 @@ fn browse(
         // Not under Editing only menus, nor on a layout the account may
         // not see (#137's reading).
         context.commands
+            && context.records.allows(steps::SORT_RECORDS)
             && context
                 .session
                 .layout
@@ -276,7 +283,7 @@ fn browse(
         column(bar, 711.0, 54.0),
         Icon::Share,
         "Share",
-        true,
+        !context.records.paused,
         true,
     );
     egui::Popup::menu(&share)

@@ -48,11 +48,11 @@ fn form_file_with(field: u64) -> fixture::TempFile {
     ))
 }
 
-/// [`encode::field_object`] of `field` made a drop-down calendar showing
-/// its icon (displayType 6, `HasIcon` 0x400, layout-model.md 5.4): flags
+/// [`encode::field_object`] of `field` made a drop-down calendar, optionally
+/// showing its icon (displayType 6, `HasIcon` 0x400, layout-model.md 5.4): flags
 /// `0xe0` become `0x4e0` and displayType 0 becomes 6, each in a varint of
 /// the same length.
-fn calendar_object(field: u64) -> Vec<u8> {
+fn calendar_object(field: u64, icon: bool) -> Vec<u8> {
     let alias = serial::decode(&uint_segment(OCCURRENCE)).unwrap();
     let mut object = encode::field_object(1, &rect(110.0, 20.0, 120.0, 22.0), alias, field);
     let mut patch = |from: &[u8], to: &[u8]| {
@@ -62,7 +62,9 @@ fn calendar_object(field: u64) -> Vec<u8> {
             .expect("the edit box's bytes");
         object[at..at + to.len()].copy_from_slice(to);
     };
-    patch(&[0x08, 0xe0, 0x01, 0x12], &[0x08, 0xe0, 0x09, 0x12]);
+    if icon {
+        patch(&[0x08, 0xe0, 0x01, 0x12], &[0x08, 0xe0, 0x09, 0x12]);
+    }
     patch(&[0x28, 0x00, 0x38, 0x01], &[0x28, 0x06, 0x38, 0x01]);
     object
 }
@@ -363,13 +365,117 @@ fn a_placed_date_field_stores_a_typed_date_and_refuses_other_text() {
     assert_eq!(stored.as_deref(), Some("1/2/2026"));
 }
 
+/// Tab and Go to Field select Due. An open calendar would keep the
+/// next Tab there (client-ui.md, Tab in Browse).
+#[test]
+fn tab_selects_the_date_without_opening_an_iconless_calendar() {
+    use om_scripts::{FieldSpec, ScriptStep, StoredKey};
+
+    // Go to Field without Select/perform also selects the date.
+    let mut enter = ScriptStep::new(17);
+    enter.set_field_spec(
+        0,
+        Some(FieldSpec::new(
+            StoredKey::from_id(OCCURRENCE).unwrap(),
+            StoredKey::from_id(fixture::DUE).unwrap(),
+            1,
+        )),
+    );
+    // Insert both selection sizes at the next field's caret. Carrying
+    // the date's select-all flag into Name would replace its value.
+    let append = fixture::script(
+        2,
+        "Append sizes",
+        vec![
+            enter.clone(),
+            fixture::set_variable("$dateSize", "Get ( ActiveSelectionSize )"),
+            ScriptStep::new(4), // Go to Next Field
+            fixture::with_calc(77, r#"$dateSize & "/" & Get ( ActiveSelectionSize )"#),
+        ],
+    );
+    let mut tree = form_tree_scripts(
+        calendar_object(fixture::DUE, false),
+        &[fixture::script(1, "Enter due", vec![enter]), append],
+    );
+    // Give Tab somewhere to go after Due.
+    let layout = tree
+        .at_mut(&[&[4], &[5], &uint_segment(fixture::LAYOUT)])
+        .unwrap();
+    let alias = serial::decode(&uint_segment(OCCURRENCE)).unwrap();
+    let name = encode::field_object(2, &rect(110.0, 60.0, 120.0, 22.0), alias, NAME);
+    let store = layout.child_mut(&[7]).unwrap().value.as_mut().unwrap();
+    uint(1, 2, store);
+    bytes(2, &name, store);
+    layout.put(
+        &[&[3], &[1], &[7]],
+        OwnedNode::leaf([], [0, 0, 0, 2, 2, 1, 1, 2, 1, 2]),
+    );
+    let file = fixture::TempFile::from_tree("gui-placed-fields", &tree);
+    let hosted = hosted::host_file(
+        "placed-calendar-tab",
+        Path::new(&file.0),
+        fixture::FILE,
+        (ACCOUNT, PASSWORD),
+    );
+    let mut app = open_window(&hosted);
+    app.key_press(egui::Key::Tab);
+    common::wait_until(&mut app, "Tab into Due", |app| {
+        common::text_field(app, "Due").is_focused()
+    });
+    app.run_steps(4);
+    assert!(app.query_by_label("Next Month").is_none());
+    app.key_press(egui::Key::Tab);
+    common::wait_until(&mut app, "Tab out of Due", |app| {
+        common::text_field(app, "Name").is_focused()
+    });
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Enter due");
+    common::wait_until(&mut app, "Go to Field into Due", |app| {
+        !app.state().script_running() && common::text_field(app, "Due").is_focused()
+    });
+    app.run_steps(4);
+    let due = common::text_field(&app, "Due");
+    let node = due.accesskit_node();
+    let selected = node.text_selection().unwrap();
+    assert_eq!(selected.start().to_global_usv_index(), 0);
+    assert_eq!(selected.end().to_global_usv_index(), "10/1/2026".len());
+    assert!(app.query_by_label("Next Month").is_none());
+    app.key_press(egui::Key::Tab);
+    common::wait_until(&mut app, "Tab out of the scripted date", |app| {
+        common::text_field(app, "Name").is_focused()
+    });
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Append sizes");
+    common::wait_until(&mut app, "Insert into Name", |app| {
+        !app.state().script_running()
+            && editor(app, "Name").is_some_and(|name| name != "Write tests")
+    });
+    assert_eq!(editor(&app, "Name").as_deref(), Some("Write tests9/0"));
+    app.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    app.run_steps(4);
+    assert!(common::text_field(&app, "Due").is_focused());
+    assert!(app.query_by_label("Next Month").is_none());
+    app.event(egui::Event::Text("3/1/2026".into()));
+    app.run_steps(2);
+    assert_eq!(editor(&app, "Due").as_deref(), Some("3/1/2026"));
+    app.key_press(egui::Key::Tab);
+    common::wait_until(&mut app, "Tab after replacing Due", |app| {
+        common::text_field(app, "Name").is_focused()
+    });
+    let date = common::text_field(&app, "Due").rect().center();
+    click_at(&mut app, date);
+    common::wait_until(&mut app, "a click opens the calendar", |app| {
+        app.query_by_label("Next Month").is_some()
+    });
+}
+
 /// A drop-down calendar (#178): a click on its icon enters the date field
 /// and opens a calendar on the field's month; its arrow goes to the next
 /// month, and a day picked there is the field's draft, in the file's date
 /// format, saved as a typed date is.
 #[test]
 fn a_drop_down_calendar_picks_a_day_into_its_date_field() {
-    let file = form_file_object(calendar_object(fixture::DUE));
+    let file = form_file_object(calendar_object(fixture::DUE, true));
     let hosted = hosted::host_file(
         "placed-calendar",
         Path::new(&file.0),

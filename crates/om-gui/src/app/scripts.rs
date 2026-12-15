@@ -58,10 +58,22 @@ pub(super) enum Held {
         keystrokes::KeyOwner,
         // The portal row or related field the exit left, as it began: the
         // user may leave another row of the same object meanwhile.
-        Option<Box<crate::document::RelatedFocus>>,
+        Option<Box<RelatedExit>>,
     ),
     /// Let the keystroke through to its original editor after triggers.
     Key(Box<keystrokes::HeldKey>),
+}
+
+/// OnObjectEnter in the next portal editor depends on the exit being
+/// approved. Keep it with that exit through every stage, including a
+/// pause, instead of starting it with the next queued job.
+#[derive(Clone, Debug)]
+pub(super) struct RelatedExit {
+    left: crate::document::RelatedFocus,
+    enter: Option<crate::document::RelatedFocus>,
+    /// Portal and record of a background click that left the editor.
+    selected: Option<(u64, u64)>,
+    keys: Option<keystrokes::PortalNavigation>,
 }
 
 /// The click that caused a field to lose focus, run once the field's exit
@@ -85,7 +97,8 @@ pub(super) struct ButtonAfterExit {
 impl ButtonAfterExit {
     fn capture(app: &OpenMakerApp, action: Action) -> Self {
         let clicked_record = match &action {
-            Action::RunButton { record_index, .. } => app
+            Action::RunButton { record_index, .. }
+            | Action::ActivatePortalRow { record_index, .. } => app
                 .w
                 .session
                 .as_ref()
@@ -128,7 +141,8 @@ impl ButtonAfterExit {
                 s.layout == self.layout
                     && s.current_record().map(|(_, r)| r.id) == self.record
                     && match self.action {
-                        Action::RunButton { record_index, .. } => {
+                        Action::RunButton { record_index, .. }
+                        | Action::ActivatePortalRow { record_index, .. } => {
                             self.clicked_record.is_some()
                                 && s.record_at(record_index).map(|(_, r)| r.id)
                                     == self.clicked_record
@@ -162,14 +176,21 @@ pub(super) struct PromptView {
     opened: std::time::Instant,
 }
 
+/// The pause bar can be in a different window from the script.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PausedScript {
+    pub owner: u32,
+    pub seconds: Option<f64>,
+    pub allow_abort: bool,
+}
+
 /// The window's script state.
 #[derive(Default)]
 pub(super) struct ScriptUi {
     /// A script runs: the window takes no input but Esc / Cmd-period.
     pub running: bool,
     pub owner_file: Option<u64>,
-    /// Paused, with the pause's length (`None` indefinite).
-    pub paused: Option<Option<f64>>,
+    pub paused: Option<PausedScript>,
     pub prompt: Option<PromptView>,
     /// The script `FM.RunScriptIdle` scheduled (the MBS plug-in subset),
     /// until it runs: the window whose script scheduled it, which it runs
@@ -195,6 +216,9 @@ pub(super) struct ScriptUi {
     /// Install OnTimer Script: interval and next time.
     /// Scripts the window asked for while one ran (timers, callbacks).
     queued: Vec<(u32, Start)>,
+    /// The portal editor the user entered before the old field's exit
+    /// trigger ran. Its enter trigger can be waiting behind that script.
+    entered_during_exit: Option<(u32, crate::document::RelatedFocus)>,
     /// The window whose record the worker saves or reverts for the user
     /// (`Start::Commit`, `Start::Revert`) until the job ends.
     saving: Option<u32>,
@@ -208,6 +232,8 @@ pub(super) struct ScriptUi {
     /// The file a script's own Close File closes once the script has ended
     /// (`close_after_script`).
     close_file: Option<u64>,
+    /// The peer whose layout editing is held for an approved scripted close.
+    pub(super) closing_peer: Option<u64>,
     /// What started each script sent to the worker, oldest first and at
     /// most [`STARTED_KEPT`]: for measures that run a file's scripts and
     /// triggers (`OpenMakerApp::scripts_started`).
@@ -222,6 +248,7 @@ const STARTED_KEPT: usize = 4096;
 fn described(start: &Start) -> String {
     match start {
         Start::Script { id } => format!("Script {id}"),
+        Start::NewRecord { .. } => "New Record".into(),
         Start::Button { step, .. } => format!("Button {}", step.name()),
         Start::Trigger { event, script, .. } => format!("{event:?} {script}"),
         Start::WindowTransaction { script, .. } => format!("WindowTransaction {script}"),
@@ -297,10 +324,53 @@ impl OpenMakerApp {
         }
     }
 
+    /// A script can hand off a portal field before the editor on the
+    /// previous row loses focus. Keep the worker's row and its identity
+    /// together until the new editor takes over (script-runtime.md 13.24).
+    /// The flag tells callers to ignore the previous editor, including
+    /// when the worker left the portal and there is no new row.
+    fn window_portal(
+        &self,
+        session: &crate::session::Session,
+    ) -> (Option<crate::scripting::PortalRow>, bool) {
+        if self.w.mode == Mode::Find {
+            return (None, false);
+        }
+        let document = &self.w.document;
+        let (Some(layout), Some((_, record))) = (session.layout, session.current_record()) else {
+            return (None, document.portal_field_exit_pending);
+        };
+        let remembered = self
+            .w
+            .portal
+            .filter(|(l, r, _)| *l == layout && *r == record.id);
+        if document.portal_field_exit_pending {
+            return (remembered.map(|(_, _, row)| row), true);
+        }
+        if let Some((layout, parent, row)) = remembered {
+            if document.portal_focus.is_some_and(|focus| {
+                focus.layout == u64::from(layout)
+                    && focus.parent == parent
+                    && focus.row == row.row
+                    && Some(focus.field) == row.field
+            }) {
+                return (Some(row), true);
+            }
+        }
+        // A field entered outside the portal supersedes a remembered row.
+        let row = if document.active.is_some() || document.active_related.is_some() {
+            self.focused_portal_row()
+        } else {
+            remembered.map(|(_, _, row)| row)
+        };
+        (row, false)
+    }
+
     /// The window as a script starts from.
     pub(super) fn window_state(&self) -> WindowState {
         let context = self.scroll_context();
         let session = self.w.session.as_ref();
+        let (portal, pending) = session.map(|s| self.window_portal(s)).unwrap_or_default();
         let find = self
             .w
             .find
@@ -376,7 +446,8 @@ impl OpenMakerApp {
             // The user's own typing counts once the field is left. A
             // selected container is not typed into.
             typing: self.w.document.active.clone().filter(|f| {
-                drafts.contains_key(f)
+                !pending
+                    && drafts.contains_key(f)
                     && session
                         .and_then(|s| self.w.document.selected_container(s))
                         .is_none_or(|c| c.field != *f)
@@ -384,7 +455,7 @@ impl OpenMakerApp {
             drafts,
             focus: if self.w.mode == Mode::Find {
                 self.w.find.focused_field.clone()
-            } else if self.w.document.active_related.is_some() {
+            } else if pending || self.w.document.active_related.is_some() {
                 // A related field answers through its portal row (below).
                 None
             } else {
@@ -396,34 +467,24 @@ impl OpenMakerApp {
                 .w
                 .document
                 .active_related
+                .filter(|_| !pending)
                 .map(|focus| (focus.object, focus.repetition)),
             select: false,
-            // Find mode has no portal rows, so no active one. The row of
-            // the related field the user is in is.
-            portal: session
-                .filter(|_| self.w.mode != Mode::Find)
-                .and_then(|s| Some((s.layout?, s.current_record()?.1.id)))
-                .and_then(|(layout, record)| {
-                    self.focused_portal_row().or_else(|| {
-                        self.w
-                            .portal
-                            .filter(|(l, r, _)| *l == layout && *r == record)
-                            .map(|(_, _, row)| row)
-                    })
-                }),
+            portal,
             uncommitted,
             title: self.w.title.clone(),
             toolbar: self.w.show_toolbar,
             toolbar_locked: self.w.toolbar_locked,
+            formatting_allowed: self.w.formatting_allowed,
             menubar: self.w.menubar,
             zoom: self.w.document.zoom.percent(),
             zoom_locked: self.w.zoom_locked,
             // The user's selection in the field being typed in.
-            selection: (self.w.mode == Mode::Browse)
-                .then_some(self.w.document.active.as_deref())
-                .flatten()
-                .filter(|_| self.w.document.active_related.is_none())
-                .and_then(|field| self.w.document.selection(field)),
+            selection: if self.w.mode == Mode::Browse && !pending {
+                self.w.document.selection(layout, record)
+            } else {
+                None
+            },
             requests: self.w.requests,
             sorted: self.w.found_set.is_some_and(|f| f.sorted),
             // Where the window was last drawn (each window's own).
@@ -466,19 +527,9 @@ impl OpenMakerApp {
                 .and_then(|o| o.get(id))
                 .map(|o| o.name.clone().unwrap_or_default())
         };
-        // Find mode has no portal rows. Otherwise the row of the related
-        // field the user is in, else the row last clicked on this record.
-        let related = document.active_related.filter(|_| !find);
-        let portal = match related {
-            _ if find => None,
-            Some(focus) if focus.portal.is_some() => focus.row.map(|row| (focus.object, row)),
-            _ => self
-                .w
-                .portal
-                .filter(|(l, r, _)| Some(*l) == session.layout && Some(*r) == current)
-                .map(|(_, _, row)| (row.field.unwrap_or(row.object), row.row)),
-        };
-        info.active_portal_row_number = Some(portal.map_or(0, |(_, row)| row));
+        let (portal, pending) = self.window_portal(session);
+        let related = document.active_related.filter(|_| !find && !pending);
+        info.active_portal_row_number = Some(portal.map_or(0, |row| row.row));
         if find {
             if let Some(field) = &self.w.find.focused_field {
                 (info.active_field_name, info.active_field_table_name) =
@@ -491,11 +542,17 @@ impl OpenMakerApp {
                     .unwrap_or_default()
                     .to_owned();
             }
-        } else if let Some(focus) = related {
+        } else if let Some((object, repetition)) =
+            related.map(|f| (f.object, f.repetition)).or_else(|| {
+                portal
+                    .filter(|_| pending)
+                    .and_then(|row| Some((row.field?, row.repetition)))
+            })
+        {
             // A portal row's field, a related field outside portals, or a
             // later repetition of the record's own field.
             let names = objects
-                .and_then(|o| o.get(focus.object)?.field_spec())
+                .and_then(|o| o.get(object)?.field_spec())
                 .zip(schema)
                 .and_then(|(spec, schema)| {
                     let occurrence = om_layout::occurrence_id(spec.table_key)?;
@@ -508,20 +565,20 @@ impl OpenMakerApp {
                 info.active_field_name = name;
                 info.active_field_table_name = table;
             }
-            info.active_repetition_number = Some(u64::from(focus.repetition.max(1)));
-            info.active_field_contents = document
-                .related_text(&focus.field)
+            info.active_repetition_number = Some(u64::from(repetition.max(1)));
+            info.active_field_contents = related
+                .and_then(|focus| document.related_text(&focus.field))
                 .unwrap_or_default()
                 .to_owned();
-            if focus.portal.is_some() {
-                info.active_layout_object = object_name(focus.object);
+            if portal.is_some() {
+                info.active_layout_object = object_name(object);
             }
-        } else if let Some(name) = &document.active {
+        } else if let Some(name) = document.active.as_ref().filter(|_| !pending) {
             info.active_field_name = name.clone();
             info.active_field_table_name = info.layout_table_name.clone();
             info.active_field_contents = document.value(session, name).unwrap_or_default();
-        } else if let Some((object, _)) = portal {
-            info.active_layout_object = object_name(object);
+        } else if let Some(row) = portal {
+            info.active_layout_object = object_name(row.field.unwrap_or(row.object));
         }
         // The record's open state and changed fields.
         let uncommitted = self.uncommitted();
@@ -549,7 +606,8 @@ impl OpenMakerApp {
         // The user's typing counts once the field is left. A selected
         // container is not typed into.
         let typing = document.active.clone().filter(|f| {
-            drafts.contains_key(f)
+            !pending
+                && drafts.contains_key(f)
                 && document
                     .selected_container(session)
                     .is_none_or(|c| c.field != *f)
@@ -618,7 +676,7 @@ impl OpenMakerApp {
             identity,
             // The row painted for that record: its identity holds in a
             // portal that sorts or filters its rows too (#1027).
-            clicked: true,
+            binding: crate::scripting::PortalBinding::Identity,
             field: Some(focus.object),
             repetition: focus.repetition,
         })
@@ -679,7 +737,12 @@ impl OpenMakerApp {
                         == (table, RelatedRow::Record(record), *cell)
                 });
                 if !kept {
-                    cells.remove(cell);
+                    if let Some(assigned) = draft.assigned_inputs.get(cell) {
+                        cells.insert(*cell, assigned.clone());
+                        draft.saved.remove(cell);
+                    } else {
+                        cells.remove(cell);
+                    }
                 }
                 kept
             });
@@ -704,6 +767,8 @@ impl OpenMakerApp {
                 if !edits.iter().any(|edit| edit.field.field == cell) {
                     draft.typed.remove(&cell);
                     draft.cells.remove(&cell);
+                    draft.first_totals.remove(&cell);
+                    draft.assigned_inputs.remove(&cell);
                 }
             }
         }
@@ -716,6 +781,10 @@ impl OpenMakerApp {
                 Some(at) => at,
                 None => {
                     open.related.push(RelatedDraft {
+                        first_totals: Default::default(),
+                        inserted_original: None,
+                        line_display: Default::default(),
+                        assigned_inputs: Default::default(),
                         key: crate::scripting::DraftKey::fresh(),
                         reserved: None,
                         matched_cells: Default::default(),
@@ -727,6 +796,7 @@ impl OpenMakerApp {
                         version: None,
                         begun: Some(*id),
                         matched: false,
+                        initial_number: None,
                         creation_parent: None,
                         first_related_key: None,
                         related_self: None,
@@ -740,6 +810,27 @@ impl OpenMakerApp {
             let draft = &mut open.related[at];
             for edit in edits {
                 let value = (!edit.value.is_empty()).then(|| edit.value.clone());
+                if draft.cells.get(&edit.field.field) != Some(&value) {
+                    // A keystroke starts a new entry even when a total
+                    // still uses the value read before typing (13.24).
+                    if let Some(readings) = draft.first_totals.get_mut(&edit.field.field) {
+                        // A background save can stop in OnObjectSave or
+                        // in OnRecordCommit after the field was saved.
+                        // Both keep the prepared price and first totals.
+                        readings.retyping |= readings.reached_save
+                            && !draft.matched
+                            && draft
+                                .prepared
+                                .as_ref()
+                                .is_some_and(|p| !p.values.is_empty() && p.over == draft.cells);
+                        if readings.keep_on_entry || readings.retyping {
+                            readings.assigned = false;
+                            readings.reached_save = false;
+                        } else {
+                            draft.first_totals.remove(&edit.field.field);
+                        }
+                    }
+                }
                 draft.cells.insert(edit.field.field, value);
                 draft.typed.insert(edit.field.field);
             }
@@ -763,6 +854,10 @@ impl OpenMakerApp {
                     draft.version = draft.version.or(edit.version);
                 }
                 None => open.related.push(RelatedDraft {
+                    first_totals: Default::default(),
+                    inserted_original: None,
+                    line_display: Default::default(),
+                    assigned_inputs: Default::default(),
                     key: crate::scripting::DraftKey::fresh(),
                     reserved: None,
                     matched_cells: Default::default(),
@@ -774,6 +869,7 @@ impl OpenMakerApp {
                     version: edit.version,
                     begun: None,
                     matched: false,
+                    initial_number: None,
                     creation_parent: None,
                     first_related_key: None,
                     related_self: None,
@@ -786,6 +882,60 @@ impl OpenMakerApp {
         // A script's records to create always hold their match fields.
         open.related.retain(|d| d.deleted || !d.cells.is_empty());
         self.w.uncommitted = (!open.is_empty()).then_some((layout, parent, open));
+    }
+
+    /// A script starting or resuming after a background click must see
+    /// the selected record, or Set Field can use the first match (13.24).
+    /// Only a new click can replace a button's or scripted move's target.
+    pub(super) fn sync_portal_selection(&mut self) {
+        self.update_portal_selection(self.w.document.row_clicked && !self.script.busy());
+    }
+
+    fn update_portal_selection(&mut self, clicked: bool) {
+        use crate::scripting::{PortalBinding, PortalIdentity, PortalRow};
+
+        let bound = self
+            .w
+            .portal
+            .filter(|(_, _, row)| row.binding == PortalBinding::Selection);
+        if bound.is_none() && !clicked {
+            return;
+        }
+        let selection = self
+            .selected_portal_row()
+            .filter(|_| self.w.mode == Mode::Browse);
+        self.w.portal = match (selection, bound) {
+            (Some(row), _) => {
+                let active = PortalRow {
+                    object: row.portal,
+                    occurrence: row.occurrence,
+                    row: row.number as u64,
+                    identity: Some(PortalIdentity::Record(row.record)),
+                    binding: PortalBinding::Selection,
+                    field: None,
+                    repetition: 1,
+                };
+                self.w
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.layout)
+                    .map(|layout| (layout, row.parent, active))
+            }
+            // The refreshed portal dropped the row from Delete Record's
+            // selection. Keep the script's target missing until it moves
+            // or ends. A write must fail even if the order is unknown.
+            (None, Some((layout, parent, mut row)))
+                if (self.w.document.selected_record_gone || row.identity.is_none())
+                    && self.script.running
+                    && self.w.mode == Mode::Browse
+                    && self.current_layout_record() == Some((u64::from(layout), parent))
+                    && self.w.document.active.is_none() =>
+            {
+                row.identity = None;
+                Some((layout, parent, row))
+            }
+            _ => None,
+        };
     }
 
     /// The portal row the user selected on the current record, if any.
@@ -858,7 +1008,17 @@ impl OpenMakerApp {
         let Some(layout) = session.layout else {
             return;
         };
-        if self.selected_portal_row() != Some(row) {
+        // A refresh can move the selected record while the confirmation
+        // is open. Only its display number may have changed.
+        let Some(current) = self.selected_portal_row() else {
+            return;
+        };
+        if current
+            != (SelectedRow {
+                number: current.number,
+                ..row
+            })
+        {
             return;
         }
         self.sync_related_edits();
@@ -879,6 +1039,10 @@ impl OpenMakerApp {
         open.related
             .retain(|d| !(d.table == row.table && d.record == Some(row.record)));
         open.related.push(RelatedDraft {
+            first_totals: Default::default(),
+            inserted_original: None,
+            line_display: Default::default(),
+            assigned_inputs: Default::default(),
             key: crate::scripting::DraftKey::fresh(),
             reserved: None,
             matched_cells: Default::default(),
@@ -890,6 +1054,7 @@ impl OpenMakerApp {
             version: None,
             begun: None,
             matched: false,
+            initial_number: None,
             creation_parent: None,
             first_related_key: None,
             related_self: None,
@@ -1088,6 +1253,7 @@ impl OpenMakerApp {
             context: self.session_context(),
         };
         if !self.script.running {
+            self.script.entered_during_exit = None;
             self.script.owner_file = Some(self.w.file_id);
         }
         self.script.running = true;
@@ -1178,11 +1344,17 @@ impl OpenMakerApp {
                 occurrence: row.occurrence,
                 row: row.number as u64,
                 identity: self.row_identity(row.record, row.unsaved),
-                clicked: false,
+                binding: crate::scripting::PortalBinding::Position,
                 field: Some(selection.object),
                 repetition: 1,
             })
         });
+        // A button's step 7 and a command requested while a script runs
+        // cannot supply a known empty scope for creation defaults.
+        if id == super::steps::NEW_RECORD && !self.script.running {
+            self.start_script(ctx, Start::NewRecord { portal: row });
+            return;
+        }
         if let Some(row) = row {
             self.start_script(
                 ctx,
@@ -1611,7 +1783,7 @@ impl OpenMakerApp {
             .w
             .document
             .apply_typed_auto_entry(layout, record.id, name, |proposed| {
-                if proposed.is_empty() {
+                if proposed.is_empty() && field.value_type == om_data::calc::ValueType::Text {
                     return om_data::rules::typed_text_self_default(field)
                         .filter(|value| !value.is_empty())
                         .map(str::to_owned);
@@ -1642,25 +1814,112 @@ impl OpenMakerApp {
         if self.script.busy() {
             return false;
         }
+        // A field entered outside the portal ends its selection. Any
+        // editor supersedes a click on a protected field. Neither row
+        // should return after the new editor loses focus.
+        if to.is_some()
+            && self.w.document.portal_focus.is_none()
+            && (self
+                .w
+                .document
+                .active_related
+                .is_none_or(|f| f.portal.is_none())
+                || self
+                    .w
+                    .portal
+                    .is_some_and(|(_, _, row)| row.protected_click()))
+        {
+            self.w.portal = None;
+        }
         let mut button_held = false;
+        let target = to.as_ref().and_then(|field| self.focused_object(field));
         if let Some(from) = from {
             let after = button.map(|action| ButtonAfterExit::capture(self, action));
+            let left = self.w.document.left_related.map(|left| {
+                let enter = self.w.document.active_related.filter(|next| {
+                    left.portal.is_some()
+                        && left.portal == next.portal
+                        && !left.same_editor(next)
+                        && target == Some(next.object)
+                        && self
+                            .trigger_record(TriggerEvent::ObjectEnter, target)
+                            .is_some_and(|trigger| trigger.script.is_some())
+                });
+                let keys = enter.and_then(|_| self.portal_navigation(ctx, left.object));
+                let selected = self
+                    .selected_portal_row()
+                    .filter(|_| self.w.document.row_clicked)
+                    .map(|row| (row.portal, row.record));
+                RelatedExit {
+                    left,
+                    enter,
+                    selected,
+                    keys,
+                }
+            });
             let has_button = after.is_some();
-            let left = self.w.document.left_related;
-            button_held = self.exit_stages(ctx, from, modified, 0, after, left) && has_button;
-        }
-        if let Some(to) = &to {
-            if let Some(object) = self.focused_object(to) {
-                self.fire(
-                    ctx,
-                    TriggerEvent::ObjectEnter,
-                    Some(object),
-                    None,
-                    TriggerInfo::default(),
-                );
+            if self.exit_stages(ctx, &from, modified, 0, after, left.as_ref()) {
+                if left.is_some_and(|exit| exit.enter.is_some()) {
+                    return has_button;
+                }
+                button_held = has_button;
             }
         }
+        if let Some(object) = target {
+            self.enter_object(ctx, object);
+        }
         button_held
+    }
+
+    /// A script can approve Tab and still ask to stay in the original
+    /// field. Asking for the destination lets its deferred enter run.
+    fn enter_after_exit(&mut self, ctx: &egui::Context, name: String, exit: &RelatedExit) {
+        // as_active lent the trigger the old editor's row. If it left
+        // that field alone, finish the approved click by record, even
+        // if a refresh changed the displayed row number.
+        if let Some(selected) = exit.selected {
+            if self.w.document.focus.is_none()
+                && self.w.document.portal_focus.is_none()
+                && self.w.portal.is_some_and(|(_, _, row)| {
+                    Some(row.object) == exit.left.portal && row.field == Some(exit.left.object)
+                })
+                && self
+                    .selected_portal_row()
+                    .is_some_and(|row| (row.portal, row.record) == selected)
+            {
+                self.update_portal_selection(true);
+            }
+            return;
+        }
+        let Some(next) = exit.enter else { return };
+        let doc = &mut self.w.document;
+        if doc.focus.is_some()
+            || !doc
+                .active_related
+                .is_some_and(|active| next.same_editor(&active))
+        {
+            return;
+        }
+        if let Some(request) = doc.portal_focus {
+            if request.targets(exit.left) {
+                doc.refocus_related(name, exit.left);
+                return;
+            }
+            if !request.targets(next) {
+                return;
+            }
+        }
+        self.enter_object(ctx, next.object);
+    }
+
+    fn enter_object(&mut self, ctx: &egui::Context, object: u64) {
+        self.fire(
+            ctx,
+            TriggerEvent::ObjectEnter,
+            Some(object),
+            None,
+            TriggerInfo::default(),
+        );
     }
 
     /// The exit triggers of the field the focus left, from stage `from`;
@@ -1668,20 +1927,20 @@ impl OpenMakerApp {
     fn exit_stages(
         &mut self,
         ctx: &egui::Context,
-        field: Focused,
+        field: &Focused,
         modified: bool,
         from: usize,
         after: Option<ButtonAfterExit>,
-        left: Option<crate::document::RelatedFocus>,
+        left: Option<&RelatedExit>,
     ) -> bool {
-        let Some(object) = self.focused_object(&field) else {
+        let Some(object) = self.focused_object(field) else {
             return false;
         };
         // A related field's exit triggers see it active in its row, as
         // its enter and modify triggers do (#1005).
-        let related = left.filter(|related| related.object == object);
+        let left = left.filter(|exit| exit.left.object == object);
+        let related = left.map(|exit| exit.left);
         // Later stages run for this object, whichever shows the field first.
-        let field = (field.0, Some(object));
         let stages: &[TriggerEvent] = if modified {
             &[
                 TriggerEvent::ObjectValidate,
@@ -1703,16 +1962,16 @@ impl OpenMakerApp {
         // background): its OnObjectSave script reads the records begun in
         // portals' creation rows with what their rules enter (#1047), as
         // FileMaker Pro 26.0.3's did. A Tab or a click into another field
-        // previews nothing [I: unmeasured].
+        // does not prepare a creation row [I: unmeasured].
         let commits = after.as_ref().is_some_and(ButtonAfterExit::commits);
         for (i, event) in stages.iter().enumerate().skip(from) {
             let held = Some(Held::Exit(
-                field.clone(),
+                (field.0.clone(), Some(object)),
                 modified,
                 i + 1,
                 after.clone(),
                 self.key_owner(),
-                related.map(Box::new),
+                left.cloned().map(Box::new),
             ));
             let prepare = commits && *event == TriggerEvent::ObjectSave;
             let fired = self.as_active(related, &field.0, |app| {
@@ -1726,13 +1985,65 @@ impl OpenMakerApp {
                 )
             });
             if fired {
+                if left.is_some_and(|exit| exit.enter.is_some()) {
+                    self.w.document.hold_related_focus();
+                }
                 return true;
             }
             if let (TriggerEvent::ObjectSave, Some(related)) = (event, related) {
                 self.mark_related_saved(&related);
             }
+            // No save script will publish a window update. Tab still
+            // refreshes the amount before commit (script-runtime 13.24).
+            // Returning to the stored or assigned value can undo an
+            // earlier field save without counting as another change.
+            let refresh = *event == TriggerEvent::ObjectSave
+                || (!modified && *event == TriggerEvent::ObjectExit);
+            if refresh && !commits {
+                if let Some(preview) = related.and_then(|r| self.line_preview(r, modified)) {
+                    self.request(ctx, Request::PreviewLine(Box::new(preview)));
+                }
+            }
         }
         false
+    }
+
+    pub(super) fn line_parent(&self) -> Option<crate::worker::LineParent> {
+        let session = self.w.session.as_ref()?;
+        let open = self.uncommitted()?;
+        if self.w.mode != Mode::Browse || session.target.local.is_none() || open.new {
+            return None;
+        }
+        Some(crate::worker::LineParent {
+            layout: session.layout?,
+            record: session.current_record()?.1.id,
+            session: open.session,
+            changed_names: self.w.document.changes(session).into_keys().collect(),
+            changed_ids: open.cells.keys().copied().collect(),
+        })
+    }
+
+    fn line_preview(
+        &mut self,
+        focus: crate::document::RelatedFocus,
+        modified: bool,
+    ) -> Option<crate::worker::LinePreview> {
+        let field = focus.field.field;
+        let draft = self.related_draft(&focus)?;
+        if draft.occurrence != focus.occurrence
+            || !draft.can_preview_line()
+            || !(modified
+                || draft.assigned_inputs.contains_key(&field)
+                || draft.saved.contains_key(&field))
+        {
+            return None;
+        }
+        let draft = draft.clone();
+        let parent = self.line_parent()?;
+        if u64::from(parent.layout) != focus.field.layout || parent.record != focus.field.parent {
+            return None;
+        }
+        Some(crate::worker::LinePreview { parent, draft })
     }
 
     /// The draft of the record related field `focus` shows, in what the
@@ -1773,30 +2084,42 @@ impl OpenMakerApp {
     }
 
     /// `run` with the related field `related` (named `name`) the window's
-    /// active field, as the script it starts sees it; none: as it is.
-    fn as_active<T>(
+    /// active field. A true result means an exit stage started a script.
+    fn as_active(
         &mut self,
         related: Option<crate::document::RelatedFocus>,
         name: &str,
-        run: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        let Some(related) = related else {
-            return run(self);
-        };
+        run: impl FnOnce(&mut Self) -> bool,
+    ) -> bool {
+        let saved = related.map(|left| {
+            let document = &mut self.w.document;
+            (
+                document.active.replace(name.to_owned()),
+                document.active_object.replace(left.object),
+                document.active_related.replace(left),
+                document.portal_focus.take(),
+                std::mem::take(&mut document.portal_field_exit_pending),
+            )
+        });
+        let fired = run(self);
         let document = &mut self.w.document;
-        let saved = (
-            document.active.replace(name.to_owned()),
-            document.active_object.replace(related.object),
-            document.active_related.replace(related),
-        );
-        let result = run(self);
-        let document = &mut self.w.document;
-        (
-            document.active,
-            document.active_object,
-            document.active_related,
-        ) = saved;
-        result
+        if let Some(saved) = saved {
+            (
+                document.active,
+                document.active_object,
+                document.active_related,
+                document.portal_focus,
+                document.portal_field_exit_pending,
+            ) = saved;
+        }
+        if fired {
+            // The user can enter a portal from another row or a local field.
+            self.script.entered_during_exit = document
+                .active_related
+                .filter(|f| f.portal.is_some() && related.is_none_or(|left| !f.same_editor(&left)))
+                .map(|f| (self.w.id, f));
+        }
+        fired
     }
 
     /// The user changed the field (in `object`, when known): OnObjectModify.
@@ -1821,8 +2144,19 @@ impl OpenMakerApp {
         match event {
             ScriptEvent::FileOpened(_)
             | ScriptEvent::FileClosed(_)
+            | ScriptEvent::FileCloseRefused(_)
             | ScriptEvent::Globals { .. }
+            | ScriptEvent::RequestPauseWindow { .. }
             | ScriptEvent::Unsettled { .. } => {}
+            ScriptEvent::CheckCloseFile { id, file } => {
+                let result = if self.has_unsaved_layouts(Some(file)) {
+                    Err(super::LAYOUT_UNSAVED.into())
+                } else {
+                    self.script.closing_peer = Some(file);
+                    Ok(())
+                };
+                self.answer(ctx, id, Answer::CloseFile(result));
+            }
             ScriptEvent::Started => {
                 self.script.running = true;
                 self.script.paused = None;
@@ -1970,8 +2304,16 @@ impl OpenMakerApp {
                     opened: std::time::Instant::now(),
                 });
             }
-            ScriptEvent::Paused { seconds, message } => {
-                self.script.paused = Some(seconds);
+            ScriptEvent::Paused {
+                seconds,
+                allow_abort,
+                message,
+            } => {
+                self.script.paused = Some(PausedScript {
+                    owner: self.w.id,
+                    seconds,
+                    allow_abort,
+                });
                 if let Some(message) = message {
                     self.error = Some(message);
                 }
@@ -1986,6 +2328,7 @@ impl OpenMakerApp {
                 globals,
                 message,
             } => {
+                self.script.closing_peer = None;
                 self.script.running = false;
                 self.script.owner_file = None;
                 self.script.paused = None;
@@ -1998,7 +2341,23 @@ impl OpenMakerApp {
                 }
                 self.w.globals = *globals;
                 self.apply_window(ctx, *window);
-                self.w.document.release_related_focus();
+                self.script.entered_during_exit = None;
+                // The field being left can run an exit script first.
+                // Its completion does not end the new portal editor's
+                // hold while OnObjectEnter is still waiting to run.
+                let entering = self.script.queued.iter().any(|(id, start)| {
+                    *id == self.w.id
+                        && matches!(
+                            start,
+                            Start::Trigger {
+                                event: TriggerEvent::ObjectEnter,
+                                ..
+                            }
+                        )
+                });
+                if !entering || !self.w.document.portal_trigger_holds_focus() {
+                    self.w.document.release_related_focus();
+                }
                 // The menus' New Record: while the focus is the step's own
                 // first field (no trigger moved it), the desktop's first
                 // field instead, which passes over one its hide condition
@@ -2090,6 +2449,9 @@ impl OpenMakerApp {
                 }
             }
             ScriptEvent::Failed(message) => {
+                self.w.document.release_related_focus();
+                self.script.entered_during_exit = None;
+                self.script.closing_peer = None;
                 self.script.running = false;
                 self.script.owner_file = None;
                 self.script.paused = None;
@@ -2255,64 +2617,70 @@ impl OpenMakerApp {
         }
         let closes =
             proceed && matches!(&held, Held::Action(action, _) if action.is_close_window());
-        let resumed =
-            self.with_window(origin, |app| match (held, proceed) {
-                (Held::Action(Action::ContinueCloseCommit(id), _), _)
-                    if !app.commit_is_for_close(id) => {}
-                (Held::Action(action, stage), true) => {
-                    if !app.action_stages(ctx, &action, stage) {
-                        app.script.bypass = true;
-                        app.apply(ctx, action);
-                        app.script.bypass = false;
+        let resumed = self.with_window(origin, |app| match (held, proceed) {
+            (Held::Action(Action::ContinueCloseCommit(id), _), _)
+                if !app.commit_is_for_close(id) => {}
+            (Held::Action(action, stage), true) => {
+                if !app.action_stages(ctx, &action, stage) {
+                    app.script.bypass = true;
+                    app.apply(ctx, action);
+                    app.script.bypass = false;
+                }
+            }
+            // Stopped: so is closing the file, the click that began
+            // the action, and what a save it vetoed was for (a later
+            // save must not run it).
+            (Held::Action(..), false) => {
+                app.w.document.cancel_pending_focus();
+                let deferred = app.w.deferred_action.take();
+                // A close a trigger's Close File or Exit Application
+                // took over is that script's now, not this action's.
+                if !app.script.taken_over {
+                    app.cancel_close(close_id);
+                    app.cancel_close(deferred.as_ref().and_then(Action::close_id));
+                }
+            }
+            (Held::Exit(_, _, _, _, owner, _), _) if owner != app.key_owner() => {
+                app.w.document.cancel_pending_focus();
+            }
+            (Held::Exit(field, modified, stage, after, _, left), true) => {
+                let left = left.as_deref();
+                if !app.exit_stages(ctx, &field, modified, stage, after.clone(), left) {
+                    if let Some(exit) = left {
+                        app.enter_after_exit(ctx, field.0, exit);
+                    }
+                    if let Some(after) = after.filter(|after| after.is_current(app)) {
+                        app.apply(ctx, after.action);
                     }
                 }
-                // Stopped: so is closing the file, the click that began
-                // the action, and what a save it vetoed was for (a later
-                // save must not run it).
-                (Held::Action(..), false) => {
-                    app.w.document.cancel_pending_focus();
-                    let deferred = app.w.deferred_action.take();
-                    // A close a trigger's Close File or Exit Application
-                    // took over is that script's now, not this action's.
-                    if !app.script.taken_over {
-                        app.cancel_close(close_id);
-                        app.cancel_close(deferred.as_ref().and_then(Action::close_id));
+            }
+            (Held::Exit((field, object), .., left), false) => {
+                app.w.document.cancel_pending_focus();
+                // A portal row's field: the editor of the row it left
+                // (#1050).
+                let related = left
+                    .filter(|exit| exit.left.portal.is_some() && Some(exit.left.object) == object);
+                if let Some(exit) = related {
+                    if let Some(keys) = exit.keys {
+                        app.undo_portal_navigation(keys);
                     }
-                }
-                (Held::Exit(_, _, _, _, owner, _), _) if owner != app.key_owner() => {
-                    app.w.document.cancel_pending_focus();
-                }
-                (Held::Exit(field, modified, stage, after, _, left), true) => {
-                    let left = left.map(|left| *left);
-                    if !app.exit_stages(ctx, field, modified, stage, after.clone(), left) {
-                        if let Some(after) = after.filter(|after| after.is_current(app)) {
-                            app.apply(ctx, after.action);
-                        }
-                    }
-                }
-                (Held::Exit((field, object), .., left), false) => {
-                    app.w.document.cancel_pending_focus();
-                    // A portal row's field: the editor of the row it left
-                    // (#1050).
-                    let related = left.map(|left| *left).filter(|related| {
-                        related.portal.is_some() && Some(related.object) == object
-                    });
-                    if let Some(related) = related {
-                        app.w.document.refocus_related(field, related);
-                    } else if let Some(object) = object {
-                        if let Some((layout, record)) = app.w.session.as_ref().and_then(|session| {
+                    app.w.document.refocus_related(field, exit.left);
+                } else if let Some(object) = object {
+                    if let Some((layout, record)) =
+                        app.w.session.as_ref().and_then(|session| {
                             Some((session.layout?, session.current_record()?.1.id))
-                        }) {
-                            app.w
-                                .document
-                                .restore_object_focus(u64::from(layout), record, object);
-                        }
-                    } else {
-                        app.w.document.focus = Some(field);
+                        })
+                    {
+                        app.w
+                            .document
+                            .restore_object_focus(u64::from(layout), record, object);
                     }
+                } else {
+                    app.w.document.focus = Some(field);
                 }
-                (Held::Key(key), proceed) => app.resume_keystroke(ctx, *key, proceed),
-            });
+            }
+            (Held::Key(key), proceed) => app.resume_keystroke(ctx, *key, proceed),
+        });
         if resumed.is_none() && close_id.is_some() {
             // Its window closed meanwhile. A close of it its triggers let
             // go on (their script's Close Window closed it) goes on with
@@ -2339,6 +2707,7 @@ impl OpenMakerApp {
     pub(super) fn stop_scripts(&mut self) {
         self.w.timer = None;
         self.script.queued.clear();
+        self.script.entered_during_exit = None;
         self.script.held.clear();
         self.script.resumes.clear();
         self.script.taken_over = false;
@@ -2403,6 +2772,14 @@ impl OpenMakerApp {
             RunMode::Preview => Mode::Preview,
             RunMode::Layout => Mode::Layout,
         };
+        // An exit runs with the old column active (as_active). Its window
+        // can still name that column while the next editor is waiting for
+        // OnObjectEnter. Keep that editor through the portal refresh.
+        let entered = self.w.document.active_related.filter(|active| {
+            self.script
+                .entered_during_exit
+                .is_some_and(|(window, entered)| window == self.w.id && entered.same_editor(active))
+        });
         // The user's related field a trigger held stays held only while
         // the script leaves the focus, the mode, the layout and the record
         // as they were.
@@ -2412,7 +2789,13 @@ impl OpenMakerApp {
                 && state.record == session.current_record().map(|(_, record)| record.id)
                 && state.focus.is_none()
                 && !state.field_focus
-                && state.portal.and_then(|row| row.field) == Some(object);
+                && state.portal.is_some_and(|row| {
+                    row.field == Some(object)
+                        || (row.field.is_some()
+                            && entered.is_some_and(|editor| {
+                                editor.portal == Some(row.object) && editor.object == object
+                            }))
+                });
             if !kept {
                 self.w.document.drop_related_hold();
             }
@@ -2560,6 +2943,11 @@ impl OpenMakerApp {
         match self.w.portal {
             Some((layout, record, row)) if state.field_focus && row.row > 0 => {
                 if let Some(field) = row.field {
+                    // A previous field step may still be waiting for its
+                    // editor. It must not take focus back from this row.
+                    self.w.document.focus = None;
+                    self.w.document.focus_first = false;
+                    self.w.document.select_all = false;
                     self.w.document.portal_focus = Some(crate::document::PortalFocus {
                         layout: u64::from(layout),
                         parent: record,
@@ -2572,16 +2960,27 @@ impl OpenMakerApp {
             Some((_, _, row)) if row.field.is_some() => {}
             _ => self.w.document.portal_focus = None,
         }
-        self.w.document.active_object = state.object;
-        self.w.document.script_focus(state.focus.as_deref());
+        // The user may already be in a different row. Its queued enter
+        // trigger needs that editor even if the old row's exit script committed.
+        let document = &mut self.w.document;
+        document.portal_field_exit_pending = mode == Mode::Browse
+            && state.portal.is_none_or(|row| row.field.is_none())
+            && entered.is_none()
+            && document
+                .active_related
+                .is_some_and(|active| active.portal.is_some());
+        document.active_object = state.object;
+        document.script_focus(state.focus.as_deref());
         // A step moved the selection in the field it focuses: Set
         // Selection, or an Insert step, which puts the insertion point after
         // what it inserted (`None`: after the field's text). A selection
         // only reset, with the field unchanged, leaves the editor's. Its
         // length is the text's as the step left it, a draft's or else the
         // editor's; a field whose editor does not have the focus yet takes
-        // it when it does.
-        if state.selection != previous.selection {
+        // it when it does. The same range in a different field also moves.
+        if state.selection != previous.selection
+            || (state.selection.is_some() && state.focus != previous.focus)
+        {
             let at = state
                 .layout
                 .zip(state.record)
@@ -2609,17 +3008,6 @@ impl OpenMakerApp {
             .zip(state.record)
             .filter(|_| !state.uncommitted.is_empty())
             .map(|(layout, record)| (layout, record, state.uncommitted.clone()));
-        // A record a step created through a relationship (Set Field into a
-        // creation row, an Insert there) shows as a begun row.
-        if let Some((_, _, open)) = &mut self.w.uncommitted {
-            for draft in open
-                .related
-                .iter_mut()
-                .filter(|d| d.record.is_none() && d.begun.is_none() && !d.deleted)
-            {
-                draft.begun = Some(self.w.document.adopt_begun());
-            }
-        }
         // The user's edits of related records the record still keeps stay;
         // a commit or a revert ended the others, or a script replaced them.
         // A record begun in a creation row stays while the record keeps it,
@@ -2652,6 +3040,68 @@ impl OpenMakerApp {
                     }),
             }
         });
+        // Adopt new rows and inserts after settling old edits. The worker
+        // does not know the window's new row ids yet, so settling after
+        // adoption would immediately discard the new buffers.
+        if let Some((layout, parent, open)) = &mut self.w.uncommitted {
+            for draft in open.related.iter_mut().filter(|d| !d.deleted) {
+                let occurrence = draft.occurrence;
+                let (row, inserted) = match (draft.record, draft.begun) {
+                    (None, None) => {
+                        let id = self.w.document.adopt_begun();
+                        draft.begun = Some(id);
+                        (RelatedRow::New { occurrence, id }, None)
+                    }
+                    (Some(record), _) => {
+                        let Some(original) = draft.inserted_original.as_ref() else {
+                            continue;
+                        };
+                        // A dialog can publish the draft before the insert.
+                        // Only skip an insert already shown, so a repeated
+                        // update cannot overwrite typing during a pause.
+                        if previous
+                            .uncommitted
+                            .related
+                            .iter()
+                            .any(|old| old.key == draft.key && old.inserted_original.is_some())
+                        {
+                            continue;
+                        }
+                        (RelatedRow::Record(record), Some(original))
+                    }
+                    (None, Some(_)) => continue,
+                };
+                // The first redraw reconciles typed cells with their editor
+                // buffers. An Insert left in the field needs a buffer too,
+                // or the redraw discards it before the user's save.
+                for &cell in &draft.typed {
+                    let original = match inserted {
+                        Some((id, text)) if *id == cell => text.as_str(),
+                        Some(_) => continue,
+                        None => "",
+                    };
+                    let field = crate::document::RelatedField {
+                        layout: u64::from(*layout),
+                        parent: *parent,
+                        table: draft.table,
+                        row,
+                        field: cell,
+                    };
+                    let value = draft
+                        .cells
+                        .get(&cell)
+                        .and_then(Option::as_deref)
+                        .unwrap_or_default();
+                    self.w.document.put_related_edit(
+                        field,
+                        occurrence,
+                        draft.version,
+                        original,
+                        value,
+                    );
+                }
+            }
+        }
         if let Some(focus) = &state.focus {
             if state.field_focus || self.w.document.active.as_ref() != Some(focus) {
                 self.w.document.focus = Some(focus.clone());
@@ -2666,6 +3116,7 @@ impl OpenMakerApp {
         self.w.title = state.title;
         self.w.show_toolbar = state.toolbar;
         self.w.toolbar_locked = state.toolbar_locked;
+        self.w.formatting_allowed = state.formatting_allowed;
         self.w.menubar = state.menubar;
         self.w.document.zoom.set_percent(state.zoom);
         self.w.zoom_locked = state.zoom_locked;
@@ -2778,10 +3229,38 @@ impl OpenMakerApp {
         if !abort {
             return;
         }
-        if self.script.paused.is_some() {
-            self.answer(ctx, 0, Answer::CancelPause);
+        if let Some(PausedScript { owner, .. }) = self.script.paused {
+            self.answer_pause_window(ctx, owner, None);
         } else {
             self.worker.abort_script();
+        }
+    }
+
+    /// Return the paused window's edits on Cancel or at the worker's
+    /// request. Otherwise the final update can restore an earlier draft.
+    pub(super) fn answer_pause_window(&mut self, ctx: &egui::Context, owner: u32, id: Option<u64>) {
+        let stopping = self
+            .script
+            .paused
+            .take()
+            .is_some_and(|p| p.allow_abort && id.is_none());
+        let state = self.with_window(owner, |app| {
+            // Keep the editor by record identity across the last redraw.
+            // A later user save still needs its OnObjectSave trigger.
+            if stopping {
+                app.w.document.hold_related_focus();
+            }
+            Box::new(app.window_state())
+        });
+        let (prompt, answer) = match id {
+            Some(id) => (id, Answer::PauseWindow(state)),
+            None => (0, Answer::CancelPause(state)),
+        };
+        // A different front window may have lost its connection.
+        // Route the reply to the paused window regardless.
+        let request = Request::Answer { prompt, answer };
+        if let Err(err) = self.worker.send(ctx, self.epoch, owner, request) {
+            self.fail(&err);
         }
     }
 
@@ -2793,7 +3272,7 @@ impl OpenMakerApp {
 
     /// The pause bar: Continue and Cancel.
     pub(super) fn pause_bar(&mut self, ui: &mut egui::Ui) {
-        let Some(seconds) = self.script.paused else {
+        let Some(PausedScript { owner, seconds, .. }) = self.script.paused else {
             return;
         };
         let ctx = ui.ctx().clone();
@@ -2808,7 +3287,7 @@ impl OpenMakerApp {
                     answer = Some(Answer::Resume(Box::new(self.window_state())));
                 }
                 if ui.button("Cancel").clicked() {
-                    answer = Some(Answer::CancelPause);
+                    self.answer_pause_window(&ctx, owner, None);
                 }
             });
         });
@@ -3219,6 +3698,7 @@ mod queued_window_tests {
             let event = if paused {
                 ScriptEvent::Paused {
                     seconds: None,
+                    allow_abort: true,
                     message: None,
                 }
             } else {
@@ -3646,6 +4126,201 @@ mod queued_window_tests {
         assert!(!app
             .with_window(2, |a| a.w.session.as_ref().unwrap().is_loading_records())
             .unwrap());
+    }
+
+    #[test]
+    fn confirming_a_portal_delete_follows_the_record_not_its_old_number() {
+        let mut app = a_dirty_window_of_two();
+        let asked = SelectedRow {
+            layout: 1,
+            parent: 1,
+            portal: 5,
+            occurrence: 2,
+            table: 2,
+            record: 3,
+            number: 2,
+            deletes: true,
+        };
+        // A different record at the old position cannot take the deletion.
+        app.w.document.selected_row = Some(SelectedRow { record: 4, ..asked });
+        app.delete_portal_row(asked);
+        assert!(app.uncommitted().is_none());
+
+        // The selected record moved while the confirmation was open.
+        app.w.document.selected_row = Some(SelectedRow { number: 1, ..asked });
+        app.delete_portal_row(asked);
+        let edits = &app.uncommitted().unwrap().related;
+        assert_eq!(edits.len(), 1);
+        assert!(edits[0].deleted);
+        assert_eq!(edits[0].record, Some(3));
+    }
+
+    #[test]
+    fn a_second_script_takes_the_new_portal_row_before_the_editor_lands() {
+        use crate::document::{RelatedField, RelatedFocus, RelatedRow};
+        use crate::scripting::{PortalIdentity, PortalRow};
+
+        let mut app = a_dirty_window_of_two();
+        app.w.document.active = Some("Body".into());
+        app.w.document.active_related = Some(RelatedFocus {
+            object: 4,
+            field: RelatedField {
+                layout: 1,
+                parent: 1,
+                table: 2,
+                row: RelatedRow::New {
+                    occurrence: 2,
+                    id: 8,
+                },
+                field: 3,
+            },
+            portal: Some(5),
+            occurrence: 2,
+            row: Some(3),
+            repetition: 1,
+        });
+        let mut state = app.window_state();
+        assert_eq!(
+            state.portal.unwrap().identity,
+            Some(PortalIdentity::Creation)
+        );
+        let first = PortalRow {
+            row: 1,
+            identity: Some(PortalIdentity::Record(7)),
+            binding: crate::scripting::PortalBinding::Position,
+            ..state.portal.unwrap()
+        };
+        state.portal = Some(first);
+        state.object = first.field;
+        state.field_focus = true;
+        let update = WindowUpdate {
+            file: app.w.file_id,
+            state,
+            data_changed: false,
+            refreshed: false,
+            objects: Vec::new(),
+            scroll: Vec::new(),
+            fronted: Vec::new(),
+            originals: Default::default(),
+            found_set: None,
+            background: false,
+        };
+        let ctx = egui::Context::default();
+        app.apply_window(&ctx, update.clone());
+        assert_eq!(app.window_state().portal, Some(first));
+        let mut info = om_data::host::SessionInfo::default();
+        app.window_get_state(app.w.session.as_ref().unwrap(), None, &mut info);
+        assert_eq!(info.active_portal_row_number, Some(1));
+
+        // A user click wins again once the editor has taken focus.
+        app.w.document.portal_focus = None;
+        assert_eq!(app.window_state().portal.unwrap().row, 3);
+
+        // The worker leaves the field while row 3 still has the keyboard.
+        app.start_script_now(&ctx, Start::Script { id: 1 });
+        let mut left = update.clone();
+        let selected = PortalRow {
+            field: None,
+            ..first
+        };
+        left.state.portal = Some(selected);
+        left.state.object = None;
+        left.state.field_focus = false;
+        app.apply_window(&ctx, left.clone());
+        assert_eq!(app.window_state().portal, Some(selected));
+        let mut info = om_data::host::SessionInfo::default();
+        app.window_get_state(app.w.session.as_ref().unwrap(), None, &mut info);
+        assert_eq!(info.active_portal_row_number, Some(1));
+        assert!(info.active_field_name.is_empty());
+
+        // Leaving the portal itself clears the row too.
+        left.state.portal = None;
+        let finish = |app: &mut OpenMakerApp| {
+            app.on_script_event(
+                &ctx,
+                ScriptEvent::Finished {
+                    window: Box::new(left.clone()),
+                    globals: Box::default(),
+                    message: None,
+                },
+            );
+        };
+        finish(&mut app);
+        let queued = app.window_state();
+        assert_eq!(queued.portal, None);
+        assert_eq!(queued.numeric_focus, None);
+        assert_eq!(queued.focus, None);
+        let mut info = om_data::host::SessionInfo::default();
+        app.window_get_state(app.w.session.as_ref().unwrap(), None, &mut info);
+        assert_eq!(info.active_portal_row_number, Some(0));
+        assert!(info.active_field_name.is_empty());
+
+        // An exit trigger still borrows the field that was just left.
+        let editor = app.w.document.active_related;
+        app.as_active(editor, "Body", |app| {
+            assert_eq!(app.window_state().portal.unwrap().row, 3);
+            false
+        });
+        assert_eq!(app.window_state().portal, None);
+        app.w.document.end_frame();
+        app.w.document.active_related = editor;
+        assert_eq!(app.window_state().portal.unwrap().row, 3);
+
+        // A click outside the portal also supersedes a remembered row.
+        app.apply_window(&ctx, update.clone());
+        app.w.document.portal_focus = None;
+        app.w.document.active_related = None;
+        app.w.document.active = Some("Name".into());
+        let outside = app.window_state();
+        assert_eq!(outside.focus.as_deref(), Some("Name"));
+        assert_eq!(outside.portal, None);
+        app.focus_changed(
+            &egui::Context::default(),
+            None,
+            Some(("Name".into(), None)),
+            false,
+            None,
+        );
+        app.w.document.active = None;
+        assert_eq!(app.window_state().portal, None);
+
+        // An exit script on row 3 or a local field commits after the user
+        // entered row 5. Its queued enter trigger needs the new editor.
+        let mut entered = editor.unwrap();
+        entered.row = Some(5);
+        entered.field.row = RelatedRow::Record(12);
+        for (left, name) in [(editor, "Body"), (None, "Name")] {
+            app.w.document.active = Some("Body".into());
+            app.w.document.active_related = Some(entered);
+            app.as_active(left, name, |app| {
+                app.start_script_now(&ctx, Start::Script { id: 2 });
+                true
+            });
+            app.w.document.hold_related_focus();
+            finish(&mut app);
+            let next = app.window_state();
+            assert_eq!(next.portal.map(|p| p.row), Some(5));
+            assert_eq!(
+                next.portal.unwrap().identity,
+                Some(PortalIdentity::Record(12))
+            );
+            assert_eq!(next.numeric_focus, Some((4, 1)));
+        }
+
+        // A field can take the keyboard during the script itself. The
+        // final Commit must still leave that row before the next frame.
+        app.w.document.active = None;
+        app.w.document.active_related = None;
+        app.start_script_now(&ctx, Start::Script { id: 3 });
+        app.apply_window(&ctx, update);
+        entered.row = Some(1);
+        entered.field.row = RelatedRow::Record(7);
+        app.w.document.active_related = Some(entered);
+        app.w.document.active = Some("Body".into());
+        app.w.document.portal_focus = None;
+        finish(&mut app);
+        assert_eq!(app.window_state().portal, None);
+        assert_eq!(app.window_state().numeric_focus, None);
     }
 
     #[test]

@@ -24,6 +24,7 @@ use om_data::calc::Value;
 use om_data::host::FieldClass;
 use om_data::runtime::{ErrorCode, FieldRef, HostError, HostResult, Mode};
 
+use super::portals::{InsertEditor, Target};
 use super::{data_error, WorkerHost, FIELD_LOCKED};
 
 /// "Repetition number is invalid" (Set Field past the field's
@@ -40,14 +41,23 @@ pub(crate) fn cell_of(field: u64, repetition: u32) -> u64 {
     }
 }
 
+/// Both Set Field steps apply local Date rules immediately. Only the
+/// direct step can request ordered GetField entry and related creation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Assignment {
+    SetField,
+    SetFieldByName,
+    Other,
+}
+
 impl WorkerHost<'_> {
     pub(super) fn assign_script_field(
         &mut self,
         field: FieldRef,
         value: &Value,
-        direct_set_field: bool,
+        assignment: Assignment,
     ) -> HostResult {
-        self.write_field(field, value, direct_set_field)?;
+        self.write_field(field, value, assignment)?;
         // A step's value is no longer being typed (6.3 O2).
         if let Ok(name) = self.field_name(field) {
             let state = &mut self.s.file.window.state;
@@ -84,8 +94,90 @@ impl WorkerHost<'_> {
         &mut self,
         field: FieldRef,
         value: &Value,
-        direct_set_field: bool,
+        assignment: Assignment,
     ) -> HostResult {
+        self.write_field_to(field, value, assignment, None)
+    }
+
+    /// A field entered by Insert Calculated Result is saved on exit.
+    /// Reuse an existing draft so the row keeps its identity and any
+    /// other assignments through field exit and commit.
+    pub(super) fn insert_portal_value(
+        &mut self,
+        field: FieldRef,
+        editor: InsertEditor,
+        value: &Value,
+    ) -> HostResult {
+        let InsertEditor {
+            object,
+            target,
+            index,
+        } = editor;
+        let state = &self.s.file.window.state;
+        let layout = state.layout.ok_or(HostError::Unsupported)?;
+        let mut row = state.portal.ok_or(HostError::Unsupported)?;
+        // An empty result can mean the calculation failed. Do not erase
+        // a saved amount or create a record with only the copied key.
+        if self.text(value).is_empty() {
+            return Err(HostError::Unsupported);
+        }
+        let capabilities = self.p().record_capabilities(layout).map_err(data_error)?;
+        if !capabilities.can_edit_related(field.occurrence, field.field) {
+            return Err(ErrorCode(FIELD_LOCKED).into());
+        }
+        let original = match target {
+            Target::Record(record) => {
+                let stored = self
+                    .file(|file| file.field_value(field.occurrence, record, field.field, 1))
+                    .and_then(Result::ok)
+                    .ok_or(HostError::Unsupported)?;
+                Some((field.field, self.text(&stored)))
+            }
+            Target::Create | Target::Draft(_) => None,
+        };
+        self.write_field_to(field, value, Assignment::Other, Some(target))?;
+        let state = &mut self.s.file.window.state;
+        let draft = state
+            .uncommitted
+            .related
+            .get_mut(index)
+            .ok_or(HostError::Unsupported)?;
+        draft.inserted_original = original;
+        draft.typed.insert(field.field);
+        if matches!(target, Target::Draft(_)) {
+            // Like typing over an assignment, keep the assigned value in
+            // the calculation until this entry reaches field save (13.24).
+            draft.first_totals.remove(&field.field);
+        }
+        if matches!(target, Target::Create) {
+            row.identity = Some(crate::scripting::PortalIdentity::New(draft.key));
+        }
+        row.field = Some(object);
+        row.repetition = 1;
+        state.portal = Some(row);
+        state.field_focus = true;
+        state.select = false;
+        state.selection = None;
+        Ok(())
+    }
+
+    /// Other inserts with Select on require an existing related row.
+    pub(super) fn replace_related_text(&mut self, field: FieldRef, value: &Value) -> HostResult {
+        let target = self.related_target(field.occurrence)?;
+        if matches!(target, Target::Create) {
+            return Err(HostError::Unsupported);
+        }
+        self.write_field_to(field, value, Assignment::Other, Some(target))
+    }
+
+    fn write_field_to(
+        &mut self,
+        field: FieldRef,
+        value: &Value,
+        assignment: Assignment,
+        target: Option<Target>,
+    ) -> HostResult {
+        let direct_set_field = assignment == Assignment::SetField;
         let Some(mut schema) = self.schema().cloned() else {
             // Without a calculation schema only the layout's own fields
             // are known, by name.
@@ -160,14 +252,26 @@ impl WorkerHost<'_> {
         if def.value_type == om_data::calc::ValueType::Container {
             // Container data is written through the field's library, not
             // as text (containers.md).
-            if related || repetition > 1 {
+            if repetition > 1 {
                 return Err(HostError::Unsupported);
+            }
+            if related {
+                let Value::Container(data) = value else {
+                    return Err(HostError::Unsupported);
+                };
+                if !direct_set_field || def.options & 0x1000 != 0 {
+                    return Err(HostError::Unsupported);
+                }
+                return self.set_related_container(field, table, data);
             }
             return self.set_container(&def.name, value.clone());
         }
         let cell = cell_of(def.id, repetition);
         if !cfg!(any(target_os = "ios", target_os = "android"))
-            && direct_set_field
+            && matches!(
+                assignment,
+                Assignment::SetField | Assignment::SetFieldByName
+            )
             && Some(field.occurrence) == self.s.file.occurrence
             && def.value_type == om_data::calc::ValueType::Date
             && !schema.locale_unreadable
@@ -183,20 +287,39 @@ impl WorkerHost<'_> {
                 text = clamped;
             }
         }
+        if def.value_type == om_data::calc::ValueType::Timestamp {
+            if let Some(dated) =
+                om_data::rules::scripted_timestamp(&schema, table, &text).map_err(data_error)?
+            {
+                text = dated;
+            }
+        }
         if !text.is_empty() {
             self.p()
                 .check_entry(table, cell, &text)
                 .map_err(|e| self.failed(e))?;
         }
-        if related {
-            return self.set_related(field.occurrence, table, cell, text, direct_set_field);
+        if let Some(target) = target {
+            return self.set_related_target(
+                target,
+                field.occurrence,
+                table,
+                cell,
+                text,
+                assignment,
+            );
         }
-        let (ordered, force_edit) =
-            if direct_set_field && Some(field.occurrence) == self.s.file.occurrence {
-                self.p().ordered_script_entry(table, cell)
-            } else {
-                (false, false)
-            };
+        if related {
+            return self.set_related(field.occurrence, table, cell, text, assignment);
+        }
+        let (ordered, force_edit) = if assignment != Assignment::Other
+            && Some(field.occurrence) == self.s.file.occurrence
+        {
+            self.p()
+                .ordered_script_entry(table, cell, assignment == Assignment::SetFieldByName)
+        } else {
+            (false, false)
+        };
         let state = &self.s.file.window.state;
         // A typed or self-related draft value could be read by Set Field
         // before a later script step overwrites it in the current row.
@@ -219,10 +342,52 @@ impl WorkerHost<'_> {
                 })
             });
         let name = (repetition == 1).then_some(def.name.as_str());
+        // A styled history can replace itself during Set Field and again
+        // at Commit. Keep the first result with this record's draft.
+        let scope = self
+            .commit_scope
+            .as_ref()
+            .filter(|scope| {
+                scope.file == self.s.file.id
+                    && direct_set_field
+                    && Some(field.occurrence) == self.s.file.occurrence
+                    && def.auto_enter.is_some()
+                    && matches!(value, Value::Text(t) if !t.is_plain())
+                    && !state.uncommitted.new
+                    && state.uncommitted.related.is_empty()
+                    && self.s.file.transaction.is_none()
+            })
+            .map(|scope| scope.locals.clone());
         let (window, provider) = self.wp();
+        let assigned = match (scope, window.state.record) {
+            (Some(locals), Some(record)) => provider
+                .assign_history(
+                    table,
+                    record,
+                    cell,
+                    &window.state.uncommitted.cells,
+                    value,
+                    &locals,
+                )
+                .map_err(data_error)?,
+            _ => None,
+        };
+        if let Some(assignment) = &assigned {
+            text = assignment.text().to_owned();
+        }
         window
-            .set_cell(provider, name, cell, text, (ordered, force_edit && ordered))
-            .map_err(data_error)
+            .set_cell(
+                provider,
+                name,
+                cell,
+                text,
+                (ordered, force_edit && ordered || assigned.is_some()),
+            )
+            .map_err(data_error)?;
+        if assigned.is_some() {
+            window.state.uncommitted.assigned_history = assigned;
+        }
+        Ok(())
     }
 
     /// Write `text` into field `name` of the layout's table (the insert,
@@ -235,7 +400,7 @@ impl WorkerHost<'_> {
         let Some(field) = self.own_field(name) else {
             return self.set_named(name, text);
         };
-        self.write_field(field, &Value::text(text), false)
+        self.write_field(field, &Value::text(text), Assignment::Other)
     }
 
     /// The layout's field named `name` as a step's target.

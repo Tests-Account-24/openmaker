@@ -576,6 +576,12 @@ pub(crate) enum Action {
         /// The portal row the button was clicked in, if any.
         portal: Option<PortalClick>,
     },
+    /// A protected field makes its portal row active without opening an editor.
+    ActivatePortalRow {
+        object_id: u64,
+        record_index: u64,
+        click: PortalClick,
+    },
     RunScript(u64),
     /// File > Export Records, after the current record's commit/veto flow.
     ExportRecords,
@@ -709,7 +715,7 @@ struct RelatedLogin {
     dialog: crate::open_file::LoginDialog,
 }
 
-/// A click on a button in a portal row (layout-model.md 5.3): the portal,
+/// A click on a button or protected field in a portal row (layout-model.md 5.3): the portal,
 /// the record whose portal it is, and the row's related record and number
 /// as the window showed them. The record identifies the row; its number is
 /// only what the user saw then.
@@ -727,7 +733,7 @@ pub(crate) struct PortalClick {
     /// The row, from 1, in the portal's own order.
     pub row: u64,
     /// The row's number was read from the rows the window showed in the
-    /// frame that runs the button. A click held for exit triggers or a
+    /// frame that handles the click. A click held for exit triggers or a
     /// save is not: its row is found again by its record first
     /// (portal_clicks.rs).
     pub current: bool,
@@ -758,21 +764,16 @@ impl Action {
     /// The action as it goes on after waiting (for field exit triggers or
     /// a save): a portal click must find its row again.
     pub(crate) fn held(self) -> Action {
-        match self {
-            Action::RunButton {
-                object_id,
-                record_index,
-                portal: Some(click),
-            } => Action::RunButton {
-                object_id,
-                record_index,
-                portal: Some(PortalClick {
-                    current: false,
-                    ..click
-                }),
-            },
-            action => action,
+        let mut action = self;
+        if let Action::RunButton {
+            portal: Some(click),
+            ..
         }
+        | Action::ActivatePortalRow { click, .. } = &mut action
+        {
+            click.current = false;
+        }
+        action
     }
 
     /// Whether the window can still do this once the connection to the
@@ -1747,7 +1748,17 @@ impl OpenMakerApp {
             if key || bar.has_choice_for(owner) {
                 let blocked = self.menus_blocked(ui);
                 let target = self.field_menu_target(&ctx);
-                let editor = if key && !egui::Popup::is_any_open(&ctx) {
+                // Native edits target the editor the menu was shown for.
+                // They cannot follow a queued Tab to another field.
+                let editor = if key
+                    && !egui::Popup::is_any_open(&ctx)
+                    && !self.keys_waiting()
+                    && !self.w.document.tab_in_progress()
+                    && !self
+                        .w
+                        .document
+                        .restoring_related_focus(self.current_layout_record())
+                {
                     self.current_layout_record()
                         .and_then(|(layout, record)| self.w.document.entered_editor(layout, record))
                         .filter(|id| target.focused == Some(*id))
@@ -1883,7 +1894,7 @@ impl OpenMakerApp {
             find: &self.w.find,
             toolbar: self.w.show_toolbar,
             toolbar_toggle_available: self.toolbar_toggle_available(),
-            formatting: self.w.show_formatting,
+            formatting: self.w.formatting_allowed.then_some(self.w.show_formatting),
             inspector: self.w.inspector,
             objects: self.w.objects,
             window_title: &window_title,
@@ -1898,8 +1909,8 @@ impl OpenMakerApp {
                 .calcs
                 .schema()
                 .and_then(|schema| schema.authenticated_account.set_access.as_ref()),
-            record_create: self.w.record_capabilities.create && !self.w.document.pending,
-            record_delete: self.delete_enabled(),
+            records: self.browse_commands(),
+            partial: self.w.found_set.is_some_and(|set| set.found < set.total),
             // Held edits wait for Keep or Discard My Changes, which
             // refuses every other command until then.
             revert_record: input
@@ -2102,9 +2113,19 @@ impl OpenMakerApp {
         if self.selected_portal_row().is_none() {
             self.w.document.selected_row = None;
         }
+        // A background selection or a move away ends a protected click.
+        // Its row must not come back when that selection is cleared.
+        if self.w.portal.is_some_and(|(layout, parent, row)| {
+            row.protected_click()
+                && (self.w.document.selected_row.is_some()
+                    || here.is_some_and(|at| at != (u64::from(layout), parent)))
+        }) {
+            self.w.portal = None;
+        }
         // Related records the record deletes with its next commit leave
         // their portals now; what it keeps uncommitted of the others shows.
         let open = self.uncommitted().cloned().unwrap_or_default();
+        self.w.document.show_clicked_row(self.w.portal, &open);
         self.w.document.deleted_related = open
             .related
             .iter()
@@ -2135,7 +2156,28 @@ impl OpenMakerApp {
             }
         }
         self.w.document.related_drafts = related_drafts;
-        self.w.document.scripted = scripted;
+        self.w.document.line_display.clear();
+        let baselines = &mut self.w.document.scripted;
+        baselines.clear();
+        baselines.extend(scripted);
+        for draft in open.related.iter().filter(|d| d.can_preview_line()) {
+            let record = if let Some(record) = draft.record {
+                if !draft.assigned_inputs.is_empty() {
+                    baselines.push((draft.table, record, draft.assigned_inputs.clone()));
+                }
+                record
+            } else if let Some(id) = draft.begun {
+                crate::calc::begun_record(id)
+            } else {
+                continue;
+            };
+            for (&field, text) in &draft.line_display {
+                self.w
+                    .document
+                    .line_display
+                    .insert((draft.occurrence, record, field), text.clone());
+            }
+        }
         let mut begun: std::collections::BTreeMap<u64, Vec<_>> = Default::default();
         // A begun row shows what was typed over what its rules entered,
         // once an ordinary commit's OnObjectSave previewed them (#1047).
@@ -2312,9 +2354,7 @@ impl OpenMakerApp {
                             tool: self.w.tool,
                             inspector: self.w.inspector,
                             objects: self.w.objects,
-                            record_create: self.w.record_capabilities.create
-                                && !self.w.document.pending,
-                            record_delete: self.delete_enabled(),
+                            records: self.browse_commands(),
                             save_records: &save_records,
                             print: self.prints() && self.full_menus(),
                             usable: self.bars_usable(),
@@ -2332,7 +2372,7 @@ impl OpenMakerApp {
                             session,
                             schema: self.w.calcs.schema().map(|schema| schema.as_ref()),
                             find: &self.w.find,
-                            formatting: self.w.show_formatting,
+                            formatting: self.w.formatting_allowed.then_some(self.w.show_formatting),
                             design: self.design_allowed(),
                             layouts: self.bars_usable(),
                             modes: self.full_menus(),
@@ -2343,7 +2383,8 @@ impl OpenMakerApp {
                 if self.w.show_toolbar {
                     bars = Some(ui.available_rect_before_wrap().top() - bars_top);
                 }
-                if self.w.show_formatting {
+                // Off masks the user's choice until the script allows the bar again.
+                if self.w.formatting_allowed && self.w.show_formatting {
                     layout_bar::formatting_bar(ui);
                 }
                 let frame = egui::Frame::new().fill(theme::CONTENT_BG);
@@ -2354,6 +2395,8 @@ impl OpenMakerApp {
                     &self.w.calcs.account,
                     self.window_mode(),
                 );
+                info.front_panels =
+                    crate::calc::front_panels(&self.w.document.panels, session.layout);
                 info.host_application_version = self.w.calcs.host_version.clone();
                 info.privileges = self.w.calcs.privileges.clone();
                 info.privilege_set_name = info
@@ -2369,6 +2412,7 @@ impl OpenMakerApp {
                         &self.w.uuid,
                     );
                     window.toolbar_locked = self.w.toolbar_locked;
+                    window.formatting_allowed = self.w.formatting_allowed;
                     window.style = self.w.style.number();
                     window
                 });
@@ -2452,6 +2496,7 @@ impl OpenMakerApp {
                                 content::LayoutPanels {
                                     inspector: self.w.inspector,
                                     objects: self.w.objects,
+                                    closing: self.script.closing_peer == Some(self.w.file_id),
                                 },
                                 (
                                     &placeable,
@@ -2606,6 +2651,8 @@ impl OpenMakerApp {
         // follow what Browse painted, hidden where something covers them.
         self.reconcile_web_viewers(&ctx, parent);
 
+        self.w.document.renumber_clicked_row(&mut self.w.portal);
+
         // Field focus and edits, for object triggers.
         if self.w.session.is_some() {
             let existing = self.scroll_context().mode == om_data::runtime::Mode::Browse
@@ -2620,6 +2667,7 @@ impl OpenMakerApp {
             }
         }
         let (mut left, mut entered, mut modified) = self.w.document.end_frame();
+        self.sync_portal_selection();
         self.w.document.hold_candidate_actions(
             &mut left,
             &mut entered,
@@ -2661,7 +2709,12 @@ impl OpenMakerApp {
                 .or_else(|| {
                     actions
                         .iter()
-                        .find(|action| matches!(action, Action::RunButton { .. }))
+                        .find(|action| {
+                            matches!(
+                                action,
+                                Action::RunButton { .. } | Action::ActivatePortalRow { .. }
+                            )
+                        })
                         .cloned()
                 })
                 .or_else(|| {
@@ -2743,6 +2796,13 @@ impl OpenMakerApp {
             let build = Box::new(build);
             self.request(&ctx, Request::BuildValueList { build, cancel });
         }
+        // The script and the window share a worker: between its steps the
+        // worker leaves a read that would scan a whole table for later
+        // (#1245). A paused script, or one waiting at a dialog, serves it
+        // in full, as the worker does once the script ends.
+        if !self.script.busy() || self.script.prompt.is_some() {
+            self.w.calcs.ask_deferred();
+        }
         let needs = self.w.calcs.take_wanted();
         if !needs.is_empty() {
             if self.w.connection_lost.is_some() {
@@ -2762,7 +2822,8 @@ impl OpenMakerApp {
         }
         // A frame that sent nothing and waits for nothing drew only fresh
         // results: needs that failed or wait for an unreachable host are
-        // not sent, and keep no result from before the last change.
+        // not sent, and keep no result from before the last change. Needs
+        // left for when a script yields keep theirs until then.
         self.w.calcs.settle_last_results();
         // What waits for a related file's unreachable host is asked again
         // then (#740): draw again at that time.
@@ -3566,6 +3627,10 @@ impl OpenMakerApp {
             },
             _ => return false,
         };
+        self.has_unsaved_layouts(file)
+    }
+
+    fn has_unsaved_layouts(&self, file: Option<u64>) -> bool {
         self.docs().any(|doc| {
             doc.session.is_some()
                 && file.is_none_or(|file| doc.file_id == file)
@@ -4668,6 +4733,14 @@ impl OpenMakerApp {
         )
     }
 
+    fn browse_commands(&self) -> om_data::scripts::BrowseCommands {
+        om_data::scripts::BrowseCommands {
+            paused: self.script_paused(),
+            create: self.w.record_capabilities.create && !self.w.document.pending,
+            delete: self.delete_enabled(),
+        }
+    }
+
     fn full_menus(&self) -> bool {
         self.menu_commands() == om_data::host::privilege_set::MenuCommands::All
     }
@@ -4861,6 +4934,20 @@ impl OpenMakerApp {
             }
             action => action,
         };
+        // A deferred menu command may already have run field-exit triggers.
+        // Stop it or a shortcut before a save or its commit triggers.
+        if self.w.mode == Mode::Browse && self.script_paused() {
+            let step = match &action {
+                Action::NewRecord => Some(steps::NEW_RECORD),
+                Action::DuplicateRecord => Some(steps::DUPLICATE_RECORD),
+                Action::DeleteRecord => Some(steps::DELETE_RECORD),
+                Action::Step(id, _) => Some(*id),
+                _ => None,
+            };
+            if step.is_some_and(|id| !self.browse_commands().allows(id)) {
+                return;
+            }
+        }
         if self.close_has_unsaved_layouts(&action) {
             self.error = Some(LAYOUT_UNSAVED.into());
             // A new close request must not turn an earlier deferred file
@@ -4988,6 +5075,17 @@ impl OpenMakerApp {
         }
         // The action's pre-event triggers already let it go on.
         let approved = self.script.bypass;
+        // A manual save leaves the portal after the field exit succeeds,
+        // before OnRecordCommit (script-runtime.md 13.24). A navigation
+        // saving first or a resumed trigger can have its own row.
+        if action == Action::CommitRecord
+            && !approved
+            && self.w.deferred_action.is_none()
+            && !self.w.document.pending
+        {
+            self.w.portal = None;
+            self.w.document.portal_focus = None;
+        }
         if self.hold_for_trigger(ctx, &action) {
             return;
         }
@@ -5194,6 +5292,11 @@ impl OpenMakerApp {
                 record_index,
                 portal: Some(click),
             } => self.portal_button(ctx, object_id, record_index, click),
+            Action::ActivatePortalRow {
+                object_id,
+                record_index,
+                click,
+            } => self.activate_portal_row(ctx, object_id, record_index, click),
             Action::RunScript(id) => self.start_script(ctx, Start::Script { id }),
             Action::ExportRecords => self.run_step(ctx, steps::EXPORT_RECORDS, 0),
             Action::SaveRecordsAs(format) => {
@@ -5732,7 +5835,11 @@ impl OpenMakerApp {
                     }
                 }
             }
-            Action::ToggleFormattingBar => self.w.show_formatting = !self.w.show_formatting,
+            Action::ToggleFormattingBar => {
+                if self.w.formatting_allowed {
+                    self.w.show_formatting = !self.w.show_formatting;
+                }
+            }
             Action::RefuseTyping(refusal) => {
                 self.error = Some(refusal.message().into());
                 let record =
@@ -7196,6 +7303,7 @@ impl OpenMakerApp {
                 Err(PollError::Stopped) => {
                     if !self.worker_stopped {
                         self.worker_stopped = true;
+                        self.script.closing_peer = None;
                         // No answer will come for what waits on one.
                         self.part_setup = None;
                         // Hidden windows too, which Quit counts.
@@ -8051,6 +8159,22 @@ impl OpenMakerApp {
                     calcs.accept_built_list(list, ticket, result, retry_after);
                 }
                 ctx.request_repaint();
+            }
+            Reply::LinePreview(preview) => {
+                // A later field save, script, commit or revert can overtake
+                // the preview. Never put its edits back into the window.
+                let preview = preview.filter(|p| self.line_parent().as_ref() == Some(&p.parent));
+                if let (Some(preview), Some((_, _, open))) = (preview, &mut self.w.uncommitted) {
+                    let preview = preview.draft;
+                    if let Some(draft) = open.related.iter_mut().find(|d| {
+                        d.key == preview.key
+                            && d.can_preview_line()
+                            && d.saved == preview.saved
+                            && d.assigned_inputs == preview.assigned_inputs
+                    }) {
+                        draft.line_display = preview.line_display;
+                    }
+                }
             }
             Reply::CalcData { needs, result } => {
                 // A lost connection has its own banner; its calculation
@@ -9655,12 +9779,17 @@ mod tests {
             let ctx = egui::Context::default();
             let mut app = two_record_windows();
             app.script.running = true;
-            app.script.paused = paused.then_some(None);
+            let pause = paused.then_some(scripts::PausedScript {
+                owner: app.w.id,
+                seconds: None,
+                allow_abort: true,
+            });
+            app.script.paused = pause;
             app.error = alert();
             ctx.run_ui(key(Key::Escape, false, Modifiers::NONE), |ui| app.show(ui))
                 .drop_without_applying_deltas();
             assert_eq!(app.error, None, "paused={paused}");
-            assert_eq!(app.script.paused, paused.then_some(None), "paused={paused}");
+            assert_eq!(app.script.paused, pause, "paused={paused}");
         }
         let ctx = egui::Context::default();
         let mut app = two_record_windows();

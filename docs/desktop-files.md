@@ -155,8 +155,13 @@ container callbacks.
 Close File and last-window close release only their owning desktop
 session. Other files survive and remain usable. Closing an idle peer while the caller
 is paused preserves the caller's pause and continuation. Closing a different file
-preflights and commits its windows before removing them; a refusal retains
-it. Relationship-held sources are refused with error 3, matching the
+checks every target window for a layout draft or a pending layout save
+before committing any records. If one is present, the script step returns
+error 3 and leaves the whole file open. With Error Capture off, the alert
+asks the user to save or revert the layout before closing. This refusal is
+OpenMaker's choice. FileMaker Pro's prompt and error code are unmeasured
+([#993](https://github.com/OpenMaker-Dev/openmaker/issues/993)). A clean
+file's windows commit before the file closes. Relationship-held sources are refused with error 3, matching the
 restriction in the [Close File reference](https://help.claris.com/en/pro-help/content/close-file.html).
 Whether a file holds the one being closed is asked by host, port and name
 (a hosted file by `fmnet:/host:port/Name`), so a relationship to a file of

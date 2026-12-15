@@ -37,7 +37,8 @@ pub(crate) struct MenuContext<'a> {
     pub find: &'a FindState,
     pub toolbar: bool,
     pub toolbar_toggle_available: bool,
-    pub formatting: bool,
+    /// Visible, or None when Allow Formatting Bar is off.
+    pub formatting: Option<bool>,
     pub inspector: bool,
     pub objects: bool,
     pub window_title: &'a str,
@@ -56,8 +57,8 @@ pub(crate) struct MenuContext<'a> {
     /// The account's privilege set as the host enforces it: the Scripts
     /// menu leaves out the scripts it gives no access.
     pub set_access: Option<&'a om_data::host::security::SetAccess>,
-    pub record_create: bool,
-    pub record_delete: bool,
+    pub records: om_data::scripts::BrowseCommands,
+    pub partial: bool,
     /// Records > Revert Record... (Browse) or Requests > Revert Request...
     /// (Find) can run (`om_data::scripts::revert_record::available`).
     pub revert_record: bool,
@@ -719,7 +720,12 @@ fn view_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mut V
         actions.push(Action::ToggleToolbar);
     }
     pending(rows, "Customize Status Toolbar...", None);
-    if rows.item("Formatting Bar", None, open && context.formatting, open) {
+    if rows.item(
+        "Formatting Bar",
+        None,
+        open && context.formatting == Some(true),
+        open && context.formatting.is_some(),
+    ) {
         actions.push(Action::ToggleFormattingBar);
     }
     rows.separator();
@@ -992,7 +998,7 @@ fn records_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mu
         "New Record",
         command(CMD, Key::N),
         false,
-        context.open() && context.record_create && context.full_menus(),
+        context.open() && context.records.allows(steps::NEW_RECORD) && context.full_menus(),
     ) {
         actions.push(Action::NewRecord);
     }
@@ -1000,7 +1006,7 @@ fn records_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mu
         "Duplicate Record",
         command(CMD, Key::D),
         false,
-        total > 0 && context.record_create && context.full_menus(),
+        total > 0 && context.records.allows(steps::DUPLICATE_RECORD) && context.full_menus(),
     ) {
         actions.push(Action::DuplicateRecord);
     }
@@ -1008,16 +1014,20 @@ fn records_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mu
         "Delete Record...",
         command(CMD, Key::E),
         false,
-        total > 0 && context.record_delete && context.full_menus(),
+        total > 0 && context.records.allows(steps::DELETE_RECORD) && context.full_menus(),
     ) {
         actions.push(Action::DeleteRecord);
     }
     rows.separator();
     if rows.item(
-        "Delete All Records...",
+        if context.partial {
+            "Delete Found Records..."
+        } else {
+            "Delete All Records..."
+        },
         None,
         false,
-        total > 0 && context.record_delete && context.full_menus(),
+        total > 0 && context.records.allows(steps::DELETE_ALL) && context.full_menus(),
     ) {
         actions.push(Action::Step(steps::DELETE_ALL, 0));
     }
@@ -1048,7 +1058,12 @@ fn records_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mu
             total > 0 && context.full_menus(),
         ),
     ] {
-        if rows.item(label, shortcut, false, enabled) {
+        if rows.item(
+            label,
+            shortcut,
+            false,
+            enabled && context.records.allows(step),
+        ) {
             actions.push(Action::Step(step, 0));
         }
     }
@@ -1057,7 +1072,7 @@ fn records_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mu
         "Omit Multiple...",
         command(SHIFT_CMD, Key::T),
         false,
-        total > 0 && context.full_menus(),
+        context.records.allows(steps::OMIT_MULTIPLE) && total > 0 && context.full_menus(),
     ) {
         actions.push(Action::Step(steps::OMIT_MULTIPLE, 0));
     }
@@ -1076,11 +1091,16 @@ fn records_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mu
         "Sort Records...",
         command(CMD, Key::S),
         false,
-        total > 0 && context.full_menus(),
+        context.records.allows(steps::SORT_RECORDS) && total > 0 && context.full_menus(),
     ) {
         actions.push(Action::Step(steps::SORT_RECORDS, 0));
     }
-    if rows.item("Unsort", None, false, total > 0 && context.full_menus()) {
+    if rows.item(
+        "Unsort",
+        None,
+        false,
+        context.records.allows(steps::UNSORT) && total > 0 && context.full_menus(),
+    ) {
         actions.push(Action::Step(steps::UNSORT, 0));
     }
     rows.separator();

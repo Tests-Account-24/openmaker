@@ -10,8 +10,9 @@ use crate::operand::{Key, PluginFunctionId};
 
 /// `GetNextOp` rejects counts above 1000 (3.1).
 const MAX_COUNT: u16 = 1000;
-/// Nesting limit of the decoder. The deepest of the 60,573 stored formulas
-/// in the templates, test project and MBS examples is 54.
+/// OpenMaker bounds a compacted run separately from stored count operands.
+const MAX_JOINS: u16 = 1000;
+/// Nesting limit of the decoded tree, including any compacted joins.
 pub const MAX_DEPTH: usize = 150;
 
 /// Bounds a caller puts on a decode. They are checked while reading, so a
@@ -21,7 +22,7 @@ pub const MAX_DEPTH: usize = 150;
 pub struct Limits {
     /// Deepest nesting accepted (the outermost node is depth 0).
     pub depth: usize,
-    /// Most nodes accepted.
+    /// Most encoded nodes accepted, counting every binary operator.
     pub nodes: usize,
 }
 
@@ -188,6 +189,23 @@ fn read_head(r: &mut Reader<'_>, depth: usize) -> Result<Head> {
         Opcode::VARIABLE => Expr::Variable(r.text(false)?.value),
         Opcode::GET => Expr::Get(r.u8()?),
         Opcode::LIST => return Ok(Head::List(count(r)?)),
+        // In prefix order a run of & is the left spine of a single join
+        // (calc-encoding.md 3.2). Keep the binary shape of all shorter
+        // runs and respect callers asking for a stricter depth limit.
+        Opcode::CONCAT
+            if r.max_depth == MAX_DEPTH && r.remaining().starts_with(&[0x50; MAX_DEPTH]) =>
+        {
+            let mut joins = 1;
+            while r.remaining().first() == Some(&0x50) {
+                if joins == MAX_JOINS {
+                    return Err(r.error(DecodeErrorKind::Malformed("concatenation length")));
+                }
+                enter(r, depth)?;
+                r.take(1)?;
+                joins += 1;
+            }
+            return Ok(Head::Call(op, joins + 1));
+        }
         Opcode::CALL | Opcode::TAIL_CALL => {
             let args = count(r)?;
             if r.opcode()? != Opcode::KEY {
@@ -373,6 +391,11 @@ fn write(expr: &Expr, out: &mut Vec<u8>) {
         }
         Expr::Call { op, args } => {
             out.opcode(*op);
+            if *op == Opcode::CONCAT {
+                for _ in 2..args.len() {
+                    out.opcode(*op);
+                }
+            }
             match call_form(*op) {
                 Some(CallForm::Swapped) => write_reversed(args, out),
                 Some(CallForm::Counted) => {
@@ -498,6 +521,19 @@ mod tests {
             nodes: 41,
         };
         assert!(decode_with(&deep, exact).is_ok());
+
+        // Even the longest compacted run counts every operator and leaf.
+        let joins = usize::from(MAX_JOINS);
+        let mut chain = vec![0x50; joins];
+        chain.extend(vec![Opcode::EMPTY.0 as u8; joins + 1]);
+        assert_eq!(encode(&decode(&chain).unwrap()), chain);
+        assert!(decode_with(&chain, too_deep).is_err());
+        chain.insert(0, 0x50);
+        chain.push(Opcode::EMPTY.0 as u8);
+        assert_eq!(
+            decode(&chain).unwrap_err().kind,
+            DecodeErrorKind::Malformed("concatenation length")
+        );
     }
 
     #[test]

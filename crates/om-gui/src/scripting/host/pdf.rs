@@ -363,7 +363,7 @@ impl WorkerHost<'_> {
         schema: &om_data::host::CalcSchema,
         object: &LayoutObject,
         context: report::ContentContext,
-    ) -> Result<String, ReportError> {
+    ) -> Result<report::ReportText, ReportError> {
         let record = self.report_at(found, selected, context);
         let (text, _) = self.pdf_text(object, occurrence, record, context, schema)?;
         Ok(text)
@@ -388,7 +388,8 @@ impl WorkerHost<'_> {
         let record = self.report_at(found, selected, context);
         let (text, own) = self.pdf_text(object, occurrence, record, context, schema)?;
         let context = report::in_row(Context::record(occurrence, record), context.portal)
-            .with_self(own.unwrap_or_else(|| Value::text(text)));
+            .with_self(own.unwrap_or_else(|| Value::text(text.value)));
+        let context = report::format_context(object, context);
         // `LayoutObjectUUID` is the object's, as in Browse.
         self.report_object = (object.uuid.as_ref()).map(om_data::host::layout_objects::uuid_text);
         let held = om_data::host::layout::conditions(self, object, &context);
@@ -397,7 +398,7 @@ impl WorkerHost<'_> {
     }
 
     /// The records of `portal`'s occurrence related to
-    /// `selected[context.record]`, in the relationship's order.
+    /// `selected[context.record]`, in the portal's display order.
     fn report_portal_records(
         &mut self,
         found: &[i64],
@@ -410,10 +411,32 @@ impl WorkerHost<'_> {
         let related = (portal.portal.as_ref())
             .and_then(|p| om_layout::occurrence_id(p.table_alias_key))
             .ok_or_else(|| ReportError::unsupported("A report portal's table is invalid"))?;
-        CalcHost::related_records(self, occurrence, record, related).map_err(|e| ReportError {
-            code: if e.code() == 0 { 3 } else { e.code() },
-            message: "A report portal's related records could not be read".into(),
-        })
+        let records =
+            CalcHost::related_records(self, occurrence, record, related).map_err(|e| {
+                ReportError {
+                    code: if e.code() == 0 { 3 } else { e.code() },
+                    message: "A report portal's related records could not be read".into(),
+                }
+            })?;
+        let Some(sort) = report::portal_sort(portal)? else {
+            return Ok(records);
+        };
+        // A related draft has no stored id to fetch. Keep the exemption
+        // for its own fields, without bypassing the cross-occurrence guard.
+        if matches!(records.as_slice(), [id] if super::is_begun(*id)) {
+            if sort
+                .fields
+                .iter()
+                .any(|key| key.field.occurrence.unwrap_or(related) != related)
+            {
+                return Err(ReportError::unsupported(
+                    "A report portal cannot sort a draft on another occurrence",
+                ));
+            }
+            return Ok(records);
+        }
+        self.file(|file| report::sorted_portal_rows(file, occurrence, related, &records, &sort))
+            .ok_or_else(|| ReportError::unsupported("Missing schema for a sorted report portal"))?
     }
 
     /// Make `selected[context.record]` the report's record, at its found-set
@@ -468,12 +491,11 @@ impl WorkerHost<'_> {
                 report::MAX_GROUPED_RECORDS
             )));
         }
-        let fields: Vec<u64> = breaks.iter().map(|b| b.field).collect();
         let snapshot = self.variable_snapshot(printing);
         let found = self
             .file(|f| {
                 f.with_variables(snapshot.as_ref())
-                    .found_groups(occurrence, &fields)
+                    .found_groups(occurrence, &breaks.sort_fields)
             })
             .ok_or_else(|| {
                 ReportError::unsupported("This provider has no report calculation context")
@@ -534,6 +556,9 @@ impl WorkerHost<'_> {
             }
         };
         let text = self.text(&value);
+        if report::checkbox::is_set(object) {
+            return Ok((value, text));
+        }
         let cx = Ctx::new(self.locale_for(&context), self.today);
         let text = crate::document::data_format::display(
             &text,
@@ -631,7 +656,7 @@ impl WorkerHost<'_> {
         record: u64,
         context: report::ContentContext,
         schema: &om_data::host::CalcSchema,
-    ) -> Result<(String, Option<Value>), ReportError> {
+    ) -> Result<(report::ReportText, Option<Value>), ReportError> {
         let mut own = None;
         let (group, row) = (context.group, context.portal);
         let text = report::object_text(object, origin, schema, |piece| {
@@ -673,12 +698,50 @@ pub(super) struct HostContent<'h, 'a, 'r> {
     pub schema: &'r om_data::host::CalcSchema,
 }
 
+impl HostContent<'_, '_, '_> {
+    /// Visibility and the height of a shrinking field must not depend
+    /// on a fallback answer from an incomplete read.
+    fn checked_calculation<T>(
+        &self,
+        unresolved: fn() -> ReportError,
+        evaluate: impl Fn(&mut om_data::host::FileHost<'_>) -> Result<T, ReportError>,
+    ) -> Result<T, ReportError> {
+        let session = self.host.report_session.as_ref().ok_or_else(unresolved)?;
+        self.host
+            .file_with_source(|file, source| {
+                // A schema fetch may cause this evaluation to be repeated.
+                // Read the script's variables without changing them on retry.
+                let (mut locals, mut globals) = self.host.lent.clone().unwrap_or_else(|| {
+                    let vars = &self.host.s.file.variables;
+                    (vars.clone(), vars.clone())
+                });
+                let mut host =
+                    om_data::host::FileHost::new(*file, session, &mut locals, &mut globals);
+                let result = evaluate(&mut host);
+                if source.has_missing() || host.read_provenance().unknown {
+                    return Err(unresolved());
+                }
+                result
+            })
+            .ok_or_else(unresolved)?
+    }
+}
+
 impl report::ReportContent for HostContent<'_, '_, '_> {
     fn text(
         &mut self,
         object: &LayoutObject,
         context: report::ContentContext,
     ) -> Result<String, ReportError> {
+        self.text_with_fields(object, context)
+            .map(|text| text.value)
+    }
+
+    fn text_with_fields(
+        &mut self,
+        object: &LayoutObject,
+        context: report::ContentContext,
+    ) -> Result<report::ReportText, ReportError> {
         self.host.report_content(
             self.found,
             self.selected,
@@ -704,6 +767,18 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
         )
     }
 
+    fn hidden(
+        &mut self,
+        object: &LayoutObject,
+        context: report::ContentContext,
+    ) -> Result<bool, ReportError> {
+        use report::visibility;
+        let record = self.host.report_at(self.found, self.selected, context);
+        self.checked_calculation(visibility::unresolved, |host| {
+            visibility::hidden(host, object, self.occurrence, record, context)
+        })
+    }
+
     fn conditions(
         &mut self,
         object: &LayoutObject,
@@ -719,6 +794,41 @@ impl report::ReportContent for HostContent<'_, '_, '_> {
                 context,
             )
             .map(Some)
+    }
+
+    fn checked_conditions(
+        &mut self,
+        object: &LayoutObject,
+        context: report::ContentContext,
+    ) -> Result<Option<Vec<usize>>, ReportError> {
+        let record = self.host.report_at(self.found, self.selected, context);
+        let (text, own) =
+            self.host
+                .pdf_text(object, self.occurrence, record, context, self.schema)?;
+        let at = report::in_row(Context::record(self.occurrence, record), context.portal)
+            .with_self(own.unwrap_or_else(|| Value::text(text.value)));
+        let at = report::format_context(object, at);
+        let uuid = || {
+            object
+                .uuid
+                .as_ref()
+                .map(om_data::host::layout_objects::uuid_text)
+        };
+        self.checked_calculation(
+            || {
+                ReportError::unsupported(
+                    "A report field's conditional format could not be evaluated",
+                )
+            },
+            |host| {
+                host.layout_object = uuid();
+                Ok(Some(om_data::host::layout::conditions(host, object, &at)))
+            },
+        )
+    }
+
+    fn checkbox_values(&self, object: &LayoutObject) -> Result<Vec<&str>, ReportError> {
+        report::checkbox::values(self.schema, object)
     }
 
     fn front_panel(&mut self, control: &LayoutObject) -> Option<u64> {

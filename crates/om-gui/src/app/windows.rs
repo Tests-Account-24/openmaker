@@ -58,6 +58,7 @@ pub(crate) struct Doc {
     pub toolbar: ToolbarState,
     pub show_toolbar: bool,
     pub toolbar_locked: bool,
+    pub formatting_allowed: bool,
     pub show_formatting: bool,
     pub tool: LayoutTool,
     pub inspector: bool,
@@ -236,6 +237,7 @@ impl Doc {
             toolbar: ToolbarState::default(),
             show_toolbar: true,
             toolbar_locked: false,
+            formatting_allowed: true,
             show_formatting: false,
             tool: LayoutTool::default(),
             inspector: true,
@@ -510,6 +512,7 @@ impl OpenMakerApp {
         }
         doc.show_toolbar = self.w.show_toolbar;
         doc.toolbar_locked = self.w.toolbar_locked;
+        doc.formatting_allowed = self.w.formatting_allowed;
         doc.calcs.share_schema(&self.w.calcs);
         doc.calcs.share_reports(&self.w.calcs);
         doc.calcs.account.clone_from(&self.w.calcs.account);
@@ -681,6 +684,12 @@ impl OpenMakerApp {
             .unwrap_or(FIRST)
     }
 
+    fn release_peer_close(&mut self, file: u64) {
+        if self.script.closing_peer == Some(file) {
+            self.script.closing_peer = None;
+        }
+    }
+
     /// A reply to a window's request goes to that window; a script's
     /// events about its windows open, update, bring to the front and close
     /// them. Only the window the script works in comes to the front: a
@@ -742,7 +751,11 @@ impl OpenMakerApp {
             // asked (perhaps one closed since).
             Reply::Reconnected(result) => self.reconnected(ctx, *result),
             Reply::Script(ScriptEvent::FileOpened(opened)) => self.opened_peer(ctx, *opened),
+            Reply::Script(ScriptEvent::FileCloseRefused(file)) => {
+                self.release_peer_close(file);
+            }
             Reply::Script(ScriptEvent::FileClosed(file)) => {
+                self.release_peer_close(file);
                 self.parked_workspaces.remove(&file);
                 let ids: Vec<_> = std::iter::once(&self.w)
                     .chain(&self.windows)
@@ -904,6 +917,12 @@ impl OpenMakerApp {
                     }
                     self.present_owner(window);
                 }
+            }
+            Reply::Script(ScriptEvent::RequestPauseWindow { id }) => {
+                // Always answer, even if the window closed before its
+                // pause bar appeared. The worker ignores a late reply if
+                // Continue, Cancel or another script got there first.
+                self.answer_pause_window(ctx, window, Some(id));
             }
             Reply::Script(event @ ScriptEvent::Paused { .. }) => {
                 // The pause bar is the front window's, and Continue goes on

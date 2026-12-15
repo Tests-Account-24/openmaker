@@ -369,7 +369,9 @@ truncated (not rounded) to microseconds in the value itself:
 
 Out of range dates and timestamps are `?` with error 500 (dates: `Date(1;1;4001)`,
 `Date(1;1;0)`, `Date(12;31;4000) + 1`, `GetAsDate(0)`, `GetAsTimestamp(-1)`);
-time text that cannot be parsed is error 501.
+time text that cannot be parsed is error 501. For a Timestamp auto-entry
+that stored just the time from an out-of-range UTC clock reading, see
+[the conditional auto-entry trials](auto-entry.md#get--currenttimeutcmilliseconds-).
 
 ### 4.2 Construction [O-run]
 
@@ -404,7 +406,7 @@ By the result-type table (section 6.1) [O-code, O-run]:
 | From \ to | number | date | time | timestamp | text |
 |---|---|---|---|---|---|
 | date | day number | itself | elapsed (day − 1) × 86400 s (`GetAsTime(Date(1;1;2001))` = 17531640:00:00) | midnight of that day | locale date format |
-| time | seconds | `?` | itself | 1/1/0001 + time | elapsed format |
+| time | seconds | `?` | itself | 1/1/0001 + time | elapsed or time of day (4.5) |
 | timestamp | seconds since 0001 | its date | its time of day (12/24-hour per locale) | itself | locale timestamp format |
 | number | itself | day number, truncated; < 1 or > 1460970 is 500 | seconds (`GetAsTime(100000)` = 27:46:40, `GetAsTime(-1)` = -0:00:01) | seconds since 0001 | section 2.7 |
 | text | section 2.8 | section 4.6 | section 4.6 | section 4.6 | itself |
@@ -429,10 +431,12 @@ Rules seen in en-US [O-run]:
 - Years always have four digits (`1/1/0099`); en-US months and days have no
   leading zeros; de-DE, fr-FR and sv-SE pad hours to two digits, ja-JP and
   en-US do not.
-- A time from `Time()`, arithmetic or a number has the elapsed style:
-  `h:mm:ss`, hours unpadded and unbounded, a leading `-` for negatives
-  (`-0:00:01`), seconds always shown.
-- A time of day (from a timestamp, or parsed from text with AM/PM) uses the
+- A time from `Time()`, most arithmetic or a number has the elapsed style.
+  For the exception with `Get ( CurrentTime )` on the left, see
+  [calc-functions.md 6.1.4](calc-functions.md#614-currenttime-as-text).
+  Elapsed times use `h:mm:ss` with unpadded, unbounded hours, a leading
+  `-` for negatives (`-0:00:01`) and seconds always shown.
+- A time of day (from CurrentTime, a timestamp or text with AM/PM) uses the
   locale's time-of-day format and omits zero seconds: `GetAsTime(Timestamp(...23:00))`
   = `11:00 PM`, timestamps `1/1/2001 1:00 AM` and `1/1/2001 12:00:01 AM`.
 - Fractional seconds show as many digits as needed, up to six:
@@ -645,6 +649,11 @@ with n and m empty number fields, `n = 0` = 1, `n = ""` = 1, `n < 1` = 1,
 branch, `not n` = 1, `Count(n)` = 0, `Sum(n;2)` = 2, `Average(n;2)` = 2.
 
 ### 6.5 Declared result type [O-run, I]
+
+[O-run] In a [conditional Timestamp auto-entry](auto-entry.md#get--currenttimeutcmilliseconds-),
+a UTC millisecond count beyond the timestamp range left a time alone.
+Reading that field as text kept the time alone. Explicit `GetAsTimestamp`
+added 1/1/0001. These observations concern field storage and readback.
 
 A calculation's result type converts the final value with
 `DBData::ConvertData(DBDataType)` (`0xe9b6d0`). The stored-calculation path
@@ -878,9 +887,46 @@ related records and a relationship with none:
   related-set order). With two or more arguments each related field gives
   its first related record only: `Sum(Rel::x;100)` = first + 100,
   `Sum(Rel::x;x)` = first + the current record's x.
-- `Last(Rel::f)` is the last related record; `GetNthRecord(Rel::f;n)` the
-  nth; n outside 1..count is error 14. `Rel::f[2]` of a non-repeating field
-  is error 14.
+- `Last(Rel::f)` gave the last nonempty related value in record context.
+  With a [portal row active](script-runtime.md#1324-portal-rows-s35-portals),
+  a Text or Number field with one repetition gave that row's value,
+  even when empty. During first entry on a new line Last of quantity
+  or price stayed empty until OnObjectSave, though a direct reference
+  already gave the entry. On a saved line both gave the entry at once.
+  In [OnRecordCommit after a background click](script-runtime.md#1324-portal-rows-s35-portals)
+  the active row was already 0. Last of price and of the stored amount
+  still gave the pending line's 3. Direct references gave the first
+  saved line's 33.
+  Last also followed the active row for a
+  [stored Number calculation](script-runtime.md#a-stored-calculation-on-a-saved-portal-row)
+  on the line. Last of an [item key](script-runtime.md#a-related-item-beyond-the-portal-row)
+  also followed the active line. `GetNthRecord(Rel::f;n)` reads record n.
+  Outside 1..count it gives error 14. `Rel::f[2]` of a non-repeating
+  field is error 14.
+- In the [saved-row trials](script-runtime.md#aggregates-while-editing-a-saved-portal-row)
+  List saw a pending Number edit while Count, Sum, Average, Min and Max
+  read the saved amounts.
+- Before commit, a new related row can supply Count and Sum when the
+  saved set is empty. List also includes a second unsaved row in the
+  [portal trials](script-runtime.md#aggregates-before-the-first-related-commit).
+- With a saved match, [typing price on a new line](script-runtime.md#1324-portal-rows-s35-portals)
+  added the price and default quantity to totals first read in
+  OnObjectSave. A Sum or Count read during entry kept its own reading
+  through field exit. Average used those two readings separately.
+  When Set Field started the line by assigning price, both inputs
+  contributed immediately. Sum of quantity read before typing kept
+  the default through field exit. Totals read before Set Field
+  began the line omitted it through field exit. Commit released
+  the reading. Earlier totals also held when the user typed 3 into
+  the price field with a lookup. With a typed price of 7, Sum and
+  Count of price and calculated amount included the line in three
+  copies and kept the earlier totals in one.
+- With a [payment begun by typing](script-runtime.md#1324-portal-rows-s35-portals),
+  Sum and Count read before entry could include the new payment
+  in OnObjectSave. Some runs kept the earlier totals instead.
+  A first Sum during entry returned 10. After Tab the invoice
+  still stored 10 paid, though the closed file held payments
+  of 10 and 7.
 - With no related records: `Rel::f` is empty (`Rel::n + 1` = 1), `Count` is
   0, `Sum`, `Average`, `Max`, `List`, `Last` are empty (not 0;
   `Sum(Rel::n) + 1` = 1), `GetNthRecord(Rel::f;1)` is error 14.
@@ -1458,8 +1504,10 @@ and `GetField`.
 **Lookup.** With no related record: the fail expression, evaluated only
 then (`EvaluationError ( Lookup ( Assignees::Name ; 1/0 ) )` → 15), else
 `?`, 401; a field of the context's own table → 103 or the fail
-expression; `LookupNext` with nothing related and no index → 401. `Lower`
-= 0, `Higher` = 1. Unexplained: through the sample's cartesian self-join,
+expression; `LookupNext` with nothing related and no index → 401. With a
+[portal row active in a script](script-runtime.md#a-related-item-beyond-the-portal-row),
+both functions gave 103 on the line key and followed the line to its
+item. `Lower` = 0, `Higher` = 1. Unexplained: through the sample's cartesian self-join,
 where every record is related, `Lookup ( ${Related Tasks}::Task )`, with
 a fail expression too, and `LookupNext ( ${Related Tasks}::Task ; Lower )`
 are empty without error.
@@ -1494,11 +1542,13 @@ templates).
   Repetitions above 255 and fields with multi-byte ids follow the same
   rule [I].
 - **Global values [O].** A table's global fields are stored once at
-  `[T, 08, F]` (repetitions as above [I]). Styled text, there and in
-  records, is a chunked value (`0` header, `1..n` pieces) beside a style
-  subtree `ff`; the client reads the pieces and drops the styles. A global
-  from another table in the same file is available without a matching
-  related record or a relationship. The value belongs to the session.
+  `[T, 08, F]`. The [global calculation trials](auto-entry.md#record-writes-with-global-calculation-fields)
+  confirmed the repetition keys above for Date and Text results through
+  repetition 42. Other global repetitions are inferred. Styled text in
+  globals and records is a chunked value (`0` header, `1..n` pieces) beside
+  a style subtree `ff`. The client reads the pieces and drops the styles.
+  A global from another table in the same file is available without a
+  matching related record or a relationship. The value belongs to the session.
   [Claris global-field documentation](https://help.claris.com/en/pro-help/content/global-fields.html).
 - **Summary definitions [O, I].** Field key `09`: byte 0 the kind (1 Total
   and 3 Count, the only kinds in the corpus), at offset 8 the summarized
@@ -1556,7 +1606,21 @@ templates).
   or its nested field/function definitions are conservatively refused
   with 1225, even in untaken branches. Let/While local slots and custom
   function parameters are supported. Synthetic client and loopback server
-  regressions cover these rules; this is not a new native semantics probe.
+  regressions cover these rules. They add no new native measurements.
+- **A repeating date key in a local aggregate.** [O] On macOS, a local
+  FileMaker Pro 26.1.1 script set two global dates and an update flag,
+  then saved a PDF with seven consecutive dates. Two columns held the
+  corresponding entries from six new records. Without those assignments
+  the same layout showed neither dates nor entries. The global Text
+  calculation uses `List` through a relationship matching a repeating
+  global Date calculation to a stored Date. The date calculation uses
+  variables, the layout name, a panel test and `Evaluate ( Quote ( … ) ;
+  trigger )`. [Comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1373).
+  [I] Use the window's values of the date repetitions as the match keys.
+  A panel test uses the panel selected in the window when known.
+  [U] The effect of switching panels on an aggregate, the order of
+  evaluation, whether assignments in a key escape to
+  the caller, cache lifetime, edits in progress and hosted behavior.
 - **Indexed related sets [implementation].** The desktop provider narrows
   each hop of a relationship path with the destination field's value index
   (a whole-value find, query-program.md 6.4) and compares only the
@@ -2671,6 +2735,21 @@ The two B rows had different match keys, each identifying one C row. B and C
 were occurrences of the same base table. Expressions were evaluated
 read-only and cancelled without saving a watch. This distinguishes traversal
 through the displayed B record from the union of all B records related to A.
+
+[O] In four [desktop scripts](https://github.com/OpenMaker-Dev/openmaker/issues/1545)
+on a local copy in FileMaker Pro 26.1.1 on macOS, Go to Field entered
+the portal and Go to Portal Row requested rows 1 to 4 by calculation.
+Each of the two saved lines had a stored Text key matching a different
+item. Count and List of the line keys always gave 2 and both keys in
+order. On rows 1 and 2, Count of the item keys gave 1 and List gave
+just that line's key. On the blank third row Count gave 0 and List was
+empty. Requesting row 4 gave error 101 and left row 3 and its results
+unchanged.
+
+[I] The active line supplies the starting record for item aggregates.
+The parent supplies it for line aggregates. [U] Several items per line,
+other field types and aggregates, pending edits, longer paths, sorted or
+filtered portals, hosted files and mobile clients.
 
 `CalcHost::relationship_origin` lets a graph-aware host pin an intermediate
 portal occurrence to its row. `CalcSchema` pins only when the layout-to-target

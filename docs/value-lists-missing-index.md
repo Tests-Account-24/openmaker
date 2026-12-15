@@ -45,7 +45,10 @@ An incomplete list is never returned. The client reads the index instead.
    - every record under a 219-byte key.
 4. A record's candidates are its non-empty lines (a text field: the value
    index keys each line, 7.1) or its non-empty values (other types), in
-   every declared repetition, repetition first, then line.
+   every declared repetition, repetition first, then line. OpenMaker
+   uses CR, LF, U+2028 and U+2029 as the
+   [value index](re/query-program.md#71-where-indexes-live-high) does.
+   Using these separators for field value lists is inferred.
 5. A key shorter than 219 bytes is one value: its lowest record's first
    candidate whose key, as the index holds it, is that key.
 6. A 219-byte key is every distinct value among the candidates of all its

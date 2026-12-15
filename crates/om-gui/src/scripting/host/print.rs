@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use super::{forget_failure, Act, WorkerHost};
 use crate::{
     page_setup::Settings,
-    printing,
+    printing::{self, Consent},
     report::ReportError,
     scripting::{Answer, Prompt},
 };
@@ -68,13 +68,18 @@ impl WorkerHost<'_> {
         // being browsed though the step keeps Current record (#843; that it
         // also prints them is inferred from the dialog).
         let current_record = call.step.has_flag(flag::RESTORE) && call.step.value == 2;
-        let (mut options, paper) = if call.step.has_flag(flag::RESTORE) {
+        let (mut options, mut paper, consent) = if call.step.has_flag(flag::RESTORE) {
             let bytes = stored(call.step, 0x88).map_err(|e| self.report_error(e))?;
-            let options = printing::Options::restored(&bytes, current_record)
+            let (options, mut consent) = printing::Options::restored(&bytes, current_record)
                 .map_err(|e| self.report_error(e))?;
             let paper = if call.step.data_leaf(0x87).is_some() {
                 let bytes = stored(call.step, 0x87).map_err(|e| self.report_error(e))?;
-                printing::common_chunk(&bytes).map_err(|e| self.report_error(e))?;
+                let (_, paper_consent) = printing::PrintRecord::Paper
+                    .read(&bytes)
+                    .map_err(|e| self.report_error(e))?;
+                if consent == Consent::None {
+                    consent = paper_consent;
+                }
                 Some(
                     Settings::restored(&bytes)
                         .map_err(|e| self.report_error(ReportError::unsupported(e)))?
@@ -83,7 +88,7 @@ impl WorkerHost<'_> {
             } else {
                 None
             };
-            (options, paper)
+            (options, paper, consent)
         } else {
             (
                 printing::Options {
@@ -91,8 +96,14 @@ impl WorkerHost<'_> {
                     ..Default::default()
                 },
                 None,
+                Consent::None,
             )
         };
+        if consent != Consent::None && call.step.has_flag(flag::NO_INTERACT) {
+            return Err(self.report_error(ReportError::unsupported(
+                "Saved macOS printer settings require the Print dialog",
+            )));
+        }
         let owner = self.print_owner();
         let printers = self
             .s
@@ -100,12 +111,31 @@ impl WorkerHost<'_> {
             .printers()
             .map_err(|e| self.report_error(e))?;
         if !call.step.has_flag(flag::NO_INTERACT) {
-            let Some(Answer::Print(Some(accepted))) = self.ask(Prompt::Print(
-                printing::Dialog::new(options, printers.clone()),
-            )) else {
+            let initial = match paper {
+                Some(restored) => restored,
+                None => self.initial_setup()?.paper,
+            };
+            let mut dialog = printing::Dialog::new(options, printers.clone(), consent, initial);
+            // Both measured named jobs followed the last Print Setup's
+            // sheet size. Its orientation is our editable starting choice
+            // since the jobs differed there (script-steps.md 11.6).
+            if consent == Consent::ReplacePrinter {
+                if let Some(setup) = self.page_setup() {
+                    dialog.use_setup(&setup.paper);
+                }
+            }
+            let Some(Answer::Print(Some(accepted))) = self.ask(Prompt::Print(dialog)) else {
                 return Err(ErrorCode::CANCELED.into());
             };
-            options = accepted;
+            if accepted.consent != consent {
+                return Err(ErrorCode::CANCELED.into());
+            }
+            accepted
+                .paper
+                .validate()
+                .map_err(|e| self.report_error(ReportError::unsupported(e)))?;
+            paper = Some(accepted.paper);
+            options = accepted.options;
         }
         options.validate().map_err(|e| self.report_error(e))?;
         if options
