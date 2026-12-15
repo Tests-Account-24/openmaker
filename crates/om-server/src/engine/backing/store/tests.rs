@@ -1223,12 +1223,112 @@ fn in_order(node: &OwnedNode) -> OwnedNode {
     node
 }
 
+/// A path beneath `node`, written at `at`, through its children: most
+/// often through those the store holds otherwise than the file engine (a
+/// key the list repeats, a list out of key order, a value the store holds
+/// in pieces), ending at one of them or at a key beneath it.
+fn beneath(rng: &mut Rng, at: &[Vec<u8>], node: &OwnedNode) -> Vec<Vec<u8>> {
+    let mut path = at.to_vec();
+    let mut node = node;
+    while !node.children.is_empty() {
+        let children = &node.children;
+        let odd: Vec<&OwnedNode> = children
+            .iter()
+            .filter(|child| {
+                children
+                    .iter()
+                    .filter(|other| other.segment == child.segment)
+                    .count()
+                    > 1
+                    || super::unordered(child)
+                    || child
+                        .value
+                        .as_ref()
+                        .is_some_and(|value| value.len() > om_store::page::MAX_VALUE)
+            })
+            .collect();
+        let child = match odd.is_empty() || rng.percent(30) {
+            true => &children[rng.below(children.len() as u64) as usize],
+            false => odd[rng.below(odd.len() as u64) as usize],
+        };
+        path.push(child.segment.clone());
+        if rng.percent(50) {
+            return path;
+        }
+        node = child;
+    }
+    path.push(hostile_segment(rng));
+    path
+}
+
 fn hostile_steps(rng: &mut Rng, count: u64, depth: u64) -> Vec<Hostile> {
+    steps_after(rng, count, depth, None)
+}
+
+/// [`hostile_steps`] after `given`, a list given out of order before them
+/// (its path, and the list as given): a savepoint's steps write beneath
+/// the list given before it, which a take-back puts back by the file
+/// engine's search.
+fn steps_after(
+    rng: &mut Rng,
+    count: u64,
+    depth: u64,
+    mut given: Option<(Vec<Vec<u8>>, OwnedNode)>,
+) -> Vec<Hostile> {
     let mut out = Vec::new();
     let mut last: Option<Vec<Vec<u8>>> = None;
     let mut last_node: Option<OwnedNode> = None;
     for _ in 0..count {
         let at = hostile_path(rng);
+        // After a list given out of order, writes beneath it, which the
+        // file engine makes in the list as given and the store in the list
+        // it holds in key order; among them a value the store holds in
+        // pieces, then a write beneath that value; now and then a value in
+        // pieces above the list, in its place. `given` is the list as the
+        // file engine holds it, as far as these writes change it.
+        if let Some((written, node)) = given.as_mut().filter(|_| rng.percent(40)) {
+            if written.len() > 1 && rng.percent(5) {
+                let long = BOUNDARIES[3 + rng.below(2) as usize];
+                let above = written[..written.len() - 1].to_vec();
+                out.push(Hostile::Upkeep(
+                    above,
+                    OwnedNode::leaf(Vec::new(), vec![b'q'; long]),
+                ));
+                given = None;
+                continue;
+            }
+            let beneath = beneath(rng, written, node);
+            let step = match rng.below(20) {
+                0..=5 => Hostile::Remove(beneath),
+                6..=11 => Hostile::Upkeep(beneath, hostile_node(rng, 1)),
+                12..=14 => {
+                    let long = BOUNDARIES[3 + rng.below(2) as usize];
+                    Hostile::Upkeep(beneath, OwnedNode::leaf(Vec::new(), vec![b'p'; long]))
+                }
+                15..=16 => Hostile::Replace(beneath, hostile_node(rng, 1)),
+                _ => Hostile::Put(beneath, hostile_node(rng, 1)),
+            };
+            let rest = |at: &[Vec<u8>]| at[written.len()..].to_vec();
+            match &step {
+                Hostile::Remove(at) => {
+                    let rest = rest(at);
+                    node.remove(&rest.iter().map(Vec::as_slice).collect::<Vec<_>>());
+                }
+                Hostile::Upkeep(at, put) | Hostile::Replace(at, put) => {
+                    let rest = rest(at);
+                    node.put(
+                        &rest.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+                        put.clone(),
+                    );
+                }
+                _ => {}
+            }
+            if !super::unordered(node) {
+                given = None;
+            }
+            out.push(step);
+            continue;
+        }
         let step = match rng.below(20) {
             // A value over 1,000 or over 65,535 bytes at the deepest level,
             // which the writer cannot write in pieces.
@@ -1250,7 +1350,8 @@ fn hostile_steps(rng: &mut Rng, count: u64, depth: u64) -> Vec<Hostile> {
             }),
             18 if depth < 2 => {
                 let count = 1 + rng.below(5);
-                Hostile::Savepoint(hostile_steps(rng, count, depth + 1), rng.percent(50))
+                let steps = steps_after(rng, count, depth + 1, given.clone());
+                Hostile::Savepoint(steps, rng.percent(50))
             }
             // The path just written, again: its node in key order (what the
             // store holds of a list given out of order), or removed (a node
@@ -1269,6 +1370,9 @@ fn hostile_steps(rng: &mut Rng, count: u64, depth: u64) -> Vec<Hostile> {
         {
             last = Some(at.clone());
             last_node = Some(node.clone());
+            if super::unordered(node) {
+                given = Some((at.clone(), node.clone()));
+            }
         }
         out.push(step);
     }
@@ -1442,13 +1546,16 @@ fn compare_steps(
 /// empty or long, paths deep, lists holding values, children out of key
 /// order or repeated, values over 1,000 and over 65,535 bytes, writes in
 /// the upkeep the file engine does not check, refused writes, savepoints
-/// kept and taken back). Where both store, the two trees write the same
-/// bytes: a value over 65,535 bytes held in the writer's pieces among
-/// them. The stated difference, a path whose entry in an export's index
-/// could pass 1,019 bytes, is met and is the only one.
+/// kept and taken back, and after a list given out of order writes beneath
+/// it, inside savepoints too, most often at what the store holds
+/// otherwise: a key it repeats, a list out of order, a value in pieces;
+/// now and then a value in pieces above it). Where both store, the two
+/// trees write the same bytes: a value over 65,535 bytes held in the writer's
+/// pieces among them. The stated difference, a path whose entry in an
+/// export's index could pass 1,019 bytes, is met and is the only one.
 #[test]
 fn the_store_backing_refuses_what_the_file_engines_save_fails_on() {
-    let seeds = std::env::var("OM_MODEL_SEEDS").map_or(2_000, |n| n.parse().unwrap());
+    let seeds = std::env::var("OM_MODEL_SEEDS").map_or(15_000, |n| n.parse().unwrap());
     let mut stated = std::collections::BTreeMap::new();
     for seed in 0..seeds {
         match compare_refusal(seed) {
