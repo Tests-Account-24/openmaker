@@ -443,7 +443,7 @@ fn go_to_field(name: &str, select: bool) -> ScriptStep {
 fn insert_text(name: &str, text: &str) -> ScriptStep {
     let mut s = step(61);
     s.set_field_spec(0, Some(field(name)));
-    s.set_text(1, Some(text));
+    s.set_text(0, Some(text));
     s
 }
 

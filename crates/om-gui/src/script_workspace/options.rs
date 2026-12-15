@@ -2357,42 +2357,26 @@ fn rows(step: &ScriptStep, names: &Option<Arc<CalcSchema>>) -> Vec<Row> {
                 }
             }
             ParamKind::Text => {
-                let slots: Vec<u16> = p
-                    .storage
-                    .iter()
-                    .filter_map(|l| match *l {
-                        Location::Slot {
-                            slot,
-                            kind: SlotKind::Text,
-                        } if slot < VARIABLE_NAME_SLOT => Some(slot),
-                        _ => None,
-                    })
-                    .collect();
-                // Insert Text's literal is in slot 1 or 0 (as its step text
-                // reads it); other steps have one text slot.
-                let slot = match (id, slots.as_slice()) {
-                    (_, [slot]) => Some(*slot),
-                    (61, _) => slots
-                        .iter()
-                        .rev()
-                        .copied()
-                        .find(|s| step.text(*s).is_some())
-                        .or_else(|| slots.first().copied()),
+                // Get Folder Path also stores a repetition calculation here.
+                let mut slots = p.storage.iter().filter_map(|location| match *location {
+                    Location::Slot {
+                        slot,
+                        kind: SlotKind::Text,
+                    } if slot < VARIABLE_NAME_SLOT => Some(slot),
                     _ => None,
-                };
-                match slot {
-                    Some(slot) => {
-                        let text = step.text(slot).unwrap_or_default();
-                        rows.push(row(
-                            label,
-                            Edit::Text {
-                                slot,
-                                was: text.clone(),
-                                text,
-                            },
-                        ));
-                    }
-                    None => rows.extend(kept),
+                });
+                if let (Some(slot), None) = (slots.next(), slots.next()) {
+                    let text = step.text(slot).unwrap_or_default();
+                    rows.push(row(
+                        label,
+                        Edit::Text {
+                            slot,
+                            was: text.clone(),
+                            text,
+                        },
+                    ));
+                } else {
+                    rows.extend(kept);
                 }
             }
             ParamKind::Number => match p.storage.as_slice() {

@@ -802,7 +802,7 @@ repetition calculation slot 2 (empty means 1), the value calculation slot 1.
 - steps that insert into a variable without replacing (Insert Text etc. with
   a variable target) append text to an existing value unless that value
   has data type 6 (inf: container), which is replaced (replace=false path)
-  (obs; which steps use it is for `script-steps.md`).
+  (obs, including Insert Text and Insert Calculated Result in 13.6).
 
 Calculation errors in the value are not reported by Set Variable as a step
 error (the evaluation error is dropped) (obs; the value becomes whatever the
@@ -1675,6 +1675,27 @@ End Loop; nested loops behave independently.
 - Set Variable with the names `$`, `$$` or `$1x` fails with 5 (logged); the
   name `$a b` is accepted.
 
+**Insert steps with a variable target.** [O] In constructed local scripts
+on FileMaker Pro 26.1.1 for macOS, Insert Current Date, Insert Current
+Time, Insert Current User Name, Insert Text and Insert Calculated Result
+(13, 14, 60, 61, 77) took a positive repetition from the variable spec.
+With repetition 0 they read calculation slot 10. Starting with `$v` = 11,
+`$v[2]` = 22 and `$i` = 2, with Select on, `$i` at 10 changed only the
+second value. This held with 2 at 10 and 1 at 32 as well. No calculation,
+or `$i` at 32 alone, gave error 5 and left both values intact. The name
+was always text at 32.
+
+[O] For steps 61 and 77, inserting 8 without Select with `$i` or 2.7 at
+10 left 11 and 228. With a fixed repetition of 2, a calculation of 1
+at 10 had no effect. With spec repetition 0, a calculation only at 2,
+an empty string at 10 or `1 / 0` at 10 gave error 5. Zero, -1 and the
+text "word" gave 102. Neither error changed the values.
+With Select, step 77 wrote to repetitions
+32767, 32768, 65537 and 10²⁰ separately. A repetition expression that
+set `$i` to 1 and returned 2 wrote the value expression `$i` as 1 at
+repetition 2. When the value expression then set `$i` to 2, the target
+`$v[$i]` still wrote to repetition 1.
+
 ### 13.7 Steps on the server (U7; s04, s09)
 
 | Result | Steps |
@@ -2330,6 +2351,19 @@ creating Attachments; its option word is 257.
   refusal again kept the caret at 4. When the exit was allowed and
   the destination requested Select/perform, the step returned 0 and
   selected both digits in row 1. [U] Partial selections and hosted files.
+
+  [O] In two further local copies on macOS, FileMaker Pro 26.1.1 ran
+  [constructed Insert Text steps](https://github.com/OpenMaker-Dev/openmaker/issues/1712)
+  after the same refusal. The Number held 123 with the caret at 4.
+  With 9 in text slot 1 alone, Insert Text without a target or Select
+  left 123 and the caret at 4. With 8 in slot 0 and 9 in slot 1 it
+  left 1238 and the caret at 5. The next two steps used Select, first
+  targeting that field and then a variable initialized to 123. Both
+  targets ended empty in the first copy and held 8 in the second.
+  All inserts returned 0. Revert left the stored records unchanged.
+  [U] Whether Pro writes text in slot 1 itself and how its options
+  dialog displays a step carrying both slots.
+
   [O] In two more local copies, Go to Field entered a
   [field of the layout's own table](https://github.com/OpenMaker-Dev/openmaker/issues/1687)
   outside a portal, with Select/perform in one copy and without it in
@@ -3742,9 +3776,11 @@ returned the four. It ran in FileMaker Pro and by Perform Script on Server
   The calc-side code path was not traced.
 - U10. Settled (run, 13.26): the JSON (formatted, tables in key order)
   and the moment: queued below the running script, run when it ends.
-- U11. Which steps use the append-to-variable path (5.3) is open.
-  Repetition handling observed (run, 13.6): 0 and -1 valid, fractions
-  truncated, `$v` = `$v[1]`; invalid names `$`, `$$`, `$1x` give 5.
+- U11. Steps 61 and 77 append without Select (13.6). Other steps'
+  append behavior remains open. Set Variable accepts 0 and -1 where the
+  two inserts give 102. Other variable targets, hosted execution of
+  these inserts and the editor's treatment of an old slot 32 calculation
+  remain unmeasured.
 - U12. WebDirect and Data API runtimes were only scanned for their dispatch
   tables; their pause, error and abort overrides were not analyzed.
 - U13. Not reachable with the script oracle: fmsased's own step handlers
