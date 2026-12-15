@@ -32,6 +32,23 @@ use om_data::{
     RecordCapabilities, RecordPage, RenderLayout, SchemaChange, Script, ScriptCatalog,
 };
 
+/// The current parent can differ from the last script's window.
+/// Only the identities of changed parent fields matter for the join.
+#[derive(Debug, PartialEq)]
+pub(crate) struct LineParent {
+    pub layout: u32,
+    pub record: i64,
+    pub session: bool,
+    pub changed_names: std::collections::BTreeSet<String>,
+    pub changed_ids: std::collections::BTreeSet<u64>,
+}
+
+#[derive(Debug)]
+pub(crate) struct LinePreview {
+    pub parent: LineParent,
+    pub draft: crate::scripting::RelatedDraft,
+}
+
 /// A provider call the UI wants made.
 #[derive(Debug)]
 pub(crate) enum Request {
@@ -160,6 +177,9 @@ pub(crate) enum Request {
     },
     /// The file's calculation schema.
     CalcSchema,
+    /// Refresh the portal line calculations after a field exit
+    /// that ran no save script.
+    PreviewLine(Box<LinePreview>),
     /// Data calculations found missing, stopped when `cancel` is (#987).
     CalcData {
         needs: Vec<CalcNeed>,
@@ -427,6 +447,8 @@ pub(crate) struct Listed {
 /// The outcome of one [`Request`].
 #[derive(Debug)]
 pub(crate) enum Reply {
+    /// Only the display values are taken back, never the edits themselves.
+    LinePreview(Option<Box<LinePreview>>),
     RecordEditPrepared(
         u64,
         om_data::RecordEditRequest,
@@ -676,7 +698,7 @@ impl Reply {
             | Reply::SavedPosition { .. } => None,
             Reply::SaveSettled { result, .. } => result.as_ref().err(),
             // A listing's failure is not the open file's.
-            Reply::Files(_) | Reply::Script(_) | Reply::Closed => None,
+            Reply::Files(_) | Reply::Script(_) | Reply::LinePreview(_) | Reply::Closed => None,
         }
     }
 }
@@ -1500,6 +1522,9 @@ fn answer(
                 generation: built.generation,
             }
         }
+        // A running script publishes its own previews. Only an idle
+        // or paused session takes a field exit from the window.
+        Request::PreviewLine(_) => Reply::LinePreview(None),
         // The script session handles these itself.
         Request::Script(_) | Request::Answer { .. } => Reply::Closed,
         Request::SettleSave(settle) => {
@@ -1584,6 +1609,27 @@ fn answer(
             }
             Reply::Closed
         }
+    }
+}
+
+/// [`Request::CalcData`] for window `window` while a script runs on this
+/// thread, served between its steps (`WorkerHost::pump`): what would scan
+/// a whole table is not read but listed as deferred, for the window to ask
+/// again once the script yields (`DataProvider::calc_data_without_scans`,
+/// #1245). The rest of the request is answered as [`handle_in`] answers it.
+pub(crate) fn calc_data_between_steps(
+    provider: &mut dyn DataProvider,
+    window: u32,
+    needs: Vec<CalcNeed>,
+    cancel: &om_data::host::CalcCancel,
+) -> Reply {
+    let result = contain(provider, |p| {
+        p.use_window(window);
+        p.calc_data_without_scans(&needs, cancel)
+    });
+    Reply::CalcData {
+        needs,
+        result: Box::new(result),
     }
 }
 

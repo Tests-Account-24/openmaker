@@ -44,6 +44,30 @@ pub use script::{Script, ScriptCatalog, ScriptKind, StepSource};
 pub use step::{flag, Calculation, ScriptStep, Slot, StepData, VARIABLE_NAME_SLOT};
 pub use value::{bytes_node, encoded_text_node, node_bytes, node_text, text_node};
 
+/// Availability of the user's Browse record commands (script-runtime.md 6.2).
+/// The command id is the corresponding script step id. Scripts themselves
+/// can still run these steps, including in a script started during a pause.
+#[derive(Clone, Copy, Debug)]
+pub struct BrowseCommands {
+    pub paused: bool,
+    pub create: bool,
+    pub delete: bool,
+}
+
+impl BrowseCommands {
+    /// Check the pause and write capabilities. The menu still checks
+    /// privileges, layout access and whether a record is selected.
+    pub fn allows(self, step: u16) -> bool {
+        match step {
+            7 | 8 => self.create && !self.paused,
+            9 | 10 => self.delete && !self.paused,
+            // Unsort, Show All, Omit, Omit Multiple, Show Omitted, Sort.
+            21 | 23 | 25..=27 | 39 => !self.paused,
+            _ => true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScriptError(pub String);
 impl fmt::Display for ScriptError {

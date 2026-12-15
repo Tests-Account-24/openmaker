@@ -61,9 +61,10 @@ const NAME: u64 = 0x10;
 /// A catalog member's UUID; under a layout's object attributes, the
 /// object's.
 const UUID: u64 = 0xd8;
-/// An object's place in the layout's tab order (`KTabOrder`, 1 first; 0
-/// or absent: not in it).
+/// An object's place in the layout's tab order (`KTabOrder`, 1 first,
+/// 0 outside the order). Some fields have only an index entry.
 const TAB_ORDER: u64 = 0x07;
+const TAB_INDEX: u64 = 0x15;
 /// The layout's separate table-view layout `4/5/<id>/0d` (file-metadata.md
 /// 7.1), with an object list of its own.
 const TABLE_VIEW: u64 = 0x0d;
@@ -203,6 +204,7 @@ impl Layout {
                 Some((id, triggers)).filter(|(_, t)| !t.is_empty())
             })
             .collect();
+        let mut indexed = indexed_fields(node);
         if let Some(attrs) = node.get(5) {
             for object in &mut layout.objects.objects {
                 // Keyed by the object's id as a serial key (`80 09` is object
@@ -217,10 +219,13 @@ impl Layout {
                         .get(UUID)
                         .and_then(|n| n.assembled())
                         .and_then(|b| <[u8; 16]>::try_from(b.as_ref()).ok());
-                    object.tab_order = attr
-                        .get(TAB_ORDER)
-                        .and_then(|n| n.uint_value())
-                        .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX));
+                    if let Some(order) = attr.get(TAB_ORDER) {
+                        // Even an explicit zero takes precedence over the index.
+                        indexed.remove(&object.id);
+                        object.tab_order = order
+                            .uint_value()
+                            .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX));
+                    }
                     object.triggers = attr.get(TRIGGERS).map(triggers::decode).unwrap_or_default();
                     if let Some(data) = attr.get(17) {
                         for step in object
@@ -314,6 +319,28 @@ impl Layout {
                 }
             }
         }
+        if !indexed.is_empty() {
+            let mut occupied: std::collections::HashSet<_> = layout
+                .objects
+                .objects
+                .iter()
+                .filter_map(|o| u16::try_from(o.tab_order).ok())
+                .collect();
+            for object in &mut layout.objects.objects {
+                let Some(position) = indexed.remove(&object.id) else {
+                    continue;
+                };
+                if object.kind() == ObjectKind::Field
+                    && !object
+                        .field_obj
+                        .as_ref()
+                        .is_some_and(FieldObject::shows_multiple_repetitions)
+                    && occupied.insert(position)
+                {
+                    object.tab_order = u32::from(position);
+                }
+            }
+        }
         Ok(Some(layout))
     }
 
@@ -392,7 +419,8 @@ impl Layout {
     /// The properties a conditional format sets on `object` for
     /// `component` in `state`: only those of the condition's own style,
     /// which override the object's cascaded values while its formula is
-    /// true (layout-model.md 6.7). Overlay the result on
+    /// true. The flags select text color, fill and size (layout-model.md
+    /// 6.7). Overlay the result on
     /// [`Layout::object_style`] with [`ResolvedStyle::overlay`].
     pub fn conditional_style(
         &self,
@@ -409,14 +437,28 @@ impl Layout {
             local_styles: style.local_styles.clone(),
             ..ObjectStyle::default()
         };
-        style::resolve_style(
+        let mut resolved = style::resolve_style(
             Some(&local),
             object_type_fallback(object),
             None,
             &ThemeStyles::default(),
             component,
             state,
-        )
+        );
+        // A true formula can keep values for options that were turned
+        // off. Leave earlier overrides in place for those properties
+        // (layout-model.md 6.7). Other properties remain unmeasured.
+        let enabled = |bit: u32| condition.flags & 1 != 0 && condition.flags & bit != 0;
+        if !enabled(0x02) {
+            resolved.color = None;
+        }
+        if !enabled(0x04) {
+            resolved.background = None;
+        }
+        if !enabled(0x10) {
+            resolved.font_size = None;
+        }
+        resolved
     }
 
     /// `part`'s style. A part edge whose border style is unset has no border
@@ -582,6 +624,38 @@ pub fn decode_all(catalog: &om_hbam::Catalog) -> Result<Vec<Layout>> {
 pub fn theme_reference(tree: &om_hbam::KeyTree<'_>, id: u64) -> Option<u64> {
     let reference = tree.at(&[4, 5, id, 11])?.assembled()?;
     catalog_reference(&reference)
+}
+
+/// Layout-model.md 10.5: a field can have a position only in the tab
+/// index. Read the nine-byte entries for repetition one. The object key
+/// is a length-prefixed serial key padded to three bytes.
+fn indexed_fields(member: &om_hbam::Node<'_>) -> std::collections::BTreeMap<u64, u16> {
+    let mut positions = std::collections::BTreeMap::new();
+    let Some(index) = member.get(TAB_INDEX) else {
+        return positions;
+    };
+    for entry in &index.children {
+        let Ok(key) = <[u8; 2]>::try_from(entry.segment.0) else {
+            continue;
+        };
+        let position = u16::from_be_bytes(key);
+        if position == 0 || !entry.children.is_empty() {
+            continue;
+        }
+        let serial = match entry.value {
+            Some([0, 2, 1, id, 0, 0, 0, 0, 1]) => std::slice::from_ref(id),
+            Some([0, 3, 2, id @ .., 0, 0, 0, 1]) if id.len() == 2 => id,
+            _ => continue,
+        };
+        if let Some(id) = om_hbam::serial::decode(serial).filter(|&id| id != 0) {
+            // Two positions for the same field are ambiguous.
+            positions
+                .entry(id)
+                .and_modify(|p| *p = 0)
+                .or_insert(position);
+        }
+    }
+    positions
 }
 
 /// A catalog reference: an unsigned integer, preceded by its byte count
@@ -976,19 +1050,34 @@ mod tests {
         }
         // A text object with id 137 (key varint 89 01): its attributes are
         // under the serial key 80 09, not under 137's big-endian bytes.
-        let store = [0x12, 5, 8, 2, 16, 0x89, 0x01];
+        // Field 6486 has only a tab index entry (10.5). Field 51 has
+        // an explicit zero, which we keep even with an index entry.
+        let store = [
+            0x12, 5, 8, 2, 16, 0x89, 0x01, 0x12, 5, 8, 1, 16, 0xd6, 0x32, 0x12, 4, 8, 1, 16, 51,
+        ];
+        let order = node(
+            &[0x15],
+            None,
+            vec![
+                node(&[0, 78], Some(&[0, 3, 2, 0x98, 0xd6, 0, 0, 0, 1]), vec![]),
+                node(&[0, 79], Some(&[0, 2, 1, 51, 0, 0, 0, 0, 1]), vec![]),
+            ],
+        );
         let name: Vec<u8> = b"Header".iter().map(|b| b ^ 0x5a).collect();
         let attrs = node(
             &[5],
             None,
-            vec![node(
-                &[0x80, 0x09],
-                None,
-                vec![
-                    node(&[0x0d], Some(&[0, 11]), vec![]),
-                    node(&[0x10], Some(&name), vec![]),
-                ],
-            )],
+            vec![
+                node(&[51], None, vec![node(&[7], Some(&[0, 0]), vec![])]),
+                node(
+                    &[0x80, 0x09],
+                    None,
+                    vec![
+                        node(&[0x0d], Some(&[0, 11]), vec![]),
+                        node(&[0x10], Some(&name), vec![]),
+                    ],
+                ),
+            ],
         );
         let tree = KeyTree {
             root: node(
@@ -1003,7 +1092,7 @@ mod tests {
                         vec![node(
                             &[1],
                             None,
-                            vec![node(&[7], Some(&store), vec![]), attrs],
+                            vec![node(&[7], Some(&store), vec![]), attrs, order],
                         )],
                     )],
                 )],
@@ -1016,6 +1105,8 @@ mod tests {
         );
         assert_eq!(layout.objects.get(137).unwrap().font_height, Some(11));
         assert_eq!(layout.objects.get(137).unwrap().data_format, None);
+        assert_eq!(layout.objects.get(6486).unwrap().tab_order, 78);
+        assert_eq!(layout.objects.get(51).unwrap().tab_order, 0);
     }
     #[test]
     fn nested_coordinates_and_cycles() {

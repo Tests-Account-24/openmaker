@@ -156,6 +156,10 @@ impl DataProvider for ReadOnly<'_> {
         self.0.scripts()
     }
 
+    fn standard_menu_default(&mut self) -> Result<bool, DataError> {
+        self.0.standard_menu_default()
+    }
+
     /// Finds and sorts change this connection's found sets, not the file.
     fn change_found_set(
         &mut self,
@@ -317,7 +321,7 @@ fn measure_file(
     {
         let mut reads = ReadOnly(&mut a);
         extra.host = reads.host_application_version();
-        measure_opened(card, &mut reads, local, desktop);
+        measure_opened(card, &mut reads, local, desktop, false);
         extra.layouts = card.layouts.len();
         extra.finds = find_and_sort(&mut reads, read_only, &mut extra.left);
         extra.pages = page_counts(&mut reads);
@@ -575,7 +579,7 @@ fn value_at(
 
 /// A report's content without values: every field empty, no conditional
 /// format holding, no related rows in a portal.
-struct Empty;
+struct Empty(Option<Arc<om_data::host::CalcSchema>>);
 
 impl report::ReportContent for Empty {
     fn text(
@@ -584,6 +588,26 @@ impl report::ReportContent for Empty {
         _: report::ContentContext,
     ) -> Result<String, report::ReportError> {
         Ok(String::new())
+    }
+
+    fn checkbox_values(
+        &self,
+        object: &om_layout::LayoutObject,
+    ) -> Result<Vec<&str>, report::ReportError> {
+        let schema = self
+            .0
+            .as_deref()
+            .ok_or_else(|| report::ReportError::unsupported("No report schema is available"))?;
+        report::checkbox::values(schema, object)
+    }
+
+    // Measure all potentially visible content with empty values.
+    fn hidden(
+        &mut self,
+        _: &om_layout::LayoutObject,
+        _: report::ContentContext,
+    ) -> Result<bool, report::ReportError> {
+        Ok(false)
     }
 
     fn conditions(
@@ -662,13 +686,21 @@ fn page_counts(p: &mut dyn DataProvider) -> Vec<Pages> {
             }
         };
         let records = usize::try_from(pages.records).unwrap_or(usize::MAX);
+        // The provider may load a table's fields with its layout.
+        let mut empty = Empty(
+            if layout.objects.objects.iter().any(report::checkbox::is_set) {
+                p.calc_schema().ok().flatten()
+            } else {
+                None
+            },
+        );
         pages.resizes = report::resizes_parts(layout);
-        pages.preview = report::plan_report_with(layout, records, paper.clone(), &[], &mut Empty)
+        pages.preview = report::plan_report_with(layout, records, paper.clone(), &[], &mut empty)
             .map(|plan| plan.pages.len())
             .map_err(|e| e.message);
         if pages.preview.as_ref().is_ok_and(|n| *n <= PDF_PAGES) {
             pages.pdf = Some(
-                report::render_pdf_with(layout, records, paper, &[], &mut Empty)
+                report::render_pdf_with(layout, records, paper, &[], &mut empty)
                     .map_err(|e| e.message)
                     .and_then(|pdf| {
                         pdf_pages(&pdf.bytes).ok_or_else(|| "no page count in the PDF".to_string())

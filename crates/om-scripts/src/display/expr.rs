@@ -123,12 +123,14 @@ fn write(expr: &Expr, ctx: &Context<'_>, out: &mut String) {
                 }
                 operand(only, p, ctx, out);
             }
-            (Some(p), [left, right]) => {
+            (Some(p), [left, rest @ ..]) if rest.len() == 1 || *op == Opcode::CONCAT => {
                 operand(left, p, ctx, out);
-                out.push(' ');
-                out.push_str(op.name().unwrap_or(FUNCTION_MISSING));
-                out.push(' ');
-                operand(right, p + 1, ctx, out);
+                for right in rest {
+                    out.push(' ');
+                    out.push_str(op.name().unwrap_or(FUNCTION_MISSING));
+                    out.push(' ');
+                    operand(right, p + 1, ctx, out);
+                }
             }
             _ if *op == Opcode::GET_VAR_REP => {
                 if let [repetition, variable] = args.as_slice() {

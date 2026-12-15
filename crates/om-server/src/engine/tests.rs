@@ -19,6 +19,13 @@ use crate::modcount::{serial_leaf, MOD_COUNT};
 use crate::scripts::fixture;
 use crate::store::{ReadOnlyCause, SaveFault};
 
+#[path = "commit_oracle.rs"]
+mod commit_oracle;
+#[path = "field_work_faults.rs"]
+mod field_work_faults;
+#[path = "field_work_oracle.rs"]
+mod field_work_oracle;
+
 /// A fixed clock, a counter for a random source and a virtual stopwatch,
 /// the same for every engine made with it.
 struct Seeded(AtomicU64);
@@ -4238,6 +4245,585 @@ fn a_value_without_a_key_marks_its_index_disagreeing() {
     }
 }
 
+/// The review of
+/// [#1241](https://github.com/OpenMaker-Dev/openmaker/pull/1241), round 1:
+/// a sweep that fills an entry an upload left empty counts it once. Name's
+/// value and word indexes stored, the entries that hold record 1 alone made
+/// empty lists (as an op13 upload of each with its last record taken out
+/// leaves them), then record 1's Name changed in case only: the same keys,
+/// another text, so the commit sweeps the indexes, which disagree, and
+/// fills the empty entries again. The counts leaves are what the indexes
+/// hold, as before the counts were kept: (6, 6) and (12, 7); and the check
+/// of the commit's writes, on, counts each kept count again
+/// (`checking::counts_hold`).
+#[test]
+fn a_sweep_that_fills_an_empty_entry_counts_it_once() {
+    let t = uint_segment(fixture::TABLE);
+    let name = uint_segment(fixture::NAME);
+    let mut tree = fixture::tree(&[], true);
+    fixture::add_tasks(&mut tree, 1..=6);
+    let (_stored, file) = host("engine-empty-entry-swept", &tree);
+    let engine = engine();
+    let indexes = [0, 1].map(|kind| (t.clone(), name.clone(), kind)).to_vec();
+    engine.submit(&file, Operation::StoreIndexes(StoreIndexes { indexes }));
+    let mut emptied = node_at(&file, &[]).unwrap();
+    for kind in [0u8, 1] {
+        let path: [&[u8]; 4] = [&t, &[1], &name, &[kind]];
+        for entry in emptied.at(&path).cloned().unwrap().children {
+            if RidList::from_owned(&entry).unwrap().iter().eq([1]) {
+                let at: [&[u8]; 5] = [&t, &[1], &name, &[kind], &entry.segment];
+                emptied.put(&at, OwnedNode::list(Vec::new(), Vec::new()));
+            }
+        }
+    }
+    drop(file);
+    let (_disk, file) = host("engine-empty-entry-swept-emptied", &emptied);
+    engine.check_writes();
+    let id = serial::encode(1);
+    let mut record = node_at(&file, &[t.clone(), vec![5], id.clone()]).unwrap();
+    record.set_child(text_node(&name, "TASK 1"));
+    record.set_child(serial_leaf(MOD_COUNT, 2));
+    let commit = Operation::CommitRecords(CommitRecords {
+        user: LockUser {
+            connection: 1,
+            txn: 7,
+        },
+        account: fixture::ACCOUNT.into(),
+        access: file
+            .account(fixture::ACCOUNT)
+            .unwrap()
+            .access
+            .clone()
+            .unwrap(),
+        list: OwnedNode::list(
+            Vec::new(),
+            vec![OwnedNode::list(
+                t.clone(),
+                vec![OwnedNode::list(
+                    vec![5],
+                    vec![OwnedNode::list(id.clone(), Vec::new())],
+                )],
+            )],
+        ),
+        staged: Staged::from([(vec![t.clone(), vec![5], id], record)]),
+        lost: Default::default(),
+        withheld: Withheld::default(),
+    });
+    let reply = engine.submit(&file, commit).reply;
+    assert!(
+        matches!(
+            &reply,
+            Reply::CommitRecords(CommitReply { result: Ok(()), .. })
+        ),
+        "{reply:?}"
+    );
+    let counts = |kind: u8| postings(&file, &[t.clone(), vec![1], name.clone(), vec![kind]]).1;
+    assert_eq!((counts(0), counts(1)), ((6, 6), (12, 7)));
+}
+
+/// The second review of
+/// [#1241](https://github.com/OpenMaker-Dev/openmaker/pull/1241) (P0): no
+/// write of a commit's own upkeep is refused by a shape the commit's writes
+/// left a moment before. Name's value index holds a length header `[00]` of
+/// zero beside the one entry, its only record's, and the record is moved to
+/// another key: taken out of its entry, it leaves the index node reading as
+/// a value of length zero (`OwnedNode::assembled`), and the entry it joins
+/// is put beneath that node all the same, as the commit edited the index
+/// node in place before it went through the transaction. The header stays
+/// as it was.
+#[test]
+fn a_move_out_of_the_last_entry_beside_a_length_header_is_written() {
+    let t = uint_segment(fixture::TABLE);
+    let name = uint_segment(fixture::NAME);
+    let mut tree = fixture::tree(&[], true);
+    fixture::add_tasks(&mut tree, 1..=1);
+    tree.remove(&[&t, &[5], &serial::encode(2)]);
+    let ids: RidList = [1u64].into_iter().collect();
+    tree.put(&[&t, &[0x0d]], ids.to_node(Vec::new()));
+    let (_stored, file) = host("engine-move-beside-header", &tree);
+    let indexes = vec![(t.clone(), name.clone(), 0)];
+    engine().submit(&file, Operation::StoreIndexes(StoreIndexes { indexes }));
+    let mut shaped = node_at(&file, &[]).unwrap();
+    let header: [&[u8]; 5] = [&t, &[1], &name, &[0], &[0]];
+    shaped.put(&header, OwnedNode::leaf(Vec::new(), vec![0; 4]));
+    drop(file);
+    let (disk, _file) = host("engine-move-beside-header-shaped", &shaped);
+    let read = om_hbam::HbamFile::open(&disk.0).unwrap();
+    let mut store = crate::store::Store::load(&read, fixture::FILE).unwrap();
+    let index: [&[u8]; 4] = [&t, &[1], &name, &[0]];
+    let entries = |store: &crate::store::Store| store.node(&index).unwrap().children.clone();
+    let before = entries(&store);
+    assert_eq!(before.len(), 2, "the header and record 1's entry");
+    let id = serial::encode(1);
+    let mut record = store.node(&[&t, &[5], &id]).unwrap().clone();
+    record.set_child(text_node(&name, "Moved"));
+    record.set_child(serial_leaf(MOD_COUNT, 2));
+    super::transaction::written(&mut store, |tx| {
+        let mut writes = super::records::RecordWrites::default();
+        writes.write(tx, &t, 1, Some(record)).unwrap();
+        writes.finish(tx).unwrap();
+    });
+    let after = entries(&store);
+    assert_eq!(after.len(), 2, "{after:02x?}");
+    assert_eq!(after[0], before[0], "the header stays");
+    assert_ne!(after[1].segment, before[1].segment);
+    assert!(RidList::from_owned(&after[1]).unwrap().iter().eq([1]));
+}
+
+/// docs/server-storage.md 5 (a commit's reads, OpenMaker's own rule): a
+/// read of the file that fails refuses the commit. Before the commit's
+/// first write, as its journal tells it, it is refused as one that cannot
+/// be stored: nothing written, every upload of op70's left staged (the one
+/// its record write had taken out put back), a server script's step
+/// answering 802. After it, the commit is taken back whole and answered as
+/// not stored: op70's system exception, with the uploads it had not taken
+/// still staged, and the script step's 800. A record its own questions
+/// refused counts as a write: a read that fails after it leaves the commit
+/// taken back with the refusal's reason, as without the read. Each read of
+/// an op70 (an edit that moves a record between keys, which writes first, a
+/// deletion, a new record), of an op70 whose first record is refused, and
+/// of a server script's commit (a new record with container data and the
+/// deletion of the record holding the photo, whose reference it releases)
+/// fails in turn, on a file with stored indexes; for each, the test switch
+/// says whether the transaction was past its first write when the read
+/// failed (`transaction::READ_FAULT_WROTE`), and so which answer is right,
+/// and every node and flag stays as it was. The file engine's reads never
+/// fail; a test switch fails them (`transaction::READ_FAULT`). The check of
+/// the commits' writes is on, as in every test of the server.
+#[test]
+fn a_read_that_fails_refuses_the_commit_and_changes_nothing() {
+    use super::transaction::{READ_FAULT, READ_FAULT_WROTE};
+    use crate::writes::RecordWrite;
+    let t = uint_segment(fixture::TABLE);
+    let mut tree = fixture::tree(&[], true);
+    fixture::add_tasks(&mut tree, 1..=6);
+    fixture::add_photo(&mut tree);
+    let mut last = serial::encode(20);
+    last.insert(0, last.len() as u8);
+    tree.put(&[&t, &[0]], OwnedNode::leaf(Vec::new(), last));
+    let (disk, file) = host("engine-read-fails-commit", &tree);
+    let engine = engine();
+    engine.check_writes();
+    let indexes = [(fixture::NAME, 0), (fixture::NAME, 1), (fixture::COUNT, 0)]
+        .map(|(field, kind)| (t.clone(), uint_segment(field), kind))
+        .to_vec();
+    engine.submit(&file, Operation::StoreIndexes(StoreIndexes { indexes }));
+    let access = file
+        .account(fixture::ACCOUNT)
+        .unwrap()
+        .access
+        .clone()
+        .unwrap();
+    let record = |id: u64, name: &str| {
+        OwnedNode::list(
+            serial::encode(id),
+            vec![
+                text_node(&uint_segment(fixture::NAME), name),
+                text_node(&uint_segment(fixture::COUNT), "4"),
+                serial_leaf(MOD_COUNT, 2),
+            ],
+        )
+    };
+    let staged = Staged::from([
+        (
+            vec![t.clone(), vec![5], serial::encode(2)],
+            record(2, "renamed"),
+        ),
+        (
+            vec![t.clone(), vec![5], serial::encode(7)],
+            record(7, "new"),
+        ),
+    ]);
+    // The third round of the review of
+    // https://github.com/OpenMaker-Dev/openmaker/pull/1241: record 2's
+    // upload holds a cell with an empty key, which its own questions
+    // refuse (nothing of it is written), then new record 7. Run first,
+    // while record 7 is free: taken back, it leaves the file as it was.
+    let mut unwritable = record(2, "renamed");
+    unwritable
+        .children
+        .insert(0, OwnedNode::leaf(Vec::new(), b"no key".to_vec()));
+    let staged_refused = Staged::from([
+        (vec![t.clone(), vec![5], serial::encode(2)], unwritable),
+        (
+            vec![t.clone(), vec![5], serial::encode(7)],
+            record(7, "new"),
+        ),
+    ]);
+    let commit = |staged: &Staged, deletes: bool| {
+        let mut entries = vec![OwnedNode::list(serial::encode(2), Vec::new())];
+        if deletes {
+            entries.push(OwnedNode::leaf(serial::encode(3), vec![COMMIT_DELETED]));
+        }
+        entries.push(OwnedNode::leaf(serial::encode(7), vec![COMMIT_NEW]));
+        Operation::CommitRecords(CommitRecords {
+            user: LockUser {
+                connection: 1,
+                txn: 7,
+            },
+            account: fixture::ACCOUNT.into(),
+            access: access.clone(),
+            list: OwnedNode::list(
+                Vec::new(),
+                vec![OwnedNode::list(
+                    t.clone(),
+                    vec![OwnedNode::list(vec![5], entries)],
+                )],
+            ),
+            staged: staged.clone(),
+            lost: Default::default(),
+            withheld: Withheld::default(),
+        })
+    };
+    let client = || commit(&staged, true);
+    let refused_client = || commit(&staged_refused, false);
+    let script = || {
+        Operation::CommitScriptRecords(CommitScriptRecords {
+            user: LockUser {
+                connection: 0x4000_0001,
+                txn: 1,
+            },
+            records: vec![
+                RecordWrite {
+                    table: fixture::TABLE,
+                    id: 8,
+                    record: Some(record(8, "with a photo")),
+                    new: true,
+                    uploads: vec![(fixture::PHOTO, file_data(b"a new photo"))],
+                },
+                RecordWrite {
+                    table: fixture::TABLE,
+                    id: 1,
+                    record: None,
+                    new: false,
+                    uploads: Vec::new(),
+                },
+            ],
+            bulk_delete: false,
+        })
+    };
+    let no_upload = Staged::new();
+    for (kind, operation, given) in [
+        (
+            "op70, record 2 refused",
+            &refused_client as &dyn Fn() -> Operation,
+            &staged_refused,
+        ),
+        ("op70", &client, &staged),
+        ("script", &script, &no_upload),
+    ] {
+        let refused = kind == "op70, record 2 refused";
+        let before = untouched(&file, &disk);
+        let mut answers = BTreeMap::new();
+        for fails in 1.. {
+            READ_FAULT.with(|fault| fault.set((0, fails)));
+            READ_FAULT_WROTE.with(|wrote| wrote.set(None));
+            let outcome = engine.submit(&file, operation());
+            let (reads, _) = READ_FAULT.with(|fault| fault.replace((0, 0)));
+            let wrote = READ_FAULT_WROTE.with(std::cell::Cell::take);
+            if reads < fails {
+                // Every read of the commit made, none failed: it was stored,
+                // or, with record 2 refused, taken back as `main` takes it
+                // back, both uploads taken.
+                if refused {
+                    assert!(
+                        matches!(
+                            &outcome.reply,
+                            Reply::CommitRecords(CommitReply {
+                                result: Err(CommitError::NotSaved(why)),
+                                unused,
+                            }) if why.contains("a write of the commit was refused")
+                                && unused.is_empty()
+                        ),
+                        "{kind}: {:?}",
+                        outcome.reply
+                    );
+                } else {
+                    assert!(
+                        matches!(
+                            &outcome.reply,
+                            Reply::CommitRecords(CommitReply { result: Ok(()), .. })
+                                | Reply::CommitScriptRecords(Ok(()))
+                        ),
+                        "{kind}: {:?}",
+                        outcome.reply
+                    );
+                }
+                assert!(fails > 3, "{kind}: the commit read the file");
+                break;
+            }
+            assert_eq!(
+                untouched(&file, &disk),
+                before,
+                "{kind}: read {fails} failed"
+            );
+            assert!(outcome.notices.changes.is_empty(), "{kind}: read {fails}");
+            let wrote = wrote.expect("the read that failed says whether a write came before it");
+            let answer = match &outcome.reply {
+                Reply::CommitRecords(CommitReply {
+                    result: Err(CommitError::Refused(why)),
+                    unused,
+                }) => {
+                    assert!(!wrote, "{kind}: read {fails} came after a write: {why}");
+                    assert!(why.contains("a read of the file failed"), "{why}");
+                    assert_eq!(unused, given, "every upload stays staged");
+                    "refused before a write, every upload staged"
+                }
+                Reply::CommitRecords(CommitReply {
+                    result: Err(CommitError::NotSaved(why)),
+                    unused,
+                }) => {
+                    assert!(wrote, "{kind}: read {fails} came before any write: {why}");
+                    // With record 2 refused first, the refusal's reason is
+                    // what the save fails with, as without the read.
+                    match refused {
+                        true => assert!(
+                            why.contains("a write of the commit was refused")
+                                && why.contains("out of range"),
+                            "{why}"
+                        ),
+                        false => assert!(why.contains("a read of the file failed"), "{why}"),
+                    }
+                    // Record 2's edit writes (or is refused) first, so its
+                    // upload was taken; record 7's stays staged until its
+                    // entry takes it.
+                    let seven = vec![t.clone(), vec![5], serial::encode(7)];
+                    match unused.len() {
+                        0 => "not stored past the first write, nothing staged",
+                        1 => {
+                            assert_eq!(unused.get(&seven), given.get(&seven));
+                            "not stored past the first write, record 7 staged"
+                        }
+                        _ => panic!("{kind}: read {fails}: {unused:?} staged"),
+                    }
+                }
+                Reply::CommitScriptRecords(Err((802, why))) => {
+                    assert!(!wrote, "{kind}: read {fails} came after a write: {why}");
+                    assert!(why.contains("a read of the file failed"), "{why}");
+                    "802 before a write"
+                }
+                Reply::CommitScriptRecords(Err((800, why))) => {
+                    assert!(wrote, "{kind}: read {fails} came before any write: {why}");
+                    assert!(why.contains("a read of the file failed"), "{why}");
+                    "800 after a write"
+                }
+                other => panic!("{kind}: read {fails}: {other:?}"),
+            };
+            *answers.entry(answer).or_insert(0) += 1;
+        }
+        println!("{kind}: {answers:?}");
+        // Every kind of answer happened: some reads came before the first
+        // write, others after, before and after op70's last upload was
+        // taken.
+        let expected: &[&str] = match kind {
+            "script" => &["800 after a write", "802 before a write"],
+            _ => &[
+                "not stored past the first write, nothing staged",
+                "not stored past the first write, record 7 staged",
+                "refused before a write, every upload staged",
+            ],
+        };
+        assert!(answers.keys().eq(expected), "{kind}: {answers:?}");
+    }
+}
+
+/// docs/server-storage.md 5 (field work's reads, OpenMaker's own rule): a
+/// read of the file that fails ends op73's field work and the deferred work
+/// a file is opened with, and takes back whatever they changed, before
+/// their first write or after it: op73 is refused with why, its work list
+/// left pending, and the deferred work is kept and the file held read-only,
+/// as work that cannot be done is. Each read of an op73 that recomputes a
+/// changed formula and a new stored container calculation (whose results
+/// store a reference from a savepoint while the library is lent), drops a
+/// deleted field's values and rebuilds an index, and of the same work
+/// pending when the file is opened, fails in turn; every node and flag,
+/// every mark, kept count and basis stays as it was, and reads fail both
+/// before the work's first write and after it (the test switch says which,
+/// `transaction::READ_FAULT_WROTE`). The check of the operations' writes is
+/// on. The seeded test over the field-work oracle's shapes is
+/// `field_work_faults`.
+#[test]
+fn a_read_that_fails_ends_field_work_and_changes_nothing() {
+    use super::transaction::{READ_FAULT, READ_FAULT_WROTE};
+    const COPY_PHOTO: u64 = 42;
+    let t = uint_segment(fixture::TABLE);
+    let mut tree = fixture::tree(&[], true);
+    fixture::add_tasks(&mut tree, 1..=6);
+    fixture::add_photo(&mut tree);
+    for id in 1..=6u64 {
+        let code = uint_segment(fixture::CODE);
+        tree.put(
+            &[&t, &[5], &serial::encode(id), &code],
+            text_node(&[], "abc"),
+        );
+    }
+    // The change op73 does the work of: Doubled's formula changed, a new
+    // stored container calculation, Code deleted.
+    let mut changed = tree.clone();
+    set_formula(
+        changed.at_mut(&[&t, &[3]]).unwrap(),
+        fixture::DOUBLED,
+        "Count * 3",
+    );
+    fixture::add_field(
+        &mut changed,
+        fixture::TABLE,
+        COPY_PHOTO,
+        "CopyPhoto",
+        2,
+        6,
+        0,
+        0,
+        0,
+    );
+    let mut names = fixture::photo_names();
+    names.add_field(fixture::TABLE, COPY_PHOTO, "CopyPhoto");
+    fixture::add_formula(
+        &mut changed,
+        &names,
+        (fixture::TABLE, fixture::OCCURRENCE),
+        COPY_PHOTO,
+        5,
+        "Photo",
+    );
+    changed.remove(&[&t, &[3], &[5], &uint_segment(fixture::CODE)]);
+    for (field, bits) in [(fixture::DOUBLED, 0xd0u32), (fixture::CODE, 0x1e1)] {
+        changed.put(
+            &[&t, &[3], &[1], &[0xfd], &uint_segment(field)],
+            OwnedNode::leaf(Vec::new(), bits.to_be_bytes().to_vec()),
+        );
+    }
+    let catalog = changed.at(&[&t, &[3]]).unwrap().clone();
+    let indexes = [(fixture::NAME, 0), (fixture::DOUBLED, 0)]
+        .map(|(field, kind)| (t.clone(), uint_segment(field), kind))
+        .to_vec();
+    let state = |file: &Hosted, disk: &fixture::TempFile| {
+        let store = file.read_store();
+        let kept = (
+            store.derived().marks().clone(),
+            store.derived().counts().clone(),
+        );
+        drop(store);
+        (untouched(file, disk), kept)
+    };
+    let engine = engine();
+    engine.check_writes();
+    let update = || {
+        Operation::UpdateTable(UpdateTable {
+            table: t.clone(),
+            account: fixture::ACCOUNT.into(),
+        })
+    };
+    let fail = |fails: u64| {
+        READ_FAULT.with(|fault| fault.set((0, fails)));
+        READ_FAULT_WROTE.with(|wrote| wrote.set(None));
+    };
+    let reads = || {
+        let (reads, _) = READ_FAULT.with(|fault| fault.replace((0, 0)));
+        (reads, READ_FAULT_WROTE.with(std::cell::Cell::take))
+    };
+
+    // op73, the change uploaded.
+    let (disk, file) = host("engine-read-fails-field-work", &tree);
+    engine.submit(&file, Operation::StoreIndexes(StoreIndexes { indexes }));
+    let upload = Operation::UploadToCatalog(UploadToCatalog {
+        path: vec![t.clone(), vec![3]],
+        node: catalog.clone(),
+    });
+    assert_eq!(
+        engine.submit(&file, upload).reply,
+        Reply::UploadToCatalog(Ok(true))
+    );
+    let before = state(&file, &disk);
+    let mut answers = BTreeMap::new();
+    for fails in 1.. {
+        fail(fails);
+        let outcome = engine.submit(&file, update());
+        let (reads, wrote) = reads();
+        if reads < fails {
+            assert_eq!(outcome.reply, Reply::UpdateTable(Ok(true)));
+            assert!(fails > 20, "op73 read the file");
+            break;
+        }
+        assert_eq!(state(&file, &disk), before, "op73: read {fails} failed");
+        let wrote = wrote.expect("the read that failed says whether a write came before it");
+        match &outcome.reply {
+            Reply::UpdateTable(Err(why)) => assert!(
+                why.contains("a read of the file failed") && why.contains("nothing was changed"),
+                "{why}"
+            ),
+            other => panic!("op73: read {fails}: {other:?}"),
+        }
+        assert_eq!(outcome.holds_read_only, None, "op73: read {fails}");
+        *answers
+            .entry(if wrote {
+                "after a write"
+            } else {
+                "before a write"
+            })
+            .or_insert(0) += 1;
+    }
+    println!("op73: {answers:?}");
+    assert!(
+        answers
+            .keys()
+            .eq(["after a write", "before a write"].iter()),
+        "{answers:?}"
+    );
+
+    // The same work pending when the file is opened, but Code's deletion,
+    // whose removal of values a file opened without a basis cannot do (it
+    // keeps such work, as `main` does): a local file, which finishes it at
+    // its first login, hosted again from disk each time.
+    let mut pending = changed.clone();
+    pending.remove(&[&t, &[3], &[1], &[0xfd], &uint_segment(fixture::CODE)]);
+    drop(catalog);
+    let disk = fixture::TempFile::from_tree("engine-read-fails-deferred", &pending);
+    let mut answers = BTreeMap::new();
+    for fails in 1.. {
+        let file = local(&disk);
+        let mut expected = state(&file, &disk);
+        fail(fails);
+        let outcome = engine.submit(&file, Operation::FinishDeferredWork);
+        let (reads, wrote) = reads();
+        if reads < fails {
+            assert_eq!(outcome.reply, Reply::FinishDeferredWork(Ok(true)));
+            assert!(fails > 20, "the deferred work read the file");
+            break;
+        }
+        expected.0.read_only = Some(crate::store::ReadOnlyCause::DeferredWork);
+        assert_eq!(
+            state(&file, &disk),
+            expected,
+            "deferred work: read {fails} failed"
+        );
+        assert_eq!(
+            outcome.holds_read_only,
+            Some(crate::store::ReadOnlyCause::DeferredWork)
+        );
+        let wrote = wrote.expect("the read that failed says whether a write came before it");
+        assert_eq!(
+            outcome.reply,
+            Reply::FinishDeferredWork(Ok(false)),
+            "deferred work: read {fails} (wrote {wrote})"
+        );
+        *answers
+            .entry(if wrote {
+                "after a write"
+            } else {
+                "before a write"
+            })
+            .or_insert(0) += 1;
+    }
+    println!("deferred work: {answers:?}");
+    assert!(
+        answers
+            .keys()
+            .eq(["after a write", "before a write"].iter()),
+        "{answers:?}"
+    );
+}
+
 /// An export of the version `file` holds now is a copy of its file on disk
 /// (`disk`), byte for byte, and holds exactly the tree in memory.
 fn exported_from_disk_as_memory(engine: &FileEngine, file: &Hosted, disk: &fixture::TempFile) {
@@ -4672,7 +5258,7 @@ fn shaped_tree(shaping: Shaping) -> (OwnedNode, Vec<(&'static str, Shape)>) {
 }
 
 /// The kinds of step [`seeded_step`] gives, in order.
-const SEEDED_STEPS: usize = 30;
+const SEEDED_STEPS: usize = 31;
 
 /// Step `kind` of [`each_change_is_taken_back_whole`] on `file` as it is
 /// now, with the passwords it is given: every kind of operation the
@@ -4773,7 +5359,14 @@ fn seeded_step(kind: usize, file: &Hosted, reserved: Option<&[u8]>) -> Option<(S
                 ),
                 OwnedNode::leaf(serial::encode(2), vec![COMMIT_DELETED]),
             ];
-            let mut staged = Staged::from([(record(1), named(&serial::encode(1), "Task one", 2))]);
+            // The record uploaded whole, its photo's cell kept, as a client
+            // uploads it: step 30's deletion releases that photo.
+            let mut one = named(&serial::encode(1), "Task one", 2);
+            let photo = uint_segment(fixture::PHOTO);
+            if let Some(cell) = node_at(file, &record(1)).and_then(|r| r.child(&photo).cloned()) {
+                one.set_child(cell);
+            }
+            let mut staged = Staged::from([(record(1), one)]);
             if let Some(id) = reserved {
                 entries.push(OwnedNode::leaf(id.to_vec(), vec![COMMIT_NEW]));
                 let path = vec![t.clone(), vec![0x05], id.to_vec()];
@@ -4962,8 +5555,26 @@ fn seeded_step(kind: usize, file: &Hosted, reserved: Option<&[u8]>) -> Option<(S
         }),
         26 => Operation::AdvanceSerial(AdvanceSerial { request: serial() }),
         27 => Operation::SaveFile,
+        // A server script's deletion of record 1, whose photo it releases
+        // in the library, under every shape the library's sites take (the
+        // review of https://github.com/OpenMaker-Dev/openmaker/pull/1241,
+        // round 1).
+        29 => {
+            node_at(file, &record(1))?;
+            Operation::CommitScriptRecords(CommitScriptRecords {
+                user: script,
+                records: vec![RecordWrite {
+                    table: fixture::TABLE,
+                    id: 1,
+                    record: None,
+                    new: false,
+                    uploads: Vec::new(),
+                }],
+                bulk_delete: false,
+            })
+        }
         // Last: deferred work whose save fails serves the file read-only.
-        29 => Operation::FinishDeferredWork,
+        30 => Operation::FinishDeferredWork,
         _ => return None,
     };
     Some((Step::Operation(operation), Given::Nothing))
@@ -5584,9 +6195,11 @@ fn deferred_work_that_cannot_be_done_is_held_read_only_by_the_engine() {
         let refused = taken_back(&mut store, |tx| update_table(op, tx, &environment));
         assert_eq!(
             refused,
-            Err(crate::store::NotUpdated::Kept(crate::store::WorkKept(
-                "the deferred work list is not a list"
-            )))
+            Err(super::schema::NotDone::NotUpdated(
+                crate::store::NotUpdated::Kept(crate::store::WorkKept(
+                    "the deferred work list is not a list"
+                ))
+            ))
         );
         assert_eq!(
             store.read_only_cause(),
@@ -5627,4 +6240,80 @@ fn deferred_work_that_cannot_be_done_is_held_read_only_by_the_engine() {
         file.read_store().read_only_cause(),
         Some(ReadOnlyCause::DeferredWork)
     );
+}
+
+/// A client's container upload (op88) into a library whose last issued id
+/// is behind its members (the header says none was issued, and the photo's
+/// member 1 is there; the id comes from the file): the new member would
+/// take id 1, and its data and a count of 1 would stand where the photo is,
+/// which record 1's cell still names (the review of #1513). The library's
+/// rules refuse it (`library::store_counter_refusal`), the client is
+/// answered that the file cannot hold the data there, and the photo's
+/// member, its count and the cell are as before: in the tree, after a save,
+/// and when the file is hosted again.
+#[test]
+fn an_upload_never_takes_the_key_of_a_member_the_library_holds() {
+    let mut tree = fixture::tree(&[], true);
+    fixture::add_photo(&mut tree);
+    let tasks = uint_segment(fixture::TABLE);
+    tree.put(&[&tasks, &[0x1f], &[1], &[0]], serial_leaf(0, 0));
+    let (disk, file) = host("engine-upload-stale-last-id", &tree);
+    let engine = engine();
+    let photo = vec![
+        tasks.clone(),
+        vec![0x1f],
+        vec![5],
+        serial::encode(fixture::PHOTO_MEMBER),
+    ];
+    let cell = vec![
+        tasks.clone(),
+        vec![5],
+        serial::encode(1),
+        uint_segment(fixture::PHOTO),
+    ];
+    let library = vec![tasks.clone(), vec![0x1f]];
+    let held = |file: &Hosted| {
+        (
+            node_at(file, &photo).expect("the photo's member"),
+            node_at(file, &cell).expect("record 1's Photo"),
+            node_at(file, &library).expect("Tasks' library"),
+        )
+    };
+    let before = held(&file);
+    let upload = Operation::StoreContainerData(StoreContainerData {
+        table: vec![tasks.clone()],
+        data: Ok(file_data(b"other bytes, another MD5")),
+        bytes: 24,
+    });
+    let outcome = engine.submit(&file, upload.clone());
+    let Reply::StoreContainerData(stored) = outcome.reply else {
+        panic!("not op88's reply: {:?}", outcome.reply);
+    };
+    assert_ne!(stored.status, 0, "{stored:?}");
+    assert!(stored.member.is_empty(), "{stored:?}");
+    assert_eq!(held(&file), before);
+    assert_eq!(
+        engine.submit(&file, Operation::SaveFile).reply,
+        Reply::SaveFile(Ok(()))
+    );
+    assert_eq!(held(&file), before);
+    drop(file);
+    let again = load(&disk);
+    assert_eq!(held(&again), before);
+    // With the id as a store leaves it, the same upload is member 2.
+    let mut right = tree.clone();
+    right.put(
+        &[&tasks, &[0x1f], &[1], &[0]],
+        serial_leaf(0, fixture::PHOTO_MEMBER),
+    );
+    let (_disk, file) = host("engine-upload-last-id", &right);
+    let Reply::StoreContainerData(stored) = engine.submit(&file, upload).reply else {
+        panic!("not op88's reply");
+    };
+    assert_eq!(stored.status, 0, "{stored:?}");
+    assert_eq!(
+        stored.member,
+        vec![serial::encode(fixture::PHOTO_MEMBER + 1)]
+    );
+    assert_eq!(node_at(&file, &photo), Some(before.0));
 }

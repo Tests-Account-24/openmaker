@@ -167,7 +167,7 @@ const FIND_ENTRY: (u32, u32) = (0x10, 0x200_0000);
 pub struct FieldObject {
     pub flags: u32,
     pub field_spec: Option<FieldSpec>,
-    /// `numOfReps`: repetitions shown.
+    /// `numOfReps`: repetitions shown, negative for horizontal cells.
     pub num_of_reps: i32,
     pub input_mode: u32,
     /// `displayType`: control style (layout-model.md 5.4).
@@ -180,6 +180,12 @@ pub struct FieldObject {
 }
 
 impl FieldObject {
+    /// The sign gives the direction, so a count of -2 also shows two
+    /// cells (layout-model.md 5.4). Zero defaults to one cell.
+    pub fn shows_multiple_repetitions(&self) -> bool {
+        self.num_of_reps.unsigned_abs() > 1
+    }
+
     /// The object's field entry behavior in Find mode (`find`) or Browse
     /// mode.
     pub fn field_entry(&self, find: bool) -> FieldEntry {
@@ -228,8 +234,8 @@ impl FieldObject {
     /// typing replaces it, rather than putting the insertion point after
     /// it. FileMaker Pro 26.0.3 selects a drop-down calendar's date (#964,
     /// Meetings' Date) and not an edit box's text (#848, Contacts' Website).
-    /// That the control, not the date or its auto-entry, decides is
-    /// inferred (client-ui.md, "Tab in Browse").
+    /// Go to Field also selects stored calendar dates. Whether the field
+    /// type or control decides is unknown (client-ui.md, "Tab in Browse").
     pub fn tab_selects_content(&self) -> bool {
         self.display_type == 6
     }
@@ -622,6 +628,31 @@ pub struct AutosizingAnchors {
     pub bottom: bool,
 }
 
+impl AutosizingAnchors {
+    const LEFT: u64 = 1 << 28;
+    const TOP: u64 = 1 << 29;
+    const RIGHT: u64 = 1 << 30;
+    const BOTTOM: u64 = 1 << 31;
+
+    /// Decode stored autosizing edges, ignoring other object flags.
+    pub fn from_flags(flags: u64) -> Self {
+        Self {
+            left: flags & Self::LEFT != 0,
+            top: flags & Self::TOP != 0,
+            right: flags & Self::RIGHT != 0,
+            bottom: flags & Self::BOTTOM != 0,
+        }
+    }
+
+    /// This edge set's four bits in `LayoutObject.flags`.
+    pub fn flags(self) -> u64 {
+        (u64::from(self.left) * Self::LEFT)
+            | (u64::from(self.top) * Self::TOP)
+            | (u64::from(self.right) * Self::RIGHT)
+            | (u64::from(self.bottom) * Self::BOTTOM)
+    }
+}
+
 /// `FMLayoutPB.LayoutObject`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayoutObject {
@@ -645,7 +676,8 @@ pub struct LayoutObject {
     /// `GetLayoutObjectAttribute ( ... ; "UUID" )` shows.
     pub uuid: Option<[u8; 16]>,
     /// Its place in the layout's tab order (`4/5/<layout>/5/<object>/07`, a
-    /// big-endian number, 1 first; 0 when it is not in the tab order). New
+    /// big-endian number, or the layout's `15` index for a field without
+    /// that attribute, 1 first; 0 when it is not in the tab order). New
     /// Record and Find mode put the focus in the first field of it
     /// (calc-functions.md 6.1, s33).
     pub tab_order: u32,
@@ -781,12 +813,7 @@ impl LayoutObject {
 
     /// The stored autosizing flags (layout-model.md §5.7).
     pub fn autosizing_anchors(&self) -> AutosizingAnchors {
-        AutosizingAnchors {
-            left: self.flags & (1 << 28) != 0,
-            top: self.flags & (1 << 29) != 0,
-            right: self.flags & (1 << 30) != 0,
-            bottom: self.flags & (1 << 31) != 0,
-        }
+        AutosizingAnchors::from_flags(self.flags)
     }
 
     /// Whether the layout object has FileMaker's design-time lock flag.

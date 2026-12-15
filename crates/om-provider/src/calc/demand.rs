@@ -77,18 +77,18 @@ impl NativeProvider {
                 CalcNeed::Occurrence { occurrence } => vec![occurrence],
                 // A related set walks every occurrence of its path: an
                 // intermediate one of another file is read as well.
-                CalcNeed::Related { from, to, .. } | CalcNeed::RelatedIds { from, to, .. } => {
-                    std::iter::once(from)
-                        .chain(
-                            schema
-                                .path(from, to)
-                                .unwrap_or_default()
-                                .iter()
-                                .map(|h| h.to),
-                        )
-                        .chain(std::iter::once(to))
-                        .collect()
-                }
+                CalcNeed::Related { from, to, .. }
+                | CalcNeed::RelatedIds { from, to, .. }
+                | CalcNeed::RelatedFirst { from, to, .. } => std::iter::once(from)
+                    .chain(
+                        schema
+                            .path(from, to)
+                            .unwrap_or_default()
+                            .iter()
+                            .map(|h| h.to),
+                    )
+                    .chain(std::iter::once(to))
+                    .collect(),
                 CalcNeed::FoundSet { occurrence, .. } => vec![occurrence],
                 // Data requests carry base-table ids, including tables of
                 // already-open files whose fields have not been read. Ask

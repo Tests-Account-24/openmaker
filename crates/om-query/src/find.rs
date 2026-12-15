@@ -589,6 +589,279 @@ pub fn whole_value_finder(table: u64, field: u64, key: &[u8]) -> Option<Vec<u8>>
         .then(|| finder(kind::INDEX_MATCH, VALUE_SCOPE, 0, table, field, &key, &[]))
 }
 
+/// A whole-value `IndexMatch` finder on `field`'s value index (6.2, 6.3),
+/// matching `key` literally (including special keys such as `fe ff` and
+/// `ff`). `None` if `key` exceeds the one-byte finder operand limit.
+pub fn value_match_finder(table: u64, field: u64, key: &[u8]) -> Option<Vec<u8>> {
+    (key.len() <= 253).then(|| finder(kind::INDEX_MATCH, VALUE_SCOPE, 0, table, field, key, &[]))
+}
+
+/// An `IndexRange` finder on `field`'s value index (6.2, 6.3). An empty
+/// bound is open; `include_begin` and `include_end` set option bits 0 and 1.
+/// `None` if either bound exceeds the one-byte finder operand limit.
+pub fn value_range_finder(
+    table: u64,
+    field: u64,
+    begin: &[u8],
+    include_begin: bool,
+    end: &[u8],
+    include_end: bool,
+) -> Option<Vec<u8>> {
+    if begin.len() > 253 || end.len() > 253 {
+        return None;
+    }
+    let options =
+        if include_begin { INCLUDE_BEGIN } else { 0 } | if include_end { INCLUDE_END } else { 0 };
+    Some(finder(
+        kind::INDEX_RANGE,
+        VALUE_SCOPE,
+        options,
+        table,
+        field,
+        begin,
+        end,
+    ))
+}
+
+/// One indexed predicate of a relationship hop for [`checked_related_program`].
+///
+/// `definite` holds finders whose union is a subset of the predicate's
+/// matches once records also matching `borderline` (including invalid and
+/// truncated index keys) are subtracted. `borderline` holds finders whose
+/// union covers every remaining candidate that requires client verification.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct RelatedClause {
+    pub definite: Vec<Vec<u8>>,
+    pub borderline: Vec<Vec<u8>>,
+}
+
+/// A checked op86 query program for a relationship hop's indexed predicates.
+///
+/// Instructions `1..=checks.len()` check each index in `checks` with
+/// `GetKey` into `[3, 3 + i]` ([`indexes_existed`]). Subsequent instructions
+/// compute:
+/// - `[3, 1]` (`definite`): the intersection of every clause's definite set
+///   (`definite \ borderline`), empty when `!all_exact` or when any clause
+///   has no definite finders.
+/// - `[3, 2]` (`borderline`): the intersection of every clause's candidate
+///   set (`definite ∪ borderline`), minus `[3, 1]`.
+///
+/// `access_key` is called with each non-GetKey instruction's 1-based number.
+/// Returns `None` when `clauses` is empty, any clause has no finders at all,
+/// the program exceeds [`crate::program::limits::MAX_INSTRUCTIONS`], or it
+/// does not encode.
+pub fn checked_related_program<'a>(
+    file_id: u32,
+    table: u64,
+    checks: &[FieldIndex],
+    clauses: &'a [RelatedClause],
+    all_exact: bool,
+    access_key: Option<&dyn Fn(u32) -> [u8; 16]>,
+) -> Option<Vec<u8>> {
+    if clauses.is_empty()
+        || clauses
+            .iter()
+            .any(|c| c.definite.is_empty() && c.borderline.is_empty())
+    {
+        return None;
+    }
+    // Bound instruction count before allocating upload/instruction trees: each
+    // finder runs one SimpleFind (plus an OR when unioned), so checks + finders
+    // is a strict lower bound on total instructions.
+    let total_finders: usize = clauses.iter().try_fold(0usize, |acc, c| {
+        acc.checked_add(c.definite.len())?
+            .checked_add(c.borderline.len())
+    })?;
+    if checks
+        .len()
+        .checked_add(total_finders)
+        .is_none_or(|n| n > crate::program::limits::MAX_INSTRUCTIONS)
+    {
+        return None;
+    }
+    let leaf = |k: u8, v: Vec<u8>| OwnedNode::leaf(vec![k], v);
+    let spot_path = |root: u8, id: u64| -> Vec<u8> {
+        let key = om_hbam::serial::encode(id);
+        [vec![1, root, key.len() as u8], key].concat()
+    };
+
+    // Deduplicate finder payloads into upload spots `[2, 1..=U]`.
+    let mut upload_map: HashMap<&'a [u8], u64> = HashMap::new();
+    let mut upload: Vec<OwnedNode> = Vec::new();
+    let mut upload_finder = |bytes: &'a [u8]| -> u64 {
+        if let Some(&id) = upload_map.get(bytes) {
+            return id;
+        }
+        let id = upload.len() as u64 + 1;
+        upload_map.insert(bytes, id);
+        upload.push(OwnedNode::list(
+            om_hbam::serial::encode(id),
+            vec![leaf(1, bytes.to_vec())],
+        ));
+        id
+    };
+    let mut clause_spots: Vec<(Vec<u64>, Vec<u64>)> = Vec::with_capacity(clauses.len());
+    for clause in clauses {
+        let def = clause
+            .definite
+            .iter()
+            .map(|f| upload_finder(f))
+            .collect::<Vec<_>>();
+        let bord = clause
+            .borderline
+            .iter()
+            .map(|f| upload_finder(f))
+            .collect::<Vec<_>>();
+        clause_spots.push((def, bord));
+    }
+
+    // Scratch RID-list spots under `[2, ...]` after uploaded finder lists.
+    let base = upload.len() as u64 + 1;
+    let spot_def = spot_path(3, 1);
+    let spot_bord = spot_path(3, 2);
+    let spot_p_acc = spot_path(2, base);
+    let spot_d_cur = spot_path(2, base + 1);
+    let spot_p_cur = spot_path(2, base + 2);
+    let spot_b_cur = spot_path(2, base + 3);
+    let spot_tmp = spot_path(2, base + 4);
+
+    let file_bytes = file_id.to_be_bytes().to_vec();
+    let table_seg = segment(table);
+    let mut instructions = index_checks(file_id, table, checks);
+
+    let push_access = |instr: &mut Vec<OwnedNode>, num: u32| {
+        if let Some(key_fn) = access_key {
+            instr.push(leaf(0x07, key_fn(num).to_vec()));
+        }
+    };
+    let emit_find = |instructions: &mut Vec<Vec<OwnedNode>>, finder_spot: u64, dest: &[u8]| {
+        let num = instructions.len() as u32 + 1;
+        let mut instr = vec![
+            leaf(0x00, vec![SIMPLE_FIND]),
+            leaf(0x01, spot_path(2, finder_spot)),
+            leaf(0x02, dest.to_vec()),
+            leaf(0x04, file_bytes.clone()),
+            leaf(0x05, table_seg.clone()),
+        ];
+        push_access(&mut instr, num);
+        instructions.push(instr);
+    };
+    let emit_bin = |instructions: &mut Vec<Vec<OwnedNode>>, op: u8, src: &[u8], dest: &[u8]| {
+        let num = instructions.len() as u32 + 1;
+        let mut instr = vec![
+            leaf(0x00, vec![op]),
+            leaf(0x01, src.to_vec()),
+            leaf(0x02, dest.to_vec()),
+            leaf(0x04, file_bytes.clone()),
+        ];
+        push_access(&mut instr, num);
+        instructions.push(instr);
+    };
+    let emit_union = |instructions: &mut Vec<Vec<OwnedNode>>, finders: &[u64], dest: &[u8]| {
+        let (&first, rest) = finders
+            .split_first()
+            .expect("emit_union called with non-empty finders");
+        emit_find(instructions, first, dest);
+        for &f in rest {
+            emit_find(instructions, f, &spot_tmp);
+            emit_bin(instructions, crate::program::opcode::OR, &spot_tmp, dest);
+        }
+    };
+
+    let compute_definite = all_exact && clause_spots.iter().all(|(def, _)| !def.is_empty());
+
+    if clause_spots.len() == 1 {
+        let (def, bord) = &clause_spots[0];
+        if compute_definite {
+            emit_union(&mut instructions, def, &spot_def);
+            if !bord.is_empty() {
+                emit_union(&mut instructions, bord, &spot_bord);
+                emit_bin(
+                    &mut instructions,
+                    crate::program::opcode::AND_NOT,
+                    &spot_bord,
+                    &spot_def,
+                );
+            }
+        } else {
+            let all: Vec<u64> = def.iter().chain(bord.iter()).copied().collect();
+            emit_union(&mut instructions, &all, &spot_bord);
+        }
+    } else if compute_definite {
+        for (i, (def, bord)) in clause_spots.iter().enumerate() {
+            let d_dest = if i == 0 { &spot_def } else { &spot_d_cur };
+            let p_dest = if i == 0 { &spot_p_acc } else { &spot_p_cur };
+            emit_union(&mut instructions, def, d_dest);
+            emit_bin(
+                &mut instructions,
+                crate::program::opcode::COPY_NODE,
+                d_dest,
+                p_dest,
+            );
+            if !bord.is_empty() {
+                emit_union(&mut instructions, bord, &spot_b_cur);
+                emit_bin(
+                    &mut instructions,
+                    crate::program::opcode::OR,
+                    &spot_b_cur,
+                    p_dest,
+                );
+                emit_bin(
+                    &mut instructions,
+                    crate::program::opcode::AND_NOT,
+                    &spot_b_cur,
+                    d_dest,
+                );
+            }
+            if i > 0 {
+                emit_bin(
+                    &mut instructions,
+                    crate::program::opcode::AND,
+                    &spot_d_cur,
+                    &spot_def,
+                );
+                emit_bin(
+                    &mut instructions,
+                    crate::program::opcode::AND,
+                    &spot_p_cur,
+                    &spot_p_acc,
+                );
+            }
+        }
+        emit_bin(
+            &mut instructions,
+            crate::program::opcode::COPY_NODE,
+            &spot_p_acc,
+            &spot_bord,
+        );
+        emit_bin(
+            &mut instructions,
+            crate::program::opcode::AND_NOT,
+            &spot_def,
+            &spot_bord,
+        );
+    } else {
+        for (i, (def, bord)) in clause_spots.iter().enumerate() {
+            let all: Vec<u64> = def.iter().chain(bord.iter()).copied().collect();
+            let dest = if i == 0 { &spot_bord } else { &spot_p_cur };
+            emit_union(&mut instructions, &all, dest);
+            if i > 0 {
+                emit_bin(
+                    &mut instructions,
+                    crate::program::opcode::AND,
+                    &spot_p_cur,
+                    &spot_bord,
+                );
+            }
+        }
+    }
+
+    if instructions.len() > crate::program::limits::MAX_INSTRUCTIONS {
+        return None;
+    }
+    assemble(instructions, upload).to_wire()
+}
+
 /// The SimpleFind program for `finders` of `table` (6.5): the finders in
 /// upload spot `[2, 1]`, the found set to download spot `[3, 2]`, and
 /// `master` (Constrain Found Set) in upload spot `[2, 3]` as KMasterList.
@@ -1353,6 +1626,17 @@ pub fn found(slots: &[u8]) -> Option<RidList> {
     }
 }
 
+/// The `(definite, borderline)` RID lists in a [`checked_related_program`]
+/// reply's download spots `[1]` and `[2]`. `None` for a malformed reply.
+pub fn related_found(slots: &[u8]) -> Option<(RidList, RidList)> {
+    let tree = KeyTree::from_slots(SlotReader::new(slots)).ok()?;
+    let read = |spot: u8| match tree.node(&[&[spot]]) {
+        Some(node) => RidList::from_node(node).ok(),
+        None => Some(RidList::new()),
+    };
+    Some((read(1)?, read(2)?))
+}
+
 /// Whether every request is empty (FileMaker's 400 "Find criteria are
 /// empty").
 pub fn all_empty(requests: &[Request]) -> bool {
@@ -1728,5 +2012,173 @@ mod tests {
             error,
             ClientFindError::OverBudget { budget: 1024 }
         ));
+    }
+
+    #[test]
+    fn checked_related_program_splits_definite_and_borderline_and_checks_indexes() {
+        use std::borrow::Cow;
+
+        struct Mem(OwnedNode);
+        impl crate::Source for Mem {
+            fn catalog(&self) -> om_hbam::Result<om_hbam::Catalog> {
+                Ok(om_hbam::Catalog {
+                    tables: vec![om_hbam::Table {
+                        id: TABLE,
+                        name: "T".into(),
+                        fields: vec![
+                            om_hbam::Field {
+                                id: 1,
+                                name: "F1".into(),
+                                data_type: DataType::Number,
+                                kind: om_hbam::FieldKind::Normal,
+                                options: Vec::new(),
+                            },
+                            om_hbam::Field {
+                                id: 2,
+                                name: "F2".into(),
+                                data_type: DataType::Number,
+                                kind: om_hbam::FieldKind::Normal,
+                                options: Vec::new(),
+                            },
+                        ],
+                    }],
+                    ..om_hbam::Catalog::default()
+                })
+            }
+            fn node(&self, path: &[&[u8]]) -> om_hbam::Result<Option<Cow<'_, OwnedNode>>> {
+                Ok(self.0.at(path).map(Cow::Borrowed))
+            }
+        }
+
+        let entry = |key: &[u8], ids: &[u64]| -> OwnedNode {
+            let list: RidList = ids.iter().copied().collect();
+            list.to_node(key.to_vec())
+        };
+        let counts = || {
+            OwnedNode::leaf(
+                vec![0x10],
+                [0u64.to_be_bytes(), 0u64.to_be_bytes()].concat(),
+            )
+        };
+        let k = |n: &str| om_collate::number_key(n).unwrap();
+        let inv = crate::keys::INVALID_KEY;
+
+        // Field 1: records 1..=6 -> 1:5, 2:10, 3:15, 4:invalid, 5:15+invalid, 6:10.0000000000005 (strip)
+        let mut f1_entries = vec![
+            entry(&k("5"), &[1]),
+            entry(&k("10"), &[2]),
+            entry(&k("10.0000000000005"), &[6]),
+            entry(&k("15"), &[3, 5]),
+            entry(inv, &[4, 5]),
+        ];
+        f1_entries.sort_by(|a, b| a.segment.cmp(&b.segment));
+        // Field 2: records 1,3,4,5,6 have 100; record 2 has 200; record 4 also invalid.
+        let mut f2_entries = vec![
+            entry(&k("100"), &[1, 3, 5, 6]),
+            entry(&k("200"), &[2]),
+            entry(inv, &[4]),
+        ];
+        f2_entries.sort_by(|a, b| a.segment.cmp(&b.segment));
+
+        let all: RidList = (1..=6).collect();
+        let root = OwnedNode::list(
+            Vec::new(),
+            vec![OwnedNode::list(
+                uint_segment(TABLE),
+                vec![
+                    OwnedNode::list(
+                        vec![0x01],
+                        vec![
+                            OwnedNode::list(
+                                uint_segment(1),
+                                vec![OwnedNode::list(vec![0x00], f1_entries), counts()],
+                            ),
+                            OwnedNode::list(
+                                uint_segment(2),
+                                vec![OwnedNode::list(vec![0x00], f2_entries), counts()],
+                            ),
+                        ],
+                    ),
+                    all.to_node(vec![0x0d]),
+                ],
+            )],
+        );
+        let mem = Mem(root);
+        let ctx = crate::Context {
+            file_id: 7,
+            connection_key: None,
+        };
+
+        // Single clause exact: f1 > 10 (definite: (10+1e-12, fe ff), borderline: (10, 10+1e-12] + fe ff).
+        // Record 3 is definite; 4, 5, 6 must be in borderline (5 subtracted from definite).
+        let c1 = RelatedClause {
+            definite: vec![
+                value_range_finder(TABLE, 1, &k("10.000000000001"), false, inv, false).unwrap(),
+            ],
+            borderline: vec![
+                value_range_finder(TABLE, 1, &k("10"), false, &k("10.000000000001"), true).unwrap(),
+                value_match_finder(TABLE, 1, inv).unwrap(),
+            ],
+        };
+        let prog = checked_related_program(
+            7,
+            TABLE,
+            &[(1, IndexKind::Value)],
+            std::slice::from_ref(&c1),
+            true,
+            None,
+        )
+        .unwrap();
+        let reply = crate::execute(&mem, &prog, &ctx).slots;
+        assert_eq!(indexes_existed(&reply, 1), Some(vec![true]));
+        let (def, bord) = related_found(&reply).unwrap();
+        assert_eq!(def.iter().collect::<Vec<_>>(), [3]);
+        assert_eq!(bord.iter().collect::<Vec<_>>(), [4, 5, 6]);
+
+        // Multi-clause exact: f1 > 10 AND f2 = 100.
+        let c2 = RelatedClause {
+            definite: vec![value_match_finder(TABLE, 2, &k("100")).unwrap()],
+            borderline: vec![value_match_finder(TABLE, 2, inv).unwrap()],
+        };
+        let prog = checked_related_program(
+            7,
+            TABLE,
+            &[(1, IndexKind::Value), (2, IndexKind::Value)],
+            &[c1.clone(), c2.clone()],
+            true,
+            None,
+        )
+        .unwrap();
+        let reply = crate::execute(&mem, &prog, &ctx).slots;
+        assert_eq!(indexes_existed(&reply, 2), Some(vec![true, true]));
+        let (def, bord) = related_found(&reply).unwrap();
+        assert_eq!(def.iter().collect::<Vec<_>>(), [3]);
+        assert_eq!(bord.iter().collect::<Vec<_>>(), [4, 5, 6]);
+
+        // Non-exact multi-clause puts the whole intersection in borderline.
+        let prog = checked_related_program(
+            7,
+            TABLE,
+            &[(1, IndexKind::Value), (2, IndexKind::Value)],
+            &[c1, c2],
+            false,
+            None,
+        )
+        .unwrap();
+        let reply = crate::execute(&mem, &prog, &ctx).slots;
+        let (def, bord) = related_found(&reply).unwrap();
+        assert!(def.is_empty());
+        assert_eq!(bord.iter().collect::<Vec<_>>(), [3, 4, 5, 6]);
+
+        // Missing index check reports false.
+        let missing = RelatedClause {
+            definite: vec![value_match_finder(TABLE, 9, &k("100")).unwrap()],
+            borderline: Vec::new(),
+        };
+        let prog =
+            checked_related_program(7, TABLE, &[(9, IndexKind::Value)], &[missing], true, None)
+                .unwrap();
+        let reply = crate::execute(&mem, &prog, &ctx).slots;
+        assert_eq!(indexes_existed(&reply, 1), Some(vec![false]));
     }
 }

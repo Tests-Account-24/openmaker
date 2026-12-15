@@ -6,7 +6,7 @@ mod fixture;
 mod related;
 
 use fixture::{BODY, NAME, NOTES, NOTES_LAYOUT, NOTES_OCCURRENCE, OCCURRENCE, SETTING, TABLE};
-use om_data::host::{CalcData, CalcNeed};
+use om_data::host::{CalcCancel, CalcData, CalcNeed};
 use om_data::{DataProvider, FieldChanges};
 use om_hbam::{serial, slot::uint_segment, OwnedNode};
 use related::Host;
@@ -356,6 +356,109 @@ fn indexed_related_sets_read_no_record_list() {
         );
     }
     assert_eq!(lists() - before, 0, "Notes' record list was read");
+}
+
+/// A window drawn while a script runs on the provider's thread reads
+/// without scans (#1245). A related set the index cannot narrow (a `≠`
+/// relationship, or a key of two lines) is deferred, and neither a row
+/// nor the record list of its table is read for it. So is a set past `×`,
+/// whose next hop would read every record between, by the index or by the
+/// scan: neither those rows nor the table beyond are read. A set the index
+/// answers, and the batch's other needs, are read as before. A key changed
+/// to one the index answers is read at once; asked in full, a set scans.
+#[test]
+fn a_read_without_scans_defers_only_the_sets_that_would_scan() {
+    const OTHER: u64 = 0xd0_0042;
+    const ALL_TASKS: u64 = 0xd0_0043;
+    const FAR_OTHER: u64 = 0xd0_0044;
+    const FAR_SAME: u64 = 0xd0_0045;
+    let mut root = matching(NAME);
+    for note in 2..=300 {
+        put(&mut root, NOTES, note, BODY, &format!("Note {note}"));
+    }
+    let notes: om_hbam::RidList = (1..=300).collect();
+    root.put(&[&uint_segment(NOTES), &[0x0d]], notes.to_node(Vec::new()));
+    fixture::add_tasks(&mut root, 3..=300);
+    put(&mut root, TABLE, 2, NAME, "Write tests\nlater");
+    fixture::add_occurrence(&mut root, OTHER, "Other notes", NOTES);
+    fixture::add_relationship(&mut root, 10, (OCCURRENCE, NAME), 1, (OTHER, BODY));
+    fixture::add_occurrence(&mut root, ALL_TASKS, "All tasks", TABLE);
+    fixture::add_relationship(&mut root, 11, (OCCURRENCE, NAME), 6, (ALL_TASKS, NAME));
+    fixture::add_occurrence(&mut root, FAR_OTHER, "Far other notes", NOTES);
+    fixture::add_relationship(&mut root, 12, (ALL_TASKS, NAME), 1, (FAR_OTHER, BODY));
+    fixture::add_occurrence(&mut root, FAR_SAME, "Far notes", NOTES);
+    fixture::add_relationship(&mut root, 13, (ALL_TASKS, NAME), 0, (FAR_SAME, BODY));
+    let host = Host::new("s4-without-scans", vec![(FILE, root)]);
+    let mut provider = host.open(FILE);
+    // The host builds a value index the first time a find needs it.
+    provider
+        .calc_data(&[CalcNeed::Lookup {
+            table: NOTES,
+            field: BODY,
+            text: "Write tests".into(),
+        }])
+        .unwrap();
+    let rows = |of: u64| -> usize {
+        host.captures
+            .row_downloads()
+            .iter()
+            .filter(|(_, table, _)| *table == of)
+            .map(|(_, _, n)| n)
+            .sum()
+    };
+    let note_lists = || {
+        host.captures
+            .with_opcode(om_protocol::Opcode::DownloadWithLock)
+            .iter()
+            .filter(|(_, t)| {
+                om_protocol::parse_download_request(t)
+                    .is_ok_and(|d| d.key_path == [uint_segment(NOTES), vec![0x0d]])
+            })
+            .count()
+    };
+    let (tasks, notes, lists) = (rows(TABLE), rows(NOTES), note_lists());
+    let indexed = need(1, NOTES_OCCURRENCE);
+    let deferred = [
+        need(1, OTHER),
+        need(2, NOTES_OCCURRENCE),
+        need(1, FAR_OTHER),
+        need(1, FAR_SAME),
+    ];
+    let record = CalcNeed::Record {
+        table: TABLE,
+        record: 1,
+    };
+    let mut needs = vec![indexed.clone(), record.clone()];
+    needs.extend(deferred.iter().cloned());
+    let answer = provider
+        .calc_data_without_scans(&needs, &CalcCancel::default())
+        .unwrap();
+    assert!(!answer.superseded);
+    assert_eq!(ids(&answer, 1, NOTES_OCCURRENCE), [1]);
+    assert!(answer.has(&record));
+    assert_eq!(answer.deferred, deferred);
+    assert!(deferred.iter().all(|need| !answer.has(need)));
+    assert!(answer.failures.is_empty());
+    assert_eq!(rows(NOTES) - notes, 1, "only the indexed candidate's note");
+    assert_eq!(rows(TABLE) - tasks, 2, "only the two parents' tasks");
+    assert_eq!(note_lists() - lists, 0, "Notes' record list was read");
+
+    // The script commits a key of one line: the index answers it.
+    provider
+        .update_record(1, 2, changes("Name", "Write tests"))
+        .unwrap();
+    let changed = provider
+        .calc_data_without_scans(&[need(2, NOTES_OCCURRENCE)], &CalcCancel::default())
+        .unwrap();
+    assert!(changed.deferred.is_empty());
+    assert_eq!(ids(&changed, 2, NOTES_OCCURRENCE), [1]);
+    assert_eq!(note_lists() - lists, 0, "Notes' record list was read");
+
+    let scanned = &deferred[0];
+    let full = provider.calc_data(std::slice::from_ref(scanned)).unwrap();
+    assert!(full.deferred.is_empty());
+    assert_eq!(ids(&full, 1, OTHER), (2..=300).collect::<Vec<_>>());
+    assert!(rows(NOTES) - notes >= 300, "the scan read every note");
 }
 
 /// A record the open transaction deleted is not related, although the
@@ -1049,6 +1152,9 @@ fn a_found_sets_related_sets_are_read_in_few_requests() {
         put(&mut root, NOTES, id, BODY, &format!("Task {id}"));
         notes.insert(id);
     }
+    // Both parents see the same candidate. The repeated line gives
+    // Task 2 one copy, ahead of its own single-line record.
+    put(&mut root, NOTES, 1, BODY, "Task 2\rTask 1\u{2028}Task 2");
     root.put(&[&uint_segment(NOTES), &[0x0d]], notes.to_node(Vec::new()));
     root.put(
         &[&uint_segment(NOTES), &[0]],
@@ -1105,7 +1211,9 @@ fn a_found_sets_related_sets_are_read_in_few_requests() {
         *by.entry(t[0]).or_default() += 1;
     }
     println!("FOUND-RELATED by op {by:?}");
-    for record in 1..=RECORDS {
+    assert_eq!(ids(&data, 1, NOTES_OCCURRENCE), [1]);
+    assert_eq!(ids(&data, 2, NOTES_OCCURRENCE), [1, 2]);
+    for record in 3..=RECORDS {
         assert_eq!(ids(&data, record, NOTES_OCCURRENCE), [record]);
     }
     // A join and a download per 256 records, and the record list: each
@@ -1404,4 +1512,1133 @@ fn a_cancelled_read_stops_between_requests_and_fails_nothing() {
         assert_eq!(ids(&data, record, NOTES_OCCURRENCE), [record]);
     }
     println!("CANCELLED read stopped after {stopped_after} requests");
+}
+
+/// Write a multi-predicate relationship (and optional right sort spec) in
+/// FileMaker's relationship catalog format (`file-metadata.md 4.3`).
+fn add_rel_predicates(
+    root: &mut OwnedNode,
+    id: u8,
+    left: u64,
+    right: u64,
+    predicates: &[(u8, u64, u64)],
+    sort_right: Option<om_data::specs::SortSpec>,
+) {
+    let key_string = |k: u64| {
+        let seg = uint_segment(k);
+        let mut out = vec![seg.len() as u8 + 1, seg.len() as u8];
+        out.extend(seg);
+        out
+    };
+    let mut definition = key_string(left);
+    definition.extend(key_string(right));
+    let unsorted = om_data::specs::SortSpec {
+        keep_sorted: false,
+        blanks_last: false,
+        fields: Vec::new(),
+    };
+    let (right_spec, opts) = match sort_right {
+        Some(spec) => (spec, om_data::meta::relation_option::SORT_LEFT_TO_RIGHT),
+        None => (unsorted.clone(), 0u32),
+    };
+    definition.extend(right_spec.encode());
+    definition.extend(unsorted.encode());
+    definition.extend(opts.to_be_bytes());
+    root.put(
+        &[&[3], &[0xfb], &[5], &[id], &[2]],
+        OwnedNode::leaf(Vec::new(), definition),
+    );
+    for (idx, &(op, lf, rf)) in predicates.iter().enumerate() {
+        let mut pred = vec![op];
+        pred.extend(key_string(lf));
+        pred.extend(key_string(rf));
+        root.put(
+            &[&[3], &[0xfb], &[5], &[id], &[3], &[idx as u8 + 1]],
+            OwnedNode::leaf(Vec::new(), pred),
+        );
+    }
+}
+
+/// Indexed range/inequality/mixed-Cartesian/hybrid hops and bounded
+/// `RelatedFirst` scans pin download counts and match `related_by_scan`
+/// across edge values (negatives, zero, fractions, guard digits, `"abc"`,
+/// `"?"`, empty values, dates, times, timestamps, and date-only timestamps).
+#[test]
+fn indexed_range_inequality_mixed_cartesian_and_first_bound_downloads_and_match_scan() {
+    use om_data::calc::{Ctx, Date};
+    use om_data::host::{related_by_scan, MemorySource};
+
+    const N_TARGET: u64 = 1_200;
+    const IDX_ALL: u32 = 0x8000_0000;
+    const UNSTORED: u32 = 0x0002_0000;
+    const NO_IDX: u32 = 0x0000_0000;
+
+    // Extra fields on Tasks (source) and Notes (target).
+    const T_NUM: u64 = 0x20;
+    const T_DATE: u64 = 0x21;
+    const T_TIME: u64 = 0x22;
+    const T_TS: u64 = 0x23;
+    const T_CALC_SRC: u64 = 0x24;
+    const T_CALC_GUARD: u64 = 0x25;
+    const T_LONG_NUM: u64 = 0x26;
+    const T_REP_NUM: u64 = 0x27;
+    const T_MULTI_TEXT: u64 = 0x28;
+
+    const N_NUM: u64 = 0x30;
+    const N_DATE: u64 = 0x31;
+    const N_TIME: u64 = 0x32;
+    const N_TS: u64 = 0x33;
+    const N_UNIDX_CALC: u64 = 0x34;
+    const N_LONG_NUM: u64 = 0x35;
+    const N_REP_NUM: u64 = 0x36;
+    const N_MULTI_TEXT: u64 = 0x37;
+
+    // Extra occurrences.
+    const OCC_NE_NUM: u64 = 0xd0_0101;
+    const OCC_LT_NUM: u64 = 0xd0_0102;
+    const OCC_GE_NUM_GUARD: u64 = 0xd0_0103;
+    const OCC_LT_DATE: u64 = 0xd0_0104;
+    const OCC_GT_TIME: u64 = 0xd0_0105;
+    const OCC_LE_TS: u64 = 0xd0_0106;
+    const OCC_CALC_SRC_LT: u64 = 0xd0_0107;
+    const OCC_MIXED_CART: u64 = 0xd0_0108;
+    const OCC_TEXT_NE: u64 = 0xd0_0109;
+    const OCC_UNIDX_TARGET: u64 = 0xd0_010a;
+    const OCC_HOP1: u64 = 0xd0_010b;
+    const OCC_HOP2_SCAN: u64 = 0xd0_010c;
+    const OCC_LONG_EQ: u64 = 0xd0_010d;
+    const OCC_LONG_NE: u64 = 0xd0_010e;
+    const OCC_REP_NE: u64 = 0xd0_010f;
+    const OCC_REP_LT: u64 = 0xd0_0110;
+    const OCC_MULTI_TGT_EQ: u64 = 0xd0_0111;
+    const OCC_MULTI_SRC_AND_RANGE: u64 = 0xd0_0112;
+    const OCC_MULTI_SRC_ONLY: u64 = 0xd0_0113;
+
+    let mut root = fixture::tree(&[], true);
+    let names = fixture::names();
+    fixture::add_field(&mut root, TABLE, T_NUM, "SrcNum", 1, 2, 0, IDX_ALL, 0);
+    fixture::add_field(&mut root, TABLE, T_DATE, "SrcDate", 1, 3, 0, IDX_ALL, 0);
+    fixture::add_field(&mut root, TABLE, T_TIME, "SrcTime", 1, 4, 0, IDX_ALL, 0);
+    fixture::add_field(&mut root, TABLE, T_TS, "SrcTs", 1, 5, 0, IDX_ALL, 0);
+    fixture::add_field(
+        &mut root, TABLE, T_CALC_SRC, "SrcCalc", 2, 2, 0, UNSTORED, 0,
+    );
+    fixture::add_field(
+        &mut root,
+        TABLE,
+        T_CALC_GUARD,
+        "SrcGuard",
+        2,
+        2,
+        0,
+        UNSTORED,
+        0,
+    );
+    fixture::add_field(
+        &mut root,
+        TABLE,
+        T_LONG_NUM,
+        "SrcLongNum",
+        1,
+        2,
+        0,
+        IDX_ALL,
+        0,
+    );
+    fixture::add_field(
+        &mut root,
+        TABLE,
+        T_REP_NUM,
+        "SrcRepNum",
+        1,
+        2,
+        0,
+        IDX_ALL,
+        0,
+    );
+    fixture::set_field_repetitions(&mut root, TABLE, T_REP_NUM, 2);
+    fixture::add_field(
+        &mut root,
+        TABLE,
+        T_MULTI_TEXT,
+        "SrcMultiText",
+        1,
+        1,
+        0,
+        IDX_ALL,
+        0,
+    );
+    fixture::add_formula(
+        &mut root,
+        &names,
+        (TABLE, OCCURRENCE),
+        T_CALC_SRC,
+        5,
+        "100 + 50",
+    );
+    // Computed value with guard digits beyond precision 16: equals 10 at display precision.
+    fixture::add_formula(
+        &mut root,
+        &names,
+        (TABLE, OCCURRENCE),
+        T_CALC_GUARD,
+        5,
+        "10 + ( 1 / 100000000000000000 )",
+    );
+
+    fixture::add_field(&mut root, NOTES, N_NUM, "TgtNum", 1, 2, 0, IDX_ALL, 0);
+    fixture::add_field(&mut root, NOTES, N_DATE, "TgtDate", 1, 3, 0, IDX_ALL, 0);
+    fixture::add_field(&mut root, NOTES, N_TIME, "TgtTime", 1, 4, 0, IDX_ALL, 0);
+    fixture::add_field(&mut root, NOTES, N_TS, "TgtTs", 1, 5, 0, IDX_ALL, 0);
+    fixture::add_field(
+        &mut root,
+        NOTES,
+        N_UNIDX_CALC,
+        "TgtUnidx",
+        2,
+        2,
+        0,
+        NO_IDX,
+        0,
+    );
+    fixture::add_field(
+        &mut root,
+        NOTES,
+        N_LONG_NUM,
+        "TgtLongNum",
+        1,
+        2,
+        0,
+        IDX_ALL,
+        0,
+    );
+    fixture::add_field(
+        &mut root,
+        NOTES,
+        N_REP_NUM,
+        "TgtRepNum",
+        1,
+        2,
+        0,
+        IDX_ALL,
+        0,
+    );
+    fixture::set_field_repetitions(&mut root, NOTES, N_REP_NUM, 2);
+    fixture::add_field(
+        &mut root,
+        NOTES,
+        N_MULTI_TEXT,
+        "TgtMultiText",
+        1,
+        1,
+        0,
+        IDX_ALL,
+        0,
+    );
+    fixture::add_formula(
+        &mut root,
+        &names,
+        (NOTES, NOTES_OCCURRENCE),
+        N_UNIDX_CALC,
+        5,
+        "1",
+    );
+    fixture::set_field_options(&mut root, NOTES, BODY, IDX_ALL);
+
+    // Long (> 200-digit) Number keys that share the same 102-byte decimal_key.
+    let long_x = format!("1.{}1", "0".repeat(210));
+    let long_y = format!("1.{}2", "0".repeat(210));
+
+    // Populate source record 1.
+    put(&mut root, TABLE, 1, NAME, "MatchText");
+    put(&mut root, TABLE, 1, T_NUM, "0");
+    put(&mut root, TABLE, 1, T_DATE, "1/15/2026");
+    put(&mut root, TABLE, 1, T_TIME, "12:00:00");
+    put(&mut root, TABLE, 1, T_TS, "1/15/2026 12:00:00");
+    put(&mut root, TABLE, 1, T_LONG_NUM, &long_x);
+    put(&mut root, TABLE, 1, T_REP_NUM, "10");
+    put(&mut root, TABLE, 1, T_REP_NUM * 256 + 2, "20");
+    put(
+        &mut root,
+        TABLE,
+        1,
+        T_MULTI_TEXT,
+        "Miss\rMatchText\u{2028}Also",
+    );
+
+    // Populate 1,200 target rows in Notes, including edge cases on rows 1..=12.
+    let mut rids = om_hbam::RidList::new();
+    for id in 1..=N_TARGET {
+        rids.insert(id);
+        put(
+            &mut root,
+            NOTES,
+            id,
+            BODY,
+            if id == 1 { "MatchText" } else { "OtherText" },
+        );
+        let (num, date, time, ts, unidx) = match id {
+            1 => ("-5.5", "1/1/2025", "-1:00:00", "1/1/2025 0:00:00", "99"),
+            2 => ("0", "1/15/2026", "0:00:00", "1/15/2026 12:00:00", "99"),
+            3 => (
+                "10",
+                "1/16/2026",
+                "12:00:00",
+                "1/15/2026 12:00:00.000001",
+                "99",
+            ),
+            4 => (
+                "10.000000000000000001",
+                "1/20/2026",
+                "12:00:00.0000005",
+                "1/15/2026", // date-only timestamp (indexes midnight + fe ff)
+                "0",
+            ),
+            5 => ("abc", "abc", "abc", "abc", "0"), // invalid (fe ff); Number "abc" compares as 0
+            6 => ("?", "?", "?", "?", "99"),        // invalid (fe ff); Number "?" is Unordered
+            7 => ("", "", "", "", "99"),            // empty (01)
+            8 => ("150.5", "2/1/2026", "25:30:00.5", "2/1/2026 8:00:00", "99"),
+            9 => (
+                "10.00000000000001",
+                "1/14/2026",
+                "11:59:59.999999",
+                "1/15/2026 11:59:59.999999",
+                "99",
+            ),
+            _ => ("0", "1/15/2026", "12:00:00", "1/15/2026 12:00:00", "99"),
+        };
+        put(&mut root, NOTES, id, N_NUM, num);
+        put(&mut root, NOTES, id, N_DATE, date);
+        put(&mut root, NOTES, id, N_TIME, time);
+        put(&mut root, NOTES, id, N_TS, ts);
+        put(&mut root, NOTES, id, N_UNIDX_CALC, unidx);
+        let long_val: &str = match id {
+            1 => &long_y,
+            2 => &long_x,
+            3 => "1",
+            _ => "2",
+        };
+        put(&mut root, NOTES, id, N_LONG_NUM, long_val);
+        let (rep1, rep2) = match id {
+            1 => ("10", ""),
+            2 => ("20", ""),
+            3 => ("10", "25"),
+            4 => ("10", "abc"),
+            5 => ("", "15"),
+            _ => ("5", ""),
+        };
+        put(&mut root, NOTES, id, N_REP_NUM, rep1);
+        if !rep2.is_empty() {
+            put(&mut root, NOTES, id, N_REP_NUM * 256 + 2, rep2);
+        }
+        let multi = match id {
+            3 | 5 => "Other\rMatchText\u{2028}Tail",
+            8 => "OnlyTail\rAlso",
+            _ => "Unrelated",
+        };
+        put(&mut root, NOTES, id, N_MULTI_TEXT, multi);
+    }
+    root.put(&[&uint_segment(NOTES), &[0x0d]], rids.to_node(vec![0x0d]));
+
+    // Add all test occurrences and relationships.
+    for (occ, name, table) in [
+        (OCC_NE_NUM, "NeNum", NOTES),
+        (OCC_LT_NUM, "LtNum", NOTES),
+        (OCC_GE_NUM_GUARD, "GeGuard", NOTES),
+        (OCC_LT_DATE, "LtDate", NOTES),
+        (OCC_GT_TIME, "GtTime", NOTES),
+        (OCC_LE_TS, "LeTs", NOTES),
+        (OCC_CALC_SRC_LT, "CalcSrcLt", NOTES),
+        (OCC_MIXED_CART, "MixedCart", NOTES),
+        (OCC_TEXT_NE, "TextNe", NOTES),
+        (OCC_UNIDX_TARGET, "UnidxTarget", NOTES),
+        (OCC_HOP1, "Hop1", NOTES),
+        (OCC_HOP2_SCAN, "Hop2Scan", TABLE),
+        (OCC_LONG_EQ, "LongEq", NOTES),
+        (OCC_LONG_NE, "LongNe", NOTES),
+        (OCC_REP_NE, "RepNe", NOTES),
+        (OCC_REP_LT, "RepLt", NOTES),
+        (OCC_MULTI_TGT_EQ, "MultiTgtEq", NOTES),
+        (OCC_MULTI_SRC_AND_RANGE, "MultiSrcRange", NOTES),
+        (OCC_MULTI_SRC_ONLY, "MultiSrcOnly", NOTES),
+    ] {
+        fixture::add_occurrence(&mut root, occ, name, table);
+    }
+    // Relationship ops: 0 =, 1 !=, 2 <, 3 <=, 4 >, 5 >=, 6 x
+    add_rel_predicates(
+        &mut root,
+        20,
+        OCCURRENCE,
+        OCC_NE_NUM,
+        &[(1, T_NUM, N_NUM)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        21,
+        OCCURRENCE,
+        OCC_LT_NUM,
+        &[(2, T_NUM, N_NUM)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        22,
+        OCCURRENCE,
+        OCC_GE_NUM_GUARD,
+        &[(5, T_CALC_GUARD, N_NUM)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        23,
+        OCCURRENCE,
+        OCC_LT_DATE,
+        &[(2, T_DATE, N_DATE)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        24,
+        OCCURRENCE,
+        OCC_GT_TIME,
+        &[(4, T_TIME, N_TIME)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        25,
+        OCCURRENCE,
+        OCC_LE_TS,
+        &[(3, T_TS, N_TS)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        26,
+        OCCURRENCE,
+        OCC_CALC_SRC_LT,
+        &[(2, T_CALC_SRC, N_NUM)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        27,
+        OCCURRENCE,
+        OCC_MIXED_CART,
+        &[(6, NAME, BODY), (0, T_NUM, N_NUM)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        28,
+        OCCURRENCE,
+        OCC_TEXT_NE,
+        &[(1, NAME, BODY)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        29,
+        OCCURRENCE,
+        OCC_UNIDX_TARGET,
+        &[(0, T_NUM, N_UNIDX_CALC)],
+        None,
+    );
+    // 2-hop hybrid: Tasks -> Hop1 (indexed Number < 150 -> only row 8) -> Hop2Scan (Text != on Tasks, 2 rows).
+    add_rel_predicates(
+        &mut root,
+        30,
+        OCCURRENCE,
+        OCC_HOP1,
+        &[(2, T_CALC_SRC, N_NUM)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        31,
+        OCC_HOP1,
+        OCC_HOP2_SCAN,
+        &[(1, BODY, NAME)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        32,
+        OCCURRENCE,
+        OCC_LONG_EQ,
+        &[(0, T_LONG_NUM, N_LONG_NUM)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        33,
+        OCCURRENCE,
+        OCC_LONG_NE,
+        &[(1, T_LONG_NUM, N_LONG_NUM)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        34,
+        OCCURRENCE,
+        OCC_REP_NE,
+        &[(1, T_REP_NUM, N_REP_NUM)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        35,
+        OCCURRENCE,
+        OCC_REP_LT,
+        &[(2, T_REP_NUM, N_REP_NUM)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        36,
+        OCCURRENCE,
+        OCC_MULTI_TGT_EQ,
+        &[(0, NAME, N_MULTI_TEXT)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        37,
+        OCCURRENCE,
+        OCC_MULTI_SRC_AND_RANGE,
+        &[(0, T_MULTI_TEXT, N_MULTI_TEXT), (2, T_NUM, N_NUM)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        38,
+        OCCURRENCE,
+        OCC_MULTI_SRC_ONLY,
+        &[(0, T_MULTI_TEXT, N_MULTI_TEXT)],
+        None,
+    );
+
+    let host = Host::new("range-bounds-parity", vec![(FILE, root)]);
+    // Warm all target value indexes on Notes with one initial pass on a throwaway
+    // provider, then measure bounded downloads on a fresh provider.
+    {
+        let mut warm = host.open(FILE);
+        for occ in [
+            OCC_NE_NUM,
+            OCC_LT_DATE,
+            OCC_GT_TIME,
+            OCC_LE_TS,
+            OCC_TEXT_NE,
+            OCC_LONG_EQ,
+            OCC_REP_NE,
+            OCC_MULTI_TGT_EQ,
+        ] {
+            let _ = warm.calc_data(&[need(1, occ)]).unwrap();
+        }
+    }
+    let mut provider = host.open(FILE);
+
+    let note_rows = || -> usize {
+        host.captures
+            .row_downloads()
+            .iter()
+            .filter(|(_, table, _)| *table == NOTES)
+            .map(|(_, _, n)| n)
+            .sum()
+    };
+
+    // 1. Check bounded downloads for every indexed RelatedIds scenario (must NOT scan 1,200 rows).
+    let indexed_occs = [
+        ("num !=", OCC_NE_NUM),
+        ("num <", OCC_LT_NUM),
+        ("num >= (guard digits)", OCC_GE_NUM_GUARD),
+        ("date <", OCC_LT_DATE),
+        ("time >", OCC_GT_TIME),
+        ("timestamp <=", OCC_LE_TS),
+        ("calc src < num", OCC_CALC_SRC_LT),
+        ("mixed x + =", OCC_MIXED_CART),
+        ("long num (>200 digits) =", OCC_LONG_EQ),
+        ("long num (>200 digits) !=", OCC_LONG_NE),
+        ("repeating src/tgt num !=", OCC_REP_NE),
+        ("repeating src/tgt num <", OCC_REP_LT),
+        ("multiline target text =", OCC_MULTI_TGT_EQ),
+        ("multiline src text = with num <", OCC_MULTI_SRC_AND_RANGE),
+    ];
+    let mut actual_ids = std::collections::BTreeMap::new();
+    for (label, occ) in indexed_occs {
+        let before = note_rows();
+        let data = provider.calc_data(&[need(1, occ)]).unwrap();
+        let downloaded = note_rows() - before;
+        assert!(
+            downloaded <= 10,
+            "{label}: downloaded {downloaded} target rows (expected only borderline edge rows, not a full scan)"
+        );
+        actual_ids.insert(occ, ids(&data, 1, occ));
+    }
+
+    // 2. Check 2-hop hybrid: Hop 1 (indexed) downloads at most 10 rows (never 1,200),
+    //    Hop 2 scans only Tasks (2 rows).
+    let before = note_rows();
+    let hop2 = provider.calc_data(&[need(1, OCC_HOP2_SCAN)]).unwrap();
+    let hop2_note_rows = note_rows() - before;
+    assert!(
+        hop2_note_rows <= 10,
+        "2-hop hybrid downloaded {hop2_note_rows} Notes rows instead of keeping Hop 1 indexed"
+    );
+    actual_ids.insert(OCC_HOP2_SCAN, ids(&hop2, 1, OCC_HOP2_SCAN));
+
+    // 3. Check bounded RelatedFirst on ALL indexed occurrences, 2-hop hybrid,
+    //    and scan-bound relationships on fresh providers.
+    let mut actual_first = std::collections::BTreeMap::new();
+    for (label, occ) in indexed_occs
+        .iter()
+        .copied()
+        .chain([("2-hop hybrid", OCC_HOP2_SCAN)])
+    {
+        let mut fresh = host.open(FILE);
+        let before = note_rows();
+        let data = fresh
+            .calc_data(&[CalcNeed::RelatedFirst {
+                from: OCCURRENCE,
+                record: 1,
+                to: occ,
+            }])
+            .unwrap();
+        let downloaded = note_rows() - before;
+        assert!(
+            downloaded <= 10,
+            "{label} RelatedFirst downloaded {downloaded} Notes rows"
+        );
+        actual_first.insert(occ, data.related_first[&(OCCURRENCE, 1, occ)]);
+    }
+    for (label, occ) in [
+        ("text !=", OCC_TEXT_NE),
+        ("unindexed calc target", OCC_UNIDX_TARGET),
+        ("multiline src text = alone", OCC_MULTI_SRC_ONLY),
+    ] {
+        // Fresh provider so earlier borderline row downloads do not mask a full scan.
+        let mut fresh = host.open(FILE);
+        let before = note_rows();
+        let data = fresh
+            .calc_data(&[CalcNeed::RelatedFirst {
+                from: OCCURRENCE,
+                record: 1,
+                to: occ,
+            }])
+            .unwrap();
+        let downloaded = note_rows() - before;
+        assert!(
+            downloaded <= 16,
+            "{label} RelatedFirst downloaded {downloaded} rows (expected <= 16 in first progressive batch)"
+        );
+        actual_first.insert(occ, data.related_first[&(OCCURRENCE, 1, occ)]);
+    }
+
+    let multi_src_ids = provider.calc_data(&[need(1, OCC_MULTI_SRC_ONLY)]).unwrap();
+    actual_ids.insert(
+        OCC_MULTI_SRC_ONLY,
+        ids(&multi_src_ids, 1, OCC_MULTI_SRC_ONLY),
+    );
+
+    // 4. Differential parity check: download the entire dataset into a MemorySource
+    //    and verify EVERY indexed and bounded-first answer equals `related_by_scan`.
+    let schema = provider.calc_schema().unwrap().unwrap();
+    let mut mem = MemorySource::new();
+    let all_tasks: Vec<u64> = provider
+        .calc_data(&[CalcNeed::Records { table: TABLE }])
+        .unwrap()
+        .tables[&TABLE]
+        .to_vec();
+    let all_notes: Vec<u64> = provider
+        .calc_data(&[CalcNeed::Records { table: NOTES }])
+        .unwrap()
+        .tables[&NOTES]
+        .to_vec();
+    let mut all_needs: Vec<CalcNeed> = all_tasks
+        .iter()
+        .map(|&r| CalcNeed::Record {
+            table: TABLE,
+            record: r,
+        })
+        .collect();
+    all_needs.extend(all_notes.iter().map(|&r| CalcNeed::Record {
+        table: NOTES,
+        record: r,
+    }));
+    let dump = provider.calc_data(&all_needs).unwrap();
+    for (table, ids_in_order) in [(TABLE, &all_tasks), (NOTES, &all_notes)] {
+        for &id in ids_in_order {
+            if let Some(Some(row)) = dump.records.get(&(table, id)) {
+                mem.put_record(table, id, (**row).clone());
+            }
+        }
+    }
+    let cx = Ctx::new(&schema.locale, Date::from_ymd(2026, 1, 15).unwrap());
+
+    for (label, occ) in indexed_occs.iter().copied().chain([
+        ("2-hop hybrid", OCC_HOP2_SCAN),
+        ("multiline src text = alone", OCC_MULTI_SRC_ONLY),
+    ]) {
+        let expected = related_by_scan(&mem, &schema, OCCURRENCE, 1, occ, &cx)
+            .unwrap()
+            .to_vec();
+        assert_eq!(
+            actual_ids[&occ], expected,
+            "{label}: indexed/hybrid result differed from related_by_scan"
+        );
+    }
+    for (label, occ) in indexed_occs.iter().copied().chain([
+        ("2-hop hybrid", OCC_HOP2_SCAN),
+        ("text !=", OCC_TEXT_NE),
+        ("unindexed calc target", OCC_UNIDX_TARGET),
+        ("multiline src text = alone", OCC_MULTI_SRC_ONLY),
+    ]) {
+        let expected = related_by_scan(&mem, &schema, OCCURRENCE, 1, occ, &cx)
+            .unwrap()
+            .first()
+            .copied();
+        assert_eq!(
+            actual_first[&occ], expected,
+            "{label}: RelatedFirst result differed from related_by_scan"
+        );
+    }
+}
+
+/// During a running script (`calc_data_without_scans`), bulk reads from a
+/// sorted `x` relationship or an eager `CalcNeed::Related` over `x` defer
+/// without downloading target rows, while a small multi-hop read (<= 8
+/// uncached intermediate records) proceeds without deferring.
+#[test]
+fn without_scans_defers_sorted_and_eager_cartesian_and_allows_small_hops() {
+    const SORTED_X: u64 = 0xd0_0120;
+    const EAGER_X: u64 = 0xd0_0121;
+    const SMALL_HOP1: u64 = 0xd0_0122;
+    const SMALL_HOP2: u64 = 0xd0_0123;
+    const N_NOTES: u64 = 200;
+
+    let mut root = fixture::tree(&[], true);
+    fixture::set_field_options(&mut root, NOTES, BODY, 0x8000_0000);
+    fixture::set_field_options(&mut root, TABLE, NAME, 0x8000_0000);
+    let mut rids = om_hbam::RidList::new();
+    for id in 1..=N_NOTES {
+        rids.insert(id);
+        put(
+            &mut root,
+            NOTES,
+            id,
+            BODY,
+            if id <= 5 { "Write tests" } else { "Other" },
+        );
+    }
+    root.put(&[&uint_segment(NOTES), &[0x0d]], rids.to_node(vec![0x0d]));
+
+    for (occ, name, table) in [
+        (SORTED_X, "SortedX", NOTES),
+        (EAGER_X, "EagerX", NOTES),
+        (SMALL_HOP1, "SmallHop1", NOTES),
+        (SMALL_HOP2, "SmallHop2", TABLE),
+    ] {
+        fixture::add_occurrence(&mut root, occ, name, table);
+    }
+    // Sort spec on Notes::Body ascending.
+    let sort_spec = om_data::specs::SortSpec {
+        keep_sorted: false,
+        blanks_last: false,
+        fields: vec![om_data::specs::SortEntry {
+            field: om_data::specs::SpecField {
+                occurrence: Some(SORTED_X),
+                field: BODY,
+                repetition: 1,
+            },
+            descending: false,
+            value_list: None,
+            locale: 0,
+            summary: None,
+        }],
+    };
+    add_rel_predicates(
+        &mut root,
+        40,
+        OCCURRENCE,
+        SORTED_X,
+        &[(6, NAME, BODY)],
+        Some(sort_spec),
+    );
+    add_rel_predicates(&mut root, 41, OCCURRENCE, EAGER_X, &[(6, NAME, BODY)], None);
+    // 2-hop where hop 1 returns 5 uncached Notes rows (<= 32) and hop 2 is indexed on Tasks::Name.
+    add_rel_predicates(
+        &mut root,
+        42,
+        OCCURRENCE,
+        SMALL_HOP1,
+        &[(0, NAME, BODY)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        43,
+        SMALL_HOP1,
+        SMALL_HOP2,
+        &[(0, BODY, NAME)],
+        None,
+    );
+
+    let host = Host::new("without-scans-bulk-guards", vec![(FILE, root)]);
+    let mut provider = host.open(FILE);
+    // Warm both value indexes.
+    for (table, field) in [(NOTES, BODY), (TABLE, NAME)] {
+        let _ = provider
+            .calc_data(&[CalcNeed::Lookup {
+                table,
+                field,
+                text: "Write tests".into(),
+            }])
+            .unwrap();
+    }
+
+    let note_rows = || -> usize {
+        host.captures
+            .row_downloads()
+            .iter()
+            .filter(|(_, table, _)| *table == NOTES)
+            .map(|(_, _, n)| n)
+            .sum()
+    };
+
+    let sorted_need = need(1, SORTED_X);
+    let eager_need = CalcNeed::Related {
+        from: OCCURRENCE,
+        record: 1,
+        to: EAGER_X,
+    };
+    let small_hop_need = need(1, SMALL_HOP2);
+
+    let before = note_rows();
+    let answer = provider
+        .calc_data_without_scans(
+            &[
+                sorted_need.clone(),
+                eager_need.clone(),
+                small_hop_need.clone(),
+            ],
+            &CalcCancel::default(),
+        )
+        .unwrap();
+    let downloaded = note_rows() - before;
+
+    assert_eq!(answer.deferred, [sorted_need, eager_need]);
+    assert!(
+        answer.has(&small_hop_need),
+        "5-row intermediate hop should not defer"
+    );
+    assert_eq!(ids(&answer, 1, SMALL_HOP2), [1]);
+    assert_eq!(
+        downloaded, 5,
+        "only the 5 intermediate rows, never the 200-row Cartesian tables"
+    );
+}
+
+/// Regression test for #1493 blocking findings: sets narrowed by a
+/// value-indexed `=` predicate (Number, Time, Timestamp; even with 40+
+/// definite matches) must keep answering between script steps
+/// (`calc_data_without_scans`), including when sorted, followed by a second
+/// indexed `=` hop, or requested eagerly.
+#[test]
+fn indexed_number_sets_are_answered_between_script_steps() {
+    const T_NUM: u64 = 0x20;
+    const T_TIME: u64 = 0x21;
+    const T_TS: u64 = 0x22;
+    const N_NUM: u64 = 0x30;
+    const N_TIME: u64 = 0x31;
+    const N_TS: u64 = 0x32;
+    const SORTED_EQ: u64 = 0xd0_0130;
+    const HOP1: u64 = 0xd0_0131;
+    const HOP2: u64 = 0xd0_0132;
+    const EAGER_EQ: u64 = 0xd0_0133;
+    const SORTED_TIME_EQ: u64 = 0xd0_0134;
+    const SORTED_TS_EQ: u64 = 0xd0_0135;
+
+    let mut root = fixture::tree(&[], true);
+    fixture::add_field(&mut root, TABLE, T_NUM, "SrcNum", 1, 2, 0, 0x8000_0000, 0);
+    fixture::add_field(&mut root, TABLE, T_TIME, "SrcTime", 1, 4, 0, 0x8000_0000, 0);
+    fixture::add_field(&mut root, TABLE, T_TS, "SrcTs", 1, 5, 0, 0x8000_0000, 0);
+    fixture::add_field(&mut root, NOTES, N_NUM, "TgtNum", 1, 2, 0, 0x8000_0000, 0);
+    fixture::add_field(&mut root, NOTES, N_TIME, "TgtTime", 1, 4, 0, 0x8000_0000, 0);
+    fixture::add_field(&mut root, NOTES, N_TS, "TgtTs", 1, 5, 0, 0x8000_0000, 0);
+    put(&mut root, TABLE, 1, T_NUM, "7");
+    put(&mut root, TABLE, 1, T_TIME, "12:00:00");
+    put(&mut root, TABLE, 1, T_TS, "1/15/2026 12:00:00");
+    put(&mut root, TABLE, 2, T_NUM, "9");
+    let mut rids = om_hbam::RidList::new();
+    for id in 1..=100u64 {
+        rids.insert(id);
+        put(&mut root, NOTES, id, BODY, &format!("n{:03}", 200 - id));
+        put(
+            &mut root,
+            NOTES,
+            id,
+            N_NUM,
+            if id <= 40 { "7" } else { "8" },
+        );
+        put(
+            &mut root,
+            NOTES,
+            id,
+            N_TIME,
+            if id <= 40 { "12:00:00" } else { "13:00:00" },
+        );
+        put(
+            &mut root,
+            NOTES,
+            id,
+            N_TS,
+            if id <= 40 {
+                "1/15/2026 12:00:00"
+            } else {
+                "1/16/2026 12:00:00"
+            },
+        );
+    }
+    root.put(&[&uint_segment(NOTES), &[0x0d]], rids.to_node(vec![0x0d]));
+
+    for (occ, name, table) in [
+        (SORTED_EQ, "SortedEq", NOTES),
+        (HOP1, "EqHop1", NOTES),
+        (HOP2, "EqHop2", TABLE),
+        (EAGER_EQ, "EagerEq", NOTES),
+        (SORTED_TIME_EQ, "SortedTimeEq", NOTES),
+        (SORTED_TS_EQ, "SortedTsEq", NOTES),
+    ] {
+        fixture::add_occurrence(&mut root, occ, name, table);
+    }
+    let sort_body = |occ| om_data::specs::SortSpec {
+        keep_sorted: false,
+        blanks_last: false,
+        fields: vec![om_data::specs::SortEntry {
+            field: om_data::specs::SpecField {
+                occurrence: Some(occ),
+                field: BODY,
+                repetition: 1,
+            },
+            descending: false,
+            value_list: None,
+            locale: 0,
+            summary: None,
+        }],
+    };
+    add_rel_predicates(
+        &mut root,
+        50,
+        OCCURRENCE,
+        SORTED_EQ,
+        &[(0, T_NUM, N_NUM)],
+        Some(sort_body(SORTED_EQ)),
+    );
+    add_rel_predicates(&mut root, 51, OCCURRENCE, HOP1, &[(0, T_NUM, N_NUM)], None);
+    add_rel_predicates(&mut root, 52, HOP1, HOP2, &[(0, N_NUM, T_NUM)], None);
+    add_rel_predicates(
+        &mut root,
+        53,
+        OCCURRENCE,
+        EAGER_EQ,
+        &[(0, T_NUM, N_NUM)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        54,
+        OCCURRENCE,
+        SORTED_TIME_EQ,
+        &[(0, T_TIME, N_TIME)],
+        Some(sort_body(SORTED_TIME_EQ)),
+    );
+    add_rel_predicates(
+        &mut root,
+        55,
+        OCCURRENCE,
+        SORTED_TS_EQ,
+        &[(0, T_TS, N_TS)],
+        Some(sort_body(SORTED_TS_EQ)),
+    );
+
+    let host = Host::new("indexed-between-script-steps", vec![(FILE, root)]);
+    {
+        let mut warm = host.open(FILE);
+        for occ in [SORTED_EQ, HOP2, SORTED_TIME_EQ, SORTED_TS_EQ] {
+            warm.calc_data(&[need(1, occ)]).unwrap();
+        }
+    }
+    let expected_sorted: Vec<u64> = (1..=40).rev().collect();
+    for (label, occ) in [
+        ("Number =", SORTED_EQ),
+        ("Time =", SORTED_TIME_EQ),
+        ("Timestamp =", SORTED_TS_EQ),
+    ] {
+        let mut fresh = host.open(FILE);
+        let sorted_need = need(1, occ);
+        let answer = fresh
+            .calc_data_without_scans(&[sorted_need], &CalcCancel::default())
+            .unwrap();
+        assert!(
+            answer.deferred.is_empty(),
+            "{label} sorted set deferred: {:?}",
+            answer.deferred
+        );
+        assert_eq!(ids(&answer, 1, occ), expected_sorted);
+    }
+
+    let mut provider = host.open(FILE);
+    let hop2_need = need(1, HOP2);
+    let eager_need = CalcNeed::Related {
+        from: OCCURRENCE,
+        record: 1,
+        to: EAGER_EQ,
+    };
+    let answer = provider
+        .calc_data_without_scans(
+            &[hop2_need.clone(), eager_need.clone()],
+            &CalcCancel::default(),
+        )
+        .unwrap();
+    assert!(
+        answer.deferred.is_empty(),
+        "deferred: {:?}",
+        answer.deferred
+    );
+    assert_eq!(ids(&answer, 1, HOP2), [1]);
+    assert!(answer.has(&eager_need));
+    assert_eq!(
+        answer.related[&(OCCURRENCE, 1, EAGER_EQ)].to_vec(),
+        (1..=40).collect::<Vec<u64>>()
+    );
+}
+
+/// Regression test for #1493 round-2 blocking finding 2: when an index hop has
+/// no usable `=` clause and produces borderline candidates (a range beside an
+/// unindexed/non-`=` predicate, or a multi-line Text source key beside a
+/// range), `calc_data_without_scans` must defer past the uncached allowance
+/// with zero target row downloads rather than downloading every candidate.
+#[test]
+fn borderline_only_range_hops_defer_between_script_steps() {
+    const N_TARGET: u64 = 300;
+    const T_NUM: u64 = 0x20;
+    const T_MULTI: u64 = 0x21;
+    const N_NUM: u64 = 0x30;
+    const RANGE_AND_TEXT_NE: u64 = 0xd0_0140;
+    const MULTI_TEXT_AND_RANGE: u64 = 0xd0_0141;
+
+    let mut root = fixture::tree(&[], true);
+    fixture::add_field(&mut root, TABLE, T_NUM, "SrcNum", 1, 2, 0, 0x8000_0000, 0);
+    fixture::add_field(
+        &mut root,
+        TABLE,
+        T_MULTI,
+        "SrcMulti",
+        1,
+        1,
+        0,
+        0x8000_0000,
+        0,
+    );
+    fixture::add_field(&mut root, NOTES, N_NUM, "TgtNum", 1, 2, 0, 0x8000_0000, 0);
+    put(&mut root, TABLE, 1, NAME, "Target");
+    put(&mut root, TABLE, 1, T_NUM, "100");
+    put(&mut root, TABLE, 1, T_MULTI, "Miss\rMatch\u{2028}Also");
+
+    let mut rids = om_hbam::RidList::new();
+    for id in 1..=N_TARGET {
+        rids.insert(id);
+        put(
+            &mut root,
+            NOTES,
+            id,
+            BODY,
+            if id == N_TARGET { "Match" } else { "Other" },
+        );
+        put(&mut root, NOTES, id, N_NUM, "1");
+    }
+    root.put(&[&uint_segment(NOTES), &[0x0d]], rids.to_node(vec![0x0d]));
+
+    for (occ, name) in [
+        (RANGE_AND_TEXT_NE, "RangeAndTextNe"),
+        (MULTI_TEXT_AND_RANGE, "MultiTextAndRange"),
+    ] {
+        fixture::add_occurrence(&mut root, occ, name, NOTES);
+    }
+    // Op 4 = `>`, op 1 = `!=`, op 0 = `=`.
+    add_rel_predicates(
+        &mut root,
+        60,
+        OCCURRENCE,
+        RANGE_AND_TEXT_NE,
+        &[(4, T_NUM, N_NUM), (1, NAME, BODY)],
+        None,
+    );
+    add_rel_predicates(
+        &mut root,
+        61,
+        OCCURRENCE,
+        MULTI_TEXT_AND_RANGE,
+        &[(0, T_MULTI, BODY), (4, T_NUM, N_NUM)],
+        None,
+    );
+
+    let host = Host::new("borderline-defer-between-script-steps", vec![(FILE, root)]);
+    {
+        let mut warm = host.open(FILE);
+        for occ in [RANGE_AND_TEXT_NE, MULTI_TEXT_AND_RANGE] {
+            warm.calc_data(&[need(1, occ)]).unwrap();
+        }
+    }
+
+    let note_rows = || -> usize {
+        host.captures
+            .row_downloads()
+            .iter()
+            .filter(|(_, table, _)| *table == NOTES)
+            .map(|(_, _, n)| n)
+            .sum()
+    };
+
+    for (label, occ) in [
+        ("range + text !=", RANGE_AND_TEXT_NE),
+        ("multiline text = + range", MULTI_TEXT_AND_RANGE),
+    ] {
+        for req in [
+            need(1, occ),
+            CalcNeed::RelatedFirst {
+                from: OCCURRENCE,
+                record: 1,
+                to: occ,
+            },
+        ] {
+            let mut fresh = host.open(FILE);
+            let before = note_rows();
+            let answer = fresh
+                .calc_data_without_scans(std::slice::from_ref(&req), &CalcCancel::default())
+                .unwrap();
+            let downloaded = note_rows() - before;
+            assert_eq!(
+                answer.deferred.as_slice(),
+                std::slice::from_ref(&req),
+                "{label} ({req:?}) should defer between script steps"
+            );
+            assert_eq!(
+                downloaded, 0,
+                "{label} ({req:?}) downloaded {downloaded} Notes rows while deferred"
+            );
+        }
+    }
+
+    // Outside a script (`calc_data`), both still answer accurately.
+    let mut provider = host.open(FILE);
+    let full = provider
+        .calc_data(&[need(1, RANGE_AND_TEXT_NE), need(1, MULTI_TEXT_AND_RANGE)])
+        .unwrap();
+    assert_eq!(
+        ids(&full, 1, RANGE_AND_TEXT_NE),
+        (1..=N_TARGET).collect::<Vec<u64>>()
+    );
+    assert_eq!(ids(&full, 1, MULTI_TEXT_AND_RANGE), [N_TARGET]);
 }

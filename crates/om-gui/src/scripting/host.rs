@@ -19,8 +19,9 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use om_data::calc::eval::{
-    default_call, display, qualified_field_name, CalcHost, Context, CustomFunction, FieldId,
-    FieldInfo, HostFunction, LookupDirection, VarScope, Variables,
+    default_call, display, qualified_field_name, CalcHost, Context, CustomFunction, DraftNumber,
+    FieldId, FieldInfo, HostFunction, LastSource, LookupDirection, NumericAggregate, VarScope,
+    Variables,
 };
 use om_data::calc::{CalcError, Ctx, Date, Locale, Value, ValueType};
 use om_data::formula::Names;
@@ -81,6 +82,22 @@ pub(crate) fn bar_flag(state: &mut super::WindowState, bar: Bar) -> Option<&mut 
     }
 }
 
+/// The desktop already presents standard menus. Do not treat a custom
+/// default, a failed lookup or a request to override the default as that
+/// same operation (script-steps.md 4.1).
+pub(crate) fn standard_menu_install(
+    menu_set: u64,
+    file_default: bool,
+    standard_default: impl FnOnce() -> bool,
+) -> bool {
+    !file_default
+        && match menu_set {
+            1 => true,
+            0 => standard_default(),
+            _ => false,
+        }
+}
+
 /// Trigger action tokens the UI hands out carry this bit; the worker's own
 /// tokens do not.
 pub(crate) const UI_TOKEN: u64 = 1 << 63;
@@ -111,7 +128,18 @@ pub(crate) enum Act {
     Print(print::Request),
     Revert,
     Mode(Mode),
-    Focus(Option<String>),
+    Focus {
+        field: Option<String>,
+        /// Select/perform belongs to this move, even across an exit trigger.
+        select: bool,
+        /// Reveal the editor only on the layout that requested it.
+        /// An exit trigger can change layouts while the move is held.
+        reveal_on: Option<u32>,
+        /// Keep Set Selection's range with the move so a held exit
+        /// cannot apply it to the field being left.
+        selection: Option<(u64, u64)>,
+    },
+    Traverse(traversal::Destination),
     ClosePopover {
         window: u32,
         layout: u32,
@@ -127,6 +155,13 @@ pub(crate) enum Act {
     Portal {
         row: Option<PortalRow>,
         select: bool,
+    },
+    InsertAssigned {
+        window: u32,
+        layout: u32,
+        row: PortalRow,
+        field: FieldRef,
+        value: Value,
     },
     NewRecord,
     Duplicate,
@@ -144,14 +179,26 @@ mod refresh;
 mod related;
 pub(crate) mod transaction;
 mod transfer;
+mod traversal;
 mod web_viewers;
 mod windows;
 mod writes;
+
+/// The step's scope can survive a pre-commit trigger. A button can
+/// commit a pending edit without supplying creation defaults.
+#[derive(Clone, Debug)]
+struct RecordScope {
+    file: FileId,
+    locals: om_data::rules::WriteFileVariables,
+    creation_scope: bool,
+}
 
 /// A held action and the stage its next trigger is at.
 #[derive(Clone, Debug)]
 pub(crate) struct Held {
     act: Act,
+    /// Keep the initiating scope across pre-commit triggers.
+    commit_scope: Option<RecordScope>,
     stage: usize,
     /// The event whose trigger holds it: the stages after it in FileMaker's
     /// order run when it lets the action go on ([`stage_rank`]).
@@ -160,17 +207,29 @@ pub(crate) struct Held {
     /// The portal field's edit its OnObjectSave trigger saves, once the
     /// trigger lets the action go on (#1040).
     saving: Option<SavedCell>,
+    /// Keep the original move until the trigger accepts or refuses it.
+    save_move: Option<Box<PortalMove>>,
 }
 
-/// A portal row field's cell, in the draft of the record the row shows
-/// (`RelatedDraft`): a stored record by its table and record, one to
-/// create by its row (`begun`).
+/// The field being saved across a trigger. Several script-created rows
+/// can have neither a record id nor an editor's begun-row id yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SavedCell {
-    table: u64,
-    record: Option<u64>,
-    begun: Option<u64>,
+    key: super::DraftKey,
     cell: u64,
+}
+
+/// Snapshot before the trigger runs. The trigger itself can change the
+/// value, move focus or replace the draft before it refuses the move.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PortalMove {
+    window: u32,
+    layout: u32,
+    from: PortalRow,
+    to: PortalRow,
+    select: bool,
+    saving: SavedCell,
+    value: String,
 }
 
 /// Where a pre-event trigger stands in FileMaker's order of an action's
@@ -214,6 +273,13 @@ pub(crate) struct WorkerHost<'a> {
     /// host performs a step itself ([`Self::lend`]): the rows of the report
     /// it prints read them (#596).
     lent: Option<(Variables, Variables)>,
+    /// The step which may create or commit a record in this window.
+    commit_scope: Option<RecordScope>,
+    /// Reuse a snapshot while a script runs steps without assigning locals.
+    /// Only commit_scope makes it available to the current step.
+    last_locals: Option<Arc<Variables>>,
+    /// A retry belongs to this uninterrupted run, not the window's edits.
+    pub(super) refused_move: Option<Box<PortalMove>>,
 }
 
 impl<'a> WorkerHost<'a> {
@@ -238,6 +304,9 @@ impl<'a> WorkerHost<'a> {
             report_session: None,
             report_object: None,
             lent: None,
+            commit_scope: None,
+            last_locals: None,
+            refused_move: None,
         }
     }
 
@@ -347,6 +416,16 @@ impl<'a> WorkerHost<'a> {
         self.s.file.schema.as_ref().and_then(Option::as_ref)
     }
 
+    /// Only reads from the current parent see the window's active row.
+    /// The empty creation row still selects a path, with no record on it.
+    fn calculation_row(&self, occurrence: u64, record: u64) -> Option<(u64, Option<u64>)> {
+        let window = &self.s.file.window;
+        let row = window.row_record?;
+        (self.s.file.occurrence == Some(occurrence)
+            && u64::try_from(window.state.record?).ok() == Some(record))
+        .then_some(row)
+    }
+
     /// The schema this host's reads go through: its own, or, while that one
     /// has occurrences waiting for their related files, the provider's,
     /// which grows as they open (#983) so that a read after an open sees
@@ -440,6 +519,7 @@ impl<'a> WorkerHost<'a> {
         self.connection_lost();
         if let Some(mut update) = self.s.file.window.take_update(false) {
             update.file = self.s.file.id;
+            self.preview_portal_lines(&mut update);
             if update.data_changed {
                 self.invalidate_peer_calculations();
             }
@@ -509,7 +589,16 @@ impl<'a> WorkerHost<'a> {
                     self.s.observe(&request);
                     let current = self.s.file.window.id();
                     let provider = self.provider.get_mut().as_mut();
-                    let reply = worker::handle_in(provider, self.store, job.window, request);
+                    let reply = match request {
+                        // A window drawn between the script's steps: a
+                        // read that would scan a whole table waits until
+                        // the script pauses, shows a dialog or ends; the
+                        // rest is read now (#1245).
+                        Request::CalcData { needs, cancel } if wait_for.is_none() => {
+                            worker::calc_data_between_steps(provider, job.window, needs, &cancel)
+                        }
+                        request => worker::handle_in(provider, self.store, job.window, request),
+                    };
                     // Asked of the provider that answered, before the switch
                     // back may make another file's current.
                     let held = worker::holds_in_transaction(provider);
@@ -811,6 +900,29 @@ impl<'a> WorkerHost<'a> {
         super::field_object(&render, field)
     }
 
+    /// Go to Field selects a calendar date even without Select/perform
+    /// (client-ui.md, Tab in Browse). A calendar on a non-date field
+    /// behaves as an ordinary edit box.
+    fn calendar_date(&mut self, layout: u32, object: u64) -> bool {
+        let Some(render) = self.render(layout) else {
+            return false;
+        };
+        let Some(editor) = render.layout.objects.get(object) else {
+            return false;
+        };
+        editor
+            .field_obj
+            .as_ref()
+            .is_some_and(om_layout::FieldObject::tab_selects_content)
+            && editor
+                .field_spec()
+                .and_then(|spec| {
+                    self.schema()?
+                        .field(om_layout::occurrence_id(spec.table_key)?, spec.field_id()?)
+                })
+                .is_some_and(|field| field.value_type == ValueType::Date)
+    }
+
     /// New Record and Enter Find Mode put the focus in the first field of
     /// the layout's stored tab order (FileMaker Server's script engine,
     /// s33; calc-functions.md 6.1), a field of the window's table.
@@ -878,14 +990,18 @@ impl<'a> WorkerHost<'a> {
             .ok_or(ErrorCode::INVALID.into())
     }
 
-    fn tab_order(&mut self) -> Vec<String> {
+    fn tab_order(&mut self, visible_only: bool) -> Vec<String> {
         let Some(layout) = self.s.file.window.state.layout else {
             return Vec::new();
         };
         let Some(render) = self.render(layout) else {
             return Vec::new();
         };
-        super::tab_order(&render)
+        let shown =
+            visible_only.then(|| traversal::visible(&render.layout, &self.s.file.window.state));
+        super::tab_order(&render, |id| {
+            shown.as_ref().is_none_or(|visible| visible(id))
+        })
     }
 
     /// Perform Find, Constrain or Extend: a script's, or one run from the
@@ -1003,7 +1119,16 @@ impl<'a> WorkerHost<'a> {
     /// focus in.
     fn focused_object(&mut self) -> Option<u64> {
         match self.s.file.window.state.focus.clone() {
-            Some(field) => self.field_object(&field),
+            Some(field) => {
+                let render = self.render(self.s.file.window.state.layout?)?;
+                self.s
+                    .file
+                    .window
+                    .state
+                    .object
+                    .filter(|id| render.field_bindings.get(id) == Some(&field))
+                    .or_else(|| super::field_object(&render, &field))
+            }
             None => match self.s.file.window.state.portal.and_then(|r| r.field) {
                 Some(object) => Some(object),
                 // A later repetition of the record's own field (#185).
@@ -1114,17 +1239,98 @@ impl<'a> WorkerHost<'a> {
         Some((index, cell))
     }
 
-    /// The portal field the focus is in, when the user typed into it: what
-    /// its OnObjectSave stage saves.
-    fn saving_cell(&mut self) -> Option<SavedCell> {
+    pub(crate) fn firing(&mut self, event: TriggerEvent, token: u64) {
+        // A field exit in the UI starts its trigger here. Script steps
+        // enter the same save stage in run_act_from.
+        if event == TriggerEvent::ObjectSave && self.s.file.window.state.portal.is_some() {
+            self.begin_related_save();
+        }
+        self.s
+            .firing
+            .insert(token, (self.s.file.window.id(), event.id()));
+    }
+
+    /// Make the input visible to new-line calculations at the start
+    /// of OnObjectSave (script-runtime.md 13.24). Only a successful
+    /// save stage may mark the cell saved.
+    fn begin_related_save(&mut self) -> Option<SavedCell> {
         let (index, cell) = self.focused_related_cell()?;
-        let draft = self.s.file.window.state.uncommitted.related.get(index)?;
-        draft.typed.contains(&cell).then_some(SavedCell {
-            table: draft.table,
-            record: draft.record,
-            begun: draft.begun,
+        let draft = self
+            .s
+            .file
+            .window
+            .state
+            .uncommitted
+            .related
+            .get_mut(index)?;
+        if !draft.typed.contains(&cell) {
+            return None;
+        }
+        if draft.begun.is_some() && draft.record.is_none() && !draft.deleted {
+            draft.first_totals.entry(cell).or_default().reached_save = true;
+        }
+        Some(SavedCell {
+            key: draft.key,
             cell,
         })
+    }
+
+    /// Only the measured move between columns of a new line qualifies
+    /// (script-runtime.md 13.24). In particular, a refusal never lets a
+    /// subsequent Commit Records bypass its save trigger.
+    fn portal_save_move(&self, act: &Act, saving: SavedCell) -> Option<Box<PortalMove>> {
+        let Act::Portal {
+            row: Some(to),
+            select,
+        } = act
+        else {
+            return None;
+        };
+        let file = &self.s.file;
+        let state = &file.window.state;
+        let from = state.portal?;
+        if cfg!(any(target_os = "ios", target_os = "android"))
+            || file.context.local.is_none()
+            || file.transaction.is_some()
+            || state.mode != Mode::Browse
+            || state.uncommitted.new
+            || from.object != to.object
+            || from.occurrence != to.occurrence
+            || from.row != to.row
+            || from.field? == to.field?
+            || from.repetition != 1
+        {
+            return None;
+        }
+        let field = self.schema()?.field(from.occurrence, saving.cell)?;
+        if field.class != FieldClass::Data
+            || field.value_type != ValueType::Number
+            || field.repetitions != 1
+        {
+            return None;
+        }
+        let draft = state
+            .uncommitted
+            .related
+            .iter()
+            .find(|d| d.key == saving.key)?;
+        if draft.begun.is_none() || draft.record.is_some() || draft.deleted {
+            return None;
+        }
+        let value = draft
+            .cells
+            .get(&saving.cell)?
+            .as_ref()
+            .filter(|v| !v.is_empty())?;
+        Some(Box::new(PortalMove {
+            window: file.window.id(),
+            layout: state.layout?,
+            from,
+            to: *to,
+            select: *select,
+            saving,
+            value: value.clone(),
+        }))
     }
 
     /// A step passed the OnObjectSave stage of portal field `saving`, its
@@ -1140,12 +1346,42 @@ impl<'a> WorkerHost<'a> {
             .uncommitted
             .related
             .iter_mut()
-            .find(|d| {
-                d.table == saving.table && d.record == saving.record && d.begun == saving.begun
-            });
+            .find(|d| d.key == saving.key);
         if let Some(draft) = draft {
             let value = draft.cells.get(&saving.cell).cloned().flatten();
             draft.saved.insert(saving.cell, value);
+        }
+    }
+
+    /// Traversal already knows the exact layout object. Looking up the
+    /// field by name again could reach a different instance without a tab stop.
+    fn focus_field_object(
+        &mut self,
+        field: Option<String>,
+        object: Option<u64>,
+        selection: Option<(u64, u64)>,
+    ) {
+        let state = &mut self.s.file.window.state;
+        if state.focus != field {
+            state.typing = None;
+            state.selection = None;
+        }
+        state.field_focus = field.is_some();
+        state.focus = field;
+        state.object = object;
+        if selection.is_some() {
+            state.select = false;
+            state.selection = selection;
+        }
+        if object.is_some() {
+            // A field of the layout's table is the active object
+            // now, as entering a portal row ends the field's focus:
+            // no portal row is active [I].
+            state.portal = None;
+        }
+        self.s.file.window.touch();
+        if let Some(object) = object {
+            self.after(TriggerEvent::ObjectEnter, Some(object));
         }
     }
 
@@ -1197,7 +1433,9 @@ impl<'a> WorkerHost<'a> {
                 }
                 stages.push((TriggerEvent::ModeExit, None));
             }
-            Act::Portal { .. } => leaving_object(&mut stages, true),
+            Act::Portal { .. } | Act::InsertAssigned { .. } | Act::Traverse(_) => {
+                leaving_object(&mut stages, true)
+            }
             Act::ClosePopover {
                 popover,
                 field,
@@ -1213,7 +1451,7 @@ impl<'a> WorkerHost<'a> {
                 }
                 stages.push((TriggerEvent::ObjectExit, Some(*popover)));
             }
-            Act::Focus(field) => {
+            Act::Focus { field, .. } => {
                 leaving_object(&mut stages, true);
                 // Go to Field [ ] leaves the field and commits (6.3 O2).
                 if field.is_none() && focus.is_some() && modified {
@@ -1261,7 +1499,7 @@ impl<'a> WorkerHost<'a> {
         for (i, (event, object)) in stages.iter().enumerate().skip(from) {
             let saving = (*event == TriggerEvent::ObjectSave
                 && self.s.file.window.state.focus.is_none())
-            .then(|| self.saving_cell())
+            .then(|| self.begin_related_save())
             .flatten();
             // A trigger script repeating its own event does not fire it
             // again.
@@ -1271,7 +1509,17 @@ impl<'a> WorkerHost<'a> {
                 .values()
                 .any(|f| *f == (self.s.file.window.id(), event.id()))
                 && self.trigger_record(*event, *object).is_some();
-            if fires {
+            // Repeat validation and exit normally. Only the next save
+            // stage can consume the refusal, and only for the same move.
+            let save_move = saving
+                .filter(|_| fires)
+                .and_then(|cell| self.portal_save_move(&act, cell));
+            let retry = *event == TriggerEvent::ObjectSave
+                && self
+                    .refused_move
+                    .take()
+                    .is_some_and(|previous| Some(previous) == save_move);
+            if fires && !retry {
                 self.s.next_token += 1;
                 let token = self.s.next_token;
                 if let Some(trigger) = self.trigger(*event, *object, Some(token)) {
@@ -1279,10 +1527,12 @@ impl<'a> WorkerHost<'a> {
                         token,
                         Held {
                             act,
+                            commit_scope: self.commit_scope.clone(),
                             stage: i + 1,
                             fired: *event,
                             window: self.s.file.window.id(),
                             saving,
+                            save_move,
                         },
                     );
                     self.s
@@ -1350,6 +1600,26 @@ impl<'a> WorkerHost<'a> {
                     self.after(TriggerEvent::RecordLoad, None);
                 }
             }
+            Act::Traverse(target) => return self.enter_destination(target),
+            Act::InsertAssigned {
+                window,
+                layout,
+                row,
+                field,
+                value,
+            } => {
+                // An exit trigger can move the focus, remove this draft or
+                // shift its index. Resolve the same row and editor again.
+                let current = &self.s.file.window;
+                if current.id() != window
+                    || current.state.layout != Some(layout)
+                    || current.state.portal != Some(row)
+                {
+                    return Err(ErrorCode::RECORD_MISSING.into());
+                }
+                let editor = self.insert_editor(field).ok_or(HostError::Unsupported)?;
+                return self.insert_portal_value(field, editor, &value);
+            }
             Act::Portal { row, select } => {
                 let row = match row {
                     Some(mut row) => {
@@ -1371,8 +1641,12 @@ impl<'a> WorkerHost<'a> {
                         };
                         // In a portal with an order of its own the row keeps
                         // its record (#192, `Portal::own_order`).
-                        row.clicked =
-                            portal.is_some_and(|portal| portal.own_order) && row.identity.is_some();
+                        row.bind_after_move(portal.is_some_and(|portal| portal.own_order));
+                        // Reveal the editor only after the exit triggers
+                        // and the row check above (13.24).
+                        if portal.is_some() {
+                            self.reveal_field(row.field);
+                        }
                         Some(row)
                     }
                     None => None,
@@ -1413,7 +1687,12 @@ impl<'a> WorkerHost<'a> {
                     self.after(TriggerEvent::ObjectEnter, Some(button));
                 }
             }
-            Act::Focus(field) => {
+            Act::Focus {
+                field,
+                select,
+                reveal_on,
+                selection,
+            } => {
                 // Leaving the field (a portal row's too) for none commits
                 // the record (calc-functions.md 6.3 O2, s33), which leaves
                 // the portal (13.24).
@@ -1421,25 +1700,26 @@ impl<'a> WorkerHost<'a> {
                     self.commit_window()?;
                     self.s.file.window.state.portal = None;
                 }
+                // A later Insert must never inherit the previous editor's
+                // select-all flag. Only change it once the move is allowed.
+                self.s.file.window.state.select = select;
                 let object = field.as_deref().and_then(|f| self.field_object(f));
-                let state = &mut self.s.file.window.state;
-                if state.focus != field {
-                    state.typing = None;
-                    state.selection = None;
+                if let Some(layout) =
+                    reveal_on.filter(|id| Some(*id) == self.s.file.window.state.layout)
+                {
+                    self.reveal_field(object);
+                    // Wait for the exit triggers to accept the move. Set
+                    // Selection supplies its own range instead.
+                    if selection.is_none()
+                        && self.s.file.window.state.mode == Mode::Browse
+                        && self.s.file.window.state.focus != field
+                        && object.is_some_and(|id| self.calendar_date(layout, id))
+                    {
+                        self.s.file.window.state.select = true;
+                    }
                 }
-                state.focus = field.clone();
-                state.object = object;
-                state.field_focus = field.is_some();
-                if object.is_some() {
-                    // A field of the layout's table is the active object
-                    // now, as entering a portal row ends the field's focus:
-                    // no portal row is active [I].
-                    state.portal = None;
-                }
-                self.s.file.window.touch();
-                if let Some(object) = object {
-                    self.after(TriggerEvent::ObjectEnter, Some(object));
-                }
+                let range = selection.filter(|_| reveal_on == self.s.file.window.state.layout);
+                self.focus_field_object(field, object, range);
             }
             Act::NewRecord | Act::Duplicate => {
                 self.commit_window()?;
@@ -1447,9 +1727,20 @@ impl<'a> WorkerHost<'a> {
                     self.create_duplicate()?;
                 } else {
                     let set = self.current_set_name();
+                    let locals = self
+                        .commit_scope
+                        .as_ref()
+                        .filter(|scope| scope.creation_scope && scope.file == self.s.file.id)
+                        .map(|scope| scope.locals.clone());
                     let (window, provider) = self.wp();
                     window
-                        .new_record(provider, FieldChanges::new(), Default::default(), set)
+                        .new_record(
+                            provider,
+                            FieldChanges::new(),
+                            Default::default(),
+                            set,
+                            locals,
+                        )
                         .map_err(data_error)?;
                 }
                 self.s.file.cache.borrow_mut().records.clear();
@@ -1503,6 +1794,11 @@ impl<'a> WorkerHost<'a> {
     /// validation". The records written go to OnWindowTransaction, at
     /// Commit Transaction when a transaction is open.
     fn commit_window_with(&mut self, skip_validation: bool) -> HostResult {
+        let locals = self
+            .commit_scope
+            .as_ref()
+            .filter(|scope| scope.file == self.s.file.id)
+            .map(|scope| scope.locals.clone());
         // What the commit sends its hosts from here on, through any file
         // (#152).
         let mark = self.p().submission_mark();
@@ -1554,7 +1850,7 @@ impl<'a> WorkerHost<'a> {
             file.window.commit(
                 self.provider.get_mut().as_mut(),
                 &|name| ids.get(name).copied(),
-                skip_validation,
+                (skip_validation, locals),
                 set,
                 &numbers,
                 file.transaction.as_mut(),
@@ -1825,7 +2121,15 @@ impl<'a> WorkerHost<'a> {
             .state
             .layout
             .zip(self.s.file.window.state.record);
-        match self.commit_window() {
+        // A user save outside a script has an empty local scope.
+        self.commit_scope = Some(RecordScope {
+            file: self.s.file.id,
+            locals: om_data::rules::WriteFileVariables::new(Default::default()),
+            creation_scope: false,
+        });
+        let saved = self.commit_window();
+        self.commit_scope = None;
+        match saved {
             Ok(()) => Ok(()),
             Err(error) => {
                 let code = match &error {
@@ -1861,7 +2165,7 @@ impl<'a> WorkerHost<'a> {
     /// related records' included, go with them (containers.md 5.1).
     fn discard_record(&mut self) -> Result<(), DataError> {
         let mut taken = self.container_drafts();
-        let mut related = self.related_container_drafts();
+        let mut related = self.related_container_drafts(|_| true);
         self.leave_provider_owned(&mut taken, &mut related);
         let (window, provider) = self.wp();
         let (id, layout, record) = (window.id(), window.state.layout, window.state.record);
@@ -2086,7 +2390,8 @@ impl<'a> WorkerHost<'a> {
                 session,
                 (values, cells),
                 (privilege_set, record_number),
-                om_data::RecordCreation::Other,
+                om_data::RecordCreation::DuplicateRecord,
+                None,
             )
         };
         let made = match made {
@@ -2264,6 +2569,12 @@ impl<'a> WorkerHost<'a> {
     /// schema, with the window's drafts on the current record. `None`
     /// without a schema.
     fn file<R>(&self, f: impl Fn(&FileCalc<'_>) -> R) -> Option<R> {
+        self.file_with_source(|file, _| f(file))
+    }
+
+    /// A calculation that must distinguish a missing provider answer
+    /// from a FileMaker error can inspect the source after its reads.
+    fn file_with_source<R>(&self, f: impl Fn(&FileCalc<'_>, &CachedSource<'_>) -> R) -> Option<R> {
         let schema = self.current_schema()?;
         let (result, waited) = self.file_over(&schema, &f);
         if !waited {
@@ -2278,7 +2589,11 @@ impl<'a> WorkerHost<'a> {
 
     /// [`Self::file`] over `schema`, and whether a read waited for a
     /// related file ([`CalcNeed::Occurrence`]).
-    fn file_over<R>(&self, schema: &Arc<CalcSchema>, f: &impl Fn(&FileCalc<'_>) -> R) -> (R, bool) {
+    fn file_over<R>(
+        &self,
+        schema: &Arc<CalcSchema>,
+        f: &impl Fn(&FileCalc<'_>, &CachedSource<'_>) -> R,
+    ) -> (R, bool) {
         let schema = Arc::clone(schema);
         let provider = &self.provider;
         let fetch = |needs: &[CalcNeed]| provider.borrow_mut().calc_data(needs).ok();
@@ -2307,7 +2622,7 @@ impl<'a> WorkerHost<'a> {
             .report_session
             .as_ref()
             .map_or(file, |info| file.with_session(info));
-        let result = f(&file);
+        let result = f(&file, &source);
         let waited = source
             .missing()
             .iter()
@@ -2364,7 +2679,22 @@ impl<'a> WorkerHost<'a> {
                 .get(&cell)
                 .or_else(|| prepared?.values.get(&cell))
         };
-        let text = shown.and_then(|value| value.as_deref()).unwrap_or_default();
+        // After a refused background save the prepared amount is still
+        // correct during entry, then the replacement reaches OnObjectSave.
+        let retry = def.class == FieldClass::Calculation && draft.retyped_input().is_some();
+        let calculated = if (shown.is_none() || retry)
+            && occurrence == draft.occurrence
+            && repetition <= 1
+            && (def.class == FieldClass::Calculation || om_data::rules::named_number_default(def))
+        {
+            self.new_line_value(draft, field)
+        } else {
+            None
+        };
+        let text = calculated
+            .as_deref()
+            .or_else(|| shown.and_then(|value| value.as_deref()))
+            .unwrap_or_default();
         let cx = Ctx::new(&schema.locale, self.today);
         Some(Ok(stored_value(text, def.value_type, &cx)))
     }
@@ -2541,6 +2871,7 @@ impl<'a> WorkerHost<'a> {
             prepared: None,
             single_field_step,
             assignments: open.assignments.clone(),
+            assigned_history: open.assigned_history.clone(),
         };
         let others: Vec<om_data::PendingRecord> = open
             .related
@@ -2558,12 +2889,21 @@ impl<'a> WorkerHost<'a> {
                 })
             })
             .collect::<Option<_>>()?;
+        self.pending_values(own, others, open.session)
+    }
+
+    fn pending_values(
+        &self,
+        own: om_data::ScriptWrite,
+        others: Vec<om_data::PendingRecord>,
+        session: bool,
+    ) -> Option<Arc<om_data::PendingValues>> {
         // A new record the window holds in its own record session, set
         // aside while another window's transaction is open (#892), is
         // computed in that session, as its commit enters it
         // (`Window::commit`): the other transaction does not hold its
         // creation values.
-        let apart = open.session && {
+        let apart = session && {
             let provider = self.provider.borrow();
             provider.record_session_held() && !provider.record_session_open()
         };
@@ -2778,7 +3118,11 @@ impl<'a> WorkerHost<'a> {
             0
         } else if window.is_new() {
             1
-        } else if !state.drafts.is_empty() || !window.cells().is_empty() {
+        } else if !state.drafts.is_empty() || !window.cells().is_empty()
+            // Entering a change on either kind of portal row opens
+            // the parent. Set Field alone leaves it closed (13.24).
+            || state.uncommitted.related.iter().any(|d| !d.deleted && !d.typed.is_empty())
+        {
             2
         } else {
             0
@@ -2873,10 +3217,13 @@ impl<'a> WorkerHost<'a> {
             window: state.placement.as_ref().map(|p| {
                 let mut info = p.window_info(state.toolbar, state.menubar, state.zoom, &state.uuid);
                 info.toolbar_locked = state.toolbar_locked;
+                info.formatting_allowed = state.formatting_allowed;
                 info.style = state.style.number();
                 info
             }),
             layout_name: layout.map(|(_, l)| l.name.clone()).unwrap_or_default(),
+            window_layout_id: state.layout,
+            front_panels: crate::calc::front_panels(&state.panels, state.layout),
             layout_number: layout.map(|(i, _)| if layout_shown { i as u64 + 1 } else { 0 }),
             layout_count: Some(layouts.len() as u64),
             layout_access_here,
@@ -3010,6 +3357,24 @@ impl<'a> WorkerHost<'a> {
                 .clone()
                 .ok_or(HostError::Error(ErrorCode::FIELD_MISSING)),
         }
+    }
+
+    /// Whether a named insert would lose the identity of a related record.
+    /// A global aliases the same session value through either occurrence.
+    fn related_insert(&mut self, field: FieldRef) -> bool {
+        self.s.file.window.state.mode != Mode::Find
+            && self.is_related(field.occurrence)
+            && self
+                .schema()
+                .and_then(|schema| schema.field(field.occurrence, field.field))
+                .is_some_and(|def| !def.global)
+    }
+
+    fn named_insert_target(&mut self, field: Option<FieldRef>) -> HostResult<String> {
+        if field.is_some_and(|field| self.related_insert(field)) {
+            return Err(HostError::Unsupported);
+        }
+        self.target_name(field)
     }
 
     fn set_named(&mut self, name: &str, text: String) -> HostResult {
@@ -3668,6 +4033,15 @@ impl CalcHost for WorkerHost<'_> {
                 return Ok(Value::text(criterion));
             }
         }
+        if repetition == 1 {
+            if let Some((_, text)) = self.line_calculation(context, occurrence, record, field) {
+                let cx = Ctx::new(
+                    &self.schema().ok_or(CalcError::FIELD_MISSING)?.locale,
+                    self.today,
+                );
+                return Ok(stored_value(&text, ValueType::Number, &cx));
+            }
+        }
         // Only a summary reads unstored calculations itself (#615).
         let summary = (self.schema().and_then(|s| s.field(occurrence, field)))
             .is_some_and(|def| def.class == om_data::host::FieldClass::Summary);
@@ -3686,6 +4060,45 @@ impl CalcHost for WorkerHost<'_> {
             || context.occurrence.zip(context.record),
             |schema| schema.relationship_origin(context, related),
         )
+    }
+
+    fn last_source(&self, context: &Context, related: u64, field: u64) -> LastSource {
+        let Some((parent, record)) = context.occurrence.zip(context.record) else {
+            return LastSource::RelatedSet;
+        };
+        let Some((portal, row)) = self.calculation_row(parent, record) else {
+            return if self.committing_line_number(parent, record, related, field) {
+                LastSource::RelatedSetWithDrafts
+            } else {
+                LastSource::RelatedSet
+            };
+        };
+        let Some(schema) = self.current_schema() else {
+            return LastSource::RelatedSet;
+        };
+        let Some(def) = schema.field(related, field) else {
+            return LastSource::RelatedSet;
+        };
+        if def.global
+            || def.repetitions != 1
+            || !(portal == related || schema.path_through_portal(parent, portal, related))
+        {
+            return LastSource::RelatedSet;
+        }
+        match (def.class, def.value_type) {
+            (FieldClass::Data, ValueType::Number)
+                if portal == related
+                    && row.is_some_and(|r| self.entering_line_number(related, r, field)) =>
+            {
+                LastSource::Empty
+            }
+            (FieldClass::Data, ValueType::Number | ValueType::Text) => LastSource::ActiveRow,
+            // Calculations on items beyond the line keep the set search.
+            (FieldClass::Calculation, ValueType::Number) if portal == related && def.stored => {
+                LastSource::ActiveRow
+            }
+            _ => LastSource::RelatedSet,
+        }
     }
 
     fn related_records(
@@ -3730,6 +4143,281 @@ impl CalcHost for WorkerHost<'_> {
         Ok(records)
     }
 
+    fn aggregate_records(
+        &mut self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+        field: u64,
+        variables: Option<(&Variables, &Variables)>,
+    ) -> Result<Vec<u64>, CalcError> {
+        // The parent supplies the lines. An aggregate beyond the portal
+        // starts at the active line (calc-values.md, intermediate hop).
+        if let Some((portal, row)) = self.calculation_row(occurrence, record) {
+            if let Some(schema) = self
+                .current_schema()
+                .filter(|s| s.path_through_portal(occurrence, portal, related))
+            {
+                let Some(id) = row else { return Ok(Vec::new()) };
+                let mut items = self.related_records(portal, id, related)?;
+                // Starting at the line bypasses the parent's deletion filter.
+                if let Some(table) = schema.table_of(related) {
+                    let open = &self.s.file.window.state.uncommitted;
+                    items.retain(|r| !open.deletes(table.id, *r));
+                }
+                return Ok(items);
+            }
+        }
+        if self.s.file.context.local.is_some()
+            && record != NO_RECORD
+            && !is_begun(record)
+            && self.s.file.transaction.is_none()
+            && self.s.file.window.state.drafts.is_empty()
+            && self.s.file.window.state.uncommitted.is_empty()
+        {
+            if let Some(key) = self.schema().and_then(|schema| {
+                om_data::host::WindowMatch::for_aggregate(schema, occurrence, related, field)
+            }) {
+                let info = self.session_info();
+                let vars = variables
+                    // As in variables(), only report calculations use
+                    // the script's lent scopes outside the evaluator.
+                    .or_else(|| {
+                        self.lent
+                            .as_ref()
+                            .filter(|_| self.report_record.is_some())
+                            .map(|(l, g)| (l, g))
+                    })
+                    .unwrap_or((&self.s.file.variables, &self.s.file.variables));
+                return self
+                    .file(|file| key.records(file, record, &info, vars))
+                    .unwrap_or_else(|| Err(om_data::host::relationship_missing()));
+            }
+        }
+        let mut records = self.related_records(occurrence, record, related)?;
+        if records.is_empty() {
+            records.extend(self.first_aggregate_draft(occurrence, record, related, field));
+        }
+        Ok(records)
+    }
+
+    fn append_list_drafts(
+        &self,
+        occurrence: u64,
+        record: u64,
+        field: FieldId,
+        records: &mut Vec<u64>,
+    ) {
+        self.list_drafts(occurrence, record, field.occurrence, field.field, records);
+    }
+
+    fn number_drafts(
+        &mut self,
+        function: NumericAggregate,
+        context: &Context,
+        field: FieldId,
+        first: u64,
+    ) -> Vec<DraftNumber> {
+        let file = &self.s.file;
+        let state = &file.window.state;
+        let mut values = Vec::new();
+        // Remember the read once for the set, regardless of how many
+        // saved lines contributed to it.
+        if state.uncommitted.related.is_empty() {
+            self.remember_line_total(context, field, function);
+            return values;
+        }
+        let Some((parent, record)) = context.occurrence.zip(context.record) else {
+            return values;
+        };
+        let key = (parent, record, field);
+        // With no saved matches, aggregate_records can supply a single
+        // draft. That first match already contributed in aggregate_number.
+        if is_begun(first)
+            || context.occurrence != file.occurrence
+            || context.record != state.record.and_then(|r| u64::try_from(r).ok())
+        {
+            return values;
+        }
+        let Some(schema) = self.schema().cloned() else {
+            return values;
+        };
+        let cx = Ctx::new(&schema.locale, self.today);
+        for index in 0..state.uncommitted.related.len() {
+            let draft = &self.s.file.window.state.uncommitted.related[index];
+            if draft.occurrence != field.occurrence {
+                continue;
+            }
+            let Some(current) = self.new_line_total(draft, field.field) else {
+                continue;
+            };
+            let window = &mut self.s.file.window;
+            let draft = &mut window.state.uncommitted.related[index];
+            let readings = draft.first_totals.entry(field.field).or_default();
+            readings.keep_on_entry = draft.initial_number.is_some();
+            if let Some(prior) = window.early_line_totals.get(&key) {
+                // For a plain typed Number, start tracking Sum and
+                // Count when entry begins. Earlier totals can persist
+                // for auto-entered fields and rows begun by a script.
+                // The distinction is inferred (13.24, issue 1693).
+                let typed_input = !draft.matched
+                    && draft.typed.contains(&field.field)
+                    && !draft.assigned_inputs.contains_key(&field.field)
+                    && schema
+                        .field(field.occurrence, field.field)
+                        .is_some_and(|f| {
+                            f.class == FieldClass::Data
+                                && f.options & om_data::field_options::AUTO_SOURCES == 0
+                        });
+                for &early in prior {
+                    if typed_input
+                        && matches!(early, NumericAggregate::Sum | NumericAggregate::Count)
+                    {
+                        continue;
+                    }
+                    readings.read(early, "");
+                }
+            }
+            // A read during entry can omit the line from just one
+            // component of Average, even after the field saves (13.24).
+            let (text, counted) = if function == NumericAggregate::Average {
+                let sum = readings.read(NumericAggregate::Sum, &current);
+                let count = readings.read(NumericAggregate::Count, &current);
+                (sum, !count.is_empty())
+            } else {
+                let text = readings.read(function, &current);
+                let counted = !text.is_empty();
+                (text, counted)
+            };
+            values.push(DraftNumber {
+                value: stored_value(&text, ValueType::Number, &cx),
+                counted,
+            });
+        }
+        values
+    }
+
+    fn aggregate_number(
+        &mut self,
+        function: NumericAggregate,
+        context: &Context,
+        field: FieldId,
+        record: u64,
+    ) -> Option<Result<Value, CalcError>> {
+        if self.s.file.window.state.uncommitted.related.is_empty() {
+            return None;
+        }
+        if is_begun(record) {
+            // Data fields keep the first matching draft rule. A
+            // global-key preview can also have a begun record id.
+            let state = &self.s.file.window.state;
+            if context.occurrence? != self.s.file.occurrence?
+                || context.record? != u64::try_from(state.record?).ok()?
+            {
+                return None;
+            }
+            let index = usize::try_from(record.checked_sub(BEGUN_RECORD)?).ok()?;
+            let cell = field.field;
+            if self.first_total_index(field.occurrence, cell)? != index {
+                return None;
+            }
+            let draft = self
+                .s
+                .file
+                .window
+                .state
+                .uncommitted
+                .related
+                .get_mut(index)?;
+            let current = draft.cells.get(&cell)?.as_deref().unwrap_or_default();
+            let readings = draft.first_totals.entry(cell).or_default();
+            let text = readings.read(function, current);
+            let cx = Ctx::new(&self.schema()?.locale, self.today);
+            return Some(Ok(stored_value(&text, ValueType::Number, &cx)));
+        }
+        if let Some((index, current)) =
+            self.line_calculation(context, field.occurrence, record, field.field)
+        {
+            // Only an edited line needs the old value. The ordinary line
+            // preview above has checked the relationship and field access.
+            let window = &self.s.file.window;
+            let draft = window.state.uncommitted.related.get(index)?;
+            let key = (context.occurrence?, context.record?, field);
+            let prior = if window.early_line_totals.contains_key(&key)
+                && !draft.first_totals.contains_key(&field.field)
+            {
+                let stored = self.stored_values(draft.table, record)?;
+                Some(
+                    stored
+                        .get(field.field, 1)
+                        .map(|v| self.text(v))
+                        .unwrap_or_default(),
+                )
+            } else {
+                None
+            };
+            let window = &mut self.s.file.window;
+            let draft = window.state.uncommitted.related.get_mut(index)?;
+            let readings = draft.first_totals.entry(field.field).or_default();
+            if let Some(old) = prior {
+                for &early in window.early_line_totals.get(&key)? {
+                    readings.read(early, &old);
+                }
+            }
+            let text = readings.read(function, &current);
+            let cx = Ctx::new(&self.schema()?.locale, self.today);
+            return Some(Ok(stored_value(&text, ValueType::Number, &cx)));
+        }
+        self.aggregate_draft(
+            context.occurrence?,
+            context.record?,
+            field.occurrence,
+            field.field,
+            Some(record),
+        )?;
+        // Read through the same provider cache without the window's
+        // pending edits. List and direct reads keep using the overlays.
+        let fetch = |needs: &[CalcNeed]| self.provider.borrow_mut().calc_data(needs).ok();
+        let source = CachedSource::new(&self.s.file.cache).with_fetch(&fetch);
+        let file = FileCalc::new(self.schema()?, &source, self.today);
+        Some(file.field_value(field.occurrence, record, field.field, 1))
+    }
+
+    fn pending_reference(&self, occurrence: u64, record: u64, field: FieldId) -> Option<u64> {
+        // A selected creation row has its own identity, even when empty.
+        // Never substitute another row for it (script-runtime.md 13.24).
+        let state = &self.s.file.window.state;
+        if state.portal.is_some_and(|row| row.row > 0) {
+            return None;
+        }
+        let (index, draft) =
+            self.aggregate_draft(occurrence, record, field.occurrence, field.field, None)?;
+        let access = self.schema()?.authenticated_account.set_access.as_ref();
+        if !draft.matched
+            || draft.typed.contains(&field.field)
+            || access.is_some_and(|set| set.hides_field_id(draft.table, field.field))
+        {
+            return None;
+        }
+        BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)
+    }
+
+    fn referenced_record(
+        &self,
+        occurrence: u64,
+        record: u64,
+        related: u64,
+    ) -> Result<Option<u64>, CalcError> {
+        // A direct line reference reads the selected row. A numbered
+        // reference to that same field still counts from the parent.
+        if let Some((portal, row)) = self.calculation_row(occurrence, record) {
+            if portal == related {
+                return Ok(row);
+            }
+        }
+        self.related_record(occurrence, record, related, 0)
+    }
+
     fn related_record(
         &self,
         occurrence: u64,
@@ -3737,28 +4425,36 @@ impl CalcHost for WorkerHost<'_> {
         related: u64,
         index: usize,
     ) -> Result<Option<u64>, CalcError> {
-        if is_begun(record) {
-            return Ok(None);
-        }
-        // In the active portal row a related field is that row's record.
-        if let Some((row_occurrence, row_record)) = self.s.file.window.row_record {
-            let current = self
-                .s
-                .file
-                .window
-                .state
-                .record
-                .and_then(|r| u64::try_from(r).ok());
-            if index == 0
-                && related == row_occurrence
-                && Some(occurrence) == self.s.file.occurrence
-                && Some(record) == current
+        // Beyond the portal both direct references and GetNthRecord
+        // use only the items of the selected line (script-runtime.md 13.24).
+        let active = self.calculation_row(occurrence, record);
+        let (from, id) = match active {
+            Some((portal, row))
+                if portal != related
+                    && self.current_schema().is_some_and(|schema| {
+                        schema.path_through_portal(occurrence, portal, related)
+                    }) =>
             {
-                return Ok(row_record);
+                let Some(id) = row else { return Ok(None) };
+                (portal, id)
+            }
+            _ => (occurrence, record),
+        };
+        let records = self.related_records(from, id, related)?;
+        // An empty creation row has no value. Once Set Field begins the
+        // first row, it supplies position 1 until the commit.
+        if let Some((portal, Some(draft))) = active {
+            let selected = self.s.file.window.state.portal;
+            if index == 0
+                && records.is_empty()
+                && portal == related
+                && is_begun(draft)
+                && selected.is_some_and(|row| row.row == 1)
+            {
+                return Ok(Some(draft));
             }
         }
-        self.related_records(occurrence, record, related)
-            .map(|records| records.get(index).copied())
+        Ok(records.get(index).copied())
     }
 
     fn found_record(&self, occurrence: u64, index: usize) -> Result<Option<u64>, CalcError> {
@@ -3773,6 +4469,15 @@ impl CalcHost for WorkerHost<'_> {
         related: u64,
         _direction: Option<LookupDirection>,
     ) -> Result<Option<u64>, CalcError> {
+        // Lookup treats the active line as its own table, even on the
+        // blank row. Beyond it the search starts at the selected line,
+        // as for GetNthRecord (script-runtime.md 13.24).
+        if self
+            .calculation_row(occurrence, record)
+            .is_some_and(|(portal, _)| portal == related)
+        {
+            return Err(om_data::host::relationship_missing());
+        }
         self.related_record(occurrence, record, related, 0)
     }
 
@@ -3837,6 +4542,12 @@ impl CalcHost for WorkerHost<'_> {
     }
 
     fn get(&mut self, selector: u8, context: &Context) -> Result<Value, CalcError> {
+        // A newly opened window can be queried before its first paint.
+        if selector == om_data::host::session::selector::ALLOW_FORMATTING_BAR_STATE {
+            return Ok(Value::number(i64::from(
+                self.s.file.window.state.formatting_allowed,
+            )));
+        }
         if selector == om_data::host::session::selector::STATUS_AREA_STATE {
             let window = &self.s.file.window.state;
             return Ok(om_data::host::window::status_area_state(
@@ -4199,6 +4910,10 @@ impl ScriptHost for WorkerHost<'_> {
         Some(u64::from(self.s.file.window.id()))
     }
 
+    fn current_layout_key(&mut self) -> Option<u64> {
+        self.s.file.window.state.layout.map(u64::from)
+    }
+
     fn current_file(&mut self) -> FileId {
         self.s.file.id
     }
@@ -4242,6 +4957,32 @@ impl ScriptHost for WorkerHost<'_> {
         // refused.
         let lost = self.connection_lost();
         lost || self.s.abort.swap(false, Ordering::SeqCst) || self.s.interrupted || self.s.halt
+    }
+
+    fn record_step_scope(
+        &mut self,
+        frame: Option<(FileId, &Variables)>,
+        creation_scope: bool,
+        setting_field: bool,
+    ) {
+        self.commit_scope = frame.and_then(|(file, locals)| {
+            if file != self.s.file.id
+                || self.s.file.context.local.is_none()
+                || (!creation_scope && !setting_field && !self.s.file.window.is_modified())
+            {
+                self.last_locals = None;
+                return None;
+            }
+            let snapshot = match &self.last_locals {
+                Some(last) if last.revision() == locals.revision() => last.clone(),
+                _ => self.last_locals.insert(Arc::new(locals.clone())).clone(),
+            };
+            Some(RecordScope {
+                file,
+                locals: om_data::rules::WriteFileVariables::new(snapshot),
+                creation_scope,
+            })
+        });
     }
 
     fn file_variables_changed(&mut self, file: FileId, variables: &Variables) {
@@ -4289,6 +5030,7 @@ impl ScriptHost for WorkerHost<'_> {
         };
         self.s.firing.remove(&action.action);
         if !action.proceed {
+            self.refused_move = held.save_move;
             return Ok(());
         }
         // An external trigger finished in its own file. Resume the held
@@ -4301,7 +5043,10 @@ impl ScriptHost for WorkerHost<'_> {
         // The held step runs again: words the trigger's steps or the
         // window's selection left are not its failure's (#818).
         begin_step();
-        self.run_act_from(held.act, held.stage, Some(held.fired))
+        let outer = std::mem::replace(&mut self.commit_scope, held.commit_scope);
+        let result = self.run_act_from(held.act, held.stage, Some(held.fired));
+        self.commit_scope = outer;
+        result
     }
 
     fn error_alert(&mut self, alert: &ErrorAlert) -> AlertChoice {
@@ -4323,7 +5068,23 @@ impl ScriptHost for WorkerHost<'_> {
             // Go to Record past the last record is silent.
             return AlertChoice::Continue;
         }
-        let detail = take_failure().unwrap_or_default();
+        let detail = take_failure();
+        if cfg!(any(target_os = "macos", target_os = "linux"))
+            && alert.step == 166
+            && alert.code == ErrorCode::UNAVAILABLE
+            && alert.line != 0
+        {
+            // Mac scripts can check Show/Hide Menubar's error 3 without
+            // answering an alert (script-runtime.md 4.4). Linux follows Mac.
+            // A standalone step has no script line.
+            return AlertChoice::Continue;
+        }
+        if alert.step == 167 && alert.code == ErrorCode(116) && detail.is_none() {
+            // Refresh Object leaves a missing target in Get ( LastError )
+            // without interrupting the script (script-runtime.md 4.4).
+            return AlertChoice::Continue;
+        }
+        let detail = detail.unwrap_or_default();
         if alert.script.is_empty()
             && matches!(alert.step, 28 | 126 | 127)
             && alert.code == ErrorCode(code::NO_MATCH)
@@ -4570,7 +5331,7 @@ impl Navigation for WorkerHost<'_> {
         let name = match field {
             Some(field) => {
                 let name = self.field_name(field)?;
-                if self.field_object(&name).is_none() && !self.tab_order().is_empty() {
+                if self.field_object(&name).is_none() && !self.tab_order(false).is_empty() {
                     // Not on the layout.
                     return Err(ErrorCode::FIELD_MISSING.into());
                 }
@@ -4578,12 +5339,23 @@ impl Navigation for WorkerHost<'_> {
             }
             None => None,
         };
-        self.s.file.window.state.select = select && name.is_some();
-        self.run_act(Act::Focus(name), 0)
+        let reveal_on = self.s.file.window.state.layout;
+        self.run_act(
+            Act::Focus {
+                select: select && name.is_some(),
+                field: name,
+                reveal_on,
+                selection: None,
+            },
+            0,
+        )
     }
 
     fn go_to_next_field(&mut self, forward: bool) -> HostResult {
-        let order = self.tab_order();
+        if self.s.file.window.state.mode == Mode::Browse && self.follow_tab_order(forward)? {
+            return Ok(());
+        }
+        let order = self.tab_order(self.s.file.window.state.mode == Mode::Browse);
         if order.is_empty() {
             return Ok(());
         }
@@ -4601,7 +5373,15 @@ impl Navigation for WorkerHost<'_> {
             (Some(i), true) => (i + 1) % order.len(),
             (Some(i), false) => (i + order.len() - 1) % order.len(),
         };
-        self.run_act(Act::Focus(Some(order[next].clone())), 0)
+        self.run_act(
+            Act::Focus {
+                field: Some(order[next].clone()),
+                select: false,
+                reveal_on: None,
+                selection: None,
+            },
+            0,
+        )
     }
 
     fn go_to_portal_row(
@@ -4831,6 +5611,17 @@ impl Records for WorkerHost<'_> {
         }
         // A new record reverts even unchanged: it goes (6.3 O3).
         if !self.s.file.window.is_modified() && !self.s.file.window.is_new() {
+            // Revert still exits an active portal row. Otherwise Go to
+            // Field re-enters that row instead of the first (13.24).
+            let state = &self.s.file.window.state;
+            // A script can start with a remembered row while the user
+            // is already in a field of the layout's own record.
+            if state.mode == Mode::Browse
+                && state.focus.is_none()
+                && state.portal.is_some_and(|row| row.row > 0)
+            {
+                return self.leave_objects();
+            }
             return Ok(());
         }
         if with_dialog {
@@ -5115,11 +5906,11 @@ impl Fields for WorkerHost<'_> {
     }
 
     fn set_field(&mut self, field: FieldRef, value: Value) -> HostResult {
-        self.assign_script_field(field, &value, true)
+        self.assign_script_field(field, &value, writes::Assignment::SetField)
     }
 
     fn set_dialog_field(&mut self, field: FieldRef, value: Value) -> HostResult {
-        self.assign_script_field(field, &value, false)
+        self.assign_script_field(field, &value, writes::Assignment::Other)
     }
 
     fn set_field_by_name(&mut self, name: &str, value: Value) -> HostResult {
@@ -5129,7 +5920,7 @@ impl Fields for WorkerHost<'_> {
             return self.write_named(&field, text);
         }
         let field = self.field_by_name(name)?;
-        self.write_field(field, &value, false)
+        self.write_field(field, &value, writes::Assignment::SetFieldByName)
     }
 
     fn field_by_name(&mut self, name: &str) -> HostResult<FieldRef> {
@@ -5187,11 +5978,61 @@ impl Fields for WorkerHost<'_> {
             .ok_or(HostError::Error(ErrorCode::FIELD_MISSING))
     }
 
+    fn insert_calculated(&mut self, field: FieldRef, value: Value) -> HostResult {
+        // A related field in another table has no name on the layout's
+        // own record. Resolve its editor before asking for that name.
+        if !matches!(value, Value::Container(_)) {
+            if let Some(editor) = self.insert_editor(field) {
+                let window = &self.s.file.window;
+                if let Some(row) = window
+                    .state
+                    .portal
+                    .filter(|row| row.field.is_some_and(|object| object != editor.object))
+                {
+                    if self.text(&value).is_empty() {
+                        return Err(HostError::Unsupported);
+                    }
+                    return self.run_act(
+                        Act::InsertAssigned {
+                            window: window.id(),
+                            layout: window.state.layout.ok_or(HostError::Unsupported)?,
+                            row,
+                            field,
+                            value,
+                        },
+                        0,
+                    );
+                }
+                return self.insert_portal_value(field, editor, &value);
+            }
+        }
+        self.insert(
+            InsertTarget {
+                field: Some(field),
+                select_all: true,
+            },
+            value,
+        )
+    }
+
     /// Insert Text and the other insert steps: into the focused field the
     /// text replaces its selection, as typing does, and the insertion
     /// point follows it; the field is being typed into until it is left.
     fn insert(&mut self, target: InsertTarget, value: Value) -> HostResult {
         let name = self.target_name(target.field)?;
+        if let Some(field) = target.field.filter(|&field| self.related_insert(field)) {
+            // An entire text replacement needs no selection or text read
+            // from the layout's editor. Partial insertion must first know
+            // the target row's value and selection.
+            if self.s.file.window.state.mode != Mode::Browse
+                || !target.select_all
+                || matches!(value, Value::Container(_))
+                || self.is_container_field(&name)
+            {
+                return Err(HostError::Unsupported);
+            }
+            return self.replace_related_text(field, &value);
+        }
         if matches!(value, Value::Container(_))
             && self.s.file.window.state.mode == Mode::Browse
             && self.is_container_field(&name)
@@ -5244,7 +6085,7 @@ impl Fields for WorkerHost<'_> {
     }
 
     fn insert_from(&mut self, target: InsertTarget, last_visited: bool) -> HostResult {
-        let name = self.target_name(target.field)?;
+        let name = self.named_insert_target(target.field)?;
         if self.s.file.window.state.mode == Mode::Browse && self.is_container_field(&name) {
             return Err(ErrorCode::UNAVAILABLE.into());
         }
@@ -5279,7 +6120,7 @@ impl Fields for WorkerHost<'_> {
     }
 
     fn clipboard(&mut self, op: Clipboard, target: InsertTarget) -> HostResult {
-        let name = self.target_name(target.field)?;
+        let name = self.named_insert_target(target.field)?;
         // The text clipboard carries raw field strings, not owned
         // container values. Refuse transfers until it preserves those
         // values and acquires a reference for every pasted target.
@@ -5335,15 +6176,25 @@ impl Fields for WorkerHost<'_> {
     /// the field, which gets the focus; an end before the start puts the
     /// insertion point at the start.
     fn set_selection(&mut self, field: Option<FieldRef>, start: i64, end: i64) -> HostResult {
+        let start = start.max(1);
+        let size = end.saturating_sub(start - 1).max(0);
+        let selection = Some((start as u64, size as u64));
         if let Some(field) = field {
             let name = self.field_name(field)?;
-            self.run_act(Act::Focus(Some(name)), 0)?;
+            return self.run_act(
+                Act::Focus {
+                    field: Some(name),
+                    select: false,
+                    reveal_on: self.s.file.window.state.layout,
+                    selection,
+                },
+                0,
+            );
         }
         let state = &mut self.s.file.window.state;
         if state.focus.is_some() {
-            let start = start.max(1);
             state.select = false;
-            state.selection = Some((start as u64, (end - start + 1).max(0) as u64));
+            state.selection = selection;
             self.s.file.window.touch();
         }
         Ok(())
@@ -5484,7 +6335,7 @@ impl WorkerHost<'_> {
     /// the field) or replaces the contents with "Select entire contents".
     /// Cancel is error 1.
     fn insert_from_index(&mut self, target: InsertTarget) -> HostResult {
-        let name = self.target_name(target.field)?;
+        let name = self.named_insert_target(target.field)?;
         let layout = self
             .s
             .file
@@ -6315,7 +7166,7 @@ impl Network for WorkerHost<'_> {
         let into = match request.target {
             None => om_url::Into::Variable,
             Some(target) => {
-                let name = self.target_name(target.field)?;
+                let name = self.named_insert_target(target.field)?;
                 if self.is_container_field(&name) {
                     om_url::Into::Container
                 } else {
@@ -6387,6 +7238,22 @@ impl Network for WorkerHost<'_> {
 impl Accounts for WorkerHost<'_> {}
 
 impl Platform for WorkerHost<'_> {
+    fn allow_formatting_bar(&mut self, on: bool) -> HostResult {
+        self.s.file.window.state.formatting_allowed = on;
+        self.s.file.window.touch();
+        Ok(())
+    }
+
+    fn install_menu_set(&mut self, menu_set: Option<u64>, file_default: bool) -> HostResult {
+        if standard_menu_install(menu_set.unwrap_or(1), file_default, || {
+            self.p().standard_menu_default().unwrap_or(false)
+        }) {
+            Ok(())
+        } else {
+            Err(HostError::Unsupported)
+        }
+    }
+
     fn beep(&mut self) -> HostResult {
         self.send(ScriptEvent::Beep);
         Ok(())

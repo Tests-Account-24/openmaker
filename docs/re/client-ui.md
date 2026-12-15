@@ -181,7 +181,32 @@ the background click. Portal and List view cases were not measured.
 - **Table view.** From the first record's Task cell: the main Description cell of the same row, then the attachment Description cell, then the Completion Date cell. It wraps backward within the row and never goes to the record before.
 - **Find mode.** From the attachment Description criterion: the Add Assignee button, the Assignee delete button, then the Assignee Email criterion. From the Task criterion: the Tasks navigation button, then a wrap to the main Description criterion. That is the Tab order reversed, buttons included, wrapping at the start.
 
-**A drop-down calendar** [O, #964, the Meetings starter, a local copy]. On Meeting Details, after New Record, a title typed and Tab, a location typed and Tab, the focus is in Date, a drop-down calendar with its icon holding the auto-entered current date. Typing `11/20/2026` there leaves `11/20/2026`: the date was selected, unlike an edit box's text above. The two readings differ in the control (calendar or edit box), the field's type (date or text) and how its value came (auto-entered or typed), so which of these decides is [U].
+**A drop-down calendar** [O, #964, the Meetings starter, a local copy]. On Meeting Details, after New Record, a title typed and Tab, a location typed and Tab, the focus is in Date, a drop-down calendar with its icon holding the auto-entered current date. Typing `11/20/2026` there leaves `11/20/2026`: the date was selected, unlike an edit box's text above. Stored dates also select on entry in the trials below. Whether the field type or the control determines this is [U].
+
+**Calendars without icons** [O, FileMaker Pro 26.1.1 on macOS, two local
+invoice copies, [#1701](https://github.com/OpenMaker-Dev/openmaker/issues/1701)].
+In Browse, Tab from an ordinary field selected the first date. A second
+Tab selected the next date and Shift-Tab returned to the first. Both
+dates were populated and neither calendar opened. In the other copy,
+Go to Field without Select/perform entered the first date with all ten
+characters selected and the calendar closed. Shift-Tab returned to the
+ordinary field. Two Tabs reached the dates in order, again with both
+calendars closed. See
+[the stored positions](layout-model.md#105-a-layout-members-indexes-and-a-new-objects-records).
+
+**Go to Field without Select/perform** [O, FileMaker Pro 26.1.1 on
+macOS, [#1702](https://github.com/OpenMaker-Dev/openmaker/issues/1702)].
+In the two copies above and three more, each step targeted a field
+of the layout's own table in Browse. Get ( ActiveSelectionStart )
+and Get ( ActiveSelectionSize ) gave 1 and 10 for the first date,
+1 and 9 for the next and 1 and 0 for an empty date. All three had
+drop-down calendars without icons. Ordinary edit boxes gave 2 and 0
+for a one-digit Number and 29 and 0 for 28 characters of Text. The
+step returned 0 and left the record closed in all five copies.
+[U] Go to Field with Select/perform on, a date in an ordinary edit
+box, a calendar with an icon, a field already active or a portal date.
+Tab into an empty date and inserting text after leaving the calendar
+by script were also unmeasured.
 
 **Not measured:** a portal row with several fields; a custom tab order's effect in Table view; a field whose "Go to next object using" has Tab turned off; Tab with no field focused; Tab into a drop-down list, pop-up menu or checkbox set that holds a value, or into a calendar in Find mode or in a portal row.
 
@@ -240,7 +265,9 @@ gray.
 - **Format**: Font >, Size >, Style >, Align Text >, Line Spacing >,
   Text Color >.
 - **Records** (Browse/Preview): New Record ⌘N, Duplicate Record ⌘D, Delete
-  Record... ⌘E | Delete All Records... | Go to Record >, Refresh Window ⇧⌘R |
+  Record... ⌘E | Delete All Records... (Delete Found Records... for a
+  [partial found set](script-runtime.md#browse-commands-during-a-pause)) |
+  Go to Record >, Refresh Window ⇧⌘R |
   Show All Records ⌘J, Show Omitted Only, Omit Record ⌘T, Omit Multiple...
   ⇧⌘T | Modify Last Find ⌘R, Saved Finds > | Sort Records... ⌘S, Unsort |
   Replace Field Contents... ⌘=, Relookup Field Contents | Revert Record...
@@ -529,6 +556,19 @@ artwork. The comparison is retained privately
 
 **Unknowns:** the exact dimming formula, other kinds of artwork, and
 whether the same effect applies below the last part.
+
+### Saved portal captions in Layout mode
+
+[O] In FileMaker Pro 26.1.1, a saved portal in a tab panel showed its
+related occurrence name and the row indicator `[1..5+]` inside the
+lower-left corner. The caption appeared both with the portal selected
+and with only a field in its authored first row selected. There was no
+caption over the first row. The evidence is the private Layout captures
+from the [#888 native run](https://github.com/OpenMaker-Dev/openmaker/issues/888#issuecomment-7231598734).
+
+**Unknowns:** caption placement for a single visible row or a very short
+portal, and the row indicator rules for a different initial row or when
+vertical scrolling is disabled.
 
 ### Web viewer artwork in Layout mode
 

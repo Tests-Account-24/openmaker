@@ -13,7 +13,7 @@ mod fixture;
 use std::path::{Path, PathBuf};
 
 use common::App;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;
 use om_data::{DataError, DataProvider};
 use om_gui::licensing::{LicenseKey, LicenseStore};
@@ -2329,9 +2329,974 @@ enum RelatedProbe {
     CalculatedMatchKey,
 }
 
+fn related_tree(scripts: &[om_scripts::Script]) -> om_hbam::OwnedNode {
+    use om_hbam::OwnedNode;
+
+    let mut root = fixture::tree(scripts, true);
+    fixture::add_local_accounts(&mut root);
+    add_name_field(&mut root);
+    fixture::add_calculated(&mut root);
+    let relationship: &[&[u8]] = &[&[3], &[0xfb], &[5], &[1], &[2]];
+    let mut definition = root.at(relationship).unwrap().value.clone().unwrap();
+    let flags = definition.len() - 4;
+    definition[flags..].copy_from_slice(&0x10u32.to_be_bytes());
+    root.put(relationship, OwnedNode::leaf(Vec::new(), definition));
+    root
+}
+
+#[test]
+fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
+    use fixture::{NOTES, NOTES_OCCURRENCE, OCCURRENCE};
+    use om_scripts::{flag, Calculation, ScriptStep};
+
+    const EXTENDED: u64 = 5;
+    const AMOUNT: u64 = 3;
+    const UNITS: u64 = 4;
+    let mut names = fixture::calculated_names();
+    names.add_field(NOTES, EXTENDED, "Extended");
+    names.add_field(NOTES, AMOUNT, "Amount");
+    names.add_field(NOTES, UNITS, "Units");
+    let mut context = om_formula::Context::new(&names);
+    context.occurrence = Some(OCCURRENCE);
+    let calculation = |source| {
+        let expr = om_formula::compile(source, &context).unwrap();
+        Calculation::new(None, om_formula::polish::encode(&expr.expr))
+    };
+    let reading = |source| {
+        let mut dialog = show("\"\"");
+        dialog.set_calculation(1, Some(&calculation(source)));
+        dialog
+    };
+    let mut report = reading(
+        r#"Get ( LastError ) & "|" & Count ( Notes::Amount ) & "|"
+           & Sum ( Notes::Amount ) & "|"
+           & Substitute ( List ( Notes::Amount ) ; Char ( 13 ) ; "/" ) & "|" & Notes::Amount
+           & If ( Count ( Notes::Amount ) >= 2 ; "|" & Notes::Extended & "|"
+             & Substitute ( List ( Notes::Extended ) ; Char ( 13 ) ; "/" )
+             & "|" & Sum ( Notes::Extended )
+             & If ( Get ( ScriptName ) = "Report on save" ; "|" & Min ( Notes::Extended ) ; "" ) ; "" )"#,
+    );
+    let read_last = reading(r#""last [" & Last ( Notes::Extended ) & "]""#);
+    let sum = reading(r#""sum " & Sum ( Notes::Extended )"#);
+    let mut revert = ScriptStep::new(51);
+    revert.flags |= flag::NO_INTERACT;
+    let mut commit = ScriptStep::new(75);
+    commit.flags |= flag::NO_INTERACT;
+    let mut first = ScriptStep::new(99);
+    first.value = 1;
+    first.flags |= flag::MENU_SELECTION | flag::NO_INTERACT | flag::SELECT_ALL;
+    let mut last = first.clone();
+    last.value = 2;
+    let amount = fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "10");
+    let mut insert = ScriptStep::new(77);
+    insert.flags |= flag::SELECT_ALL;
+    insert.set_field_spec(0, amount.field_spec());
+    insert.set_calculation(0, amount.calculation(0).as_ref());
+    let mut second = first.clone();
+    second.value = 5;
+    second.set_calculation(0, Some(&fixture::calc("2")));
+    let mut replace = insert.clone();
+    replace.set_calculation(0, Some(&fixture::calc("9")));
+    let mut units = insert.clone();
+    units.set_field_spec(
+        0,
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "2").field_spec(),
+    );
+    units.set_calculation(0, Some(&fixture::calc("2")));
+    let mut five = insert.clone();
+    five.set_calculation(0, Some(&fixture::calc("5")));
+    let edit_both = vec![
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "3"),
+        // Publish the earlier draft to the window before the insert.
+        report.clone(),
+        five,
+        report.clone(),
+    ];
+    let mut enter = ScriptStep::new(17);
+    enter.set_field_spec(0, amount.field_spec());
+    enter.flags |= flag::SELECT_ALL;
+    let mut enter_units = enter.clone();
+    enter_units.set_field_spec(0, units.field_spec());
+    let new_price = vec![last.clone(), enter.clone()];
+    let retype = vec![
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "6"),
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "4"),
+        enter,
+    ];
+    let retype_units = vec![
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "5"),
+        enter_units.clone(),
+    ];
+    let body = |value| fixture::set_field_in(NOTES_OCCURRENCE, fixture::BODY, value);
+    let units_after_text = vec![
+        second.clone(),
+        body(r#""description""#),
+        enter_units.clone(),
+    ];
+    let mut enter_body = ScriptStep::new(17);
+    enter_body.set_field_spec(0, body("0").field_spec());
+    enter_body.flags |= flag::SELECT_ALL;
+    let new_amount = reading(
+        r#""new " & Notes::Extended & "|" & Last ( Notes::Extended ) & "|"
+           & Substitute ( List ( Notes::Extended ) ; Char ( 13 ) ; "/" ) & "|"
+           & Count ( Notes::Extended ) & "|" & Sum ( Notes::Extended )"#,
+    );
+    let mut insert_units = units.clone();
+    insert_units.set_calculation(0, Some(&fixture::calc("7")));
+    let listed_units = reading(
+        r#""units " & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" )
+            & "|" & Notes::Units & "|" & Last ( Notes::Units )"#,
+    );
+    let read_line = vec![
+        last.clone(),
+        enter_units.clone(),
+        ScriptStep::new(62),
+        listed_units.clone(),
+        reading(r#""early sum " & Sum ( Notes::Extended )"#),
+        enter_body.clone(),
+        listed_units.clone(),
+        reading(
+            r#""average " & Round ( Average ( Notes::Extended ) ; 2 )
+               & "|" & Count ( Notes::Units ) & "|" & Sum ( Notes::Units )"#,
+        ),
+        new_amount.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "5"),
+        new_amount.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "2"),
+        new_amount.clone(),
+        enter_units.clone(),
+        ScriptStep::new(62),
+        new_amount.clone(),
+        enter_body.clone(),
+        new_amount.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "2"),
+        insert_units,
+        reading(r#""inserted " & Get ( LastError ) & "|" & Notes::Units & "|" & Notes::Extended"#),
+        enter_body.clone(),
+        new_amount,
+        revert.clone(),
+        // A line begun by Set Field contributes to the total even
+        // before the user leaves Units. Sum of Units keeps the default
+        // it saw before typing. The price contributes immediately.
+        last.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
+        reading(
+            r#""initial " & Notes::Units & "|" & Notes::Extended & "|" & Sum ( Notes::Units )"#,
+        ),
+        enter_units,
+        ScriptStep::new(62),
+        reading(
+            r#""typing " & Notes::Units & "|" & Notes::Extended & "|" & Sum ( Notes::Extended )
+            & "|" & Sum ( Notes::Units ) & "|" & Sum ( Notes::Amount ) & "|" & Count ( Notes::Units )"#,
+        ),
+        enter_body.clone(),
+        reading(
+            r#""left " & Notes::Extended & "|" & Sum ( Notes::Extended ) & "|"
+            & Count ( Notes::Extended ) & "|" & Average ( Notes::Extended ) & "|"
+            & Max ( Notes::Extended ) & "|" & Substitute ( List ( Notes::Extended ) ; Char ( 13 ) ; "/" )
+            & "|" & Sum ( Notes::Units ) & "|" & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" )"#,
+        ),
+        revert.clone(),
+        // Only the functions read before the new line existed omit it.
+        reading(
+            r#""prior " & Sum ( Notes::Extended ) & "|" & Count ( Notes::Amount )
+            & "|" & Sum ( Notes::Units )"#,
+        ),
+        last.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
+        reading(
+            r#""held " & Sum ( Notes::Extended ) & "|" & Count ( Notes::Extended )
+            & "|" & Round ( Average ( Notes::Extended ) ; 2 ) & "|" & Sum ( Notes::Amount )
+            & "|" & Count ( Notes::Amount ) & "|" & Average ( Notes::Amount )
+            & "|" & Sum ( Notes::Units ) & "|" & Count ( Notes::Units )"#,
+        ),
+        revert.clone(),
+        // Read the saved set again before typing starts the next row.
+        reading(
+            r#""before typing " & Sum ( Notes::Amount ) & "|" & Count ( Notes::Amount )
+            & "|" & Sum ( Notes::Extended )"#,
+        ),
+    ];
+    let mut capture = ScriptStep::new(86);
+    capture.flags |= flag::TURN_ON;
+    let mut retry = new_price.clone();
+    let status = reading(
+        r#"Get ( LastError ) & "/" & Get ( ActiveFieldName ) & "|" & Notes::Units
+           & "|" & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" ) & "|" & Last ( Notes::Units )
+           & "|" & Count ( Notes::Units ) & "|" & Sum ( Notes::Units ) & "|" & Last ( Notes::Amount )"#,
+    );
+    retry.extend([
+        ScriptStep::new(62),
+        capture,
+        fixture::set_variable("$$refuse", "1"),
+        reading(
+            r#""early count " & Count ( Notes::Extended ) & "|" & Notes::Units
+               & "|" & Substitute ( List ( Notes::Units ) ; Char ( 13 ) ; "/" ) & "|" & Last ( Notes::Units )
+               & "|" & Count ( Notes::Units ) & "|" & Sum ( Notes::Amount )
+               & "|" & Notes::Amount & "|" & Last ( Notes::Amount )"#,
+        ),
+        enter_body.clone(),
+        status.clone(),
+        enter_body.clone(),
+        status,
+        reading(r#""average " & Average ( Notes::Extended )"#),
+        fixture::set_variable("$$refuse", r#""""#),
+        revert.clone(),
+    ]);
+    let retype_body = vec![
+        second.clone(),
+        body(r#""original""#),
+        commit.clone(),
+        second.clone(),
+        body(r#""assigned""#),
+        enter_body.clone(),
+    ];
+    let edit_saved = vec![
+        // Going to another parent and back keeps the earlier Sum on this one.
+        fixture::go_to_record(2),
+        reading(r#""away " & Get ( RecordNumber ) & " [" & Sum ( Notes::Extended ) & "]""#),
+        fixture::go_to_record(1),
+        first.clone(),
+        read_last.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "21"),
+        read_last.clone(),
+        sum.clone(),
+        revert.clone(),
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
+        commit.clone(),
+        second.clone(),
+        units,
+        commit.clone(),
+        second,
+        replace,
+        report.clone(),
+    ];
+    let mut leave_amount = ScriptStep::new(17);
+    leave_amount.set_field_spec(
+        0,
+        fixture::set_field_in(NOTES_OCCURRENCE, fixture::BODY, "0").field_spec(),
+    );
+    let bodies = show(r#""list " & Substitute ( List ( Notes::Body ) ; Char ( 13 ) ; "/" )"#);
+    let steps = vec![
+        first.clone(),
+        amount,
+        fixture::set_field_in(NOTES_OCCURRENCE, fixture::BODY, r#""101""#),
+        bodies.clone(),
+        last.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
+        fixture::set_field_in(NOTES_OCCURRENCE, fixture::BODY, r#""707""#),
+        bodies,
+        report.clone(),
+        revert.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "10"),
+        report.clone(),
+        revert.clone(),
+        report.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "10"),
+        fixture::set_field_in(NOTES_OCCURRENCE, fixture::TASK, r#""another key""#),
+        report.clone(),
+        revert.clone(),
+        // The save trigger reads the first 10. Set Field replaces the
+        // amount, but that Sum lasts until the record is reverted.
+        first.clone(),
+        insert.clone(),
+        leave_amount.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
+        report.clone(),
+        revert.clone(),
+        // Before leaving Amount there is no contributing read yet.
+        first.clone(),
+        insert.clone(),
+        report.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "7"),
+        report.clone(),
+        leave_amount,
+        report.clone(),
+        revert.clone(),
+        first,
+        insert.clone(),
+        show(r#""editing " & Get ( RecordOpenState ) & "/" & Get ( ActiveFieldName )"#),
+        report.clone(),
+        commit.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "20"),
+        report.clone(),
+        commit,
+        report.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, r#""""#),
+        report.clone(),
+        revert,
+        report.clone(),
+        // Leave the next creation row entered for a user save after the script ends.
+        last,
+        read_last,
+        insert,
+    ];
+    report.set_calculation(
+        0,
+        Some(&fixture::calc(
+            r#""Saving in state " & Get ( RecordOpenState )"#,
+        )),
+    );
+    let mut allow = ScriptStep::new(103);
+    allow.set_calculation(
+        0,
+        Some(&calculation("IsEmpty ( $$refuse ) and Notes::Amount <> 3")),
+    );
+    let mut remember_line = fixture::set_variable("$$line", "0");
+    remember_line.set_calculation(
+        1,
+        Some(&calculation(
+            r#"Get ( ActivePortalRowNumber ) & "|" & Notes::Amount
+               & "|" & Last ( Notes::Amount ) & "|" & Last ( Notes::Extended )"#,
+        )),
+    );
+    let mut root = related_tree(&[
+        fixture::script(1, "Related total", steps),
+        fixture::script(2, "Report on save", vec![report, allow]),
+        fixture::script(3, "Edit saved amount", edit_saved),
+        fixture::script(4, "Edit both inputs", edit_both),
+        fixture::script(5, "Enter assigned amount", retype),
+        fixture::script(6, "Read saved amounts", vec![sum]),
+        fixture::script(7, "Enter assigned text", retype_body),
+        fixture::script(8, "Enter assigned units", retype_units),
+        fixture::script(9, "Enter units after text", units_after_text),
+        fixture::script(
+            10,
+            "Read open state",
+            vec![show(r#""state " & Get ( RecordOpenState )"#)],
+        ),
+        fixture::script(11, "Enter new units", read_line),
+        fixture::script(12, "Retry refused move", retry),
+        fixture::script(13, "Enter new price", new_price),
+        fixture::script(
+            14,
+            "Read committed row",
+            vec![reading(
+                r#""row " & Get ( ActivePortalRowNumber ) & "|" & Notes::Amount & " commit " & $$line"#,
+            )],
+        ),
+        fixture::script(
+            15,
+            "Read pending units",
+            vec![ScriptStep::new(62), listed_units, enter_body],
+        ),
+        fixture::script(16, "Remember line on commit", vec![remember_line]),
+    ]);
+    fixture::add_field(
+        &mut root,
+        NOTES,
+        EXTENDED,
+        "Extended",
+        2,
+        2,
+        0,
+        0x8000_0000,
+        0,
+    );
+    fixture::add_formula(
+        &mut root,
+        &names,
+        (NOTES, NOTES_OCCURRENCE),
+        EXTENDED,
+        5,
+        "Amount * Units",
+    );
+    fixture::add_field(&mut root, NOTES, AMOUNT, "Amount", 1, 2, 0, 0x8000_0000, 0);
+    fixture::add_field(&mut root, NOTES, UNITS, "Units", 1, 2, 0, 0x8000_0008, 0);
+    fixture::add_formula(
+        &mut root,
+        &names,
+        (NOTES, NOTES_OCCURRENCE),
+        UNITS,
+        5,
+        "If ( IsEmpty ( Units ) ; 1 )",
+    );
+    // Scrolling makes the creation row available after each new note.
+    use om_layout::encode::{bytes, double, rect, uint, PORTAL};
+    let layout = om_hbam::slot::uint_segment(fixture::LAYOUT);
+    let occurrence = om_hbam::serial::id_of_raw(NOTES_OCCURRENCE).unwrap();
+    let bounds = om_layout::Rect {
+        top: 60.0,
+        left: 10.0,
+        bottom: 140.0,
+        right: 410.0,
+        ..Default::default()
+    };
+    let mut options = Vec::new();
+    uint(2, occurrence, &mut options);
+    uint(3, 1, &mut options);
+    double(6, 3.0, &mut options);
+    let mut portal = Vec::new();
+    uint(1, u64::from(PORTAL), &mut portal);
+    uint(2, 2, &mut portal);
+    bytes(4, &rect(&bounds), &mut portal);
+    uint(6, 3, &mut portal);
+    uint(6, 4, &mut portal);
+    uint(6, 5, &mut portal);
+    uint(6, 6, &mut portal);
+    bytes(15, &options, &mut portal);
+    let editor = om_layout::encode::portal_field_object(
+        3,
+        &om_layout::Rect {
+            bottom: 20.0,
+            right: 120.0,
+            ..Default::default()
+        },
+        occurrence,
+        AMOUNT,
+    );
+    let body = om_layout::encode::portal_field_object(
+        4,
+        &om_layout::Rect {
+            left: 125.0,
+            bottom: 20.0,
+            right: 240.0,
+            ..Default::default()
+        },
+        occurrence,
+        fixture::BODY,
+    );
+    let units_editor = om_layout::encode::portal_field_object(
+        5,
+        &om_layout::Rect {
+            left: 245.0,
+            bottom: 20.0,
+            right: 295.0,
+            ..Default::default()
+        },
+        occurrence,
+        UNITS,
+    );
+    let extended = om_layout::encode::portal_field_object(
+        6,
+        &om_layout::Rect {
+            left: 300.0,
+            bottom: 20.0,
+            right: 395.0,
+            ..Default::default()
+        },
+        occurrence,
+        EXTENDED,
+    );
+    let store = root
+        .at_mut(&[&[4], &[5], &layout, &[7]])
+        .unwrap()
+        .value
+        .as_mut()
+        .unwrap();
+    *store = om_layout::encode::append_to_store(
+        store,
+        &[2],
+        &[portal, editor, body, units_editor, extended],
+    );
+    let mut currency = om_layout::DataFormat::new_field();
+    currency.number.flags = 0x080c; // Leading symbol and two decimal places.
+    root.put(
+        &[
+            &[4],
+            &[5],
+            &layout,
+            &[5],
+            &om_hbam::serial::encode(3),
+            &[13],
+        ],
+        om_hbam::OwnedNode::leaf(Vec::new(), currency.encode().unwrap()),
+    );
+    common::add_object_triggers(
+        &mut root,
+        fixture::LAYOUT,
+        3,
+        &[(om_data::runtime::TriggerEvent::ObjectSave, 2)],
+    );
+    common::add_layout_triggers(
+        &mut root,
+        fixture::LAYOUT,
+        &[(om_data::runtime::TriggerEvent::RecordCommit, 16)],
+    );
+    let folder = Folder::new("first-related-amount");
+    fixture::write_tree(&folder.file(), &root);
+    let mut app = app();
+    common::open_menu(&mut app, "File");
+    common::click(&mut app, "Open...");
+    choose(&mut app, &folder.file());
+    sign_in(&mut app, fixture::PASSWORD);
+    wait_open(&mut app);
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Related total");
+    for expected in [
+        "list 101",
+        "list 101/707",
+        "0|1|10|10/7|7",
+        "0|1|10|10|10",
+        "0|0|||",
+        "0|0|||",
+        "0|1|10|10|10", // OnObjectSave on leaving Amount.
+        "0|1|10|7|7",
+        "0|0|||10",
+        "0|1|7|7|7",
+        "0|1|7|7|7", // OnObjectSave still runs after Set Field.
+        "0|1|7|7|7",
+        "editing 2/Amount",
+        "0|0|||10",
+        "0|1|10|10|10", // OnObjectSave during Commit Records.
+        "0|1|10|20|20",
+        "0|1|20|20|20",
+        "0|1|20||",
+        "0|1|20|20|20",
+        "last []", // The blank row has no calculated amount.
+    ] {
+        common::wait_for_label(&mut app, expected);
+        common::click(&mut app, "OK");
+    }
+    let save = |app: &mut App, on_save: Option<&str>, stored: &str, units: &str, extended: &str| {
+        common::wait_until(app, "the related total script", |app| {
+            !app.state().script_running()
+        });
+        assert!(app.state().error().is_none());
+        common::save_record(app);
+        if let Some(label) = on_save {
+            common::wait_for_label(app, label);
+            assert!(app.query_by_label("Saving in state 2").is_some());
+            common::click(app, "OK");
+        }
+        common::wait_until(app, "the user save of the related row", |app| {
+            app.state().is_settled() && !app.state().script_running() && !common::unsaved(app)
+        });
+        let rows = om_hbam::HbamFile::open(folder.file())
+            .unwrap()
+            .records(NOTES)
+            .unwrap();
+        // The fixture already has one unrelated record.
+        assert_eq!(rows.len(), 3);
+        let saved = rows.last().unwrap();
+        for (field, expected) in [(AMOUNT, stored), (UNITS, units), (EXTENDED, extended)] {
+            assert_eq!(
+                saved.text(field).transpose().unwrap().as_deref(),
+                Some(expected)
+            );
+        }
+    };
+    save(&mut app, Some("0|1|20|20/10|10"), "10", "1", "10");
+
+    // The first Sum of Extended can be in a separate script before any edit.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Read saved amounts");
+    common::wait_for_label(&mut app, "sum 30");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the clean total", |app| {
+        !app.state().script_running() && !common::unsaved(app)
+    });
+
+    // Replace the saved Units default, then replace a saved 7 with 9.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Edit saved amount");
+    // Last follows the first line through an edit. The second still holds 10.
+    for label in ["away 2 []", "last [20]", "last [21]", "sum 30"] {
+        common::wait_for_label(&mut app, label);
+        common::click(&mut app, "OK");
+    }
+    // Dismissing the script's dialog must leave the editor entered.
+    // Extended changes from 14 to 18 in OnObjectSave. Sum stays at 34,
+    // but Min, first read in the trigger, sees 18.
+    common::wait_for_label(&mut app, "0|2|27|20/9|9|14|20/14|34");
+    common::click(&mut app, "OK");
+    save(
+        &mut app,
+        Some("0|2|27|20/9|9|18|20/18|34|18"),
+        "9",
+        "2",
+        "18",
+    );
+
+    // The earlier Units assignment survives entering Amount. Extended
+    // sees 9 * 3 until field save, then 5 * 3. Sum keeps its first read.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Edit both inputs");
+    for label in ["0|2|29|20/9|9|27|20/27|47", "0|2|29|20/5|5|27|20/27|47"] {
+        common::wait_for_label(&mut app, label);
+        common::click(&mut app, "OK");
+    }
+    save(
+        &mut app,
+        Some("0|2|29|20/5|5|15|20/15|47|15"),
+        "5",
+        "3",
+        "15",
+    );
+
+    // Typing the stored 5 over the assigned 6 is still a change.
+    let enter_amount = |app: &mut App| {
+        common::open_menu(app, "Scripts");
+        common::click(app, "Enter assigned amount");
+        common::wait_until(app, "the assigned amount in its editor", |app| {
+            !app.state().script_running()
+                && app
+                    .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+                    .any(|n| n.accesskit_node().value().as_deref() == Some("6"))
+        });
+    };
+    let type_value = |app: &mut App, value: &str| {
+        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        app.event(egui::Event::Text(value.into()));
+        app.run_steps(3);
+    };
+    enter_amount(&mut app);
+    // The portal shows the result of the two assignments until field save.
+    assert!(app.query_by_label("24").is_some());
+    type_value(&mut app, "5");
+    assert!(app.query_by_label("24").is_some());
+    save(
+        &mut app,
+        Some("0|2|25|20/5|5|20|20/20|40|20"),
+        "5",
+        "4",
+        "20",
+    );
+
+    // Typing back to 6 leaves the assignment to commit, with no field save.
+    enter_amount(&mut app);
+    type_value(&mut app, "5");
+    type_value(&mut app, "6");
+    save(&mut app, None, "6", "4", "24");
+
+    // Units has no save trigger. Tab alone must refresh the line amount.
+    // Try a Number assignment, an unrelated Text assignment and
+    // typing in a saved row without starting a script at all.
+    for (script, units, amount) in [
+        (Some("Enter assigned units"), "5", "30"),
+        (Some("Enter units after text"), "4", "24"),
+        (None, "4", "24"),
+    ] {
+        if let Some(script) = script {
+            common::open_menu(&mut app, "Scripts");
+            common::click(&mut app, script);
+        }
+        common::wait_until(&mut app, "the units in their editor", |app| {
+            !app.state().script_running()
+                && app
+                    .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+                    .any(|n| n.accesskit_node().value().as_deref() == Some(units))
+        });
+        if script.is_none() {
+            app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+                .find(|n| n.accesskit_node().value().as_deref() == Some(units))
+                .unwrap()
+                .focus();
+            app.run_steps(3);
+        }
+        type_value(&mut app, "7");
+        assert!(app.query_by_label(amount).is_some());
+        assert!(app.query_by_label("42").is_none());
+        app.key_press(egui::Key::Tab);
+        common::wait_for_label(&mut app, "42");
+        assert!(common::unsaved(&app));
+        // Typing opens the parent even when only Text was assigned.
+        common::open_menu(&mut app, "Scripts");
+        common::click(&mut app, "Read open state");
+        common::wait_for_label(&mut app, "state 2");
+        common::click(&mut app, "OK");
+        common::wait_until(&mut app, "the open state script", |app| {
+            !app.state().script_running()
+        });
+        if script == Some("Enter units after text") {
+            // Typing the stored quantity back undoes the previous field save.
+            app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+                .find(|n| n.accesskit_node().value().as_deref() == Some("7"))
+                .unwrap()
+                .focus();
+            app.run_steps(3);
+            type_value(&mut app, "4");
+            app.key_press(egui::Key::Tab);
+            common::wait_for_label(&mut app, "24");
+            assert!(app.query_by_label("42").is_none());
+            assert!(common::unsaved(&app));
+        }
+        common::revert_record(&mut app);
+        common::wait_for_label(&mut app, "24");
+    }
+
+    // An early Sum omits the blank product. Count first sees it as
+    // zero on field exit, so Average divides 44 by three.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Enter new units");
+    common::wait_for_label(&mut app, "Script paused");
+    common::wait_until(&mut app, "the new units editor", |app| {
+        app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+            .any(|n| n.is_focused())
+    });
+    type_value(&mut app, "3");
+    common::click(&mut app, "Continue");
+    for expected in [
+        "units 1/4|3|",
+        "early sum 44",
+        "units 1/4/3|3|3",
+        "average 14.67|3|8",
+        "new 0|0|20/24/0|3|44",
+        "new 15|15|20/24/15|3|44",
+        "new 10|10|20/24/10|3|44",
+    ] {
+        common::wait_for_label(&mut app, expected);
+        common::click(&mut app, "OK");
+    }
+    // Typing back the earlier 3 keeps the assigned 2 in the product
+    // until field exit. The earlier save must not suppress that exit.
+    common::wait_for_label(&mut app, "Script paused");
+    type_value(&mut app, "3");
+    common::click(&mut app, "Continue");
+    for expected in [
+        "new 10|10|20/24/10|3|44",
+        "new 15|15|20/24/15|3|44",
+        // A scripted insert changes the input now and the product on exit.
+        "inserted 0|7|10",
+        "new 35|35|20/24/35|3|44",
+        "initial 1|7|6",
+    ] {
+        common::wait_for_label(&mut app, expected);
+        common::click(&mut app, "OK");
+    }
+    common::wait_for_label(&mut app, "Script paused");
+    common::wait_until(&mut app, "the defaulted units editor", |app| {
+        app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+            .any(|n| n.is_focused() && n.accesskit_node().value().as_deref() == Some("1"))
+    });
+    // The default supplies the amount until the new input is saved.
+    let shows_price = |app: &Harness<'_, OpenMakerApp>, price: &str| {
+        app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+            .any(|n| n.accesskit_node().value().as_deref() == Some(price))
+    };
+    assert!(shows_price(&app, "$7.00"));
+    assert!(app.query_by_label("7").is_some());
+    type_value(&mut app, "4");
+    assert!(app.query_by_label("7").is_some());
+    common::click(&mut app, "Continue");
+    for expected in [
+        "typing 4|7|51|6|33|3",
+        "left 28|51|3|17|28|20/24/28|6|1/4/4",
+        "prior 44|2|5",
+        "held 44|3|14.67|33|2|16.5|5|3",
+        "before typing 26|2|44",
+    ] {
+        common::wait_for_label(&mut app, expected);
+        if expected.starts_with("left ") {
+            assert!(app.query_by_label("28").is_some());
+        }
+        common::click(&mut app, "OK");
+    }
+    common::wait_until(&mut app, "the reverted line", |app| {
+        !app.state().script_running() && !common::unsaved(app)
+    });
+
+    // With no read during entry, OnObjectSave includes the typed
+    // price in Sum and Count. The calculated amount appears in List
+    // but its earlier Sum still omits the new line.
+    let enter_new_price = |app: &mut App| {
+        common::open_menu(app, "Scripts");
+        common::click(app, "Enter new price");
+        common::wait_until(app, "the new price editor", |app| {
+            !app.state().script_running()
+                && app
+                    .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+                    .any(|n| n.is_focused())
+        });
+    };
+    enter_new_price(&mut app);
+    let default_units = |app: &Harness<'_, OpenMakerApp>| {
+        app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+            .filter(|n| n.accesskit_node().value().as_deref() == Some("1"))
+            .count()
+    };
+    let before = default_units(&app);
+    type_value(&mut app, "8");
+    assert!(shows_price(&app, "8"));
+    assert_eq!(default_units(&app), before);
+    app.key_press(egui::Key::Tab);
+    common::wait_for_label(&mut app, "0|3|34|20/6/8|8|8|20/24/8|44|8");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the field save", |app| {
+        !app.state().script_running()
+    });
+    assert_eq!(default_units(&app), before + 1);
+    assert!(shows_price(&app, "$8.00"));
+    common::revert_record(&mut app);
+
+    // The first Go to Field is refused. The same move without another
+    // edit succeeds without showing a second OnObjectSave dialog.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Retry refused move");
+    common::wait_for_label(&mut app, "Script paused");
+    type_value(&mut app, "8");
+    common::click(&mut app, "Continue");
+    common::wait_for_label(&mut app, "early count 2||1/4||2|26|8|");
+    common::click(&mut app, "OK");
+    // Sum of Amount was read early. Count first sees the entered 8 here.
+    common::wait_for_label(&mut app, "0|3|26|20/6/8|8|8|20/24/8|52|8");
+    common::click(&mut app, "OK");
+    // The default quantity is visible once save starts, even after refusal.
+    common::wait_for_label(&mut app, "20/Amount|1|1/4/1|1|2|6|8");
+    // Keep the dialog open past the worker's 50 ms slice. Yielding
+    // between the two steps must not cause another save trigger.
+    std::thread::sleep(std::time::Duration::from_millis(75));
+    common::click(&mut app, "OK");
+    common::wait_for_label(&mut app, "0/Body|1|1/4/1|1|2|6|8");
+    common::click(&mut app, "OK");
+    // The early Count omits the line but the later Sum includes it.
+    common::wait_for_label(&mut app, "average 26");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the reverted retry", |app| {
+        !app.state().script_running() && !common::unsaved(app)
+    });
+
+    // Returning to the stored text must replace the uncommitted assignment.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Enter assigned text");
+    common::wait_until(&mut app, "the assigned text in its editor", |app| {
+        !app.state().script_running()
+            && app
+                .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Body")
+                .any(|n| n.accesskit_node().value().as_deref() == Some("assigned"))
+    });
+    type_value(&mut app, "original");
+    save(&mut app, None, "6", "4", "24");
+    let rows = om_hbam::HbamFile::open(folder.file())
+        .unwrap()
+        .records(NOTES)
+        .unwrap();
+    assert_eq!(
+        rows.last()
+            .unwrap()
+            .text(fixture::BODY)
+            .transpose()
+            .unwrap()
+            .as_deref(),
+        Some("original")
+    );
+
+    // A refused background save leaves a prepared line. The next
+    // OnObjectSave sees 7 in the calculation and lists, but the first
+    // sums and minimum still include 3 (script-runtime.md 13.24).
+    let retry_price = |app: &mut App| {
+        enter_new_price(app);
+        type_value(app, "3");
+        common::click_portal_background(app);
+        common::wait_for_label(app, "0|3|29|20/6/3|3|3|20/24/3|47|3");
+        common::click(app, "OK");
+        common::wait_until(app, "the refused price", |app| {
+            !app.state().script_running()
+                && app
+                    .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+                    .any(|n| n.is_focused() && n.accesskit_node().value().as_deref() == Some("3"))
+        });
+        type_value(app, "7");
+        // The input already says 7. The calculated label changes on Tab.
+        assert!(app.query_by_label("3").is_some());
+        app.key_press(egui::Key::Tab);
+        common::wait_for_label(app, "0|3|29|20/6/7|7|7|20/24/7|47|3");
+        common::click(app, "OK");
+        common::wait_until(app, "the retried save", |app| !app.state().script_running());
+        assert!(app.query_by_label("7").is_some());
+        assert!(app.query_by_label("3").is_none());
+    };
+    retry_price(&mut app);
+
+    // Editing a description leaves the retried amount on screen and
+    // the first reading of 3 in the sum (script-runtime.md 13.24).
+    app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Body")
+        .nth(2)
+        .unwrap()
+        .click();
+    app.run_steps(3);
+    type_value(&mut app, "description");
+    assert!(app
+        .query_all_by_role_and_label(egui::Role::TextInput, "Notes::Body")
+        .any(|n| n.is_focused() && n.accesskit_node().value().as_deref() == Some("description")));
+    assert!(app.query_by_label("7").is_some());
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Read saved amounts");
+    common::wait_for_label(&mut app, "sum 47");
+    common::click(&mut app, "OK");
+    common::revert_record(&mut app);
+
+    retry_price(&mut app);
+    // Returning to the price keeps the last field save, even though
+    // the background click originally prepared 3 (13.24).
+    app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+        .nth(2)
+        .unwrap()
+        .click();
+    common::wait_until(&mut app, "the saved price editor", |app| {
+        app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Amount")
+            .any(|n| n.is_focused() && n.accesskit_node().value().as_deref() == Some("7"))
+    });
+    type_value(&mut app, "4");
+    assert!(app.query_by_label("7").is_some());
+    app.key_press(egui::Key::Tab);
+    common::wait_for_label(&mut app, "0|3|29|20/6/4|4|4|20/24/4|47|3");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the next price save", |app| {
+        !app.state().script_running()
+    });
+    assert!(app.query_by_label("4").is_some());
+
+    // Last sees the replacement of the default immediately. The
+    // calculation still uses the default until the field is saved.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Read pending units");
+    common::wait_for_label(&mut app, "Script paused");
+    app.query_all_by_role_and_label(egui::Role::TextInput, "Notes::Units")
+        .nth(2)
+        .unwrap()
+        .click();
+    app.run_steps(3);
+    type_value(&mut app, "4");
+    assert!(app.query_by_label("4").is_some());
+    common::click(&mut app, "Continue");
+    common::wait_for_label(&mut app, "units 1/4/4|4|4");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the quantity read", |app| {
+        !app.state().script_running()
+    });
+    common::wait_for_label(&mut app, "16");
+    common::revert_record(&mut app);
+
+    // A background click prepares the line before OnObjectSave.
+    // Its totals and lists must include the same row as on Tab.
+    enter_new_price(&mut app);
+    type_value(&mut app, "8");
+    common::click_portal_background(&mut app);
+    common::wait_for_label(&mut app, "0|3|34|20/6/8|8|8|20/24/8|52|8");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the new line commit", |app| {
+        !app.state().script_running() && !common::unsaved(app)
+    });
+    // The row is already clear in OnRecordCommit. A direct reference
+    // reads the first match but Last includes the pending line (13.24).
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Read committed row");
+    common::wait_for_label(&mut app, "row 0|20 commit 0|20|8|8");
+    common::click(&mut app, "OK");
+    let rows = om_hbam::HbamFile::open(folder.file())
+        .unwrap()
+        .records(NOTES)
+        .unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(
+        rows.last()
+            .unwrap()
+            .text(EXTENDED)
+            .transpose()
+            .unwrap()
+            .as_deref(),
+        Some("8")
+    );
+}
+
 fn local_first_related(probe: RelatedProbe) {
     use fixture::{BODY, NAME, NOTES, NOTES_OCCURRENCE, OCCURRENCE, TABLE, TASK};
-    use om_hbam::{HbamFile, OwnedNode};
+    use om_hbam::HbamFile;
     use om_scripts::{flag, Calculation, FieldSpec, ScriptStep, StoredKey};
 
     const RESULT: u64 = 3;
@@ -2429,16 +3394,8 @@ fn local_first_related(probe: RelatedProbe) {
         steps.push(revert);
     }
     let script = fixture::script(1, "Create first match", steps);
-    let mut root = fixture::tree(&[script], true);
-    fixture::add_local_accounts(&mut root);
-    add_name_field(&mut root);
-    fixture::add_calculated(&mut root);
+    let mut root = related_tree(&[script]);
     fixture::set_field_options(&mut root, TABLE, NAME, 0x10000);
-    let relationship: &[&[u8]] = &[&[3], &[0xfb], &[5], &[1], &[2]];
-    let mut definition = root.at(relationship).unwrap().value.clone().unwrap();
-    let flags = definition.len() - 4;
-    definition[flags..].copy_from_slice(&0x10u32.to_be_bytes());
-    root.put(relationship, OwnedNode::leaf(Vec::new(), definition));
     let (kind, options, formula, tag) = match probe {
         RelatedProbe::Position => (2, 0x0008_0000, "Get ( RecordNumber )", "related-position"),
         RelatedProbe::IndexedPosition => (
@@ -2610,4 +3567,202 @@ fn local_first_related(probe: RelatedProbe) {
             Some("25")
         );
     }
+}
+
+#[test]
+fn scripted_close_file_preserves_a_peer_windows_layout_draft() {
+    use egui_kittest::kittest::By;
+    use om_scripts::ScriptStep;
+
+    for capture in [false, true] {
+        let folder = Folder::new("close-peer-layout");
+        let named_step = |id| {
+            let mut step = ScriptStep::new(id);
+            step.set_calculation(0, Some(&fixture::calc("\"Peer\"")));
+            step
+        };
+        let scripts = [
+            fixture::script(1, "Open peer", vec![named_step(33)]),
+            fixture::script(
+                2,
+                "Close peer",
+                vec![
+                    fixture::on(86, capture),
+                    named_step(34),
+                    show("\"Close result \" & Get ( LastError )"),
+                ],
+            ),
+        ];
+        let mut root = fixture::tree(&scripts, true);
+        fixture::add_local_accounts(&mut root);
+        add_name_field(&mut root);
+        fixture::write_tree(&folder.file(), &root);
+
+        let mut peer = fixture::tree(&[fixture::script(1, "Blank", vec![])], true);
+        fixture::add_local_accounts(&mut peer);
+        add_name_field(&mut peer);
+        fixture::write_tree(&folder.0.join("Peer.fmp12"), &peer);
+
+        let mut app = app();
+        common::show_open_file(&mut app);
+        choose(&mut app, &folder.file());
+        sign_in(&mut app, fixture::PASSWORD);
+        wait_open(&mut app);
+        let run = |app: &mut App, script| {
+            app.query_all(By::new().role(egui::Role::Button).label("Scripts"))
+                .next()
+                .unwrap()
+                .click_accesskit();
+            app.run_steps(3);
+            common::click(app, script);
+        };
+        run(&mut app, "Open peer");
+        common::wait_until(&mut app, "peer window", |a| {
+            !a.state().script_running()
+                && a.state().window_name().starts_with("Peer")
+                && a.state().is_settled()
+        });
+        app.get_all_by_label("Edit Layout").last().unwrap().click();
+        let object = "Field: Name (object 1)";
+        common::wait_for_label(&mut app, object);
+        let original = app.get_by_label(object).rect();
+        let from = original.center();
+        let to = from + egui::vec2(40.0, 45.0);
+        let left_mouse = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        app.event(egui::Event::PointerMoved(from));
+        app.event(left_mouse(from, true));
+        app.step();
+        for quarter in 1..=4 {
+            app.event(egui::Event::PointerMoved(
+                from.lerp(to, quarter as f32 / 4.0),
+            ));
+            app.step();
+        }
+        app.event(left_mouse(to, false));
+        app.run_steps(3);
+        assert!(app.state().layout_unsaved());
+        let moved = app.get_by_label(object).rect();
+        assert_ne!(moved, original);
+
+        let select = |app: &mut App, title: &str| {
+            {
+                let mut menus = app.query_all(By::new().role(egui::Role::Button).label("Window"));
+                let menu = if title == "Tasks" {
+                    menus.next_back()
+                } else {
+                    menus.next()
+                };
+                menu.unwrap().click_accesskit();
+            }
+            app.run_steps(3);
+            app.get_by_role_and_label(egui::Role::Button, title)
+                .click_accesskit();
+            common::wait_until(app, title, |a| a.state().window_name().starts_with(title));
+        };
+        select(&mut app, "Tasks");
+        run(&mut app, "Close peer");
+        if !capture {
+            common::wait_until(&mut app, "layout draft alert", |a| {
+                a.state().error().is_some() || a.query_by_label_contains("Close result ").is_some()
+            });
+            assert!(app
+                .state()
+                .error()
+                .is_some_and(|s| s.contains("Save Layout")));
+            common::click(&mut app, "OK");
+        }
+        common::wait_until(&mut app, "Close File result", |a| {
+            a.query_by_label_contains("Close result ").is_some()
+        });
+        assert!(app.query_by_label("Close result 3").is_some());
+        common::click(&mut app, "OK");
+        common::wait_until(&mut app, "script to finish", |a| {
+            !a.state().script_running()
+        });
+        assert_eq!(app.state_mut().window_titles().len(), 2);
+        select(&mut app, "Peer ()");
+        assert!(app.state().layout_unsaved());
+        assert_eq!(app.get_by_label(object).rect(), moved);
+
+        common::open_menu(&mut app, "Layouts");
+        common::click(&mut app, "Revert Layout");
+        assert!(!app.state().layout_unsaved());
+        select(&mut app, "Tasks");
+        run(&mut app, "Close peer");
+        common::wait_for_label(&mut app, "Close result 0");
+        assert_eq!(app.state_mut().window_titles(), ["Tasks"]);
+        common::click(&mut app, "OK");
+    }
+}
+
+#[test]
+fn duplicate_keeps_a_time_only_stamp_and_set_field_supplies_the_date() {
+    use fixture::{OCCURRENCE, TABLE};
+    use om_hbam::slot::uint_segment;
+    use om_scripts::ScriptStep;
+
+    const STAMP: u64 = 40;
+    let folder = Folder::new("timestamp-copy");
+    let read = r#"GetAsText ( GetField ( "Tasks::Stamp" ) )"#;
+    let mut commit = ScriptStep::new(75);
+    commit.flags |= om_scripts::flag::NO_INTERACT;
+    let script = fixture::script(
+        1,
+        "Check stamp",
+        vec![
+            fixture::on(86, true),
+            fixture::set_variable("$original", "Get ( RecordID )"),
+            ScriptStep::new(8), // Duplicate Record
+            commit.clone(),
+            fixture::set_variable(
+                "$copy",
+                &format!(r#"If ( Get ( RecordID ) <> $original ; {read} ; "no copy" )"#),
+            ),
+            fixture::set_field(STAMP, r#""09:41:43""#),
+            fixture::set_variable("$draft", read),
+            commit,
+            show(&format!(r#"$copy & "|" & $draft & "|" & {read}"#)),
+        ],
+    );
+    let mut root = fixture::tree(&[script], true);
+    fixture::add_local_accounts(&mut root);
+    add_name_field(&mut root);
+    // A non-replacing auto-entry is copied from the original record.
+    fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 5, 0, 8, 0);
+    fixture::add_formula(
+        &mut root,
+        &fixture::names(),
+        (TABLE, OCCURRENCE),
+        STAMP,
+        5,
+        r#""""#,
+    );
+    root.put(
+        &[
+            &uint_segment(TABLE),
+            &[5],
+            &om_hbam::serial::encode(1),
+            &uint_segment(STAMP),
+        ],
+        om_scripts::text_node(&[], "3:44:33 AM"),
+    );
+    fixture::write_tree(&folder.file(), &root);
+    let mut app = app();
+    common::open_menu(&mut app, "File");
+    common::click(&mut app, "Open...");
+    choose(&mut app, &folder.file());
+    sign_in(&mut app, fixture::PASSWORD);
+    wait_open(&mut app);
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Check stamp");
+    common::wait_for_label(
+        &mut app,
+        "3:44:33 AM|1/1/0001 9:41:43 AM|1/1/0001 9:41:43 AM",
+    );
+    common::click(&mut app, "OK");
 }

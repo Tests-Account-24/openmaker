@@ -10,6 +10,7 @@
 //! [`crate::page::FORMAT_VERSION`] alone.
 
 mod check;
+pub(crate) mod diff;
 pub mod key;
 mod read;
 mod write;

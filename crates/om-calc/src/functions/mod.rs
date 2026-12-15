@@ -20,6 +20,7 @@
 use crate::{CalcError, Ctx, Value};
 
 mod aggregate;
+pub(crate) use aggregate::average_with_adjustment;
 mod container;
 mod container_analysis;
 mod datetime;

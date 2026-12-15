@@ -110,6 +110,7 @@ fn bounded_page(data: CalcData) -> CalcData {
         || ids > PAGE_IDS
         || data.lookups.len() > PAGE_SETS
         || data.related_ids.len() > PAGE_SETS
+        || data.related_first.len() > PAGE_SETS
         || data.globals.len() > PAGE_SETS
     {
         CalcData::default()
@@ -405,6 +406,13 @@ pub(crate) type SessionGlobals = BTreeMap<(u64, u64, u32), String>;
 /// does not have.
 type RecordCache = HashMap<(u64, u64), Option<Arc<RecordValues>>>;
 type RelatedCache = HashMap<(u64, u64, u64), Arc<[u64]>>;
+type RelatedQueryKey = (
+    u64,
+    Vec<om_query::find::FieldIndex>,
+    Vec<om_query::find::RelatedClause>,
+    bool,
+);
+type RelatedQueryCache = HashMap<RelatedQueryKey, (om_hbam::RidList, om_hbam::RidList)>;
 
 /// A source over the hosted file. Downloads are cached for its lifetime
 /// (one provider call). A table whose download failed, or that the schema
@@ -424,6 +432,12 @@ pub(crate) struct NativeSource<'a> {
     sorts: RefCell<HashMap<u64, Arc<[u64]>>>,
     globals: RefCell<HashMap<u64, Arc<RecordValues>>>,
     related: RefCell<RelatedCache>,
+    related_first: RefCell<HashMap<(u64, u64, u64), Option<u64>>>,
+    /// Cached multi-clause value-index query results within one provider call,
+    /// bounded by entry count and bytes to avoid repeating identical op86
+    /// queries across rows in a batch.
+    pub(super) related_queries: RefCell<RelatedQueryCache>,
+    pub(super) related_queries_bytes: std::cell::Cell<usize>,
     /// The IDs retained by related reads and indexed lookups during a sort.
     related_held: std::cell::Cell<usize>,
     /// The shared ID limit for a related sort ([`Self::with_related_limit`]).
@@ -447,6 +461,13 @@ pub(crate) struct NativeSource<'a> {
     /// The window's token for this read, when it may stop needing it
     /// (#987): once cancelled, no further request goes out.
     cancel: Option<&'a CalcCancel>,
+    /// A relationship scan of a whole table is refused rather than read
+    /// ([`Self::deferring_scans`], #1245).
+    defer_scans: bool,
+    /// The scans refused so far, and their tables
+    /// ([`CalcSource::pending`]).
+    deferred_scans: std::cell::Cell<u64>,
+    deferred_tables: RefCell<BTreeSet<u64>>,
     /// The provider's own font families ([`CalcState::fonts`]), when it
     /// gives them: read here the first time styled text of its own tables
     /// names a font, if it has not read them yet.
@@ -489,6 +510,9 @@ impl<'a> NativeSource<'a> {
             sorts: RefCell::default(),
             globals: RefCell::default(),
             related: RefCell::default(),
+            related_first: RefCell::default(),
+            related_queries: RefCell::default(),
+            related_queries_bytes: std::cell::Cell::new(0),
             related_held: std::cell::Cell::new(0),
             related_limit: None,
             lookups: RefCell::default(),
@@ -501,6 +525,9 @@ impl<'a> NativeSource<'a> {
             unseeded: RefCell::default(),
             scans: None,
             cancel: None,
+            defer_scans: false,
+            deferred_scans: std::cell::Cell::new(0),
+            deferred_tables: RefCell::default(),
             fonts: None,
             own_fonts: RefCell::default(),
             layouts: RefCell::default(),
@@ -640,6 +667,15 @@ impl<'a> NativeSource<'a> {
         self.cancel.is_some_and(CalcCancel::cancelled)
     }
 
+    /// With `defer`, a relationship the index cannot narrow is not scanned
+    /// unless rows kept from an earlier scan answer it: the read waits
+    /// (1224) and counts among the pending reads, so that its caller can
+    /// ask again later (#1245).
+    pub fn deferring_scans(mut self, defer: bool) -> Self {
+        self.defer_scans = defer;
+        self
+    }
+
     /// Start from data already read (the last record page).
     pub fn seed(&self, data: &CalcData) {
         self.records
@@ -659,6 +695,9 @@ impl<'a> NativeSource<'a> {
         self.globals.borrow_mut().extend(data.globals.clone());
         self.related.borrow_mut().extend(data.related.clone());
         self.related.borrow_mut().extend(data.related_ids.clone());
+        self.related_first
+            .borrow_mut()
+            .extend(data.related_first.clone());
         self.lookups.borrow_mut().extend(data.lookups.clone());
     }
 
@@ -673,6 +712,7 @@ impl<'a> NativeSource<'a> {
             sorts: self.sorts.borrow().clone(),
             globals: self.globals.borrow().clone(),
             related_ids: self.related.borrow().clone(),
+            related_first: self.related_first.borrow().clone(),
             // A missing index can be built by the first find. Retry such
             // answers in the next batch instead of freezing the cold path.
             lookups: self
@@ -906,6 +946,24 @@ impl CalcSource for NativeSource<'_> {
         self.scans?.borrow().get(table, fields)
     }
 
+    fn may_scan_table(&self, table: u64) -> Result<(), CalcError> {
+        if !self.defer_scans {
+            return Ok(());
+        }
+        self.deferred_scans.set(self.deferred_scans.get() + 1);
+        self.deferred_tables.borrow_mut().insert(table);
+        Err(CalcError::from_code(1224).expect("nonzero"))
+    }
+
+    /// The scans refused ([`Self::may_scan_table`]): an unstored match
+    /// key or sort value that read through one waits with them.
+    fn pending(&self) -> om_data::calc::eval::Pending {
+        om_data::calc::eval::Pending {
+            reads: self.deferred_scans.get(),
+            needs: self.deferred_tables.borrow().len() as u64,
+        }
+    }
+
     fn scan_keep_budget(&self) -> usize {
         if self.scans.is_some() {
             MAX_KEPT_SCAN_BYTES
@@ -1007,13 +1065,7 @@ impl CalcSource for NativeSource<'_> {
                 check_sort_path(schema, &path).map_err(|error| self.fail(error))?;
             }
         }
-        let ids = if let Some(ids) = self.indexed_related(schema, from, record, to, cx)? {
-            ids
-        } else {
-            // scan_hop batches the rows its predicates need. Preloading
-            // the whole path here would also read final Cartesian bodies.
-            om_data::host::related_by_scan(self, schema, from, record, to, cx)?
-        };
+        let ids = self.resolve_related(schema, from, record, to, cx)?;
         // Even when the native cache cannot reuse a set, a Recorder can
         // hold it after this call returns.
         self.charge_related_ids(ids.len())?;
@@ -1032,6 +1084,37 @@ impl CalcSource for NativeSource<'_> {
         cx: &Ctx,
     ) -> Result<Arc<[u64]>, CalcError> {
         self.related(schema, from, record, to, cx)
+    }
+
+    fn related_first(
+        &self,
+        schema: &CalcSchema,
+        from: u64,
+        record: u64,
+        to: u64,
+        cx: &Ctx,
+    ) -> Result<Option<u64>, CalcError> {
+        self.check_sort_read()?;
+        let key = (from, record, to);
+        if let Some(ids) = self.related.borrow().get(&key) {
+            return Ok(ids.first().copied());
+        }
+        if let Some(&first) = self.related_first.borrow().get(&key) {
+            return Ok(first);
+        }
+        if self.related_limit.is_some() {
+            if let Some(path) = schema.path(from, to) {
+                check_sort_path(schema, &path).map_err(|error| self.fail(error))?;
+            }
+        }
+        let first = self.resolve_related_first(schema, from, record, to, cx)?;
+        if first.is_some() {
+            self.charge_related_ids(1)?;
+        }
+        if self.reusable_related(from, to) {
+            self.related_first.borrow_mut().insert(key, first);
+        }
+        Ok(first)
     }
 
     fn has_record(&self, table: u64, record: u64) -> bool {
@@ -1511,7 +1594,7 @@ impl NativeProvider {
     /// answered, with why each such table failed ([`CalcData::failures`]);
     /// the first failure is returned only when nothing was read.
     pub(crate) fn read_calc_data(&mut self, needs: &[CalcNeed]) -> Result<CalcData, DataError> {
-        self.read_calc_data_for(needs, None)
+        self.read_calc_data_for(needs, None, false)
     }
 
     /// [`Self::read_calc_data`] for a window that may stop needing it
@@ -1519,11 +1602,14 @@ impl NativeProvider {
     /// the answer is `CalcData::superseded()`, nothing partial and nothing
     /// marked missing or failed because of it. What was read before stays
     /// in the working set, valid across record pages until a change
-    /// (#1042).
+    /// (#1042). With `defer_scans`, a need that would scan a whole table
+    /// is listed in [`CalcData::deferred`] instead of read
+    /// ([`NativeSource::deferring_scans`], #1245).
     pub(crate) fn read_calc_data_for(
         &mut self,
         needs: &[CalcNeed],
         cancel: Option<&CalcCancel>,
+        defer_scans: bool,
     ) -> Result<CalcData, DataError> {
         let stopped = || cancel.is_some_and(CalcCancel::cancelled);
         if stopped() {
@@ -1572,7 +1658,7 @@ impl NativeProvider {
         let mut asked = BTreeSet::new();
         let mut changed = 0;
         loop {
-            let batch = self.read_calc_batch(needs, cancel);
+            let batch = self.read_calc_batch(needs, cancel, defer_scans);
             if stopped() {
                 return Ok(CalcData::superseded());
             }
@@ -1681,6 +1767,7 @@ impl NativeProvider {
         &mut self,
         needs: &[CalcNeed],
         cancel: Option<&CalcCancel>,
+        defer_scans: bool,
     ) -> Result<(CalcData, SchemaNeeds), DataError> {
         let schema = self.calc_schema_cached()?;
         let session_info = self.session_info();
@@ -1716,7 +1803,8 @@ impl NativeProvider {
             .with_fonts(&self.calc.fonts)
             .with_external(&self.external)
             .with_scans(&self.calc.scans)
-            .with_cancel(cancel);
+            .with_cancel(cancel)
+            .deferring_scans(defer_scans);
         source.seed(&page);
         source.unseeded.replace(unseeded);
         // Records in as few op92 requests as possible (a query's found set
@@ -1736,7 +1824,8 @@ impl NativeProvider {
         let mut related: std::collections::BTreeMap<(u64, u64), Vec<u64>> = Default::default();
         for need in needs {
             if let CalcNeed::Related { from, record, to }
-            | CalcNeed::RelatedIds { from, record, to } = need
+            | CalcNeed::RelatedIds { from, record, to }
+            | CalcNeed::RelatedFirst { from, record, to } = need
             {
                 related.entry((*from, *to)).or_default().push(*record);
             }
@@ -1749,6 +1838,7 @@ impl NativeProvider {
             }
         }
         let recorder = Recorder::new(&source);
+        let mut deferred = Vec::new();
         for need in needs {
             // A read the window stopped answers no further need (#987).
             if source.stopped() {
@@ -1760,6 +1850,7 @@ impl NativeProvider {
             let file = match need {
                 CalcNeed::Related { from, .. }
                 | CalcNeed::RelatedIds { from, .. }
+                | CalcNeed::RelatedFirst { from, .. }
                 | CalcNeed::FoundSet {
                     occurrence: from, ..
                 }
@@ -1774,13 +1865,31 @@ impl NativeProvider {
                 | CalcNeed::MemberData { table, .. } => schema.table_context(*table),
             };
             let cx = Ctx::new(file.map_or(&schema.locale, |file| &file.locale), today);
+            let waited = source.pending().reads;
             // A failed need is left out of the answer, which the caller
             // reads as failed; the others still count.
             let _ = recorder.fetch(&schema, need, &cx);
+            // A need that came to a scan this read may not make is left
+            // for a later read: unanswered, not failed (#1245).
+            if source.pending().reads > waited {
+                deferred.push(need.clone());
+            }
         }
         let failure = source.take_failure();
         let mut data = recorder.take();
         data.generation = Some(self.calc.generation);
+        for need in &deferred {
+            // Never a set read over one that waited.
+            if let CalcNeed::Related { from, record, to }
+            | CalcNeed::RelatedIds { from, record, to }
+            | CalcNeed::RelatedFirst { from, record, to } = need
+            {
+                data.related.remove(&(*from, *record, *to));
+                data.related_ids.remove(&(*from, *record, *to));
+                data.related_first.remove(&(*from, *record, *to));
+            }
+        }
+        data.deferred = deferred;
         page.merge(source.snapshot());
         self.calc.page = bounded_page(page);
         let failures = source.table_failures();
@@ -1789,7 +1898,9 @@ impl NativeProvider {
         self.overlay_held_new(&schema, needs, &mut data, today);
         self.overlay_unsettled_related(&schema, &mut data, today)?;
         match failure {
-            Some(error) if data.is_empty() => Err(error),
+            // A deferred need is answered as deferred, never failed with
+            // the batch: the answer then carries the tables' failures.
+            Some(error) if data.is_empty() && data.deferred.is_empty() => Err(error),
             _ => {
                 data.failures = failures;
                 Ok((data, pending))
@@ -1873,7 +1984,8 @@ impl NativeProvider {
             let (table, record) = match need {
                 CalcNeed::Record { table, record } => (table, record),
                 CalcNeed::Related { from, record, .. }
-                | CalcNeed::RelatedIds { from, record, .. } => match schema.table_of(*from) {
+                | CalcNeed::RelatedIds { from, record, .. }
+                | CalcNeed::RelatedFirst { from, record, .. } => match schema.table_of(*from) {
                     Some(table) => (&table.id, record),
                     None => continue,
                 },

@@ -1329,6 +1329,7 @@ fn imported_layout_rules_check_custom_function_record_context_before_writes() {
                 prepared: None,
                 single_field_step: false,
                 assignments: None,
+                assigned_history: None,
             };
             assert!(provider.write_record(&write).is_err());
             let error = provider.create_record(2, Default::default()).unwrap_err();
@@ -1434,6 +1435,7 @@ fn imported_layout_edits_commit_on_the_owner_and_return_fresh_calculations() {
         prepared: None,
         single_field_step: false,
         assignments: None,
+        assigned_history: None,
     };
     let edited = provider.write_record(&write).unwrap();
     assert_eq!(value(&edited, "Count"), "41");
@@ -1753,6 +1755,7 @@ fn imported_layout_creation_uses_the_owner_engine_and_caller_found_set() {
         prepared: None,
         single_field_step: false,
         assignments: None,
+        assigned_history: None,
     };
 
     // New Record from the menu inside a script's transaction is refused
@@ -2219,6 +2222,7 @@ fn a_held_related_file_record_and_its_part_stay_with_their_window() {
             prepared: None,
             single_field_step: false,
             assignments: None,
+            assigned_history: None,
         })
         .unwrap();
     assert_eq!(ids(&mut provider), [&shown[..], &[held.id]].concat());
@@ -2303,6 +2307,7 @@ fn writes_checked_against_a_related_files_value_list_are_refused_first() {
         prepared: None,
         single_field_step: false,
         assignments: None,
+        assigned_history: None,
     };
     assert_eq!(
         provider.check_entry(TABLE, CODE, "Ship").unwrap_err().code,
@@ -3681,7 +3686,9 @@ fn an_existing_root_keeps_its_uploaded_attachment_without_rebasing_on_reconnect(
     provider
         .write_record(&staged)
         .expect("stage the explicit Save after recovery");
-    provider.commit_record_session(false).unwrap();
+    let saved = provider
+        .commit_record_session_for(false, Some((TABLE, 1)))
+        .unwrap();
     assert!(
         member(&original).is_none(),
         "release the old stored member only after Save"
@@ -3700,6 +3707,13 @@ fn an_existing_root_keeps_its_uploaded_attachment_without_rebasing_on_reconnect(
     );
     read.close();
 
+    // The same script can start another attachment edit without a page
+    // refresh. It must use the version verified by the previous save.
+    assert_eq!(saved, Some(page.versions[&1]));
+    assert!(provider
+        .prepare_container_edit(fixture::LAYOUT as u32, 1, saved, "Attachment")
+        .unwrap());
+    provider.revert_record_session().unwrap();
     let discarded = hold(&mut provider, b"discard only this acquisition");
     host.handle.close_connections();
     let before = wire();
@@ -3763,6 +3777,16 @@ fn an_existing_root_keeps_its_uploaded_attachment_without_rebasing_on_reconnect(
     assert_eq!(rows_of(&host, ROOT), changed);
     assert_eq!(member(&reference), Some(uploaded));
     assert_eq!(member(&retained), retained_member);
+    // That receipt does not authorize an edit after the peer's write.
+    let mut next = host.open(ROOT);
+    assert_eq!(
+        next.prepare_container_edit(fixture::LAYOUT as u32, 1, saved, "Attachment")
+            .unwrap_err()
+            .code,
+        Some(306)
+    );
+    next.close();
+    assert_eq!(rows_of(&host, ROOT), changed);
 }
 
 /// Before either file's first Save, each accepted existing row and actual upload
@@ -9505,6 +9529,7 @@ fn create_through_related(provider: &mut NativeProvider) -> Result<Option<String
             prepared: None,
             single_field_step: false,
             assignments: None,
+            assigned_history: None,
         })
         .map_err(|e| e.message)?;
     let page = provider.records(layout, 0, 10).unwrap();

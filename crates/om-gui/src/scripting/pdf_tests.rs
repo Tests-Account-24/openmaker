@@ -316,9 +316,8 @@ pub(super) fn picture_document() -> RenderLayout {
     document
 }
 
-/// A field beside an ordinary button (no icon) and a group of a filled
-/// rectangle and a caption, at the group's origin: buttons and groups as a
-/// report prints them (#263).
+/// A field beside a button and a group with a caption over a filled
+/// rounded rectangle at the group's origin (#263).
 pub(super) fn button_group_document() -> RenderLayout {
     let mut document = document();
     let fill = Color {
@@ -327,11 +326,14 @@ pub(super) fn button_group_document() -> RenderLayout {
         blue: 0.85,
         alpha: 1.0,
     };
+    let mut backdrop_style = style(12.0, false, Some(fill));
+    rounded(&mut backdrop_style, 12.0, 6, 2.0, BLUE);
     let backdrop = LayoutObject {
         id: 21,
-        object_type: 5,
+        object_type: 6,
+        flags: 0x2, // Locked in Layout mode, still printable.
         bounds: Some(rect(0.0, 0.0, 260.0, 56.0)),
-        style: Some(style(12.0, false, Some(fill))),
+        style: Some(backdrop_style),
         parent: Some(20),
         ..Default::default()
     };
@@ -383,6 +385,28 @@ pub(super) fn button_group_document() -> RenderLayout {
             alpha: 1.0,
         },
     );
+    // Some vertical captions store their turn only in the local style.
+    let mut vertical = label(
+        31,
+        "Side label",
+        rect(482.0, 120.0, 16.0, 56.0),
+        10.0,
+        false,
+    );
+    vertical
+        .style
+        .as_mut()
+        .unwrap()
+        .local_styles
+        .as_mut()
+        .unwrap()
+        .components[0]
+        .properties
+        .push(Property {
+            id: 613,
+            int: Some(900),
+            ..Default::default()
+        });
     let layout = &mut document.layout;
     layout.name = "Buttons and groups".into();
     // The ordinary report's header and footer labels and its name field.
@@ -393,8 +417,8 @@ pub(super) fn button_group_document() -> RenderLayout {
     layout
         .objects
         .objects
-        .extend([group, backdrop, caption, button]);
-    layout.objects.root = vec![1, 2, 3, 20, 30, 9];
+        .extend([group, backdrop, caption, button, vertical]);
+    layout.objects.root = vec![1, 2, 3, 20, 30, 31, 9];
     document
 }
 
@@ -750,7 +774,24 @@ fn title_grand_pdf_and_fake_print_share_complete_report_and_physical_page_contex
     {
         let mut server = c.server.lock().unwrap();
         server.report_grands = true;
-        server.refresh_render = Some(title_grand_document());
+        let mut doc = title_grand_document();
+        // A fixed label hides above a label set to slide up. No field
+        // in the trailing grand summary can shrink (layout-model.md 5.8).
+        let mut hidden = label(
+            31,
+            "Hidden rate",
+            rect(12.0, 510.0, 200.0, 20.0),
+            12.0,
+            false,
+        );
+        hidden.flags |= 0x4;
+        hidden.calcs.hide = Some(conditional_formula("1"));
+        let mut signature = label(32, "Signature", rect(12.0, 540.0, 200.0, 20.0), 12.0, false);
+        signature.flags |= om_layout::sliding::UP;
+        let objects = &mut doc.layout.objects;
+        objects.root.extend([hidden.id, signature.id]);
+        objects.objects.extend([hidden, signature]);
+        server.refresh_render = Some(doc);
     }
     let fake = Arc::new(crate::printing::tests::Fake::default());
     c.session.set_print_dispatcher(fake.clone());
@@ -767,6 +808,12 @@ fn title_grand_pdf_and_fake_print_share_complete_report_and_physical_page_contex
     assert_eq!(jobs[0].bytes, saved);
     assert!(!jobs[0].path.exists());
     let text = String::from_utf8_lossy(&saved);
+    assert!(text_origins(&text, 4, "Hidden rate").is_empty());
+    let signature = text_origins(&text, 4, "Signature");
+    let total = text_origins(&text, 4, "Trailing total 5625");
+    assert_eq!(signature.len(), 1);
+    assert_eq!(signature[0].0, 3);
+    assert!((total[0].2 - signature[0].2 - (540.0 - 368.0)).abs() < 0.01);
     assert!(text.contains("/Count 4"));
     assert!(text.contains("/MediaBox [0 0 612 792]"));
     let font =
@@ -798,16 +845,46 @@ fn title_grand_pdf_and_fake_print_share_complete_report_and_physical_page_contex
         .iter()
         .any(|e| e.ends_with(":write")));
     drop(jobs);
-    // Unsupported part options preserve atomic PDF output and never spool.
-    let existing = saved;
-    let mut invalid = title_grand_document();
-    invalid.layout.parts[4].flags = 1;
-    c.server.lock().unwrap().refresh_render = Some(invalid);
+    // A fixed total can extend 2 pt past the trailing grand summary.
+    // It stays on the last page and keeps its position in the part.
+    let edge = |overhang: f64| {
+        let mut report = title_grand_document();
+        let total = report
+            .layout
+            .objects
+            .objects
+            .iter_mut()
+            .find(|o| o.id == 24)
+            .unwrap();
+        total.bounds = Some(rect(12.0, 843.0 + overhang, 510.0, 17.0));
+        report
+    };
+    c.server.lock().unwrap().refresh_render = Some(edge(2.0));
     c.session.s.file.rendered.clear();
     c.run();
-    assert!(c.result().starts_with("3|3|"));
-    assert_eq!(std::fs::read(path).unwrap(), existing);
-    assert_eq!(fake.jobs.lock().unwrap().len(), 1);
+    assert!(c.result().starts_with("0|0|"));
+    let existing = std::fs::read(&path).unwrap();
+    let moved = String::from_utf8_lossy(&existing);
+    let total = |pdf: &str| {
+        let positions = text_origins(pdf, 4, "Trailing total 5625");
+        assert_eq!(positions.len(), 1);
+        assert_eq!(positions[0].0, 3);
+        positions[0].2
+    };
+    assert_eq!(total(&text) - total(&moved), 845.0 - 368.0);
+    assert_eq!(fake.jobs.lock().unwrap()[1].bytes, existing);
+
+    // Larger overhangs and unsupported part options preserve the file and never spool.
+    let mut invalid = title_grand_document();
+    invalid.layout.parts[4].flags = 1;
+    for refused in [edge(3.0), invalid] {
+        c.server.lock().unwrap().refresh_render = Some(refused);
+        c.session.s.file.rendered.clear();
+        c.run();
+        assert!(c.result().starts_with("3|3|"));
+        assert_eq!(std::fs::read(&path).unwrap(), existing);
+        assert_eq!(fake.jobs.lock().unwrap().len(), 2);
+    }
 }
 #[test]
 fn grouped_pdf_print_and_preview_pages_share_sorted_sub_summaries() {
@@ -916,10 +993,33 @@ fn grouped_pdf_print_and_preview_pages_share_sorted_sub_summaries() {
     // and nothing is spooled.
     let existing = std::fs::read(&path).unwrap();
     reset(&mut c, vec![om_data::host::UNRESOLVED_SORT_FIELD, 10]);
-    c.run_in(state);
+    c.run_in(state.clone());
     assert!(c.result().starts_with("3|3|3|"), "{}", c.result());
     assert_eq!(std::fs::read(&path).unwrap(), existing);
     assert_eq!(fake.jobs.lock().unwrap().len(), 2);
+
+    // The local sort and the related break share a field number. Neither
+    // sub-summary should print, just as for the unsorted report.
+    let mut related = grouped_document();
+    for part in &mut related.layout.parts {
+        if !part.break_field_key.is_empty() {
+            part.break_field_key = vec![6, 5, 0, 1, 7, 1, 10];
+        }
+    }
+    c.server.lock().unwrap().refresh_render = Some(related);
+    c.session.s.file.rendered.clear();
+    reset(&mut c, vec![10]);
+    c.run_in(state.clone());
+    assert_eq!(c.result(), "0|0|0|3|9");
+    assert_eq!(std::fs::read(&path).unwrap(), existing);
+    assert_eq!(fake.jobs.lock().unwrap()[2].bytes, existing);
+
+    // An unresolved key might be the related break itself.
+    reset(&mut c, vec![om_data::host::UNRESOLVED_SORT_FIELD]);
+    c.run_in(state);
+    assert!(c.result().starts_with("3|3|3|"), "{}", c.result());
+    assert_eq!(std::fs::read(&path).unwrap(), existing);
+    assert_eq!(fake.jobs.lock().unwrap().len(), 3);
     assert!(!c
         .server
         .lock()
@@ -1031,6 +1131,18 @@ pub(super) fn sliding_document() -> RenderLayout {
             false,
         ),
     ];
+    // A smaller font in Notes changes this row's height and shifts
+    // every following record on the same page.
+    let notes = objects.iter_mut().find(|o| o.id == 55).unwrap();
+    notes.calcs.conditions.push(om_layout::ConditionalFormat {
+        formula: Some(conditional_formula("Get ( RecordID ) = 9")),
+        condition: om_layout::CfCondition {
+            flags: 0x11,
+            style: Some(style(10.0, false, None)),
+            ..Default::default()
+        },
+        kind: None,
+    });
     for object in &mut objects {
         object.flags |= 0x3000_0000;
     }
@@ -1053,12 +1165,17 @@ const BLUE: Color = Color {
 /// height: the sliding fixture's fields are 18 high (Notes 48), with
 /// 2-point gaps between them.
 pub(super) fn sliding_metrics() -> (f64, f64) {
+    let metrics = sliding_metrics_at(12.0);
+    assert!(metrics.1 > 14.4 && metrics.1 < 18.0);
+    metrics
+}
+
+fn sliding_metrics_at(size: f64) -> (f64, f64) {
     let font =
         ttf_parser::Face::parse(include_bytes!("../../assets/fonts/Inter-Regular.ttf"), 0).unwrap();
-    let unit = 12.0 / f64::from(font.units_per_em());
+    let unit = size / f64::from(font.units_per_em());
     let ascent = f64::from(font.ascender()) * unit;
     let line = ascent - f64::from(font.descender()) * unit;
-    assert!(line > 14.4 && line < 18.0);
     (ascent.round(), line)
 }
 
@@ -1072,7 +1189,12 @@ pub(super) fn sliding_lift(id: i64) -> f64 {
     } else {
         3.0 * shrink
     };
-    suite + 48.0 - (id % 4) as f64 * line
+    let note_line = if id == 9 {
+        sliding_metrics_at(10.0).1
+    } else {
+        line
+    };
+    suite + 48.0 - (id % 4) as f64 * note_line
 }
 
 /// Where each line showing `expected` starts, (x, y) in PDF user space, by
@@ -1098,6 +1220,195 @@ pub(super) fn text_origins(pdf: &str, pages: usize, expected: &str) -> Vec<(usiz
         }
     }
     origins
+}
+
+#[test]
+fn report_cells_keep_the_starting_repetition_and_blank_slots() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("cells.pdf");
+    let mut report = document();
+    let mut row = field(3, 14, rect(12.0, 86.0, 490.0, 26.0));
+    row.flags |= om_layout::sliding::UP;
+    let across = row.field_obj.as_mut().unwrap();
+    across.num_of_reps = -7;
+    across.field_spec.as_mut().unwrap().repetition = 2;
+    report.layout.objects.objects[2] = row;
+    let mut column = field(4, 14, rect(12.0, 112.0, 100.0, 36.0));
+    column.field_obj.as_mut().unwrap().num_of_reps = 2;
+    report.layout.objects.objects[3] = column;
+    let mut follower = field(5, 1, rect(160.0, 112.0, 200.0, 26.0));
+    follower.flags |= om_layout::sliding::UP;
+    report.layout.objects.objects[4] = follower;
+    let mut print = ScriptStep::new(43);
+    print.value = 1;
+    print.flags = flag::NO_INTERACT;
+    let mut c = client(vec![
+        pdf(&crate::scripting::files::file_line(&path), false),
+        var("$saved", "Get ( LastError )"),
+        print,
+        exit(r#"$saved & "|" & Get ( LastError )"#),
+    ]);
+    c.server.lock().unwrap().refresh_render = Some(report.clone());
+    let fake = Arc::new(crate::printing::tests::Fake::default());
+    c.session.set_print_dispatcher(fake.clone());
+    c.run();
+    assert_eq!(c.result(), "0|0");
+    let saved = std::fs::read(&path).unwrap();
+    assert!(fake.jobs.lock().unwrap()[0].bytes == saved);
+    let pdf = String::from_utf8_lossy(&saved);
+    let positions = |label| text_origins(&pdf, 3, label);
+    let oak = positions("Oak");
+    assert_eq!(oak.len(), 18);
+    let (_, x, y) = oak[0];
+    assert_eq!(positions("Elm")[0], (0, x + 140.0, y));
+    assert_eq!(positions("Ash")[0], (0, x + 420.0, y));
+    let (_, left, top) = positions("Skip")[0];
+    assert_eq!(oak[1], (0, left, top - 18.0));
+    // Only the sliding follower rises into the space the row gave up.
+    let after = positions("Row 07 - café")[0].2;
+    assert!(top < after && after < y);
+
+    let original = report.clone();
+    // With the same upper row, a lower row overlapping it by one
+    // point should end up one point above the touching follower.
+    let objects = &mut report.layout.objects;
+    objects.objects.retain(|o| !(5..=8).contains(&o.id));
+    objects.root.retain(|id| !(5..=8).contains(id));
+    objects.objects[2].flags |= om_layout::sliding::RESIZE_PART;
+    let mut lower = field(4, 14, rect(12.0, 111.0, 490.0, 26.0));
+    lower.flags |= om_layout::sliding::UP | om_layout::sliding::RESIZE_PART;
+    lower.field_obj.as_mut().unwrap().num_of_reps = -7;
+    objects.objects[3] = lower;
+    c.server.lock().unwrap().refresh_render = Some(report.clone());
+    c.session.s.file.rendered.clear();
+    c.run();
+    assert_eq!(c.result(), "0|0");
+    let pair = std::fs::read(&path).unwrap();
+    assert!(fake.jobs.lock().unwrap()[1].bytes == pair);
+    let lower_y = |bytes: &[u8]| text_origins(&String::from_utf8_lossy(bytes), 1, "Skip")[0].2;
+    assert!((lower_y(&pair) - after - 1.0).abs() < 0.01);
+
+    // A fixed lower row keeps both its position and the full body
+    // height, even when there is room below it for the body to shrink.
+    let mut fixed = report.clone();
+    fixed.layout.objects.objects[3].flags &=
+        !(om_layout::sliding::UP | om_layout::sliding::RESIZE_PART);
+    c.server.lock().unwrap().refresh_render = Some(fixed);
+    c.session.s.file.rendered.clear();
+    c.run();
+    assert_eq!(c.result(), "0|0");
+    let fixed_pdf = std::fs::read(&path).unwrap();
+    assert!(fake.jobs.lock().unwrap()[2].bytes == fixed_pdf);
+    let rows = text_origins(&String::from_utf8_lossy(&fixed_pdf), 1, "Skip");
+    assert_eq!(rows[0].2, y - 25.0);
+    assert_eq!(rows[0].2 - rows[1].2, report.layout.parts[1].height);
+
+    // Repetitions 5 and 6 are empty. The lower row may reach the
+    // original top of the upper row, but cannot pass it.
+    for object in &mut report.layout.objects.objects[2..4] {
+        object.field_obj.as_mut().unwrap().num_of_reps = -2;
+    }
+    report.layout.objects.objects[2]
+        .field_obj
+        .as_mut()
+        .unwrap()
+        .field_spec
+        .as_mut()
+        .unwrap()
+        .repetition = 5;
+    c.server.lock().unwrap().refresh_render = Some(report.clone());
+    c.session.s.file.rendered.clear();
+    c.run();
+    assert_eq!(c.result(), "0|0");
+    let previous = std::fs::read(&path).unwrap();
+    assert_eq!(lower_y(&previous), y);
+
+    // A fixed label beside the shared edge could hold back the
+    // lower row. A deeper overlap is also outside the measured case.
+    let mut beside = report.clone();
+    let objects = &mut beside.layout.objects;
+    objects.root.push(5);
+    objects
+        .objects
+        .push(label(5, "Day", rect(504.0, 86.0, 26.0, 26.0), 9.0, false));
+    report.layout.objects.objects[3]
+        .bounds
+        .as_mut()
+        .unwrap()
+        .top -= 1.0;
+    for unsupported in [beside, report] {
+        c.server.lock().unwrap().refresh_render = Some(unsupported);
+        c.session.s.file.rendered.clear();
+        c.run();
+        assert_eq!(c.result(), "3|3");
+        assert_eq!(std::fs::read(&path).unwrap(), previous);
+        assert_eq!(fake.jobs.lock().unwrap().len(), 4);
+    }
+
+    // Repetition 4 occupies the third cell. Its larger text sets the
+    // whole row's height, but only that cell takes the yellow fill.
+    // Leave room below the row for the part to shrink too.
+    let mut report = original;
+    let objects = &mut report.layout.objects;
+    objects.objects.retain(|o| ![6, 7, 8].contains(&o.id));
+    objects.root.retain(|o| ![6, 7, 8].contains(o));
+    let row = &mut objects.objects[2];
+    row.flags |= om_layout::sliding::RESIZE_PART;
+    row.calcs.conditions.push(om_layout::ConditionalFormat {
+        formula: Some(conditional_formula(
+            r#"Self = "Elm" and Get ( CalculationRepetitionNumber ) = 4
+                and Rows::Cells = "Elm" and not IsEmpty ( Rows::Text )"#,
+        )),
+        condition: om_layout::CfCondition {
+            flags: 0x15,
+            style: Some(style(16.0, false, Some(CONDITION_FILL))),
+            ..Default::default()
+        },
+        kind: None,
+    });
+    // A fixed field displaying just repetition 4 sees the same inputs.
+    let mut single = field(30, 14, rect(380.0, 112.0, 100.0, 26.0));
+    single
+        .field_obj
+        .as_mut()
+        .unwrap()
+        .field_spec
+        .as_mut()
+        .unwrap()
+        .repetition = 4;
+    single.calcs.conditions.clone_from(&row.calcs.conditions);
+    objects.root.push(single.id);
+    objects.objects.push(single);
+    c.server.lock().unwrap().refresh_render = Some(report.clone());
+    c.session.s.file.rendered.clear();
+    c.run();
+    assert_eq!(c.result(), "0|0");
+    let formatted = std::fs::read(&path).unwrap();
+    assert!(fake.jobs.lock().unwrap()[4].bytes == formatted);
+    let output = String::from_utf8_lossy(&formatted);
+    assert!(text_origins(&output, 3, "Row 07 - café")[0].2 < after);
+    // The vertical column also prints Oak between the two rows.
+    let rows = text_origins(&output, 1, "Oak");
+    assert!(rows[0].2 - rows[2].2 < 140.0);
+    let page = raster(&formatted, 0);
+    let (_, single_x, single_y) = text_origins(&output, 1, "Elm")[1];
+    assert!(single_x > x + 350.0);
+    assert!(page.get_pixel(single_x as u32 + 80, page.height() - single_y as u32 - 4)[2] < 100);
+    for cell in 0..7 {
+        let pixel = page.get_pixel(x as u32 + cell * 70 + 60, page.height() - y as u32 - 4);
+        assert_eq!(pixel[2] < 100, cell == 2);
+    }
+
+    // Even a fixed row must not silently use a fallback format.
+    let row = &mut report.layout.objects.objects[2];
+    row.flags &= !(om_layout::sliding::UP | om_layout::sliding::RESIZE_PART);
+    row.calcs.conditions[0].formula = Some(conditional_formula("Get ( ScriptName )"));
+    c.server.lock().unwrap().refresh_render = Some(report);
+    c.session.s.file.rendered.clear();
+    c.run();
+    assert_eq!(c.result(), "3|3");
+    assert_eq!(std::fs::read(&path).unwrap(), formatted);
+    assert_eq!(fake.jobs.lock().unwrap().len(), 5);
 }
 
 #[test]
@@ -1224,12 +1535,15 @@ fn sliding_address_blocks_close_up_and_resize_parts_in_pdf_print_and_preview_pag
             );
             top + 6.0 + 3.0 * line + 6.0
         };
+        let (note_ascent, note_line) = if id == 9 {
+            sliding_metrics_at(10.0)
+        } else {
+            (ascent, line)
+        };
         for n in 1..=id % 4 {
             let note = text_origins(&text, 2, &format!("Note {n} of {id}"))[0];
-            assert!(
-                near(note.2, y(notes_top + (n - 1) as f64 * line)),
-                "{id} note {n}: {note:?}"
-            );
+            let baseline = notes_top + (n - 1) as f64 * note_line + note_ascent;
+            assert!(near(note.2, 792.0 - baseline), "{id} note {n}: {note:?}");
         }
     }
     // Headers keep the physical page; a group opens only where it starts.
@@ -1268,6 +1582,27 @@ fn sliding_address_blocks_close_up_and_resize_parts_in_pdf_print_and_preview_pag
             assert!(clear[0] > 200, "page {} above rule of {id}", page + 1);
         }
     }
+
+    // A shrinking field cannot rely on a selector the measurement host
+    // cannot answer. Keep the PDF and the one recorded job intact.
+    let mut unknown = sliding_document();
+    let notes = unknown
+        .layout
+        .objects
+        .objects
+        .iter_mut()
+        .find(|o| o.id == 55)
+        .unwrap();
+    notes.calcs.conditions[0].formula = Some(conditional_formula("Get ( ScriptName )"));
+    c.server.lock().unwrap().refresh_render = Some(unknown);
+    c.session.s.file.rendered.clear();
+    c.run_in(state.clone());
+    assert!(c.result().starts_with("3|3|3|"), "{}", c.result());
+    assert!(crate::scripting::host::last_failure()
+        .as_deref()
+        .is_some_and(|f| f.contains("conditional format could not be evaluated")));
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    assert_eq!(fake.jobs.lock().unwrap().len(), 1);
 
     // Unsupported sliding refuses atomically: the PDF stays, nothing spools.
     let mut left = sliding_document();
@@ -1494,7 +1829,11 @@ fn sliding_refuses_unsupported_options_overlaps_and_cut_off_objects() {
         .message
     };
     let mut ungrouped = sliding_document().layout;
-    ungrouped.parts[1].part_type = 12; // A navigation part does not print.
+    // A navigation part does not print.
+    ungrouped.parts[1].part_type = 12;
+    // The plain text source cannot tell which formats apply.
+    assert!(refuse(&ungrouped).contains("conditional formatting was not evaluated"));
+    find(&mut ungrouped, 55).calcs.conditions.clear();
     let with = |change: &dyn Fn(&mut Layout)| {
         let mut layout = ungrouped.clone();
         change(&mut layout);
@@ -1518,6 +1857,57 @@ fn sliding_refuses_unsupported_options_overlaps_and_cut_off_objects() {
     .plan;
     assert_eq!(plan.pages[0][1].height, 60.0);
     assert_eq!(plan.pages[0][2].top, plan.pages[0][1].top + 60.0);
+    // The rule follows the lower edge of the caption and field together
+    // (layout-model.md 5.8). The empty field leaves the 12 pt caption.
+    let mut row = ungrouped.clone();
+    let mut rule = find(&mut row, 58).clone();
+    rule.bounds = Some(rect(8.0, 130.0, 502.0, 0.0));
+    let objects = vec![
+        label(60, "Notes", rect(9.0, 96.0, 63.0, 12.0), 9.0, false),
+        field(61, 1, rect(63.0, 96.0, 447.0, 33.0)),
+        rule,
+    ];
+    row.objects = ObjectStore {
+        root: objects.iter().map(|o| o.id).collect(),
+        objects,
+        ..Default::default()
+    };
+    for o in &mut row.objects.objects {
+        o.flags |= om_layout::sliding::UP | om_layout::sliding::RESIZE_PART;
+    }
+    let plan = crate::report::render_pdf(&row, 2, paper.clone(), &[], |o, context| {
+        Ok(if o.id == 61 && context.record == 1 {
+            "One\rTwo\rThree".to_owned()
+        } else {
+            o.text.clone().unwrap_or_default()
+        })
+    })
+    .unwrap()
+    .plan;
+    assert_eq!(plan.pages[0][1].height, 119.0);
+    assert_eq!(plan.pages[0][2].height, 140.0);
+    let mut variable = row.clone();
+    let caption = find(&mut variable, 60);
+    caption.text = Some("<<$note>>".into());
+    caption.text_runs = vec![om_layout::TextRun::Literal("<<$note>>".into())];
+    assert!(refuse(&variable).contains("overlap"));
+    find(&mut row, 60).flags |= om_layout::sliding::DIRECTLY_ABOVE;
+    assert!(refuse(&row).contains("overlap"));
+    // Without a shrinking field, even a line through the field stays put.
+    find(&mut row, 61).flags = 0;
+    find(&mut row, 58).bounds = Some(rect(8.0, 128.0, 502.0, 0.0));
+    let printed = |layout: &Layout| {
+        crate::report::render_pdf(layout, 1, paper.clone(), &[], |o, _| {
+            Ok(o.text.clone().unwrap_or_else(|| "Fixed".to_owned()))
+        })
+        .unwrap()
+        .bytes
+    };
+    let stationary = printed(&row);
+    for o in &mut row.objects.objects {
+        o.flags &= !(om_layout::sliding::UP | om_layout::sliding::RESIZE_PART);
+    }
+    assert_eq!(stationary, printed(&row));
     for (change, reason) in [
         (
             &(|l: &mut Layout| find(l, 53).flags |= om_layout::sliding::LEFT)
@@ -1527,6 +1917,14 @@ fn sliding_refuses_unsupported_options_overlaps_and_cut_off_objects() {
         (
             &|l: &mut Layout| find(l, 56).flags |= om_layout::sliding::NON_PRINTING,
             "hidden when printing",
+        ),
+        (
+            &|l: &mut Layout| {
+                let fixed = find(l, 56);
+                fixed.flags |= 0x4;
+                fixed.calcs.hide = Some(conditional_formula("1"));
+            },
+            "conditionally hidden objects",
         ),
         // The patch moved into Notes' frame.
         (
@@ -1644,6 +2042,24 @@ fn desktop_pdf_outputs_found_set_and_current_record_and_preserves_existing_on_re
         assert!(String::from_utf8_lossy(&bytes).contains(&format!("/Count {pages}")));
     }
     let existing = std::fs::read(&all).unwrap();
+    // A negative count lays out repetitions horizontally. A single
+    // cell prints, but leaving the other cells off the page would lose data.
+    let single = temporary.path().join("horizontal.pdf");
+    for (count, destination, current_only, error) in
+        [(-1, &single, false, "0"), (-2, &all, true, "3")]
+    {
+        let mut report = document();
+        let field = &mut report.layout.objects.objects[2];
+        field.field_obj.as_mut().unwrap().num_of_reps = count;
+        let mut c = client(vec![
+            pdf(&path(destination), current_only),
+            exit("Get ( LastError )"),
+        ]);
+        c.server.lock().unwrap().refresh_render = Some(report);
+        c.run();
+        assert_eq!(c.result(), error, "count {count}");
+        assert_eq!(std::fs::read(destination).unwrap(), existing);
+    }
     // Without the PDF worker (unit tests have none) an append refuses and
     // keeps the file; with it, tests/script_engine.rs appends.
     let mut append = pdf(&path(&all), false);
@@ -1770,23 +2186,44 @@ fn a_restored_pdf_opens_on_its_pages_panel_with_an_unused_page_from() {
     }
 }
 
+fn conditional_formula(source: &str) -> om_data::formula::Formula {
+    let mut schema = CalcSchema::new("Root", Locale::en_us());
+    schema.add_table(5, "Rows");
+    schema.add_occurrence(5, "Rows", 5);
+    schema.add_field(5, FieldDef::data(1, "Text", ValueType::Text));
+    schema.add_field(
+        5,
+        FieldDef::data(14, "Cells", ValueType::Text).with_repetitions(8),
+    );
+    let mut cx = om_data::formula::Context::new(schema.names());
+    cx.support_self = true;
+    let compiled = om_data::formula::compile(source, &cx).unwrap();
+    om_data::formula::Formula {
+        context: None,
+        formatted: Some(compiled.tokens),
+        polish: compiled.expr,
+    }
+}
+
 /// The ordinary fixture whose Text field (object 3) has one conditional
 /// format: on the record whose Text is "Row 09 - café" it fills yellow and
 /// its text turns red. The Caption field (object 4) fills yellow in Browse
 /// only, as the starter solutions' `Get ( WindowMode ) = 0` formats do.
 pub(super) fn conditional_document() -> RenderLayout {
     let mut document = document();
-    let schema = CalcSchema::new("Root", Locale::en_us());
-    let mut cx = om_data::formula::Context::new(schema.names());
-    cx.support_self = true;
-    let formula = |source: &str| {
-        let compiled = om_data::formula::compile(source, &cx).unwrap();
-        om_data::formula::Formula {
-            context: None,
-            formatted: Some(compiled.tokens),
-            polish: compiled.expr,
-        }
-    };
+    // Omit the first record's name, calculated caption and note, the first
+    // page's subtitle and the second page's footer. Record 7 is first.
+    for (id, source) in [
+        (2, "Get ( RecordID ) = 7"),
+        (3, "Self = \"Row 07 - café\""),
+        (4, "Get ( RecordNumber ) = 1"),
+        (6, "Rows::Text = \"Row 07 - café\""),
+        (9, "Get ( PageNumber ) = 2"),
+    ] {
+        let object = &mut document.layout.objects.objects[id - 1];
+        object.flags |= 0x4;
+        object.calcs.hide = Some(conditional_formula(source));
+    }
     for (id, source, fill) in [
         (3, "Self = \"Row 09 - café\"", CONDITION_FILL),
         (4, "Get ( WindowMode ) = 0", CONDITION_FILL),
@@ -1796,7 +2233,8 @@ pub(super) fn conditional_document() -> RenderLayout {
             UUID_FILL,
         ),
     ] {
-        let mut format = style(12.0, false, Some(fill));
+        // The rule stores 22 pt but only enables the fill and text color.
+        let mut format = style(22.0, false, Some(fill));
         format.local_styles.as_mut().unwrap().components[0]
             .properties
             .push(Property {
@@ -1811,14 +2249,29 @@ pub(super) fn conditional_document() -> RenderLayout {
             field.uuid = Some([1; 16]);
         }
         field.calcs.conditions.push(om_layout::ConditionalFormat {
-            formula: Some(formula(source)),
+            formula: Some(conditional_formula(source)),
             condition: om_layout::CfCondition {
+                flags: 0x07,
                 style: Some(format),
                 ..Default::default()
             },
             kind: None,
         });
     }
+    // The signature label and line stay put when the fixed objects
+    // above them hide on the first record (layout-model.md 5.8).
+    let objects = &mut document.layout.objects;
+    objects.objects[7].flags |= om_layout::sliding::UP;
+    let mut signature = label(
+        11,
+        "Signature",
+        rect(360.0, 180.0, 140.0, 22.0),
+        12.0,
+        false,
+    );
+    signature.flags |= om_layout::sliding::UP;
+    objects.root.push(signature.id);
+    objects.objects.push(signature);
     document
 }
 const CONDITION_FILL: Color = Color {
@@ -1863,17 +2316,24 @@ pub(super) fn conditional_samples(
 /// the condition is evaluated on each printed record with `Self` the field's
 /// value, and only where it holds does its fill and text color apply.
 #[test]
-fn conditional_formatting_prints_on_the_records_where_it_holds() {
+fn conditional_formatting_and_hide_conditions_follow_the_printed_record() {
     let temporary = tempfile::tempdir().unwrap();
     let output = std::env::var_os("OM_PDF_ARTIFACT_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| temporary.path().to_owned());
     std::fs::create_dir_all(&output).unwrap();
     let path = output.join("conditional.pdf");
+    let mut print = ScriptStep::new(43);
+    print.value = 1;
+    print.flags = flag::NO_INTERACT;
     let mut c = client(vec![
         pdf(&crate::scripting::files::file_line(&path), false),
-        exit("Get ( LastError )"),
+        var("$pdfError", "Get ( LastError )"),
+        print,
+        exit("$pdfError & \"|\" & Get ( LastError )"),
     ]);
+    let fake = Arc::new(crate::printing::tests::Fake::default());
+    c.session.set_print_dispatcher(fake.clone());
     c.server.lock().unwrap().refresh_render = Some(conditional_document());
     c.run_in(WindowState {
         layout: Some(1),
@@ -1883,12 +2343,30 @@ fn conditional_formatting_prints_on_the_records_where_it_holds() {
     });
     assert_eq!(
         c.result(),
-        "0",
+        "0|0",
         "{:?}",
         crate::scripting::host::last_failure()
     );
     let saved = std::fs::read(&path).unwrap();
+    assert_eq!(fake.jobs.lock().unwrap()[0].bytes, saved);
+    let pdf = String::from_utf8_lossy(&saved);
+    let pages = |name| {
+        text_origins(&pdf, 3, name)
+            .into_iter()
+            .map(|(page, _, _)| page)
+            .collect::<Vec<_>>()
+    };
+    assert!(pages("Row 07 - café").is_empty());
+    assert!(pages("Row 07 - café / record 1").is_empty());
+    assert_eq!(pages("Row 02 - café"), [0]);
+    assert_eq!(pages("Row 02 - café / record 2"), [0]);
+    assert_eq!(pages("Label / calculated row context"), [1, 2]);
+    assert_eq!(pages("Repeated footer"), [0, 2]);
+    assert!(!pdf.contains(" 22 Tf"), "the rule's stored size is off");
     let layout = &conditional_document().layout;
+    let signatures = text_origins(&pdf, 3, "Signature");
+    assert_eq!(signatures.len(), 9);
+    assert_eq!(signatures[0].2 - signatures[1].2, layout.parts[1].height);
     let paper = om_layout::pagination::PageSize::for_layout(layout).unwrap();
     let plan = om_layout::pagination::paginate(layout, 9, paper, &[]).unwrap();
     let samples = conditional_samples(&plan);
@@ -1946,20 +2424,90 @@ fn conditional_formatting_prints_on_the_records_where_it_holds() {
     };
     assert_eq!(
         refuse(layout),
-        "Report object 3's conditional formatting was not evaluated"
+        "This report source cannot evaluate hide conditions"
     );
     let mut rectangle = layout.clone();
+    for object in &mut rectangle.objects.objects {
+        object.calcs.hide = None;
+        object.flags &= !0x4;
+    }
+    assert_eq!(
+        refuse(&rectangle),
+        "Report object 3's conditional formatting was not evaluated"
+    );
     let conditions = std::mem::take(&mut rectangle.objects.objects[2].calcs.conditions);
     rectangle.objects.objects[6].calcs.conditions = conditions;
     assert_eq!(
         refuse(&rectangle),
         "Unsupported report object or calculation: 7 (Rectangle), conditional formatting"
     );
+
+    // Distinguish an undecodable formula from a missing one.
+    let mut invalid = conditional_document();
+    let field = &mut invalid.layout.objects.objects[2];
+    field.calcs.hide = None;
+    field.calcs.undecodable.push(om_layout::calcs::HIDE);
+    assert!(refuse(&invalid.layout).contains("calculations OpenMaker cannot read"));
+
+    // The report has no script frame. Treating ScriptName as empty would
+    // turn this condition false and print the previously hidden field.
+    let mut invalid = conditional_document();
+    invalid.layout.objects.objects[2].calcs.hide =
+        Some(conditional_formula("Get ( ScriptName ) = \"Private\""));
+    c.server.lock().unwrap().refresh_render = Some(invalid);
+    c.session.s.file.rendered.clear();
+    c.run();
+    assert_eq!(c.result(), "3|3");
+    assert_eq!(std::fs::read(path).unwrap(), saved);
+    assert_eq!(fake.jobs.lock().unwrap().len(), 1);
 }
 
 #[test]
-fn desktop_pdf_refuses_layout_overflow_before_replacing_a_file() {
+fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow() {
     let mut layout = document().layout;
+    // A single fixed body can continue on the next sheet. Each label
+    // must be read only on its own page, with the same record context.
+    let mut tall = layout.clone();
+    tall.parts = vec![Part {
+        part_type: 4,
+        flags: om_layout::pagination::DETAILS_BODY_FLAG,
+        height: 1439.0,
+        ..Default::default()
+    }];
+    tall.objects = ObjectStore {
+        root: vec![1, 2],
+        objects: vec![
+            label(1, "First", rect(12.0, 20.0, 100.0, 20.0), 11.0, false),
+            label(2, "Second", rect(12.0, 740.0, 100.0, 20.0), 11.0, false),
+        ],
+        ..Default::default()
+    };
+    let paper = om_layout::pagination::PageSize::default();
+    let report = crate::report::render_pdf(&tall, 1, paper.clone(), &[], |object, context| {
+        assert_eq!((context.record, context.page), (0, object.id as usize - 1));
+        Ok(object.text.clone().unwrap())
+    })
+    .unwrap();
+    let text = String::from_utf8_lossy(&report.bytes);
+    let [(0, x, y)] = text_origins(&text, 2, "First")[..] else {
+        panic!("first page only")
+    };
+    assert_eq!(text_origins(&text, 2, "Second"), [(1, x, y)]);
+    // A label can end at the break. Crossing it or even starting on
+    // it changed the origin on page two in FileMaker Pro.
+    for top in [700.0, 710.0, 720.0] {
+        tall.objects.objects[0].bounds = Some(rect(12.0, top, 100.0, 20.0));
+        let plan = om_layout::pagination::paginate(&tall, 1, paper.clone(), &[]);
+        assert_eq!(plan.is_ok(), top == 700.0);
+        // With Hide when printing set, the very same label left
+        // the second page in place, even across the break.
+        tall.objects.objects[0].flags |= om_layout::sliding::NON_PRINTING;
+        let hidden = om_layout::pagination::paginate(&tall, 1, paper.clone(), &[]).unwrap();
+        assert_eq!(hidden.pages.len(), 2);
+        assert_eq!(hidden.pages[1][0].body_offset, Some(720.0));
+        tall.objects.objects[0].flags &= !om_layout::sliding::NON_PRINTING;
+    }
+
     let long = "A long title that cannot fit inside the deliberately tiny text box";
     layout.objects.objects[0].text = Some(long.into());
     layout.objects.objects[0].bounds = Some(rect(12.0, 6.0, 30.0, 20.0));
@@ -1975,6 +2523,34 @@ fn desktop_pdf_refuses_layout_overflow_before_replacing_a_file() {
     // The title label is cut at its text box, as Pro clips a label; a field
     // that slides and cannot hold its text still refuses.
     assert!(render(&layout).is_ok());
+    // The first body row starts at y=80. Ink from a plain caption
+    // starting just above it survives the clip and the opaque body fill.
+    let mut crossing = layout.clone();
+    crossing.parts[1].style = Some(style(
+        12.0,
+        false,
+        Some(Color {
+            red: 1.0,
+            green: 1.0,
+            blue: 0.0,
+            alpha: 1.0,
+        }),
+    ));
+    let mut caption = label(2, "Below", rect(410.0, 76.0, 90.0, 18.0), 12.0, false);
+    caption.text_runs = vec![om_layout::TextRun::Literal("Below".into())];
+    caption.flags |= om_layout::sliding::UP | om_layout::sliding::RESIZE_PART;
+    crossing.objects.objects[1] = caption;
+    let report = render(&crossing).unwrap();
+    let page = raster(&report.bytes, 0);
+    let x = report.plan.paper.margins.left as u32 + 410;
+    let y = report.plan.pages[0][1].top as u32;
+    assert_eq!(page.get_pixel(x + 60, y + 3).0, [255, 255, 0, 255]);
+    assert!((y + 1..y + 12).any(|j| (x..x + 50).any(|i| page.get_pixel(i, j)[0] < 128)));
+    crossing.objects.objects[1].text_runs = vec![om_layout::TextRun::MergeField("Page".into())];
+    assert!(render(&crossing)
+        .unwrap_err()
+        .message
+        .contains("crosses its part"));
     let name = layout
         .objects
         .objects
@@ -2056,11 +2632,14 @@ fn buttons_and_groups_print_and_other_containers_stay_refused() {
     let near = |p: image::Rgba<u8>, rgb: [f64; 3]| {
         (0..3).all(|i| (f64::from(p[i]) - rgb[i] * 255.0).abs() <= 3.0)
     };
-    // Inside the group's backdrop, below its caption; inside the button.
+    // The group's type 6 backdrop has 12 pt corners and a 2 pt border.
+    // Across its top-left arc the page gives way to the stroke, then the fill.
+    assert!(near(pixel(12.0, 120.0), [1.0, 1.0, 1.0]));
+    assert!(near(pixel(16.0, 124.0), [0.2, 0.4, 0.8]));
     assert!(
-        near(pixel(17.0, 170.0), [0.85, 0.92, 0.85]),
+        near(pixel(19.0, 127.0), [0.85, 0.92, 0.85]),
         "{:?}",
-        pixel(17.0, 170.0)
+        pixel(19.0, 127.0)
     );
     assert!(
         near(pixel(450.0, 148.0), [0.8, 0.85, 0.95]),
@@ -2091,6 +2670,33 @@ fn buttons_and_groups_print_and_other_containers_stay_refused() {
         })
     });
     assert!(ink, "the grouped caption is hidden under its backdrop");
+    // Quarter-turn the same text back to horizontal and compare the
+    // ink, including its reading direction, in the two frames.
+    let mut horizontal = layout.clone();
+    let side = horizontal
+        .objects
+        .objects
+        .iter_mut()
+        .find(|o| o.id == 31)
+        .unwrap();
+    side.bounds = Some(rect(462.0, 140.0, 56.0, 16.0));
+    side.style = Some(style(10.0, false, None));
+    let reference = raster(&render(&horizontal).unwrap().bytes, 0);
+    let mut dark = 0;
+    let mut matched = 0;
+    for y in 0..16 {
+        for x in 0..56 {
+            let p =
+                reference.get_pixel(margins.left as u32 + 462 + x, margins.top as u32 + 140 + y);
+            if p[0] < 100 {
+                dark += 1;
+                if pixel(482.0 + f64::from(y), 175.0 - f64::from(x))[0] < 160 {
+                    matched += 1;
+                }
+            }
+        }
+    }
+    assert!(dark > 20 && matched * 10 >= dark * 9, "{matched}/{dark}");
 
     let refuse = |layout: &Layout| render(layout).unwrap_err().message;
     let edited = |id: u64, change: &dyn Fn(&mut LayoutObject)| {
@@ -2105,6 +2711,12 @@ fn buttons_and_groups_print_and_other_containers_stay_refused() {
         );
         layout
     };
+    let sliding = edited(31, &|o| o.flags |= om_layout::sliding::UP);
+    assert!(refuse(&sliding).contains("rotation"));
+    let turned_button = edited(30, &|o| {
+        o.style = layout.objects.get(31).unwrap().style.clone();
+    });
+    assert!(refuse(&turned_button).contains("rotation"));
     // An icon with display type 4, Button Setup's "Icon at left, text at
     // right" (Add Assignee's button in the Tasks starter), prints left of the
     // label as Browse paints it: 16 points square, centered 6 + 8 points from
@@ -2195,10 +2807,10 @@ fn buttons_and_groups_print_and_other_containers_stay_refused() {
         }
     };
     assert_eq!(
-        refuse(&edited(30, &|o| corners(o, &|length, id| if id == 33 {
+        refuse(&edited(21, &|o| corners(o, &|length, id| if id == 33 {
             length.value = 0.0;
         }))),
-        "Report object 30 has corners of different radii; only equal corners print"
+        "Report object 21 has corners of different radii; only equal corners print"
     );
     assert_eq!(
         refuse(&edited(30, &|o| corners(o, &|length, _| length.unit = 1))),
@@ -2400,8 +3012,7 @@ fn tab_controls_print_their_front_panel_and_tabs() {
     front.objects.objects[2].children = vec![54, 55];
     assert_eq!(
         render(&front).unwrap_err().message,
-        "Report portal 55 sorts or filters its rows; sorted and filtered portals are \
-         unsupported"
+        "Report portal 55 has an unsupported sort order or filter"
     );
 
     // Tabs keep their panel's equal corner radii, as Browse draws them:
@@ -2468,6 +3079,158 @@ fn tab_controls_print_their_front_panel_and_tabs() {
     // Nine records, one body a page: the first page's body shows Alpha's.
     assert!(!text_origins(&pdf, 1, "Alpha content").is_empty());
     assert!(text_origins(&pdf, 1, "Beta content").is_empty());
+}
+
+/// An ordinary field and each related row share the same custom list,
+/// while their checked items come from their own field values.
+#[test]
+fn checkbox_sets_print_the_list_and_mark_each_records_choices() {
+    use crate::report::{self, ContentContext, ReportContent, ReportError};
+    use om_data::host::{CalcSchema, FieldDef};
+    struct Rows(CalcSchema);
+    impl ReportContent for Rows {
+        fn text(
+            &mut self,
+            object: &LayoutObject,
+            context: ContentContext,
+        ) -> Result<String, ReportError> {
+            report::object_text(object, 5, &self.0, |_| Ok(String::new()))?;
+            Ok(match context.portal {
+                None => "Blue\rRed",
+                Some(row) if row.record == 101 => "Red",
+                Some(row) if row.record == 102 => "Blue",
+                _ => "",
+            }
+            .into())
+        }
+        fn checkbox_values(&self, object: &LayoutObject) -> Result<Vec<&str>, ReportError> {
+            report::checkbox::values(&self.0, object)
+        }
+        fn portal_records(
+            &mut self,
+            _: &LayoutObject,
+            _: ContentContext,
+        ) -> Result<Option<Vec<u64>>, ReportError> {
+            Ok(Some(vec![101, 102, 103]))
+        }
+    }
+    let mut schema = CalcSchema::new("Sample", om_data::calc::Locale::en_us());
+    schema.add_table(5, "Rows");
+    schema.add_occurrence(5, "Rows", 5);
+    schema.add_occurrence(6, "Related", 5);
+    schema.add_field(
+        5,
+        FieldDef::data(1, "Choices", om_data::calc::ValueType::Text),
+    );
+    schema.add_value_list(om_data::meta::ValueList {
+        id: 2,
+        name: "Colors".into(),
+        source: om_data::meta::ValueSource::Custom(vec!["Red\nBlue".into()]),
+        options: 0,
+        sort_locale: 0,
+        separator: " ".into(),
+    });
+    let mut control = field(1, 1, rect(20., 0., 150., 40.));
+    let spec = control.field_obj.as_mut().unwrap();
+    spec.display_type = 3;
+    spec.value_list_key = 2;
+    spec.num_of_reps = 0; // Omitted in the layout.
+    let mut related = control.clone();
+    related.id = 3;
+    related.parent = Some(2);
+    let field = related.field_obj.as_mut().unwrap();
+    field.num_of_reps = -1; // One horizontal repetition.
+    field.field_spec.as_mut().unwrap().table_key = 6;
+    let portal = LayoutObject {
+        id: 2,
+        object_type: 9,
+        children: vec![3],
+        bounds: Some(rect(0., 40., 240., 120.)),
+        portal: Some(om_layout::PortalObject {
+            table_alias_key: 6,
+            num_rows: 3.,
+            initial_row: 1,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut layout = Layout {
+        def: Some(LayoutDef {
+            base_width: 540.,
+            table_alias_key: 5,
+            ..Default::default()
+        }),
+        parts: vec![Part {
+            part_type: 4,
+            height: 180.,
+            ..Default::default()
+        }],
+        objects: ObjectStore {
+            root: vec![1, 2],
+            objects: vec![control, portal, related],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut rows = Rows(schema);
+    let render = |layout: &Layout, rows: &mut Rows| {
+        report::render_pdf_with(layout, 1, Default::default(), &[], rows)
+    };
+    let printed = render(&layout, &mut rows).unwrap();
+    let page = raster(&printed.bytes, 0);
+    let pdf = String::from_utf8_lossy(&printed.bytes);
+    let margins = &printed.plan.paper.margins;
+    for (label, offset, expected) in [
+        ("Red", 7, [true, true, false, false]),
+        ("Blue", 21, [true, false, true, false]),
+    ] {
+        assert_eq!(text_origins(&pdf, 1, label).len(), 4);
+        for (i, checked) in expected.into_iter().enumerate() {
+            let x = margins.left as u32 + 25;
+            let y = margins.top as u32 + 40 * i as u32 + offset;
+            assert_eq!(page.get_pixel(x, y)[0] < 180, checked, "{label} row {i}");
+        }
+    }
+    // Denying the field, limiting the records or denying the list must
+    // also guard a source that reads labels without reading field values.
+    let mut access = super::print_tests::no_print_no_export();
+    let om_data::host::security::SetAccess::Custom(rules) = &mut access else {
+        unreachable!()
+    };
+    use om_data::host::privilege_set::{AccessLevel, Allow};
+    rules.prints = true;
+    rules.default.fields = AccessLevel::No;
+    let field = &layout.objects.objects[2];
+    let mut restricted = rows.0.clone();
+    restricted.authenticated_account.set_access =
+        Some(om_data::host::security::SetAccess::Custom(rules.clone()));
+    assert_eq!(
+        report::checkbox::values(&restricted, field)
+            .unwrap_err()
+            .code,
+        3
+    );
+    rules.default.fields = AccessLevel::ViewOnly;
+    rules.default.actions.view = Allow::Limited(Vec::new());
+    restricted.authenticated_account.set_access =
+        Some(om_data::host::security::SetAccess::Custom(rules.clone()));
+    assert_eq!(
+        report::checkbox::values(&restricted, field)
+            .unwrap_err()
+            .code,
+        3
+    );
+    rules.default.actions.view = Allow::Yes;
+    rules.value_lists = Default::default();
+    rows.0.authenticated_account.set_access = Some(access);
+    assert_eq!(render(&layout, &mut rows).unwrap_err().code, 9);
+    rows.0.authenticated_account.set_access = None;
+    layout.objects.objects[2]
+        .field_obj
+        .as_mut()
+        .unwrap()
+        .value_list_key = 0;
+    assert_eq!(render(&layout, &mut rows).unwrap_err().code, 3);
 }
 
 /// A portal prints the rows it shows without scrolling (#263), as Browse
@@ -2586,6 +3349,14 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
     };
     struct Rows(Vec<u64>);
     impl crate::report::ReportContent for Rows {
+        fn hidden(
+            &mut self,
+            _: &LayoutObject,
+            context: crate::report::ContentContext,
+        ) -> Result<bool, crate::report::ReportError> {
+            Ok(context.portal.expect("hide evaluated in the row").number == 1)
+        }
+
         fn text(
             &mut self,
             _: &LayoutObject,
@@ -2640,19 +3411,113 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
     let border = pixel(300.0, 20.5);
     assert!(border[0] < 100, "{border:?}");
 
-    // A sorted or filtered portal, a first-row object outside the first
-    // row, and a source that reads no related records refuse.
+    let original = report.bytes;
+
+    // The saved field starts one border width above the first row and
+    // crosses its right edge. Keep the same text origin and pitch, even
+    // in the half row where it also crosses the bottom of the portal.
+    let mut clipped = layout.clone();
+    let frame = &mut clipped.objects.objects[0];
+    frame.bounds = Some(rect(20.0, 0.0, 300.0, 102.0));
+    frame.portal.as_mut().unwrap().num_rows = 2.5;
+    let child = &mut clipped.objects.objects[1];
+    child.bounds = Some(rect(10.0, -1.0, 300.0, 32.0));
+    child.style = Some(style(12.0, false, Some(gray)));
+    let report = render(&clipped, vec![101, 102, 103, 104]).unwrap();
+    let pdf = String::from_utf8_lossy(&report.bytes);
+    let [(_, x3, y3)] = text_origins(&pdf, 1, "Row 103 #3")[..] else {
+        panic!("the last visible row prints once");
+    };
+    assert!((x3 - x1).abs() < 0.01 && (y1 - y3 - 57.0).abs() < 0.01);
+    assert!(text_origins(&pdf, 1, "Row 104 #4").is_empty());
+    let page = raster(&report.bytes, 0);
+    page.save(output.join("portal-clipped.png")).unwrap();
+    let pixel =
+        |x: f64, y: f64| *page.get_pixel((margins.left + x) as u32, (margins.top + y) as u32);
+    assert!(pixel(300.0, 0.0)[0] < 100);
+    // Row 2's field starts at y = 40. Its fill must stop at the row
+    // boundary (41), leaving the last point of the first row white.
+    assert_eq!(pixel(300.0, 40.0), image::Rgba([255; 4]));
+    assert_eq!(pixel(318.0, 99.0), image::Rgba([204, 204, 204, 255]));
+    assert_eq!(pixel(322.0, 99.0), image::Rgba([255; 4]));
+    assert_eq!(pixel(318.0, 103.0), image::Rgba([255; 4]));
+
+    // In a header, such a child is not a header caption placed against
+    // the first body row: the header ends at 40, its portal fills 20-40,
+    // the child runs from 30 to 70 and the body row ends at 60. Its row
+    // (21-39) still cuts it.
+    let mut headed = layout.clone();
+    headed.parts = vec![
+        Part {
+            part_type: 1,
+            top: 0.0,
+            height: 40.0,
+            ..Default::default()
+        },
+        Part {
+            part_type: 4,
+            top: 40.0,
+            height: 20.0,
+            ..Default::default()
+        },
+    ];
+    let frame = &mut headed.objects.objects[0];
+    frame.bounds = Some(rect(20.0, 20.0, 300.0, 20.0));
+    frame.portal.as_mut().unwrap().num_rows = 1.0;
+    let child = &mut headed.objects.objects[1];
+    child.bounds = Some(rect(10.0, 10.0, 200.0, 40.0));
+    child.style = Some(style(12.0, false, Some(gray)));
+    let page = raster(&render(&headed, vec![101]).unwrap().bytes, 0);
+    let pixel =
+        |x: f64, y: f64| *page.get_pixel((margins.left + x) as u32, (margins.top + y) as u32);
+    assert_eq!(pixel(200.0, 35.0), image::Rgba([204, 204, 204, 255]));
+    assert_eq!(pixel(200.0, 50.0), image::Rgba([255; 4]));
+
+    // Hiding the first field removes its text without closing the row.
+    let mut hidden = layout.clone();
+    let field = &mut hidden.objects.objects[1];
+    field.flags |= 0x4;
+    field.calcs.hide = Some(conditional_formula("Get ( RecordNumber ) = 1"));
+    let report = render(&hidden, vec![101, 102]).unwrap();
+    let text = String::from_utf8_lossy(&report.bytes);
+    assert!(text_origins(&text, 1, "Row 101 #1").is_empty());
+    assert_eq!(text_origins(&text, 1, "Row 102 #2"), [(0, x2, y2)]);
+
+    // An unreadable sort order, an object beside the row, and a source
+    // that reads no related records refuse.
     let refuse = |layout: &Layout| render(layout, vec![101]).unwrap_err().message;
     let mut sorted = layout.clone();
     sorted.objects.objects[0].portal.as_mut().unwrap().flags |= 0x8;
     sorted.objects.objects[0].calcs.portal_sort = Some(vec![0]);
     assert_eq!(
         refuse(&sorted),
-        "Report portal 40 sorts or filters its rows; sorted and filtered portals are \
-         unsupported"
+        "Report portal 40 has an unsupported sort order or filter"
     );
     let mut low = layout.clone();
+    low.objects.objects[1].bounds = Some(rect(10.0, 2.0, 200.0, 0.0));
+    render(&low, vec![101]).unwrap();
     low.objects.objects[1].bounds = Some(rect(10.0, 30.0, 200.0, 20.0));
+    render(&low, vec![101]).unwrap();
+    // Keep the visible field. A second field starting at the next row
+    // and a label farther down must leave the original PDF unchanged.
+    let mut extra = layout.clone();
+    let mut second = extra.objects.objects[1].clone();
+    second.id = 43;
+    second.bounds = Some(rect(10.0, 40.0, 200.0, 20.0));
+    let mut below = label(42, "Below", rect(120.0, 85.0, 220.0, 15.0), 12.0, false);
+    below.parent = Some(40);
+    extra.objects.objects[0].children.extend([43, 42]);
+    extra.objects.objects.extend([second, below]);
+    let omitted = render(&extra, vec![101, 102]).unwrap();
+    assert_eq!(omitted.bytes, original);
+    // The label extends to the right of the portal. We do not know
+    // whether it still holds back a slider below that edge.
+    let mut slider = label(44, "Next", rect(330.0, 155.0, 80.0, 20.0), 12.0, false);
+    slider.flags |= om_layout::sliding::UP | om_layout::sliding::DIRECTLY_ABOVE;
+    extra.objects.root.push(44);
+    extra.objects.objects.push(slider);
+    assert!(refuse(&extra).contains("omitted portal objects"));
+    low.objects.objects[1].bounds = Some(rect(300.0, 2.0, 100.0, 20.0));
     assert_eq!(
         refuse(&low),
         "Report object 41 is outside its portal's first row"
@@ -2968,10 +3833,13 @@ fn pages_show_the_layout_background_and_the_body_fill_below_the_last_part() {
 /// the current record only (layout option bit 0): Claris documents that they
 /// then show on the current record only, never in print, and FileMaker Pro
 /// prints neither the starter lists' field underlines (#263) nor the Details
-/// layouts' pop-up and photo fills (#536).
+/// layouts' pop-up and photo fills (#536). A Text edge needs a line style.
 #[test]
-fn field_borders_and_fill_print_unless_delineated_on_the_current_record_only() {
+fn field_and_text_borders_follow_the_layout_and_line_styles() {
     let mut name = field(1, 1, rect(10.0, 10.0, 200.0, 30.0));
+    // Model a field selected when the layout was saved. Its
+    // printed border and fill still depend on the layout setting alone.
+    name.flags |= 0x0040_0000;
     name.style
         .as_mut()
         .unwrap()
@@ -3050,17 +3918,59 @@ fn field_borders_and_fill_print_unless_delineated_on_the_current_record_only() {
     assert_eq!(pixel(0x1, 39.0), image::Rgba([255; 4]));
     assert_eq!(pixel(0, 14.0), image::Rgba([153, 204, 255, 255]));
     assert_eq!(pixel(0x1, 14.0), image::Rgba([255; 4]));
+
+    // A Text object retains all four widths and colors after the user
+    // turns off three edges (layout-model.md 6.5). Only the top draws.
+    let mut text = label(1, "Customer", rect(10.0, 10.0, 200.0, 30.0), 12.0, false);
+    let style = text.style.as_mut().unwrap();
+    rounded(
+        style,
+        0.0,
+        6,
+        2.0,
+        Color {
+            red: 1.0,
+            alpha: 1.0,
+            ..Default::default()
+        },
+    );
+    style.local_styles.as_mut().unwrap().components[0]
+        .properties
+        .retain(|p| !matches!(p.id, 25..=27));
+    let mut page = layout(0);
+    page.objects.objects[0] = text;
+    let report = crate::report::render_pdf(
+        &page,
+        1,
+        om_layout::pagination::PageSize::default(),
+        &[],
+        |_, _| Ok("Customer".into()),
+    )
+    .unwrap();
+    let image = raster(&report.bytes, 0);
+    let margins = &report.plan.paper.margins;
+    let x = (margins.left + 150.0) as u32;
+    assert_eq!(
+        *image.get_pixel(x, (margins.top + 11.0) as u32),
+        image::Rgba([255, 0, 0, 255])
+    );
+    assert_eq!(
+        *image.get_pixel(x, (margins.top + 39.0) as u32),
+        image::Rgba([255; 4])
+    );
 }
 
 /// Text whose font is Arial or Helvetica prints in the bundled Liberation
 /// Sans, which is metric-compatible with Arial, so it wraps where FileMaker
-/// Pro's does (#265); any other font, or none, stays on Inter. A face is
-/// embedded only when the document uses it. Italic Arial or Helvetica, from
+/// Pro's does (#265). Optima uses the same substitute when it covers the
+/// text, and condensed Optima uses the regular substitute at 90%. Other
+/// families stay on Inter. A face is embedded only when the document uses
+/// it. Italic Arial, Helvetica or Optima, from
 /// the style's font-style or a character run's italic face, prints in
 /// Liberation Sans Italic or Bold Italic; italic in another family refuses
 /// with 3 (no italic Inter is bundled).
 #[test]
-fn arial_text_prints_in_liberation_sans_and_other_text_in_inter() {
+fn report_fonts_follow_family_weight_and_stretch() {
     let text = |family: Option<&str>, bold: bool, value: &str| {
         let mut text = label(1, value, rect(10.0, 10.0, 300.0, 40.0), 12.0, bold);
         if let Some(family) = family {
@@ -3116,8 +4026,59 @@ fn arial_text_prints_in_liberation_sans_and_other_text_in_inter() {
         assert!(pdf.contains("/BaseFont /LiberationSans"), "{family}");
         assert!(pdf.contains("/F3 "), "{family}");
     }
+    // Pro prints this short Optima caption on one line. Inter wraps it,
+    // placing the last word below the clip (layout-model.md 6.5).
+    let lines = |value| {
+        let mut caption = text(Some("Optima"), false, value);
+        caption.bounds = Some(rect(10.0, 10.0, 52.0, 13.0));
+        caption.rich_text.as_mut().unwrap().character_runs[0]
+            .style
+            .font_size = Some(9.0);
+        let pdf = render(caption).unwrap();
+        let content = pdf.split("endstream").next().unwrap();
+        assert!(content.contains("/F3 9 Tf"));
+        content.matches(" Tj").count()
+    };
+    assert_eq!(lines("Accepted by"), 1);
+    assert_eq!(lines("Accepted by Ada"), 2);
+    // Only Inter covers the check mark.
+    let checked = labelled_value(Some("Optima"), "Accepted ✓");
+    assert!(checked.contains("/F1 ") && !checked.contains("LiberationSans"));
     let bold = labelled(Some("arial,sans-serif"), true);
     assert!(bold.contains("/BaseFont /LiberationSans-Bold"));
+    let condensed = |mut caption: LayoutObject| {
+        let local = caption
+            .style
+            .as_mut()
+            .unwrap()
+            .local_styles
+            .as_mut()
+            .unwrap();
+        local.components[0].properties.push(Property {
+            id: 66,
+            int: Some(6),
+            ..Default::default()
+        });
+        render(caption).unwrap()
+    };
+    // With 98 pt between the insets, the 105.4 pt phrase fits only at 90%.
+    for bold in [false, true] {
+        let mut caption = text(Some("Optima"), bold, "Expedited shipment");
+        caption.bounds = Some(rect(10.0, 10.0, 100.0, 40.0));
+        let original = render(caption.clone()).unwrap();
+        let page = original.split("endstream").next().unwrap();
+        assert_eq!(page.matches(" Tj").count(), 2);
+        assert!(!page.contains("90 Tz"));
+        let pdf = condensed(caption);
+        let page = pdf.split("endstream").next().unwrap();
+        assert_eq!(page.matches(" Tj").count(), 1);
+        assert!(page.contains("/F3 12 Tf") && page.contains("90 Tz"));
+        assert_eq!(page.contains("2 Tr"), bold);
+        assert_eq!(page.contains("0.5 w"), bold);
+    }
+    // Only Inter covers the check mark.
+    let fallback = condensed(text(Some("Optima"), false, "Done ✓"));
+    assert!(fallback.contains("/F1 12 Tf") && fallback.contains("90 Tz"));
     // A blank line sets no font, so a page whose Arial text is only blank
     // lines references no face it does not embed.
     let blank = labelled_value(Some("arial,sans-serif"), "\n");
@@ -3149,12 +4110,10 @@ fn arial_text_prints_in_liberation_sans_and_other_text_in_inter() {
     assert!(pdf.contains("/BaseFont /LiberationSans-Italic"), "{pdf}");
     assert!(pdf.contains("/F5 ") && !pdf.contains("/F3 "));
     assert!(pdf.contains("/ItalicAngle -12"));
-    let pdf = render(italic_run(
-        text(Some("Helvetica"), true, "Ada Lovelace"),
-        true,
-    ))
-    .unwrap();
-    assert!(pdf.contains("/BaseFont /LiberationSans-BoldItalic"));
+    for family in ["Helvetica", "Optima"] {
+        let pdf = render(italic_run(text(Some(family), true, "Ada Lovelace"), true)).unwrap();
+        assert!(pdf.contains("/BaseFont /LiberationSans-BoldItalic"));
+    }
     let upright = italic_run(italic_style(text(Some("Arial"), false, "Ada")), false);
     let pdf = render(upright).unwrap();
     assert!(pdf.contains("/F3 ") && !pdf.contains("LiberationSans-Italic"));
@@ -3173,6 +4132,8 @@ fn arial_text_prints_in_liberation_sans_and_other_text_in_inter() {
     .unwrap();
     assert!(pdf.contains("/BaseFont /LiberationSans-Italic"));
     for italic in [
+        // Only Inter has ✓, and no italic Inter is bundled.
+        italic_style(text(Some("Optima"), false, "Accepted ✓")),
         italic_style(text(Some("Verdana"), false, "Ada")),
         italic_run(text(None, false, "Ada"), true),
         run_family(
@@ -3298,6 +4259,38 @@ fn field_text_keeps_its_margins_and_is_cut_at_its_text_box() {
         (792.0 - baseline - (top + first)).abs() < 0.01,
         "{baseline}"
     );
+    // The style positions the text, even if the flag disagrees. A flag
+    // alone leaves it at the top (layout-model.md 5.2.1).
+    for (flag, align, fraction) in [(0x0100_0000, 1, 0.5), (0x0200_0000, 2, 1.0)] {
+        let mut tall = name.clone();
+        tall.bounds.as_mut().unwrap().bottom = 90.0;
+        tall.flags |= flag;
+        let unstyled = render(tall.clone(), "Ada").unwrap();
+        let pdf = String::from_utf8_lossy(&unstyled.bytes);
+        assert_eq!(text_origins(&pdf, 1, "Ada")[0].2, baseline);
+        let style = tall.style.as_mut().unwrap().local_styles.as_mut().unwrap();
+        style
+            .components
+            .last_mut()
+            .unwrap()
+            .properties
+            .push(Property {
+                id: 611,
+                int: Some(align),
+                ..Default::default()
+            });
+        let report = render(tall.clone(), "Ada").unwrap();
+        let pdf = String::from_utf8_lossy(&report.bytes);
+        let [(_, _, y)] = text_origins(&pdf, 1, "Ada")[..] else {
+            panic!("the aligned field prints once");
+        };
+        let free = 80.0 - 14.0 - 10.0 - ascent - descent;
+        assert!((baseline - y - fraction * free).abs() < 0.01, "{y}");
+        tall.flags ^= 0x0300_0000;
+        assert_eq!(render(tall.clone(), "Ada").unwrap().bytes, report.bytes);
+        tall.flags |= 0x0300_0000;
+        assert_eq!(render(tall, "Ada").unwrap_err().code, 3);
+    }
     // With the starters' 1-point border widths on every side (a style on
     // the bottom only), the text is inset by the border too: 15 points down
     // and 5 in, as FileMaker Pro 26 clips a Task Details edit box (#536).
@@ -3780,10 +4773,6 @@ fn wide_layouts_print_what_fits_the_page() {
     assert!(stroke[0] < 80 && stroke[2] < 80, "{stroke:?}");
     assert_eq!(*page.get_pixel(18 + 578, 18 + 75), image::Rgba([255; 4]));
 
-    // "Use fixed page margins" (flag 0x40, #609): within stored 36 pt
-    // margins the text prints 18 pt further right and lower than within the
-    // printer's 18 pt, as FileMaker Pro 26 moved Task List's. Stored
-    // margins without the flag change nothing.
     let printed = |layout: &Layout| {
         let report = render(layout).unwrap();
         let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
@@ -3792,6 +4781,37 @@ fn wide_layouts_print_what_fits_the_page() {
         };
         (x, y)
     };
+    // A whole-point label can end just below the fractional body edge.
+    // Keep its baseline and refuse a larger crossing (layout-model.md 4.3).
+    let mut edge = layout.clone();
+    let caption = &mut edge.objects.objects[1];
+    caption.bounds = Some(rect(10.0, 80.0, 200.0, 20.0));
+    caption
+        .style
+        .as_mut()
+        .unwrap()
+        .local_styles
+        .as_mut()
+        .unwrap()
+        .components[0]
+        .properties
+        .push(Property {
+            id: 611,
+            int: Some(2),
+            ..Default::default()
+        });
+    let at_bottom = printed(&edge);
+    edge.parts[0].height = 99.9296875;
+    assert_eq!(printed(&edge), at_bottom);
+    edge.objects.objects[1].bounds = Some(rect(10.0, 82.0, 200.0, 20.0));
+    assert_eq!(printed(&edge).1, at_bottom.1 - 2.0);
+    edge.objects.objects[1].bounds = Some(rect(10.0, 83.0, 200.0, 20.0));
+    assert!(render(&edge).unwrap_err().contains("crosses its part"));
+
+    // "Use fixed page margins" (flag 0x40, #609): within stored 36 pt
+    // margins the text prints 18 pt further right and lower than within the
+    // printer's 18 pt, as FileMaker Pro 26 moved Task List's. Stored
+    // margins without the flag change nothing.
     let (x, y) = printed(&layout);
     let mut stored = layout.clone();
     stored.def.as_mut().unwrap().custom_margins = Some(om_layout::Rect {
@@ -3840,6 +4860,45 @@ fn wide_layouts_print_what_fits_the_page() {
         "Report object 2 slides up in a part with objects beyond the printable width; how \
          those slide is unmeasured"
     );
+
+    // A fixed field in a group ends above the first sliding row.
+    // Leaving it off the page must not change the lift of the label
+    // below an empty field, or cause a read of the off-page value.
+    let mut rows = layout.clone();
+    let mut empty = field(1, 1, rect(24.0, 58.0, 694.0, 20.0));
+    empty.flags |= om_layout::sliding::UP;
+    let mut below = label(2, "Below", rect(24.0, 80.0, 200.0, 20.0), 12.0, false);
+    below.flags |= om_layout::sliding::UP;
+    let group = LayoutObject {
+        id: 3,
+        object_type: 8,
+        bounds: Some(rect(24.0, 43.0, 694.0, 13.0)),
+        group: Some(om_layout::GroupObject::default()),
+        children: vec![4],
+        ..Default::default()
+    };
+    let mut outside = field(4, 2, rect(593.0, 0.0, 101.0, 13.0));
+    outside.parent = Some(3);
+    rows.objects = ObjectStore {
+        root: vec![1, 2, 3],
+        objects: vec![empty, below, group, outside],
+        ..Default::default()
+    };
+    let with_field = render(&rows).unwrap();
+    // The group's top is 43. A member ending at 43 + 2 + 13 = 58
+    // touches the first slider and is outside the measured case.
+    rows.objects.objects[3].bounds = Some(rect(593.0, 2.0, 101.0, 13.0));
+    assert!(render(&rows)
+        .unwrap_err()
+        .contains("beyond the printable width"));
+    rows.objects.objects[3].bounds = Some(rect(593.0, 0.0, 101.0, 13.0));
+    rows.objects.objects[3].flags |= om_layout::sliding::UP;
+    assert!(render(&rows)
+        .unwrap_err()
+        .contains("beyond the printable width"));
+    rows.objects.objects.pop();
+    rows.objects.objects[2].children.clear();
+    assert_eq!(with_field.bytes, render(&rows).unwrap().bytes);
 }
 
 #[test]
@@ -4186,11 +5245,13 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
             _: ContentContext,
         ) -> Result<Option<Arc<StoredContainer>>, ReportError> {
             let (name, kind, data) = match object.id {
-                // 40 x 20: its left half red, its right half blue.
-                40 => {
+                // 40 x 20: red and blue halves, top left marked green.
+                40 | 44 => {
                     let mut png = std::io::Cursor::new(Vec::new());
-                    image::RgbaImage::from_fn(40, 20, |x, _| {
-                        image::Rgba(if x < 20 {
+                    image::RgbaImage::from_fn(40, 20, |x, y| {
+                        image::Rgba(if x < 20 && y < 6 {
+                            [0, 255, 0, 255]
+                        } else if x < 20 {
                             [255, 0, 0, 255]
                         } else {
                             [0, 0, 255, 255]
@@ -4218,9 +5279,55 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
     let mut document = document();
     let layout = &mut document.layout;
     layout.objects.objects.retain(|o| !(3..=8).contains(&o.id));
-    let mut photo = field(40, 40, rect(12.0, 90.0, 100.0, 100.0));
+    let mut photo = field(40, 40, rect(12.0, 90.0, 100.0, 80.0));
     // Reduce or enlarge, keeping proportions, centered.
     photo.graphic_format = Some(om_layout::GraphicFormat(7));
+    // A fractional border and inner padding were both visible in the
+    // PDF clip even when the text had different padding.
+    let style = photo.style.as_mut().unwrap();
+    rounded(style, 0.0, 6, 0.25, Color::default());
+    for (component, value) in [(2, 3.0), (3, 6.0)] {
+        style
+            .local_styles
+            .as_mut()
+            .unwrap()
+            .components
+            .push(om_layout::style::ComponentStyle {
+                component,
+                state: 1,
+                properties: (101..=104)
+                    .map(|id| Property {
+                        id,
+                        length: Some(om_layout::Length {
+                            value,
+                            unit: 6,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            });
+    }
+    // Same data, format and frame size: only the turn distinguishes
+    // the two pictures in the cache.
+    let mut turned = photo.clone();
+    turned.id = 44;
+    turned.bounds = Some(rect(430.0, 120.0, 100.0, 80.0));
+    turned
+        .style
+        .as_mut()
+        .unwrap()
+        .local_styles
+        .as_mut()
+        .unwrap()
+        .components[0]
+        .properties
+        .push(Property {
+            id: 613,
+            int: Some(2700),
+            ..Default::default()
+        });
     // A file's name prints in its field's faces, underlined included.
     let mut notes = field(41, 41, rect(130.0, 90.0, 120.0, 80.0));
     notes.rich_text = Some(om_layout::StyledText {
@@ -4247,6 +5354,7 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
         notes,
         field(42, 42, rect(270.0, 90.0, 60.0, 60.0)),
         tight_notes,
+        turned,
     ]);
     layout.objects.root = layout.objects.objects.iter().map(|o| o.id).collect();
     let paper = om_layout::pagination::PageSize::for_layout(layout).unwrap();
@@ -4261,6 +5369,7 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
     .unwrap();
     let objects: Vec<_> = page.parts.iter().flat_map(|part| &part.objects).collect();
     let [clip, image] = objects.iter().find_map(|o| o.placed.clone()).unwrap();
+    assert_eq!((clip.width(), clip.height()), (92.0, 72.0));
     // As wide as the content box, half as high, centered in it.
     assert!(
         (image.width() - clip.width()).abs() < 0.01,
@@ -4294,7 +5403,7 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
         (stroke.bottom - tight.bounds.bottom).abs() < 0.01,
         "{stroke:?}"
     );
-    assert_eq!(objects.iter().filter(|o| o.picture.is_some()).count(), 1);
+    assert_eq!(objects.iter().filter(|o| o.picture.is_some()).count(), 2);
     let raster = raster(&report.bytes, 0);
     let at = |x: f64, y: f64| raster.get_pixel(x as u32, y as u32).0;
     let middle = (image.top + image.bottom) / 2.0;
@@ -4306,6 +5415,18 @@ fn container_fields_print_pictures_by_graphic_format_and_files_by_name() {
         at(image.right - image.width() / 4.0, middle),
         [0, 0, 255, 255]
     );
+    let [frame, turned] = objects
+        .iter()
+        .filter_map(|o| o.placed.clone())
+        .nth(1)
+        .unwrap();
+    assert!((turned.height() - frame.height()).abs() < 0.01);
+    assert!((turned.width() - frame.height() / 2.0).abs() < 0.01);
+    let center = (frame.left + frame.right) / 2.0;
+    assert!((turned.left + turned.width() / 2.0 - center).abs() < 0.01);
+    assert_eq!(at(turned.right - 5.0, frame.top + 10.0), [0, 255, 0, 255]);
+    assert_eq!(at(center, frame.top + 10.0), [255, 0, 0, 255]);
+    assert_eq!(at(center, frame.bottom - 10.0), [0, 0, 255, 255]);
     // The rest of the frame stays the field's own.
     assert_eq!(at(image.left + 5.0, clip.top + 2.0), [255, 255, 255, 255]);
 }
@@ -4410,9 +5531,11 @@ fn report_calculations_read_the_running_scripts_variables() {
 /// Browse colors them: a line keeps its baseline and wrapping and changes
 /// color where its runs do, each part from where the previous one ends
 /// (#106). Stored styles compare every byte but the color's, so an explicit
-/// size 0 differs from an unset size. Runs that are not their text's
-/// partition, runs in several sizes, and a value other than the text the
-/// runs are stored for refuse with 3.
+/// size 0 differs from an unset size. A single merge field prints in the
+/// opening run's style. A caption and a following unstyled merge field
+/// share the caption's baseline. A size override on the first of two
+/// literal runs uses the greater ascent for both. Incomplete partitions,
+/// other mixed sizes and multicolor merged values still refuse output.
 #[test]
 fn character_runs_print_in_their_own_colors() {
     use om_layout::{CharacterStyle, StyledRun};
@@ -4547,6 +5670,156 @@ fn character_runs_print_in_their_own_colors() {
         render(&layout, "Grüße\r\nTotal 3 overdue").unwrap_err(),
         (3, several.to_owned())
     );
+    // One whole reference: its closing delimiter's different size and
+    // color do not format any part of the displayed replacement (8.2).
+    let mut merged = layout.clone();
+    let reference = "<<Name>>";
+    let mut object = label(1, reference, rect(12.0, 10.0, width, 60.0), 12.0, false);
+    object.text_runs = vec![om_layout::TextRun::MergeField("Name".into())];
+    object.merge_source = Some(reference.into());
+    merged.objects.objects[0] = object;
+    let uniform = render(&merged, "Ada").unwrap();
+    let pieces = runs(&mut merged);
+    pieces[0].range.end = 6;
+    let mut closing = stored(6, [255, 0, 0]);
+    closing.raw[7] = 10;
+    closing.font_size = Some(10.0);
+    pieces.push(StyledRun {
+        range: 6..reference.len(),
+        style: closing,
+    });
+    assert_eq!(render(&merged, "Ada").unwrap(), uniform);
+    // Two measured runs on a shared baseline. Use a synthetic caption
+    // with the same advance and a field name shorter than its stored token.
+    let source = "Daily Balance:<<\u{1}\u{2}\u{10}0003D00002028123>>";
+    let mut total = label(1, source, rect(12.0, 10.0, 510.0, 17.0), 12.0, false);
+    total.resolve_merge_fields(&["Due".to_owned()]);
+    let local = total.style.as_mut().unwrap().local_styles.as_mut().unwrap();
+    local.components[0].properties.push(Property {
+        id: 74,
+        int: Some(3),
+        ..Default::default()
+    });
+    let rich = total.rich_text.as_mut().unwrap();
+    rich.paragraph_runs.clear();
+    rich.character_runs = vec![
+        StyledRun {
+            range: 0..14,
+            style: CharacterStyle {
+                font_id: Some(1),
+                font_family: Some("arial,sans-serif".to_owned()),
+                font_size: Some(11.0),
+                raw: vec![0, 3, 0, 1, 0, 0, 0, 11, 0, 0, 0, 255, 0],
+                ..Default::default()
+            },
+        },
+        StyledRun {
+            range: 14..source.len(),
+            style: CharacterStyle {
+                raw: vec![0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 255, 0],
+                ..Default::default()
+            },
+        },
+    ];
+    let mut summary = layout.clone();
+    summary.objects.objects[0] = total;
+    let pdf = render(&summary, "Daily Balance:$0.00").unwrap();
+    let page = pdf.split("endstream").next().unwrap();
+    assert!(page.contains("/F3 11 Tf") && page.contains("/F3 12 Tf"));
+    let starts: Vec<_> = page
+        .lines()
+        .filter(|s| s.ends_with(" Tm"))
+        .map(|s| {
+            let mut numbers = s.split_whitespace().skip(4);
+            let x: f64 = numbers.next().unwrap().parse().unwrap();
+            let y: f64 = numbers.next().unwrap().parse().unwrap();
+            (x, y)
+        })
+        .collect();
+    assert_eq!(starts.len(), 2);
+    assert!((starts[1].0 - starts[0].0 - 70.312988).abs() < 0.001);
+    let paper = om_layout::pagination::PageSize::for_layout(&summary).unwrap();
+    let right = paper.margins.left + 12.0 + 510.0 - 1.0;
+    assert!((right - starts[1].0 - 30.029297).abs() < 0.001);
+    assert_eq!(starts[1].1, starts[0].1);
+    assert!((paper.height - starts[0].1 - paper.margins.top - 21.0).abs() < 0.001);
+    let empty = render(&summary, "Daily Balance:").unwrap();
+    assert_eq!(
+        empty
+            .split("endstream")
+            .next()
+            .unwrap()
+            .matches(" Tj")
+            .count(),
+        1
+    );
+    assert_eq!(render(&summary, "Daily Balance:1\n2").unwrap_err().0, 3);
+    // A style on the field itself puts the pair outside the measured case.
+    let mut styled = summary.clone();
+    runs(&mut styled)[1].style = stored(4, [255, 0, 0]);
+    assert_eq!(render(&styled, "Daily Balance:$0.00").unwrap_err().0, 3);
+    // A much smaller caption would push the value's ink above the box.
+    let mut small = summary.clone();
+    let rich = small.objects.objects[0].rich_text.as_mut().unwrap();
+    rich.character_runs[0].style.font_size = Some(6.0);
+    rich.character_runs[0].style.raw[7] = 6;
+    assert_eq!(render(&small, "Daily Balance:$0.00").unwrap_err().0, 3);
+    // Each run fits separately but their combined advance exceeds the box.
+    summary.objects.objects[0].bounds = Some(rect(12.0, 10.0, 100.0, 17.0));
+    assert_eq!(render(&summary, "Daily Balance:$0.00").unwrap_err().0, 3);
+
+    // A literal prefix changes size, the colon keeps the object's size.
+    // The larger run sets the baseline in either order.
+    let mut pair = layout.clone();
+    let mut caption = label(1, "Due:", rect(12.0, 10.0, 76.0, 17.0), 10.0, false);
+    caption.text_runs = vec![om_layout::TextRun::Literal("Due:".into())];
+    let local = caption
+        .style
+        .as_mut()
+        .unwrap()
+        .local_styles
+        .as_mut()
+        .unwrap();
+    local.components[0].properties.push(Property {
+        id: 74,
+        int: Some(3),
+        ..Default::default()
+    });
+    pair.objects.objects[0] = caption;
+    for size in [7u8, 11] {
+        pair.objects.objects[0]
+            .rich_text
+            .as_mut()
+            .unwrap()
+            .character_runs = vec![
+            StyledRun {
+                range: 0..3,
+                style: CharacterStyle {
+                    font_size: Some(f64::from(size)),
+                    raw: vec![0, 2, 0, 1, 0, 0, 0, size, 0, 0, 0, 255, 0],
+                    ..Default::default()
+                },
+            },
+            StyledRun {
+                range: 3..4,
+                style: CharacterStyle {
+                    raw: vec![0, 0, 0, 1, 0, 0, 0, 10, 0, 0, 0, 255, 0],
+                    ..Default::default()
+                },
+            },
+        ];
+        let pdf = render(&pair, "Due:").unwrap();
+        let (_, x, y) = text_origins(&pdf, 1, "Due")[0];
+        let (_, colon, baseline) = text_origins(&pdf, 1, ":")[0];
+        assert_eq!(baseline, y);
+        let ascent =
+            f64::from(font.ascender()) * f64::from(size.max(10)) / f64::from(font.units_per_em());
+        assert_eq!(paper.height - y, paper.margins.top + 11.0 + ascent.round());
+        assert!((colon - x - advance("Due") * f64::from(size) / 12.0).abs() < 0.001);
+        assert!((paper.margins.left + 87.0 - colon - advance(":") * 10.0 / 12.0).abs() < 0.001);
+    }
+    assert_eq!(render(&pair, "Due!").unwrap_err().0, 3);
+
     // An explicit size of 0 is not an unset size, nor are two sizes one.
     let mixed = (3, "Mixed character styles are unsupported".to_owned());
     let mut sized = layout.clone();

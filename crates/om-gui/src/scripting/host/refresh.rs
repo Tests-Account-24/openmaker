@@ -5,7 +5,7 @@ use om_data::runtime::{ErrorCode, HostError, HostResult, Mode};
 use om_layout::ObjectKind;
 
 use super::{data_error, note_failure, WorkerHost};
-use crate::scripting::ObjectRefresh;
+use crate::scripting::{ObjectRefresh, PortalBinding};
 
 impl WorkerHost<'_> {
     pub(super) fn refresh_named_object(
@@ -24,17 +24,33 @@ impl WorkerHost<'_> {
             );
             return Err(HostError::Unsupported);
         }
-        let missing = || HostError::Error(ErrorCode(116));
-        let layout = self.s.file.window.state.layout.ok_or_else(missing)?;
-        let render = self.render(layout).ok_or_else(missing)?;
+        let missing_layout = || {
+            // Keep the alert when the layout itself could not be read.
+            if !portal_step {
+                note_failure("Could not read the current layout to refresh the object.".into());
+            }
+            HostError::Error(ErrorCode(116))
+        };
+        let layout = self.s.file.window.state.layout.ok_or_else(missing_layout)?;
+        let render = self.render(layout).ok_or_else(missing_layout)?;
         let state = &self.s.file.window.state;
         let object = if !name.is_empty() {
-            render
-                .layout
-                .objects
-                .objects
+            let objects = &render.layout.objects.objects;
+            // Prefer the exact name if two objects differ only in case.
+            // The case variant was measured only for Refresh Object.
+            objects
                 .iter()
                 .find(|o| o.name.as_deref() == Some(name))
+                .or_else(|| {
+                    if portal_step {
+                        return None;
+                    }
+                    objects.iter().find(|o| {
+                        o.name
+                            .as_deref()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                    })
+                })
         } else if portal_step {
             let active = state
                 .portal
@@ -47,9 +63,9 @@ impl WorkerHost<'_> {
                     render.layout.objects.get(id)
                 })
         } else {
-            return Err(ErrorCode::INVALID.into());
+            None
         }
-        .ok_or_else(missing)?;
+        .ok_or(ErrorCode(116))?;
         if matches!(object.kind(), ObjectKind::External | ObjectKind::Unknown(_)) {
             note_failure(
                 "Refreshing external or unknown layout object contents is unsupported.".into(),
@@ -95,7 +111,7 @@ impl WorkerHost<'_> {
                     || object
                         .field_obj
                         .as_ref()
-                        .is_some_and(|field| field.num_of_reps > 1)
+                        .is_some_and(|field| field.shows_multiple_repetitions())
             })
         {
             note_failure("Target refresh requires decoded layout calculations and supported contents; external objects and multi-repetition grids are unsupported.".into());
@@ -117,8 +133,8 @@ impl WorkerHost<'_> {
             .state
             .portal
             .filter(|r| portal.is_some_and(|p| p.object == r.object));
-        // Unordered rows have stable record/draft identities. The existing
-        // sorted/filtered-row refusal remains; never reuse its old row index.
+        // Remap by identity when the order is known. The old number
+        // alone cannot identify a record after the refresh.
         let previous = active.and_then(|row| row.identity);
         let join = portal.and_then(|p| {
             Some((
@@ -142,8 +158,19 @@ impl WorkerHost<'_> {
                 },
                 _ => None,
             };
-            row.row = number.unwrap_or(0);
-            if row.row == 0 {
+            if let Some(number) = number {
+                row.row = number;
+            } else {
+                // An unresolved related position is a missing target,
+                // just like a click whose record disappeared. Zero would
+                // let a write fall back to the first related record.
+                if row.row > 0 && !row.uses_identity() && !p.ordered {
+                    if Some(p.occurrence) == self.s.file.occurrence {
+                        row.row = 0;
+                    } else {
+                        row.binding = PortalBinding::Identity;
+                    }
+                }
                 row.identity = None;
                 row.field = None;
                 row.repetition = 1;

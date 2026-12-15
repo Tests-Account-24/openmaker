@@ -1885,6 +1885,39 @@ fn summaries_follow_the_windows_found_set() {
     );
 }
 
+/// The subscript starts on Other. Its caller starts on Entry and can
+/// still return there after seeing the subscript's destination.
+#[test]
+fn original_layout_belongs_to_each_script() {
+    let original = with_value(step(6), 1);
+    let scripts = vec![
+        script(
+            161,
+            "Layout caller",
+            vec![
+                go_to_layout("Other"),
+                perform("Layout subscript"),
+                set_variable("$after", "Get ( LayoutName )"),
+                original.clone(),
+                set_field("Note", "$after & \"|\" & Get ( LayoutName )"),
+                step(75),
+            ],
+        ),
+        script(
+            162,
+            "Layout subscript",
+            vec![go_to_layout("Entry"), original],
+        ),
+    ];
+    let (mut app, state) = open_with(State {
+        scripts: extra(scripts),
+        ..Default::default()
+    });
+    run(&mut app, "Layout caller");
+    wait_idle(&mut app);
+    assert_eq!(note(&state).as_deref(), Some("Other|Entry"));
+}
+
 /// Go to Layout calls OnRecordLoad before OnLayoutEnter and each trigger's
 /// frame goes on top, so OnLayoutEnter's script runs first
 /// (script-runtime.md 13.17); the window's own layout change runs them in
@@ -2674,10 +2707,7 @@ fn save_records_as_pdf_appends_and_refuses_what_it_would_not_keep() {
         step.set_slot_child(
             0,
             0x82,
-            Some(om_data::text_node(
-                &[0x82],
-                &format!("file:{}", path(name).display()),
-            )),
+            Some(om_data::text_node(&[0x82], &common::file_line(&path(name)))),
         );
         step
     };

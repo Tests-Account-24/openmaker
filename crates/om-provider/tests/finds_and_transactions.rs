@@ -581,6 +581,55 @@ fn calculation_data_reports_a_refused_download() {
     assert_eq!(failures(&data), [(TABLE, REFUSED)]);
 }
 
+/// A read without scans (#1245) whose only other need is a refused table
+/// still answers: its deferred set as deferred and the table's failure,
+/// not an error that would fail the deferred set as well.
+#[test]
+fn a_read_without_scans_keeps_its_deferral_beside_a_refused_download() {
+    use om_data::host::{CalcCancel, CalcNeed};
+    const REFUSED: &str = "Server record download failed (lock error 0x00c8).";
+    const OTHER_NOTES: u64 = 0xd0_0042;
+    let file = file_with("refused-beside-deferred", &[], |root| {
+        root.put(
+            &[
+                &uint_segment(fixture::NOTES),
+                &[5],
+                &serial::encode(1),
+                &uint_segment(fixture::BODY),
+            ],
+            text_node(&[], "Write tests"),
+        );
+        fixture::add_occurrence(root, OTHER_NOTES, "Other notes", fixture::NOTES);
+        fixture::add_relationship(
+            root,
+            42,
+            (fixture::NOTES_OCCURRENCE, fixture::BODY),
+            1,
+            (OTHER_NOTES, fixture::BODY),
+        );
+    });
+    let tasks = uint_segment(TABLE);
+    let (port, ca_pem) = host_with(&file.0, None, |server| {
+        server.refusing_downloads(&[&tasks, &[0x05]])
+    });
+    let mut provider = open(port, &ca_pem);
+    let scanned = CalcNeed::RelatedIds {
+        from: fixture::NOTES_OCCURRENCE,
+        record: 1,
+        to: OTHER_NOTES,
+    };
+    let refused = CalcNeed::Record {
+        table: TABLE,
+        record: 1,
+    };
+    let data = provider
+        .calc_data_without_scans(&[scanned.clone(), refused.clone()], &CalcCancel::default())
+        .expect("the deferral, not the refusal");
+    assert_eq!(data.deferred, std::slice::from_ref(&scanned));
+    assert!(!data.has(&scanned) && !data.has(&refused));
+    assert_eq!(failures(&data), [(TABLE, REFUSED)]);
+}
+
 /// Why an answer leaves out each table's needs.
 fn failures(data: &om_data::host::CalcData) -> Vec<(u64, &str)> {
     data.failures
@@ -2942,6 +2991,7 @@ fn a_windows_record_session_holds_its_new_record_apart_until_commit_or_revert() 
         prepared: None,
         single_field_step: false,
         assignments: None,
+        assigned_history: None,
     };
     let before = ids_of(&all_records(&mut b, notes));
     all_records(&mut a, notes);
@@ -4084,6 +4134,7 @@ fn missing_index_validation_preserves_script_import_and_skip_options() {
                             prepared: None,
                             single_field_step: false,
                             assignments: None,
+                            assigned_history: None,
                         })
                         .map(|_| ()),
                     "import" => provider
@@ -4368,6 +4419,7 @@ fn imports_write_every_field_type_with_the_imports_rules() {
         prepared: None,
         single_field_step: false,
         assignments: None,
+        assigned_history: None,
     };
     provider.write_record(&script_typed("3/4/26")).unwrap();
     let page = all_records(&mut provider, tasks);
@@ -4438,6 +4490,7 @@ fn script_writes_take_a_scripts_rules_in_and_out_of_transactions() {
         prepared: None,
         single_field_step: false,
         assignments: None,
+        assigned_history: None,
     };
     // A user may not type into Count or Creator.
     let typed = provider

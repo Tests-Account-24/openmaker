@@ -9,6 +9,7 @@
 
 pub mod apply;
 pub mod consensus;
+pub mod draft;
 pub mod entry;
 pub mod incident;
 pub mod log;

@@ -114,7 +114,8 @@ pub(crate) struct WindowState {
     pub find_index: usize,
     /// The current record's id and its unsaved field values.
     pub record: Option<i64>,
-    /// Version from this command's accepted page, never a later refresh.
+    /// Version from this command's accepted page or its own verified save,
+    /// never a later refresh.
     pub record_version: Option<u64>,
     /// Stored Related versions already accepted by the UI before this command.
     pub related_versions: std::collections::BTreeMap<(u64, u64), u64>,
@@ -139,6 +140,7 @@ pub(crate) struct WindowState {
     pub title: Option<String>,
     pub toolbar: bool,
     pub toolbar_locked: bool,
+    pub formatting_allowed: bool,
     pub menubar: bool,
     /// Set Zoom Level, in percent, and whether the user may change it.
     pub zoom: u16,
@@ -261,6 +263,7 @@ impl Default for WindowState {
             title: None,
             toolbar: true,
             toolbar_locked: false,
+            formatting_allowed: true,
             menubar: true,
             zoom: 100,
             zoom_locked: false,
@@ -277,6 +280,18 @@ impl Default for WindowState {
     }
 }
 
+/// How the active row is addressed. Identified rows keep their record
+/// even when a portal displays a different order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PortalBinding {
+    Position,
+    Identity,
+    /// A click on a protected field highlights the row without selecting it.
+    ProtectedClick,
+    /// A click on a saved row's background follows the window's selection.
+    Selection,
+}
+
 /// A portal's active row (script-steps.md, Go to Portal Row): the row
 /// stays active until the record is left or committed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -290,16 +305,32 @@ pub(crate) struct PortalRow {
     /// Identity resolved when the row was entered, never a later re-read of
     /// its numeric position. Sorted/filtered rows remain unknown/refused.
     pub identity: Option<PortalIdentity>,
-    /// The window identified this row's record (a button in it was
-    /// clicked, or the user's focus is in one of its fields): the row is
-    /// that record in any portal order; never substitute a row by position.
-    pub clicked: bool,
-    /// The field object in the portal that has the focus; `None` when the
-    /// whole row is selected.
+    pub binding: PortalBinding,
+    /// The field object with focus, or `None` for a row without an active field.
     pub field: Option<u64>,
     /// The repetition of that field that has the focus, from 1 (Go to
     /// Object's or Go to Field's repetition).
     pub repetition: u32,
+}
+
+impl PortalRow {
+    pub fn uses_identity(self) -> bool {
+        self.binding != PortalBinding::Position
+    }
+
+    pub fn protected_click(self) -> bool {
+        self.binding == PortalBinding::ProtectedClick
+    }
+
+    /// A script move replaces any earlier click. Only a portal with
+    /// its own order needs the record binding after the move.
+    fn bind_after_move(&mut self, own_order: bool) {
+        self.binding = if own_order && self.identity.is_some() {
+            PortalBinding::Identity
+        } else {
+            PortalBinding::Position
+        };
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -337,6 +368,8 @@ pub(crate) struct ScriptJob {
 pub(crate) enum Start {
     /// A Scripts menu item or the Script Workspace.
     Script { id: u64 },
+    /// Records > New Record, its shortcut or the toolbar, outside a script.
+    NewRecord { portal: Option<PortalRow> },
     /// A layout button's single step, with its parameter: a calculation
     /// evaluated on the button's record, or literal text. A button in a
     /// portal row makes that row active first (`host::portals`, a click
@@ -669,7 +702,7 @@ pub(crate) enum Answer {
     Export(Option<ExportDialog>),
     Pdf(Option<PdfDialog>),
     PageSetup(Option<crate::page_setup::Settings>),
-    Print(Option<crate::printing::Options>),
+    Print(Option<crate::printing::Selection>),
     /// The import dialog as the user left it; `None` cancels.
     Import(Option<ImportDialog>),
     ImportSource(Option<ImportSourceDialog>),
@@ -677,10 +710,14 @@ pub(crate) enum Answer {
     ContainerFile(Option<ContainerFileDialog>),
     /// A web viewer command's outcome: `Err` holds the step's error code.
     WebViewer(Result<(), i32>),
+    /// Whether the target file's windows can close without losing a layout draft.
+    CloseFile(Result<(), String>),
     /// Continue a paused script from the window as the user left it.
     Resume(Box<WindowState>),
-    /// Cancel a paused script (Esc while paused).
-    CancelPause,
+    /// The script's window when a pause ends, if still open.
+    PauseWindow(Option<Box<WindowState>>),
+    /// Cancel with the paused window's edits, if it is still open.
+    CancelPause(Option<Box<WindowState>>),
 }
 
 /// A separately owned hosted desktop file; no credentials cross to the UI.
@@ -713,6 +750,13 @@ pub(crate) enum ScriptEvent {
     },
     FileOpened(Box<OpenedFile>),
     FileClosed(u64),
+    /// Check the owning file's layout drafts before the worker commits or closes it.
+    CheckCloseFile {
+        id: u64,
+        file: u64,
+    },
+    /// Release the UI's preflight hold if the approved close could not finish.
+    FileCloseRefused(u64),
     Globals {
         file: u64,
         globals: Box<Variables>,
@@ -743,7 +787,12 @@ pub(crate) enum ScriptEvent {
     /// paused (a save of the record) failed.
     Paused {
         seconds: Option<f64>,
+        allow_abort: bool,
         message: Option<String>,
+    },
+    /// Ask for edits when a timer expires or a refused abort resumes the script.
+    RequestPauseWindow {
+        id: u64,
     },
     /// Every script ended. `globals` are the file's `$$` variables (layout
     /// calculations read them); `message` explains a halt the user must
@@ -874,10 +923,14 @@ pub(crate) fn field_object(render: &om_data::RenderLayout, field: &str) -> Optio
 
 /// The fields the layout shows, top to bottom and left to right (the tab
 /// order when the layout sets none).
-pub(crate) fn tab_order(render: &om_data::RenderLayout) -> Vec<String> {
+pub(crate) fn tab_order(
+    render: &om_data::RenderLayout,
+    include: impl Fn(u64) -> bool,
+) -> Vec<String> {
     let mut fields: Vec<(f64, f64, String)> = render
         .field_bindings
         .iter()
+        .filter(|(id, _)| include(**id))
         .filter_map(|(id, name)| {
             let bounds = render.layout.absolute_bounds(*id)?;
             Some((bounds.top, bounds.left, name.clone()))

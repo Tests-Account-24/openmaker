@@ -718,6 +718,36 @@ fn the_window_answers_from_the_desktop_area_and_its_toolbar() {
     );
 }
 
+/// Pro on macOS reports 3 for each menu choice without asking the
+/// user to continue, even with error capture off (script-runtime.md 4.4).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn unavailable_menubar_choices_leave_the_error_and_continue_to_the_toolbar() {
+    let read = || {
+        probe(&[
+            "Get ( LastError )",
+            "Get ( MenubarState )",
+            "Get ( StatusAreaState )",
+        ])
+    };
+    let mut steps = vec![set_variable("$$r", "\"\""), step(86), read()];
+    for choice in [1, 2, 3] {
+        steps.extend([with_value(step(166), choice), read()]);
+    }
+    steps.extend([with_value(step(29), 2), read()]);
+    let (mut app, state) = open(vec![script(250, "Menu choices", with_report(steps))]);
+    assert_eq!(
+        answers(&mut app, &state, "Menu choices"),
+        [
+            ["0", "1", "1"],
+            ["3", "1", "1"],
+            ["3", "1", "1"],
+            ["3", "1", "1"],
+            ["0", "1", "0"],
+        ]
+    );
+}
+
 #[test]
 fn toolbar_lock_controls_the_menu_shortcut_and_status_area_state() {
     use egui_kittest::kittest::{NodeT as _, Queryable};
@@ -786,6 +816,79 @@ fn toolbar_lock_controls_the_menu_shortcut_and_status_area_state() {
     assert!(app.query_by_label("Edit Layout").is_none());
     shortcut(&mut app);
     app.get_by_label("Edit Layout");
+}
+
+/// Pro 26.1.1 keeps permission per window and remembers a visible bar
+/// while Allow Formatting Bar is off (script-runtime.md 13.25).
+#[test]
+fn allow_formatting_bar_follows_the_window_and_restores_the_users_choice() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+
+    let allow = |on| {
+        let mut bar = step(115);
+        bar.set_flag(flag::TURN_ON, on);
+        bar
+    };
+    let read = || probe(&["Get ( LastError )", "Get ( AllowFormattingBarState )"]);
+    let (mut app, state) = open(vec![
+        script(
+            250,
+            "Disallow",
+            with_report(vec![
+                set_variable("$$r", "\"\""),
+                read(),
+                allow(false),
+                read(),
+            ]),
+        ),
+        script(
+            251,
+            "Allow again",
+            with_report(vec![
+                set_variable("$$r", "\"\""),
+                read(),
+                step(122),
+                read(),
+                allow(true),
+                read(),
+                step(121),
+                read(),
+                allow(true),
+                read(),
+            ]),
+        ),
+    ]);
+    common::click(&mut app, "Show/Hide Text Formatting");
+    app.get_by_label("Font Size");
+    common::open_menu(&mut app, "View");
+    assert_eq!(
+        app.get_by_label("Formatting Bar")
+            .accesskit_node()
+            .toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    app.key_press(egui::Key::Escape);
+    app.run_steps(2);
+    assert_eq!(
+        answers(&mut app, &state, "Disallow"),
+        [["0", "1"], ["0", "0"]]
+    );
+    assert!(app.query_by_label("Font Size").is_none());
+    assert!(app
+        .get_by_label("Show/Hide Text Formatting")
+        .accesskit_node()
+        .is_disabled());
+    common::open_menu(&mut app, "View");
+    let item = app.get_by_label("Formatting Bar");
+    assert!(item.accesskit_node().is_disabled());
+    assert_eq!(item.accesskit_node().toggled(), None);
+    app.key_press(egui::Key::Escape);
+    app.run_steps(2);
+    assert_eq!(
+        answers(&mut app, &state, "Allow again"),
+        [["0", "0"], ["0", "0"], ["0", "1"], ["0", "0"], ["0", "1"]]
+    );
+    app.get_by_label("Font Size");
 }
 
 /// Adjust Window [Resize to Fit] gives the content area the layout's width

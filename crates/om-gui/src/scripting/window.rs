@@ -3,7 +3,9 @@
 //! requests. Record and found-set changes go straight to the provider.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
+use om_data::calc::eval::{FieldId, NumericAggregate};
 use om_data::found::{code, FindRequest, FoundSet, FoundSetChange, SortField};
 use om_data::rules::RecordNumber;
 use om_data::runtime::Mode;
@@ -15,6 +17,51 @@ use super::{ScrollRequest, WindowState, WindowUpdate};
 /// Values by cell: a field's id for its first repetition, `F * 256 + n`
 /// for repetition n; stored text, `None` empty.
 pub(crate) type Cells = BTreeMap<u64, Option<String>>;
+
+/// First contributing reads of a Number on a related row.
+/// Keep the original input so Min and Max retain its text. Average
+/// shares Count and Sum, even when only one was read before a clear
+/// (script-runtime.md 13.24).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FirstTotals {
+    /// Set Field replaced the typed value. It now contributes even
+    /// before the editor runs OnObjectSave.
+    pub assigned: bool,
+    /// A new line exposes this entry to calculations even after a
+    /// refused OnObjectSave. Editing the input clears this marker.
+    pub reached_save: bool,
+    /// After a refused background save, List follows the replacement
+    /// input while the calculation waits for the next save stage (13.24).
+    pub retyping: bool,
+    /// A total read alongside saved matches can keep the quantity
+    /// default even after the user types over it (13.24).
+    pub keep_on_entry: bool,
+    count: Option<Arc<str>>,
+    sum: Option<Arc<str>>,
+    min: Option<Arc<str>>,
+    max: Option<Arc<str>>,
+}
+
+impl FirstTotals {
+    pub fn read(&mut self, function: NumericAggregate, current: &str) -> Arc<str> {
+        let slot = match function {
+            NumericAggregate::Count => &mut self.count,
+            NumericAggregate::Sum => &mut self.sum,
+            NumericAggregate::Min => &mut self.min,
+            NumericAggregate::Max => &mut self.max,
+            NumericAggregate::Average => {
+                let count = self.count.get_or_insert_with(|| current.into());
+                let sum = self.sum.get_or_insert_with(|| current.into());
+                return if count.is_empty() {
+                    count.clone()
+                } else {
+                    sum.clone()
+                };
+            }
+        };
+        slot.get_or_insert_with(|| current.into()).clone()
+    }
+}
 
 /// A related record a script or the user changed, or a script is
 /// creating, through the current record (a portal row, or a related
@@ -32,9 +79,20 @@ pub(crate) struct RelatedDraft {
     /// match fields are among `cells`).
     pub record: Option<u64>,
     pub cells: Cells,
-    /// The cells of `cells` the user typed in Browse: checked by a user's
-    /// rules as a value is entered (`ScriptWrite::typed`).
+    /// Cells edited in Browse or entered by Insert Calculated Result on
+    /// a portal row. These take entry validation (`ScriptWrite::typed`).
     pub typed: BTreeSet<u64>,
+    /// Numeric readings for line inputs and calculated amounts.
+    pub first_totals: BTreeMap<u64, FirstTotals>,
+    /// A saved field first edited by Insert Calculated Result, and the
+    /// original text its editor needs if the script leaves the edit open.
+    pub inserted_original: Option<(u64, String)>,
+    /// Editor baselines on a saved line. On a new line, the inputs
+    /// visible to calculations at assignment. Commit takes `cells`.
+    pub assigned_inputs: Cells,
+    /// Number defaults and results for display in the portal. These never
+    /// enter the cells a commit writes or a script uses for a total.
+    pub line_display: BTreeMap<u64, String>,
     /// For a record to create: the id the window's record session holds
     /// it under after a commit that wrote it was refused before any record
     /// data (`DataProvider::related_record_reserved`, #1095). The next
@@ -60,6 +118,9 @@ pub(crate) struct RelatedDraft {
     /// a script's later Set Field of one too. The user's begun records
     /// take theirs at the save (`match_begun_records`).
     pub matched: bool,
+    /// Id of the Number field assigned by the step that began this line.
+    /// Its defaults can contribute before the first field save (13.24).
+    pub initial_number: Option<u64>,
     /// The stored parent (base table and record) of a script-created
     /// draft reached through an intermediate occurrence.
     pub creation_parent: Option<(u64, u64)>,
@@ -120,6 +181,85 @@ impl DraftKey {
 }
 
 impl RelatedDraft {
+    /// A refused save exposes the entry to List and numeric totals
+    /// without marking it saved for the next exit (13.24).
+    pub(super) fn input_visible(&self, field: u64, value: &Option<String>) -> bool {
+        self.saved.get(&field) == Some(value)
+            || self
+                .first_totals
+                .get(&field)
+                .is_some_and(|r| r.reached_save || r.retyping)
+    }
+
+    pub fn can_preview_line(&self) -> bool {
+        if self.deleted {
+            return false;
+        }
+        if self.record.is_some() {
+            return !self.assigned_inputs.is_empty() || !self.typed.is_empty();
+        }
+        // After a refusal use the prepared amount until the replacement
+        // reaches field save. Keep that saved amount during later entry
+        // instead of falling back to the refused one (13.24).
+        if self.prepared.is_some() {
+            return self.first_related_key.is_none()
+                && self.begun.is_some()
+                && self.retyped_input().is_some_and(|id| {
+                    self.saved.contains_key(&id)
+                        || self.first_totals.get(&id).is_some_and(|r| r.reached_save)
+                });
+        }
+        self.can_read_new_line()
+    }
+
+    /// The retried input still identifies the line when the user
+    /// edits one more field after saving it (13.24). The host checks
+    /// the added field's type and access before reading the line.
+    pub(super) fn retyped_input(&self) -> Option<u64> {
+        let p = self.prepared.as_ref()?;
+        if self.matched || p.values.is_empty() {
+            return None;
+        }
+        let field = *p.over.keys().find(|id| {
+            self.typed.contains(id) && self.first_totals.get(id).is_some_and(|r| r.retyping)
+        })?;
+        if !self.cells.contains_key(&field)
+            || p.over
+                .iter()
+                .any(|(id, value)| *id != field && self.cells.get(id) != Some(value))
+        {
+            return None;
+        }
+        let mut added = self.cells.keys().filter(|id| !p.over.contains_key(id));
+        if let Some(id) = added.next() {
+            if added.next().is_some()
+                || !self.saved.contains_key(&field)
+                || !self.typed.contains(id)
+            {
+                return None;
+            }
+        }
+        Some(field)
+    }
+
+    /// A background click prepares the typed row before OnObjectSave.
+    /// A script-created first match has its own rules.
+    pub(super) fn can_read_new_line(&self) -> bool {
+        if self.record.is_some() || self.deleted || self.first_related_key.is_some() {
+            return false;
+        }
+        let typed = self.begun.is_some() && !self.typed.is_empty();
+        match &self.prepared {
+            Some(p) => {
+                typed
+                    && !self.matched
+                    && !p.values.is_empty()
+                    && (p.over == self.cells || self.retyped_input().is_some())
+            }
+            None => typed || self.initial_number.is_some(),
+        }
+    }
+
     /// The record's cells as its commit would begin them: its own over
     /// what the preview of its rules entered (#1047).
     pub fn previewed_cells(&self) -> Cells {
@@ -145,8 +285,10 @@ pub(crate) struct Uncommitted {
     pub cells: Cells,
     /// Exactly one script step set a field in an otherwise clean edit.
     pub single_field_step: bool,
-    /// Direct Set Field order for the file's local GetField entry rule.
+    /// Assignment order for local GetField and Date entry rules.
     pub assignments: Option<om_data::ScriptAssignments>,
+    /// Set Field's calculated history, including its style.
+    pub assigned_history: Option<om_data::rules::HistoryAssignment>,
     /// Related records changed, created or deleted through the record.
     pub related: Vec<RelatedDraft>,
     /// New Record made the record: Revert Record removes it. The fields
@@ -243,6 +385,7 @@ pub(crate) struct NewRecord {
 /// What [`Window::commit`] writes with, as its caller gave it.
 struct CommitWrite<'a> {
     cell_of: &'a dyn Fn(&str) -> Option<u64>,
+    locals: Option<om_data::rules::WriteFileVariables>,
     skip_validation: bool,
     privilege_set: Option<String>,
     record_numbers: &'a BTreeMap<usize, RecordNumber>,
@@ -288,7 +431,7 @@ pub(crate) struct Window {
     pub sorted: bool,
     /// The found set a find, omit or sort left, for the UI.
     found_set: Option<FoundSet>,
-    /// Freeze Window: the UI is not told until Refresh Window or the end.
+    /// Freeze Window defers updates until refresh, a pause or the end.
     pub frozen: bool,
     dirty: bool,
     data_changed: bool,
@@ -327,12 +470,15 @@ pub(crate) struct Window {
     table_sorts: HashMap<u64, TableSort>,
     /// The fields of the record last left (Insert from Last Visited).
     last_visited: HashMap<String, String>,
+    /// Totals read before any related edit, by parent occurrence, record
+    /// and line field. Record ids alone can repeat across layout contexts.
+    pub early_line_totals: HashMap<(u64, u64, FieldId), Vec<NumericAggregate>>,
     /// The record of the active portal row, by its occurrence, as the
     /// step's calculations read it (`Rel::Field` is that row's value;
     /// `None` on the creation row, where it reads empty).
     pub row_record: Option<(u64, Option<u64>)>,
-    /// The layout when the top-level script started (Go to Layout
-    /// [original layout]).
+    /// Fallback for Go to Layout [original layout] outside the script's
+    /// starting window or without a script frame.
     pub original_layout: Option<u32>,
 }
 
@@ -340,6 +486,14 @@ impl Window {
     /// Start from the UI's window. The record is read again: the user may
     /// have changed it since.
     pub fn adopt(&mut self, state: WindowState) {
+        if self.state.id != state.id
+            || self.state.layout != state.layout
+            || self.state.record != state.record
+            || self.state.mode != state.mode
+            || (self.is_modified() && state.drafts.is_empty() && state.uncommitted.is_empty())
+        {
+            self.early_line_totals.clear();
+        }
         self.first_visit = false;
         self.record = None;
         self.found = None;
@@ -425,9 +579,15 @@ impl Window {
                 .collect(),
             None => FieldChanges::new(),
         };
+        // A window adopted from the UI can carry an earlier preview.
+        // Background and recovery updates have no worker preview to replace it.
+        let mut state = self.state.clone();
+        for draft in &mut state.uncommitted.related {
+            draft.line_display.clear();
+        }
         let update = WindowUpdate {
             file: 0,
-            state: self.state.clone(),
+            state,
             data_changed: self.data_changed,
             refreshed: self.refreshed,
             objects: std::mem::take(&mut self.objects),
@@ -496,6 +656,8 @@ impl Window {
             if let Some(record) = page.records.into_iter().next() {
                 if self.state.record != Some(record.id) {
                     if self.state.record.is_some() {
+                        // A different record arrived in place of the one requested.
+                        self.early_line_totals.clear();
                         self.state.drafts.clear();
                         self.stray_session |= self.state.uncommitted.session;
                         self.state.uncommitted = Uncommitted::default();
@@ -508,6 +670,7 @@ impl Window {
             } else {
                 self.record = None;
                 self.state.record = None;
+                self.early_line_totals.clear();
             }
         }
         Ok(self.record.as_ref())
@@ -658,6 +821,13 @@ impl Window {
         } else {
             open.assignments = None;
         }
+        if open
+            .assigned_history
+            .as_ref()
+            .is_some_and(|h| h.field() == cell)
+        {
+            open.assigned_history = None;
+        }
         open.cells.insert(cell, value);
         if let Some(table) = self.table {
             self.forget_typed_cell(table, cell);
@@ -682,6 +852,7 @@ impl Window {
         for draft in related.iter_mut().filter(|d| own(d)) {
             draft.cells.remove(&cell);
             draft.typed.remove(&cell);
+            draft.assigned_inputs.remove(&cell);
             draft.saved.remove(&cell);
         }
         related.retain(|d| !own(d) || !d.cells.is_empty());
@@ -790,7 +961,7 @@ impl Window {
         &mut self,
         provider: &mut dyn DataProvider,
         cell_of: &dyn Fn(&str) -> Option<u64>,
-        skip_validation: bool,
+        (skip_validation, locals): (bool, Option<om_data::rules::WriteFileVariables>),
         privilege_set: Option<String>,
         record_numbers: &BTreeMap<usize, RecordNumber>,
         transaction: Option<&mut Staged>,
@@ -811,6 +982,7 @@ impl Window {
         let entered = self.state.uncommitted.session && provider.enter_record_session();
         let write = CommitWrite {
             cell_of,
+            locals,
             skip_validation,
             privilege_set,
             record_numbers,
@@ -894,6 +1066,7 @@ impl Window {
         self.state.drafts.clear();
         self.state.typing = None;
         self.state.uncommitted = Uncommitted::default();
+        self.early_line_totals.clear();
         self.changed_data();
         Ok(committed)
     }
@@ -909,6 +1082,7 @@ impl Window {
     ) -> Result<Vec<Committed>, DataError> {
         let CommitWrite {
             cell_of,
+            locals,
             skip_validation,
             privilege_set,
             record_numbers,
@@ -958,22 +1132,29 @@ impl Window {
                 .and_then(|draft| draft.version.map(|version| (draft.table, version)))
                 .filter(|(table, version)| provider.retain_related_record(*table, id, *version));
             let single_field_step = open.single_script_field(&cells, &typed);
-            let result = provider.write_record(&ScriptWrite {
-                layout,
-                table: None,
-                record: Some(id),
-                fields: self.state.drafts.clone(),
-                cells,
-                typed,
-                skip_validation,
-                privilege_set: privilege_set.clone(),
-                // A new record keeps the place it was made at: what its
-                // auto-entered Get ( RecordNumber ) was given then (#526).
-                record_number: open.new.then_some(open.record_number).flatten(),
-                prepared: None,
-                single_field_step,
-                assignments: open.assignments.clone(),
-            });
+            let result = provider.write_record_in_scope(
+                &ScriptWrite {
+                    layout,
+                    table: None,
+                    record: Some(id),
+                    fields: self.state.drafts.clone(),
+                    cells,
+                    typed,
+                    skip_validation,
+                    privilege_set: privilege_set.clone(),
+                    // A new record keeps the place it was made at: what its
+                    // auto-entered Get ( RecordNumber ) was given then (#526).
+                    record_number: open.new.then_some(open.record_number).flatten(),
+                    prepared: None,
+                    single_field_step,
+                    assignments: open.assignments.clone(),
+                    assigned_history: open.assigned_history.clone(),
+                },
+                RecordCreation::Other,
+                // A new record's first edit can write history at Commit.
+                // Its creation defaults already belong to the held row.
+                locals.filter(|_| transaction.is_none()),
+            );
             if let Some((table, _)) = pinned {
                 provider.release_related_record(table, id);
             }
@@ -1048,6 +1229,7 @@ impl Window {
                     .map(|prepared| prepared.id),
                 single_field_step: false,
                 assignments: None,
+                assigned_history: None,
             };
             let mut written = provider.write_record(&write);
             if write.prepared.is_some()
@@ -1119,7 +1301,12 @@ impl Window {
         skip_validation: bool,
     ) -> Result<(), DataError> {
         Self::require_session(provider)?;
-        provider.commit_record_session(skip_validation)?;
+        let current = self
+            .table
+            .zip(self.state.record.and_then(|id| u64::try_from(id).ok()));
+        if let Some(version) = provider.commit_record_session_for(skip_validation, current)? {
+            self.state.record_version = Some(version);
+        }
         self.state.uncommitted.session = false;
         Ok(())
     }
@@ -1304,6 +1491,9 @@ impl Window {
             provider.delete_record_in_script(layout, id)?;
         }
         self.discard_previews(provider);
+        if self.is_modified() {
+            self.early_line_totals.clear();
+        }
         self.state.uncommitted = Uncommitted::default();
         self.state.drafts.clear();
         self.state.portal = None;
@@ -1334,6 +1524,11 @@ impl Window {
     }
 
     fn leave_record(&mut self) {
+        self.early_line_totals.clear();
+        self.reset_record();
+    }
+
+    fn reset_record(&mut self) {
         if let Some((fields, record)) = &self.record {
             self.last_visited = fields
                 .iter()
@@ -1387,7 +1582,9 @@ impl Window {
             return;
         }
         if index != self.state.index || self.record.is_none() {
-            self.leave_record();
+            // Going to another record and back keeps the earlier
+            // readings on each parent (script-runtime.md 13.24).
+            self.reset_record();
         }
         self.state.index = index;
         if let Some(table) = self.table {
@@ -1462,6 +1659,7 @@ impl Window {
         values: FieldChanges,
         cells: Cells,
         privilege_set: Option<String>,
+        locals: Option<om_data::rules::WriteFileVariables>,
     ) -> Result<(), DataError> {
         let session = self.open_new_record(provider);
         let record_number = if session
@@ -1478,6 +1676,7 @@ impl Window {
             (values, cells),
             (privilege_set, record_number),
             RecordCreation::NewRecord,
+            locals,
         )?;
         self.adopt_new_record(provider, made)
     }
@@ -1548,6 +1747,7 @@ impl Window {
         (values, cells): (FieldChanges, Cells),
         (privilege_set, record_number): (Option<String>, Option<RecordNumber>),
         creation: RecordCreation,
+        locals: Option<om_data::rules::WriteFileVariables>,
     ) -> Result<NewRecord, DataError> {
         let revert = |provider: &mut dyn DataProvider, session: bool| {
             if session {
@@ -1571,8 +1771,9 @@ impl Window {
             prepared: None,
             single_field_step: false,
             assignments: None,
+            assigned_history: None,
         };
-        let (record, saved) = match provider.write_record_with_creation(&write, creation) {
+        let (record, saved) = match provider.write_record_in_scope(&write, creation, locals) {
             Ok(record) => (record, !session && !provider.transaction_open()),
             Err(error) => {
                 revert(provider, session);
@@ -1846,6 +2047,7 @@ impl Window {
     /// on. Unsaved values stay with this window.
     pub fn opened_from(&self, id: u32, title: String) -> Window {
         let mut window = self.clone();
+        window.early_line_totals.clear();
         window.state.id = id;
         window.state.title = Some(title);
         window.state.drafts.clear();
@@ -1884,6 +2086,43 @@ mod scroll_tests {
     use super::*;
     use om_data::runtime::{ErrorCode, HostError};
 
+    /// FileMaker Pro 26.1.1, script-runtime.md 13.24, "Replacing the first
+    /// amount before commit". List alone takes no numeric reading.
+    #[test]
+    fn replacing_a_new_amount_keeps_only_the_totals_already_read() {
+        use NumericAggregate::{Average, Count, Max, Min, Sum};
+
+        let all = [Count, Sum, Min, Max, Average];
+        for (first, replacement, expected) in [
+            (&[][..], "7", ["1", "7", "7", "7", "7"]),
+            (&[Count], "7", ["1", "7", "7", "7", "7"]),
+            (&[Sum], "7", ["1", "10", "7", "7", "10"]),
+            (&[Min], "7", ["1", "7", "10", "7", "7"]),
+            (&[Count], "", ["1", "", "", "", ""]),
+            (&[Sum], "", ["0", "10", "", "", ""]),
+            (&[Average], "", ["1", "10", "", "", "10"]),
+            (&[Max], "", ["0", "", "", "10", ""]),
+            (&all, "", ["1", "10", "10", "10", "10"]),
+        ] {
+            let mut totals = FirstTotals::default();
+            for &function in first {
+                totals.read(function, "10");
+            }
+            let actual = all.map(|function| {
+                let value = totals.read(function, replacement);
+                if function == Count {
+                    u8::from(!value.is_empty()).to_string()
+                } else {
+                    value.to_string()
+                }
+            });
+            assert_eq!(
+                actual, expected,
+                "first {first:?}, replacement {replacement:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_new_record_drops_the_previous_records_edit_version() {
         let mut provider = om_data::mock::MockProvider::new();
@@ -1902,7 +2141,7 @@ mod scroll_tests {
         window.state.record_version = Some(12);
 
         window
-            .new_record(&mut provider, FieldChanges::new(), Cells::new(), None)
+            .new_record(&mut provider, FieldChanges::new(), Cells::new(), None, None)
             .unwrap();
 
         assert!(window.state.record.is_some_and(|id| id != 1));

@@ -866,7 +866,13 @@ fn from_elsewhere(step: &mut ScriptStep, resolved: &ScriptStep) -> Result<(), St
         );
     }
     if step.flags & REFERENCES == 0 {
-        step.reserved = resolved.reserved;
+        // A legacy Install Menu Set without a key displays as standard.
+        // Do not put the displayed key into its unused reference bytes.
+        step.reserved = if step.id() == 142 {
+            [0; 14]
+        } else {
+            resolved.reserved
+        };
     }
     let named_slot = |n: u16, key: u8| {
         resolved
@@ -1512,6 +1518,28 @@ mod tests {
         let mut close = ScriptStep::new(34);
         close.set_data_leaf(StepData::FILE_REFERENCES, Some(source));
         let mut menus = ScriptStep::new(142);
+        // Preserve an earlier unkeyed step byte for byte, even though
+        // it displays like an explicit reference to the standard set.
+        let text = step_text(&menus, &NoStepNames);
+        assert!(text.contains("[Standard FileMaker Menus]") && text.contains("Stored"));
+        for origin in [Origin::ThisFile, Origin::Unknown] {
+            let back = parse_record(&text, &NoStepNames, origin).unwrap();
+            assert_eq!(canonical(&back), canonical(&menus));
+        }
+        let bare = parse_record("Install Menu Set", &NoStepNames, Origin::Unknown).unwrap();
+        assert_eq!(bare.member_key(), Some(ScriptStep::STANDARD_MENU_SET));
+        // The two built-in choices have the same ids in every file.
+        // Only nonzero padding needs a Stored option.
+        for (id, label) in [(0, "[File Default]"), (1, "[Standard FileMaker Menus]")] {
+            for pad in [0, 0xbe] {
+                menus.set_member_key(Some(crate::StoredKey([2, 1, id, 0, pad, pad])));
+                let text = step_text(&menus, &NoStepNames);
+                assert!(text.contains(label), "{text}");
+                assert_eq!(text.contains("Stored"), pad != 0, "{text}");
+                let back = parse_record(&text, &NoStepNames, Origin::Unknown).unwrap();
+                assert_eq!(canonical(&back), canonical(&menus), "{text}");
+            }
+        }
         menus.set_member_key(crate::StoredKey::from_id(5));
         for step in [&set, &from_file, &close, &menus] {
             let text = step_text(step, &NoStepNames);

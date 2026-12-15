@@ -52,6 +52,12 @@ fn hide_conditions_tell_filemakers_results_from_what_the_window_lacks() {
         ..Default::default()
     };
     undecodable.calcs.undecodable = vec![om_layout::calcs::HIDE];
+    let page = crate::report::ContentContext {
+        record: 0,
+        page: 0,
+        group: None,
+        portal: None,
+    };
     {
         let eval = evaluator(&calcs, &schema);
         // FileMaker's own results, `?` hiding as `If` takes it.
@@ -68,6 +74,22 @@ fn hide_conditions_tell_filemakers_results_from_what_the_window_lacks() {
         assert_eq!(visibility(&eval, &set, 1), Some(Visibility::Unresolved));
         // Parent 2's related records are still being fetched.
         assert_eq!(visibility(&eval, &related, 2), None);
+        assert!(eval.report_hidden(&error, 1, page).unwrap());
+        assert_eq!(eval.report_hidden(&set, 1, page).unwrap_err().code, 3);
+        // The first related record is Cedar. A printed portal also
+        // evaluates the condition on each later row, in display order.
+        for (record, number, hidden) in [(30, 1, false), (10, 2, true), (20, 3, false)] {
+            let row = crate::report::ContentContext {
+                portal: Some(crate::report::PortalRowContext {
+                    occurrence: ROW_OCCURRENCE,
+                    record,
+                    number,
+                }),
+                ..page
+            };
+            assert_eq!(eval.report_hidden(&related, 1, row).unwrap(), hidden);
+        }
+        assert_eq!(eval.report_hidden(&related, 2, page).unwrap_err().code, -1);
     }
     for (set_name, expected) in [
         ("[Full Access]", Visibility::Shown),
@@ -85,6 +107,7 @@ fn hide_conditions_tell_filemakers_results_from_what_the_window_lacks() {
     calcs.accept_data(&needs, Ok(CalcData::default()));
     let eval = evaluator(&calcs, &schema);
     assert_eq!(visibility(&eval, &related, 2), Some(Visibility::Unresolved));
+    assert_eq!(eval.report_hidden(&related, 2, page).unwrap_err().code, 3);
     assert_eq!(visibility(&eval, &related, 1), Some(Visibility::Shown));
 }
 

@@ -12,7 +12,7 @@ use om_data::{
     file_refs::{FileDataSource, FilePath},
     *,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{mpsc, Mutex};
 
 #[derive(Default)]
@@ -76,6 +76,10 @@ struct Server {
     pending_text: Option<String>,
     pending_panics: bool,
     pending_proposed_self: bool,
+    /// Occurrences whose related sets the index cannot narrow: a read
+    /// without scans defers them, as the hosted provider defers a
+    /// relationship that would scan its whole table (#1245).
+    unindexed: BTreeSet<u64>,
 }
 struct Provider {
     server: Arc<Mutex<Server>>,
@@ -137,6 +141,10 @@ impl Provider {
         }
         if !self.server.lock().unwrap().pdf_rows.is_empty() {
             schema.add_field(5, FieldDef::data(3, "Amount", ValueType::Number));
+            schema.add_field(
+                5,
+                FieldDef::data(14, "Cells", ValueType::Text).with_repetitions(8),
+            );
             let mut cx = om_data::formula::Context::new(schema.names());
             cx.occurrence = Some(5);
             let compiled =
@@ -213,7 +221,21 @@ impl Provider {
             );
         }
         if self.server.lock().unwrap().report_groups {
+            use om_data::host::{JoinOp, JoinPredicate, RelationshipDef};
             schema.add_field(5, FieldDef::data(10, "Region", ValueType::Text));
+            schema.add_table(7, "Offices");
+            schema.add_occurrence(7, "Offices", 7);
+            schema.add_field(7, FieldDef::data(10, "District", ValueType::Text));
+            schema.add_relationship(RelationshipDef::new(
+                7,
+                5,
+                7,
+                vec![JoinPredicate {
+                    op: JoinOp::Equal,
+                    left: 10,
+                    right: 10,
+                }],
+            ));
         }
         if self.server.lock().unwrap().report_slides {
             for (id, name) in [(11, "Street"), (12, "Suite"), (13, "Notes")] {
@@ -409,6 +431,9 @@ impl DataProvider for Provider {
     fn calc_schema(&mut self) -> Result<Option<Arc<CalcSchema>>, DataError> {
         Ok(Some(self.schema()))
     }
+    fn standard_menu_default(&mut self) -> Result<bool, DataError> {
+        Ok(self.file == "Root.fmp12")
+    }
     /// A page setup saved in the file (`[2, 87]`), as an event with its
     /// bytes in hex; the file then stores it. Refused, as the provider
     /// refuses it, when the file does not store `expected`.
@@ -439,6 +464,9 @@ impl DataProvider for Provider {
                 let mut row = RecordValues::default();
                 row.set(1, 1, Value::text(format!("Row {id:02} - café")));
                 row.set(3, 1, Value::number(id * 125));
+                for (rep, value) in [(1, "Skip"), (2, "Oak"), (4, "Elm"), (8, "Ash")] {
+                    row.set(14, rep, Value::text(value));
+                }
                 row.set(10, 1, Value::text(pdf_tests::region(id)));
                 let (street, suite, notes) = pdf_tests::address(id);
                 row.set(11, 1, Value::text(street));
@@ -469,6 +497,27 @@ impl DataProvider for Provider {
                 .map_err(|e| DataError::new(e.to_string()))?;
         }
         Ok(recorder.take())
+    }
+    fn calc_data_without_scans(
+        &mut self,
+        needs: &[om_data::host::CalcNeed],
+        _: &om_data::host::CalcCancel,
+    ) -> Result<CalcData, DataError> {
+        use om_data::host::CalcNeed;
+        let unindexed = self.server.lock().unwrap().unindexed.clone();
+        let (deferred, read): (Vec<CalcNeed>, Vec<CalcNeed>) =
+            needs.iter().cloned().partition(|need| {
+                matches!(
+                    need,
+                    CalcNeed::Related { to, .. }
+                        | CalcNeed::RelatedIds { to, .. }
+                        | CalcNeed::RelatedFirst { to, .. }
+                    if unindexed.contains(to)
+                )
+            });
+        let mut data = self.calc_data(&read)?;
+        data.deferred = deferred;
+        Ok(data)
     }
     fn render_layout(&mut self, _: u32) -> Result<Option<RenderLayout>, DataError> {
         let pending_peer =
@@ -1499,7 +1548,28 @@ fn desktop_open_file_close_peer_leaves_caller_and_reopen_has_fresh_variables() {
         ],
         vec![var("$$mark", "\"old\""), exit("$$mark")],
     );
+    let events = std::mem::replace(&mut c.events, mpsc::channel().1);
+    let jobs = std::mem::replace(&mut c._keep_jobs, mpsc::channel().0);
+    let preflight = std::thread::spawn(move || loop {
+        let response = events
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap();
+        if let worker::Reply::Script(ScriptEvent::CheckCloseFile { id, .. }) = response.reply {
+            jobs.send(Job {
+                epoch: response.epoch,
+                window: response.window,
+                ctx: Default::default(),
+                request: Request::Answer {
+                    prompt: id,
+                    answer: crate::scripting::Answer::CloseFile(Ok(())),
+                },
+            })
+            .unwrap();
+            break;
+        }
+    });
     c.run();
+    preflight.join().unwrap();
     assert_eq!(c.result(), "Root|0");
     assert_eq!(c.files.peers.len(), 1);
     let id = *c.files.peers.keys().next().unwrap();
@@ -2284,6 +2354,26 @@ fn opening_a_peer_evaluates_its_trigger_parameter_in_the_peer_namespace() {
 }
 
 #[test]
+fn install_menu_set_resolves_the_file_default_without_accepting_custom_menus() {
+    let mut install = ScriptStep::new(142);
+    install.set_member_key(om_data::scripts::StoredKey::from_id(0));
+    let mut client = Client::new(vec![install.clone(), exit("Get ( LastError )")], vec![]);
+    client.run();
+    assert_eq!(client.result(), "0");
+
+    // A malformed member reference used to reach the host as though
+    // the step had no reference at all (standard menus).
+    for (key, change_default) in [([2, 1, 4], false), ([2, 2, 0], false), ([2, 1, 1], true)] {
+        install.reserved[..3].copy_from_slice(&key);
+        install.set_flag(om_data::scripts::flag::OPTION2, change_default);
+        let mut client = Client::new(vec![install.clone(), exit("1")], vec![]);
+        client.run();
+        assert_eq!(client.session.runtime.last_error().0, 3);
+        assert!(client.result().is_empty());
+    }
+}
+
+#[test]
 fn set_zoom_level_sets_and_clears_the_windows_zoom_lock() {
     for locked in [true, false] {
         let mut zoom = ScriptStep::new(97);
@@ -2983,10 +3073,10 @@ fn targeted_refresh_dispatch_resolves_names_active_fallback_and_repetition_defau
         vec![
             capture,
             refresh(167, Some("Named"), None),
-            refresh(167, Some("Named"), Some("1")),
+            refresh(167, Some("nAMED"), Some("1")),
             refresh(180, Some("Badge"), None),
             refresh(180, None, None),
-            refresh(167, Some("named"), None),
+            refresh(167, Some("Missing"), None),
             exit("Get ( LastError )"),
         ],
         vec![],
@@ -3027,14 +3117,15 @@ fn targeted_refresh_dispatch_resolves_names_active_fallback_and_repetition_defau
         },
         field_bindings: [(10, "Text".into())].into(),
     });
-    c.run_in(WindowState {
+    let window = WindowState {
         layout: Some(1),
         record: Some(1),
         object: Some(10),
         focus: Some("Text".into()),
         drafts: [("Text".into(), Some(String::new()))].into(),
         ..Default::default()
-    });
+    };
+    c.run_in(window.clone());
     assert_eq!(c.result(), "116");
     let updates: Vec<_> = c
         .events()
@@ -3074,6 +3165,45 @@ fn targeted_refresh_dispatch_resolves_names_active_fallback_and_repetition_defau
         .events
         .iter()
         .all(|e| e == "Root.fmp12:refresh:false:false"));
+    // A loop can test LastError after exhausting a list of object names.
+    // Even with capture off these misses neither prompt nor refresh the
+    // active field (which Refresh Portal without a name did above).
+    let mut missing = Client::new(
+        vec![
+            ScriptStep::new(86),
+            refresh(167, Some("Missing"), None),
+            var("$unknown", "Get ( LastError )"),
+            refresh(167, Some(""), Some("1")),
+            var("$empty", "Get ( LastError )"),
+            refresh(167, None, None),
+            exit(r#"$unknown & "/" & $empty & "/" & Get ( LastError )"#),
+        ],
+        vec![],
+    );
+    missing.server.lock().unwrap().refresh_render = c.server.lock().unwrap().refresh_render.clone();
+    let alerts = collect_alerts(&mut missing);
+    missing.run_in(window);
+    assert_eq!(missing.result(), "116/116/116");
+    assert!(alerts.join().unwrap().is_empty());
+    assert_eq!(missing.session.s.file.window.state.object, Some(10));
+    assert!(missing.server.lock().unwrap().events.is_empty());
+
+    // A missing layout also returns 116, but still needs an alert.
+    let mut unavailable = Client::new(
+        vec![
+            ScriptStep::new(86),
+            refresh(167, Some("Named"), None),
+            exit("Get ( LastError )"),
+        ],
+        vec![],
+    );
+    let alerts = collect_alerts(&mut unavailable);
+    unavailable.run_in(WindowState::default());
+    assert_eq!(unavailable.result(), "116");
+    let alerts = alerts.join().unwrap();
+    assert_eq!(alerts.len(), 1);
+    assert!(alerts[0].1.contains("current layout"));
+
     // A later script calculation must not read the worker's pre-refresh row,
     // even though the GUI retains its page and the user's cleared draft.
     use om_data::runtime::{ScriptHost, Windows};
@@ -3104,8 +3234,17 @@ fn targeted_refresh_dispatch_resolves_names_active_fallback_and_repetition_defau
 }
 
 #[test]
-fn targeted_portal_refresh_remaps_record_identity_and_drops_disappeared_rows() {
-    for (records, expected_row) in [(vec![2, 1], 2), (vec![2], 0)] {
+fn targeted_portal_refresh_distinguishes_missing_related_rows_from_no_active_row() {
+    use crate::scripting::PortalBinding::{Identity, Position};
+    let first = Some(PortalIdentity::Record(1));
+    for (occurrence, records, number, identity, expected) in [
+        // A portal of the layout's occurrence follows the found set.
+        (5, vec![2, 1], 1, first, (2, first, Position)),
+        (5, vec![2], 1, first, (0, None, Position)),
+        // Go to Object can leave a related row number without a record.
+        (6, vec![2], 2, None, (2, None, Identity)),
+        (6, vec![2], 0, None, (0, None, Position)),
+    ] {
         let mut refresh = ScriptStep::new(180);
         refresh.set_calculation(0, Some(&calc("\"Rows\"")));
         let mut c = Client::new(vec![refresh], vec![]);
@@ -3125,7 +3264,7 @@ fn targeted_portal_refresh_remaps_record_identity_and_drops_disappeared_rows() {
                             object_type: 9,
                             name: Some("Rows".into()),
                             portal: Some(om_layout::PortalObject {
-                                table_alias_key: 5,
+                                table_alias_key: occurrence,
                                 num_rows: 3.0,
                                 ..Default::default()
                             }),
@@ -3143,25 +3282,17 @@ fn targeted_portal_refresh_remaps_record_identity_and_drops_disappeared_rows() {
             record: Some(2),
             portal: Some(PortalRow {
                 object: 30,
-                occurrence: 5,
-                row: 1,
-                identity: Some(PortalIdentity::Record(1)),
-                clicked: false,
+                occurrence,
+                row: number,
+                identity,
+                binding: Position,
                 field: None,
                 repetition: 1,
             }),
             ..Default::default()
         });
         let row = c.session.s.file.window.state.portal.unwrap();
-        assert_eq!(row.row, expected_row);
-        assert_eq!(
-            row.identity,
-            if expected_row == 0 {
-                None
-            } else {
-                Some(PortalIdentity::Record(1))
-            }
-        );
+        assert_eq!((row.row, row.identity, row.binding), expected);
         let server = c.server.lock().unwrap();
         assert_eq!(
             server
@@ -3616,4 +3747,77 @@ fn a_script_its_set_gives_no_access_is_refused_however_it_runs() {
     }
     c.run();
     assert_eq!(c.result(), "9|");
+}
+
+/// A window's calculation read queued while a script runs is served by
+/// the script's abort poll, between its steps (#1245).
+fn read_between_steps(unindexed: &[u64], needs: Vec<om_data::host::CalcNeed>) -> CalcData {
+    use om_data::host::CalcCancel;
+
+    let mut c = Client::new(vec![exit("\"finished\"")], vec![]);
+    {
+        let mut server = c.server.lock().unwrap();
+        server.related = true;
+        server.unindexed = unindexed.iter().copied().collect();
+    }
+    c._keep_jobs
+        .send(Job {
+            epoch: 1,
+            window: 1,
+            ctx: Default::default(),
+            request: Request::CalcData {
+                needs: needs.clone(),
+                cancel: CalcCancel::default(),
+            },
+        })
+        .unwrap();
+    c.run();
+
+    assert_eq!(c.result(), "finished");
+    let response = c
+        .events
+        .try_iter()
+        .find_map(|response| match response.reply {
+            worker::Reply::CalcData { needs, result } => Some((needs, result)),
+            _ => None,
+        });
+    let (answered, result) = response.expect("an answer so paint can request the data again");
+    assert_eq!(answered, needs);
+    let data = result.unwrap();
+    assert!(!data.superseded, "the request is answered, not dropped");
+    data
+}
+
+/// A related set that would scan a whole table waits for the script to
+/// yield, listed as deferred; the rest of the request is answered.
+#[test]
+fn a_runnable_scripts_abort_poll_defers_queued_display_relationship_reads() {
+    use om_data::host::CalcNeed;
+
+    let scan = CalcNeed::Related {
+        from: 5,
+        record: 1,
+        to: 90,
+    };
+    let globals = CalcNeed::Globals { table: 5 };
+    let data = read_between_steps(&[90], vec![scan.clone(), globals.clone()]);
+    assert_eq!(data.deferred, std::slice::from_ref(&scan));
+    assert!(!data.has(&scan));
+    assert!(data.has(&globals));
+}
+
+/// A related set the index answers is read between the script's steps,
+/// as the window draws it during the script when not frozen.
+#[test]
+fn a_runnable_scripts_abort_poll_answers_queued_indexed_relationship_reads() {
+    use om_data::host::CalcNeed;
+
+    let indexed = CalcNeed::Related {
+        from: 5,
+        record: 1,
+        to: 90,
+    };
+    let data = read_between_steps(&[], vec![indexed.clone()]);
+    assert!(data.deferred.is_empty());
+    assert!(data.has(&indexed));
 }

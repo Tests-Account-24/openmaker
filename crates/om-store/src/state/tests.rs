@@ -1142,9 +1142,11 @@ impl<'a> Run<'a> {
             }
             6 => v.segments.count += 1,
             7 => {
+                // In repair with the marker's index as its required end,
+                // or with its required end not yet known.
                 v.repair = match v.repair {
                     None => Some(Repair {
-                        required_end: v.marker.index,
+                        required_end: (self.plan.below(2) == 0).then_some(v.marker.index),
                     }),
                     Some(_) => None,
                 }
@@ -1362,8 +1364,8 @@ fn open_refuses_what_it_cannot_trust() {
 
     // A copy of a newer format, whole: refused rather than passed over.
     let mut copy = encode(99, state_values());
-    copy[8] = 4;
-    let end = HEADER + BODY_V3;
+    copy[8] = 5;
+    let end = HEADER + BODY_V4;
     let hash = digest::digest(&digest::SHA256, &copy[..end]);
     copy[end..end + HASH].copy_from_slice(hash.as_ref());
     let file = fs.open(FILE, FileOptions::PLAIN).unwrap();
@@ -1371,7 +1373,7 @@ fn open_refuses_what_it_cannot_trust() {
     drop(file);
     assert!(matches!(
         open(&sim),
-        Err(StateError::NewerFormat { version: 4 })
+        Err(StateError::NewerFormat { version: 5 })
     ));
 }
 
@@ -1445,7 +1447,9 @@ fn a_crash_at_every_step_of_an_open_that_passed_over_a_copy_keeps_the_mark() {
 
 /// A copy of version 1, before the cut count, is read with a cut count of
 /// 0, and the next update writes the current version; a copy of version 2,
-/// before the mark, is read with none. No update sets a mark.
+/// before the mark, is read with none. No update sets a mark. A copy of
+/// version 3 has no required end not yet known: its repair flag 2 is
+/// malformed, and version 4 reads it (format section 1.2).
 #[test]
 fn a_version_1_copy_is_read_with_no_cuts() {
     let sim = Sim::new(12);
@@ -1488,9 +1492,30 @@ fn a_version_1_copy_is_read_with_no_cuts() {
     file.write_at(0, &copy).unwrap();
     file.write_at(SLOT as u64, &copy).unwrap();
     drop(file);
-    let state = open(&sim).unwrap();
+    let mut state = open(&sim).unwrap();
     assert_eq!(state.values().mark, None);
     assert_eq!(state.values().cut_count, 1);
+    // In repair, its required end not yet known: version 4 only.
+    let unknown = Some(Repair { required_end: None });
+    state.update(|v| v.repair = unknown).unwrap();
+    let values = *state.values();
+    drop(state);
+    let state = open(&sim).unwrap();
+    assert_eq!(state.values().repair, unknown);
+    drop(state);
+    let as_version = |version: u16| {
+        let mut copy = encode(20, &values);
+        copy.truncate(HEADER + BODY_V3);
+        copy[8..10].copy_from_slice(&version.to_le_bytes());
+        let hash = digest::digest(&digest::SHA256, &copy);
+        copy.extend_from_slice(hash.as_ref());
+        copy
+    };
+    assert!(matches!(decode(&as_version(3)), Err(Invalid::Malformed)));
+    assert!(matches!(
+        decode(&as_version(4)),
+        Ok(Decoded::Valid(20, v, _)) if v.repair == unknown
+    ));
 }
 
 /// A copy of version 1, as the device holds it: `values`, numbered

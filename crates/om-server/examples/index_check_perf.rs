@@ -8,7 +8,7 @@
 //! The file is the tests' Tasks file (`tests/fixtures/tasks.rs`) with
 //! records 3 to 100,000 added and a value index on Name that agrees with
 //! them. Each commit's time is printed; each check of an index against its
-//! records is logged by the server (`Store::index_agrees`, debug) on
+//! records is logged by the server (`engine::records`, debug) on
 //! stderr.
 
 #[path = "../tests/fixtures/tasks.rs"]

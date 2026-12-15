@@ -54,6 +54,8 @@ pub struct WindowInfo {
     /// the text ruler.
     pub toolbar: bool,
     pub toolbar_locked: bool,
+    /// Permission to show the formatting bar, regardless of its visibility.
+    pub formatting_allowed: bool,
     pub menubar: bool,
     pub text_ruler: bool,
     pub visible: bool,
@@ -79,6 +81,7 @@ impl Default for WindowInfo {
             zoom: 100,
             toolbar: true,
             toolbar_locked: false,
+            formatting_allowed: true,
             menubar: true,
             text_ruler: false,
             visible: true,
@@ -146,6 +149,7 @@ impl WindowInfo {
             // Only FileMaker Go turns a window.
             WINDOW_ORIENTATION => number(-1),
             STATUS_AREA_STATE => Some(status_area_state(self.toolbar, self.toolbar_locked)),
+            ALLOW_FORMATTING_BAR_STATE => flag(self.formatting_allowed),
             MENUBAR_STATE => flag(self.menubar),
             TEXT_RULER_VISIBLE => flag(self.text_ruler),
             WINDOW_UUID => Some(Value::text(&self.uuid)),

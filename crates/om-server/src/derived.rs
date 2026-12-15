@@ -116,10 +116,13 @@ pub struct Derived {
     /// The verified-index marks ([`Marks`]) of the version this state
     /// belongs to.
     marks: Arc<Marks>,
+    /// The entries and keys the version's indexes hold, where they are
+    /// kept ([`Counts`]).
+    counts: Arc<Counts>,
 }
 
 /// Whether each index a write checked holds the keys the current rules
-/// give its records (`Store::index_agrees`), by index: a cache of the
+/// give its records (`engine::records`), by index: a cache of the
 /// version's tree, derived from it as the rest of this state is
 /// (docs/server-storage.md 5, "The verified-index marks"). A mark that an
 /// index agrees is never wrong for the version it is kept with; any mark
@@ -127,6 +130,17 @@ pub struct Derived {
 /// version with the rest of the state, and forgotten by the writes that
 /// can make it wrong.
 pub(crate) type Marks = BTreeMap<IndexId, bool>;
+
+/// How many records an index's entries hold together and how many entries
+/// it has, by index, as its counts leaf `[T, 01, F, 10 | 11]` says them
+/// once a commit writes it (write-path.md 5.5): a cache of the version's
+/// tree, as the marks are ([`Marks`]), so that a commit adds what it
+/// changed to an index's counts rather than counting the whole index again
+/// (`engine::records`). A count is never wrong for the version it is kept
+/// with; any may be missing, and is then counted again. It is carried to
+/// the next version with the rest of the state, and forgotten by the same
+/// writes as the marks.
+pub(crate) type Counts = BTreeMap<IndexId, (u64, u64)>;
 
 impl Derived {
     /// The state of the file named `name` at `view`'s version, its schema
@@ -176,6 +190,7 @@ impl Derived {
             desktop: false,
             page_zero: Arc::from(&[][..]),
             marks: Arc::default(),
+            counts: Arc::default(),
         };
         derived.calc = CalcCatalogs::read(view, &derived)?;
         Ok(derived)
@@ -205,6 +220,19 @@ impl Derived {
     pub(crate) fn with_marks(&self, marks: Marks) -> Self {
         Derived {
             marks: Arc::new(marks),
+            ..self.clone()
+        }
+    }
+
+    /// The counts of the indexes kept with this state ([`Counts`]).
+    pub(crate) fn counts(&self) -> &Counts {
+        &self.counts
+    }
+
+    /// This state with the counts `counts`.
+    pub(crate) fn with_counts(&self, counts: Counts) -> Self {
+        Derived {
+            counts: Arc::new(counts),
             ..self.clone()
         }
     }
@@ -739,8 +767,9 @@ pub(crate) fn written_form(
 /// or time that does not parse, text the form does not key), which another
 /// rule (FileMaker's) may key, so an index holding such a record does not
 /// agree with the current rules. One rule for the check of an index
-/// ([`index_entries`], `Store::check_index`) and for the commit that keeps
-/// it current (`Store::reindex_plan`), so a commit cannot keep a mark that
+/// ([`index_entries`], `engine::records::check_index`) and for the commit
+/// that keeps it current (`engine::records`, its plan of index moves), so a
+/// commit cannot keep a mark that
 /// an index agrees past a value the check would refuse.
 pub(crate) fn record_keys(
     kind: u8,
@@ -843,9 +872,8 @@ pub(crate) fn index_on_demand(
 
 /// The path of the first node along `path`, the node at `path` included,
 /// that holds a value (`om_hbam::writer::value_on_path`, read through a
-/// view): a value of its own, or one split into pieces below it (a list
-/// with no value of its own whose first child is the header `0` of a
-/// chunked value, `OwnedNode::assembled`), which only then is read whole.
+/// view): a value of its own, or one split into pieces below it
+/// ([`in_pieces`]).
 pub(crate) fn value_on_path(
     view: &dyn View,
     path: &[&[u8]],
@@ -857,25 +885,7 @@ pub(crate) fn value_on_path(
         };
         let holds = match &head.value {
             Some(value) => !value.is_empty(),
-            None if head.list => {
-                let first = view
-                    .children(at, Bound::Unbounded, Direction::Forward)
-                    .next();
-                match first.transpose()? {
-                    Some(child)
-                        if child.segment.as_ref() == [0]
-                            && child
-                                .head
-                                .value
-                                .as_ref()
-                                .is_some_and(|v| matches!(v.len(), 4 | 8 | 12)) =>
-                    {
-                        view.subtree(at, NO_LIMIT)?
-                            .is_some_and(|node| om_hbam::writer::holds_value(&node))
-                    }
-                    _ => false,
-                }
-            }
+            None if head.list => in_pieces(view, at)?,
             None => false,
         };
         if holds {
@@ -883,6 +893,57 @@ pub(crate) fn value_on_path(
         }
     }
     Ok(None)
+}
+
+/// Whether the node at `path`, a list without a value of its own, holds a
+/// value split into pieces, as `om_hbam::writer::holds_value` finds it
+/// (`OwnedNode::assembled`): its first child the header `0`, a value of 4, 8
+/// or 12 bytes with nothing below it, then the pieces `1` to `n` in order,
+/// each a value with nothing below it, adding up to the total the header's
+/// first four bytes give. Read from the children's heads, stopping at the
+/// first child that is not a piece, so that a node whose first child only
+/// looks like a header (a table's last issued record id `[T, 00]`) costs a
+/// few heads, not its subtree.
+fn in_pieces(view: &dyn View, path: &[&[u8]]) -> Result<bool, ReadError> {
+    let below = |segment: &[u8]| -> Result<bool, ReadError> {
+        let mut at = path.to_vec();
+        at.push(segment);
+        let mut page = Vec::new();
+        view.children_page(&at, Bound::Unbounded, Direction::Forward, 1, &mut page)?;
+        Ok(!page.is_empty())
+    };
+    let mut children = view.children(path, Bound::Unbounded, Direction::Forward);
+    let Some(header) = children.next().transpose()? else {
+        return Ok(false);
+    };
+    let total = match header.head.value.as_deref() {
+        Some(value) if header.segment.as_ref() == [0] && matches!(value.len(), 4 | 8 | 12) => {
+            u32::from_be_bytes([value[0], value[1], value[2], value[3]]) as usize
+        }
+        _ => return Ok(false),
+    };
+    if header.head.list && below(&header.segment)? {
+        return Ok(false);
+    }
+    let mut len = 0usize;
+    for (n, piece) in children.enumerate() {
+        let piece = piece?;
+        if serial::decode(&piece.segment) != Some(n as u64 + 1) {
+            return Ok(false);
+        }
+        if piece.head.list && below(&piece.segment)? {
+            return Ok(false);
+        }
+        let Some(value) = piece.head.value.as_deref() else {
+            return Ok(false);
+        };
+        len = match len.checked_add(value.len()) {
+            // The pieces only add: past the total they cannot come back.
+            Some(len) if len <= total => len,
+            _ => return Ok(false),
+        };
+    }
+    Ok(len == total)
 }
 
 /// Why `[catalog, 01, 00]` and `[catalog, 01, fc]` (a catalog's last

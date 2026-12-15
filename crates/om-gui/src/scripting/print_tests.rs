@@ -36,7 +36,10 @@ fn dirty() -> WindowState {
         ..Default::default()
     }
 }
-fn answer(c: &mut Client, accepted: Option<Options>) -> std::thread::JoinHandle<()> {
+fn answer(
+    c: &mut Client,
+    accepted: Option<Options>,
+) -> std::thread::JoinHandle<om_layout::paper::PaperSettings> {
     let events = std::mem::replace(&mut c.events, mpsc::channel().1);
     let jobs = c._keep_jobs.clone();
     std::thread::spawn(move || {
@@ -53,11 +56,15 @@ fn answer(c: &mut Client, accepted: Option<Options>) -> std::thread::JoinHandle<
                     ctx: Default::default(),
                     request: Request::Answer {
                         prompt: id,
-                        answer: Answer::Print(accepted),
+                        answer: Answer::Print(accepted.map(|options| crate::printing::Selection {
+                            options,
+                            paper: dialog.paper.clone(),
+                            consent: crate::printing::Consent::None,
+                        })),
                     },
                 })
                 .unwrap();
-                return;
+                return dialog.paper;
             }
         }
         panic!("Print dialog was not shown");
@@ -194,18 +201,46 @@ fn desktop_print_cancel_restore_refusal_and_spool_error_cleanup() {
         Some("unsaved")
     );
 
+    // Ordinary options alone cannot authorize replacing a saved printer.
+    let (mut named, fake) = client(
+        vec![
+            crate::printing::tests::named_mac_print_step(),
+            exit("Get ( LastError )"),
+        ],
+        vec![],
+    );
+    // The file's stored Letter applies before any explicit Page Setup,
+    // even though this named ticket carries A4.
+    named.server.lock().unwrap().page_format =
+        Some(crate::page_setup::tests::STORED_LETTER.to_vec());
+    let respond = answer(&mut named, Some(Options::default()));
+    named.run_in(dirty());
+    assert_eq!(respond.join().unwrap().width, 612.0);
+    assert_eq!(named.result(), "1");
+    assert!(fake.jobs.lock().unwrap().is_empty());
+    assert_eq!(
+        named.session.s.file.window.state.drafts["Text"].as_deref(),
+        Some("unsaved")
+    );
+
     let mut opaque = print(false, true, false);
     let mut bytes = COMMON.to_vec();
     bytes.extend_from_slice(b"M_PD\0\0\0\x03raw");
     opaque.set_data_leaf(0x88, Some(om_data::scripts::bytes_node(&[0x88], &bytes)));
-    let (mut refused, fake) = client(vec![opaque.clone(), exit("Get ( LastError )")], vec![]);
-    refused.run_in(dirty());
-    assert_eq!(refused.result(), "3");
-    assert!(fake.jobs.lock().unwrap().is_empty());
-    assert_eq!(
-        refused.session.s.file.window.state.drafts["Text"].as_deref(),
-        Some("unsaved")
-    );
+    let mut unattended = crate::printing::tests::mac_print_step();
+    unattended.flags |= flag::NO_INTERACT;
+    let mut named = crate::printing::tests::named_mac_print_step();
+    named.flags |= flag::NO_INTERACT;
+    for step in [opaque.clone(), unattended, named] {
+        let (mut refused, fake) = client(vec![step, exit("Get ( LastError )")], vec![]);
+        refused.run_in(dirty());
+        assert_eq!(refused.result(), "3");
+        assert!(fake.jobs.lock().unwrap().is_empty());
+        assert_eq!(
+            refused.session.s.file.window.state.drafts["Text"].as_deref(),
+            Some("unsaved")
+        );
+    }
     // Restore off ignores stale bytes and uses defaults; an actual spool error
     // returns 600 and removes the temporary PDF without touching paper settings.
     opaque.flags &= !flag::RESTORE;
@@ -434,7 +469,7 @@ fn desktop_print_commit_veto_and_external_trigger_resume_owning_window() {
 }
 
 /// A custom set that may do everything but print and export.
-fn no_print_no_export() -> om_data::host::security::SetAccess {
+pub(super) fn no_print_no_export() -> om_data::host::security::SetAccess {
     use om_data::host::privilege_set::{
         AccessLevel, Actions, Allow, CustomRules, ItemAccess, MenuCommands, Quad, TableRules,
     };

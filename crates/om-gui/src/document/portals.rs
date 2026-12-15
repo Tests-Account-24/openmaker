@@ -71,6 +71,21 @@ impl PortalGeometry {
         (self.viewport.height() / self.row_height).ceil().max(1.0) as usize
     }
 
+    /// Use the same positions as paint_rows, including saved rows
+    /// outside the scroll viewport and any unsaved rows drawn first.
+    fn record_number(&self, records: &[u64], record: u64, unsaved: usize) -> Option<usize> {
+        let index = records
+            .get(self.first_record..)?
+            .iter()
+            .position(|&id| id == record)?;
+        let slot = if self.new_row_top {
+            index + unsaved
+        } else {
+            index
+        };
+        (self.scrolls || slot < self.slots()).then_some(self.first_record + slot + 1)
+    }
+
     /// Logical rows that intersect a clip, with one extra edge row for
     /// partially visible text/borders. No offscreen row needs field data.
     pub fn visible(&self, clip: Rect, total: usize) -> Range<usize> {
@@ -145,6 +160,14 @@ pub(crate) fn enclosing(layout: &Layout, object: u64) -> Option<u64> {
     None
 }
 
+/// Which row gets the active style. Only a background click can select
+/// a record for deletion. New rows are indexed as in `PortalPaintRow::new`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ActiveRow {
+    Record(u64),
+    New(usize),
+}
+
 /// What painting a portal found.
 pub(super) struct Shown {
     /// A row was clicked: the row takes the click from the record behind
@@ -152,6 +175,8 @@ pub(super) struct Shown {
     pub clicked: bool,
     /// The related record of the row clicked, and the row's number.
     pub selected: Option<(u64, usize)>,
+    /// The selected or protected record's number, even offscreen.
+    pub tracked_number: Option<usize>,
     /// Its rows are not known yet (their data is being fetched).
     pub pending: bool,
 }
@@ -168,7 +193,7 @@ pub(super) fn show(
     object: &LayoutObject,
     rect: Rect,
     (parent, new_rows): (u64, usize),
-    (selected, deleted): (Option<u64>, &[u64]),
+    (active, tracked, deleted): (Option<ActiveRow>, Option<u64>, &[u64]),
     calc: Option<&Evaluator<'_>>,
     (read, pending): (Option<Arc<[u64]>>, bool),
     paint: impl FnMut(&mut Ui, PortalPaintRow),
@@ -176,6 +201,7 @@ pub(super) fn show(
     let mut shown = Shown {
         clicked: false,
         selected: None,
+        tracked_number: None,
         pending: false,
     };
     let Some(geometry) = PortalGeometry::new(object, rect, &styles.frame) else {
@@ -205,6 +231,10 @@ pub(super) fn show(
         records.is_some() && calc.is_some_and(|calc| calc.portal_allows_creation(object));
     let known = records.is_some();
     let records = records.as_deref().unwrap_or_default();
+    if let Some(record) = tracked.filter(|_| !pending) {
+        let unsaved = new_rows.saturating_add(usize::from(creation_row));
+        shown.tracked_number = geometry.record_number(records, record, unsaved);
+    }
     let clicked = paint_rows(
         ui,
         object,
@@ -218,7 +248,7 @@ pub(super) fn show(
             records,
             new_rows: if known { new_rows } else { 0 },
             creation_row,
-            selected,
+            active,
             stale: shown.pending,
         },
         paint,
@@ -238,8 +268,7 @@ struct PortalRecords<'a> {
     records: &'a [u64],
     new_rows: usize,
     creation_row: bool,
-    /// The related record of the row the user selected.
-    selected: Option<u64>,
+    active: Option<ActiveRow>,
     stale: bool,
 }
 
@@ -259,7 +288,7 @@ fn paint_rows(
         records,
         new_rows,
         creation_row,
-        selected,
+        active,
         stale,
     } = rows;
     let records = records.get(geometry.first_record..).unwrap_or_default();
@@ -298,15 +327,6 @@ fn paint_rows(
         if styles.use_alternate && record_index % 2 == 1 {
             style.overlay(&styles.alternate);
         }
-        let record = records.get(place).copied();
-        if styles.use_active && record.is_some() && record == selected {
-            style.overlay(&styles.active);
-        }
-        let mut fill = style.clone();
-        fill.border_width = [None; 4];
-        super::paint_box(ui, row_rect, &fill, om_layout::ObjectKind::Rectangle);
-        style.background = None;
-        borders.push((row_rect, style));
         // At the top only the first rows are without a record: the slots
         // past the records stay empty.
         let new = if top {
@@ -316,7 +336,19 @@ fn paint_rows(
                 .checked_sub(records.len())
                 .filter(|new| *new < unsaved)
         };
-        if record.is_none() && new.is_none() {
+        let record = records.get(place).copied();
+        let row = record
+            .map(ActiveRow::Record)
+            .or_else(|| new.map(ActiveRow::New));
+        if styles.use_active && row.is_some() && row == active {
+            style.overlay(&styles.active);
+        }
+        let mut fill = style.clone();
+        fill.border_width = [None; 4];
+        super::paint_box(ui, row_rect, &fill, om_layout::ObjectKind::Rectangle);
+        style.background = None;
+        borders.push((row_rect, style));
+        if row.is_none() {
             return;
         }
         // FileMaker's tab order does not stop on portal rows, so a row only
@@ -435,6 +467,15 @@ mod tests {
         assert_eq!(geometry.first_record, 2);
         assert_eq!(geometry.slots(), 8);
         assert!(geometry.scrolls);
+        let records: Vec<_> = (10..=20).collect();
+        assert_eq!(geometry.record_number(&records, 11, 0), None);
+        assert_eq!(geometry.record_number(&records, 12, 0), Some(3));
+        assert_eq!(geometry.record_number(&records, 20, 0), Some(11));
+        let fixed = PortalGeometry {
+            scrolls: false,
+            ..geometry
+        };
+        assert_eq!(fixed.record_number(&records, 20, 0), None);
         assert_eq!(
             geometry.visible(Rect::from_min_max(pos2(0.0, 72.0), pos2(400.0, 119.0)), 100),
             1..4
@@ -476,7 +517,7 @@ mod tests {
                             records: &[10, 20, 30],
                             new_rows: 0,
                             creation_row: false,
-                            selected: None,
+                            active: None,
                             stale: false,
                         },
                         |ui, row| painted.push((row, ui.clip_rect())),
@@ -519,7 +560,7 @@ mod tests {
                             records: &[],
                             new_rows: 0,
                             creation_row: false,
-                            selected: None,
+                            active: None,
                             stale: false,
                         },
                         |ui, row| painted.push((row, ui.clip_rect())),
@@ -558,7 +599,7 @@ mod tests {
                                 records: &[10, 20],
                                 new_rows: 0,
                                 creation_row,
-                                selected: None,
+                                active: None,
                                 stale: false,
                             },
                             |_, row| painted.push(row.context),
@@ -611,7 +652,7 @@ mod tests {
                                 records: &[10, 20],
                                 new_rows: 0,
                                 creation_row: true,
-                                selected: None,
+                                active: None,
                                 stale: false,
                             },
                             |_, row| {
@@ -626,6 +667,11 @@ mod tests {
             } else {
                 vec![(Some(10), None, 1), (Some(20), None, 2), (None, Some(0), 3)]
             };
+            for &(record, _, number) in &painted {
+                if let Some(id) = record {
+                    assert_eq!(geometry.record_number(&[10, 20], id, 1), Some(number));
+                }
+            }
             assert_eq!(painted, expected, "{flags:#x}");
         }
     }
@@ -662,7 +708,7 @@ mod tests {
                         records: &[10, 20],
                         new_rows: 0,
                         creation_row: false,
-                        selected: None,
+                        active: None,
                         stale: false,
                     },
                     |ui, row| {
@@ -730,7 +776,7 @@ mod tests {
                                 records: &records,
                                 new_rows: 0,
                                 creation_row: false,
-                                selected: None,
+                                active: None,
                                 stale: false,
                             },
                             |_, row| painted.push(row.context.unwrap().record),
@@ -778,7 +824,7 @@ mod tests {
             records: &records,
             new_rows: 0,
             creation_row: false,
-            selected: None,
+            active: None,
             stale: false,
         };
         let (mut covered_first, mut inside_first) = (0, 0);
@@ -863,7 +909,7 @@ mod tests {
                                     records: &[10, 20],
                                     new_rows: 0,
                                     creation_row: true,
-                                    selected: None,
+                                    active: None,
                                     stale: false,
                                 },
                                 |_, _| {},

@@ -117,6 +117,18 @@ impl FieldDef {
         self
     }
 
+    /// The related global in the two-key trial (file-metadata.md 4.3).
+    /// A plain global without a constant has not been measured.
+    pub(crate) fn is_constant_text_global(&self) -> bool {
+        self.class == FieldClass::Data
+            && self.value_type == ValueType::Text
+            && self.global
+            && self.stored
+            && self.repetitions == 1
+            && self.options == 0x0001_0004
+            && self.validation_options == 0
+    }
+
     /// Indexed for finds and value lists (value or word index, option
     /// bits `0x80000000` and `0x20000000`).
     pub fn indexed(&self) -> bool {
@@ -400,6 +412,9 @@ pub struct CalcSchema {
     /// ([`Self::is_layout_pending`]).
     pending_layouts: BTreeSet<u32>,
     relationships: Vec<RelationshipDef>,
+    /// A relationship entry failed to decode. Known paths still work,
+    /// but a missing path cannot establish that the tables are unrelated.
+    pub relationships_unreadable: bool,
     custom_functions: HashMap<u64, Arc<CustomFunction>>,
     layouts: Vec<LayoutEntry>,
     names: NameTable,
@@ -445,6 +460,7 @@ impl CalcSchema {
             fields_pending: BTreeSet::new(),
             pending_layouts: BTreeSet::new(),
             relationships: Vec::new(),
+            relationships_unreadable: false,
             custom_functions: HashMap::new(),
             layouts: Vec::new(),
             names: NameTable::default(),
@@ -873,21 +889,86 @@ impl CalcSchema {
     pub fn relationship_origin(&self, context: &Context, related: u64) -> Option<(u64, u64)> {
         let parent = context.occurrence.zip(context.record)?;
         if let Some(portal) = context.portal {
-            if portal.0 != related
-                && self
-                    .path(parent.0, related)
-                    .is_some_and(|path| path.iter().any(|hop| hop.to == portal.0))
-            {
+            if self.path_through_portal(parent.0, portal.0, related) {
                 return Some(portal);
             }
         }
         Some(parent)
     }
 
+    /// Is the portal occurrence an intermediate stop on the path from
+    /// the parent to the requested occurrence? A portal on another branch
+    /// of the graph cannot select a record on this path.
+    pub fn path_through_portal(&self, parent: u64, portal: u64, related: u64) -> bool {
+        portal != related
+            && self
+                .path(parent, related)
+                .is_some_and(|path| path.iter().any(|hop| hop.to == portal))
+    }
+
     /// The relationship path from `from` to `to`, shortest first. `None`
     /// when the occurrences are not related; an empty path from an
     /// occurrence to itself.
     pub fn path(&self, from: u64, to: u64) -> Option<Vec<Hop>> {
+        self.path_for(from, to, false)
+    }
+
+    /// The predicates that select related records for an ordinary read.
+    /// Keep the full [stored path](Self::path) for metadata, creation
+    /// and write planning, where each reader must qualify separately.
+    pub fn related_read_path(&self, from: u64, to: u64) -> Option<Vec<Hop>> {
+        self.path_for(from, to, true)
+    }
+
+    /// In the unsorted local trial Pro still returned the related
+    /// Number with an empty calculation or global (file-metadata.md
+    /// 4.3). Limit that inference to the measured pair of equalities.
+    fn reads_by_first_key(&self, relationship: &RelationshipDef) -> bool {
+        let [first, second] = relationship.predicates.as_slice() else {
+            return false;
+        };
+        let (Some(from), Some(to)) = (
+            self.table_of(relationship.left),
+            self.table_of(relationship.right),
+        ) else {
+            return false;
+        };
+        let text = |field: &FieldDef| {
+            field.value_type == ValueType::Text
+                && field.stored
+                && !field.global
+                && field.repetitions == 1
+        };
+        first.op == JoinOp::Equal
+            && second.op == JoinOp::Equal
+            && relationship.sort_right.is_none()
+            && from.id != to.id
+            && self.table_context(from.id).is_none()
+            && self.table_context(to.id).is_none()
+            && from.fields.get(&first.left).is_some_and(|f| {
+                text(f)
+                    && f.class == FieldClass::Data
+                    && f.options
+                        & !(crate::rules::INDEX_OPTIONS | crate::rules::BOOKKEEPING_OPTIONS)
+                        == 0
+            })
+            && to
+                .fields
+                .get(&first.right)
+                .is_some_and(|f| text(f) && f.class == FieldClass::Data)
+            && from.fields.get(&second.left).is_some_and(|f| {
+                text(f)
+                    && f.class == FieldClass::Calculation
+                    && f.formula.is_some()
+                    && f.options == 0x8000_0000
+            })
+            && to
+                .fields
+                .get(&second.right)
+                .is_some_and(FieldDef::is_constant_text_global)
+    }
+
+    fn path_for(&self, from: u64, to: u64, read: bool) -> Option<Vec<Hop>> {
         let mut previous: HashMap<u64, Hop> = HashMap::new();
         let mut queue = VecDeque::from([from]);
         while let Some(at) = queue.pop_front() {
@@ -907,7 +988,16 @@ impl CalcSchema {
                     Hop {
                         from: at,
                         to: r.right,
-                        predicates: r.predicates.clone(),
+                        // Only a direct left-to-right read was measured.
+                        predicates: if read
+                            && at == from
+                            && r.right == to
+                            && self.reads_by_first_key(r)
+                        {
+                            r.predicates[..1].to_vec()
+                        } else {
+                            r.predicates.clone()
+                        },
                         sort: r.sort_right.clone(),
                     }
                 } else if r.right == at {

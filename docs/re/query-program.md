@@ -899,9 +899,14 @@ and the word indexes of the probe file of 7.2 (English, French and
 Japanese fields). The full break rules (FileMaker's own word-break
 classes, `Unicode::GetWordBreakClass`, Support @0x219760) are open.
 
-**Lines (High, corpus).** The value index keys each line of a text value
-(split at CR or LF) on its own and skips empty lines; a value without a
-non-empty line is keyed `01`, the empty text.
+**Lines (High, corpus and local trial).** The value index keys each
+nonempty line of a text value separately. A value with no nonempty
+line is keyed `01`, the empty text. [O] In a
+[local FileMaker Pro 26.1.1 trial](auto-entry.md#calculations-over-related-fields)
+one English Text field joined six values with LF, U+2028, U+2029,
+CR and CRLF in that order. Its record ID occurred under exactly the
+six individual text keys in the closed file's value index.
+[I] Other index languages use the same separators.
 
 **Long keys (High).** An index holds at most **219 bytes** of a text key,
 the longest key segment a file can hold (hbam-writer.md 2.2): `01` and 218

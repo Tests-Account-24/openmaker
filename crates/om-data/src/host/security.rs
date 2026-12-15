@@ -185,6 +185,22 @@ impl SetAccess {
         }
     }
 
+    /// Whether every record is editable without evaluating a row limit.
+    pub fn edits_every_record_id(&self, table: u64) -> bool {
+        self.may(&om_hbam::slot::uint_segment(table), RecordAction::Edit)
+    }
+
+    /// Whether the account may create records in this file-local table.
+    pub fn can_create_in_table(&self, table: u64) -> bool {
+        self.may(&om_hbam::slot::uint_segment(table), RecordAction::Create)
+    }
+
+    /// [`Self::modifies`] for file-local table and field ids.
+    pub fn modifies_field_id(&self, table: u64, field: u64) -> bool {
+        use om_hbam::slot::uint_segment;
+        self.modifies(&uint_segment(table), &uint_segment(field))
+    }
+
     /// [`Self::hides_field`] for base table `table` and field `field` by
     /// their ids in the file.
     pub fn hides_field_id(&self, table: u64, field: u64) -> bool {

@@ -203,6 +203,7 @@ struct Operation {
     record_number: Option<RecordNumber>,
     single_field_step: bool,
     assignments: Option<om_data::ScriptAssignments>,
+    assigned_history: Option<om_data::rules::HistoryAssignment>,
 }
 
 /// The fields of the window's unsaved records whose values may not be what
@@ -313,6 +314,7 @@ impl NativeProvider {
                         record_number: None,
                         single_field_step: false,
                         assignments: None,
+                        assigned_history: None,
                     };
                     // Held records of the opened file's tables the owner
                     // reads are read too.
@@ -373,6 +375,7 @@ impl NativeProvider {
                             record_number: None,
                             single_field_step: false,
                             assignments: None,
+                            assigned_history: None,
                         };
                         let none = BTreeSet::new();
                         owner.pending_overlay((Some(wire), &none), &rows, operation, unknown)?
@@ -417,6 +420,7 @@ impl NativeProvider {
                     record_number: None,
                     single_field_step: false,
                     assignments: None,
+                    assigned_history: None,
                 };
                 let (none, unknown) = (BTreeSet::new(), Unknown::new());
                 self.pending_overlay((Some(table), &none), &all, operation, unknown)?
@@ -600,6 +604,7 @@ impl NativeProvider {
             record_number: None,
             single_field_step: false,
             assignments: None,
+            assigned_history: None,
         };
         let computed = self.pending_overlay((None, &reading), &[], operation, elsewhere)?;
         let owner_of = |root: u64| {
@@ -658,8 +663,10 @@ impl NativeProvider {
             let (_, plan) = self.table_plan(table)?;
             affected.extend(plan.replacing_groups_assigned(&write.cells));
             affected.extend(plan.ordered_auto_entries(&write.cells));
-            proposed_self.extend(write.cells.keys().copied().filter(|cell| {
-                !write.typed.contains(cell) && plan.auto_enters_proposed_self(*cell)
+            proposed_self.extend(write.cells.iter().filter_map(|(cell, value)| {
+                (!write.typed.contains(cell)
+                    && plan.auto_enters_proposed_self(*cell, value.as_deref()))
+                .then_some(*cell)
             }));
             affected.extend(&proposed_self);
         }
@@ -695,6 +702,7 @@ impl NativeProvider {
             set: CurrentSet::Step(write.privilege_set.clone()),
             record_number: write.record_number,
             single_field_step: write.single_field_step && write.table.is_none(),
+            assigned_history: write.assigned_history.clone(),
             assignments: write
                 .assignments
                 .clone()
@@ -763,12 +771,14 @@ impl NativeProvider {
         }
         let window = |provider: &mut Self| {
             let origin = Origin {
+                commit_locals: None,
                 layout: operation.layout,
                 set: operation.set.clone(),
                 record_number: operation.record_number,
                 prepared: None,
                 creation: om_data::RecordCreation::Other,
                 single_field_step: is_own && operation.single_field_step,
+                assigned_history: is_own.then(|| operation.assigned_history.clone()).flatten(),
                 assignments: is_own.then(|| operation.assignments.clone()).flatten(),
             };
             provider.origin_context(&plan, origin)
@@ -813,7 +823,15 @@ impl NativeProvider {
                         }) => {
                             let replaced = changed && !previewed;
                             let context = match replaced {
-                                true => window(self)?,
+                                // As in hold(), the edit supplies the current
+                                // context but cannot change the creating frame.
+                                true => WriteContext {
+                                    creation_defaults: context.creation_defaults,
+                                    record_number: operation
+                                        .record_number
+                                        .or(context.record_number),
+                                    ..window(self)?
+                                },
                                 false => context,
                             };
                             let entry = match changed {
@@ -954,6 +972,7 @@ impl NativeProvider {
         // Again, a preview's own context, serial numbers, clock and UUID
         // (refused when it is not this record's, or is held already).
         let origin = Origin {
+            commit_locals: None,
             layout,
             set,
             record_number: write.record_number,
@@ -961,6 +980,7 @@ impl NativeProvider {
             creation: om_data::RecordCreation::Other,
             single_field_step: false,
             assignments: None,
+            assigned_history: None,
         };
         let context = self.origin_context(&plan, origin)?;
         plan.check_creation_context(&context, entry)?;
@@ -1161,7 +1181,9 @@ impl NativeProvider {
         let proposed_self = values
             .keys()
             .copied()
-            .filter(|cell| plan.auto_enters_proposed_self(*cell))
+            .filter(|cell| {
+                plan.auto_enters_proposed_self(*cell, given.get(cell).and_then(Option::as_deref))
+            })
             .collect();
         Ok(Created {
             stamp: Stamp::of(&environment),

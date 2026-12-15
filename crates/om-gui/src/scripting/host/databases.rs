@@ -763,6 +763,29 @@ impl WorkerHost<'_> {
             self.send(ScriptEvent::CloseFile);
             return Ok(());
         }
+        // The UI owns layout drafts, including in background windows.
+        // Check them before switching to the target or committing any of
+        // its records. The UI holds layout editing until the answer to
+        // this close attempt, so a draft cannot appear during commit.
+        self.s.next_prompt += 1;
+        let id = self.s.next_prompt;
+        self.send(ScriptEvent::CheckCloseFile { id, file: target });
+        match self.pump(Some(id)) {
+            Some(crate::scripting::Answer::CloseFile(Ok(()))) => {}
+            Some(crate::scripting::Answer::CloseFile(Err(reason))) => {
+                super::note_failure(reason);
+                return Err(ErrorCode::UNAVAILABLE.into());
+            }
+            _ => return Err(ErrorCode::UNAVAILABLE.into()),
+        }
+        let result = self.close_peer(target);
+        if result.is_err() {
+            self.send(ScriptEvent::FileCloseRefused(target));
+        }
+        result
+    }
+
+    fn close_peer(&mut self, target: FileId) -> HostResult {
         let from = self.s.file.id;
         self.switch_file(target)?;
         // Save every window before removing any. A refusal retains the file.

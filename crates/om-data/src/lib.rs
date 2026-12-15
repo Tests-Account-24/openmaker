@@ -138,11 +138,15 @@ pub struct HostMessage {
 pub enum RecordCreation {
     /// The window's ordinary New Record command or script step.
     NewRecord,
-    /// A duplicate, related row, preview, or other write.
+    /// The window's Duplicate Record command or script step.
+    DuplicateRecord,
+    /// A new row in another table with field input on the local desktop.
+    TypedRelated,
+    /// A script-only related row, preview, or other write.
     Other,
 }
 
-/// The local window's direct Set Field assignments in execution order.
+/// The local window's field assignments in execution order.
 /// A repeated assignment remains a separate step, even when its value
 /// matches the stored value.
 pub type ScriptAssignments = std::sync::Arc<Vec<(u64, Option<String>)>>;
@@ -202,9 +206,11 @@ pub struct ScriptWrite {
     /// This existing-record write is the result of one field-setting
     /// script step, rather than a record's accumulated draft.
     pub single_field_step: bool,
-    /// The ordered assignments for the local GetField auto-entry rule.
-    /// None means there is no complete direct Set Field sequence.
+    /// Ordered assignments for GetField or dependent Date auto-entry.
+    /// Only Date rules accept Set Field by Name as well as Set Field.
     pub assignments: Option<ScriptAssignments>,
+    /// The styled draft returned by Set Field for this record's history.
+    pub assigned_history: Option<rules::HistoryAssignment>,
 }
 
 /// A record of the window's that the host does not have as the window
@@ -1148,6 +1154,17 @@ pub trait DataProvider: Send {
         self.commit_transaction(skip_validation)
     }
 
+    /// Commit as above and return the verified modification count for
+    /// `current` (base table, record id) if this commit wrote that row.
+    /// Never substitute a later read, which could include a peer's edit.
+    fn commit_record_session_for(
+        &mut self,
+        skip_validation: bool,
+        _current: Option<(u64, u64)>,
+    ) -> Result<Option<u64>, DataError> {
+        self.commit_record_session(skip_validation).map(|()| None)
+    }
+
     /// Whether the current window's record session is open
     /// ([`Self::begin_record_commit`]).
     fn record_session_open(&self) -> bool {
@@ -1536,6 +1553,33 @@ pub trait DataProvider: Send {
         self.write_record(write)
     }
 
+    /// Write with the local variables of the step creating or committing the record.
+    /// A script's snapshot applies only to its own file. An idle New Record
+    /// command supplies empty locals. None means the scope is unavailable.
+    fn write_record_in_scope(
+        &mut self,
+        write: &ScriptWrite,
+        creation: RecordCreation,
+        _locals: Option<rules::WriteFileVariables>,
+    ) -> Result<Record, DataError> {
+        self.write_record_with_creation(write, creation)
+    }
+
+    /// Evaluate a direct, styled Set Field into a local history field,
+    /// over the record's preceding draft cells. None leaves the usual
+    /// entry rules in force, including refusals at commit.
+    fn assign_history(
+        &mut self,
+        _table: u64,
+        _record: i64,
+        _field: u64,
+        _changes: &std::collections::BTreeMap<u64, Option<String>>,
+        _value: &calc::Value,
+        _locals: &rules::WriteFileVariables,
+    ) -> Result<Option<rules::HistoryAssignment>, DataError> {
+        Ok(None)
+    }
+
     /// Set Field's own checks of `text` (the value as the step gives it)
     /// entered into `cell` of `table` (a field's id, or `F * 256 + n`):
     /// the rules FileMaker checks as a value is entered (maximum
@@ -1556,7 +1600,9 @@ pub trait DataProvider: Send {
 
     /// Whether this table uses ordered Set Field auto-entry, and whether
     /// a same-value assignment to this cell must open the record.
-    fn ordered_script_entry(&mut self, _table: u64, _cell: u64) -> (bool, bool) {
+    /// `by_name` distinguishes Set Field by Name, which can supply the
+    /// order for Date limits but has no measured GetField sequence.
+    fn ordered_script_entry(&mut self, _table: u64, _cell: u64, _by_name: bool) -> (bool, bool) {
         (false, false)
     }
 
@@ -2013,6 +2059,12 @@ pub trait DataProvider: Send {
         Ok(false)
     }
 
+    /// Whether the file's saved menu set default is known to be standard
+    /// (script-steps.md 4.1). A missing catalog cannot establish that.
+    fn standard_menu_default(&mut self) -> Result<bool, DataError> {
+        Ok(false)
+    }
+
     /// The open file's schema for calculations (fields, relationships,
     /// custom functions), `None` when this provider cannot describe it.
     fn calc_schema(&mut self) -> Result<Option<std::sync::Arc<host::CalcSchema>>, DataError> {
@@ -2077,6 +2129,21 @@ pub trait DataProvider: Send {
             return Ok(host::CalcData::superseded());
         }
         self.calc_data(needs)
+    }
+
+    /// [`DataProvider::calc_data_for`] that reads no table whole: a need
+    /// whose relationship the host's index cannot narrow, and whose scan
+    /// the provider has not kept, is not read but listed in
+    /// [`host::CalcData::deferred`]; the batch's other needs are answered.
+    /// A window drawn while a script runs on the provider's thread asks
+    /// this way, so a display read does not hold the script up (#1245). A
+    /// provider that cannot tell answers in full (the default).
+    fn calc_data_without_scans(
+        &mut self,
+        needs: &[host::CalcNeed],
+        cancel: &host::CalcCancel,
+    ) -> Result<host::CalcData, DataError> {
+        self.calc_data_for(needs, cancel)
     }
 
     /// Explicit sample providers identify themselves in the window chrome.
