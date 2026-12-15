@@ -839,6 +839,15 @@ impl WorkerHost<'_> {
             .and_then(|i| rows.get(i).copied()))
     }
 
+    /// A peer can move a draft or the blank row just as it can move a
+    /// saved record. A write or delete at the old number must still
+    /// reach the row the script chose.
+    fn checked_position(&mut self, portal: &Portal, active: PortalRow) -> HostResult<Row> {
+        self.row_of(portal, active.row)?
+            .filter(|row| Some(*row) == active.identity)
+            .ok_or(HostError::Error(ErrorCode::RECORD_MISSING))
+    }
+
     /// A step that writes, deletes or goes to the record of `portal`'s
     /// active row is refused (3) when the portal sorts or filters its
     /// rows, whose order is not known here.
@@ -1039,8 +1048,8 @@ impl WorkerHost<'_> {
     /// entered in the active row, else the first row (none: 101, the portal
     /// active); a field of the layout's table gets the focus with its
     /// object triggers. No such object is 116, an empty name 5, a
-    /// repetition the field does not have 102; a failed step leaves nothing
-    /// active.
+    /// repetition the field does not have 102. If the portal's previous
+    /// row disappeared, return 101 and keep the old target.
     pub(super) fn go_to_named_object(&mut self, name: &str, repetition: u32) -> HostResult {
         if name.is_empty() {
             self.leave_objects()?;
@@ -1083,15 +1092,11 @@ impl WorkerHost<'_> {
                 .portal_by_id(id)
                 .ok_or(HostError::Error(OBJECT_MISSING))?;
             let active = self.s.file.window.state.portal.filter(|r| r.object == id);
-            // Naming the portal does not select a replacement record.
-            // Resolve a saved record again after exit triggers. If Refresh
-            // Portal already lost it, the old number alone is unsafe.
+            // Resolve the same record, draft or creation row after exit
+            // triggers. The old number alone can name a different record.
             let related = Some(portal.occurrence) != self.s.file.occurrence;
             let identity = match active.filter(|r| related && !portal.ordered && r.row > 0) {
-                Some(row) if row.uses_identity() && row.identity.is_none() => {
-                    return Err(ErrorCode::RECORD_MISSING.into());
-                }
-                Some(row) => row.identity.filter(|id| matches!(id, Row::Record(_))),
+                Some(row) => Some(row.identity.ok_or(ErrorCode::RECORD_MISSING)?),
                 None => None,
             };
             return self.run_act(
@@ -1382,19 +1387,7 @@ impl WorkerHost<'_> {
         let row = match (clicked, unsaved) {
             (Some(record), _) => Row::Record(record),
             (None, Some(row)) => row,
-            (None, None) => {
-                // A pause can leave another record at the old position.
-                // A scripted Set Field can also turn the creation row
-                // into a draft without moving the active position.
-                let current = self
-                    .row_of(&portal, active.row)?
-                    .ok_or(ErrorCode::RECORD_MISSING)?;
-                match (active.identity, current) {
-                    (Some(chosen), _) if chosen == current => current,
-                    (Some(Row::Creation), Row::New(_)) => current,
-                    _ => return Err(ErrorCode::RECORD_MISSING.into()),
-                }
-            }
+            (None, None) => self.checked_position(&portal, active)?,
         };
         match row {
             Row::Creation => {}
@@ -1715,8 +1708,7 @@ impl WorkerHost<'_> {
                         .is_some_and(|f| f.value_type == om_data::calc::ValueType::Number)
                     && self.line_input(occurrence, cell))
                 .then_some(cell);
-                // An active creation row is now the new record's (a new
-                // creation row follows it).
+                let key = crate::scripting::DraftKey::fresh();
                 self.s
                     .file
                     .window
@@ -1728,7 +1720,7 @@ impl WorkerHost<'_> {
                         inserted_original: None,
                         line_display: Default::default(),
                         assigned_inputs: Default::default(),
-                        key: crate::scripting::DraftKey::fresh(),
+                        key,
                         reserved: None,
                         matched_cells: Default::default(),
                         occurrence,
@@ -1747,16 +1739,13 @@ impl WorkerHost<'_> {
                         saved: BTreeMap::new(),
                         prepared,
                     });
-                // A clicked creation row, active by its identity, is the new
-                // record's row now: later steps reach that record.
-                let state = &mut self.s.file.window.state;
-                let created = state.uncommitted.related.last().map(|d| d.key);
-                if let Some(active) = state.portal.as_mut().filter(|row| {
-                    row.occurrence == occurrence
-                        && row.uses_identity()
-                        && row.identity == Some(Row::Creation)
+                // The selected blank is now this draft. Remember its key
+                // even for a numbered row, so a later step cannot mistake
+                // a different draft for the one this assignment started.
+                if let Some(active) = self.s.file.window.state.portal.as_mut().filter(|row| {
+                    row.occurrence == occurrence && row.identity == Some(Row::Creation)
                 }) {
-                    active.identity = created.map(Row::New);
+                    active.identity = Some(Row::New(key));
                 }
             }
         }
@@ -3079,21 +3068,13 @@ impl WorkerHost<'_> {
                         _ => {}
                     }
                     self.check_order(&portal)?;
-                    let target = self.row_of(&portal, active.row)?;
-                    // During a pause a different record or the creation
-                    // row can take the number a script chose.
-                    let was_saved = matches!(active.identity, Some(Row::Record(_)));
-                    if was_saved && target != active.identity {
-                        return Err(ErrorCode::RECORD_MISSING.into());
-                    }
-                    match target {
-                        Some(Row::Record(id)) => return Ok(Target::Record(id)),
-                        Some(Row::New(key)) => return self.draft_target(key),
-                        Some(Row::Creation) => return Ok(Target::Create),
-                        // A numbered row can disappear during a pause.
-                        // Only row zero may fall through to the first match.
-                        None if active.row > 0 => return Err(ErrorCode::RECORD_MISSING.into()),
-                        None => {}
+                    // Only row zero may fall through to the first match.
+                    if active.row > 0 {
+                        return match self.checked_position(&portal, active)? {
+                            Row::Record(id) => Ok(Target::Record(id)),
+                            Row::New(key) => self.draft_target(key),
+                            Row::Creation => Ok(Target::Create),
+                        };
                     }
                 }
             }

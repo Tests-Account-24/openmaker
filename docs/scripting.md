@@ -298,13 +298,23 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
 - Go to Portal Row, Go to Object, Delete Portal Row, Set Field into the
   active row (or a new related record), and `Get` of the active row; a
   parent's related edits commit and revert with it.
-  When a script targets a saved related record by position, a direct
-  Set Field returns 101 if [that position is gone](https://github.com/OpenMaker-Dev/openmaker/issues/1749)
-  or [another record or the creation row has taken it](https://github.com/OpenMaker-Dev/openmaker/issues/1752).
-  With a known portal order, Go to Object on the same portal looks up
-  the original saved record again. It follows the record if it moved
-  and returns 101 if it disappeared. Go to Portal Row can explicitly
-  select the replacement, including a blank creation row. These are
+  In a related portal with a known order, Set Field and Delete Portal
+  Row check a numbered position before acting. Both keep the
+  old number and return 101 if the position has disappeared
+  ([write](https://github.com/OpenMaker-Dev/openmaker/issues/1749),
+  [delete](https://github.com/OpenMaker-Dev/openmaker/issues/1754))
+  or the selected record has moved or been replaced
+  ([write](https://github.com/OpenMaker-Dev/openmaker/issues/1752),
+  [delete](https://github.com/OpenMaker-Dev/openmaker/issues/1769)).
+  This also protects a [blank creation row](https://github.com/OpenMaker-Dev/openmaker/issues/1772)
+  and a [draft](https://github.com/OpenMaker-Dev/openmaker/issues/1773).
+  Once Set Field starts a draft on the blank row, further assignments
+  and deletion target [that draft](https://github.com/OpenMaker-Dev/openmaker/issues/1778).
+  Go to Object on the [same portal](https://github.com/OpenMaker-Dev/openmaker/issues/1777)
+  finds the saved record, draft or blank row at its new position, or
+  returns 101 if it is gone. Go to Portal Row can explicitly select the
+  replacement. Entering a [field by name](https://github.com/OpenMaker-Dev/openmaker/issues/1771)
+  can still change the target. These rules for concurrent changes are
   OpenMaker safety choices, unmeasured in FileMaker Pro.
 - If OnObjectExit [refuses a move into a portal](https://github.com/OpenMaker-Dev/openmaker/issues/1710),
   Go to Field returns 20. The original field keeps its caret or
@@ -1907,20 +1917,17 @@ can put the old row back in the window's state, where a later script
 may see it once the outside field loses focus. Behavior with intervening
 clicks, triggers, other windows and hosted files is inferred.
 
-If a script selects a saved related record by number and pauses,
-resuming directly with Delete Portal Row returns 101 when the
-[position has disappeared](https://github.com/OpenMaker-Dev/openmaker/issues/1754)
-or [another record or the creation row has taken its place](https://github.com/OpenMaker-Dev/openmaker/issues/1769).
-The step keeps the old number and schedules no deletion. Go to Portal
-Row can select the new occupant explicitly. This is a safety choice,
-unmeasured in FileMaker Pro.
-
 In the [local comparison](re/script-runtime.md#1324-portal-rows-s35-portals)
 with unchanged positions, deleting a blank creation row succeeded
 and deleted nothing in both clients. Deleting a saved row changed
 the totals in both. Before Revert, OpenMaker reported
 [RecordOpenState](https://github.com/OpenMaker-Dev/openmaker/issues/1774)
 0 where FileMaker Pro reported 2.
+
+After Go to Field enters a portal field and Go to Portal Row selects
+a whole row, [resuming a pause](https://github.com/OpenMaker-Dev/openmaker/issues/1780)
+can restore the earlier field's row. A later write or deletion can then
+affect that record even if nobody changed the portal during the pause.
 
 ## Last in a desktop portal
 

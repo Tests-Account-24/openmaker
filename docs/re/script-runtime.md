@@ -2189,6 +2189,11 @@ creating Attachments; its option word is 257.
   The original record might also move if an earlier record is deleted.
   Returning to the portal by name and choosing the number again with
   Go to Portal Row are both unmeasured in these cases.
+- [U] Which row a script keeps when a second client adds a related
+  record ahead of a blank creation row or a draft during a pause.
+  In particular, whether Set Field and Delete Portal Row still act on
+  the original row, and whether Go to Object on the portal follows it.
+  The same questions apply when a deletion moves a draft up a row.
 - [O] In [four local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1731)
   in Browse in FileMaker Pro 26.1.1 on macOS, a click on a View Only
   field made one of two saved rows active. A script read the active row
@@ -2387,6 +2392,14 @@ creating Attachments; its option word is 257.
   Deleting the blank creation row 3 cleared the active row and left
   Count, Sum and RecordOpenState at 2, 40 and 0. Delete Portal Row
   and Revert both returned 0 in both copies.
+  [O] In another local copy on the same version, Go to Field entered
+  the price and Go to Portal Row with Select on chose blank row 3.
+  After a five-second pause two Set Field steps assigned 11 and then 13.
+  Each returned 0 and read back its own value on row 3. Count and Sum
+  stayed at 2 and 40. Delete Portal Row without a dialog returned 0,
+  cleared the active row and left both original prices in the total.
+  RecordOpenState was 0 after each assignment, 2 after deletion and
+  0 after Revert. No other client changed the records.
   [U] Delete Portal Row after another client removes a record during
   a pause. The active position may [no longer exist](https://github.com/OpenMaker-Dev/openmaker/issues/1754)
   or [show a different record](https://github.com/OpenMaker-Dev/openmaker/issues/1769)

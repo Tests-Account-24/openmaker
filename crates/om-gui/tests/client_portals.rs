@@ -2320,6 +2320,65 @@ fn delete_portal_row_deletes_the_active_rows_record() {
     assert_eq!(ids, [1, 3]);
 }
 
+/// A peer fills the position of a blank row or a draft. A direct
+/// assignment must not edit the peer's note. Naming the portal again
+/// should find the original row before the script deletes it.
+#[test]
+fn a_portal_keeps_its_unsaved_target_after_a_peer_insert() {
+    for (tag, draft) in [("blank-shifts", false), ("draft-shifts", true)] {
+        let hosted = host_with(tag, |root| {
+            let mut select = go_to_portal_row_number("3");
+            select.set_flag(flag::SELECT_ALL, true);
+            let mut steps = vec![
+                fixture::on(86, true),
+                go_to_object(r#""Notes portal""#),
+                select,
+            ];
+            if draft {
+                steps.push(set_field(NOTES_OCCURRENCE, BODY, 0, r#""mine""#));
+            }
+            let mut refresh = ScriptStep::new(80);
+            refresh.set_flag(flag::OPTION, true);
+            steps.extend([
+                ScriptStep::new(62),
+                refresh,
+                set_field(NOTES_OCCURRENCE, BODY, 0, r#""wrong""#),
+                note("$write", "Get ( LastError )"),
+                go_to_object(r#""Notes portal""#),
+                note("$row", "Get ( ActivePortalRowNumber )"),
+                without_dialog(104),
+                note("$delete", "Get ( LastError )"),
+                without_dialog(75),
+                show(
+                    r#""shifted " & $write & "/" & $row & "/" & $delete & "/" & Get ( LastError )"#,
+                ),
+            ]);
+            add_script(root, &fixture::script(90, "Pause on new row", steps));
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        common::wait_for_label(&mut app, "Portal Row 3");
+        run_to_pause(&mut app, "Pause on new row");
+        let mut other = hosted.opened();
+        other
+            .create_record(
+                fixture::NOTES_LAYOUT as u32,
+                [
+                    ("Body".into(), Some("peer".into())),
+                    ("Task".into(), Some("Write tests".into())),
+                ]
+                .into(),
+            )
+            .unwrap();
+        other.close();
+        let before = stored(&hosted, NOTES, &[(BODY, 1)]);
+        assert_eq!(before.last().unwrap().1, ["peer"]);
+        common::click(&mut app, "Continue");
+        expect_shown(&mut app, "shifted 101/4/0/0");
+        assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), before, "{tag}");
+    }
+}
+
 /// A different note, the creation row or nothing can take the place
 /// of the saved note the script selected before it paused.
 #[test]
