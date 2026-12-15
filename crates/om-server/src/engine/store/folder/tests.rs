@@ -470,9 +470,12 @@ fn the_source_file_decides_what_a_start_does() {
                 .fs()
                 .open(sources::FILE, om_store::sys::FileOptions::PLAIN)
                 .unwrap();
+            // A byte of the first record's digest, past the line, the
+            // store's id and the count: only the file's hash finds it.
+            let at = (sources::FIRST_LINE.len() + 16 + 4 + 16 + 3) as u64;
             let mut byte = [0];
-            file.read_at(30, &mut byte).unwrap();
-            file.write_at(30, &[byte[0] ^ 1]).unwrap();
+            file.read_at(at, &mut byte).unwrap();
+            file.write_at(at, &[byte[0] ^ 1]).unwrap();
             file.flush().unwrap();
         }),
         ("another store's", |sim| {
