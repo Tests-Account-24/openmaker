@@ -1445,6 +1445,14 @@ impl Store {
         om_hbam::writer::with_change_number(self.derived.page_zero(), scn)
     }
 
+    /// The change number the last save started from, which it wrote the
+    /// file from: what a version written byte for byte as that save wrote
+    /// it starts from.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn saved_from(&self) -> Option<u64> {
+        self.saved_from
+    }
+
     /// How an export writes the version the store holds now
     /// (`engine::export`, the module doc). With nothing changed since the
     /// last save or the load, the file on disk holds the version, and is
@@ -1458,14 +1466,6 @@ impl Store {
     /// that save started from, so that it is the saved file byte for byte,
     /// and the file as loaded from the loaded change number, as its
     /// compacted copy was.
-    /// The change number the last save started from, which it wrote the
-    /// file from: what a version written byte for byte as that save wrote
-    /// it starts from.
-    #[cfg(all(test, debug_assertions))]
-    pub(crate) fn saved_from(&self) -> Option<u64> {
-        self.saved_from
-    }
-
     pub(crate) fn export_source(&self, at: &FileAt) -> std::io::Result<Source> {
         let on_disk = !self.dirty || self.unwritable;
         if on_disk && (self.lock.is_some() || self.file.is_some()) {

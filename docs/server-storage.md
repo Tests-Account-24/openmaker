@@ -2425,7 +2425,16 @@ operation is known to make.
 Counted too: net edits past one entry's bounds, which this store does
 not log yet; and an operation whose failed save took an index the file
 cannot hold out of the file engine's tree, whose outcome is compared and
-whose tree, state and end are not. The oracles print what was compared,
+whose tree, state and end are not. That is one of the three ways a save
+can fail on content already in the tree before the change, which the
+refusal before logging, checking what the change made, does not see: a
+file loaded with content its writer cannot write is hosted read-only
+(`ReadOnlyCause::Unwritable`), so none of its changes is saved; an index
+a read left waiting, dropped by the save (counted, as above); and a change
+the file engine kept unsaved (a server script's op71), refused before
+logging where it was made (counted, `UNSAVED_REFUSED`). Every version the
+store engine holds is one its writer writes (its import refuses the
+rest, and every entry is checked), so none arises there. The oracles print what was compared,
 taken back, refused alike, not run and counted at their end when the
 shadow is on. A difference panics with where it is and no content of the
 file: kinds, counts, short digests, and paths whose segments that can hold
