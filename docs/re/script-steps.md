@@ -332,11 +332,18 @@ occurrence [I; script-runtime.md].
 | "With dialog" Boolean | inverse of `kNoInteract` 0x80 |
 | "Select entire contents" | `kSelectAll` 0x1000 |
 | FieldReference (Specify field) | `kFieldSpec` + `mReserved` |
-| Target (field or variable) | as FieldReference; variable as in 4.1 |
+| Target (field or variable) | as FieldReference, with the variable spec from 4.1 and the variable name in text slot `0x20 + n` for target n (section 10 and [FileMaker XML on paste](#filemaker-xml-on-paste)) |
 | File list (`SerializeFileNames(slot 0)`) | `kFilePath` + `82` path list, `20` references |
 | Restore | `kRestore` 0x2000000 |
 | On/Off steps (Allow User Abort, Set Error Capture, Set Use System Formats, Allow Formatting Bar, Set Layout Object Animation, Set Revert Transaction on Error) | On = `kTurnOn` 0x20000; `kSetOnOff` 0x10000 also read, seen with On (0x30000) in FMServer_Sample [O] |
 | Script reference stored "with position" (callback scripts) | the script key as a calculation in a slot whose formula is a quoted text literal of the key segment in hex (`"08"`), with a flag bit marking it present (`SetScriptKeyWithStorePosition`; Perform Script on Server with Callback: slot 3, `0x100`, section 12.2) [O] |
+
+[O] A local file contained 14 Insert from URL steps, one Open Data File
+step and one Write to Data File step with variable targets. All 16 had a
+name in text slot 32 and no text in slot 0. [I] The same convention applies
+to Save Records as PDF and Trigger Claris Connect Flow. The latter has
+a separate Text parameter in slot 0. [U] A Pro-authored variable target
+on either of those two steps.
 
 ## 5. Schemas
 

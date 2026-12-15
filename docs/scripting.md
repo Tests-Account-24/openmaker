@@ -42,6 +42,13 @@ om-gui      calculation dialog, Script Workspace editing and the desktop
 `om-formula` knows nothing about values: number literals stay in their
 stored decimal form, and `om-calc` converts them.
 
+In `om-scripts`, a [variable target](https://github.com/OpenMaker-Dev/openmaker/issues/1820)
+uses text slot 32 for its name when the field spec is inline. Trigger
+Claris Connect Flow can store a literal in slot 0 with no Target set.
+If no parameter accounts for text in slot 0, OpenMaker preserves it as
+unclassified data. This can make design analysis report incomplete
+references and prevent placing the step on a button.
+
 For a [long stored concatenation](re/calc-encoding.md#long-concatenations),
 the decoder represents 151 to 1,000 consecutive prefix `&` operators as one
 call. The evaluator joins the values from left to right and checks the text
