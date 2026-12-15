@@ -304,6 +304,9 @@ fn open_hosted(
     common::wait_for_label(&mut app, "Pause");
     app.key_press(egui::Key::Escape);
     app.run_steps(2);
+    wait_until(&mut app, "the opened window settled", |app| {
+        app.state().is_settled()
+    });
     (app, lost, refused, host)
 }
 
@@ -339,7 +342,9 @@ fn scripts() -> ScriptCatalog {
     let mut endless = vec![ScriptStep::new(71), ScriptStep::new(73)];
     endless[0].value = 2;
     endless[1].value = 0;
-    let mut spin = vec![ScriptStep::new(85)];
+    let mut title = ScriptStep::new(124);
+    title.set_calculation(1, Some(&calc("\"Spinning\"")));
+    let mut spin = vec![ScriptStep::new(85), title];
     spin.extend(endless);
     let mut dialog = ScriptStep::new(87);
     dialog.set_calculation(0, Some(&calc("\"Hello\"")));
@@ -535,7 +540,9 @@ fn a_paused_script_stops_when_the_connection_is_lost() {
 fn a_script_that_does_not_allow_abort_stops_when_the_connection_is_lost() {
     let (mut app, lost, _) = open();
     run(&mut app, "Spin");
-    wait_until(&mut app, "the loop", |app| app.state().script_running());
+    wait_until(&mut app, "the loop after Allow User Abort [Off]", |app| {
+        app.state().script_running() && app.state().window_name() == "Spinning"
+    });
     // Esc does not stop it.
     app.key_press(egui::Key::Escape);
     app.run_steps(5);
