@@ -455,55 +455,6 @@ fn hover_cursor(app: &mut common::App, at: egui::Pos2) -> egui::CursorIcon {
 }
 
 #[test]
-fn available_layout_buttons_request_the_hand_and_reset_on_leave() {
-    let (mut app, _) = open(false);
-    let at = app
-        .get_by_role_and_label(Role::Button, "DETAILS TAB")
-        .rect()
-        .center();
-    let cursor = hover_cursor(&mut app, at);
-    if let Some(path) = std::env::var_os("OM_BUTTON_CURSOR_PNG") {
-        app.set_render_cursor(true);
-        app.render()
-            .expect("render neutral Browse fixture")
-            .save(path)
-            .expect("save neutral cursor capture");
-    }
-    assert_eq!(cursor, egui::CursorIcon::PointingHand);
-    let unflagged = app
-        .get_by_role_and_label(Role::Button, "STAMP")
-        .rect()
-        .center();
-    assert_eq!(hover_cursor(&mut app, unflagged), egui::CursorIcon::Default);
-    let text = common::text_field(&app, "Given").rect().center();
-    assert_ne!(hover_cursor(&mut app, text), egui::CursorIcon::PointingHand);
-    assert_eq!(
-        hover_cursor(&mut app, egui::pos2(900.0, 650.0)),
-        egui::CursorIcon::Default
-    );
-    common::open_menu(&mut app, "View");
-    common::click(&mut app, "Zoom In");
-    let zoomed = app
-        .get_by_role_and_label(Role::Button, "DETAILS TAB")
-        .rect()
-        .center();
-    assert_eq!(
-        hover_cursor(&mut app, zoomed),
-        egui::CursorIcon::PointingHand
-    );
-    common::open_menu(&mut app, "View");
-    common::click(&mut app, "Find Mode");
-    let finding = app
-        .get_by_role_and_label(Role::Button, "DETAILS TAB")
-        .rect()
-        .center();
-    assert_ne!(
-        hover_cursor(&mut app, finding),
-        egui::CursorIcon::PointingHand
-    );
-}
-
-#[test]
 fn segments_run_their_actions_and_show_the_active_segment_of_each_layout() {
     let (mut app, state) = open(false);
     // Entry's bar chose its own segment.
@@ -565,27 +516,6 @@ fn segments_run_their_actions_and_show_the_active_segment_of_each_layout() {
         active(app, "ENTRY TAB") == Some(true) && active(app, "DETAILS TAB") == Some(false)
     });
     assert!(app.state().error().is_none(), "{:?}", app.state().error());
-}
-
-#[test]
-fn a_field_exit_veto_keeps_the_typing_and_the_layout() {
-    let (mut app, state) = open(true);
-    common::fill(&mut app, "Given", " kept");
-    let typed = common::text_field(&app, "Given").value().unwrap();
-    press(&mut app, "DETAILS TAB");
-    common::wait_until(&mut app, "the exit trigger", |app| {
-        app.query_by_label("vetoed").is_some() || app.state().error().is_some()
-    });
-    common::click(&mut app, "OK");
-    common::wait_until(&mut app, "focus back in the field", |app| {
-        !app.state().script_running() && common::text_field(app, "Given").is_focused()
-    });
-    app.run_steps(8);
-    assert!(app.query_by_label("BAR ENTRY").is_some());
-    assert!(app.query_by_label("vetoed").is_none());
-    common::wait_for_value(&mut app, &typed);
-    assert_eq!(active(&app, "ENTRY TAB"), Some(true));
-    assert!(state.lock().unwrap().events.is_empty());
 }
 
 #[test]

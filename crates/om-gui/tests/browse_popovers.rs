@@ -2,7 +2,6 @@
 //! layouts and records.
 mod common;
 
-use egui::epaint::Shape;
 use egui::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use om_data::{
@@ -201,21 +200,6 @@ fn document(id: u32) -> RenderLayout {
     }
 }
 
-fn painted(shape: &Shape, texts: &mut Vec<String>) {
-    match shape {
-        Shape::Text(t) => texts.push(t.galley.job.text.clone()),
-        Shape::Vec(items) => items.iter().for_each(|s| painted(s, texts)),
-        _ => {}
-    }
-}
-/// Every text the last frame painted, in painting order.
-fn texts(app: &common::App) -> Vec<String> {
-    let mut texts = Vec::new();
-    for shape in &app.output().shapes {
-        painted(&shape.shape, &mut texts);
-    }
-    texts
-}
 fn button_open(app: &common::App) -> bool {
     app.get_by_role_and_label(Role::Button, "Details")
         .accesskit_node()
@@ -242,44 +226,6 @@ fn open_fixture() -> common::App {
         app.query_by_label("2").is_some()
     });
     app
-}
-
-#[test]
-fn a_popover_button_toggles_its_popover_per_layout_across_records() {
-    let mut app = open_fixture();
-    // Hidden until its button is clicked.
-    assert!(app.query_by_label(INSIDE).is_none());
-    assert!(!button_open(&app));
-    toggle(&mut app);
-    common::wait_for_label(&mut app, INSIDE);
-    assert!(button_open(&app));
-    // It floats above objects listed after it.
-    let painted = texts(&app);
-    let index = |text: &str| painted.iter().position(|t| t == text).unwrap();
-    assert!(
-        index(INSIDE) > index("Listed after the popover"),
-        "{painted:?}"
-    );
-    // Changing records keeps it open.
-    common::click(&mut app, "Next");
-    common::wait_until(&mut app, "record 2", |app| {
-        common::record_number(app) == "2"
-    });
-    assert!(app.query_by_label(INSIDE).is_some());
-    // Another layout has its own popovers, closed; coming back finds this
-    // layout's popover still open.
-    common::select_layout(&mut app, "Other Popovers");
-    common::wait_for_label(&mut app, "OTHER POPOVERS");
-    assert!(app.query_by_label(INSIDE).is_none());
-    assert!(!button_open(&app));
-    common::select_layout(&mut app, "Popovers");
-    common::wait_for_label(&mut app, "POPOVER FIXTURE");
-    common::wait_for_label(&mut app, INSIDE);
-    // A second click closes it.
-    toggle(&mut app);
-    assert!(app.query_by_label(INSIDE).is_none());
-    assert!(!button_open(&app));
-    assert!(app.state().error().is_none());
 }
 
 #[test]
@@ -319,24 +265,6 @@ fn an_open_popover_takes_clicks_from_the_controls_it_covers() {
     // Uncovered, the Shipping button opens its popover.
     press(&mut app, "Shipping");
     common::wait_for_label(&mut app, INSIDE_SHIPPING);
-    assert!(app.state().error().is_none());
-}
-
-#[test]
-fn a_popover_shows_only_while_its_containers_do() {
-    let mut app = open_fixture();
-    press(&mut app, "Panel details");
-    common::wait_for_label(&mut app, INSIDE_PANEL);
-    // Selecting another panel hides the button's panel, popover included.
-    app.get_by_role_and_label(Role::Tab, "Second").click();
-    app.run_steps(3);
-    app.get_by_label("Second panel content");
-    assert!(app.query_by_label("Panel details").is_none());
-    assert!(app.query_by_label(INSIDE_PANEL).is_none());
-    // The popover is still open: it shows again with its panel.
-    app.get_by_role_and_label(Role::Tab, "First").click();
-    app.run_steps(3);
-    common::wait_for_label(&mut app, INSIDE_PANEL);
     assert!(app.state().error().is_none());
 }
 

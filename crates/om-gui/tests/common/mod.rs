@@ -15,8 +15,7 @@ use egui::Role;
 use egui_kittest::kittest::{By, Queryable};
 use egui_kittest::Harness;
 use om_data::{
-    mock::MockProvider, Connection, DataError, DataProvider, GeomRect, HostedFile, LayoutGeometry,
-    LayoutInfo, ObjectGeom, PartGeom, RecordPage,
+    mock::MockProvider, Connection, DataError, DataProvider, HostedFile, LayoutInfo, RecordPage,
 };
 use om_gui::OpenMakerApp;
 
@@ -422,53 +421,6 @@ impl DataProvider for FailingWith {
         Err(DataError::new("not connected"))
     }
     fn close(&mut self) {}
-}
-
-/// The mock, except that every layout's geometry is far larger than the
-/// window: a 2000 x 1500 pt Body with an object labelled "Corner" in its
-/// bottom-right corner.
-pub struct LargeLayoutProvider(pub MockProvider);
-
-impl DataProvider for LargeLayoutProvider {
-    fn list_files(&mut self, host: &str, port: u16) -> Result<Vec<HostedFile>, DataError> {
-        self.0.list_files(host, port)
-    }
-    fn open(&mut self, connection: &Connection) -> Result<(), DataError> {
-        self.0.open(connection)
-    }
-    fn layouts(&mut self) -> Result<Vec<LayoutInfo>, DataError> {
-        self.0.layouts()
-    }
-    fn records(&mut self, layout: u32, offset: u64, limit: u32) -> Result<RecordPage, DataError> {
-        self.0.records(layout, offset, limit)
-    }
-    fn layout_geometry(&mut self, _: u32) -> Result<Option<LayoutGeometry>, DataError> {
-        Ok(Some(LayoutGeometry {
-            revision: None,
-            width: 2000.0,
-            height: 1500.0,
-            parts: vec![PartGeom {
-                identity: None,
-                kind_name: "Body".into(),
-                top: 0.0,
-                height: 1500.0,
-            }],
-            objects: vec![ObjectGeom {
-                kind_name: "Corner".into(),
-                rect: GeomRect {
-                    top: 1460.0,
-                    left: 1900.0,
-                    bottom: 1490.0,
-                    right: 1990.0,
-                },
-                field_name: None,
-                ..Default::default()
-            }],
-        }))
-    }
-    fn close(&mut self) {
-        self.0.close();
-    }
 }
 
 /// Bind each object event to its script in the layout cache.
