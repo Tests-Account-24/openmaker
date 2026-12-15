@@ -1635,10 +1635,16 @@ impl OpenMakerApp {
         // can tell us whether a trigger gets to refuse the save.
         if let Some((layout, record)) = self.edit_waiting_for_layout() {
             if !self.stages_of(action).is_empty() {
-                // A file close can take over a pending command. A later
-                // navigation must not replace a close that is waiting.
-                if self.w.after_layout.is_none() || action.is_close_window() {
-                    let held = self.scoped_close_action(action.clone());
+                // Closing saves the record. Never let it override a request
+                // to discard that edit, whichever command arrived first.
+                let held = self.scoped_close_action(action.clone());
+                if matches!(self.w.after_layout, Some((_, _, Action::RevertRecord))) {
+                    self.cancel_close(held.close_id());
+                } else if self.w.after_layout.is_none()
+                    || action.is_close_window()
+                    || *action == Action::RevertRecord
+                {
+                    self.resume_after_layout(ctx, None);
                     self.w.after_layout = Some((layout, record, held));
                 }
                 return true;
@@ -2568,9 +2574,12 @@ impl OpenMakerApp {
             || self.script.saving.is_some()
             || !self.script.held.is_empty()
             || !self.script.resumes.is_empty()
-            || self
-                .docs()
-                .any(|doc| doc.document.pending || doc.after_layout.is_some())
+            || self.docs().any(|doc| {
+                doc.document.pending
+                    || doc.after_layout.as_ref().is_some_and(|(_, _, action)| {
+                        action.is_close_window() || action.close_id().is_some()
+                    })
+            })
     }
 
     /// A close a script's Close File asked for, or a close its trigger
@@ -4563,27 +4572,43 @@ mod queued_window_tests {
     }
 
     /// A script can finish after changing layouts but before the desktop
-    /// has the new page. Quit must save the script's record before closing.
+    /// has the new page. Quit must save the script's record unless the user
+    /// has requested Revert while the layout is loading.
     #[test]
     fn quit_saves_the_script_edit_while_its_page_is_loading() {
-        let mut app = crate::app::tests::two_record_windows();
-        app.w.session.as_mut().unwrap().select_layout(3);
-        let mut open = Uncommitted::default();
-        open.cells.insert(1, Some("edited".into()));
-        app.w.uncommitted = Some((3, 17, open));
+        use Action::{Quit, RevertRecord};
+        for (actions, expected) in [
+            (vec![Quit], "Commit"),
+            (vec![RevertRecord, Quit], "Revert"),
+            (vec![Quit, RevertRecord], "Revert"),
+        ] {
+            let mut app = crate::app::tests::two_record_windows();
+            app.w.session.as_mut().unwrap().select_layout(3);
+            let mut open = Uncommitted::default();
+            open.cells.insert(1, Some("edited".into()));
+            app.w.uncommitted = Some((3, 17, open));
 
-        let ctx = egui::Context::default();
-        app.apply(&ctx, Action::Quit);
-        assert!(app.script.saving_record.is_none());
-        app.on_reply(
-            &ctx,
-            crate::worker::Reply::RenderLayout {
-                layout_id: 3,
-                result: Box::new(Ok(None)),
-            },
-        );
-        assert_eq!(app.script.saving_record, Some((3, 17)));
-        assert_eq!(app.window_ids(), [FIRST, 2]);
+            let ctx = egui::Context::default();
+            for action in actions {
+                app.apply(&ctx, action);
+            }
+            assert_eq!(app.close_waits(), expected == "Commit");
+            assert!(app.script.saving_record.is_none());
+            app.on_reply(
+                &ctx,
+                crate::worker::Reply::RenderLayout {
+                    layout_id: 3,
+                    result: Box::new(Ok(None)),
+                },
+            );
+            assert_eq!(app.script.started, [expected]);
+            assert_eq!(app.script.saving_record, Some((3, 17)));
+            assert_eq!(app.window_ids(), [FIRST, 2]);
+            if expected == "Revert" {
+                assert!(app.closing.is_none());
+                assert!(app.w.deferred_action.is_none());
+            }
+        }
     }
 
     /// A script's Close File closes the file once the script has ended,

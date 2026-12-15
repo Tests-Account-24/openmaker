@@ -5101,6 +5101,11 @@ impl OpenMakerApp {
         // On a lost connection the edits cannot be saved; the banner says
         // closing discards them.
         if navigate && modified && self.w.connection_lost.is_none() {
+            // A move without its own triggers (such as Refresh) must not
+            // attach itself to another command's pending save or revert.
+            if self.w.after_layout.is_some() {
+                return;
+            }
             // A navigation's OnRecordCommit ran with its other pre-event
             // triggers: the save it leads to does not run it again.
             self.script.bypass = approved && Self::commits_first(&action);
@@ -6173,7 +6178,8 @@ impl OpenMakerApp {
         key: Option<PageKey>,
         scripted: bool,
     ) {
-        // A replacement layout cannot approve the previous layout's save.
+        // Even a reread of this layout can change its triggers. Replies
+        // carry only the layout id, so the earlier reply could arrive first.
         if key.is_some() {
             self.resume_after_layout(ctx, None);
         }
