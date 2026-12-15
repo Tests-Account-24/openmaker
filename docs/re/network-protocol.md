@@ -386,11 +386,11 @@ OpenMaker Server does with them, its own choices throughout (`om-server`'s
   on another machine keeps to one connection and never meets this ("When
   FileMaker Pro opens them", above); one that reaches the server as its
   own machine starts a new session at each refusal, as described above,
-  until the operator turns the reads on. The log names each such refusal
-  and the option. The default is off because what the rule below proves
-  depends on FileMaker Pro's client certificate, which is not measured
-  between two copies. The rest of this list is the server with the reads
-  turned on.
+  until the operator turns the reads on. The log names such refusals and
+  the option, within the limit on refusal lines given below. The default
+  is off because what the rule below proves depends on FileMaker Pro's
+  client certificate, which is not measured between two copies. The rest
+  of this list is the server with the reads turned on.
 - A connection with no session of its own has op90 and op92 answered from
   the session they name, when the rule below holds. Everything else it
   sends naming that session, and those two when the rule fails, is
