@@ -5903,9 +5903,10 @@ every step it checks:
   on its disk records, sends no vote grant, no pre-vote grant and no
   acknowledgement, and answers an append of its own term only with
   `Fenced` or, for an entry past its largest, `AppendTooLarge` (the
-  fenced answer check), seen as it sends: a member that leaves repair
-  sends its first vote or acknowledgement only once both copies are
-  cleared;
+  fenced answer check), seen as it sends, the copies read from the device
+  whatever the member and the simulator's bookkeeping say: a member that
+  leaves repair sends its first vote or acknowledgement only once both
+  copies are cleared, and a clearing that returns has cleared both;
 - that a member in repair stores nothing, its log ending where its start
   left it, until both copies of `state` record a known required end (the
   store check);
@@ -5933,9 +5934,10 @@ every step it checks:
   recorded before (the term check: a term is in both copies once its
   update returned, section 6.1);
 - that a leader counts, toward a commit, no more of a follower than the
-  acknowledgements the follower sent it said: what a member in repair
-  says it stored counts for nothing (the count check, after every step of
-  a leader);
+  acknowledgements of its own term and start, from the follower's latest
+  start, said: what a member in repair says it stored counts for nothing,
+  and neither does a stale acknowledgement (the count check, after every
+  step of a leader);
 - that the first message a member releases after a start that found a
   sign, or came up fenced, finds the repair in both copies of `state` on
   its disk (the record check: recorded before the member answers

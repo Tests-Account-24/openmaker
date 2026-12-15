@@ -1157,6 +1157,17 @@ impl World {
         let result = member.perform();
         if result.is_ok() {
             self.performed(i, front.as_ref(), in_repair, unreadable, recorded);
+            // A clearing that returned has cleared both copies on the device.
+            let cleared = self
+                .state_copies(i)
+                .iter()
+                .all(|c| c.is_some_and(|v| v.repair.is_none()));
+            if self.judge_fence && matches!(front, Some(Action::Leave)) && !cleared {
+                return Err(self.fail(
+                    Check::FenceLeave,
+                    format!("member {i}'s clearing returned with a copy of its state not cleared"),
+                ));
+            }
         } else if matches!(front, Some(Action::Leave)) {
             // What reached the disk is not known: the next start may find
             // the record cleared or not.
@@ -1865,6 +1876,32 @@ impl World {
     /// `Fenced` or, for an entry past its largest, `AppendTooLarge`, and
     /// asks for no vote or pre-vote (it does not stand).
     fn check_fenced_answer(&self, i: usize, m: &Message) -> Outcome {
+        // Judged by the disk too, whatever the member and the simulator's
+        // own bookkeeping say: no grant or acknowledgement goes out while
+        // either valid copy of its `state` on the device records repair.
+        let grant = matches!(
+            m.body,
+            Body::VoteReply { granted: true }
+                | Body::PreVoteReply { granted: true, .. }
+                | Body::AppendReply {
+                    matched: Some(_),
+                    ..
+                }
+        );
+        let recorded = || {
+            self.state_copies(i)
+                .iter()
+                .any(|c| c.is_some_and(|v| v.repair.is_some()))
+        };
+        if self.judge_fence && grant && recorded() {
+            return Err(self.fail(
+                Check::FenceAnswer,
+                format!(
+                    "member {i} sent {:?} while a copy of its state on its disk records repair",
+                    m.body
+                ),
+            ));
+        }
         if !self.judge_fence || !self.fenced(i) {
             return Ok(());
         }
