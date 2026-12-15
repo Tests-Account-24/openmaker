@@ -1,20 +1,23 @@
 //! An oracle of the refusal before logging (docs/server-storage.md 5, "The
-//! refusal before logging"; #1600's plan, 2.3), not a test: for each seed a
-//! tree of #751's shapes ([`shaped_tree`]) is hosted from a folder of the
-//! worktree's `target/`, with the shadow on, and a seeded run of operations
-//! goes through the file engine, each saved for real: every kind of
-//! operation the engine has ([`seeded_step`]), and op13 uploads of what the
-//! file writer may refuse or write in another shape (keys long and deep,
-//! children out of order or repeated, values over 1,000 and over 65,535
-//! bytes, a list with an empty value, a value under a value, a length
-//! header beside entries). For each, the shadow compares how the file
-//! engine's change ended with the store engine's refusal before logging
-//! (`shadow::FileEnd`): a save that failed on content must be refused with
-//! the same error, a change stored must be stored, a difference outside
-//! the stated ones panics. Every version both store is exported from the
-//! twin as the store engine's export would write it, from the change
-//! number the file engine's save started from, and compared with the file
-//! that save wrote, byte for byte. Run it in a debug build:
+//! refusal before logging"; the plan of
+//! [#1600](https://github.com/OpenMaker-Dev/openmaker/issues/1600), 2.3),
+//! not a test: for each seed a tree of the shapes of
+//! [#751](https://github.com/OpenMaker-Dev/openmaker/pull/751)
+//! ([`shaped_tree`]) is hosted from a folder of the worktree's `target/`,
+//! with the shadow on, and a seeded run of operations goes through the file
+//! engine, each saved for real: every kind of operation the engine has
+//! ([`seeded_step`]), and op13 uploads of what the file writer may refuse
+//! or write in another shape (keys long and deep, children out of order or
+//! repeated, values over 1,000 and over 65,535 bytes, a list with an empty
+//! value, a value under a value, a length header beside entries). For each,
+//! the shadow compares how the file engine's change ended with the store
+//! engine's refusal before logging (`shadow::FileEnd`): a save that failed
+//! on content must be refused with the same error, a change stored must be
+//! stored, a difference outside the stated ones panics. Every version both
+//! store is exported from the twin as the store engine's export would write
+//! it, from the change number the file engine's save started from, and
+//! compared with the file that save wrote, byte for byte. Run it in a debug
+//! build:
 //!
 //! ```sh
 //! cargo test -p om-server --lib -- --ignored --exact \
@@ -87,7 +90,9 @@ fn node(draws: &mut Draws, depth: u64) -> OwnedNode {
     }
     let mut node = OwnedNode::list(Vec::new(), Vec::new());
     match draws.below(10) {
-        // A list holding an empty value (#754), or a value under a value.
+        // A list holding an empty value
+        // ([#754](https://github.com/OpenMaker-Dev/openmaker/issues/754)),
+        // or a value under a value.
         0 => node.value = Some(Vec::new()),
         1 => node.value = Some(vec![1, 2]),
         // A length header beside entries: a list whose first child is `00`.

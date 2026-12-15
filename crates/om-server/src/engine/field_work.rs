@@ -423,7 +423,7 @@ fn removed_in_upkeep(tx: &mut Transaction<'_>, path: Vec<Vec<u8>>) -> Read<()> {
         Ok(()) => Ok(()),
         // A read the removal needed failed (the store engine's): the work
         // ends there, as at any read that fails, never taken for a
-        // refusal (#1833).
+        // refusal ([#1833](https://github.com/OpenMaker-Dev/openmaker/issues/1833)).
         Err(WriteError::Unread(error)) => Err(error),
         Err(WriteError::Refused(reason)) => {
             unreachable!("a removal in the upkeep was refused: {reason}")
@@ -469,7 +469,7 @@ fn put_in_upkeep(tx: &mut Transaction<'_>, path: Vec<Vec<u8>>, node: OwnedNode) 
         Ok(()) => Ok(()),
         // A read the put needed failed (the store engine's): the work ends
         // there, as at any read that fails, never taken for a refusal
-        // (#1833).
+        // ([#1833](https://github.com/OpenMaker-Dev/openmaker/issues/1833)).
         Err(WriteError::Unread(error)) => Err(error),
         Err(WriteError::Refused(reason)) => {
             unreachable!("a put in the upkeep was refused: {reason}")
@@ -1879,7 +1879,8 @@ mod tests {
     /// A read beneath the store engine's draft that fails as field work
     /// writes in its upkeep ends the work with that failed read: whichever
     /// read the put or the removal makes fails, once, it answers the
-    /// failed read, never takes it for a refusal (#1833) and never lets it
+    /// failed read, never takes it for a refusal
+    /// ([#1833](https://github.com/OpenMaker-Dev/openmaker/issues/1833)) and never lets it
     /// go.
     #[test]
     fn a_failed_read_in_an_upkeep_write_ends_the_work() {

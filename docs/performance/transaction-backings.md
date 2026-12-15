@@ -75,6 +75,43 @@ difference, op73 at 1,000,000 records, is 6.8% in the first round and
 the store engine's backing and the shadow are compiled in tests and debug
 builds only.
 
+## The file engine after the refusal before logging
+
+[#1600](https://github.com/OpenMaker-Dev/openmaker/issues/1600)'s third step
+([#1838](https://github.com/OpenMaker-Dev/openmaker/pull/1838)) changes the file engine's path in three
+places: every read of the transaction notes a read that failed, a write's
+error is a `WriteError`, and an operation's end asks whether its
+transaction met a failed read. The same harnesses and files as above,
+`main` at `5802470c8` against the branch at `4ede3da27`, release builds,
+main and the branch in turn, twice, at load averages of 13 to 23 (the
+machine shared with other work), so the timings are noisier than above:
+
+| | main | branch | branch/main |
+|---|---:|---:|---:|
+| 200,000: one record's Name changed (median of 5) | 0.997, 1.085 ms | 1.084, 1.299 ms | 1.14 |
+| 200,000: one new record | 1.184, 1.198 ms | 1.272, 1.203 ms | 1.04 |
+| 200,000: one record deleted | 3.409, 3.716 ms | 4.271, 4.135 ms | 1.18 |
+| 200,000: 1,000 records' Names in one commit | 513.8, 530.5 ms | 650.6, 555.5 ms | 1.15 |
+| 200,000: the commit harness's peak memory | 698.2, 698.2 MB | 698.4, 698.6 MB | 1.00 |
+| 200,000: op73 | 4,770.8, 5,310.4 ms | 4,931.2, 5,363.1 ms | 1.02 |
+| 200,000: op73's peak above before | 380.0, 380.0 MB | 381.0, 380.0 MB | 1.00 |
+| 1,000,000: one record's Name changed (median of 5) | 10.736, 10.122 ms | 8.837, 9.609 ms | 0.88 |
+| 1,000,000: one new record | 6.273, 6.359 ms | 5.999, 6.303 ms | 0.97 |
+| 1,000,000: one record deleted | 8.136, 7.962 ms | 8.108, 10.045 ms | 1.13 |
+| 1,000,000: 1,000 records' Names in one commit | 5,767.6, 5,137.9 ms | 5,025.4, 5,304.8 ms | 0.95 |
+| 1,000,000: the commit harness's peak memory | 3,464.4, 3,464.4 MB | 3,464.7, 3,464.5 MB | 1.00 |
+| 1,000,000: op73 | 29,355.4, 25,014.1 ms | 25,578.0, 26,276.6 ms | 0.95 |
+| 1,000,000: op73's peak above before | 1,889.0, 1,889.0 MB | 1,889.0, 1,888.0 MB | 1.00 |
+
+Both builds left the same trees, marks and bases in every run (the same
+SHA-256s as above: `b7c31b68` and `90795c66` after the commits,
+`7a7109d6` and `1994a19a` after op73). The 200,000-record commit rows
+were run again four times each, in turn, at load averages of 13 to 16: one
+record's Name 1.225 ms on main against 1.088 ms (0.89), one new record
+1.189 against 1.216 ms (1.02), one record deleted 3.410 against 3.593 ms
+(1.05), 1,000 records' Names 552.3 against 523.6 ms (0.95). None of the
+differences holds from one round to the next.
+
 ## The store engine's backing against the file engine's
 
 `engine::backing_timings`, the branch's release build at `2acf8841c`, on

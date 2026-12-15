@@ -75,7 +75,8 @@
 //! pieces of 1,000 bytes ([`split_long`]), which the writer writes as it
 //! writes the whole value: the file engine holds it whole until it loads
 //! its save again (docs/server-storage.md 5, "A value over 65,535 bytes",
-//! #764). A write whose edits still pass what the store holds
+//! [#764](https://github.com/OpenMaker-Dev/openmaker/issues/764)). A write
+//! whose edits still pass what the store holds
 //! (`om_store::tree::check_edits`: 64 segments, 65,535 bytes of path) is
 //! refused, with nothing applied, and recorded ([`StoreBacking::beyond`]),
 //! with what the file writer says of the node. A read that fails beneath
@@ -398,7 +399,8 @@ fn split_long(
 }
 
 /// Whether `node` or a list beneath it has its children out of key order,
-/// or a key twice: what the file writer refuses (#1244).
+/// or a key twice: what the file writer refuses
+/// ([#1244](https://github.com/OpenMaker-Dev/openmaker/issues/1244)).
 fn unordered(node: &OwnedNode) -> bool {
     node.children
         .windows(2)

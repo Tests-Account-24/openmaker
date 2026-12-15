@@ -6050,9 +6050,11 @@ fn each_failed_page_read_is_not_stored(tag: &str, tree: &OwnedNode) -> Option<Un
                 let (outcome, end, unread) = once(fault);
                 if unread {
                     *count += 1;
-                    // Field work ends at the failed read, wherever it came,
-                    // a write's own read included (#1833): op73 answers it,
-                    // and the deferred work at opening is kept.
+                    // Field work ends at the failed read, wherever it came, a
+                    // write's own read included
+                    // ([#1833](https://github.com/OpenMaker-Dev/openmaker/issues/1833)):
+                    // op73 answers it, and the deferred work at opening is
+                    // kept.
                     match &operation {
                         Operation::UpdateTable(_) => assert!(
                             matches!(outcome.reply, Reply::UpdateTable(Err(_))),

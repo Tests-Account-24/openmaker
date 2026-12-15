@@ -2298,7 +2298,8 @@ refused where the file engine may store it. No request FileMaker Pro
 sends reaches it: FileMaker's 66 templates reach 155 bytes against
 1,019, and a catalog's keys are short ids; only an op13 upload of many
 keys of up to 219 bytes each does. The shapes oracle
-(`engine::tests::export_refusal_oracle`: #751's shaped trees, every kind
+(`engine::tests::export_refusal_oracle`: the shaped trees of
+[#751](https://github.com/OpenMaker-Dev/openmaker/pull/751), every kind
 of operation and hostile op13 uploads, each saved for real) and the
 shadow compare every other case and count that one, and the oracle
 exports every version both store, from the change number the file
@@ -2309,14 +2310,16 @@ The shapes the import refuses
 ([#792](https://github.com/OpenMaker-Dev/openmaker/issues/792)), on the
 write side:
 
-- **A list with an empty value** (#754) can be uploaded (op13: a push slot
-  with a zero-length value). The store backend holds it as the file engine
-  holds it in memory, so every read of the transaction, and a write at,
-  beneath or above it, answers alike, and its export writes a bare list,
-  as the file engine's save does. Once the file engine has loaded that
-  save again it reads a bare list where the store keeps the empty value: a
-  download of the node then differs in that one value, stated and counted
-  by the oracle.
+- **A list with an empty value** ([#754](https://github.com/OpenMaker-Dev/openmaker/issues/754)) can be uploaded (op13: a push slot
+  with a zero-length value). The store engine's backing holds it as the
+  file engine holds it in memory, so every read of the transaction, and a
+  write at, beneath or above it, answers alike, and its export writes a
+  bare list, as the file engine's save does. Once the file engine has
+  loaded that save again it reads a bare list where the store keeps the
+  empty value: a download of the node then differs in that one value. That
+  is a stated difference no test compares, as none loads the file engine's
+  save again beside the store engine's version; no FileMaker Pro 26
+  template holds such a list.
 - **A value of 1,001 to 65,535 bytes held whole** comes from any upload or
   commit with a value over 1,000 bytes. It is held whole on both, and
   exported in pieces as the save writes it; after a load the file engine
@@ -3150,7 +3153,10 @@ rule 4 (section 2), and `submit` reads it for every operation
   file (`store::SaveError::NotWritten`), so the file on disk is as it was
   and the copy the save made is gone. Everything the operation changed is
   taken back, and the reply is its storage error, with no notices
-  (`Outcome::not_stored`);
+  (`Outcome::not_stored`). The store engine refuses before logging exactly
+  what this save fails on content, with the same error, and so the same
+  reply ("The refusal before logging", above), and a change that met a
+  read that failed is not stored on either engine ("A read that fails");
 - *unknown*: the rename succeeded and flushing the folder after it failed
   (`store::SaveError::Unknown`). The renamed file holds the change, which
   may or may not survive a crash. The reply is the storage error, with no
