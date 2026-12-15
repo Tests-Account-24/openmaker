@@ -347,6 +347,9 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   clear a field or variable with Select on. The script workspace
   shows and edits slot 0 and preserves any slot 1 data. The display
   is inferred from FileMaker's XML export and the local script runs.
+  OpenMaker treats the extra text in slot 1 as unclassified data.
+  With that data present, design analysis reports incomplete references
+  and button placement refuses the step.
 - A step into a field of a portal row gives that row's control the
   keyboard: its edit box, or its pop-up menu with the list closed (also
   after Go to Field [Select/perform]), as FileMaker Pro 26 leaves the

@@ -2356,23 +2356,29 @@ fn rows(step: &ScriptStep, names: &Option<Arc<CalcSchema>>) -> Vec<Row> {
                     ));
                 }
             }
-            ParamKind::Text => match p.storage.as_slice() {
-                [Location::Slot {
-                    slot,
-                    kind: SlotKind::Text,
-                }] if *slot < VARIABLE_NAME_SLOT => {
-                    let text = step.text(*slot).unwrap_or_default();
+            ParamKind::Text => {
+                // Get Folder Path also stores a repetition calculation here.
+                let mut slots = p.storage.iter().filter_map(|location| match *location {
+                    Location::Slot {
+                        slot,
+                        kind: SlotKind::Text,
+                    } if slot < VARIABLE_NAME_SLOT => Some(slot),
+                    _ => None,
+                });
+                if let (Some(slot), None) = (slots.next(), slots.next()) {
+                    let text = step.text(slot).unwrap_or_default();
                     rows.push(row(
                         label,
                         Edit::Text {
-                            slot: *slot,
+                            slot,
                             was: text.clone(),
                             text,
                         },
                     ));
+                } else {
+                    rows.extend(kept);
                 }
-                _ => rows.extend(kept),
-            },
+            }
             ParamKind::Number => match p.storage.as_slice() {
                 [Location::Slot {
                     slot,
