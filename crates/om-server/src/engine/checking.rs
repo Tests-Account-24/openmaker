@@ -70,14 +70,7 @@ pub(crate) struct Settled {
     dropped: usize,
 }
 
-/// `node` as a node of the store engine's edits, without its children.
-pub(crate) fn edit_node(node: &OwnedNode) -> Node {
-    match (node.push || !node.children.is_empty(), &node.value) {
-        (false, Some(value)) => Node::Value(value.clone()),
-        (true, Some(value)) => Node::Both(value.clone()),
-        (_, None) => Node::List,
-    }
-}
+pub(crate) use super::backing::store::edit_node;
 
 /// An edit's node as a node of the file engine's tree, named `segment`.
 fn owned(segment: Vec<u8>, node: &Node) -> OwnedNode {
@@ -475,7 +468,7 @@ fn edit_path(edit: &Edit) -> &[Vec<u8>] {
 
 /// The path of the first node where `a` and `b` differ, in a walk of both,
 /// or `None` when they are equal node for node and kind for kind.
-fn first_difference(a: &OwnedNode, b: &OwnedNode) -> Option<Vec<Vec<u8>>> {
+pub(crate) fn first_difference(a: &OwnedNode, b: &OwnedNode) -> Option<Vec<Vec<u8>>> {
     let mut stack: Vec<(Vec<Vec<u8>>, &OwnedNode, &OwnedNode)> = vec![(Vec::new(), a, b)];
     while let Some((path, a, b)) = stack.pop() {
         if a.segment != b.segment
@@ -716,9 +709,9 @@ mod tests {
             let lent = tx.lend(&path(&[c]), |tx, lent| {
                 assert!(View::node(tx, &[a]).unwrap().is_some());
                 tx.put(path(&[a]), leaf(b"a3")).unwrap();
-                lent.and_then(|lent| lent.at(&[]).and_then(|node| node.value.clone()))
+                Ok(lent.and_then(|lent| lent.at(&[]).and_then(|node| node.value.clone())))
             });
-            assert_eq!(lent.as_deref(), Some(&b"c0"[..]));
+            assert_eq!(lent.unwrap().as_deref(), Some(&b"c0"[..]));
             assert_eq!(head(tx, &[c]).as_deref(), Some(&b"c0"[..]));
         });
         assert_eq!(store.tree(), &start, "taken back whole");

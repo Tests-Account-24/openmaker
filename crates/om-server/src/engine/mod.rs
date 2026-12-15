@@ -180,8 +180,15 @@
 //! storing the indexes panicked. The store engine will have to make
 //! issuing a member key and building an index operations of their own.
 
+mod backing;
 #[cfg(debug_assertions)]
 mod checking;
+#[cfg(debug_assertions)]
+mod shadow;
+#[cfg(debug_assertions)]
+pub use shadow::ShadowCounts;
+#[cfg(all(test, target_os = "linux"))]
+mod backing_timings;
 #[cfg(test)]
 mod commit_timings;
 #[cfg(debug_assertions)]

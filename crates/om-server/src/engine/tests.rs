@@ -4735,6 +4735,16 @@ fn a_read_that_fails_ends_field_work_and_changes_nothing() {
         Reply::UploadToCatalog(Ok(true))
     );
     let before = state(&file, &disk);
+    // The file as op73 finds it, for the store engine's backing below.
+    let op73_finds = {
+        let store = file.read_store();
+        (
+            store.tree().clone(),
+            store.derived().clone(),
+            store.bases().clone(),
+            store.version(),
+        )
+    };
     let mut answers = BTreeMap::new();
     for fails in 1.. {
         fail(fails);
@@ -4770,6 +4780,90 @@ fn a_read_that_fails_ends_field_work_and_changes_nothing() {
             .eq(["after a write", "before a write"].iter()),
         "{answers:?}"
     );
+
+    // The same op73 over the store engine's backing, each read of a page
+    // beneath its draft failed once in turn. There a write reads the node it
+    // replaces, and that read can fail too (the removal of the work list,
+    // just read, is one): the work ends as on any read that failed, with
+    // nothing panicking. Behind a write, the answer (which the log repeats
+    // word for word) says only that: the backing's own text for it names
+    // the path read in full and the storage's reason, and a path can hold
+    // what a record holds.
+    {
+        use super::backing::store::{put_tree, Beneath, State, StoreBacking};
+        use super::backing::Backing;
+        use super::schema::{update_table, NotDone};
+        use super::transaction::Transaction;
+        use om_store::page::{MemStore, Numbering, TreeName};
+        let (tree, derived, bases, version) = op73_finds;
+        let pages = Arc::new(MemStore::new(Numbering::Sequential));
+        let name = TreeName::new(b"t".to_vec()).unwrap();
+        // Small units, so that the tree spans many pages.
+        let (root, entry) = put_tree(&*pages, &name, &tree, 7).unwrap();
+        let environment = Seeded(AtomicU64::new(0));
+        let mut ended = [0u32; 2];
+        let mut behind_writes = std::collections::BTreeSet::new();
+        for n in 0.. {
+            pages.fail_call(None);
+            let state = State {
+                derived: derived.clone(),
+                bases: bases.clone(),
+                generation: 0,
+                accounts_at: 0,
+            };
+            let beneath = Arc::new(Beneath::new(pages.clone()));
+            let backing = StoreBacking::over(beneath, root, entry, version, state, false).unwrap();
+            let mut tx = Transaction::over(Backing::store(backing));
+            let Operation::UpdateTable(op) = update() else {
+                unreachable!()
+            };
+            let read = pages.calls();
+            pages.fail_call(Some(n));
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                update_table(op, &mut tx, &environment)
+            }));
+            let Ok(done) = done else {
+                panic!("op73 over the store backing panicked, its page read {n} failing");
+            };
+            if pages.calls() - read <= n {
+                assert_eq!(done, Ok(true));
+                assert!(n > 20, "op73 read pages beneath the draft");
+                break;
+            }
+            match done {
+                Err(NotDone::Unread(why)) => {
+                    assert!(why.contains("a read of the file failed"), "{why}");
+                    if why.contains("of the field work failed") {
+                        behind_writes.insert(why);
+                    }
+                    ended[0] += 1;
+                }
+                other => {
+                    assert!(
+                        tx.backing.is_refused(),
+                        "page read {n} failing: {other:?}, and the change not refused"
+                    );
+                    ended[1] += 1;
+                }
+            }
+        }
+        println!("op73 over the store backing: {ended:?} (ended unread, went on refused)");
+        // Every fault of this work ends it unread: a change that went on,
+        // refused, would be a failed read taken for something else.
+        assert!(ended[0] > 0 && ended[1] == 0, "{ended:?}");
+        // A removal (the work list's) and a put are among them, and their
+        // answers hold no path and nothing of the storage's text.
+        let answer = |what: &str| {
+            format!(
+                "a read of the file failed ([] could not be read: a read behind {what} of the \
+                 field work failed); nothing was changed, and the work stays pending"
+            )
+        };
+        assert_eq!(
+            behind_writes.into_iter().collect::<Vec<_>>(),
+            [answer("a put"), answer("a removal")]
+        );
+    }
 
     // The same work pending when the file is opened, but Code's deletion,
     // whose removal of values a file opened without a basis cannot do (it
@@ -6316,4 +6410,77 @@ fn an_upload_never_takes_the_key_of_a_member_the_library_holds() {
         vec![serial::encode(fixture::PHOTO_MEMBER + 1)]
     );
     assert_eq!(node_at(&file, &photo), Some(before.0));
+}
+
+/// A field catalog uploaded holding a value of 70,000 bytes, past the
+/// 65,535 a value of the store engine holds: the file engine accepts it,
+/// holds it whole and saves it in pieces of 1,000 bytes (`om_hbam::writer`).
+/// The shadow counts the upload once as a write past what the store holds,
+/// each later operation of that load as not run for the value past what the
+/// store holds, and compares the file's operations again once it is hosted
+/// again, the value then in pieces.
+#[cfg(debug_assertions)]
+#[test]
+fn a_value_past_what_the_store_holds_is_counted_until_the_file_is_hosted_again() {
+    use super::shadow::{BEYOND, PAST_BOUNDS};
+    let t = uint_segment(fixture::TABLE);
+    let tree = fixture::tree(&[], true);
+    let engine = engine();
+    engine.shadow_writes();
+    let disk = fixture::TempFile::from_tree("value-past-the-store", &tree);
+    let file = load_with(&disk, &engine);
+    let mut catalog = tree.at(&[&t, &[3]]).unwrap().clone();
+    let value: [&[u8]; 3] = [&[5], &uint_segment(fixture::CODE), &[0x40]];
+    catalog.put(&value, OwnedNode::leaf(Vec::new(), vec![b'x'; 70_000]));
+    let upload = || {
+        Operation::UploadToCatalog(UploadToCatalog {
+            path: vec![t.clone(), vec![3]],
+            node: catalog.clone(),
+        })
+    };
+    let update = || {
+        Operation::UpdateTable(UpdateTable {
+            table: t.clone(),
+            account: fixture::ACCOUNT.into(),
+        })
+    };
+    let before = engine.shadow_counts().unwrap();
+    let kind = |kind: &str, why| (kind.to_owned(), why);
+    assert_eq!(
+        engine.submit(&file, upload()).reply,
+        Reply::UploadToCatalog(Ok(true))
+    );
+    engine.submit(&file, update());
+    engine.submit(&file, upload());
+    let held = engine.shadow_counts().unwrap();
+    assert_eq!(
+        held.stated,
+        BTreeMap::from([(kind("UploadToCatalog", BEYOND), 1)])
+    );
+    assert_eq!(
+        held.skipped,
+        BTreeMap::from([
+            (kind("UpdateTable", PAST_BOUNDS), 1),
+            (kind("UploadToCatalog", PAST_BOUNDS), 1),
+        ])
+    );
+    assert_eq!(held.compared, before.compared);
+    // Saved in pieces, and hosted again.
+    let saved = om_hbam::HbamFile::open(&disk.0).unwrap();
+    let pieces = saved
+        .subtree(&[&t, &[3], value[0], value[1], value[2]])
+        .unwrap();
+    assert_eq!(pieces.map(|node| node.children.len()), Some(71));
+    drop(file);
+    let file = load_with(&disk, &engine);
+    engine.submit(&file, update());
+    let hosted_again = engine.shadow_counts().unwrap();
+    assert_eq!(
+        (hosted_again.stated, hosted_again.skipped),
+        (held.stated, held.skipped)
+    );
+    assert_eq!(
+        hosted_again.compared.get("UpdateTable"),
+        Some(&(held.compared.get("UpdateTable").unwrap_or(&0) + 1))
+    );
 }

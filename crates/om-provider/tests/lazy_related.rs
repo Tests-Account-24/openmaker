@@ -2642,3 +2642,168 @@ fn borderline_only_range_hops_defer_between_script_steps() {
     );
     assert_eq!(ids(&full, 1, MULTI_TEXT_AND_RANGE), [N_TARGET]);
 }
+
+/// Issue #1714 regressions:
+/// 1. `CalcNeed::RelatedFirst` returns the first matching record's body in the
+///    same `calc_data` call and skips upfront `op82` when the batch already
+///    contacts the connection on the wire.
+/// 2. A concurrent edit to a warm parent row is still observed through the
+///    piggybacked notification on the wire-contacted read without an upfront `op82`.
+/// 3. A deferred sorted indexed read carries its `op86` answer to the follow-up
+///    `calc_data` so only one `op86` runs across deferral and completion.
+#[test]
+fn related_first_fetches_body_skips_redundant_op82_and_reuses_deferred_op86() {
+    use fixture::COUNT;
+    use om_data::host::CalcCancel;
+    use om_data::specs::{SortEntry, SortSpec, SpecField};
+    use om_hbam::RidList;
+
+    const OCC_NUM_NE: u64 = 0xd0_0140;
+    const OCC_SORTED_LT: u64 = 0xd0_0141;
+    const NOTE_NUM: u64 = 3;
+    const N_NOTES: u64 = 20;
+
+    let mut root = fixture::tree(&[], true);
+    fixture::add_field(
+        &mut root,
+        NOTES,
+        NOTE_NUM,
+        "NoteNum",
+        1,
+        2,
+        0,
+        0x8000_0000,
+        0,
+    );
+    for id in 1..=N_NOTES {
+        put(&mut root, NOTES, id, BODY, &format!("Note {id}"));
+        put(&mut root, NOTES, id, NOTE_NUM, &id.to_string());
+    }
+    let notes_ids: RidList = (1..=N_NOTES).collect();
+    root.put(
+        &[&uint_segment(NOTES), &[0x0d]],
+        notes_ids.to_node(Vec::new()),
+    );
+    put(&mut root, TABLE, 1, COUNT, "1");
+
+    fixture::add_occurrence(&mut root, OCC_NUM_NE, "NotesNumNe", NOTES);
+    fixture::add_occurrence(&mut root, OCC_SORTED_LT, "NotesSortedLt", NOTES);
+    fixture::add_relationship(
+        &mut root,
+        10,
+        (OCCURRENCE, COUNT),
+        1,
+        (OCC_NUM_NE, NOTE_NUM),
+    );
+    let sort_desc = SortSpec {
+        keep_sorted: true,
+        blanks_last: false,
+        fields: vec![SortEntry {
+            field: SpecField {
+                occurrence: Some(OCC_SORTED_LT),
+                field: NOTE_NUM,
+                repetition: 1,
+            },
+            summary: None,
+            value_list: None,
+            descending: true,
+            locale: 0,
+        }],
+    };
+    add_rel_predicates(
+        &mut root,
+        11,
+        OCCURRENCE,
+        OCC_SORTED_LT,
+        &[(2, COUNT, NOTE_NUM)],
+        Some(sort_desc),
+    );
+
+    let host = Host::new("related-first-1714", vec![(FILE, root)]);
+    // Warm the number value index first.
+    {
+        let mut warm = host.open(FILE);
+        warm.calc_data(&[need(1, OCC_NUM_NE)]).unwrap();
+    }
+
+    let mut reader = host.open(FILE);
+    // Preload the source row so `self.calc.page` is warm.
+    reader
+        .calc_data(&[CalcNeed::Record {
+            table: TABLE,
+            record: 1,
+        }])
+        .unwrap();
+
+    // 1. RelatedFirst returns the matching target row body in the same call
+    //    with 0 op82 pings (op86 + op92 already contact the host).
+    let before = host.captures.transactions().len();
+    let first_need = CalcNeed::RelatedFirst {
+        from: OCCURRENCE,
+        record: 1,
+        to: OCC_NUM_NE,
+    };
+    let ans = reader.calc_data(std::slice::from_ref(&first_need)).unwrap();
+    let txns = host.captures.transactions();
+    let op82 = txns[before..].iter().filter(|(_, t)| t[0] == 82).count();
+    let op86 = txns[before..].iter().filter(|(_, t)| t[0] == 86).count();
+    assert_eq!(ans.related_first[&(OCCURRENCE, 1, OCC_NUM_NE)], Some(2));
+    assert!(
+        matches!(
+            ans.records.get(&(NOTES, 2)).and_then(Option::as_deref).and_then(|r| r.get(BODY, 1)),
+            Some(om_data::calc::Value::Text(t)) if t.as_str() == "Note 2"
+        ),
+        "RelatedFirst must return the first matching record body in one calc_data call"
+    );
+    assert_eq!(op82, 0, "wire-contacted RelatedFirst should send 0 op82");
+    assert_eq!(op86, 1, "RelatedFirst should send 1 op86");
+
+    // 2. Concurrent edit to the warm parent row is caught via piggybacked
+    //    notifications on the next wire-contacted read (Count 1 -> 2, so first
+    //    `Count != NoteNum` match changes from row 2 to row 1).
+    let mut writer = host.open(FILE);
+    writer.update_record(1, 1, changes("Count", "2")).unwrap();
+    let updated = reader
+        .calc_data(&[CalcNeed::RelatedFirst {
+            from: OCCURRENCE,
+            record: 1,
+            to: OCC_NUM_NE,
+        }])
+        .unwrap();
+    assert_eq!(updated.related_first[&(OCCURRENCE, 1, OCC_NUM_NE)], Some(1));
+
+    // 3. Deferred sorted indexed read carries its op86 answer to the follow-up
+    //    calc_data so only 1 op86 runs across both calls.
+    let mut reader2 = host.open(FILE);
+    reader2
+        .calc_data(&[CalcNeed::Record {
+            table: TABLE,
+            record: 1,
+        }])
+        .unwrap();
+    let sorted_need = CalcNeed::RelatedIds {
+        from: OCCURRENCE,
+        record: 1,
+        to: OCC_SORTED_LT,
+    };
+    let before = host.captures.transactions().len();
+    let step1 = reader2
+        .calc_data_without_scans(std::slice::from_ref(&sorted_need), &CalcCancel::default())
+        .unwrap();
+    assert_eq!(step1.deferred, std::slice::from_ref(&sorted_need));
+    let step2 = reader2
+        .calc_data(std::slice::from_ref(&sorted_need))
+        .unwrap();
+    let txns = host.captures.transactions();
+    let defer_op86 = txns[before..].iter().filter(|(_, t)| t[0] == 86).count();
+    let defer_op82 = txns[before..].iter().filter(|(_, t)| t[0] == 82).count();
+    assert_eq!(
+        ids(&step2, 1, OCC_SORTED_LT),
+        (3..=N_NOTES).rev().collect::<Vec<u64>>()
+    );
+    assert_eq!(
+        defer_op86, 1,
+        "deferred sorted read + follow-up calc_data should run op86 once"
+    );
+    assert_eq!(defer_op82, 0, "neither call should need an extra op82");
+}

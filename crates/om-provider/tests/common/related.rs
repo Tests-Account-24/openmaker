@@ -210,6 +210,22 @@ impl Host {
         Self::with_idle_timeout(tag, files, None)
     }
 
+    /// Close all open server connections and wait until the server's client
+    /// list is empty so a subsequent `reopen()` cannot race with the old
+    /// session releasing its record locks.
+    pub fn close_connections_and_wait(&self) {
+        self.handle.close_connections();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !self.handle.clients().is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            self.handle.clients().is_empty(),
+            "server still held {} client(s) after close_connections",
+            self.handle.clients().len()
+        );
+    }
+
     /// A directory at the synthetic file's save destination makes op70 fail
     /// with a system exception on a commit that storage refuses. Remove it
     /// to allow retry.
