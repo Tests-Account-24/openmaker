@@ -605,6 +605,29 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   formula sets or clears the flag. Editing only the value leaves it alone.
 - New Window opens an OS window with its own layout, found set, mode and
   record; Select Window and Close Window work by name.
+- If a script leaves an edit before the desktop loads the record's page,
+  Close Window, File > Close and Quit (including the root window's close
+  box) still save that window's edit by record ID. If the layout is still
+  loading, the command waits for its triggers. The same check applies to
+  a move that saves first, Commit and Revert. While a command waits,
+  OpenMaker ignores later moves, Refresh and Commit. A user close can
+  replace a waiting move or Commit. A close taken over by a trigger
+  stops instead. Repeating the same close keeps its pending commit.
+  Revert cancels a close in either order, even if Quit has started saving
+  another window. If that job prevents Revert, both commands stop and
+  the edit stays pending. The job that interrupted Revert cannot then
+  close that file with Close File or quit with Exit Application, even
+  when the trigger started in another file. It can still close an
+  unrelated file.
+  A veto or a refused save stops the close. A failed layout read, a
+  new layout request (even a reload), a different current record or
+  a script busy when the layout arrives cancels the waiting command.
+  The desktop only displays the edit on the matching record. If the page
+  loads a different record during a close trigger or before a later
+  Quit, the close can discard the original edit
+  ([#1900](https://github.com/OpenMaker-Dev/openmaker/issues/1900)).
+  The wait is an OpenMaker safeguard, unmeasured in FileMaker Pro
+  ([#207](https://github.com/OpenMaker-Dev/openmaker/issues/207)).
 - [Allow Formatting Bar](https://github.com/OpenMaker-Dev/openmaker/issues/93)
   controls whether the current window can show the bar. Off hides it
   and disables the View menu item and layout bar toggle. On restores

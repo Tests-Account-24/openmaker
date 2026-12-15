@@ -226,6 +226,9 @@ pub(super) struct ScriptUi {
     /// Exit Application asked to quit: when its script has ended, every
     /// window of the file closes as Quit closes them.
     quit: bool,
+    /// Files where this job interrupted a pending Revert. A close trigger
+    /// in another file can still ask to quit before the job ends.
+    interrupted_reverts: BTreeSet<u64>,
     /// A close trigger's Close File or Exit Application took its close over
     /// (`take_over_close`): the close goes on once the script has ended.
     taken_over: bool,
@@ -265,6 +268,13 @@ impl ScriptUi {
     /// The window takes no input from the user.
     pub fn busy(&self) -> bool {
         self.running && self.paused.is_none()
+    }
+
+    pub(super) fn discard_pending_close(&mut self) {
+        self.interrupted_reverts.clear();
+        self.taken_over = false;
+        self.quit = false;
+        self.close_file = None;
     }
 
     /// What a script shows and waits on, if anything: the prompt's kind.
@@ -390,15 +400,12 @@ impl OpenMakerApp {
             .map(|s| self.w.document.changes(s))
             .unwrap_or_default();
         let layout = session.and_then(|s| s.layout);
-        let record = session.and_then(|s| s.current_record()).map(|(_, r)| r.id);
-        // What scripts left on the record. While the record's page loads
-        // it goes with its record, which the worker checks: never another
-        // record's.
-        let (record, uncommitted) = match &self.w.uncommitted {
-            Some((l, r, open)) if Some(*l) == layout && record.is_none_or(|id| id == *r) => {
-                (Some(*r), open.clone())
-            }
-            _ => (record, Uncommitted::default()),
+        let (record, uncommitted) = match self.script_edits() {
+            Some((id, open)) => (Some(id), open.clone()),
+            None => (
+                session.and_then(|s| s.current_record()).map(|(_, r)| r.id),
+                Uncommitted::default(),
+            ),
         };
         WindowState {
             id: self.w.id,
@@ -692,7 +699,20 @@ impl OpenMakerApp {
         })
     }
 
-    /// What scripts left on the current record that no commit has kept.
+    /// A script can leave an edit before the desktop has the record's
+    /// page. A close or move must still save it. Send the worker the same
+    /// record id it checks on a read, even while the page is loading.
+    pub(super) fn script_edits(&self) -> Option<(i64, &Uncommitted)> {
+        let (layout, record, open) = self.w.uncommitted.as_ref()?;
+        let session = self.w.session.as_ref()?;
+        (session.layout == Some(*layout)
+            && session
+                .current_record()
+                .is_none_or(|(_, r)| r.id == *record))
+        .then_some((*record, open))
+    }
+
+    /// Only show edits on the record the desktop has loaded.
     pub(super) fn uncommitted(&self) -> Option<&Uncommitted> {
         let session = self.w.session.as_ref()?;
         let record = session.current_record()?.1.id;
@@ -1086,7 +1106,7 @@ impl OpenMakerApp {
             .session
             .as_ref()
             .is_some_and(|s| !self.w.document.changes(s).is_empty())
-            || self.uncommitted().is_some()
+            || self.script_edits().is_some()
     }
 
     /// The user saves (`Start::Commit`) or reverts (`Start::Revert`) a
@@ -1618,16 +1638,88 @@ impl OpenMakerApp {
     /// Before the user's `action` happens: a pre-event trigger holds it.
     /// Returns whether it is held.
     pub(super) fn hold_for_trigger(&mut self, ctx: &egui::Context, action: &Action) -> bool {
-        if std::mem::take(&mut self.script.bypass) || self.script.busy() {
+        let bypass = std::mem::take(&mut self.script.bypass);
+        let pending = self.w.after_layout.as_ref().map(|(_, _, action)| action);
+        // The same close can return while its commit waits for the layout,
+        // even when a trigger took over and bypassed the close triggers.
+        if action.is_close_window()
+            && pending
+                .and_then(Action::close_id)
+                .is_some_and(|id| self.close_is_current(id))
+        {
+            return true;
+        }
+        if bypass || self.script.busy() {
             return false;
         }
+        // The script's record id is enough to save, but only the layout
+        // can tell us whether a trigger gets to refuse the save.
+        if let Some((layout, record)) = self.edit_waiting_for_layout() {
+            if !self.stages_of(action).is_empty() {
+                // Closing saves the record. Never let it override a request
+                // to discard that edit, whichever command arrived first.
+                let held = self.scoped_close_action(action.clone());
+                if pending == Some(&held) {
+                    return true;
+                }
+                if pending == Some(&Action::RevertRecord) {
+                    self.cancel_close(held.close_id());
+                } else if pending.is_none()
+                    || action.is_close_window()
+                    || *action == Action::RevertRecord
+                {
+                    self.resume_after_layout(ctx, None);
+                    self.w.after_layout = Some((layout, record, held));
+                }
+                return true;
+            }
+        }
         self.action_stages(ctx, action, 0)
+    }
+
+    fn edit_waiting_for_layout(&self) -> Option<(u32, i64)> {
+        let session = self.w.session.as_ref()?;
+        let layout = session.layout?;
+        // No render reply comes for a hidden layout or a lost connection.
+        if self.w.connection_lost.is_some()
+            || !matches!(session.render, RenderState::Loading)
+            || !session.shows_layout(layout)
+        {
+            return None;
+        }
+        Some((layout, self.script_edits()?.0))
+    }
+
+    /// Resume at the first trigger. A different record or a failed layout
+    /// read cancels the command just as a trigger veto would.
+    pub(super) fn resume_after_layout(&mut self, ctx: &egui::Context, loaded: Option<u32>) {
+        let Some((layout, record, action)) = self.w.after_layout.take() else {
+            return;
+        };
+        // Quit or File > Close may still be saving another window. Even
+        // if that job prevents Revert, it must not go on to save this edit.
+        if action == Action::RevertRecord {
+            if self.script.busy() {
+                self.script.interrupted_reverts.insert(self.w.file_id);
+            }
+            if self
+                .closing
+                .as_ref()
+                .is_some_and(|close| close.quit || close.windows.contains(&self.w.id))
+            {
+                self.closing = None;
+            }
+        }
+        let proceed = loaded == Some(layout)
+            && !self.script.busy()
+            && self.script_edits().is_some_and(|(id, _)| id == record);
+        self.resume_held(ctx, self.w.id, Held::Action(action, 0), proceed, None);
     }
 
     /// The pre-event triggers of the user's `action`, in FileMaker's order:
     /// OnRecordCommit (or OnRecordRevert) when the record has unsaved
     /// changes, then OnLayoutExit; OnModeExit.
-    fn stages_of(&mut self, action: &Action) -> Vec<TriggerEvent> {
+    fn stages_of(&self, action: &Action) -> Vec<TriggerEvent> {
         let modified = self.record_modified();
         let layout = self.w.session.as_ref().and_then(|s| s.layout);
         let commit = modified;
@@ -2520,7 +2612,12 @@ impl OpenMakerApp {
             || self.script.saving.is_some()
             || !self.script.held.is_empty()
             || !self.script.resumes.is_empty()
-            || self.docs().any(|doc| doc.document.pending)
+            || self.docs().any(|doc| {
+                doc.document.pending
+                    || doc.after_layout.as_ref().is_some_and(|(_, _, action)| {
+                        action.is_close_window() || action.close_id().is_some()
+                    })
+            })
     }
 
     /// A close a script's Close File asked for, or a close its trigger
@@ -2563,6 +2660,20 @@ impl OpenMakerApp {
     /// took over, goes on, and Exit Application (or Quit chosen while the
     /// close waited) quits after it, or at once with none.
     pub(super) fn close_or_quit_after_script(&mut self, ctx: &egui::Context) {
+        // Check the final scope: Exit Application can turn a close of
+        // another file into a Quit after the layout reply.
+        let interrupted = std::mem::take(&mut self.script.interrupted_reverts);
+        if !interrupted.is_empty() {
+            self.script.quit = false;
+            self.script.close_file = self
+                .script
+                .close_file
+                .filter(|id| !interrupted.contains(id));
+            self.closing = self
+                .closing
+                .take()
+                .filter(|close| !close.quit && !interrupted.contains(&close.file));
+        }
         let quit = std::mem::take(&mut self.script.quit);
         if !self.close_after_script(ctx, quit) && quit {
             self.apply(ctx, Action::Quit);
@@ -2720,8 +2831,7 @@ impl OpenMakerApp {
         self.script.entered_during_exit = None;
         self.script.held.clear();
         self.script.resumes.clear();
-        self.script.taken_over = false;
-        self.script.close_file = None;
+        self.script.discard_pending_close();
         for id in self.window_ids() {
             self.with_window(id, |app| {
                 app.w.pending_enter = None;
@@ -4510,6 +4620,117 @@ mod queued_window_tests {
             !after.is_current(&app),
             "the target row changed while the current record did not"
         );
+    }
+
+    /// A script can finish after changing layouts but before the desktop
+    /// has the new page. Quit must save the script's record unless the user
+    /// has requested Revert while the layout is loading.
+    #[test]
+    fn quit_saves_the_script_edit_while_its_page_is_loading() {
+        use Action::{CloseWindow, Quit, RevertRecord};
+        let ctx = egui::Context::default();
+        let loading = || {
+            let mut app = crate::app::tests::two_record_windows();
+            app.w.session.as_mut().unwrap().select_layout(3);
+            let mut open = Uncommitted::default();
+            open.cells.insert(1, Some("edited".into()));
+            app.w.uncommitted = Some((3, 17, open));
+            app
+        };
+        let loaded = |app: &mut OpenMakerApp| {
+            app.on_reply(
+                &ctx,
+                crate::worker::Reply::RenderLayout {
+                    layout_id: app.w.session.as_ref().unwrap().layout.unwrap(),
+                    result: Box::new(Ok(None)),
+                },
+            );
+        };
+        for (actions, expected) in [
+            (vec![Quit], "Commit"),
+            (vec![RevertRecord, Quit], "Revert"),
+            (vec![Quit, RevertRecord], "Revert"),
+            (vec![Quit, CloseWindow], "Commit"),
+        ] {
+            let mut app = loading();
+            for action in actions {
+                app.apply(&ctx, action);
+            }
+            assert_eq!(app.close_waits(), expected == "Commit");
+            assert!(app.script.saving_record.is_none());
+            loaded(&mut app);
+            assert_eq!(app.script.started, [expected]);
+            assert_eq!(app.script.saving_record, Some((3, 17)));
+            assert_eq!(app.window_ids(), [FIRST, 2]);
+            if expected == "Revert" {
+                assert!(app.closing.is_none());
+                assert!(app.w.deferred_action.is_none());
+            }
+        }
+
+        // Quit starts saving the other window before this layout arrives.
+        // If that save prevents Revert, Quit must stop too.
+        let mut app = loading();
+        app.apply(&ctx, RevertRecord);
+        assert!(app.bring_to_front(2));
+        loaded(&mut app);
+        let mut open = Uncommitted::default();
+        open.cells.insert(1, Some("other".into()));
+        app.w.uncommitted = Some((1, 1, open));
+        app.apply(&ctx, Quit);
+        assert_eq!(app.script.saving_record, Some((1, 1)));
+        assert!(app.closing.is_some());
+        app.with_window(FIRST, loaded).unwrap();
+        assert!(app.closing.is_none());
+        assert_eq!(app.script.started, ["Commit"]);
+
+        // A close trigger may ask to quit before or after this reply,
+        // including when only the other file was closing at first.
+        for (quit, exit_first) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut app = loading();
+            app.apply(&ctx, RevertRecord);
+            assert!(app.bring_to_front(2));
+            loaded(&mut app);
+            if !quit {
+                app.w.file_id = 2;
+            }
+            app.closing = Some(app.closing_front(quit));
+            let close = app.scoped_close_action(CloseWindow);
+            app.script.held.insert(7, (2, Held::Action(close, 1)));
+            app.script.running = true;
+            if exit_first {
+                app.on_script_event(&ctx, ScriptEvent::Quit);
+            }
+            app.with_window(FIRST, loaded).unwrap();
+            if !exit_first {
+                app.on_script_event(&ctx, ScriptEvent::Quit);
+            }
+            app.script.running = false;
+            app.close_or_quit_after_script(&ctx);
+            assert!(
+                app.script.started.is_empty(),
+                "Quit: {quit}, Exit first: {exit_first}"
+            );
+            assert_eq!(app.window_ids(), [2, FIRST]);
+            assert!(app.windows[0].uncommitted.is_some());
+            assert!(app.closing.is_none());
+        }
+
+        // A quiet close can already be waiting for OnRecordCommit.
+        for quiet in [true, false] {
+            let mut app = loading();
+            let mut close = app.closing_front(true);
+            close.quiet = true;
+            app.closing = Some(close);
+            app.close_window(&ctx);
+            if quiet {
+                app.close_window(&ctx);
+            } else {
+                app.apply(&ctx, CloseWindow);
+            }
+            loaded(&mut app);
+            assert_eq!(app.script.started, ["Commit"], "quiet: {quiet}");
+        }
     }
 
     /// A script's Close File closes the file once the script has ended,
