@@ -610,9 +610,13 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   box) still save that window's edit by record ID. If the layout is still
   loading, the command waits for its triggers. The same check applies to
   a move that saves first, Commit and Revert. While a command waits,
-  OpenMaker ignores later moves, Refresh and Commit. A close can replace
-  a waiting move or Commit. Revert takes priority over a close in either
-  order, even if Quit has started saving another window.
+  OpenMaker ignores later moves, Refresh and Commit. A user close can
+  replace a waiting move or Commit. A close taken over by a trigger
+  stops instead. Repeating the same close keeps its pending commit.
+  Revert cancels a close in either order, even if Quit has started saving
+  another window. If that job prevents Revert, both commands stop and
+  the edit stays pending. Exit Application in the same close trigger
+  cannot restart the cancelled Quit.
   A veto or a refused save stops the close. A failed layout read, a
   new layout request (even a reload), a different current record or
   a script busy when the layout arrives cancels the waiting command.
