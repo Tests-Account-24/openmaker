@@ -1105,7 +1105,7 @@ pub trait Fields {
     fn knows_field_repetitions(&self) -> bool {
         true
     }
-    /// Read from Data File replaces the entire target repetition.
+    /// A data file result replaces the entire target repetition.
     fn set_data_file_field(&mut self, field: FieldRef, value: Value) -> HostResult {
         self.insert(
             InsertTarget {

@@ -1141,9 +1141,10 @@ impl Runtime {
         let dialog = !step.has_flag(flag::NO_INTERACT);
         let select_all = step.has_flag(flag::SELECT_ALL);
         let field = match step.field_spec().filter(|s| !s.is_variable()) {
-            // The file ID can change the source index. A successful read
-            // advances the file even when the destination index fails.
-            Some(_) if matches!(id, 192 | 193) => None,
+            // Write resolves its source after the file ID. The other data
+            // file steps resolve the destination after the operation, so
+            // an index error can leave a file open or a read advanced.
+            Some(_) if matches!(id, 188 | 189 | 191..=194) => None,
             Some(spec) => match self.field_target(host, step, &spec) {
                 Some(field) => Some(field),
                 None => return Exec::error(ErrorCode::FIELD_MISSING),
@@ -1611,7 +1612,7 @@ impl Runtime {
                     189 => host.file_size(&paths).map(Value::number),
                     _ => host.open_data_file(&paths).map(Value::number),
                 };
-                return self.data_file_result(host, step, field, value);
+                return self.data_file_result(host, step, value);
             }
             190 => {
                 let paths = self.paths(host, step);
@@ -1633,12 +1634,12 @@ impl Runtime {
                 let file = self.slot_integer(host, step, 0).unwrap_or(0);
                 let amount = self.slot_integer(host, step, 1);
                 let value = host.read_data_file(file, amount, encoding(step.value));
-                return self.data_file_result(host, step, field, value);
+                return self.data_file_result(host, step, value);
             }
             194 => {
                 let file = self.slot_integer(host, step, 0).unwrap_or(0);
                 let value = host.data_file_position(file).map(Value::number);
-                return self.data_file_result(host, step, field, value);
+                return self.data_file_result(host, step, value);
             }
             195 => {
                 let file = self.slot_integer(host, step, 0).unwrap_or(0);
@@ -2027,21 +2028,18 @@ impl Runtime {
         &mut self,
         host: &mut dyn ScriptHost,
         step: &ScriptStep,
-        field: Option<FieldRef>,
         value: HostResult<Value>,
     ) -> Exec {
         let value = match value {
             Ok(value) => value,
             Err(e) => return Exec::from_host(Err(e)),
         };
-        if step.id() == 193 {
-            if let Some(spec) = step.field_spec().filter(|s| !s.is_variable()) {
-                return match self.data_file_field(host, step, &spec) {
-                    Ok(Some(target)) => Exec::from_host(host.set_data_file_field(target, value)),
-                    Ok(None) => Exec::error(ErrorCode(111)),
-                    Err(code) => Exec::error(code),
-                };
-            }
+        if let Some(spec) = step.field_spec().filter(|s| !s.is_variable()) {
+            return match self.data_file_field(host, step, &spec) {
+                Ok(Some(target)) => Exec::from_host(host.set_data_file_field(target, value)),
+                Ok(None) => Exec::error(ErrorCode(111)),
+                Err(code) => Exec::error(code),
+            };
         }
         match self.result_variable(host, step) {
             Ok(variable) => self.write_target(
@@ -2049,7 +2047,7 @@ impl Runtime {
                 step,
                 value,
                 InsertTarget {
-                    field,
+                    field: None,
                     select_all: false,
                 },
                 variable,

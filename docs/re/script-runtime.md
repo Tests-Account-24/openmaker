@@ -1741,6 +1741,20 @@ calculated 2 and calculated 2.7 replaced only repetition 2 with 88.
 A missing index calculation, one only in slot 32, `1 / 0` or an empty
 string gave 111. Zero and -1 gave 102. Both values survived each error.
 
+[O] Four more local copies on FileMaker Pro 26.1.1 for macOS used the
+same three-repetition global Text field. Each trial began with 11 and
+22 in the first two repetitions. Get File Exists (188), Get File Size
+(189), Open Data File (191) and Get Data File Position (194) replaced
+just the chosen value. The results were 1, 12, the file ID and 5
+respectively. Fixed 1 and 2 selected those repetitions. A stored 0
+with `$i` in calculation slot 10 selected the second when `$i` was 2.
+
+[O] On all four steps a missing index calculation or a calculated 4
+gave 111. A calculated zero gave 102. Both values stayed unchanged
+on each error. Open Data File still listed the file in
+`Get ( OpenDataFileInfo )` in all six trials. The script used the
+listed ID to close the file each time.
+
 **Other result steps.** [O] In FileMaker Pro 26.1.1 on macOS, Insert
 File (131), Insert from URL (160, a local file URL) and Execute FileMaker
 Data API (203, a local read) gave the same results with Select. Each
@@ -3895,9 +3909,11 @@ returned the four. It ran in FileMaker Pro and by Perform Script on Server
   competing file and index errors and side effects in the index
   expression are unmeasured. For field sources and targets, non-global
   fields, competing errors, other encodings and hosted execution remain
-  unmeasured. The order of result assignment and host
-  operations for steps 131, 160 and 203, other variable targets and the
-  editor's treatment of an old slot 32 calculation remain open.
+  unmeasured. The field trials establish which effects survive a bad
+  index. The evaluation order of the argument and index expressions is
+  unmeasured for the four file results. The order of result assignment
+  and host operations for steps 131, 160 and 203, other variable targets
+  and the editor's treatment of an old slot 32 calculation remain open.
 - U12. WebDirect and Data API runtimes were only scanned for their dispatch
   tables; their pause, error and abort overrides were not analyzed.
 - U13. Not reachable with the script oracle: fmsased's own step handlers
