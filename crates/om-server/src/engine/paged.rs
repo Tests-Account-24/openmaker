@@ -132,7 +132,9 @@ use om_hbam::writer::{index_entry_cost, MAX_INDEX_ENTRY, MAX_INLINE_VALUE};
 use om_hbam::OwnedNode;
 #[cfg(test)]
 use om_store::page::MemStore;
-use om_store::page::{EntryPages, Fault, PageFault, PageStore, Root, TreeName};
+#[cfg(any(test, debug_assertions))]
+use om_store::page::{EntryPages, Root, TreeName};
+use om_store::page::{Fault, PageFault, PageStore};
 use om_store::tree::{self, key, Cursor, Edit, Node, Place, Tree};
 
 use super::backing::shown_path;
@@ -161,6 +163,7 @@ pub struct PagedView<'s, S: ?Sized> {
 impl<'s, S: PageStore + ?Sized> PagedView<'s, S> {
     /// The version of a tree whose root is `root` in `store`: its root page
     /// is read and checked here, for its stamp, the view's version.
+    #[cfg(any(test, debug_assertions))]
     pub fn open(store: &'s S, root: Root) -> Result<Self, ReadError> {
         let tree = Tree::open(store, root).map_err(|e| unreadable(&[], &e))?;
         Ok(Self::over(tree))
@@ -722,6 +725,7 @@ pub trait Units {
 /// [`Units::apply`] on a page store that opens units itself
 /// ([`PageStore::begin`]): the unit is opened, the edits applied, the tree
 /// named with its root, and the unit committed, or dropped on an error.
+#[cfg(any(test, debug_assertions))]
 pub fn apply_unit<S: PageStore + ?Sized>(
     store: &S,
     tree: &TreeName,
