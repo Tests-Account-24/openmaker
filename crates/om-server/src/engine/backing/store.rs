@@ -331,8 +331,12 @@ struct Held {
     /// `None` where the writer would write it.
     /// Keyed by where the file engine's change begins, with the path where
     /// its writer meets the refusal, for the order of the walk.
-    unheld: BTreeMap<Vec<Vec<u8>>, (Vec<Vec<u8>>, Option<String>)>,
+    unheld: BTreeMap<Vec<Vec<u8>>, Verdict>,
 }
+
+/// The file writer's verdict on what the store does not hold, and the path
+/// where its walk meets it: `None` where it would write it.
+type Verdict = (Vec<Vec<u8>>, Option<String>);
 
 impl Held {
     /// Forget what is held at or beneath `path`, which a write replaces.
