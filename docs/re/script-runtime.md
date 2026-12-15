@@ -1816,10 +1816,26 @@ before and after each step and reverted after each trial.
 | Set Field on either stored field | 2 | 408 |
 | Set Field on the global only, or no edit | 0 | 102 |
 
-[I] A pending edit to the record appears to determine the error, even
-when the result goes to a different field or a global. The results
-fit testing the integer part of the calculated repetition for zero
-or less before assignment.
+[O] In two local Browse copies on FileMaker Pro 26.1.1 for macOS,
+AppleScript started each of two scripts with `do script`. In the
+first, Go to Field entered repetition 1 or 2 of the stored Text field
+and Insert Text put 7 there. The second script started with that
+editor still active and record state 2. Get File Exists for an existing
+file targeted the stored Number field at -1 and returned 0. After
+Revert the same step gave 102 in state 0. Set Field put 7 in Text
+repetition 2 without entering it. The state was then 2 and the same
+step gave 408.
+
+[O] Repeating the active editor trial and reading all three values
+of both fields showed where the result went. At -1 and 0 the active
+Text value became 71 and the Number field stayed empty. At 2 the
+Text value stayed 7 and the second Number value became 1. All three
+steps returned 0.
+
+[I] With no active editor, a pending edit to the record appears to
+determine the error, even when the result goes to a different field
+or a global. For Get File Exists a nonpositive index appears to
+redirect the result to the active editor when there is one.
 
 [I] The six steps appear to truncate positive indices toward zero
 and use the low 16 bits as the field repetition. A zero remainder
@@ -3985,8 +4001,12 @@ returned the four. It ran in FileMaker Pro and by Perform Script on Server
   index expressions on Read and the four file information steps remains
   open. Large indices were tested only on Text and Number data fields.
   The error for a nonpositive index on a new record, after a portal
-  edit or after typing is unknown. Only Read and Get File Exists
-  were tested with an edit to a different field.
+  edit or after keyboard entry is unknown. Only Read and Get File
+  Exists were tested with an edit to a different field. Only Get File
+  Exists was tested with the editor still active after Insert Text.
+  Whether starting the script from Pro's Scripts menu keeps the
+  editor active is unknown. Other selections and cursor positions
+  remain untested.
   The order of result assignment and host operations for steps 131,
   160 and 203, other variable targets and the editor's treatment of
   an old slot 32 calculation remain open.
