@@ -1184,14 +1184,69 @@ fn a_related_file_whose_host_was_down_opens_when_next_read() {
         "no account asked for"
     );
 
-    drop(hold);
+    // Start the second host on its own ephemeral port, then transition the
+    // already-bound socket straight into listening and relay to it, so the
+    // reserved port is never released to a concurrent test (#291).
     let other = Host::serving_at(
         "retry-other",
         vec![("Related.fmp12", fixture::tree(&[], true))],
-        port,
+        0,
         &ca,
     )
-    .expect("the port is free again");
+    .expect("ephemeral port");
+    hold.listen(16).unwrap();
+    let listener: std::net::TcpListener = hold.into();
+    listener.set_nonblocking(true).unwrap();
+    struct StopRelay {
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+    impl Drop for StopRelay {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Release);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+    let stop_relay = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_flag = std::sync::Arc::clone(&stop_relay);
+    let target_port = other.port;
+    let _relay = StopRelay {
+        stop: stop_relay,
+        thread: Some(std::thread::spawn(move || {
+            while !stop_flag.load(std::sync::atomic::Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut client, _)) => {
+                        let Ok(mut upstream) =
+                            std::net::TcpStream::connect(("127.0.0.1", target_port))
+                        else {
+                            break;
+                        };
+                        let _ = client.set_nonblocking(false);
+                        let Ok(mut client_w) = client.try_clone() else {
+                            break;
+                        };
+                        let Ok(mut upstream_r) = upstream.try_clone() else {
+                            break;
+                        };
+                        std::thread::spawn(move || {
+                            let _ = std::io::copy(&mut client, &mut upstream);
+                            let _ = upstream.shutdown(std::net::Shutdown::Write);
+                        });
+                        std::thread::spawn(move || {
+                            let _ = std::io::copy(&mut upstream_r, &mut client_w);
+                            let _ = client_w.shutdown(std::net::Shutdown::Write);
+                        });
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        })),
+    };
     let _ = provider.calc_data(&wanted);
     assert_eq!(
         other.captures.connections(),

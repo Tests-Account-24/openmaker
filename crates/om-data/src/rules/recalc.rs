@@ -1055,6 +1055,18 @@ mod tests {
             "expected text limit to stop before 100 checks, got {}",
             ticks.load(std::sync::atomic::Ordering::Relaxed)
         );
+
+        // Counterpart below the text limit: the same formula succeeds when it
+        // stays within the text size budget, proving the refusal above came
+        // from the size limit rather than an unrelated evaluation error.
+        let small = "Let ( t = While ( [ t = \"a\" ; i = 0 ] ; i < 10 ; \
+                     [ t = t & t ; i = i + 1 ] ; t ) ; PatternCount ( t ; \"\" ) = 0 )";
+        let small_compiled =
+            crate::formula::compile(small, &crate::formula::Context::new(&names)).unwrap();
+        let small_code = crate::formula::polish::encode(&small_compiled.expr);
+        let small_probe =
+            RecordLimit::new(&table, &tree, &file, &small_code, Some(CONTEXT)).unwrap();
+        assert!(small_probe.allows(&row("Allowed"), &probe_env));
     }
 
     #[test]

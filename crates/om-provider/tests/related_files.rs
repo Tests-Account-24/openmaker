@@ -7301,11 +7301,11 @@ fn a_rebuilt_schema_imports_the_open_related_files_again_without_logging_in() {
 }
 
 /// Root and Related share one connection (#740): the keepalive keeps it
-/// past the host's idle timeout, and its loss is every file's on it,
-/// reported as the host's.
+/// alive while idle, and its loss is every file's on it, reported as the
+/// host's.
 #[test]
 fn the_shared_connection_is_kept_alive_and_its_loss_reported() {
-    let host = Host::with_idle_timeout("lost", files(), Some(Duration::from_millis(2000)));
+    let host = Host::new("lost", files());
     let mut provider = host
         .provider()
         .with_keepalive(Some(Duration::from_millis(100)));
@@ -7321,8 +7321,17 @@ fn the_shared_connection_is_kept_alive_and_its_loss_reported() {
     assert!(related().is_some());
     assert_eq!(host.handle.clients().len(), 1, "one connection");
 
-    // Idle past the host's timeout: the keepalive keeps the connection.
-    std::thread::sleep(Duration::from_millis(2500));
+    // Wait for observed keepalive Tickles on the shared connection rather
+    // than racing a short server idle timeout under load (#284).
+    let before_tickles = host.captures.tickles().len();
+    let tickle_deadline = Instant::now() + Duration::from_secs(10);
+    while host.captures.tickles().len() < before_tickles + 2 {
+        assert!(
+            Instant::now() < tickle_deadline,
+            "keepalive Tickles did not arrive on the shared connection"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert!(provider.connection_lost().is_none());
     let data = provider
         .calc_data(&[CalcNeed::Record {

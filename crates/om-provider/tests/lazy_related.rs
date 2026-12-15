@@ -1475,28 +1475,35 @@ fn a_cancelled_read_stops_between_requests_and_fails_nothing() {
     assert!(data.superseded);
     assert_eq!(sent(), before);
 
-    // Cancelled once the host has seen 200 of its requests: it stops at
-    // the next request boundary, long before its 6,000.
+    // Pause the hosted file before starting so the first request blocks at
+    // the server before its reply; record the count while blocked, cancel,
+    // resume, and assert no further requests are sent (#558).
     let cancel = CalcCancel::default();
     let stop = cancel.clone();
     let before = sent();
+    let file_id = host.handle.files()[0].id;
+    host.handle.pause_file(file_id).unwrap();
+    let handle = host.handle.clone();
     // Captures removes its folder when dropped: the host's must stay.
     let watched = std::mem::ManuallyDrop::new(related::Captures(host.captures.0.clone()));
-    let stopper = std::thread::spawn(move || loop {
-        // A connection's recording may not exist yet while it is read.
-        let Ok(seen) = std::panic::catch_unwind(|| watched.transactions().len()) else {
-            continue;
+    let stopper = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let at_cancel = loop {
+            // A connection's recording may not exist yet while it is read.
+            if let Ok(seen) = std::panic::catch_unwind(|| watched.transactions().len()) {
+                if seen > before {
+                    break seen;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "first request did not reach the paused file"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
         };
-        if seen >= before + 200 {
-            stop.cancel();
-            // Read the transaction count after `stop.cancel()` becomes visible
-            // so watcher scheduling delay on a loaded machine does not inflate
-            // the post-cancel count.
-            let after_flag =
-                std::panic::catch_unwind(|| watched.transactions().len()).unwrap_or(seen);
-            return after_flag;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(2));
+        stop.cancel();
+        handle.resume_file(file_id).unwrap();
+        at_cancel
     });
     let data = provider.calc_data_for(&needs, &cancel).unwrap();
     let at_cancel = stopper.join().unwrap();
@@ -1504,14 +1511,9 @@ fn a_cancelled_read_stops_between_requests_and_fails_nothing() {
     assert!(data.superseded);
     assert!(data.related_ids.is_empty() && data.failures.is_empty());
     let stopped_after = sent() - before;
-    assert!(
-        stopped_after < RECORDS as usize / 2,
-        "read did not cancel early: {stopped_after} requests"
-    );
-    // Only the request already in flight when `cancel()` became visible.
-    assert!(
-        after_cancel <= 8,
-        "{after_cancel} requests after the cancel"
+    assert_eq!(
+        after_cancel, 0,
+        "{after_cancel} requests sent after the held request was cancelled"
     );
 
     // Nothing was marked missing or failed: the full read answers all.
