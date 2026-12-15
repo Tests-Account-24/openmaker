@@ -2320,8 +2320,8 @@ fn delete_portal_row_deletes_the_active_rows_record() {
     assert_eq!(ids, [1, 3]);
 }
 
-/// The target of Go to Portal Row can disappear while the field's
-/// exit runs. A second step must not edit the first note by default.
+/// Repeating the row number keeps the field. Selecting the whole row
+/// leaves it, and the exit can remove the destination (13.24).
 #[test]
 fn a_failed_portal_move_keeps_a_missing_target_after_an_exit() {
     for (tag, row, discard) in [
@@ -2349,6 +2349,11 @@ fn a_failed_portal_move_keeps_a_missing_target_after_an_exit() {
             let mut enter = go_to_portal_row_number(row);
             enter.set_flag(flag::SELECT_ALL, true);
             steps.extend([
+                go_to_portal_row_number(row),
+                note(
+                    "$stay",
+                    r#"Get ( LastError ) & "/" & Get ( ActiveFieldName ) & "/" & Notes::Body"#,
+                ),
                 enter,
                 note(
                     "$move",
@@ -2357,7 +2362,9 @@ fn a_failed_portal_move_keeps_a_missing_target_after_an_exit() {
                 set_field(NOTES_OCCURRENCE, BODY, 0, r#""wrong""#),
                 note("$write", "Get ( LastError )"),
                 without_dialog(75),
-                show(r#""discard " & $move & "/" & $write & "/" & Get ( LastError )"#),
+                show(
+                    r#""discard " & $stay & " " & $move & "/" & $write & "/" & Get ( LastError )"#,
+                ),
             ]);
             add_script(root, &fixture::script(91, "Revisit note", steps));
         });
@@ -2367,10 +2374,11 @@ fn a_failed_portal_move_keeps_a_missing_target_after_an_exit() {
         if discard == 104 {
             expected.retain(|(id, _)| *id != 3);
         }
+        let body = if row == "3" { "draft" } else { "second" };
         expect(
             &mut app,
             "Revisit note",
-            &format!("discard 101/{row}/101/0"),
+            &format!("discard 0/Body/{body} 101/{row}/101/0"),
         );
         assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), expected, "{tag}");
     }
