@@ -29,8 +29,10 @@ cluster member's store for a fixed set of members (7.1, "As built"),
 and the simulators (12); `om-server` reads a file's tree in it as a
 view, imports an `.fmp12` into one and exports it again (section 5,
 "The store engine's file"), and the server hosts its files from it
-read-only when started with `--engine store` (section 11): each imported
-at start, every change refused. The store's write side behind the engine
+read-only when started with `--engine store` (section 11): a store of
+`om-store`'s whose open replays its log, each file imported into it at
+start by a group of the log's entries and read through its views, every
+change refused. The store's write side behind the engine
 interface, clones, repair and the rest of replication (7.2 to 7.6), and
 everything else in sections 6 to 12 not named here are specified here
 and not built.
@@ -992,8 +994,10 @@ after it returns. The hosting's functions take the engine by reference
 (`AsEngine`: the server's `Engine`, or a `FileEngine` alone, which the
 engine's own tests host files with). Import is no call of the surface:
 the file engine loads a file when it hosts it, and the store engine
-imports one it does not hold as it is on disk (`StoreFolder::hold`, at
-start and when the Admin Console opens the file again, section 11).
+holds one by its name (`StoreFolder::hold`, at start and when the Admin
+Console opens the file again): it imports one its store does not hold,
+or holds as imported from other bytes with no change since, and serves
+its own copy otherwise (section 11, "Moving to the store engine").
 Clones, history, replication and point-in-time restore are no capability
 yet. What an engine lacks answers a typed "unavailable": on the store
 engine every operation that would change a file (section 11, "What the
@@ -1210,13 +1214,15 @@ Nothing of its write side is built.
   empty lists included, into a new tree, in batches of at most 4,096
   nodes and 4 MiB (checked before a node joins a batch; a node larger
   than the byte limit alone is a batch of its own), each one unit of work
-  of the page store committed on its own (`paged::Units`), so that what
-  it holds does not grow with the file. It goes through no log and no
-  entry: its caller gives the entry indexes its batches take, and before
-  it writes anything it works out from the file's length that they all
-  fit below the last index an entry can have. When the store's write
-  path takes it, its batches become the parts of a group whose last entry
-  adds the file (sections 6.9, 6.10). What it accepts, an export gives
+  handed to its caller on its own, so that what it holds does not grow
+  with the file. The store engine hands each batch to its store's log as
+  a part of the group that makes the file (`paged::import_parts`;
+  sections 6.9, 6.10 and 11, "The import"). Copies in memory, the test
+  view's and the shadow's, take the batches as units of work of a page
+  store outside any log (`paged::import`, `paged::Units`): their caller
+  gives the entry indexes the batches take, and before anything is
+  written the walk works out from the file's length that they all fit
+  below the last index an entry can have. What it accepts, an export gives
   back: an export can be written, for a file whose export numbers fewer
   than 2^32 pages (the writer's page numbers are 32 bits, and an export
   can number more pages than its source, which matters only near the
@@ -1266,12 +1272,10 @@ Nothing of its write side is built.
   - an item past the bounds of section 6.11, which no file the reader
     reads holds.
 - **Page 0** comes back with the import (`Imported::page_zero`), as read.
-  The file engine keeps it in its derived state; the store engine
-  records it in its folder's own tree, in the file's row, in the unit of
-  work that names the imported tree (section 11), and the file's derived
-  state carries it. Once imports are entries it goes in the file's row
-  of the store's tree (server-storage-format.md 5.3), which the entry
-  that adds the file writes.
+  The file engine keeps it in its derived state; the store engine gives
+  it to the group's publication, which writes it in the file's row of the
+  store's tree (server-storage-format.md 5.3), and the file's derived
+  state carries it, read from that row when the file is held.
 - **Export** (`paged::export`) is the file engine's written export
   (`export::write_checked`, which `write_walked` calls with a reading's
   view and page 0): a walk into the streaming writer with the imported
@@ -1507,10 +1511,14 @@ stops between op13 and op73: deferred work names a formula change, which
 recovery at load still recomputes, but a new stored calculation is then
 never computed
 ([#707](https://github.com/OpenMaker-Dev/openmaker/issues/707)). The store
-engine keeps them in its replicated state: a write of a basis is part of
-the entry that makes it, applied by every server of a cluster, and a
-checkpoint holds them, so a server that restarts from a checkpoint and the
-log has the bases the last change left, and #707 does not arise there.
+engine is to keep them the same way, by version in memory, computed when
+it hosts a file as the file engine's load computes them, so that #707
+arises alike on both engines (decided 2026-12-15,
+[#1600](https://github.com/OpenMaker-Dev/openmaker/issues/1600)). Bases
+kept across a restart would need a field the entry's payload does not
+have (server-storage-format.md 5.2) and a row of the store's tree for
+them: a payload of a second version, after the store engine's first
+writes.
 
 **The engine's state of a file.** Some of what the server asks of a
 hosted file is not a version's: whether it takes changes from its
@@ -4023,8 +4031,14 @@ entries that name the group as its parts, and a last entry that closes it.
 Nothing observed of FileMaker works this way (it commits such work in
 pieces, below): groups, their entries, their rules and their bounds are
 OpenMaker's own design. The entries and what they do to the state are
-built (format sections 5.2 to 5.8, and 4.8 for space); which operations
-use a group, and what is marked *not built* below, are not.
+built (format sections 5.2 to 5.8, and 4.8 for space). The store engine's
+import is built on a new file group (section 6.10, and section 11, "The
+import"); no operation uses a staged group yet, and what is marked *not
+built* below is not. A staged group, as built, stages no more than one
+entry of the largest payload carries (below), so it holds nothing one
+such entry could not: work larger than that, op73's on a large table
+among it, needs the staged copy of a file's tree described below, which
+needs one tree to share pages with another.
 
 - **Two kinds.** A group either changes existing files, a **staged**
   group, or makes a new file, a **new file** group. Changes inside an
@@ -4212,14 +4226,14 @@ that makes a new file (6.9, the second kind), whose publication makes the
 file visible: the parts write the file's tree in key order, on the append
 path, and nothing is staged or written twice. It refuses what the server
 refuses to host today (encrypted files, `crates/om-hbam/src/container.rs`)
-and a file with an item beyond the store's bounds (section 6.11). Built
-so far: the walk into a tree in batches, each a unit of work of the page
-store outside the log (`engine::paged::import`, section 5), and the store
-engine's import of each file it hosts when the server starts, into a tree
-of its own that one unit then names as the file's (section 11), still
-outside the log: no group makes it visible
-([#778](https://github.com/OpenMaker-Dev/openmaker/issues/778)), and the
-store folder that holds it is no format promise.
+and a file with an item beyond the store's bounds (section 6.11). Built:
+the store engine's import of each file it hosts, at a start or when the
+Admin Console opens a file again, as such a group in its store's log:
+the walk's batches (`engine::paged::import_parts`, section 5) as its
+parts, a publication with the name clients open the file by, flushed
+before the file is served, and a stop part way discarded by the next
+open, so a file is imported whole or not at all (section 11, "The
+import"). The store folder that holds it is no format promise.
 
 A file holding content the writer cannot write (section 4) is hosted
 read-only, as today. The store keeps such a file's original image whole,
@@ -4317,6 +4331,27 @@ store take unbounded memory or disk:
 | A flush fails | the system's error | stop the server at once and recover on restart. Never retry the flush: the system may already have dropped the data (PostgreSQL's 2018 finding). An entry the failed flush covered may be found whole on restart; its outcome was unknown to its client (section 2) |
 | The disk is full | a segment, page or reservation that cannot be allocated | refuse writes before appending anything, keep serving reads. A start whose own entry finds no room after a checkpoint does not open, and says to free space |
 | Slow damage | a background job that reads every page and entry and recomputes its hash | as for the fault found |
+
+**At the server's start** (OpenMaker's decisions,
+[#1600](https://github.com/OpenMaker-Dev/openmaker/issues/1600); section
+11, "What a start does"): an open that fails, for any of the faults
+above, stops the start, the error and what the administrator can do in
+the server's log; an open that succeeds reporting incidents not
+acknowledged, or that the last batch it confirmed may be lost, is an
+error line and an alert for the store at every start. What is printed
+names the store folder's files, log segments, page numbers and kinds,
+never a key of a file's tree. FileMaker Server keeps each file in an
+`.fmp12` of its own: it checks one that was not closed cleanly as it
+opens it (events 194 and 633, measured on the lab server), a file that
+fails that check is damaged, error 805 (measured with FileMaker's
+checker, `FMDeveloperTool --checkConsistency`; the server's own refusal
+to open it is inferred), and its other files are opened
+([hbam-writer.md](re/hbam-writer.md) 6.1, 8.1, 9.4). The store holds
+every file in one log and one page file, so a store that does not open
+is every file at once, and the server does not start; the nearer
+equivalent of FileMaker's damaged `.fmp12` is a damaged page of one
+file's tree, whose reads fail (the table above). What FileMaker Server
+does with a file replaced on disk while it hosts it is unmeasured.
 
 **Recorded first, reported until acknowledged.** Everything the store
 gives up is written to its incident journal (`<store>/incidents`,
@@ -5555,124 +5590,257 @@ One executor serves FileMaker Pro's finds (op86, `om-query`) and SQL
 | Setting | Meaning |
 |---|---|
 | `--engine file` or `store` | the engine for the whole server, chosen when it starts; `file` by default |
-| `--store-dir` | the store folder (default `Store` in the state folder, which is made if missing, as the TLS identity makes it); one server at a time holds it (`om_store::sys::FolderLock`). Its parent must exist: the folder the server uses is the parent resolved (links in it followed) and its own name, which must be a plain one (a trailing separator is dropped), and the server makes at most that one folder, for its own user only (mode 700), flushing the parent after. Refused, with what to do: a parent that does not exist (make it first), a name that is not plain, a link or a file, a folder that is a database folder, is inside one or holds one, compared resolved, and on Unix a folder its group or others can reach, or another user owns, checked on the directory opened (never a link), and one holding another program's files (no marker). Every one of these checks runs before the server makes anything else (`om_server::check_store_dir`, before the TLS identity is chosen and a default database folder made), so a refused start makes nothing but, with the default store folder, the state folder, which is the store folder's parent and is made to look. The engine checks again where it opens the folder (`StoreFolder::open_dir`, which `Server::bind_on` calls with the database folders of its `EngineSettings`), and on Unix looks at the path once more after the store opened it: the same device, inode, owner and mode. Those are two looks at the path with the store's own opens by path between them: the second detects a folder replaced, or its owner or mode changed, and left so, and refuses the start, but only after the store wrote its marker, lock and page file into whatever the path led to, a link to a folder outside the store folder included; and neither sees a swap and a swap back by someone who can rename entries in its parent ([#814](https://github.com/OpenMaker-Dev/openmaker/issues/814)). So the store folder's parent must be a folder only the server's user, or root, can change. Other systems take the folder as it is |
+| `--store-dir` | the store folder (default `Store` in the state folder, which is made if missing, as the TLS identity makes it); one server at a time holds it (`om_store::sys::FolderLock`). Its parent must exist: the folder the server uses is the parent resolved (links in it followed) and its own name, which must be a plain one (a trailing separator is dropped), and the server makes at most that one folder, for its own user only (mode 700), flushing the parent after. Refused, with what to do: a parent that does not exist (make it first), a name that is not plain, a link or a file, a folder that is a database folder, is inside one or holds one, compared resolved, and on Unix a folder its group or others can reach, or another user owns, checked on the directory opened (never a link), one holding another program's files (no marker), and a store folder of another mark, an earlier one included ("A store folder of mark 0", below). Every one of these checks runs before the server makes anything else (`om_server::check_store_dir`, before the TLS identity is chosen and a default database folder made), so a refused start makes nothing but, with the default store folder, the state folder, which is the store folder's parent and is made to look. The engine checks again where it opens the folder (`StoreFolder::open_dir`, which `Server::bind_on` calls with the database folders of its `EngineSettings`), and on Unix looks at the path once more after the store opened it: the same device, inode, owner and mode. Those are two looks at the path with the store's own opens by path between them: the second detects a folder replaced, or its owner or mode changed, and left so, and refuses the start, but only after the store wrote its marker, lock and page file into whatever the path led to, a link to a folder outside the store folder included; and neither sees a swap and a swap back by someone who can rename entries in its parent ([#814](https://github.com/OpenMaker-Dev/openmaker/issues/814)). So the store folder's parent must be a folder only the server's user, or root, can change. Other systems take the folder as it is |
 | `--store-cache-mib` | the page cache's size (default 256): the store's pages kept in memory. What else the store engine holds is below ("Memory") |
 | `--export-on-stop` | a folder that gets an export of every file at a clean stop (not built) |
 
-Built (#779): the store engine hosts files read-only. What follows says
-what it does now; what it does not do yet is at the end of the section.
-The file engine, the default, is as before but for three things this work
-changed on both engines: a backup links a file's earlier copy only when
-the file holds what it held then, its load and saves included (a file
-closed, replaced and opened again is copied anew, "Backups" below); a
-server script on a file hosted read-only fails where it would open a
-record or set a field's next serial value, and still sets a global
-("What the store engine answers"); and a script whose last record is not
-stored when it ends reports the commit's error, not 0.
+Built (#779, and the store folder as a store of `om-store`'s,
+[#1600](https://github.com/OpenMaker-Dev/openmaker/issues/1600)): the
+store engine hosts files read-only, from a store with a log, each file
+put there by entries. What follows says what it does now; what it does
+not do yet is at the end of the section. The file engine, the default,
+is as before but for three things this work changed on both engines: a
+backup links a file's earlier copy only when the file holds what it held
+then, its load and saves included (a file closed, replaced and opened
+again is copied anew, "Backups" below); a server script on a file hosted
+read-only fails where it would open a record or set a field's next
+serial value, and still sets a global ("What the store engine answers");
+and a script whose last record is not stored when it ends reports the
+commit's error, not 0.
 
-- **The store folder** is one page file of `om-store`'s
-  (`om_store::pagefile`) and a marker file, `om-server-store`, whose line
-  is the folder's mark: "om-server store folder 0: files imported outside
-  the log, hosted read-only; not a format promise". Nothing is written or
-  removed in a folder before it is known to be this server's
-  (`engine::store::claim`, before the folder's lock is taken and the page
-  file opened): an empty folder is given the marker first, made durable;
-  a folder with the marker goes on (one with only a marker a stop cut
-  short is written again); any other folder is refused untouched, the
-  server does not start, and the message names what the folder holds and
-  says to give an empty or new folder. The page file's own tree
-  `om-server:hosted` records the files and carries the mark again; a page
-  file with trees and another mark, or none, is refused too. The folder
-  is not a format promise (section 6.10; groups are
-  [#778](https://github.com/OpenMaker-Dev/openmaker/issues/778)): a later
-  server that finds another mark refuses the folder, and its files are
-  imported again from their `.fmp12`s into a new folder. The folder is
-  input like a file: what it holds is read with bounds and checked by hash
-  (section 6.11), and a read that fails is an error, never a panic.
-- **Moving to the store engine.** Each file the server hosts (named on the
-  command line or found in a `--database-folder`) that the store does not
-  hold as it is on disk is imported when the server starts
-  (`StoreFolder::hold`). The `.fmp12` is opened read-only and never
-  written. Its stamp is taken first: the file's length, modification time
-  and, on Unix, its change time and inode (other systems give the length
-  and modification time only). The file is then read whole for its
+- **The store folder** is a store of `om-store`'s
+  (`om_store::store::Store`, server-storage-format.md 6.1): its `state`,
+  its log (`log/`), its page file (`pages`) and its incident journal
+  (`incidents`), with two files of the server's own: the marker
+  `om-server-store`, whose line is the folder's mark, "om-server store
+  folder 1: files in om-store's log and trees; not a format promise", and
+  the source file `om-server-sources` ("The source file", below). The
+  server writes nothing else in it: every file the store holds was put
+  there by entries of its log, and is read through the store's views.
+  Nothing is written or removed in a folder before it is known to be this
+  server's (`engine::store::claim`, before the store takes the folder's
+  lock): an empty folder is given the marker first, made durable, and a
+  store is then created in it (`Store::create`); a folder with the marker
+  of mark 1 is opened (`Store::open`), or a store created in it when it
+  holds nothing of one yet (a start stopped after the marker, before or
+  during the store's creation: `OpenError::Missing`); a marker a stop cut
+  short, alone in the folder, is written again; a folder of mark 0 is
+  refused (next item); any other folder (another mark, or no marker and
+  anything in it) is refused untouched, the server does not start, and
+  the message names what the folder holds and says to give an empty or
+  new folder. The folder is not a format promise (section 6.10): a later
+  server that finds another mark refuses it. It is input like a file:
+  what it holds is read with bounds and checked by hash (sections 6.11
+  and 6.12), and a read that fails is an error, never a panic.
+- **A store folder of mark 0**, the earlier format (one page file holding
+  the files imported outside any log, its marker's line "om-server store
+  folder 0: files imported outside the log, hosted read-only; not a
+  format promise"), is refused untouched (decided 2026-12-15,
+  [#1600](https://github.com/OpenMaker-Dev/openmaker/issues/1600)): the
+  server does not start, and its log and standard error say, with the
+  folder's path:
+
+  ```text
+  the store folder <folder> is of an earlier format (mark 0), which this
+  server does not open; nothing in it was changed. It holds only imports
+  of .fmp12 files, which no client changed: the store engine took no
+  changes then. Stop the server, move that folder aside or remove it, and
+  start the server again with an empty or new store folder (--store-dir,
+  or the default one, which is made again when it is missing): it imports
+  every hosted .fmp12 again.
+  ```
+
+  Nothing is lost by that: the store engine took no change while folders
+  had mark 0, so each file in one is an import of its `.fmp12`. The
+  folder is not converted in place: its trees were written outside any
+  log, so no entry can make them, and `Store::create` refuses a page file
+  without its creation's marker (a store whose `state` is lost,
+  server-storage-format.md 6.1).
+- **What a start does** (OpenMaker's,
+  [#1600](https://github.com/OpenMaker-Dev/openmaker/issues/1600)), in
+  order:
+  1. The store folder is checked and claimed (above), and the store
+     opened (section 6.7): the open replays the durable entries after the
+     newest checkpoint it can use, discards with an `empty` entry every
+     group a stop left open (an import cut short, whose tree goes,
+     section 6.9), and writes this start's `session` entry. The log says
+     what the open did: the checkpoint's entry, the entries replayed, the
+     groups discarded.
+  2. **An open that fails** (`om_store::store::OpenError`: a damaged log,
+     an end it cannot read, no valid `state`, a page file it cannot open,
+     a full disk; section 6.12): the server does not start. Its log and
+     standard error give the error and what the administrator can do
+     (`OpenError::remedy`), naming the folder's files, log segments, page
+     numbers and kinds, never a key of a file's tree. Nothing the open
+     could not do is worked around: accepting a loss is the
+     administrator's explicit call (section 6.12), not yet a command of
+     the server's.
+  3. **Incidents.** An open that reports incidents no administrator has
+     acknowledged (`Opened::incidents`; section 6.12, "Recorded first,
+     reported until acknowledged"), or that the last batch confirmed
+     after a passed-over copy of `state` may be lost
+     (`Opened::last_batch_may_be_lost`), writes an error line for each
+     and raises one alert for the store, at every start until they are
+     acknowledged. The Admin Console shows it with the server's other
+     alerts: a line for the store, not for a file. Acknowledging the
+     incidents (`Store::acknowledge`) is not yet a command of the
+     server's ([#1871](https://github.com/OpenMaker-Dev/openmaker/issues/1871)):
+     acknowledging the Admin Console's alert removes it until the next
+     start.
+  4. Each file the server hosts is held from the store by its name (the
+     next items), one after the other.
+  5. After the files, a checkpoint when the pages waiting for one pass
+     half the page file's budget ("Checkpoints", below).
+- **Moving to the store engine; an `.fmp12` after its import.** Each file
+  the server hosts (named on the command line or found in a
+  `--database-folder`) is held by the name clients open it by
+  (`StoreFolder::hold`). Which files are hosted is still decided by the
+  `.fmp12`s found: one the store holds whose `.fmp12` is no longer named
+  is not hosted, and the store keeps it
+  ([#853](https://github.com/OpenMaker-Dev/openmaker/issues/853)). The
+  `.fmp12` is opened read-only, never written, and read whole for its
+  digest (below). What is then served, by what the store holds under that
+  name (decided 2026-12-15,
+  [#1600](https://github.com/OpenMaker-Dev/openmaker/issues/1600); FileMaker
+  Server hosts the `.fmp12` itself, so a file replaced while the server
+  is stopped is what it opens next, and what it does with one replaced
+  while it hosts it is unmeasured):
+  - **No file**: the `.fmp12` is imported ("The import", below) and
+    served.
+  - **A file whose source is known and whose tree no change reached since
+    its import** (the source file records the entry that last changed the
+    tree when the import ended, and the tree's root still carries it):
+    served when the `.fmp12`'s digest is the one recorded. When it
+    differs, the `.fmp12` is imported again, the new import replaces the
+    store's file in one flush, and it is served: the `.fmp12`'s bytes are
+    newer than a copy no change reached, and nothing is lost. In this
+    step no file takes changes, so that is every file the store holds
+    with a known source: a changed `.fmp12` is imported again at the next
+    start, as before mark 1.
+  - **A file whose source is known and whose tree a change reached**
+    (from the store engine's first write on): the store's copy is served
+    whatever the `.fmp12` holds, and never imported over. When the
+    `.fmp12`'s digest is not the one recorded, an error line and an alert
+    at each start say that it changed after its import, that the store's
+    copy was served, and that nothing was imported.
+  - **A file whose source is unknown** (the source file missing, damaged,
+    or without that file's record): the store's copy is served, never
+    imported over, and an error line and an alert at each start say that
+    its source is unknown, so its `.fmp12` was not compared. In this step
+    no file takes changes, so an empty store folder imports every file
+    again with nothing lost.
+
+  The `.fmp12`'s stamp is taken first: the file's length, modification
+  time and, on Unix, its change time and inode (other systems give the
+  length and modification time only). The file is then read whole for its
   length and SHA-256, no further than the stamp's length, and it must end
-  there; the stamp is taken again. When the store records that digest for
-  the file's name and the stamp did not move, the tree the store holds is
-  served: the same file, or another with the same bytes. A file whose
-  stamp moved during that reading is refused (`StoreError::SourceChanged`),
-  logged, and not hosted at this start, even when its digest is the one
-  recorded. The stamp moves with a change of the file's metadata alone too:
-  a `chmod`, a new hard link (a backup tool's), a rename over the file
-  during a reading refuses a file whose bytes did not change, at this start.
-  A server that is left no file to host does not start (it exits with an
-  error, as when no file opens); the administrator starts it again once
-  nothing touches the file. Otherwise the file is imported, and after the import it is read
-  whole once more: the import is recorded only when that digest is the
-  first and the stamp is still the one taken first, and the store records,
-  for the name clients open the file by, its tree, that digest and its page
-  0; a file that changed or grew meanwhile is refused as above, its tree
-  dropped, and imported again at the next start. So every byte the import
-  used was read between two whole readings of the file that found the same
-  bytes: unless a byte was changed and changed back between them while the
-  stamp stayed the same, the imported tree is the tree of the bytes the
-  file held whole at one moment. That limit can be met on a real file: a
-  write through a shared memory mapping of the file can change a byte with
-  neither time moving, and change it back. The tree then recorded is of
-  bytes the file held only for a moment, under the digest of the file's
-  true bytes, so every later start finds that digest and serves that tree,
-  until the file's bytes change or the store folder is removed. Nothing
-  short of the writer's cooperation closes it here; a file being written
-  while the server starts is for the administrator to avoid, and an import
-  rebuilt through the store's log would close it
-  ([#853](https://github.com/OpenMaker-Dev/openmaker/issues/853)). The readings hold one buffer, whatever the
+  there; the stamp is taken again. A file whose stamp moved during that
+  reading is refused (`StoreError::SourceChanged`), logged, and not hosted
+  at this start, where what is served depends on its bytes (no file, or
+  one no change reached), even when its digest is the one recorded; where
+  the store's copy is served whatever the `.fmp12` holds, it is served,
+  and the alert says the `.fmp12` could not be compared. The stamp moves
+  with a change of the file's metadata alone too: a `chmod`, a new hard
+  link (a backup tool's), a rename over the file during a reading refuses
+  a file whose bytes did not change, at this start. A server that is left
+  no file to host does not start (it exits with an error, as when no file
+  opens); the administrator starts it again once nothing touches the
+  file. After an import the file is read whole once more: the import is
+  published only when that digest is the first and the stamp is still the
+  one taken first; a file that changed or grew meanwhile is refused as
+  above, the import discarded, and imported again at the next start. So
+  every byte the import used was read between two whole readings of the
+  file that found the same bytes: unless a byte was changed and changed
+  back between them while the stamp stayed the same, the imported tree is
+  the tree of the bytes the file held whole at one moment. That limit can
+  be met on a real file: a write through a shared memory mapping of the
+  file can change a byte with neither time moving, and change it back.
+  The tree then published is of bytes the file held only for a moment,
+  under the digest of the file's true bytes, so every later start finds
+  that digest and serves that tree, until the file's bytes change or the
+  store folder is removed. Importing through the log does not close it;
+  a private copy of the source, read once, would
+  ([#853](https://github.com/OpenMaker-Dev/openmaker/issues/853)), which
+  a store folder holding only the store and the server's two files leaves
+  out. A file being written while the server starts is for the
+  administrator to avoid. The readings hold one buffer, whatever the
   file's size, and a first start reads the file three times. The import
   reads the file it opened: one replaced at its path after the last look
   at its stamp is read as the one opened, and one replaced during the
-  readings is refused, as its change time moves. The store reads a source
-  when it hosts the file, at a start or at the Admin Console's open of a
-  closed file: what is written to the `.fmp12` later is found the next
-  time, as a file with another digest, imported again, its old tree
-  dropped. Once the store's copy of a file has taken changes, that is
-  decided otherwise (2026-12-15,
-  [#1600](https://github.com/OpenMaker-Dev/openmaker/issues/1600)): a
-  start serves the store's copy and raises an alert when the `.fmp12`
-  changed after the import, and never imports over stored changes. The
-  store keeps the tree of every name it ever hosted: a file
-  the server no longer hosts keeps its tree in the store, and in every
-  later version's table of roots, until the store folder is removed
-  ([#853](https://github.com/OpenMaker-Dev/openmaker/issues/853)).
-- **A stop or a failure at any point.** An import goes into a tree under a
-  name of its own (`om-server:importing:<n>`), in units of work outside the
-  log (section 6.10). One unit then records the file, drops the tree it
-  replaces and renames the import's tree to the file's tree name, and a
-  checkpoint makes it durable. Three cases apart:
-  - The import's own tree, before that unit (the import fails, the source
-    changed, the unit fails): it is dropped at once, so the next import,
-    which takes the same number, finds nothing in its way; when that drop
-    fails too, the tree stays under the import's name until the store next
-    settles (`StoreFolder::settle`: when the folder opens and at each hold,
-    trees left under an import's name are dropped). A dropped tree's pages
-    stay in the page file until they are reclaimed.
-  - A checkpoint refused before it touched the page file, after the unit:
-    the file is recorded in memory, its tree renamed, not yet durable. The
-    hold fails; the next hold in the same process settles first, which
-    makes that checkpoint, and serves the tree only once it is made, or
-    fails again.
-  - A write or flush error in the checkpoint: the page file is marked
-    failed, the hold fails, and no later hold in this process succeeds. A
-    restart opens the page file's last durable checkpoint, which holds the
-    file as before the import, or not at all, and imports it again if it
-    is still to be imported.
-
-  So the store holds each file whole, as imported or as before, never part
+  readings is refused, as its change time moves. The store reads a
+  source when it holds the file, at a start or at the Admin Console's
+  open of a closed file: what is written to the `.fmp12` later is found
+  the next time. The store keeps every file it ever held: one the server
+  no longer hosts keeps its tree, and its place in every later version's
+  table of roots, until the store folder is removed
+  ([#853](https://github.com/OpenMaker-Dev/openmaker/issues/853)); a file
+  imported again replaces the one it was imported over.
+- **The import** is a group that makes a new file (sections 6.9 and
+  6.10): a `group` entry *new file*, whose index is the file's id; the
+  walk's batches as the group's parts (`paged::import_parts`, at most
+  4,096 nodes and 4 MiB each, so within one payload), each a `change` of
+  the new file; and a `group` entry *publish* with the name clients open
+  the file by, flags 0 (the store's own read-only flag is not set: the
+  engine hosts every file read-only for its own cause,
+  `ReadOnlyCause::StoreEngine`) and the imported page 0. The parts are
+  appended as the log takes them, and flushed once 16 MiB wait or the log
+  calls its open batch full (`BatchFull`, two segments); when the pages
+  waiting for a checkpoint pass their budget (`CheckpointNeeded`) the
+  store flushes, checkpoints and appends the part again. After the parts
+  the source is read whole once more: when it moved, a `group` entry
+  *discard* ends the group, and the file is not hosted at this start
+  (`StoreError::SourceChanged`). Otherwise the source file records the new
+  file's id and the source's digest, and the publication is appended,
+  after a `file` entry *removed* of the file it replaces when it replaces
+  one, and flushed before the file is served: entries flushed together
+  are kept whole or not at all (section 6.12, the log's first two faults),
+  so the name never lacks its file and never names two. An import the
+  walk or the store refuses (`paged::ImportError`) discards its group at
+  once; a discard that fails leaves the group to the next open's `empty`
+  entry.
+- **The source file** (`om-server-sources`) records, for each file the
+  store holds, its id, the length and SHA-256 of the `.fmp12` it was
+  imported from, and the entry that last changed its tree when the import
+  ended (its root's stamp). It is this server's own, outside the store's
+  replicated state: it says only what a start does with an `.fmp12`, and
+  which local file was imported. It is written whole under a name of its
+  own (`om-server-sources.new`), flushed, renamed over the old one and the
+  folder flushed, so a stop leaves the old or the new. A record is
+  written before its import's publication, with the new file's id, which
+  no other file ever has, its digest, and no entry yet: an import whose
+  publication does not become durable leaves the record of an id the
+  store never publishes, which counts for nothing and goes at the next
+  write. The entry is recorded after the publication, or, when a stop or
+  a failure came first, at the next hold of the file, before it is
+  served: nothing reaches a file's tree before the server serves it. The
+  file is read with bounds (16 MiB, 65,536 records) and checked by its
+  first line and its SHA-256: one that is missing, cut short, damaged or
+  of another format counts as no record (every file's source unknown,
+  never "import again"), and the next import writes it anew with its own
+  record alone.
+- **A stop or a failure at any point.** Until the batch with its
+  publication is durable an import is a group's tree, which no view
+  shows and the next open discards; after it the file is the store's. So
+  the store holds each file whole, as imported or as before, never part
   of an import, and serves only what is durable
   (`engine::store::tests::an_import_stopped_at_any_step_leaves_the_file_whole_or_as_it_was`,
-  which stops one at every step of the page file's simulator,
-  `an_import_that_fails_at_its_last_unit_leaves_nothing_in_the_way`,
-  `an_import_tree_a_failed_drop_left_is_dropped_by_the_next`,
-  `an_import_whose_checkpoint_failed_is_served_once_durable` and
-  `a_checkpoint_that_fails_to_flush_fails_the_process_until_a_restart`).
+  which stops an import, and a start, at every call of `om_store::sim`'s
+  disk). An import stopped part way and done again leaves no page of the
+  first behind: the discard gives its tree's pages back. The store stops
+  (section 6.12) on a failure after a unit committed and on a flush or a
+  checkpoint that fails: the hold fails, every later hold in the process
+  fails with the store's reason, and the files already hosted are still
+  read from their views, which outlive the store; a restart opens the
+  store again from what is durable. A source file that cannot be written
+  fails the hold before the publication, its group discarded, or after
+  it leaves the record without its entry, which the next hold completes.
+- **Checkpoints** (section 6.7) are taken when an append finds the pages
+  waiting for one past their budget (`CheckpointNeeded`: flush,
+  checkpoint, append again); after a flush that leaves them past half the
+  budget (8,192 of 16,384 pages by default); and at a clean stop, when an
+  entry was published since the last one. So a restart after a stop
+  without one replays at most about one budget of pages (256 MiB of 16 KiB
+  pages). Measured: [store-folder.md](performance/store-folder.md).
 - **A file the import refuses** (`engine::paged::ImportError`, section 5,
   "The store engine's file") is not hosted: the log names the file and the
   typed reason, an alert is raised, and the other files are hosted, as for
@@ -5680,9 +5848,10 @@ stored when it ends reports the commit's error, not 0.
   import refuses ([#792](https://github.com/OpenMaker-Dev/openmaker/issues/792)).
   A file with deferred field work pending is hosted with the work pending,
   logged ([#794](https://github.com/OpenMaker-Dev/openmaker/issues/794)).
-- **Reads.** Each file is read through a `PagedView` of the version the
-  store held when it hosted the file, pinned for as long as it is hosted
-  (`engine::StoreFile`); its derived state is computed from that view
+- **Reads.** Each file is read through a `PagedView` of the store's view
+  (`om_store::store::View`) published when the file was held, kept for as
+  long as it is hosted (`engine::StoreFile`), which keeps that version's
+  pages from reuse; its derived state is computed from that view
   then (section 5, "Derived state"), what that reads whole within a limit
   (`HOSTING_LIMIT`, "Memory" below). A read that reaches a page that does
   not read or check fails with `ReadError::Unreadable`, as section 6.12
@@ -5713,10 +5882,11 @@ stored when it ends reports the commit's error, not 0.
   whatever the kind asked: a backup schedule's copy of a file, and the
   Admin Console's. A backup links an earlier backup's copy, as on the file
   engine, only when the file holds what that copy holds: on the store
-  engine, the same imported source, by its length and SHA-256; a file
-  replaced by other bytes and opened again, its source digest changed, is
-  copied anew, and one replaced by the same bytes is the same source
-  (`tests/backups.rs`,
+  engine, the same file of the store (its id) with its tree last changed
+  by the same entry (its root's stamp). A file whose `.fmp12` was replaced
+  by other bytes and that is imported again is a new file, with a new id,
+  and is copied anew; one held again, its `.fmp12` the same bytes, is the
+  same file (`tests/backups.rs`,
   `a_backup_after_a_file_was_replaced_and_opened_again_copies_the_new_file`,
   on both engines).
 
@@ -5777,7 +5947,7 @@ host's 6 before they reach it:
 | a server script's account steps | 6 (inferred) |
 | an authoring edit (op240: a script's steps, a field, a layout and the rest) | refused, status 3, "nothing was changed" |
 | op240 Save | refused, status 3, the file being read-only, as on any file hosted read-only (`authoring_edits_answer_unavailable`) |
-| the Admin Console's close and open of a file | done; the open holds the file again: the same tree when its source digest is the one recorded (the same bytes, also in a file replaced by a copy), imported again when the digest changed (`a_file_opened_again_is_imported_again_once_it_changed`) |
+| the Admin Console's close and open of a file | done; the open holds the file again by a start's rules ("Moving to the store engine"): the store's copy when the `.fmp12`'s digest is the one recorded (the same bytes, also in a file replaced by a copy), the `.fmp12` imported again when its digest changed and no change reached the store's copy (`a_file_opened_again_is_imported_again_once_it_changed`) |
 
 **Memory.** The page cache (`--store-cache-mib`) bounds the store's pages
 in memory. Outside that bound, the store engine also holds:
@@ -5813,7 +5983,8 @@ in memory. Outside that bound, the store engine also holds:
   (41 MB for 1,000 files;
   [#804](https://github.com/OpenMaker-Dev/openmaker/issues/804));
 - the pages written and waiting for a checkpoint, up to the page file's
-  budget, during an import;
+  budget, and the log's batch not yet flushed, up to 16 MiB of parts,
+  during an import;
 - what each find, sort and download holds while it runs: a find through a
   stored index reads that index whole
   ([#783](https://github.com/OpenMaker-Dev/openmaker/issues/783)), a find
