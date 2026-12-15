@@ -30,8 +30,8 @@
 
 use std::sync::Arc;
 
-use om_calc::eval::{CalcHost, Context, Variables};
-use om_calc::Value;
+use om_calc::eval::{CalcHost, Context, FieldInfo, Storage, Variables};
+use om_calc::{Value, ValueType};
 use om_hbam::OwnedNode;
 
 use super::error::ErrorCode;
@@ -1104,6 +1104,12 @@ pub trait Fields {
     /// with only layout names can report one as a placeholder.
     fn knows_field_repetitions(&self) -> bool {
         true
+    }
+    /// Whether a large data file index may address an existing repetition
+    /// by its low 16 bits. Only hosts that can distinguish ordinary data
+    /// from stored calculations should extend this to stored values.
+    fn supports_wrapped_data_file_field(&self, _field: FieldRef, info: &FieldInfo) -> bool {
+        matches!(info.storage, Storage::Global) && info.value_type == ValueType::Text
     }
     /// A data file result replaces the entire target repetition.
     fn set_data_file_field(&mut self, field: FieldRef, value: Value) -> HostResult {
