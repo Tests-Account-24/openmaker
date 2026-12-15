@@ -1290,7 +1290,7 @@ mod tests {
 
     /// No twin is made of a tree with a node that has children and no list
     /// flag, nor of one with a value past what the store holds, and the
-    /// shadow's count says which (review of #1660, round 1, finding 3).
+    /// shadow's count says which.
     #[test]
     fn a_tree_the_store_cannot_hold_alike_gets_no_twin_and_says_why() {
         let unlisted = OwnedNode::list(
@@ -1311,8 +1311,7 @@ mod tests {
     }
 
     /// A difference's message says where the outcomes differ and each
-    /// side's reply kind, not what the reply holds (review of #1660, round
-    /// 1, finding 5).
+    /// side's reply kind, not what the reply holds.
     #[test]
     fn a_difference_names_the_reply_not_its_content() {
         use crate::engine::{Outcome, Reply, StorageError};

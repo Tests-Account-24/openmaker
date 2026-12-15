@@ -635,7 +635,7 @@ fn a_write_puts_only_what_differs() {
 /// A full page of a node's children read while deletes of every child after
 /// it wait: the store backing must answer, as the file backing does, that
 /// no more follow, though the draft beneath still holds the children the
-/// deletes take out (review of #1660, round 1, finding 1).
+/// deletes take out.
 #[test]
 fn a_full_page_with_deletes_waiting_after_it_says_no_more_follow() {
     let mut start = OwnedNode::list(Vec::new(), Vec::new());
