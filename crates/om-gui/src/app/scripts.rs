@@ -1661,9 +1661,14 @@ impl OpenMakerApp {
                 || format!("layout ID {layout}"),
                 |l| format!("layout “{}”", l.name),
             );
+        let show = if doc.hidden {
+            "Choose Window > Show Window to display it. "
+        } else {
+            ""
+        };
         format!(
             "Window “{window}” has unsaved changes on {layout} (record ID {record}). \
-             Return to that record on the same layout and save or revert the changes before closing."
+             {show}Save or revert the changes on that record before closing."
         )
     }
 
@@ -1672,14 +1677,17 @@ impl OpenMakerApp {
             return Err(super::LAYOUT_UNSAVED.into());
         }
         for doc in self.docs().filter(|d| d.file_id == file) {
-            let Some((layout, record, _)) = &doc.uncommitted else {
+            let pending = doc.uncommitted.as_ref().map(|&(l, r, _)| (l, r));
+            if let Some((layout, record)) = doc.document.unsaved_input_record(pending) {
+                return Err(self.unsaved_record_message(doc, layout, record));
+            }
+            let Some((layout, record)) = pending else {
                 continue;
             };
             // Even after the user returns to the edited record, the
             // worker may still have the page that left out its edit.
-            if Self::script_edits_in(doc).is_none() || !edits.contains(&(doc.id, *layout, *record))
-            {
-                return Err(self.unsaved_record_message(doc, *layout, *record));
+            if Self::script_edits_in(doc).is_none() || !edits.contains(&(doc.id, layout, record)) {
+                return Err(self.unsaved_record_message(doc, layout, record));
             }
         }
         Ok(())
@@ -5053,6 +5061,21 @@ mod queued_window_tests {
         session.current = 1;
         assert!(check(&mut app, BTreeSet::new()).is_err());
         assert!(check(&mut app, BTreeSet::from([(FIRST, 1, 2)])).is_err());
+
+        // The worker has the script's value but not what the user typed over it.
+        for value in ["typed", "Cy"] {
+            let peer = &mut app.windows[0];
+            peer.document
+                .put_draft(1, 2, "Name", "Cy".into(), "original".into());
+            peer.document
+                .set_field(peer.session.as_ref().unwrap(), "Name", value.into())
+                .unwrap();
+            let reason = check(&mut app, matching.clone()).unwrap_err();
+            assert!(reason.contains("Show Window"));
+        }
+        let peer = &mut app.windows[0];
+        peer.document
+            .put_draft(1, 2, "Name", "Cy".into(), "original".into());
         check(&mut app, matching).unwrap();
         assert_eq!(app.script.closing_peer, Some(22));
     }

@@ -156,21 +156,30 @@ Close File and last-window close release only their owning desktop
 session. Other files survive and remain usable. Closing an idle peer while
 the caller is paused preserves the caller's pause and continuation.
 
-Before a script closes another file, OpenMaker checks all its windows,
-including hidden ones. A layout draft or pending layout save stops the
-close ([#993](https://github.com/OpenMaker-Dev/openmaker/issues/993)).
+Before a script closes another file, OpenMaker checks the target file's
+windows, including hidden ones. A layout draft or pending layout save
+stops the close ([#993](https://github.com/OpenMaker-Dev/openmaker/issues/993)).
+So does unsaved field input, including input awaiting preparation and
+edits to related rows. The worker may only have an earlier value, even
+when it has an edit on the same record. Resolve the edit in the target
+window first. If you typed the stored text back over a script edit,
+a manual save can still write the script's value
+([#1918](https://github.com/OpenMaker-Dev/openmaker/issues/1918)).
+
 If a window holds an unsaved script edit, a different layout or
 current record stops the close. The worker must also have a pending
 edit for the same window, layout and record
 ([#1915](https://github.com/OpenMaker-Dev/openmaker/issues/1915)).
-The check compares IDs only. It runs once before any window commits.
+The script edit check compares IDs only. These checks run once before
+the worker commits any of the target file's windows.
 A refusal leaves the whole file open and returns error 3.
 With Error Capture off, the alert asks the user to save or
 revert the changes and identifies the window, layout and record ID for
 a record edit. These safeguards are OpenMaker's choices. FileMaker Pro's
 prompt and error code are unmeasured.
 
-If the checks pass, the windows commit before the file closes.
+If the checks pass, the worker commits the edits it holds for each
+window before closing the file.
 Relationship-held sources are refused with error 3, matching the
 restriction in the [Close File reference](https://help.claris.com/en/pro-help/content/close-file.html).
 Whether a file holds the one being closed is asked by host, port and name
