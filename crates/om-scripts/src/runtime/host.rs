@@ -1111,6 +1111,11 @@ pub trait Fields {
     fn supports_wrapped_data_file_field(&self, _field: FieldRef, info: &FieldInfo) -> bool {
         matches!(info.storage, Storage::Global) && info.value_type == ValueType::Text
     }
+    /// The five result steps have already performed the file operation.
+    /// A pending record edit can change which error a bad index reports.
+    fn nonpositive_data_file_target_error(&self, _field: FieldRef) -> ErrorCode {
+        ErrorCode::FIELD_MISSING
+    }
     /// A data file result replaces the entire target repetition.
     fn set_data_file_field(&mut self, field: FieldRef, value: Value) -> HostResult {
         self.insert(

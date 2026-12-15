@@ -1785,7 +1785,8 @@ file remained listed until the script closed it.
 | -65535 | Error 3 and no bytes | Returned 102 and left both values intact |
 
 [O] Six more local copies on FileMaker Pro 26.1.1 for macOS tested
-stored Text, stored Number and global Number fields. Each trial set
+stored Text, stored Number and global Number fields on the current
+record of the layout's table occurrence. Each trial set
 three repetitions to 41, 52 and 63, checked all three after the step,
 then reverted. Indices 1 and 65537 selected the first value, 2 and
 65538.7 the second, and 65539 the third. Write exported that value
@@ -1797,6 +1798,28 @@ gave 111. At -65535, Write gave 3 without writing bytes. The other
 five steps gave 408 on both stored fields and 102 on the global
 Number. No error changed any value. Read consumed two bytes each
 time, and every Open left the file listed until the script closed it.
+
+[O] Six further copies repeated that setup with 0, -1, -0.5, 0.5,
+-65535, -65536 and -10²⁰. All seven gave the same errors and file
+effects as -65535 above. The control at 2 used the second value.
+On a fresh copy without the three initial assignments, Read instead
+gave 102 on all three fields for the seven indices. The record stayed
+closed and the position still advanced two bytes.
+
+[O] Two more copies isolated the preceding edit. Before Read and Get
+File Exists at -1 and 0, the script set just the first repetition of
+one field to 41 or made no edit. It recorded `Get ( RecordOpenState )`
+before and after each step and reverted after each trial.
+
+| Preceding edit | State before and after | Error on stored Text, stored Number and global Number targets |
+| --- | --- | --- |
+| Set Field on either stored field | 2 | 408 |
+| Set Field on the global only, or no edit | 0 | 102 |
+
+[I] A pending edit to the record appears to determine the error, even
+when the result goes to a different field or a global. The results
+fit testing the integer part of the calculated repetition for zero
+or less before assignment.
 
 [I] The six steps appear to truncate positive indices toward zero
 and use the low 16 bits as the field repetition. A zero remainder
@@ -3961,7 +3984,9 @@ returned the four. It ran in FileMaker Pro and by Perform Script on Server
   which effects survive a bad index. The order of the argument and
   index expressions on Read and the four file information steps remains
   open. Large indices were tested only on Text and Number data fields.
-  The range of stored field indices that give 408 is unknown.
+  The error for a nonpositive index on a new record, after a portal
+  edit or after typing is unknown. Only Read and Get File Exists
+  were tested with an edit to a different field.
   The order of result assignment and host operations for steps 131,
   160 and 203, other variable targets and the editor's treatment of
   an old slot 32 calculation remain open.

@@ -620,7 +620,8 @@ fn show(text: &str) -> om_scripts::ScriptStep {
 }
 
 /// A calculated data file index of 65537 can replace a stored value
-/// even on a field with only one repetition (script-runtime.md 13.6).
+/// even on a field with only one repetition. A negative index leaves
+/// the edit intact and gives 408 before Revert, 102 after (13.6).
 #[test]
 fn a_local_data_file_result_wraps_to_the_first_stored_repetition() {
     use om_scripts::{flag, ScriptStep, StepData};
@@ -641,6 +642,8 @@ fn a_local_data_file_result_wraps_to_the_first_stored_repetition() {
         )),
     );
     exists.set_calculation(10, Some(&fixture::calc("65537")));
+    let mut negative = exists.clone();
+    negative.set_calculation(10, Some(&fixture::calc("-65535")));
     let mut revert = ScriptStep::new(51);
     revert.set_flag(flag::NO_INTERACT, true);
     let scripts = [fixture::script(
@@ -651,8 +654,12 @@ fn a_local_data_file_result_wraps_to_the_first_stored_repetition() {
             fixture::set_variable("$path", "Get ( FilePath )"),
             exists,
             fixture::set_variable("$result", "Get ( LastError ) & \"/\" & Tasks::Name"),
+            fixture::set_field(fixture::NAME, "\"kept\""),
+            negative.clone(),
+            fixture::set_variable("$error", "Get ( LastError ) & \"/\" & Tasks::Name"),
             revert,
-            show("$result & \"/\" & Tasks::Name"),
+            negative,
+            show("$result & \"/\" & $error & \"/\" & Get ( LastError ) & \"/\" & Tasks::Name"),
         ],
     )];
     let mut root = fixture::tree(&scripts, true);
@@ -664,7 +671,7 @@ fn a_local_data_file_result_wraps_to_the_first_stored_repetition() {
     choose(&mut app, &folder.file());
     sign_in(&mut app, fixture::PASSWORD);
     wait_open(&mut app);
-    run_and_read(&mut app, "Check file", "0/1/Write tests");
+    run_and_read(&mut app, "Check file", "0/1/408/kept/102/Write tests");
 }
 
 /// Save a Copy as [ `path` ; `kind` ] (37), the path a variable's.
