@@ -362,6 +362,9 @@ fn a_new_script_is_saved_in_a_file_on_this_computer_and_runs_after_reopening() {
     common::click(&mut app, "Say Built");
     common::wait_for_label(&mut app, "Made on this computer");
     common::click(&mut app, "OK");
+    common::wait_until(&mut app, "Say Built finished", |app| {
+        !app.state().script_running()
+    });
     assert!(app.state().error().is_none(), "{:?}", app.state().error());
 
     // Deleting a script empties it in the file.
@@ -1188,12 +1191,19 @@ fn consecutive_fields_are_drafts_until_save_and_survive_reopen() {
     });
     drop(app);
     let mut reader = clean_provider();
-    reader
-        .open_local(&om_data::LocalFile {
-            path,
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match reader.open_local(&om_data::LocalFile {
+            path: path.clone(),
             credentials: None,
-        })
-        .unwrap();
+        }) {
+            Ok(_) => break,
+            Err(err) if err.code == Some(300) && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(err) => panic!("reopen local file: {err:?}"),
+        }
+    }
     let layout = reader
         .layouts()
         .unwrap()
