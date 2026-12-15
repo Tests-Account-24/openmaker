@@ -1720,6 +1720,48 @@ read target. Even on errors 5 and 102 the scratch file appeared in
 `Get ( OpenDataFileInfo )`. The script took the ID from that list and
 closed the file between trials.
 
+**Data file steps with a field.** [O] In local copies on FileMaker Pro
+26.1.1 for macOS, a global Text field had three repetitions. Each trial
+set the first two to 11 and 22. The same six UTF-8 writes at offsets 0
+through 10 as in the variable trial left `112288882222`. All six gave
+error 0. The two writes without a calculation in slot 10 left the file
+position unchanged. With a fixed 2 and a calculation of 1, the step
+wrote 22. A calculated 2.7 also wrote 22. When the file ID expression
+changed `$i` from 2 to 1, the source indexed by `$i` supplied 11.
+In a control with a single repetition holding 11, only fixed 1
+wrote bytes. The six trials left `118888888888` and all returned 0.
+
+[O] With Append line feed, a missing calculation, `1 / 0`, an empty
+string, repetition 4 and the empty third repetition each wrote only
+LF and returned 0. Calculated zero and -1 gave 3 and wrote nothing.
+The field values stayed 11 and 22 throughout.
+
+[O] Read from Data File advanced two bytes on every trial. Fixed 2,
+calculated 2 and calculated 2.7 replaced only repetition 2 with 88.
+A missing index calculation, one only in slot 32, `1 / 0` or an empty
+string gave 111. Zero and -1 gave 102. Both values survived each error.
+
+**Other result steps.** [O] In FileMaker Pro 26.1.1 on macOS, Insert
+File (131), Insert from URL (160, a local file URL) and Execute FileMaker
+Data API (203, a local read) gave the same results with Select. Each
+trial started with 11 and 22 in the first two repetitions of `$v` and
+`$i` set to 2. The script recorded the error and which values changed.
+Fixed 1 and 2 each changed only the requested repetition. With a zero
+in the spec, `$i` or 2.7 in calculation slot 10 changed only repetition
+2. A 2 in slot 10 won over a 1 in slot 32. Fixed 2 also won over a 1
+in slot 10. Each successful step returned 0.
+
+[O] With a zero in the spec, a missing calculation, one only at 32,
+an empty string or `1 / 0` at 10 gave 5. Zero and -1 at 10 gave 102.
+Neither repetition changed on error.
+
+[O] In two more runs, the URL or Data API request expression set
+`$i` to 1 with Let. Each step began with `$i` at 2. The target
+`$v[$i]` still changed only repetition 2. The script then read 1 for
+`$i`, even in the missing and slot-32-only trials that returned 5.
+[U] These readings do not establish whether Pro fetched the file
+or executed the request on error.
+
 ### 13.7 Steps on the server (U7; s04, s09)
 
 | Result | Steps |
@@ -3851,8 +3893,11 @@ returned the four. It ran in FileMaker Pro and by Perform Script on Server
   two inserts give 102. Hosted execution of these inserts and data file
   steps is unmeasured. For data file variables (13.6), other encodings,
   competing file and index errors and side effects in the index
-  expression are unmeasured. Other variable targets and the editor's
-  treatment of an old slot 32 calculation remain open.
+  expression are unmeasured. For field sources and targets, non-global
+  fields, competing errors, other encodings and hosted execution remain
+  unmeasured. The order of result assignment and host
+  operations for steps 131, 160 and 203, other variable targets and the
+  editor's treatment of an old slot 32 calculation remain open.
 - U12. WebDirect and Data API runtimes were only scanned for their dispatch
   tables; their pause, error and abort overrides were not analyzed.
 - U13. Not reachable with the script oracle: fmsased's own step handlers
