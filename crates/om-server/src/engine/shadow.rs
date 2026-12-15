@@ -43,9 +43,13 @@
 //!
 //! **Not run on the twin**, counted by operation and why: an account edit
 //! that carries passwords (they are never copied, `super::Password`); a
-//! file whose tree the store cannot hold. **Counted differences**: a write past what
-//! the store holds (`super::backing::store`'s "Bounds"), which the file
-//! engine holds in memory and refuses to save, after which the twin is
+//! file whose tree holds a value or a path past what the store holds; a
+//! file with a node that has children and no list flag, which the store
+//! holds as a list and the backings then answer otherwise
+//! ([`unlisted_parent`]); a file whose tree the store holds otherwise.
+//! **Counted differences**: a write past what the store holds
+//! (`super::backing::store`'s "Bounds"), which the file engine holds in
+//! memory and refuses to save, after which the twin is
 //! made again; net edits past one entry's bounds (`Bounds::of` the default
 //! log), which this pull request's store logs nothing of. While the twin
 //! runs, the tests' hooks that panic on this thread are switched off, and a
@@ -184,14 +188,48 @@ fn kind_of(operation: &Operation) -> String {
     variant.0
 }
 
+/// Why no twin is made of a tree with a node that has children and no
+/// list flag ([`unlisted_parent`]).
+const UNLISTED: &str = "a node holds children without a list flag, which the store holds as a list";
+
+/// Why no twin is made of a tree with a value or a path past what the store
+/// holds (`om_store::tree::check_edits`).
+const PAST_BOUNDS: &str = "a value or a path past what the store holds";
+
+/// Whether a node of `root`, but the root, has children and no list flag
+/// (`push`). A file can hold one: the file engine's reader keeps a key that
+/// slots beneath it made a parent without a push of its own as it found it
+/// (`om_hbam::tree::read_owned`), from the shapes the store engine's
+/// import refuses (#792). The store holds every node with children as a
+/// list, so the two backings answer such a node otherwise: a put beneath it
+/// is a change of it on the file engine alone, and the delete of its last
+/// child leaves it a value there and a list in the store
+/// (`backing::store::tests::a_node_with_children_and_no_list_flag_answers_otherwise_on_each_backing`).
+fn unlisted_parent(root: &OwnedNode) -> bool {
+    let mut stack: Vec<&OwnedNode> = root.children.iter().collect();
+    while let Some(node) = stack.pop() {
+        if !node.push && !node.children.is_empty() {
+            return true;
+        }
+        stack.extend(node.children.iter());
+    }
+    false
+}
+
 impl Twin {
     /// The twin of `store`'s tree and state: `Err` with why when the store
     /// cannot hold the tree as the file engine holds it.
     fn of(store: &Store) -> Result<Twin, &'static str> {
+        if unlisted_parent(store.tree()) {
+            return Err(UNLISTED);
+        }
         let pages = Arc::new(MemStore::trusting(Numbering::Sequential));
         let name = TreeName::new(b"twin".to_vec()).ok_or("no tree name")?;
-        let (root, entry) = put_tree(&*pages, &name, store.tree(), MAKING_BATCH)
-            .map_err(|_| "the store does not hold the file engine's tree")?;
+        let (root, entry) =
+            put_tree(&*pages, &name, store.tree(), MAKING_BATCH).map_err(|error| match error {
+                om_store::tree::Error::Refused { .. } => PAST_BOUNDS,
+                _ => "the store does not hold the file engine's tree",
+            })?;
         let twin = Twin {
             beneath: Arc::new(Beneath::new(Arc::clone(&pages))),
             pages,
@@ -1114,5 +1152,35 @@ impl Environment for Replayer {
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use om_hbam::OwnedNode;
+
+    use super::{Twin, PAST_BOUNDS, UNLISTED};
+    use crate::store::tests::store_of;
+
+    /// No twin is made of a tree with a node that has children and no list
+    /// flag, nor of one with a value past what the store holds, and the
+    /// shadow's count says which (review of #1660, round 1, finding 3).
+    #[test]
+    fn a_tree_the_store_cannot_hold_alike_gets_no_twin_and_says_why() {
+        let unlisted = OwnedNode::list(
+            Vec::new(),
+            vec![OwnedNode {
+                segment: vec![1],
+                value: None,
+                push: false,
+                children: vec![OwnedNode::leaf(vec![1], b"x".to_vec())],
+            }],
+        );
+        let large = OwnedNode::list(
+            Vec::new(),
+            vec![OwnedNode::leaf(vec![1], vec![b'x'; 70_000])],
+        );
+        assert_eq!(Twin::of(&store_of(unlisted)).err(), Some(UNLISTED));
+        assert_eq!(Twin::of(&store_of(large)).err(), Some(PAST_BOUNDS));
     }
 }

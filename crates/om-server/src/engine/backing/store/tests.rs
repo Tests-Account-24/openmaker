@@ -674,3 +674,47 @@ fn a_full_page_with_deletes_waiting_after_it_says_no_more_follow() {
     );
     assert_eq!(ours, theirs);
 }
+
+/// A node with children and no list flag, which a file can hold (the file
+/// engine's reader keeps a key that slots beneath it made a parent without
+/// a push of its own as it found it, from the shapes the store engine's
+/// import refuses, #792), answers otherwise on each backing today, and the
+/// shadow makes no twin of such a file. Pinned as it is, for the store
+/// engine's step that decides what it holds of such a file:
+/// - a put beneath it of the node there is a change on the file engine
+///   (its parent is not a list, so the put makes it one) and none on the
+///   store backing, which holds the parent as a list already;
+/// - the delete of its last child leaves the file engine's node neither a
+///   list nor a value, and the store's a list.
+#[test]
+fn a_node_with_children_and_no_list_flag_answers_otherwise_on_each_backing() {
+    let mut start = OwnedNode::list(Vec::new(), Vec::new());
+    start.children.push(OwnedNode {
+        segment: vec![1],
+        value: None,
+        push: false,
+        children: vec![named(1, leaf(b"x"))],
+    });
+    let backings = || {
+        let file = store_of(start.clone());
+        let store = store_backing(&start, &file, None);
+        (file, store)
+    };
+    let put = |tx: &mut Transaction<'_>| {
+        tx.replace(at(&[1, 1]), leaf(b"x")).unwrap();
+        tx.past_first_write()
+    };
+    let (mut file, store) = backings();
+    let file_put = put(&mut Transaction::new(&mut file));
+    let store_put = put(&mut Transaction::over(Backing::store(store)));
+    assert_eq!((file_put, store_put), (true, false), "past the first write");
+    let removed = |tx: &mut Transaction<'_>| {
+        tx.remove(at(&[1, 1])).unwrap();
+        View::node(&*tx, &[&[1][..]]).unwrap().map(Head::into_owned)
+    };
+    let (mut file, store) = backings();
+    let file_head = removed(&mut Transaction::new(&mut file));
+    let store_head = removed(&mut Transaction::over(Backing::store(store)));
+    let head = |list| Some(Head { list, value: None });
+    assert_eq!((file_head, store_head), (head(false), head(true)));
+}

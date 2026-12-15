@@ -2194,6 +2194,19 @@ answers every call as the file engine's does:
   65,535 bytes of path or of value), which the file engine holds in
   memory when it is written unchecked and fails to save, is refused, with
   nothing applied, and recorded.
+- **A node with children and no list flag** is one the two backings
+  answer otherwise. A file can hold one: the file engine's reader keeps a
+  key that slots beneath it made a parent without a push of its own as it
+  found it (`om_hbam::tree::read_owned`), from the shapes the store
+  engine's import refuses
+  ([#792](https://github.com/OpenMaker-Dev/openmaker/issues/792)). The
+  store holds every node with children as a list. So a put beneath such a
+  node of the node there is a change on the file engine alone (the put
+  makes its parent a list), and the delete of its last child leaves the
+  file engine's node neither a list nor a value and the store's a list
+  (pinned by `a_node_with_children_and_no_list_flag_answers_otherwise_on_each_backing`).
+  What the store engine holds of such a file is decided with the other
+  shapes its import refuses (#792).
 
 It logs nothing yet: the store engine hosts its files read-only, and
 `View::changed_since` answers by the version, as the file engine's tree
@@ -2236,8 +2249,10 @@ A test that fails a read of the file engine's transaction
 every failed read on both backings, and the number of reads and what the
 failed read found (past the first write, beside the tree) are compared
 too. Not run on the twin, and counted with the reason: an account edit
-that carries passwords, which are never copied; a file whose tree the
-store cannot hold. Counted differences, after which the twin is made
+that carries passwords, which are never copied; and the operations of a
+file whose tree holds a value or a path past what the store holds, or a
+node with children and no list flag, each counted apart. Counted
+differences, after which the twin is made
 again: a write past what the store holds. Counted too: net edits past one
 entry's bounds, which this store does not log yet. The write check
 (`Server::checking_reads`) and the oracles switch the shadow on when
