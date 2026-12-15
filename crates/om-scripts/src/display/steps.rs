@@ -487,7 +487,7 @@ fn options(l: &mut Line<'_>) -> bool {
         61 => {
             l.select();
             l.target("Target", Some("Target"));
-            if let Some(text) = s.text(1).or_else(|| s.text(0)) {
+            if let Some(text) = s.text(0) {
                 let mut out = String::new();
                 literal(&text, l.form, &mut out);
                 l.push("Text", out);

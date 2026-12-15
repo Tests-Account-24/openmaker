@@ -2330,6 +2330,19 @@ creating Attachments; its option word is 257.
   refusal again kept the caret at 4. When the exit was allowed and
   the destination requested Select/perform, the step returned 0 and
   selected both digits in row 1. [U] Partial selections and hosted files.
+
+  [O] In two further local copies on macOS, FileMaker Pro 26.1.1 ran
+  [constructed Insert Text steps](https://github.com/OpenMaker-Dev/openmaker/issues/1712)
+  after the same refusal. The Number held 123 with the caret at 4.
+  With 9 in text slot 1 alone, Insert Text without a target or Select
+  left 123 and the caret at 4. With 8 in slot 0 and 9 in slot 1 it
+  left 1238 and the caret at 5. The next two steps used Select, first
+  targeting that field and then a variable initialized to 123. Both
+  targets ended empty in the first copy and held 8 in the second.
+  All inserts returned 0. Revert left the stored records unchanged.
+  [U] Whether Pro writes text in slot 1 itself and how its options
+  dialog displays a step carrying both slots.
+
   [O] In two more local copies, Go to Field entered a
   [field of the layout's own table](https://github.com/OpenMaker-Dev/openmaker/issues/1687)
   outside a portal, with Select/perform in one copy and without it in

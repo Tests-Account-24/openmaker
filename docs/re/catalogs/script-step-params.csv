@@ -106,8 +106,8 @@ step_id,step_name,order,parameter,xml_type,storage,values,default,evidence,notes
 60,Insert Current User Name,1,Select entire contents,Boolean,flag:0x1000,,Off,xml+params,
 60,Insert Current User Name,2,Target,Target,reserved:field|slot:0:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0, kTextData); see script-steps.md 4.4"
 61,Insert Text,1,Select entire contents,Boolean,flag:0x1000,,Off,xml+params,
-61,Insert Text,2,Target,Target,reserved:field|slot:0:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0, kTextData); see script-steps.md 4.4"
-61,Insert Text,3,Text,Text,slot:0:text|slot:1:text,,,xml+params,literal text; see script-steps.md
+61,Insert Text,2,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
+61,Insert Text,3,Text,Text,slot:0:text,,,xml+params,literal text; see script-runtime.md 13.24
 62,Pause/Resume Script,1,Pause,List,value,indefinitely / for duration,,xml+params,PauseResumeOptions; mStepValue with kMenuSelection 0x2
 62,Pause/Resume Script,2,Duration (seconds),Calculation,slot:0:calc,,,xml+params,
 63,Send Mail,1,With dialog,Boolean,flag:!0x80,,On,xml+params+oracle,"On/Off; On = flag clear (kNoInteract is the stored bit); written only for client mail; with SMTP or OAuth the writer shows Boolean No dialog True, which stores nothing"
