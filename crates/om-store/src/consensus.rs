@@ -1855,11 +1855,8 @@ impl Core {
             self.repair = Some(Repair {
                 required_end: Some(e),
             });
-            #[cfg(test)]
-            let late = planted!(self, EndRecordedLate);
-            #[cfg(not(test))]
-            let late = false;
-            if late {
+            if planted!(self, EndRecordedLate) {
+                // Planted: recorded after the next flush.
                 #[cfg(test)]
                 {
                     self.late_end = true;
