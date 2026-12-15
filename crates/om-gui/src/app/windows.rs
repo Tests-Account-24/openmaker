@@ -154,6 +154,9 @@ pub(crate) struct Doc {
     /// the user's save commits it and the user's revert drops it (on the
     /// worker, `Start::Commit` and `Start::Revert`).
     pub uncommitted: Option<(u32, i64, Uncommitted)>,
+    /// Advances when the desktop accepts a worker's edits. A script
+    /// can publish a different edit on the very same layout and record.
+    pub script_edit_revision: u64,
     /// Structured refusal of a user-invoked worker commit, processed only
     /// after that job's final window state has been applied.
     pub worker_save_failure: Option<(u32, i64, om_data::DataError)>,
@@ -282,6 +285,7 @@ impl Doc {
             layout_mode_for: None,
             portal: None,
             uncommitted: None,
+            script_edit_revision: 0,
             worker_save_failure: None,
             calcs: crate::calc::Calculations::default(),
             requests: 0,

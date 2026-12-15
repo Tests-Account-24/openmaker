@@ -405,7 +405,10 @@ impl OpenMakerApp {
             None => (
                 session.and_then(|s| s.current_record()).map(|(_, r)| r.id),
                 Uncommitted::default(),
-                self.w.uncommitted.as_ref().map(|(l, r, _)| (*l, *r)),
+                self.w
+                    .uncommitted
+                    .as_ref()
+                    .map(|(l, r, _)| (*l, *r, self.w.script_edit_revision)),
             ),
         };
         WindowState {
@@ -3085,17 +3088,18 @@ impl OpenMakerApp {
             self.w.find = FindState::default();
         }
         self.w.find.current = self.w.find.current.min(self.w.find.requests.len() - 1);
-        // Even an unchanged script sends its final window. Only the
-        // snapshot that carried an edit can report it saved or reverted.
-        // The page can change again while that answer is in flight.
-        let omitted = state.omitted_edit.filter(|&key| {
-            state.uncommitted.is_empty()
-                && self
-                    .w
-                    .uncommitted
-                    .as_ref()
-                    .is_some_and(|(l, r, _)| (*l, *r) == key)
-        });
+        // Even an unchanged script sends its final window. Protect the
+        // omitted edit only until the worker publishes one of its own.
+        // That edit's Commit or Revert must still clear it.
+        let omitted = self
+            .w
+            .uncommitted
+            .as_ref()
+            .and_then(|&(layout, record, _)| {
+                (state.uncommitted.is_empty()
+                    && state.omitted_edit == Some((layout, record, self.w.script_edit_revision)))
+                .then_some((layout, record))
+            });
         if let Some((layout, record)) = state
             .layout
             .zip(state.record)
@@ -3251,6 +3255,7 @@ impl OpenMakerApp {
     }
 
     fn apply_script_edits(&mut self, state: &WindowState, previous: &WindowState) {
+        self.w.script_edit_revision = self.w.script_edit_revision.wrapping_add(1);
         self.w.uncommitted = state
             .layout
             .zip(state.record)
@@ -4729,6 +4734,37 @@ mod queued_window_tests {
         );
     }
 
+    /// An edit published by this script on the same record is its own.
+    /// Revert must clear it even though the script started on another row.
+    #[test]
+    fn a_reverted_script_edit_does_not_take_the_place_of_an_omitted_edit() {
+        let mut app = crate::app::tests::two_record_windows();
+        let ctx = egui::Context::default();
+        let mut open = Uncommitted::default();
+        open.cells.insert(1, Some("original".into()));
+        app.w.uncommitted = Some((1, 17, open));
+        let mut window = crate::scripting::window::Window::default();
+        window.adopt(app.window_state());
+        assert_eq!(window.state.record, Some(1));
+        window.state.record = Some(17);
+        window
+            .state
+            .uncommitted
+            .cells
+            .insert(1, Some("later".into()));
+        window.touch();
+        app.apply_window(&ctx, window.take_update(false).unwrap());
+        assert_eq!(
+            app.w.uncommitted.as_ref().unwrap().2.cells[&1].as_deref(),
+            Some("later")
+        );
+        window
+            .revert(&mut om_data::mock::MockProvider::new())
+            .unwrap();
+        app.apply_window(&ctx, window.take_update(true).unwrap());
+        assert!(app.w.uncommitted.is_none());
+    }
+
     /// A script can finish after changing layouts but before the desktop
     /// has the new page. Quit must save the script's record unless the user
     /// has requested Revert while the layout is loading.
@@ -4827,7 +4863,17 @@ mod queued_window_tests {
             app.error = None;
             if waiting == "layout" {
                 // Even a script that changes nothing sends its window
-                // back. It saw 18 and had no say over the edit on 17.
+                // back. Its empty reply must leave 17's edits alone.
+                let related = crate::document::RelatedField {
+                    layout: 3,
+                    parent: 17,
+                    table: 2,
+                    row: RelatedRow::Record(8),
+                    field: 1,
+                };
+                app.w
+                    .document
+                    .put_related_edit(related, 2, None, "old", "typed");
                 let mut window = crate::scripting::window::Window::default();
                 window.adopt(app.window_state());
                 let update = window.take_update(true).unwrap();
@@ -4842,7 +4888,10 @@ mod queued_window_tests {
                         message: None,
                     },
                 );
-                assert!(app.window_state().uncommitted.is_empty());
+                let (layout, record, edit) = app.w.uncommitted.as_ref().unwrap();
+                assert_eq!((*layout, *record), (3, 17));
+                assert_eq!(edit.cells[&1].as_deref(), Some("edited"));
+                assert_eq!(app.w.document.related_edits(3, 17)[0].value, "typed");
             }
             app.apply(&ctx, Quit);
             assert_eq!(app.window_ids(), [FIRST, 2]);

@@ -625,21 +625,29 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   The wait is an OpenMaker safeguard, unmeasured in FileMaker Pro
   ([#207](https://github.com/OpenMaker-Dev/openmaker/issues/207)).
 - While a connected window still holds a script edit for a different
-  record, Close Window, File > Close and Quit stop. This includes a close
-  waiting for the layout or for a close or commit trigger. The alert names
-  the window, layout and record ID. Return to that record on the original
-  layout to save or revert the edit
+  record, the user's Close Window, File > Close and Quit commands stop.
+  This includes a close waiting for the layout or for a close or commit
+  trigger. The alert names the window, layout and record ID. Return to
+  that record on the original layout to save or revert the edit
   ([#1900](https://github.com/OpenMaker-Dev/openmaker/issues/1900)).
-  If the record is unreachable, the window cannot close and Quit cannot
-  finish while the edit remains. There is no separate discard command
+  If the record is unreachable (for example, a script deleted it), the
+  user cannot close the window or quit while the edit remains. There is
+  no separate discard command
   ([#1907](https://github.com/OpenMaker-Dev/openmaker/issues/1907)).
-  A script on the visible record starts without the hidden edit. If it
-  leaves no pending changes, the window keeps the hidden edit and its
-  related field buffers
+  The Close Window script step can still discard the edit if another
+  window of the file is open
+  ([#1912](https://github.com/OpenMaker-Dev/openmaker/issues/1912)).
+- A script on the visible record starts without the hidden edit. Even
+  if it goes back to the original record, the script cannot commit
+  or revert an edit it never received. Until the script sends back an
+  edit of its own, the window keeps the hidden edit and the related
+  field buffers for both records
   ([#1905](https://github.com/OpenMaker-Dev/openmaker/issues/1905)).
-  A second pending script edit can still replace the first
-  ([#1910](https://github.com/OpenMaker-Dev/openmaker/issues/1910)), as
-  can a successful reply preparing typed input on the visible record
+  If the script sends back a new edit, even on the same record, that
+  edit can replace the first one
+  ([#1910](https://github.com/OpenMaker-Dev/openmaker/issues/1910)).
+  Commit and Revert then clear the new edit. A successful reply preparing
+  typed input on the visible record can also replace the hidden edit
   ([#1906](https://github.com/OpenMaker-Dev/openmaker/issues/1906)).
   These are OpenMaker behaviors, unmeasured in FileMaker Pro.
 - [Allow Formatting Bar](https://github.com/OpenMaker-Dev/openmaker/issues/93)

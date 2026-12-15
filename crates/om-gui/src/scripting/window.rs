@@ -2127,6 +2127,7 @@ impl Window {
         // Each window has its own `Get ( WindowUUID )`.
         window.state.uuid = om_data::host::window::new_window_uuid();
         window.state.uncommitted = Uncommitted::default();
+        window.state.omitted_edit = None;
         window.record = None;
         window.frozen = false;
         window.scroll.clear();
