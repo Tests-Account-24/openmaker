@@ -10476,6 +10476,177 @@ mod tests {
     }
 
     #[test]
+    fn a_frozen_selected_peer_survives_an_intervening_frame_and_hidden_peer_stays_hidden() {
+        use crate::scripting::{ScriptEvent, WindowUpdate};
+        let ctx = egui::Context::default();
+        let make_update = |state, background| {
+            Box::new(WindowUpdate {
+                file: 0,
+                state,
+                data_changed: false,
+                refreshed: false,
+                objects: Vec::new(),
+                scroll: Vec::new(),
+                fronted: Vec::new(),
+                originals: Default::default(),
+                found_set: None,
+                background,
+            })
+        };
+
+        // Case 1: Peer (2) is hidden when Focus(2) arrives, the initiating
+        // frame's click in Root (1) does not cancel its own request, a UI
+        // frame ticks `present_window`, then Peer thaws in a background
+        // Window update and the script finishes in Root (1). Peer comes first.
+        let mut app = two_record_windows();
+        let epoch = app.epoch;
+        app.script.running = true;
+        app.windows[0].hidden = true;
+        let root_state = app.with_window(1, |app| app.window_state()).unwrap();
+        let mut peer_state = app.with_window(2, |app| app.window_state()).unwrap();
+        peer_state.hidden = false;
+
+        app.on_response(
+            &ctx,
+            worker::Response {
+                epoch,
+                window: 2,
+                reply: Reply::Script(ScriptEvent::Viewport(egui::ViewportCommand::Focus)),
+            },
+        );
+        let parent = app.native_parent;
+        let mut click_input = egui::RawInput::default();
+        click_input.events.push(egui::Event::PointerButton {
+            pos: egui::pos2(10.0, 10.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        ctx.run_ui(click_input, |ui| app.draw_viewport(ui, 1, false, parent))
+            .drop_without_applying_deltas();
+        app.present_window(&ctx);
+        assert_eq!(app.window_ids()[0], 1);
+
+        app.on_response(
+            &ctx,
+            worker::Response {
+                epoch,
+                window: 2,
+                reply: Reply::Script(ScriptEvent::Window(make_update(peer_state.clone(), true))),
+            },
+        );
+        app.on_response(
+            &ctx,
+            worker::Response {
+                epoch,
+                window: 1,
+                reply: Reply::Script(ScriptEvent::Finished {
+                    window: make_update(root_state.clone(), false),
+                    globals: Box::default(),
+                    message: None,
+                }),
+            },
+        );
+        app.present_window(&ctx);
+        assert_eq!(app.window_ids()[0], 2);
+        assert!(!app.w.hidden);
+
+        // Case 2: Peer (2) stays hidden through Finished(Root). Peer must
+        // stay hidden and behind Root, and the pending presentation is cleared.
+        let mut app = two_record_windows();
+        let epoch = app.epoch;
+        app.script.running = true;
+        app.windows[0].hidden = true;
+        app.on_response(
+            &ctx,
+            worker::Response {
+                epoch,
+                window: 2,
+                reply: Reply::Script(ScriptEvent::Viewport(egui::ViewportCommand::Focus)),
+            },
+        );
+        app.present_window(&ctx);
+        app.on_response(
+            &ctx,
+            worker::Response {
+                epoch,
+                window: 1,
+                reply: Reply::Script(ScriptEvent::Finished {
+                    window: make_update(root_state.clone(), false),
+                    globals: Box::default(),
+                    message: None,
+                }),
+            },
+        );
+        app.present_window(&ctx);
+        assert_eq!(app.window_ids()[0], 1);
+        assert!(app.windows[0].hidden);
+        assert!(app.presentation.is_none());
+
+        // Case 3: After a frame defers Focus(Peer) while Peer is still hidden,
+        // a later native user selection of Root (1) wins — both when it lands
+        // before thaw and when reveal + Finished(Root) drain at the top of the
+        // same frame before `draw_viewport` sees `WindowFocused(true)`. In both
+        // cases Root stays first, Peer becomes visible, and no presentation
+        // marker leaks after completion.
+        for drain_before_focus in [false, true] {
+            let mut app = two_record_windows();
+            let epoch = app.epoch;
+            app.script.running = true;
+            app.windows[0].hidden = true;
+            app.on_response(
+                &ctx,
+                worker::Response {
+                    epoch,
+                    window: 2,
+                    reply: Reply::Script(ScriptEvent::Viewport(egui::ViewportCommand::Focus)),
+                },
+            );
+            app.present_window(&ctx);
+            let deliver_finish = |app: &mut OpenMakerApp| {
+                app.on_response(
+                    &ctx,
+                    worker::Response {
+                        epoch,
+                        window: 2,
+                        reply: Reply::Script(ScriptEvent::Window(make_update(
+                            peer_state.clone(),
+                            true,
+                        ))),
+                    },
+                );
+                app.on_response(
+                    &ctx,
+                    worker::Response {
+                        epoch,
+                        window: 1,
+                        reply: Reply::Script(ScriptEvent::Finished {
+                            window: make_update(root_state.clone(), false),
+                            globals: Box::default(),
+                            message: None,
+                        }),
+                    },
+                );
+            };
+            if drain_before_focus {
+                deliver_finish(&mut app);
+            }
+            let parent = app.native_parent;
+            let mut focus_input = egui::RawInput::default();
+            focus_input.events.push(egui::Event::WindowFocused(true));
+            ctx.run_ui(focus_input, |ui| app.draw_viewport(ui, 1, false, parent))
+                .drop_without_applying_deltas();
+            if !drain_before_focus {
+                deliver_finish(&mut app);
+            }
+            app.present_window(&ctx);
+            assert_eq!(app.window_ids()[0], 1);
+            assert!(!app.windows[0].hidden);
+            assert!(app.presentation.is_none());
+        }
+    }
+
+    #[test]
     fn a_refused_save_behind_cancels_its_click_but_not_the_front_windows_focus() {
         let ctx = egui::Context::default();
         let mut app = two_record_windows();

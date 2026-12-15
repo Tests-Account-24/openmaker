@@ -2182,8 +2182,10 @@ creating Attachments; its option word is 257.
   are 101 and keep the row; By calculation truncates (1.5 is 1, `"2"` is
   2), and 0, -1, past the last row, `abc` and empty are 101 and change
   nothing. Exit after last leaves the loop with 101 as LastError.
-- [U] Which record Set Field changes after a second client deletes a
-  record during a pause. A script's numbered row may
+- [U] What a field reference reads, which record Set Field changes
+  and where [Go to Related Record](https://github.com/OpenMaker-Dev/openmaker/issues/1753)
+  lands after another client deletes a record during a pause. A
+  script's numbered row may
   [disappear](https://github.com/OpenMaker-Dev/openmaker/issues/1749)
   or [show another record or the creation row](https://github.com/OpenMaker-Dev/openmaker/issues/1752).
   The original record might also move if an earlier record is deleted.
@@ -2203,6 +2205,25 @@ creating Attachments; its option word is 257.
   [commits that draft](https://github.com/OpenMaker-Dev/openmaker/issues/1785)
   or reverts it. Whether Go to Portal Row with or without Select follows
   the draft or the new blank row is also unmeasured.
+- [O] In [four local invoice copies](https://github.com/OpenMaker-Dev/openmaker/issues/1795)
+  in Browse in FileMaker Pro 26.1.1 on macOS, two saved lines had
+  prices 33 and 7. A script with error capture on assigned price 11
+  on blank row 3, entered cost there and ran Go to Portal Row [3].
+  Cost's OnObjectExit was set to revert the record or delete the
+  portal row without a dialog and return True.
+  - With Select, the trigger ran on row 3. Both discard steps gave 0
+    and left row 0. Go to Portal Row returned 101 with no active field.
+    RecordOpenState was 0 after Revert and 2 after Delete Portal Row.
+    Price read 33. Set Field on price returned 0 and changed the first
+    price to 13. Count was 2 and Sum was 20.
+  - [Without Select](https://github.com/OpenMaker-Dev/openmaker/issues/1798),
+    neither exit ran. The step returned 0 in cost on row 3 with
+    price 11. Set Field returned 0 and changed the draft price to 13.
+    Count was 3 and Sum was 53.
+  - A final Revert Record returned 0 in all four copies. The first
+    price was 33, Count was 2 and Sum was 40.
+- [U] The same move when the trigger commits the chosen draft or
+  deletes a saved destination, other fields and hosted files.
 - [O] In [four local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1731)
   in Browse in FileMaker Pro 26.1.1 on macOS, a click on a View Only
   field made one of two saved rows active. A script read the active row
@@ -2385,6 +2406,31 @@ creating Attachments; its option word is 257.
   record's validation failing the whole commit (507; Set Field 0, also for
   "only during data entry" rules), Revert Record drops them. Commit Records
   leaves the portal (row 0).
+- [O] In five local invoice copies in FileMaker Pro 26.1.1 on macOS,
+  a script selected price rows by number and used Set Field to assign
+  11 and then 13. Rows 1 and 2 were saved, row 3 was blank. Starting a
+  draft on row 3 made row 4 the next blank row. RecordOpenState stayed
+  0. [RecordOpenCount](https://github.com/OpenMaker-Dev/openmaker/issues/1805)
+  went from 0 to 1 after the first assignment. It stayed 1 for a second
+  assignment to the same saved row or draft (2 then 2, 3 then 3). It
+  became 2 for two saved rows (2 then 1), two drafts (3 then 4) or a
+  saved row and a draft (2 then 3). OnRecordRevert saw the same state
+  and count, and Revert Record returned the count to 0.
+  [O] In five more copies, assigning the existing price 33 to row 1
+  after changing row 2 also gave 0/2 (state/count). Changing row 2
+  and then a text field of the parent gave 2/2. Deleting saved row 2
+  alone gave 2/2. Changing row 2 then deleting saved row 1 gave 2/3,
+  and changing row 2 then creating and deleting a draft gave 2/2.
+  With saved prices 33 and 7, Sum stayed at 40 after assigning 11
+  to row 2. It became [11 after deleting row 1](https://github.com/OpenMaker-Dev/openmaker/issues/1808)
+  and 44 after deleting the draft in the other copy.
+  Revert restored 0/0 and the stored records were unchanged.
+  [O] With Insert Text and Select on instead, rows 2 then 1 gave 2/2
+  then 2/3. Row 3 twice gave 2/1 then 2/2. Both copies ran the
+  OnRecordRevert script twice and ended at 0/0.
+  [U] When an entered new line starts contributing to the count,
+  the trigger sequence for inserts, and counts across windows,
+  transactions and hosted files.
 - Delete Portal Row without an active row is 3; with one it deletes the
   row's record (the creation row: nothing) and no row is active
   afterwards; the deletion is the parent's: Revert Record brings it back.
@@ -2409,6 +2455,19 @@ creating Attachments; its option word is 257.
   cleared the active row and left both original prices in the total.
   RecordOpenState was 0 after each assignment, 2 after deletion and
   0 after Revert. No other client changed the records.
+  [O] Four more local invoice copies (FileMaker Pro 26.1.1 on macOS)
+  used the same blank row without a pause. In two, Set Field assigned
+  11 once. RecordOpenState and RecordOpenCount went from 0/0 to 0/1
+  on assignment and 2/1 on Delete Portal Row. Commit Records in one
+  copy and Revert Record in the other each fired the corresponding
+  OnRecordCommit or OnRecordRevert script once. It read 2/1 and
+  returned true. Both steps returned 0 and left 0/0. In the other
+  two copies, deleting the untouched blank row left 0/0 and neither
+  closing step fired its record trigger. In all four, the parent's
+  RecordModificationCount stayed at 3, Count and Sum stayed at 2 and
+  40, and the stored records were unchanged on close.
+  [U] Discarding a draft inside a transaction, with a refusing record
+  trigger or in a hosted file.
   [U] Delete Portal Row after another client removes a record during
   a pause. The active position may [no longer exist](https://github.com/OpenMaker-Dev/openmaker/issues/1754)
   or [show a different record](https://github.com/OpenMaker-Dev/openmaker/issues/1769)

@@ -879,12 +879,14 @@ fn scripts() -> Vec<Script> {
                 ),
                 go_to_object("\"Note body\""),
                 note("$object", STATE),
+                note("$before", "Get ( RecordOpenState )"),
                 without_dialog(104),
                 note(
                     "$deleted",
                     "Get ( LastError ) & \":\" & Get ( ActivePortalRowNumber ) & \":\" & \
                      Substitute ( List ( Notes::Body ) ; ¶ ; \"/\" )",
                 ),
+                note("$open", "Get ( RecordOpenState )"),
                 without_dialog(75),
                 note(
                     "$commit",
@@ -892,7 +894,8 @@ fn scripts() -> Vec<Script> {
                 ),
                 show(
                     "\"nothing \" & $nothing & \", object \" & $object & \", deleted \" & \
-                     $deleted & \", commit \" & $commit",
+                     $deleted & \", commit \" & $commit & \", open \" & $before & \"/\" & \
+                     $open & \"/\" & Get ( RecordOpenState )",
                 ),
             ],
         ),
@@ -2311,13 +2314,132 @@ fn delete_portal_row_deletes_the_active_rows_record() {
     expect(
         &mut app,
         "Delete",
-        "nothing 3:2, object 0:1:Body:Notes:first, deleted 0:0:second, commit 0:1",
+        "nothing 3:2, object 0:1:Body:Notes:first, deleted 0:0:second, commit 0:1, open 0/2/0",
     );
     let ids: Vec<u64> = stored(&hosted, NOTES, &[])
         .into_iter()
         .map(|(id, _)| id)
         .collect();
     assert_eq!(ids, [1, 3]);
+}
+
+/// Discarding the only draft still leaves a record event to fire, even
+/// if the script pauses before it closes the parent.
+#[test]
+fn deleting_a_portal_draft_keeps_the_parent_open() {
+    for (tag, event, step) in [
+        ("discard-commit", TriggerEvent::RecordCommit, 75),
+        ("discard-revert", TriggerEvent::RecordRevert, 51),
+    ] {
+        let hosted = host_with(tag, |root| {
+            add_layout_trigger_script(root, event, 92, "Observe parent");
+            add_script(
+                root,
+                &hidden(fixture::script(
+                    92,
+                    "Observe parent",
+                    vec![
+                        note("$$seen", "$$seen & Get ( RecordOpenState )"),
+                        fixture::exit_with("1"),
+                    ],
+                )),
+            );
+            let mut blank = go_to_portal_row_number("3");
+            blank.set_flag(flag::SELECT_ALL, true);
+            add_script(
+                root,
+                &fixture::script(
+                    91,
+                    "Discard note",
+                    vec![
+                        fixture::on(86, true),
+                        go_to_object(r#""Notes portal""#),
+                        blank,
+                        set_field(NOTES_OCCURRENCE, BODY, 0, r#""discard""#),
+                        note("$assigned", "Get ( RecordOpenState )"),
+                        without_dialog(104),
+                        note("$deleted", "Get ( RecordOpenState )"),
+                        ScriptStep::new(62),
+                        without_dialog(step),
+                        show(
+                            r#""discard " & $assigned & "/" & $deleted & "/" & $$seen & "/" & Get ( RecordOpenState )"#,
+                        ),
+                    ],
+                ),
+            );
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        let before = stored(&hosted, NOTES, &[(BODY, 1)]);
+        run_to_pause(&mut app, "Discard note");
+        common::click(&mut app, "Continue");
+        expect_shown(&mut app, "discard 0/2/2/0");
+        assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), before);
+    }
+}
+
+/// Repeating the row number keeps the field. Selecting the whole row
+/// leaves it, and the exit can remove the destination (13.24).
+#[test]
+fn a_failed_portal_move_keeps_a_missing_target_after_an_exit() {
+    for (tag, row, discard) in [
+        ("exit-reverts-selected-draft", "3", 51),
+        ("exit-deletes-saved-note", "2", 104),
+    ] {
+        let hosted = host_with(tag, |root| {
+            add_object_exit_trigger(root, PORTAL_BODY, 92);
+            add_script(
+                root,
+                &hidden(fixture::script(
+                    92,
+                    "Discard note",
+                    vec![without_dialog(discard), fixture::exit_with("1")],
+                )),
+            );
+            let mut steps = vec![
+                fixture::on(86, true),
+                go_to_object(r#""Notes portal""#),
+                go_to_portal_row_number(row),
+            ];
+            if row == "3" {
+                steps.push(set_field(NOTES_OCCURRENCE, BODY, 0, r#""draft""#));
+            }
+            let mut enter = go_to_portal_row_number(row);
+            enter.set_flag(flag::SELECT_ALL, true);
+            steps.extend([
+                go_to_portal_row_number(row),
+                note(
+                    "$stay",
+                    r#"Get ( LastError ) & "/" & Get ( ActiveFieldName ) & "/" & Notes::Body"#,
+                ),
+                enter,
+                note(
+                    "$move",
+                    r#"Get ( LastError ) & "/" & Get ( ActivePortalRowNumber )"#,
+                ),
+                set_field(NOTES_OCCURRENCE, BODY, 0, r#""wrong""#),
+                note("$write", "Get ( LastError )"),
+                without_dialog(75),
+                show(
+                    r#""discard " & $stay & " " & $move & "/" & $write & "/" & Get ( LastError )"#,
+                ),
+            ]);
+            add_script(root, &fixture::script(91, "Revisit note", steps));
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        let mut expected = stored(&hosted, NOTES, &[(BODY, 1)]);
+        if discard == 104 {
+            expected.retain(|(id, _)| *id != 3);
+        }
+        let body = if row == "3" { "draft" } else { "second" };
+        expect(
+            &mut app,
+            "Revisit note",
+            &format!("discard 0/Body/{body} 101/{row}/101/0"),
+        );
+        assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), expected, "{tag}");
+    }
 }
 
 /// Returning to this row follows the draft an exit trigger starts, even
@@ -2451,6 +2573,54 @@ fn a_portal_keeps_its_unsaved_target_after_a_peer_insert() {
         expect_shown(&mut app, &format!("shifted 101/{row}/0/0"));
         assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), before, "{tag}");
     }
+}
+
+/// Count the records held by the window, including a draft and a
+/// pending deletion. Assigning again to one record adds nothing.
+#[test]
+fn record_open_count_includes_each_changed_portal_row_once() {
+    const SAMPLE: &str = r#"$log & Get ( RecordOpenState ) & "/" & Get ( RecordOpenCount ) & " ""#;
+    let hosted = host_with("portal-open-count", |root| {
+        let select = |row| {
+            let mut step = go_to_portal_row_number(row);
+            step.set_flag(flag::SELECT_ALL, true);
+            step
+        };
+        add_script(
+            root,
+            &fixture::script(
+                91,
+                "Count notes",
+                vec![
+                    fixture::on(86, true),
+                    go_to_object(r#""Notes portal""#),
+                    select("2"),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#""saved""#),
+                    note("$log", SAMPLE),
+                    select("3"),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#""draft""#),
+                    note("$log", SAMPLE),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#""again""#),
+                    note("$log", SAMPLE),
+                    without_dialog(104),
+                    note("$log", SAMPLE),
+                    without_dialog(51),
+                    note("$log", SAMPLE),
+                    go_to_object(r#""Notes portal""#),
+                    select("2"),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#""saved""#),
+                    select("1"),
+                    without_dialog(104),
+                    note("$log", SAMPLE),
+                    without_dialog(51),
+                    show(r#""open " & $log & Get ( RecordOpenCount )"#),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    expect(&mut app, "Count notes", "open 0/1 0/2 0/2 2/2 0/0 2/3 0");
 }
 
 /// The first pause lets the editor take the keyboard before the script
@@ -2652,6 +2822,68 @@ fn go_to_related_record_starts_from_the_active_row() {
     // the row's record is current; with it the found set is the related
     // records, the row's record current (script-runtime.md 13.24).
     expect(&mut app, "Related", "off 0:2:2:first, on 0:2:2:second");
+}
+
+/// A peer can take the blank row's position or remove the last saved
+/// row. Reading and following the old position must not pick a new note.
+#[test]
+fn a_stale_portal_position_cannot_redirect_go_to_related_record() {
+    for (tag, insert, number) in [("peer-insert", true, "3"), ("peer-delete", false, "2")] {
+        let hosted = host_with(tag, |root| {
+            if !insert {
+                relationship_options(root, 1, 0);
+            }
+            let mut refresh = ScriptStep::new(80);
+            refresh.set_flag(flag::OPTION, true);
+            add_script(
+                root,
+                &fixture::script(
+                    90,
+                    "Follow note",
+                    vec![
+                        fixture::on(86, true),
+                        go_to_object(r#""Notes portal""#),
+                        go_to_portal_row_number(number),
+                        go_to_object(r#""Notes portal""#),
+                        ScriptStep::new(62),
+                        refresh,
+                        note(
+                            "$read",
+                            r#"Get ( ActivePortalRowNumber ) & "/" & Notes::Body"#,
+                        ),
+                        go_to_related_notes(insert),
+                        show(
+                            r#""target " & $read & "/" & Get ( LastError ) & "/" & Get ( LayoutName ) & "/" & Get ( RecordID )"#,
+                        ),
+                    ],
+                ),
+            );
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        common::wait_for_label(&mut app, &format!("Portal Row {number}"));
+        run_to_pause(&mut app, "Follow note");
+        let mut other = hosted.opened();
+        let layout = fixture::NOTES_LAYOUT as u32;
+        if insert {
+            other
+                .create_record(
+                    layout,
+                    [
+                        ("Body".into(), Some("peer".into())),
+                        ("Task".into(), Some("Write tests".into())),
+                    ]
+                    .into(),
+                )
+                .unwrap();
+        } else {
+            other.records(layout, 0, 10).unwrap();
+            other.delete_record(layout, 3).unwrap();
+        }
+        other.close();
+        common::click(&mut app, "Continue");
+        expect_shown(&mut app, &format!("target {number}//101/Portals/1"));
+    }
 }
 
 /// The active note picks the task beyond it, but both tasks stay in the

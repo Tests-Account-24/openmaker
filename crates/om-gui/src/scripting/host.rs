@@ -36,7 +36,7 @@ use om_layout::ScriptTrigger;
 
 use super::session::Shared;
 use super::window::Window;
-use super::{files, Answer, PortalRow, Prompt, ScriptEvent, View};
+use super::{files, Answer, PortalIdentity, PortalRow, Prompt, ScriptEvent, View};
 use crate::script_workspace::BrowseSort;
 use crate::worker::{self, Job, Reply, Request, Response};
 
@@ -153,9 +153,9 @@ pub(crate) enum Act {
     /// Row's Select; the record stays open (Go to Field [ ] commits; this
     /// does not).
     Portal {
-        /// Layout and parent when returning to the active related row.
-        /// Go to Portal Row instead chooses a destination explicitly.
-        returning: Option<(u32, i64)>,
+        /// Layout and parent of a related record or draft that the move
+        /// must keep across exit triggers.
+        row_owner: Option<(u32, i64)>,
         row: Option<PortalRow>,
         select: bool,
     },
@@ -1229,8 +1229,8 @@ impl<'a> WorkerHost<'a> {
             .schema()
             .and_then(|s| s.table_of(row.occurrence))
             .map(|t| t.id);
-        let index = match self.active_row_record(row.occurrence) {
-            Some(record) => self
+        let index = match self.active_row_target(row.occurrence).ok()?? {
+            PortalIdentity::Record(record) => self
                 .s
                 .file
                 .window
@@ -1239,7 +1239,8 @@ impl<'a> WorkerHost<'a> {
                 .related
                 .iter()
                 .position(|d| Some(d.table) == table && d.record == Some(record)),
-            None => self.active_begun_row(row.occurrence),
+            PortalIdentity::New(key) => self.s.file.window.state.uncommitted.draft_index(key),
+            PortalIdentity::Creation => None,
         }?;
         Some((index, cell))
     }
@@ -1629,10 +1630,10 @@ impl<'a> WorkerHost<'a> {
             Act::Portal {
                 row,
                 select,
-                returning,
+                row_owner,
             } => {
                 let state = &self.s.file.window.state;
-                if returning.is_some() && returning != state.layout.zip(state.record) {
+                if row_owner.is_some() && row_owner != state.layout.zip(state.record) {
                     return Err(ErrorCode::RECORD_MISSING.into());
                 }
                 let row = match row {
@@ -1651,7 +1652,7 @@ impl<'a> WorkerHost<'a> {
                                 // next write cannot use the first related record.
                                 let window = &mut self.s.file.window;
                                 if number.is_err()
-                                    && returning.is_some()
+                                    && row_owner.is_some()
                                     && window.state.portal.is_none()
                                     && window.state.focus.is_none()
                                 {
@@ -3150,13 +3151,23 @@ impl<'a> WorkerHost<'a> {
         } else if window.is_new() {
             1
         } else if !state.drafts.is_empty() || !window.cells().is_empty()
-            // Entering a change on either kind of portal row opens
-            // the parent. Set Field alone leaves it closed (13.24).
-            || state.uncommitted.related.iter().any(|d| !d.deleted && !d.typed.is_empty())
+            // Typing in a portal or deleting a saved or draft row opens the
+            // parent. Set Field alone leaves it closed (13.24).
+            || state.uncommitted.discarded_related_draft
+            || state.uncommitted.related.iter().any(|d| d.deleted || !d.typed.is_empty())
         {
             2
         } else {
             0
+        };
+        let open_related_records = if find {
+            0
+        } else {
+            let parent = window
+                .table
+                .zip(state.record)
+                .filter(|_| record_open_state != 0);
+            state.uncommitted.open_related_records(parent)
         };
         let sorted = window.sorted;
         let table_name = occurrence
@@ -3301,6 +3312,7 @@ impl<'a> WorkerHost<'a> {
             request_omit: state.find.get(state.find_index).is_some_and(|r| r.omit),
             sorted,
             record_open_state: Some(record_open_state),
+            open_related_records,
             modified_fields: modified,
             windows,
             other_files,
@@ -4910,11 +4922,18 @@ impl ScriptHost for WorkerHost<'_> {
         let occurrence = self.s.file.occurrence;
         self.s.file.window.row_record = match self.s.file.window.state.portal {
             Some(row) if row.row > 0 => {
-                let record = self.active_row_record(row.occurrence).or_else(|| {
-                    // A row begun in the creation row: its draft (#1014).
-                    let index = self.active_begun_row(row.occurrence)?;
-                    BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)
-                });
+                let record = match self.active_row_target(row.occurrence) {
+                    Ok(Some(PortalIdentity::Record(id))) => Some(id),
+                    Ok(Some(PortalIdentity::New(key))) => self
+                        .s
+                        .file
+                        .window
+                        .state
+                        .uncommitted
+                        .draft_index(key)
+                        .and_then(|index| BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)),
+                    _ => None,
+                };
                 Some((row.occurrence, record))
             }
             _ => None,
