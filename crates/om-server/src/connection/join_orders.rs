@@ -92,6 +92,9 @@ impl Lab {
         let mut file = OpenFile {
             hosted: Arc::clone(&self.hosted),
             nonce: 0,
+            session_value: 0,
+            read_only: false,
+            repeatable: false,
             account: None,
             close: CloseStep::None,
             withheld: Default::default(),
@@ -513,6 +516,9 @@ fn every_order_of_a_connect_during_a_bulk_close_and_a_joined_read() {
                         let mut file = OpenFile {
                             hosted: Arc::clone(&hosted),
                             nonce: 0,
+                            session_value: 0,
+                            read_only: false,
+                            repeatable: false,
                             account: None,
                             close: CloseStep::None,
                             withheld: Default::default(),
