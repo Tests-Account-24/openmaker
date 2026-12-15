@@ -1607,34 +1607,17 @@ impl WorkerHost<'_> {
         }
     }
 
-    /// Only Set Field inputs participate in the saved-row deletion trials.
-    pub(super) fn refreshed_input(
-        &self,
-        context: &Context,
-        field: FieldId,
-        record: u64,
-    ) -> Option<(usize, String)> {
-        let open = &self.s.file.window.state.uncommitted;
-        if self.elevated
-            || self.report_record.is_some()
-            || !open.refreshed_totals.contains_key(&field.occurrence)
-        {
+    /// A saved Number first read after Set Field contributes the assignment,
+    /// including a clear. Editor input still uses the saved value (13.24).
+    pub(super) fn saved_input(&self, draft: &RelatedDraft, field: u64) -> Option<String> {
+        if self.elevated || self.report_record.is_some() || draft.typed.contains(&field) {
             return None;
         }
-        let (index, draft) = self.aggregate_draft(
-            context.occurrence?,
-            context.record?,
-            field.occurrence,
-            field.field,
-            Some(record),
-        )?;
+        let value = draft.assigned_inputs.get(&field)?;
         let access = self.schema()?.authenticated_account.set_access.as_ref()?;
-        if draft.typed.contains(&field.field) || !access.modifies_field_id(draft.table, field.field)
-        {
-            return None;
-        }
-        let value = draft.assigned_inputs.get(&field.field)?;
-        Some((index, value.clone().unwrap_or_default()))
+        access
+            .modifies_field_id(draft.table, field)
+            .then(|| value.clone().unwrap_or_default())
     }
 
     /// A scalar read and Go to Related Record must agree on which row

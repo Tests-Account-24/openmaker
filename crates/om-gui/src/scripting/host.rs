@@ -4300,9 +4300,14 @@ impl CalcHost for WorkerHost<'_> {
             return values;
         };
         let cx = Ctx::new(&schema.locale, self.today);
+        let mut assigned = false;
         for index in 0..state.uncommitted.related.len() {
             let draft = &self.s.file.window.state.uncommitted.related[index];
             if draft.occurrence != field.occurrence {
+                continue;
+            }
+            if draft.record.is_some() {
+                assigned |= draft.assigned_inputs.contains_key(&field.field);
                 continue;
             }
             let Some(current) = self.new_line_total(draft, field.field) else {
@@ -4351,6 +4356,16 @@ impl CalcHost for WorkerHost<'_> {
                 counted,
             });
         }
+        // A read between two assignments fixes the other saved lines'
+        // contributions too. Record it only after any new line has had
+        // a chance to contribute. Deletion has its own readings (13.24).
+        let open = &self.s.file.window.state.uncommitted;
+        if assigned
+            && !open.refreshed_totals.contains_key(&field.occurrence)
+            && portals::plain_number(&schema, field.occurrence, field.field)
+        {
+            self.remember_line_total(context, field, function);
+        }
         values
     }
 
@@ -4392,10 +4407,18 @@ impl CalcHost for WorkerHost<'_> {
             let cx = Ctx::new(&self.schema()?.locale, self.today);
             return Some(Ok(stored_value(&text, ValueType::Number, &cx)));
         }
-        if let Some((index, current)) = self
-            .line_calculation(context, field.occurrence, record, field.field)
-            .or_else(|| self.refreshed_input(context, field, record))
-        {
+        let input = self.aggregate_draft(
+            context.occurrence?,
+            context.record?,
+            field.occurrence,
+            field.field,
+            Some(record),
+        );
+        let line = match input {
+            Some((index, draft)) => self.saved_input(draft, field.field).map(|v| (index, v)),
+            None => self.line_calculation(context, field.occurrence, record, field.field),
+        };
+        if let Some((index, current)) = line {
             // Only an edited line needs the old value. Both paths above
             // have checked the relationship and field access.
             let window = &self.s.file.window;
@@ -4403,15 +4426,18 @@ impl CalcHost for WorkerHost<'_> {
             let key = (context.occurrence?, context.record?, field);
             let early = if draft.first_totals.contains_key(&field.field) {
                 None
-            } else if portals::plain_number(self.schema()?, field.occurrence, field.field) {
-                window
+            } else {
+                // Deletion restarts saved inputs only. An empty set of
+                // readings since deletion also supersedes earlier reads.
+                match window
                     .state
                     .uncommitted
                     .refreshed_totals
                     .get(&field.occurrence)
-                    .and_then(|fields| fields.get(&field.field))
-            } else {
-                window.early_line_totals.get(&key)
+                {
+                    Some(fields) if input.is_some() => fields.get(&field.field),
+                    _ => window.early_line_totals.get(&key),
+                }
             };
             let prior = if let Some(early) = early {
                 let stored = self.stored_values(draft.table, record)?;
@@ -4435,13 +4461,7 @@ impl CalcHost for WorkerHost<'_> {
             let cx = Ctx::new(&self.schema()?.locale, self.today);
             return Some(Ok(stored_value(&text, ValueType::Number, &cx)));
         }
-        self.aggregate_draft(
-            context.occurrence?,
-            context.record?,
-            field.occurrence,
-            field.field,
-            Some(record),
-        )?;
+        input?;
         // Read through the same provider cache without the window's
         // pending edits. List and direct reads keep using the overlays.
         let fetch = |needs: &[CalcNeed]| self.provider.borrow_mut().calc_data(needs).ok();

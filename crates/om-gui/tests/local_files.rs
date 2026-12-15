@@ -2494,12 +2494,26 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
            & "/" & Max ( Notes::Amount )"#,
     );
     let edit_then_delete = vec![
-        // Discarding the only draft leaves no pending writes. Revert
-        // must still end the deletion's effect on later assignments.
+        // The previous script read Sum. Min first sees the replacement.
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "11"),
+        prices.clone(),
+        revert.clone(),
+        // A read between assignments also holds the other line's price.
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "11"),
+        reading(r#""between " & Sum ( Notes::Amount )"#),
+        first.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "17"),
+        prices.clone(),
+        revert.clone(),
+        // Revert ends the deletion's effect. Only Min has an early read
+        // when we edit the price again.
         last.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "13"),
         delete.clone(),
         revert.clone(),
+        reading(r#""minimum " & Min ( Notes::Amount )"#),
         second.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "11"),
         prices.clone(),
@@ -2507,6 +2521,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         delete.clone(),
         prices.clone(),
         revert.clone(),
+        prices.clone(),
         second.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "11"),
         prices.clone(),
@@ -2766,6 +2781,8 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         show(r#""editing " & Get ( RecordOpenState ) & "/" & Get ( ActiveFieldName )"#),
         report.clone(),
         commit.clone(),
+        // The saved-row control read the totals after the preceding commit.
+        report.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "20"),
         report.clone(),
         commit,
@@ -2830,6 +2847,11 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         ),
         fixture::script(16, "Remember line on commit", vec![remember_line]),
         fixture::script(17, "Delete another line", edit_then_delete),
+        fixture::script(
+            18,
+            "Read saved price",
+            vec![reading(r#""saved " & Sum ( Notes::Amount )"#)],
+        ),
     ]);
     fixture::add_field(
         &mut root,
@@ -2988,6 +3010,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         "editing 2/Amount",
         "0|0|||10",
         "0|1|10|10|10", // OnObjectSave during Commit Records.
+        "0|1|10|10|10", // The read after Commit Records holds Sum at 10.
         "0|1|10|20|20",
         "0|1|20|20|20",
         "0|1|20||",
@@ -3038,9 +3061,21 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     // Saved prices 20 and 10. A deletion exposes the other line's edit
     // before commit, even when the deleted line was only a draft.
     common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Read saved price");
+    common::wait_for_label(&mut app, "saved 30");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "the saved price", |app| {
+        !app.state().script_running() && !common::unsaved(app)
+    });
+    common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Delete another line");
     for label in [
-        "prices 2/30/15/10/20",
+        "prices 2/30/15/11/20",
+        "between 31",
+        "prices 2/31/15.5/11/17",
+        "minimum 10",
+        "prices 2/31/15.5/10/20",
+        "prices 2/31/15.5/10/20",
         "prices 2/30/15/10/20",
         "prices 2/30/15/10/20",
         "prices 1/11/11/11/11",

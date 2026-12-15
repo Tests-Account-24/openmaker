@@ -492,8 +492,8 @@ pub(crate) struct Window {
     table_sorts: HashMap<u64, TableSort>,
     /// The fields of the record last left (Insert from Last Visited).
     last_visited: HashMap<String, String>,
-    /// Totals read before any related edit, by parent occurrence, record
-    /// and line field. Record ids alone can repeat across layout contexts.
+    /// Totals read before a line's first edit, by parent occurrence, record
+    /// and line field. Already edited lines keep their own first readings.
     pub early_line_totals: HashMap<(u64, u64, FieldId), Vec<NumericAggregate>>,
     /// The record of the active portal row, by its occurrence, as the
     /// step's calculations read it (`Rel::Field` is that row's value;
