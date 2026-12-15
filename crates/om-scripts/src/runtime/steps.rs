@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use om_calc::eval::{Repetition, VarScope};
+use om_calc::eval::{Repetition, Storage, VarScope};
 use om_calc::{Ctx, Value, ValueType};
 
 use super::host::{encoding, visibility, Bar, StepArg};
@@ -466,7 +466,7 @@ impl Runtime {
         if spec.repetition() < 0 {
             return Err(ErrorCode::UNAVAILABLE);
         }
-        let repetition = if spec.repetition() == 0 {
+        let (repetition, wrapped) = if spec.repetition() == 0 {
             let Some(index) = self.eval_slot(host, step, 10).map(|e| e.value) else {
                 return Ok(None);
             };
@@ -487,21 +487,34 @@ impl Runtime {
                     ErrorCode::FIELD_MISSING
                 });
             }
-            n.and_then(|n| u32::try_from(n).ok())
+            // Pro takes the low 16 bits even beyond i64 (13.6).
+            // AsLongLong retains those bits of the integer part.
+            match n.and_then(|n| u16::try_from(n).ok()) {
+                Some(rep) => (u32::from(rep), false),
+                None => (u32::from(number.as_long_long() as u16), true),
+            }
         } else {
-            Some(field.repetition)
+            (field.repetition, false)
         };
-        // Even an overflowing positive index needs the same metadata
-        // check. Treating it as absent can append LF or report 111.
-        if repetition != Some(1) && !host.knows_field_repetitions() {
+        // A wrapped 1 still needs a real count. An absent source can
+        // append LF, so check the metadata before treating it as empty.
+        if (wrapped || repetition != 1) && !host.knows_field_repetitions() {
             return Err(ErrorCode::UNAVAILABLE);
         }
-        Ok(repetition
-            .filter(|&r| r <= info.repetitions)
-            .map(|repetition| FieldRef {
-                repetition,
-                ..field
-            }))
+        if repetition == 0 || repetition > info.repetitions {
+            return Ok(None);
+        }
+        // Only global Text was measured. Do not redirect an access to a
+        // saved value or another field type based on those observations.
+        if wrapped
+            && (!matches!(info.storage, Storage::Global) || info.value_type != ValueType::Text)
+        {
+            return Err(ErrorCode::UNAVAILABLE);
+        }
+        Ok(Some(FieldRef {
+            repetition,
+            ..field
+        }))
     }
 
     /// Write to Data File resolves its source after the file ID, before
