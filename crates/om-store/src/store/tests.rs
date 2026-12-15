@@ -5636,3 +5636,50 @@ fn give_ups_crashed_at_every_step(every_fate: bool) {
         );
     }
 }
+
+/// A member's required end (server-storage.md 7.5): recorded only in
+/// repair, in both copies of `state`, kept as recorded across a restart;
+/// and the record cleared only once it is known and the log is durable
+/// through it, in both copies too.
+#[test]
+fn a_member_records_its_required_end_and_leaves_repair_only_durable_through_it() {
+    let sim = Sim::new(41);
+    let fs: Arc<dyn Fs> = Arc::new(sim.fs());
+    Store::create_member(fs.clone(), &sim.random(), CONFIG).unwrap();
+    let (mut store, _) = Store::open_member(fs.clone(), CONFIG, Fencing::Kept).unwrap();
+    // Not in repair: no required end.
+    assert!(matches!(
+        store.record_required_end(2),
+        Err(WriteError::Rule(_))
+    ));
+    store
+        .log
+        .update_state(|v| v.repair = Some(Repair { required_end: None }))
+        .unwrap();
+    // Not yet known: no leaving.
+    assert!(matches!(store.leave_repair(), Err(WriteError::Rule(_))));
+    store.record_required_end(2).unwrap();
+    let in_both = |sim: &Sim| {
+        let bytes = sim.durable(crate::state::FILE).unwrap();
+        crate::state::copies_in(&bytes).map(|c| c.unwrap().1.repair)
+    };
+    let known = Some(Repair {
+        required_end: Some(2),
+    });
+    assert_eq!(in_both(&sim), [known, known]);
+    // Durable through 0: no leaving.
+    assert!(matches!(store.leave_repair(), Err(WriteError::Rule(_))));
+    // A restart keeps the end as recorded, whatever the log says.
+    drop(store);
+    let (mut store, _) = Store::open_member(fs.clone(), CONFIG, Fencing::Kept).unwrap();
+    assert_eq!(store.repair_record(), known);
+    store.propose(1, 0, &Payload::Empty).unwrap();
+    store.propose(1, 0, &Payload::Empty).unwrap();
+    store.flush_member(0).unwrap();
+    store.leave_repair().unwrap();
+    assert_eq!(store.repair_record(), None);
+    assert_eq!(in_both(&sim), [None, None]);
+    drop(store);
+    let (store, _) = Store::open_member(fs, CONFIG, Fencing::Kept).unwrap();
+    assert_eq!(store.repair_record(), None);
+}
