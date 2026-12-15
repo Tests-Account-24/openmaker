@@ -3151,9 +3151,9 @@ impl<'a> WorkerHost<'a> {
         } else if window.is_new() {
             1
         } else if !state.drafts.is_empty() || !window.cells().is_empty()
-            // Entering a change on either kind of portal row opens
-            // the parent. Set Field alone leaves it closed (13.24).
-            || state.uncommitted.related.iter().any(|d| !d.deleted && !d.typed.is_empty())
+            // Typing in a portal or deleting a saved row opens the
+            // parent. Set Field alone leaves it closed (13.24).
+            || state.uncommitted.related.iter().any(|d| d.deleted || !d.typed.is_empty())
         {
             2
         } else {

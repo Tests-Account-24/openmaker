@@ -879,12 +879,14 @@ fn scripts() -> Vec<Script> {
                 ),
                 go_to_object("\"Note body\""),
                 note("$object", STATE),
+                note("$before", "Get ( RecordOpenState )"),
                 without_dialog(104),
                 note(
                     "$deleted",
                     "Get ( LastError ) & \":\" & Get ( ActivePortalRowNumber ) & \":\" & \
                      Substitute ( List ( Notes::Body ) ; ¶ ; \"/\" )",
                 ),
+                note("$open", "Get ( RecordOpenState )"),
                 without_dialog(75),
                 note(
                     "$commit",
@@ -892,7 +894,8 @@ fn scripts() -> Vec<Script> {
                 ),
                 show(
                     "\"nothing \" & $nothing & \", object \" & $object & \", deleted \" & \
-                     $deleted & \", commit \" & $commit",
+                     $deleted & \", commit \" & $commit & \", open \" & $before & \"/\" & \
+                     $open & \"/\" & Get ( RecordOpenState )",
                 ),
             ],
         ),
@@ -2311,7 +2314,7 @@ fn delete_portal_row_deletes_the_active_rows_record() {
     expect(
         &mut app,
         "Delete",
-        "nothing 3:2, object 0:1:Body:Notes:first, deleted 0:0:second, commit 0:1",
+        "nothing 3:2, object 0:1:Body:Notes:first, deleted 0:0:second, commit 0:1, open 0/2/0",
     );
     let ids: Vec<u64> = stored(&hosted, NOTES, &[])
         .into_iter()
