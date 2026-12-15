@@ -14,7 +14,7 @@ use crate::copy::{Give, Receiving, Serving, Taken, Want};
 use crate::entry::ServerId;
 use crate::log;
 use crate::page::Hash;
-use crate::pagefile::{CopyError, EntryId};
+use crate::pagefile::{CopyError, EntryId, Purpose};
 
 /// What a leader offers for a copy: the state's entry and its number of
 /// trees, in this build's tree format.
@@ -235,6 +235,19 @@ impl Store {
             }
             Err(e) => return Err(self.stop(format!("a copy's install failed: {e}"))),
         }
+        // The groups the installed state has open hold the room for their
+        // later application, as at an open (section 6.9); what the old
+        // state's groups held goes back first.
+        let groups = match super::StoreTree::of(&*self.pages).and_then(|state| state.groups()) {
+            Ok(groups) => groups,
+            Err(e) => return Err(self.stop(format!("the installed state's groups: {e}"))),
+        };
+        let held: u64 = groups.iter().map(|(_, g)| g.held).sum();
+        self.pages.unhold(self.pages.space().groups);
+        if let Err(e) = self.pages.hold(at.index + 1, held, Purpose::Recovery) {
+            return Err(self.stop(format!("the room of the installed state's groups: {e}")));
+        }
+        self.groups = groups.len() as u64;
         let position = log::Position {
             index: at.index,
             term: at.term,

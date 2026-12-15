@@ -6266,3 +6266,58 @@ fn a_copy_takes_nothing_hostile_and_answers_no_place_the_pin_does_not_hold() {
     assert_eq!(member.root_hashes(), leader.root_hashes());
     trees_whole(&member).unwrap();
 }
+
+/// A member that installed a state holds the room of the groups that state
+/// has open, as an open does (section 6.9): the entry that ends one, applied
+/// after the install, draws what it holds, and what the member's old state
+/// held for its own groups goes back.
+#[test]
+fn an_install_holds_the_room_of_the_groups_its_state_has_open() {
+    let mut payloads = copy_payloads(20);
+    let open = |id: u64, k: u8| {
+        Payload::Change(Change {
+            group: Some(crate::entry::Group {
+                id,
+                step: Step::Open(vec![GroupPath {
+                    file: 1,
+                    path: vec![b"g".to_vec(), vec![k]],
+                }]),
+            }),
+            edits: vec![Edit::leaf(
+                vec![b"g".to_vec(), vec![k], b"x".to_vec()],
+                vec![k; 3_000],
+            )],
+            ..Change::default()
+        })
+    };
+    // The leader's state has group 21 open; the member's has its own group
+    // 3 open, which the state it installs does not hold.
+    payloads.push((1, open(21, 9)));
+    let (_, _, mut leader) = copy_member(95, &payloads);
+    let mut mine = payloads[..2].to_vec();
+    mine.push((1, open(3, 4)));
+    let (_, _, mut member) = copy_member(96, &mine);
+    copy_state(&mut leader, &mut member, 16 << 10)
+        .unwrap()
+        .expect("installed");
+    let held = member.space().groups;
+    // The leader closes group 21; the member takes and applies the close.
+    let close = Payload::Change(Change {
+        group: Some(crate::entry::Group {
+            id: 21,
+            step: Step::Close,
+        }),
+        ..Change::default()
+    });
+    let wire = leader.propose(1, 1, &close).unwrap();
+    let d = leader.flush_member(0).unwrap();
+    leader.set_committed(d.index).unwrap();
+    leader.publish(d.index).unwrap();
+    member.append_wire(&[wire]).unwrap();
+    let d = member.flush_member(0).unwrap();
+    member.set_committed(d.index).unwrap();
+    member.publish(d.index).unwrap();
+    assert_eq!(member.root_hashes(), leader.root_hashes());
+    assert!(held > 0, "the installed state's open group holds no room");
+    assert_eq!(member.space().groups, 0, "held {held} before the close");
+}
