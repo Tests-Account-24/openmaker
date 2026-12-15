@@ -413,6 +413,18 @@ mod tests {
             .unwrap();
         assert!(dialog.has_flag(flag::NO_INTERACT));
 
+        // Trigger Claris Connect Flow stores text even without a target.
+        let mut flow = ScriptStep::new(211);
+        flow.set_text(0, Some("literal"));
+        assert!(!flow.parameter("Target").unwrap().is_stored());
+        let target = ParamValue::Variable("$out".into());
+        flow.set_parameter("Target", target.clone()).unwrap();
+        assert_eq!(flow.parameter("Target").unwrap().value(), Some(target));
+        assert_eq!(
+            flow.parameter("Text").unwrap().value(),
+            Some(ParamValue::Text("literal".into()))
+        );
+
         let mut insert = ScriptStep::new(61);
         insert
             .set_parameter("Target", ParamValue::Variable("$out".into()))
