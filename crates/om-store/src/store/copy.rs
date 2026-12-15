@@ -93,6 +93,33 @@ impl Store {
         }
     }
 
+    /// Sets the planted defect of a copy (`consensus::Plant`).
+    #[cfg(test)]
+    pub(crate) fn plant_copy(&mut self, plant: super::CopyPlant) {
+        self.copy_plant = Some(plant);
+    }
+
+    /// Every page of every tree of the newest version read back, each
+    /// checked against the hash its parent holds: the number of pages, or
+    /// the first that fails.
+    #[cfg(test)]
+    pub(crate) fn trees_whole(&self) -> Result<u64, String> {
+        use crate::page::PageStore;
+        let mut pages = 0;
+        for (name, root) in self.pages.trees() {
+            let mut stack = vec![(root.page, root.hash)];
+            while let Some((n, h)) = stack.pop() {
+                let page = self
+                    .pages
+                    .read(n, &h)
+                    .map_err(|f| format!("tree {name}, page {n}: {f}"))?;
+                pages += 1;
+                stack.extend(page.references());
+            }
+        }
+        Ok(pages)
+    }
+
     /// The copies pinned.
     #[cfg(test)]
     pub(crate) fn pinned(&self) -> Vec<Pinned> {
@@ -122,7 +149,13 @@ impl Store {
             return Ok(false);
         }
         match Receiving::begin(&self.pages, self.published.pin.clone(), at, trees) {
-            Ok(r) => {
+            #[allow(unused_mut)]
+            Ok(mut r) => {
+                #[cfg(test)]
+                r.plant(
+                    self.copy_plant == Some(super::CopyPlant::HashUnchecked),
+                    self.copy_plant == Some(super::CopyPlant::PartWay),
+                );
                 self.copying = Some(r);
                 Ok(true)
             }
@@ -133,11 +166,6 @@ impl Store {
     /// What the copy asks next; `None` without a copy.
     pub(crate) fn state_want(&self) -> Option<Want> {
         self.copying.as_ref().map(|r| r.want())
-    }
-
-    /// The entry the copy's state is at; `None` without a copy.
-    pub(crate) fn copying_at(&self) -> Option<EntryId> {
-        self.copying.as_ref().map(|r| r.at())
     }
 
     /// Takes an answer into the copy: what it took, and whether the copy is
@@ -207,11 +235,21 @@ impl Store {
         };
         let holds = at.index <= self.log.durable().index
             && self.entry_at(at.index)? == Some((at.term, at.hash.0));
-        if holds {
+        #[cfg(test)]
+        let marker_kept = self.copy_plant == Some(super::CopyPlant::MarkerKept);
+        #[cfg(not(test))]
+        let marker_kept = false;
+        #[cfg(test)]
+        let log_kept = self.copy_plant == Some(super::CopyPlant::LogKept);
+        #[cfg(not(test))]
+        let log_kept = false;
+        if log_kept {
+            // Planted: the log left as it is.
+        } else if holds {
             if self.log.committed() < at.index {
                 self.set_committed(at.index)?;
             }
-        } else if let Err(e) = self.log.discard(position) {
+        } else if let Err(e) = self.log.discard_as(position, !marker_kept) {
             return Err(self.stop_log(format!("the log's discard for an install: {e}"), &e));
         }
         self.publish_at(Position {

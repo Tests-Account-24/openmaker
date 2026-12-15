@@ -304,6 +304,12 @@ pub struct Receiving {
     kept: BTreeMap<Place, (PageNo, Hash)>,
     /// Pages received and taken.
     received: u64,
+    /// The simulator's planted defects (`consensus::Plant`): a page taken
+    /// whatever its hash, and an install planned once the table is taken.
+    #[cfg(test)]
+    unchecked: bool,
+    #[cfg(test)]
+    part_way: bool,
 }
 
 impl fmt::Debug for Receiving {
@@ -350,7 +356,18 @@ impl Receiving {
             wanted: BTreeSet::new(),
             kept: BTreeMap::new(),
             received: 0,
+            #[cfg(test)]
+            unchecked: false,
+            #[cfg(test)]
+            part_way: false,
         })
+    }
+
+    /// Sets the simulator's planted defects of the walk.
+    #[cfg(test)]
+    pub(crate) fn plant(&mut self, unchecked: bool, part_way: bool) {
+        self.unchecked = unchecked;
+        self.part_way = part_way;
     }
 
     /// The entry the state is at.
@@ -371,6 +388,10 @@ impl Receiving {
     /// Whether every row and every page asked for is taken: the copy can be
     /// installed.
     pub fn complete(&self) -> bool {
+        #[cfg(test)]
+        if self.part_way && self.rows.len() == self.trees as usize && self.received > 0 {
+            return true;
+        }
         self.rows.len() == self.trees as usize && self.wanted.is_empty()
     }
 
@@ -486,7 +507,11 @@ impl Receiving {
         let Ok(page) = Page::rebuild(asked.number, region, &vec![0; refs]) else {
             return Ok(false);
         };
-        if page.hash() != asked.hash || page.written() > self.at().index {
+        #[cfg(test)]
+        let hash_checked = !self.unchecked;
+        #[cfg(not(test))]
+        let hash_checked = true;
+        if (hash_checked && page.hash() != asked.hash) || page.written() > self.at().index {
             return Ok(false);
         }
         let fits = match asked.expect {
@@ -613,8 +638,15 @@ impl Receiving {
         Some(())
     }
 
-    /// The page file's copy, to install.
+    /// The page file's copy, to install; planted, one that gives back what
+    /// it took and did not write.
     pub fn into_copy(self) -> pagefile::Copy {
-        self.copy
+        #[allow(unused_mut)]
+        let mut copy = self.copy;
+        #[cfg(test)]
+        if self.part_way {
+            copy.plant_part_way();
+        }
+        copy
     }
 }

@@ -1888,17 +1888,20 @@ impl Core {
         self.unreadable = rec.unreadable;
         let counts = r.term == self.term || planted!(self, LeaveByStateEarlierTerm);
         if self.repair.is_some() && counts {
-            let through = if planted!(self, LeaveByStateBeforeEnd) {
-                MAX_INDEX
-            } else {
-                r.at.index
-            };
             let through = match self.chain {
-                Some((t, i)) if t == self.term => i.max(through),
-                _ => through,
+                Some((t, i)) if t == self.term => i.max(r.at.index),
+                _ => r.at.index,
             };
             self.chain = Some((self.term, through));
-            let leave = self.leave_if_due();
+            let leave = if planted!(self, LeaveByStateBeforeEnd) {
+                // Planted: the state counts for leaving whatever the end.
+                self.repair = None;
+                self.chain = None;
+                self.answered = None;
+                vec![Action::Leave]
+            } else {
+                self.leave_if_due().into_iter().collect()
+            };
             if planted!(self, AckBeforeStateClearing) {
                 // Planted: the clearing waits for the next flush, after the
                 // acknowledgement it answers.
@@ -2709,6 +2712,20 @@ impl Member {
         #[cfg(test)]
         if cfg.plant == Some(Plant::TermOneSlot) {
             store.plant_term_once();
+        }
+        #[cfg(test)]
+        {
+            use crate::store::CopyPlant;
+            let copy = match cfg.plant {
+                Some(Plant::PageHashUnchecked) => Some(CopyPlant::HashUnchecked),
+                Some(Plant::InstalledPartWay) => Some(CopyPlant::PartWay),
+                Some(Plant::LogKeptAcrossInstall) => Some(CopyPlant::LogKept),
+                Some(Plant::MarkerNotMoved) => Some(CopyPlant::MarkerKept),
+                _ => None,
+            };
+            if let Some(copy) = copy {
+                store.plant_copy(copy);
+            }
         }
         if store.server() != cfg.me {
             return Err(MemberError::Config("the store is another member's"));

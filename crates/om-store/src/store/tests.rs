@@ -5934,3 +5934,148 @@ fn a_copy_and_its_install_outlast_a_crash_at_every_disk_call() {
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
     assert!(finished > 0, "no open finished an install: {seen:?}");
 }
+
+/// The cost of a copy (section 7.5, "State, as built"), between two
+/// simulated disks: a leader's state of `OM_COPY_MB` megabytes (300 by
+/// default) copied to a member with nothing in common, and to one holding
+/// the state 2% of the entries before it; the pages given and kept, the
+/// bytes and the time; and what the leader's pin keeps while the leader
+/// writes 2% more and checkpoints twice. A measurement:
+/// `cargo test --release -p om-store --lib copy_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement: run in release, OM_COPY_MB to size"]
+fn copy_cost() {
+    use std::time::Instant;
+    const BIG: Config = Config {
+        log: log::Config {
+            segment_size: 64 << 20,
+            max_payload: 48 << 10,
+        },
+        pages: pagefile::Config {
+            cache_bytes: 64 << 20,
+            dirty_budget: 4096,
+            reserve: 32,
+            growth: 1024,
+        },
+    };
+    let mb: u64 = std::env::var("OM_COPY_MB")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(300);
+    // Changes of eight values of 3,900 bytes each, over keys that spread
+    // them: about 31 KB of tree a change.
+    let change = |k: u64| {
+        let edits = (0..8u64)
+            .map(|j| {
+                let n = k * 8 + j;
+                let mut v = vec![0u8; 3_900];
+                for (i, b) in v.iter_mut().enumerate() {
+                    *b = (n.wrapping_mul(2_654_435_761) >> (i % 24)) as u8 ^ i as u8;
+                }
+                Edit::leaf(vec![b"v".to_vec(), n.to_be_bytes().to_vec()], v)
+            })
+            .collect();
+        Payload::Change(Change {
+            edits,
+            ..Change::default()
+        })
+    };
+    let entries = mb * 1024 / 31;
+    let build = |seed: u64, upto: u64| {
+        let sim = Sim::new(seed);
+        let fs: Arc<dyn Fs> = Arc::new(sim.fs());
+        Store::create_member(fs.clone(), &sim.random(), BIG).unwrap();
+        let (mut s, _) = Store::open_member(fs, BIG, Fencing::Kept).unwrap();
+        s.propose(
+            1,
+            1,
+            &Payload::File(FileEvent::Added {
+                name: b"big".to_vec(),
+                flags: 0,
+                page0: vec![7; 16],
+            }),
+        )
+        .unwrap();
+        for k in 0..upto {
+            s.propose(1, 1, &change(k)).unwrap();
+            if k % 16 == 15 || k + 1 == upto {
+                let d = s.flush_member(0).unwrap();
+                s.set_committed(d.index).unwrap();
+                s.publish(d.index).unwrap();
+            }
+            if k % 512 == 511 {
+                s.checkpoint_member().unwrap();
+            }
+        }
+        s.checkpoint_member().unwrap();
+        (sim, s)
+    };
+    let started = Instant::now();
+    let (_lsim, mut leader) = build(81, entries);
+    let pages = leader.trees_whole().unwrap();
+    eprintln!(
+        "the leader: {entries} entries, {pages} pages of trees ({} MB), built in {:.1} s",
+        pages * 16 / 1024,
+        started.elapsed().as_secs_f64()
+    );
+    for (name, common) in [("nothing in common", 0), ("2% behind", entries * 98 / 100)] {
+        let (_msim, mut member) = build(82, common);
+        let to = member.server();
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert!(member.begin_state_copy(offered.at, offered.trees).unwrap());
+        let (mut given, mut bytes, mut answers) = (0u64, 0u64, 0u64);
+        let started = Instant::now();
+        loop {
+            let want = member.state_want().unwrap();
+            let give = leader.give_state(to, 1, &want, 1 << 20).unwrap();
+            answers += 1;
+            given += give.pages.len() as u64;
+            bytes += give.pages.iter().map(|(_, r)| r.len() as u64).sum::<u64>();
+            let (_, complete) = member.take_state(&give).unwrap().unwrap();
+            if complete {
+                break;
+            }
+        }
+        let (received, kept) = member.copying.as_ref().unwrap().counts();
+        let walked = started.elapsed().as_secs_f64();
+        let started = Instant::now();
+        member.install_state().unwrap().unwrap();
+        let installed = started.elapsed().as_secs_f64();
+        assert_eq!(member.root_hashes(), leader.root_hashes());
+        eprintln!(
+            "{name}: {given} pages given ({} MB of regions) in {answers} answers, {received} \
+             received, {kept} places kept, of {pages}; the walk {walked:.1} s, the install \
+             {installed:.1} s",
+            bytes >> 20
+        );
+        leader.unpin(None);
+    }
+    // What a pin keeps: the leader pins its newest checkpoint, writes 2%
+    // more over the same keys, and checkpoints twice.
+    let to = [9u8; 16];
+    leader.offer_state(to, 2, 1).unwrap().unwrap();
+    for k in 0..entries * 2 / 100 {
+        leader.propose(1, 1, &change(k)).unwrap();
+        if k % 16 == 15 {
+            let d = leader.flush_member(0).unwrap();
+            leader.set_committed(d.index).unwrap();
+            leader.publish(d.index).unwrap();
+        }
+    }
+    let d = leader.flush_member(0).unwrap();
+    leader.set_committed(d.index).unwrap();
+    leader.publish(d.index).unwrap();
+    leader.checkpoint_member().unwrap();
+    leader.checkpoint_member().unwrap();
+    leader.pages.reclaim(usize::MAX);
+    let pinned = leader.pages.space();
+    leader.unpin(None);
+    leader.checkpoint_member().unwrap();
+    leader.pages.reclaim(usize::MAX);
+    let unpinned = leader.pages.space();
+    eprintln!(
+        "the pin: with it, {} pages dying and {} free of {}; without it, {} dying and {} free \
+         of {}",
+        pinned.dying, pinned.free, pinned.end, unpinned.dying, unpinned.free, unpinned.end
+    );
+}

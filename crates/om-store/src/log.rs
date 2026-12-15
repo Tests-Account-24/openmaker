@@ -1433,6 +1433,7 @@ fn begin_after(
     old: Segments,
     base: Position,
     config: Config,
+    move_marker: bool,
 ) -> Result<(u64, SegmentHeader), LogError> {
     let values = *state.values();
     let number = old
@@ -1456,11 +1457,13 @@ fn begin_after(
                 first: number,
                 count: 1,
             };
-            v.marker = Marker {
-                index: base.index,
-                hash: base.hash,
-                committed: base.index,
-            };
+            if move_marker {
+                v.marker = Marker {
+                    index: base.index,
+                    hash: base.hash,
+                    committed: base.index,
+                };
+            }
             if v.mark.take().is_some() {
                 v.repair.get_or_insert(Repair { required_end: None });
             }
@@ -3169,6 +3172,13 @@ impl Log {
     /// next open removes the files `state` no longer lists. A failure after
     /// the segment is written stops the log.
     pub fn discard(&mut self, base: Position) -> Result<(), LogError> {
+        self.discard_as(base, true)
+    }
+
+    /// [`Log::discard`]; without `move_marker` (only the simulator's planted
+    /// defect, `consensus::Plant::MarkerNotMoved`) the marker is left where
+    /// it was.
+    pub(crate) fn discard_as(&mut self, base: Position, move_marker: bool) -> Result<(), LogError> {
         self.usable()?;
         self.check_lock()?;
         if !self.batch.is_empty() {
@@ -3180,13 +3190,14 @@ impl Log {
         self.prepare()?;
         let file = self.spare.take().expect("prepared");
         let old = self.segments();
-        let (number, header) = match begin_after(&mut self.state, &*file, old, base, self.config) {
-            Ok(made) => made,
-            Err(e) => {
-                self.poisoned = true;
-                return Err(e);
-            }
-        };
+        let (number, header) =
+            match begin_after(&mut self.state, &*file, old, base, self.config, move_marker) {
+                Ok(made) => made,
+                Err(e) => {
+                    self.poisoned = true;
+                    return Err(e);
+                }
+            };
         if let Err(e) = remove_run(&*self.fs, old) {
             return Err(self.failed(e));
         }
@@ -3260,7 +3271,7 @@ impl Log {
             Err(e) if e.kind() == ErrorKind::NoSpace => return fail(LogError::NoSpace(e), state),
             Err(e) => return fail(LogError::Disk(e), state),
         };
-        if let Err(e) = begin_after(&mut state, &*file, old, base, config) {
+        if let Err(e) = begin_after(&mut state, &*file, old, base, config, true) {
             return fail(e, state);
         }
         drop(file);

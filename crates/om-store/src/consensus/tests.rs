@@ -55,17 +55,25 @@
 //! - a fenced member sends no vote or pre-vote grant and no
 //!   acknowledgement, stands for nothing, leads nothing and serves nothing;
 //!   an open that found a sign comes up fenced, and so does every later
-//!   start of a member that came up fenced once.
+//!   start of a member that came up fenced once;
+//! - a member holds a copy of its leader's state only as the rule allows
+//!   (offered by the leader it follows in its term, past its published
+//!   entry); an install leaves on the disk every page of the installed
+//!   trees checked, both copies of `state` with the marker at or after the
+//!   installed entry, and a log that begins after it or holds it; a leader
+//!   pins a state only for a member it reports behind that asks within the
+//!   bound, and gives pages only from a state it pins and its log still
+//!   reaches (section 7.5, "State, as built").
 //!
 //! At the end the faults stop and the network heals: the client writes at
 //! every tick for a while ([`World::steady`]); every member must start,
 //! one leader must serve, and every member must hold and publish
-//! everything committed, or be one the leader reports as behind
-//! ([`Core::behind`], state transfer not built) or fenced ([`Core::fenced`],
-//! its disk recording the repair). With a majority fenced no leader can be
-//! elected, and only the checks of every step are asked. Then a minority
-//! goes down for good, and the rest must commit a new entry unless the
-//! disks show one of them behind, or too few of them free to vote.
+//! everything committed, a member behind the leader's base copying the
+//! leader's state on the way and a member in repair leaving it (section
+//! 7.5). With a majority fenced no leader can be elected, and only the
+//! checks of every step are asked. Then a minority goes down for good, and
+//! the rest must commit a new entry unless too few of them are free to
+//! vote.
 //!
 //! `OM_STORE_SCALE=<n>` runs `n` times as many seeds, `OM_STORE_SEEDS=<n>`
 //! seeds 0 to `n - 1` and `OM_STORE_SEEDS=<a>..<b>` seeds `a` to `b - 1`,
@@ -281,11 +289,9 @@ struct Coverage {
     groups_opened: u64,
     groups_left_open_at_an_election: u64,
     passed_over_state: u64,
-    behind: u64,
     /// Ends with a minority down for good in which the rest committed a new
-    /// entry, and in which they could not because one of them is behind.
+    /// entry.
     minority_progress: u64,
-    minority_behind: u64,
     /// Progress targets reached, and followers the disks confirmed behind
     /// or blocked while watched.
     progress_reached: u64,
@@ -325,9 +331,6 @@ struct Coverage {
     fenced_at_end: u64,
     majority_fenced: u64,
     minority_fenced: u64,
-    /// Ends in which a leader served but the members neither fenced nor
-    /// behind, with it, were fewer than a majority: it could not commit.
-    stuck_at_end: u64,
     /// Ends with a minority down for good, judged: with the leader among
     /// them (an election follows), and without it (the fenced went down,
     /// as many as may).
@@ -371,6 +374,18 @@ struct Coverage {
     /// rule does not allow: of an earlier term, and of an earlier start.
     answers_earlier_term: u64,
     answers_earlier_start: u64,
+    /// Copies of a leader's state (section 7.5, "State, as built"): offers
+    /// sent, copies begun, pages given, installs, members that left repair
+    /// by one, pages damaged in flight, power losses of a member copying,
+    /// and the most copies one leader held pinned at once.
+    offers: u64,
+    copies: u64,
+    pages_given: u64,
+    installs: u64,
+    left_by_install: u64,
+    page_damage: u64,
+    copy_losses: u64,
+    pins_most: u64,
 }
 
 impl Coverage {
@@ -402,9 +417,7 @@ impl Coverage {
         self.groups_opened += o.groups_opened;
         self.groups_left_open_at_an_election += o.groups_left_open_at_an_election;
         self.passed_over_state += o.passed_over_state;
-        self.behind += o.behind;
         self.minority_progress += o.minority_progress;
-        self.minority_behind += o.minority_behind;
         self.progress_reached += o.progress_reached;
         self.progress_excused += o.progress_excused;
         self.steady_judged += o.steady_judged;
@@ -426,7 +439,6 @@ impl Coverage {
         self.fenced_at_end += o.fenced_at_end;
         self.majority_fenced += o.majority_fenced;
         self.minority_fenced += o.minority_fenced;
-        self.stuck_at_end += o.stuck_at_end;
         self.minority_leader_down += o.minority_leader_down;
         self.minority_leader_kept += o.minority_leader_kept;
         self.majority_fenced_plain += o.majority_fenced_plain;
@@ -448,6 +460,14 @@ impl Coverage {
         self.cut_sole_holder += o.cut_sole_holder;
         self.answers_earlier_term += o.answers_earlier_term;
         self.answers_earlier_start += o.answers_earlier_start;
+        self.offers += o.offers;
+        self.copies += o.copies;
+        self.pages_given += o.pages_given;
+        self.installs += o.installs;
+        self.left_by_install += o.left_by_install;
+        self.page_damage += o.page_damage;
+        self.copy_losses += o.copy_losses;
+        self.pins_most = self.pins_most.max(o.pins_most);
     }
 }
 
@@ -707,6 +727,9 @@ struct World {
     /// Whether the checks of the fence are made: not with the fence planted
     /// away, where the checks of consensus must find what it costs.
     judge_fence: bool,
+    /// A fixed schedule's fault: the next answer of a copy that carries a
+    /// page below a root has that page damaged as it is sent.
+    damage_give: bool,
     /// Answers for a required end held back until their member has taken a
     /// higher term than theirs, or until a tick.
     held_answers: Vec<(u64, Message)>,
@@ -801,6 +824,7 @@ impl World {
             ruled: BTreeSet::new(),
             small,
             judge_fence: setup.plant != Some(Plant::Unfenced),
+            damage_give: false,
             cov: Coverage {
                 repair_schedules: u64::from(repair.is_some()),
                 ..Coverage::default()
@@ -1164,11 +1188,46 @@ impl World {
             self.repair_loss(i);
             return Ok(());
         }
+        // A power loss of a member copying its leader's state, right before
+        // it takes an answer (one in thirty) or installs (one in four), and
+        // of a leader right before it gives one (one in thirty): either side
+        // part way (section 7.5, "State, as built").
+        let odds = match front {
+            Some(Action::Install) => 4,
+            Some(Action::TakeState(_) | Action::GiveState { .. }) => 30,
+            _ => 0,
+        };
+        if self.faults && odds > 0 && self.rng.one_in(odds) {
+            self.nodes[i].sim.crash(Fates::Drawn);
+            self.nodes[i].member = None;
+            self.nodes[i].down_until = self.now + 1 + self.rng.below(6);
+            self.cov.power_losses += 1;
+            self.cov.copy_losses += 1;
+            self.cov.faults += 1;
+            return Ok(());
+        }
         if matches!(front, Some(Action::Leave)) {
             self.check_leave(i)?;
         }
         let member = self.nodes[i].member.as_mut().unwrap();
         let result = member.perform();
+        if let Ok(Some(done)) = &result {
+            if let Some(installed) = done.installed {
+                self.check_installed(i, installed)?;
+                self.cov.installs += 1;
+                let left = self.core_of(i).repair().is_none();
+                if in_repair && left {
+                    self.cov.left_by_install += 1;
+                }
+            }
+            if let (Some(Action::GiveState { to, copy, .. }), Some(m)) = (&front, &done.sent) {
+                self.check_give(i, *to, *copy, m)?;
+            }
+        }
+        if matches!(front, Some(Action::BeginCopy { .. })) && self.core_of(i).receiving().is_some()
+        {
+            self.cov.copies += 1;
+        }
         if result.is_ok() {
             self.performed(i, front.as_ref(), in_repair, unreadable, recorded);
             // A clearing that returned has cleared both copies on the device.
@@ -1202,7 +1261,34 @@ impl World {
                 let mut answered = 0;
                 let mut appended = None;
                 let sent_body = done.sent.as_ref().map(|m| m.body.clone());
-                if let Some(m) = done.sent {
+                if let Some(mut m) = done.sent {
+                    match &mut m.body {
+                        Body::StateOffer { .. } => self.cov.offers += 1,
+                        Body::StateGive { give, .. } => {
+                            self.cov.pages_given += give.pages.len() as u64;
+                            // A page of a copy damaged in flight: the
+                            // member must not take it (its hash is not the
+                            // one its parent names).
+                            let below = give.pages.iter().position(|(p, _)| !p.path.is_empty());
+                            if let Some(k) = below.filter(|_| self.damage_give) {
+                                self.damage_give = false;
+                                let region = &mut give.pages[k].1;
+                                let last = region.len() - 1;
+                                region[last] ^= 0x40;
+                                self.cov.page_damage += 1;
+                            } else if self.faults && !give.pages.is_empty() && self.rng.one_in(20) {
+                                let k = self.rng.below(give.pages.len() as u64) as usize;
+                                let region = &mut give.pages[k].1;
+                                if !region.is_empty() {
+                                    let at = self.rng.below(region.len() as u64) as usize;
+                                    region[at] ^= 1 << self.rng.below(8);
+                                    self.cov.page_damage += 1;
+                                    self.cov.faults += 1;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
                     if matches!(m.body, Body::AppendTooLarge { .. }) {
                         self.cov.size_refusals += 1;
                     }
@@ -2474,14 +2560,8 @@ impl World {
     fn excused(&self, l: usize, f: usize) -> Outcome<bool> {
         let core = self.core_of(l);
         // In repair is no excuse: a member in repair recovers from the
-        // leader in office (section 7.5). Behind, it needs state transfer
-        // as any follower would.
-        // `meet` finds only a place at or after both logs' bases: none
-        // means the logs agree nowhere the leader still holds, so what the
-        // follower lacks is retired there.
-        if core.behind().contains(&self.ids[f]) && self.meet(f, l).is_none() {
-            return Ok(true);
-        }
+        // leader in office (section 7.5). Nor is behind: the member copies
+        // the leader's state.
         let Some((_, oversize)) = core.blocked().into_iter().find(|b| b.0 == self.ids[f]) else {
             return Ok(false);
         };
@@ -2529,7 +2609,156 @@ impl World {
         } else {
             0
         };
-        self.now + 6 * election + 4 * (back + forward) + 10 + repair
+        // Behind the leader's base: the copy of its state, a round trip for
+        // each answer's pages and the pin's end and a new offer if the copy
+        // fails, on top.
+        let copy = if self.meet(f, l).is_none() {
+            let pages = self
+                .quiet(l, |m| m.store.trees_whole().unwrap_or(0))
+                .unwrap_or(0);
+            4 * pages + 8 * election
+        } else {
+            0
+        };
+        self.now + 6 * election + 4 * (back + forward) + 10 + repair + copy
+    }
+
+    /// The copies of section 7.5, "State, as built", after every step of
+    /// member `i`: a copy it takes is one the rule allows (offered by the
+    /// leader it follows in its term, of a state past its published entry);
+    /// a pin it holds as a leader is one its core still holds, of a member
+    /// it reports behind, asked within the bound, unless the action that
+    /// ends it is queued.
+    fn check_copies(&mut self, i: usize) -> Outcome {
+        let member = self.nodes[i].member.as_ref().unwrap();
+        let core = &member.core;
+        if let Some(r) = core.receiving() {
+            let follows = core.role() == Role::Follower && core.leader() == Some(r.leader);
+            if !follows || r.term != core.term() || r.at.index <= core.published() {
+                return Err(self.fail(
+                    Check::StateTaken,
+                    format!(
+                        "member {i} holds a copy the rule does not allow: {r:?}, while {:?} in \
+                         term {} following {:?}, published {}",
+                        core.role(),
+                        core.term(),
+                        core.leader(),
+                        core.published()
+                    ),
+                ));
+            }
+        }
+        let pinned = member.store.pinned();
+        self.cov.pins_most = self.cov.pins_most.max(pinned.len() as u64);
+        let ending = |to: ServerId| {
+            member
+                .queue
+                .iter()
+                .any(|a| matches!(a, Action::Unpin(None)) || *a == Action::Unpin(Some(to)))
+        };
+        let bound = 2 * self.timing.0 + 1;
+        for (to, copy, start, entry) in pinned {
+            let held = core.role() == Role::Leader
+                && core.behind().contains(&to)
+                && core.progress.get(&to).is_some_and(|p| {
+                    p.copy.is_some_and(|c| {
+                        c.copy == copy && c.start == start && core.ticks - c.heard <= bound
+                    })
+                });
+            if !held && !ending(to) {
+                return Err(self.fail(
+                    Check::Pinned,
+                    format!(
+                        "member {i}, {:?} in term {}, holds a pin of entry {entry} for copy \
+                         {copy} of member {} (start {start}), which its core does not hold \
+                         for a member it reports behind and that asked within the bound",
+                        core.role(),
+                        core.term(),
+                        self.who(to)
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A leader gives a copy's pages only from a state it still pins, and
+    /// while its log still holds the entry after that state (section 7.5).
+    fn check_give(&mut self, i: usize, to: ServerId, copy: u64, m: &Message) -> Outcome {
+        if !matches!(m.body, Body::StateGive { .. }) {
+            return Ok(());
+        }
+        let store = &self.nodes[i].member.as_ref().unwrap().store;
+        let pinned = store
+            .pinned()
+            .into_iter()
+            .find(|p| p.0 == to && p.1 == copy);
+        let base = store.log_base().index;
+        match pinned {
+            Some((_, _, _, entry)) if base <= entry => Ok(()),
+            _ => Err(self.fail(
+                Check::Pinned,
+                format!(
+                    "member {i} gave copy {copy} to member {} from {pinned:?}, its log's base \
+                     at {base}: the state is not pinned, or the log retired past it",
+                    self.who(to)
+                ),
+            )),
+        }
+    }
+
+    /// What an install left on member `i`'s disk (section 7.5; format
+    /// section 6.8): every page of the installed trees reads back checked;
+    /// both copies of `state` have the marker at or after the installed
+    /// entry; the log begins after it or holds it with its hash. Its root
+    /// hashes are compared with every other member's at that entry as an
+    /// applied entry's are ([`World::check_applied`]).
+    fn check_installed(&mut self, i: usize, installed: crate::store::Installed) -> Outcome {
+        let at = installed.at;
+        let store = &self.nodes[i].member.as_ref().unwrap().store;
+        if let Err(e) = store.trees_whole() {
+            return Err(self.fail(
+                Check::Installed,
+                format!(
+                    "member {i} installed a state at {} with a page that fails: {e}",
+                    at.index
+                ),
+            ));
+        }
+        let markers: Vec<Option<u64>> = self
+            .state_copies(i)
+            .iter()
+            .map(|c| c.map(|v| v.marker.index))
+            .collect();
+        if markers.iter().flatten().any(|m| *m < at.index) {
+            return Err(self.fail(
+                Check::Installed,
+                format!(
+                    "member {i} installed a state at {} with a copy of its state's marker \
+                     before it: {markers:?}",
+                    at.index
+                ),
+            ));
+        }
+        let base = store.log_base();
+        let holds = store
+            .entry_at(at.index)
+            .ok()
+            .flatten()
+            .is_some_and(|(t, h)| t == at.term && h == at.hash.0);
+        let durable = store.durable_entry().0;
+        if !(base.index == at.index || (holds && base.index < at.index)) || durable < at.index {
+            return Err(self.fail(
+                Check::Installed,
+                format!(
+                    "member {i} installed a state at {} and its log's base is {base:?}, its \
+                     durable entry {durable}: the log neither begins after the state's entry nor \
+                     holds it",
+                    at.index
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// Opens member `i`'s store again. In a schedule that draws them, a
@@ -3469,6 +3698,9 @@ impl World {
                 ),
             ));
         }
+        self.check_copies(i)?;
+        let member = self.nodes[i].member.as_ref().unwrap();
+        let core = &member.core;
         let decided = core.committed();
         let (d_index, _, d_hash) = member.store.durable_entry();
         self.cov.highest_term = self.cov.highest_term.max(term);
@@ -3636,14 +3868,11 @@ impl World {
             }
         }
         if self.run_until(600, |w| w.settled().is_some())? {
-            let (behind, fenced, stuck) = self.settled().unwrap_or_default();
-            self.cov.behind += behind;
+            let fenced = self.settled().unwrap_or_default();
             self.cov.fenced_at_end += fenced;
             if self.majority_fenced(&self.up()) {
                 self.cov.majority_fenced += 1;
                 self.cov.majority_fenced_plain += u64::from(self.repair.is_none());
-            } else if stuck {
-                self.cov.stuck_at_end += 1;
             }
             return Ok(());
         }
@@ -3749,34 +3978,10 @@ impl World {
             self.cov.minority_progress += 1;
             return Ok(());
         }
-        // A barrier on the disks: some survivor's log last agrees with the
-        // log that would have to send it what it lacks before that log's
-        // base, so what it lacks is retired there (state transfer is not
-        // built). That log is the leader's in office: a behind follower
-        // answers its empty heartbeats, so it stays. With none in office,
-        // it is each survivor's with the most up to date log, the only ones
-        // that can be elected (every survivor's vote is needed).
+        // No barrier excuses it now: a survivor whose log no longer reaches
+        // the base of the log that would send it what it lacks copies that
+        // leader's state (section 7.5).
         let ups = self.up();
-        let core = |i: usize| &self.nodes[i].member.as_ref().unwrap().core;
-        let tip = |i: usize| {
-            let (index, term, _) = self.nodes[i].member.as_ref().unwrap().store.durable_entry();
-            (term, index)
-        };
-        let in_office = ups
-            .iter()
-            .copied()
-            .filter(|i| core(*i).role() == Role::Leader)
-            .max_by_key(|i| core(*i).term());
-        let sources: Vec<usize> = match in_office {
-            Some(l) => vec![l],
-            None => {
-                let best = ups.iter().map(|i| tip(*i)).max().unwrap();
-                ups.iter().copied().filter(|i| tip(*i) == best).collect()
-            }
-        };
-        let barrier = ups
-            .iter()
-            .any(|j| !sources.contains(j) && sources.iter().all(|m| self.meet(*j, *m).is_none()));
         let ends: Vec<(u64, u64)> = ups
             .iter()
             .map(|i| {
@@ -3784,10 +3989,6 @@ impl World {
                 (store.durable_entry().0, store.log_base().index)
             })
             .collect();
-        if barrier {
-            self.cov.minority_behind += 1;
-            return Ok(());
-        }
         let views: Vec<String> = self
             .up()
             .into_iter()
@@ -3930,21 +4131,19 @@ impl World {
         Ok(false)
     }
 
-    /// Whether the cluster settled: how many members are behind and fenced,
-    /// and whether those leave too few to commit. A fenced member (its disk
-    /// recording it in repair, the leader reporting it) is accepted as one
-    /// behind is. With a majority fenced no leader can be elected, and
-    /// nothing more is asked; with the leader in office and the members
-    /// neither fenced nor behind fewer than a majority, the leader cannot
-    /// commit its last entries (its `empty` among them, so that it may not
-    /// serve), and each of those members must hold its log and what it
-    /// committed.
-    fn settled(&self) -> Option<(u64, u64, bool)> {
+    /// Whether the cluster settled, and how many members it left fenced.
+    /// With a majority fenced (their disks recording the repair) no leader
+    /// can be elected, and nothing more is asked. Otherwise one leader
+    /// serves with every entry of its log committed, and every member holds
+    /// its log and publishes what it committed: none is left in repair or
+    /// behind, since each recovers from the leader in office, by its log or
+    /// a copy of the leader's state (section 7.5).
+    fn settled(&self) -> Option<u64> {
         let fenced: Vec<usize> = (0..self.nodes.len())
             .filter(|i| self.fenced_on_disk(*i))
             .collect();
         if self.majority_fenced(&self.up()) {
-            return Some((0, fenced.len() as u64, true));
+            return Some(fenced.len() as u64);
         }
         let members: Vec<&Member> = self
             .nodes
@@ -3974,36 +4173,20 @@ impl World {
             }
             _ => return None,
         };
-        let mut behind = 0;
         let mut able = Vec::new();
         for m in &members {
-            // A member in repair leaves it from the leader in office
-            // (section 7.5), unless it is behind, needing state transfer.
-            if fenced.contains(&self.who(m.core.me())) {
-                if !lead.fenced().contains(&m.core.me())
-                    || !lead.behind().contains(&m.core.me())
-                    || m.core.committed() >= lead.base().index
-                {
-                    return None;
-                }
-                continue;
-            }
-            if lead.behind().contains(&m.core.me()) {
-                // Behind only when the leader's log no longer holds the
-                // entry after the last it knows is committed.
-                if m.core.committed() >= lead.base().index {
-                    return None;
-                }
-                behind += 1;
-                continue;
+            // A member in repair leaves it from the leader in office, by
+            // its log or by a copy of the leader's state; a member behind
+            // the leader's base copies that state (section 7.5).
+            if fenced.contains(&self.who(m.core.me())) || lead.behind().contains(&m.core.me()) {
+                return None;
             }
             able.push(m);
         }
         // Too few to commit for the fences among them: the leader's last
         // entries, its `empty` among them perhaps, wait, and it may not
         // serve. With nothing fenced the rule is as before part 2.
-        let stuck = !fenced.is_empty() && able.len() < self.nodes.len() / 2 + 1;
-        if !stuck && (!lead.serving() || lead.committed() != lead.last().index) {
+        if !lead.serving() || lead.committed() != lead.last().index {
             return None;
         }
         for m in able {
@@ -4014,7 +4197,7 @@ impl World {
                 return None;
             }
         }
-        Some((behind, fenced.len() as u64, stuck))
+        Some(0)
     }
 }
 
@@ -4395,12 +4578,11 @@ fn run_all(name: &str, seeds: Vec<u64>, steps: u64) {
                 if list && cov.fenced_at_end > 0 {
                     eprintln!(
                         "seed {seed}: repair faults {}, fenced at the end {}, steady phase \
-                         skipped {}, minority phase skipped {}, stuck {}",
+                         skipped {}, minority phase skipped {}",
                         draws_repair(seed),
                         cov.fenced_at_end,
                         cov.steady_skipped,
                         cov.minority_fenced,
-                        cov.stuck_at_end
                     );
                 }
                 total.add(&cov)
@@ -4475,7 +4657,7 @@ fn long_clusters_keep_the_rules_of_consensus() {
 }
 
 /// The planted defects a seed of the default run must find.
-const PLANTS: [Plant; 33] = [
+const PLANTS: [Plant; 38] = [
     Plant::VoteUnflushed,
     Plant::CountOlderTerm,
     Plant::CommitUnchecked,
@@ -4509,6 +4691,11 @@ const PLANTS: [Plant; 33] = [
     Plant::AckBeforeClearing,
     Plant::StoredCounted,
     Plant::TermOneSlot,
+    Plant::InstallOlderThanPublished,
+    Plant::LogKeptAcrossInstall,
+    Plant::MarkerNotMoved,
+    Plant::PinReleasedEarly,
+    Plant::PinNeverReleased,
 ];
 
 /// Planted defects measured but not required, each held by a fixed test
@@ -4524,34 +4711,25 @@ const PLANTS: [Plant; 33] = [
 /// office by fenced members, which costs nothing on a network split in two
 /// sides, the only kind the simulator draws (its guard is the fixed test of
 /// one cut link).
-const MEASURED: [Plant; 16] = [
+const MEASURED: [Plant; 5] = [
     Plant::CountPastSent,
     Plant::SizeRefusalAtMatched,
     Plant::FenceServes,
     Plant::Unfenced,
     Plant::FencedKeepsLeader,
-    Plant::StateOfEarlierTerm,
-    Plant::InstalledPartWay,
-    Plant::PageHashUnchecked,
-    Plant::InstallOlderThanPublished,
-    Plant::LogKeptAcrossInstall,
-    Plant::MarkerNotMoved,
-    Plant::PinReleasedEarly,
-    Plant::PinNeverReleased,
-    Plant::LeaveByStateBeforeEnd,
-    Plant::LeaveByStateEarlierTerm,
-    Plant::AckBeforeStateClearing,
 ];
 
-/// Planted defects of leaving repair that need a history the seeded runs
-/// draw too rarely to rest on (an answer held across a change of term, a
-/// later leader whose log ends before the end, one on another branch, a
-/// member elected right after it compared a log that takes no append, an
-/// answer that lost its point to the member's own checkpoint behind an idle
-/// leader): each must be found by a case of its fixed schedule
-/// ([`scheduled_case`]), whatever the seeds find, and the seeded runs only
-/// measure them.
-const SCHEDULED: [Plant; 7] = [
+/// Planted defects of leaving repair and of copies that need a history the
+/// seeded runs draw too rarely to rest on (an answer held across a change
+/// of term, a later leader whose log ends before the end, one on another
+/// branch, a member elected right after it compared a log that takes no
+/// append, an answer that lost its point to the member's own checkpoint
+/// behind an idle leader; a copy across a change of term, one of more pages
+/// than an answer carries, a page damaged in flight, a member in repair
+/// whose leader's state lies before or at its required end): each must be
+/// found by a case of its fixed schedule ([`scheduled_case`]), whatever the
+/// seeds find, and the seeded runs only measure them.
+const SCHEDULED: [Plant; 13] = [
     Plant::EndOfEarlierTerm,
     Plant::EndOfEarlierStart,
     Plant::EndNotReplaced,
@@ -4559,6 +4737,12 @@ const SCHEDULED: [Plant; 7] = [
     Plant::LeaveCheckedEarlierTerm,
     Plant::LeaveUnreadable,
     Plant::UncomparedAnswerCounts,
+    Plant::StateOfEarlierTerm,
+    Plant::InstalledPartWay,
+    Plant::PageHashUnchecked,
+    Plant::LeaveByStateBeforeEnd,
+    Plant::LeaveByStateEarlierTerm,
+    Plant::AckBeforeStateClearing,
 ];
 
 /// How many cases the fixed schedule that must find `plant` has.
@@ -4566,7 +4750,19 @@ fn scheduled_cases(plant: Plant) -> usize {
     match plant {
         Plant::LeaveUnreadable => 2,
         Plant::UncomparedAnswerCounts | Plant::EndOfEarlierStart => 1,
+        _ if copy_case(plant).is_some() => 1,
         _ => late_orders().len(),
+    }
+}
+
+/// The case of [`copy_behind`] that must find a planted defect of a copy.
+fn copy_case(plant: Plant) -> Option<usize> {
+    match plant {
+        Plant::InstalledPartWay | Plant::PageHashUnchecked => Some(0),
+        Plant::AckBeforeStateClearing => Some(1),
+        Plant::LeaveByStateBeforeEnd => Some(2),
+        Plant::StateOfEarlierTerm | Plant::LeaveByStateEarlierTerm => Some(3),
+        _ => None,
     }
 }
 
@@ -4579,6 +4775,9 @@ fn scheduled_case(plant: Plant, k: usize) -> Outcome<World> {
         Plant::LeaveUnreadable => unreadable_end_left_behind(Some(plant), k == 1),
         Plant::UncomparedAnswerCounts => answer_past_own_checkpoint(Some(plant)),
         Plant::EndOfEarlierStart => answer_of_earlier_start(Some(plant)),
+        _ if copy_case(plant).is_some() => {
+            copy_behind(Some(plant), copy_case(plant).unwrap_or_default())
+        }
         _ => {
             let (order, before) = late_orders()[k];
             across_two_leaders(Some(plant), order, before)
@@ -6184,10 +6383,10 @@ fn an_acknowledgement_at_the_base_is_the_checkpoint_entry() {
     assert_eq!(failure.check, Check::DurableAnswer);
 }
 
-/// Round 4's finding 5: a leader's report that a follower is behind exempts
-/// it from the progress check only when the disks confirm it.
+/// A leader's report that a follower is behind exempts it from nothing: the
+/// follower copies the leader's state and catches up (section 7.5).
 #[test]
-fn a_report_of_behind_exempts_a_follower_only_on_the_disks_word() {
+fn a_report_of_behind_exempts_a_follower_from_nothing() {
     let mut w = settled(23);
     let l = w.leading().unwrap();
     let f = (0..3).find(|i| *i != l).unwrap();
@@ -8510,5 +8709,203 @@ fn election_ticks_by_voters() {
                 ticks[n / 2],
             );
         }
+    }
+}
+
+/// A change of `k`'s: three values of 400 bytes in the file's tree, enough
+/// that the log crosses segments and the file's tree has more than one
+/// page.
+fn copy_change(k: u64) -> Payload {
+    let edits = (0..3u64)
+        .map(|j| {
+            let key = vec![b"c".to_vec(), ((k * 3 + j) % 90).to_be_bytes().to_vec()];
+            Edit::leaf(key, vec![(k + j) as u8; 400])
+        })
+        .collect();
+    Payload::Change(Change {
+        edits,
+        ..Change::default()
+    })
+}
+
+/// Copies of a leader's state, by hand (section 7.5, "State, as built"):
+/// of three, A leads term 1 with B and M; a file and 8 changes are
+/// committed everywhere; M stops while A and B commit 30 more and
+/// checkpoint twice, which retires the log M would need; M starts again,
+/// A finds it behind and offers it a copy of its newest checkpoint, and M
+/// copies it and catches up. The cases:
+/// - 0: one page of the copy, below a root, is damaged in flight, and M
+///   must not take it;
+/// - 1: M starts again in repair (a place after its marker it cannot read);
+///   it asks for its required end, which A's checkpoint taken right after
+///   reaches: M leaves repair on the install;
+/// - 2: the same with A's checkpoint before M's required end, A having
+///   committed two more entries: M leaves by the entries A sends after the
+///   install;
+/// - 3: B is elected in term 2 with M's vote while M copies A's state of
+///   term 1: M drops the copy and copies B's.
+fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
+    let (a, b, m) = (0, 1, 2);
+    let mut w = World::scripted_with(3, plant, 8, (40, 1));
+    let election = w.timing.0;
+    w.win(a, &[b, m])?;
+    w.exchange(a, &[b, m])?;
+    w.write(
+        a,
+        Payload::File(FileEvent::Added {
+            name: b"copied".to_vec(),
+            flags: 0,
+            page0: vec![7; 16],
+        }),
+    )?;
+    w.exchange(a, &[b, m])?;
+    // The file's id is the index of the entry that added it.
+    let file = w.core_of(a).last().index;
+    let change = |w: &mut World, k: u64| -> Outcome {
+        assert!(w.nodes[a]
+            .member
+            .as_mut()
+            .unwrap()
+            .propose(file, copy_change(k)));
+        w.drain(a)
+    };
+    for k in 0..8 {
+        change(&mut w, k)?;
+        w.exchange(a, &[b, m])?;
+    }
+    w.tick_member(a, 1)?;
+    w.exchange(a, &[b, m])?;
+    // M stops; A and B go on, and checkpoint twice.
+    w.nodes[m].member = None;
+    w.nodes[m].sim.crash(Fates::KeepAll);
+    w.take(|_, f, t| f == m || t == m);
+    let more = |w: &mut World, from: u64, to: u64| -> Outcome {
+        for k in from..to {
+            change(w, k)?;
+            w.exchange(a, &[b])?;
+        }
+        w.tick_member(a, 1)?;
+        w.exchange(a, &[b])?;
+        w.take(|_, _, t| t == m);
+        Ok(())
+    };
+    more(&mut w, 8, 23)?;
+    w.checkpoint(a)?;
+    w.checkpoint(b)?;
+    more(&mut w, 23, 38)?;
+    w.checkpoint(a)?;
+    w.checkpoint(b)?;
+    if case == 2 {
+        more(&mut w, 38, 40)?;
+    }
+    assert!(
+        w.base_of(a) > 11,
+        "A's log still reaches M's: base {}",
+        w.base_of(a)
+    );
+    // M starts again: in repair in cases 1 and 2.
+    w.nodes[m].sim.restart();
+    if case == 1 || case == 2 {
+        let Some((None, None, Some(place))) = injure(&w.nodes[m].sim, 4, 0, 0) else {
+            panic!("no place after M's marker");
+        };
+        w.nodes[m].bad = Some(place);
+    }
+    w.open(m)?;
+    if case == 1 {
+        // A's checkpoint, taken once M has recorded the end A's answer gave.
+        let recorded = |w: &World| {
+            w.nodes[m].member.as_ref().is_some_and(|x| {
+                x.store
+                    .repair_record()
+                    .is_some_and(|r| r.required_end.is_some())
+            })
+        };
+        if !w.run_until(20 * election, recorded)? {
+            return Err(w.fail(Check::Settle, "M did not record its required end"));
+        }
+        w.checkpoint(a)?;
+    }
+    // In case 0, the first answer carrying a page below a root, damaged as
+    // A sends it.
+    w.damage_give = case == 0;
+    let copying = |w: &World| {
+        w.nodes[m]
+            .member
+            .as_ref()
+            .is_some_and(|x| x.core.receiving().is_some())
+    };
+    if !w.run_until(20 * election, copying)? {
+        return Err(w.fail(Check::Settle, "M began no copy of A's state"));
+    }
+    if case == 3 {
+        // A is cut off; B wins term 2 with M's vote, M's copy part way.
+        w.take(|_, f, t| f == a || t == a);
+        w.win(b, &[m])?;
+        w.take(|_, f, t| f == a || t == a);
+        w.nodes[a].member = None;
+        w.nodes[a].down_until = u64::MAX;
+        let held = |w: &World| {
+            w.core_of(m)
+                .receiving()
+                .is_some_and(|r| r.leader == w.ids[a])
+        };
+        if held(&w) {
+            return Err(w.fail(Check::StateTaken, "M kept its copy of A's state in term 2"));
+        }
+    }
+    let lead = if case == 3 { b } else { a };
+    let caught_up = |w: &World| {
+        let l = &w.nodes[lead].member.as_ref().unwrap().core;
+        w.nodes[m].member.as_ref().is_some_and(|x| {
+            x.core.repair().is_none()
+                && x.store.repair_record().is_none()
+                && x.core.published() >= l.committed()
+                && x.core.receiving().is_none()
+                && !l.behind().contains(&x.core.me())
+        })
+    };
+    if !w.run_until(60 * election, caught_up)? {
+        let c = w.core_of(m);
+        let text = format!(
+            "M did not catch up: {:?}, published {}, receiving {:?}; the leader's committed {}",
+            c.repair(),
+            c.published(),
+            c.receiving(),
+            w.core_of(lead).committed()
+        );
+        return Err(w.fail(Check::Settle, text));
+    }
+    if w.cov.installs == 0 {
+        return Err(w.fail(Check::Settle, "M caught up without an install"));
+    }
+    if case == 0 && (w.damage_give || w.cov.page_damage != 1) {
+        return Err(w.fail(Check::Settle, "no page below a root was damaged in flight"));
+    }
+    // The leader's pin of the copy ends once M is caught up.
+    let unpinned = |w: &World| {
+        w.nodes[lead]
+            .member
+            .as_ref()
+            .unwrap()
+            .store
+            .pinned()
+            .is_empty()
+    };
+    if !w.run_until(4 * election, unpinned)? {
+        return Err(w.fail(Check::Pinned, "the leader's pin outlived M's copy"));
+    }
+    Ok(w)
+}
+
+/// [`copy_behind`] in each of its cases, with nothing planted: M copies
+/// the leader's state, installs it and catches up, leaving repair where it
+/// was in it, every check holding on the way.
+#[test]
+fn a_member_behind_the_leader_s_base_copies_its_state_and_catches_up() {
+    for case in 0..4 {
+        let w = copy_behind(None, case).unwrap_or_else(|e| panic!("case {case}: {e}"));
+        let left = w.cov.left_by_install;
+        assert_eq!(left, u64::from(case == 1), "case {case}: {:?}", w.cov);
     }
 }

@@ -789,6 +789,25 @@ pub struct Store {
     serving: std::collections::BTreeMap<ServerId, crate::copy::Serving>,
     /// A member's copy of its leader's state, being walked.
     copying: Option<crate::copy::Receiving>,
+    /// The simulator's planted defect of a copy or an install
+    /// (`consensus::Plant`), if any.
+    #[cfg(test)]
+    copy_plant: Option<CopyPlant>,
+}
+
+/// The planted defects of a copy that act in the store (section 12), each
+/// the breach of one rule of section 7.5, "State, as built".
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CopyPlant {
+    /// A page taken without its hash compared with its parent's.
+    HashUnchecked,
+    /// Installed once the table is taken, whatever pages are missing.
+    PartWay,
+    /// The log kept across an install it does not connect to.
+    LogKept,
+    /// The marker left where it was by an install that discards the log.
+    MarkerKept,
 }
 
 /// The bytes the log keeps at the end of its segment while `groups` groups
@@ -1831,6 +1850,8 @@ impl Store {
             applied: replay_applied,
             serving: std::collections::BTreeMap::new(),
             copying: None,
+            #[cfg(test)]
+            copy_plant: None,
         };
         if member {
             // A member writes no entry of its own: its leader appends (section

@@ -74,6 +74,10 @@ pub struct Copy {
     written: BTreeSet<PageNo>,
     /// Installed: what it took is the new version's.
     installed: bool,
+    /// The simulator's planted defect (`consensus::Plant::InstalledPartWay`):
+    /// installed with pages taken and not written, which go back free.
+    #[cfg(test)]
+    part_way: bool,
 }
 
 impl fmt::Debug for Copy {
@@ -110,11 +114,19 @@ impl PageFile {
             taken: BTreeSet::new(),
             written: BTreeSet::new(),
             installed: false,
+            #[cfg(test)]
+            part_way: false,
         })
     }
 }
 
 impl Copy {
+    /// Sets the planted defect of an install part way.
+    #[cfg(test)]
+    pub(crate) fn plant_part_way(&mut self) {
+        self.part_way = true;
+    }
+
     /// The entry the state is at.
     pub fn entry(&self) -> EntryId {
         self.entry
@@ -203,6 +215,16 @@ impl Copy {
         released: &[(PageNo, Hash, Release)],
     ) -> Result<Checkpointed, CopyError> {
         let refused = |why: String| Err(CopyError::Refused(why));
+        #[cfg(test)]
+        if self.part_way {
+            let unwritten: Vec<PageNo> = self.taken.difference(&self.written).copied().collect();
+            let mut inner = self.file.lock();
+            for n in unwritten {
+                self.taken.remove(&n);
+                inner.held.remove(&n);
+                inner.map.give(n);
+            }
+        }
         if self.written.len() != self.taken.len() {
             return refused(format!(
                 "{} pages taken for the copy are not written",
