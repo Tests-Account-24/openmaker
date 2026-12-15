@@ -27,8 +27,13 @@ fn replace(app: &mut common::App, label: &str, value: &str) {
     app.run_steps(2);
 }
 
-/// Click the dialog's button `label` (Create, Change, Delete, OK, ...).
+/// Click the dialog's button `label` (Create, Change, Delete, OK, ...),
+/// waiting until any in-flight schema staging request enables it first.
 fn press(app: &mut common::App, label: &str) {
+    wait_until(app, &format!("enabled button {label}"), |app| {
+        app.query_by_role_and_label(Role::Button, label)
+            .is_some_and(|node| !node.accesskit_node().is_disabled())
+    });
     app.get_by_role_and_label(Role::Button, label).click();
     app.run_steps(3);
 }

@@ -2549,7 +2549,11 @@ fn a_partly_saved_record_is_checked_and_resumed_from_its_bar() {
         "OK"
     };
     common::click(&mut app, answer);
-    common::wait_for_label(&mut app, "Root: not known whether it was saved.");
+    common::wait_until(&mut app, "second commit unsettled and script ended", |a| {
+        !a.state().script_running()
+            && a.query_by_label("Root: not known whether it was saved.")
+                .is_some()
+    });
     drop(barrier);
     common::revert_record(&mut app);
     common::wait_until(&mut app, "the reverted save's bar gone", |a| {
