@@ -1639,33 +1639,55 @@ impl OpenMakerApp {
     /// original edit is then absent from the next trigger's window state
     /// and from the save. Stop before either can discard it.
     fn stop_close_for_other_record(&mut self, action: &Action) -> bool {
-        let saving = matches!(
-            action,
-            Action::CommitRecord | Action::ContinueCloseCommit(_)
-        ) && self
+        let deferred_close = self
             .w
             .deferred_action
             .as_ref()
             .is_some_and(Action::is_close_window);
-        if !(action.is_close_window() || saving) || self.w.connection_lost.is_some() {
+        let closing = |a: &Action| {
+            a.is_close_window()
+                || (deferred_close
+                    && matches!(a, Action::CommitRecord | Action::ContinueCloseCommit(_)))
+        };
+        if !closing(action) || self.w.connection_lost.is_some() {
             return false;
         }
-        let Some((_, record, _)) = &self.w.uncommitted else {
+        let Some((layout, record, _)) = &self.w.uncommitted else {
             return false;
         };
         if self.script_edits().is_some() {
             return false;
         }
+        let window = self.window_title();
+        let layout = self
+            .w
+            .session
+            .as_ref()
+            .and_then(|s| s.layouts.iter().find(|l| l.id == *layout))
+            .filter(|l| !l.name.is_empty())
+            .map_or_else(
+                || format!("layout ID {layout}"),
+                |l| format!("layout “{}”", l.name),
+            );
         self.error = Some(format!(
-            "This window has unsaved changes to another record (record ID {record}). \
-             Return to that record and save or revert the changes before closing."
+            "Window “{window}” has unsaved changes on {layout} (record ID {record}). \
+             Return to that record on the same layout and save or revert the changes before closing."
         ));
-        let close = if saving {
-            self.w.deferred_action.take().and_then(|a| a.close_id())
-        } else {
-            self.scoped_close_action(action.clone()).close_id()
-        };
-        self.cancel_close(close);
+        // A standalone Close Window has no close id to invalidate. Don't
+        // let a later layout reply revive it after the user returns.
+        if self
+            .w
+            .after_layout
+            .as_ref()
+            .is_some_and(|(_, _, a)| closing(a))
+        {
+            self.w.after_layout = None;
+        }
+        if deferred_close {
+            let id = self.w.deferred_action.take().and_then(|a| a.close_id());
+            self.cancel_close(id);
+        }
+        self.cancel_close(self.scoped_close_action(action.clone()).close_id());
         true
     }
 
@@ -4709,12 +4731,13 @@ mod queued_window_tests {
             }
         }
 
-        // A page can bring a different record while Quit waits for the
-        // layout or a close trigger. A second Quit must still protect 17.
-        for waiting in ["layout", "close trigger", "commit trigger"] {
+        // A different record can arrive while closing waits for the
+        // layout or a trigger. A repeated close must still protect 17.
+        for waiting in ["layout", "close trigger", "commit trigger", "repeat close"] {
             let mut app = loading();
-            app.apply(&ctx, Quit);
-            let held = (waiting != "layout").then(|| {
+            let repeat = waiting == "repeat close";
+            app.apply(&ctx, if repeat { CloseWindow } else { Quit });
+            let held = matches!(waiting, "close trigger" | "commit trigger").then(|| {
                 let close = app.w.after_layout.take().unwrap().2;
                 loaded(&mut app);
                 if waiting == "commit trigger" {
@@ -4725,6 +4748,10 @@ mod queued_window_tests {
                 }
             });
             let session = app.w.session.as_mut().unwrap();
+            session.layouts.push(om_data::LayoutInfo {
+                id: 3,
+                name: "Invoices".into(),
+            });
             let key = session.refresh().unwrap();
             let page = om_data::RecordPage {
                 versions: Default::default(),
@@ -4735,7 +4762,9 @@ mod queued_window_tests {
                 total: 2,
             };
             session.accept_page(key, Ok(page)).unwrap();
-            if let Some(action) = held {
+            if repeat {
+                app.apply(&ctx, CloseWindow);
+            } else if let Some(action) = held {
                 app.resume_held(&ctx, FIRST, Held::Action(action, 1), true, None);
             } else {
                 loaded(&mut app);
@@ -4743,7 +4772,13 @@ mod queued_window_tests {
             assert_eq!(app.window_ids(), [FIRST, 2]);
             assert!(app.closing.is_none());
             assert!(app.w.deferred_action.is_none());
-            assert!(app.error().is_some_and(|s| s.contains("17")), "{waiting}");
+            let message = app.error().unwrap();
+            assert!(
+                message.contains("17")
+                    && message.contains("Invoices")
+                    && message.contains(&app.window_title()),
+                "{waiting}: {message}"
+            );
             assert!(app.script_edits().is_none());
             app.error = None;
             app.apply(&ctx, Quit);
@@ -4753,6 +4788,13 @@ mod queued_window_tests {
             assert!(app.script.started.is_empty());
             app.error = None;
             app.apply(&ctx, Action::GoToRecord(1));
+            if repeat {
+                // Going back before the layout arrives must not revive
+                // the Close Window that the alert stopped.
+                loaded(&mut app);
+                assert!(app.script.started.is_empty());
+                assert_eq!(app.window_ids(), [FIRST, 2]);
+            }
             assert_eq!(
                 app.script_edits().unwrap().1.cells[&1].as_deref(),
                 Some("edited")

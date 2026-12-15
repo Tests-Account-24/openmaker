@@ -622,15 +622,22 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   A veto or a refused save stops the close. A failed layout read, a
   new layout request (even a reload), a different current record or
   a script busy when the layout arrives cancels the waiting command.
-  The desktop only displays the edit on the matching record. If another
-  record loads while the window waits for the layout or a close or commit
-  trigger, closing stops. An alert names the record ID with unsaved edits.
-  Closing again stops until the original record is current. Returning to
-  it lets the window save the edit. If that record is no longer available,
-  the alert offers no way to recover it. These checks apply while connected
-  ([#1900](https://github.com/OpenMaker-Dev/openmaker/issues/1900)).
   The wait is an OpenMaker safeguard, unmeasured in FileMaker Pro
   ([#207](https://github.com/OpenMaker-Dev/openmaker/issues/207)).
+- While a connected window still holds a script edit for a different
+  record, Close Window, File > Close and Quit stop. This includes a close
+  waiting for the layout or for a close or commit trigger. The alert names
+  the window, layout and record ID. Return to that record on the original
+  layout to save or revert the edit
+  ([#1900](https://github.com/OpenMaker-Dev/openmaker/issues/1900)).
+  If the record is unreachable, the window cannot close and Quit cannot
+  finish while the edit remains. There is no separate discard command
+  ([#1907](https://github.com/OpenMaker-Dev/openmaker/issues/1907)).
+  A script finishing on the visible record can replace the hidden edit
+  ([#1905](https://github.com/OpenMaker-Dev/openmaker/issues/1905)), as can
+  a successful reply preparing typed input on that record
+  ([#1906](https://github.com/OpenMaker-Dev/openmaker/issues/1906)).
+  These are OpenMaker behaviors, unmeasured in FileMaker Pro.
 - [Allow Formatting Bar](https://github.com/OpenMaker-Dev/openmaker/issues/93)
   controls whether the current window can show the bar. Off hides it
   and disables the View menu item and layout bar toggle. On restores
