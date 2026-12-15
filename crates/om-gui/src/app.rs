@@ -1375,6 +1375,7 @@ impl OpenMakerApp {
             && (self.w.connection_lost.is_some() || !self.w.calcs.awaiting_data())
             && !self.w.document.awaiting_portal()
             && !self.w.document.preparing_edit()
+            && !self.w.layout_workspace.saving
     }
 
     /// Sends a change of the layout's parts from this window, holding its

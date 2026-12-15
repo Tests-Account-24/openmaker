@@ -564,7 +564,10 @@ fn two_windows_keep_independent_popovers_and_manual_controls() {
     press(&mut app, "Details");
     run(&mut app, "Open second");
     common::wait_until(&mut app, "second window", |a| {
-        !a.state().script_running() && a.state().window_name() == "Second"
+        !a.state().script_running()
+            && a.state().window_name() == "Second"
+            && a.query_by_role_and_label(Role::Button, "Other details")
+                .is_some()
     });
     assert_eq!(app.state_mut().window_titles().len(), 2);
     press(&mut app, "Other details");

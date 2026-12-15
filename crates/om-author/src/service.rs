@@ -1,14 +1,18 @@
-//! The authoring service. Each command opens the file over a new
-//! authenticated connection (`om_provider::NativeProvider`, the desktop
-//! client's), does its work and closes it; `apply` then reads the script
-//! back over another new connection. Nothing is cached between commands,
-//! so every answer is the host's current state, and the CLI and the MCP
-//! server behave the same.
+//! The authoring service. Read-only commands share a reusable authenticated
+//! connection (`om_provider::NativeProvider`, the desktop client's) across
+//! consecutive calls, always reading the requested object fresh from the host
+//! and reopening on any host change notification or connection error; every
+//! write command drops the reading connection, opens its own, and reads the
+//! result back over another new connection. Related files and layout/theme
+//! members open on demand so commands touch only the external occurrences they
+//! actually reference, keeping every answer at the host's current state while
+//! the CLI and the MCP server behave the same.
 //!
 //! Development discovery reads metadata only: the open downloads the
-//! schema and layout catalogs, scripts come from the script catalog, and
-//! names from the calculation schema, which opens the file's related files
-//! as the desktop client does. One command reads records: `list_choices`,
+//! schema catalogs and layout/theme indexes, scripts come from the script
+//! catalog index and individual script members, and names from the calculation
+//! schema with external data sources opened on demand. One command reads
+//! records: `list_choices`,
 //! which reads a field control's value-list items through the provider's
 //! calculation host (`om_data::choice`), as the desktop's controls offer
 //! them. `choose_value_list_item` needs a desktop window, which this
@@ -29,6 +33,8 @@
 //! with the configured account's privileges; this service only resolves the
 //! script and reports the host's answer.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
@@ -76,6 +82,191 @@ pub const SOURCE_FORMAT: &str = "openmaker.steps-text/v1";
 /// The authoring service for one hosted file.
 pub struct Service {
     target: Target,
+    /// A reading connection reused across consecutive read-only commands
+    /// (dropped on any write command, connection error, or host change
+    /// notification).
+    reader: Option<Opened>,
+}
+
+/// Control flow for [`Service::with_reader`].
+enum ReadRetry {
+    /// The host delivered a change notification or dropped a connection on a
+    /// reused reader: reopen fresh and run once more.
+    Stale,
+    Error(AuthorError),
+}
+
+impl From<AuthorError> for ReadRetry {
+    fn from(error: AuthorError) -> Self {
+        Self::Error(error)
+    }
+}
+
+/// A `StepNames` + `om_formula::Names` adapter over a [`CalcSchema`] that
+/// records any pending external occurrences whose names or fields are queried,
+/// so the caller opens only the related files a script actually references.
+struct RecordingNames<'a> {
+    schema: &'a CalcSchema,
+    needed: RefCell<BTreeSet<u64>>,
+}
+
+impl<'a> RecordingNames<'a> {
+    fn new(schema: &'a CalcSchema) -> Self {
+        Self {
+            schema,
+            needed: RefCell::new(BTreeSet::new()),
+        }
+    }
+
+    fn note_id(&self, id: u64) {
+        if self.schema.is_pending(id) {
+            self.needed.borrow_mut().insert(id);
+        }
+    }
+
+    fn note_name(&self, name: &str) {
+        if !self.schema.waits() {
+            return;
+        }
+        let lower = name.to_lowercase();
+        for ext in self.schema.external_occurrences() {
+            if self.schema.is_pending(ext.id) && ext.name.to_lowercase() == lower {
+                self.needed.borrow_mut().insert(ext.id);
+            }
+        }
+    }
+
+    fn into_needed(self) -> BTreeSet<u64> {
+        self.needed.into_inner()
+    }
+}
+
+impl om_formula::Names for RecordingNames<'_> {
+    fn occurrence_name(&self, occurrence: u64) -> Option<&str> {
+        self.note_id(occurrence);
+        self.schema.names().occurrence_name(occurrence)
+    }
+
+    fn find_occurrence(&self, name: &str) -> Option<u64> {
+        self.note_name(name);
+        self.schema.names().find_occurrence(name)
+    }
+
+    fn field_name(&self, occurrence: u64, field: u64) -> Option<&str> {
+        self.note_id(occurrence);
+        self.schema.names().field_name(occurrence, field)
+    }
+
+    fn find_field(&self, occurrence: u64, name: &str) -> Option<u64> {
+        self.note_id(occurrence);
+        self.schema.names().find_field(occurrence, name)
+    }
+
+    fn is_summary_field(&self, occurrence: u64, field: u64) -> Option<bool> {
+        self.note_id(occurrence);
+        self.schema.names().is_summary_field(occurrence, field)
+    }
+
+    fn custom_function(&self, id: u64) -> Option<om_formula::Function<'_>> {
+        self.schema.names().custom_function(id)
+    }
+
+    fn find_custom_function(&self, name: &str) -> Option<u64> {
+        self.schema.names().find_custom_function(name)
+    }
+
+    fn plugin_function(
+        &self,
+        id: om_formula::PluginFunctionId,
+    ) -> Option<om_formula::Function<'_>> {
+        self.schema.names().plugin_function(id)
+    }
+
+    fn find_plugin_function(&self, name: &str) -> Option<om_formula::PluginFunctionId> {
+        self.schema.names().find_plugin_function(name)
+    }
+
+    fn builtin_known(&self, id: om_formula::PluginFunctionId) -> bool {
+        self.schema.names().builtin_known(id)
+    }
+}
+
+impl StepNames for RecordingNames<'_> {
+    fn calc_names(&self) -> &dyn om_formula::Names {
+        self
+    }
+
+    fn decimal_comma(&self) -> bool {
+        self.schema.decimal_comma()
+    }
+
+    fn layout_name(&self, id: u64) -> Option<&str> {
+        self.schema.layout_name(id)
+    }
+
+    fn layout_occurrence_name(&self, id: u64) -> Option<&str> {
+        self.schema.layout_occurrence_name(id)
+    }
+
+    fn script_name(&self, id: u64) -> Option<&str> {
+        self.schema.script_name(id)
+    }
+
+    fn table_name(&self, id: u64) -> Option<&str> {
+        self.schema.table_name(id)
+    }
+
+    fn data_source_name(&self, id: u64) -> Option<&str> {
+        self.schema.data_source_name(id)
+    }
+
+    fn menu_set_name(&self, id: u64) -> Option<&str> {
+        self.schema.menu_set_name(id)
+    }
+
+    fn find_layout(&self, name: &str, occurrence: Option<&str>) -> Lookup {
+        self.schema.find_layout(name, occurrence)
+    }
+
+    fn find_script(&self, name: &str) -> Lookup {
+        self.schema.find_script(name)
+    }
+
+    fn find_table(&self, name: &str) -> Lookup {
+        self.schema.find_table(name)
+    }
+
+    fn find_value_list(&self, name: &str) -> Lookup {
+        self.schema.find_value_list(name)
+    }
+
+    fn find_occurrence(&self, name: &str) -> Lookup {
+        self.note_name(name);
+        self.schema.find_occurrence(name)
+    }
+
+    fn find_field(&self, occurrence: u64, name: &str) -> Lookup {
+        self.note_id(occurrence);
+        self.schema.find_field(occurrence, name)
+    }
+}
+
+/// Pending external occurrences whose name appears (case-insensitively) in
+/// `text`, so compiling a formula or script edit opens only referenced files.
+fn pending_occurrences_in_text(schema: &CalcSchema, text: &str) -> Vec<u64> {
+    if !schema.waits() || text.is_empty() {
+        return Vec::new();
+    }
+    let lower = text.to_lowercase();
+    schema
+        .external_occurrences()
+        .filter(|ext| {
+            schema.is_pending(ext.id)
+                && !ext.name.is_empty()
+                && lower.contains(&ext.name.to_lowercase())
+        })
+        .map(|ext| ext.id)
+        .collect()
 }
 
 /// An open file, closed when dropped.
@@ -100,32 +291,14 @@ impl Drop for Opened {
     }
 }
 
-/// A script ready to edit: the file open, its scripts as stored and its
-/// names.
-struct Loaded {
-    opened: Opened,
-    definitions: ScriptDefinitions,
+/// A single script ready to read or edit: its decoded script, raw stored
+/// definition, folder path and the file's calculation schema.
+struct LoadedScript {
+    script: Script,
+    definition: OwnedNode,
+    folder: Vec<String>,
     names: Arc<CalcSchema>,
     id: u64,
-}
-
-impl Loaded {
-    fn script(&self) -> &Script {
-        self.definitions
-            .catalog
-            .scripts
-            .iter()
-            .find(|s| s.id == self.id)
-            .expect("a resolved script")
-    }
-
-    fn definition(&self) -> &OwnedNode {
-        &self.definitions.definitions[&self.id]
-    }
-
-    fn names(&self) -> &dyn StepNames {
-        self.names.as_ref()
-    }
 }
 
 /// A table ready for a new field: the file open, and the table's fields as
@@ -704,7 +877,10 @@ fn kept_layout_keys(member: &OwnedNode) -> Vec<&OwnedNode> {
 
 impl Service {
     pub fn new(target: Target) -> Self {
-        Self { target }
+        Self {
+            target,
+            reader: None,
+        }
     }
 
     pub fn target(&self) -> &Target {
@@ -726,6 +902,15 @@ impl Service {
 
     /// Run `command`.
     pub fn run(&mut self, command: &Command) -> Result<Value, AuthorError> {
+        // Any command that writes or runs a script drops the cached reading
+        // connection so subsequent reads observe the host's new state.
+        if catalog::ALL
+            .iter()
+            .find(|s| s.id == command.name())
+            .is_none_or(|s| s.writes())
+        {
+            self.reader = None;
+        }
         match command {
             Command::Commands => Ok(catalog::describe()),
             Command::CreateFile(params) => create_file(params),
@@ -780,7 +965,8 @@ impl Service {
     }
 
     pub(crate) fn open(&self) -> Result<Opened, AuthorError> {
-        let mut provider = NativeProvider::new(self.target.tls.clone());
+        let mut provider =
+            NativeProvider::new(self.target.tls.clone()).with_related_on_demand(true);
         let mut connection = self.target.connection();
         let opened = provider.open_metadata(&connection);
         forget_password(&mut connection);
@@ -799,6 +985,47 @@ impl Service {
             )
         })?;
         Ok(Opened(provider))
+    }
+
+    /// Run a read-only command on the service's reusable reading connection.
+    /// If the reused connection saw host change notifications or a connection
+    /// error, drop it and run once more on a fresh connection.
+    fn with_reader<T>(
+        &mut self,
+        mut f: impl FnMut(&Self, &mut Opened, bool) -> Result<T, ReadRetry>,
+    ) -> Result<T, AuthorError> {
+        let reused = self.reader.is_some();
+        let mut opened = match self.reader.take() {
+            Some(opened) => opened,
+            None => self.open()?,
+        };
+        let result = match f(self, &mut opened, reused) {
+            Ok(value) => Ok(value),
+            Err(ReadRetry::Stale) if reused => {
+                drop(opened);
+                opened = self.open()?;
+                match f(self, &mut opened, false) {
+                    Ok(value) => Ok(value),
+                    Err(ReadRetry::Error(e)) => Err(e),
+                    Err(ReadRetry::Stale) => unreachable!("fresh connection cannot be stale"),
+                }
+            }
+            Err(ReadRetry::Error(e)) if reused && e.kind == ErrorKind::Connection => {
+                drop(opened);
+                opened = self.open()?;
+                match f(self, &mut opened, false) {
+                    Ok(value) => Ok(value),
+                    Err(ReadRetry::Error(e)) => Err(e),
+                    Err(ReadRetry::Stale) => unreachable!("fresh connection cannot be stale"),
+                }
+            }
+            Err(ReadRetry::Error(e)) => Err(e),
+            Err(ReadRetry::Stale) => unreachable!("fresh connection cannot be stale"),
+        };
+        if result.is_ok() && !opened.take_host_changes() {
+            self.reader = Some(opened);
+        }
+        result
     }
 
     pub(crate) fn read_error(e: om_data::DataError) -> AuthorError {
@@ -851,10 +1078,29 @@ impl Service {
         }
     }
 
-    /// Open the file and find the script `target` names.
-    fn load(&self, target: &ScriptParams) -> Result<Loaded, AuthorError> {
-        let mut opened = self.open()?;
-        let definitions = opened.script_definitions().map_err(Self::read_error)?;
+    /// Load the script `target` names on `opened`, using the script catalog
+    /// index `[17, 1]` and single member `[17, 5, S]` when available (falling
+    /// back to the whole catalog `[17]` when no index exists or a name match
+    /// needs separator disambiguation).
+    fn load_script_on(
+        &self,
+        opened: &mut Opened,
+        target: &ScriptParams,
+        reused: bool,
+    ) -> Result<LoadedScript, ReadRetry> {
+        let file = self.file();
+        let (script, definition, folder) = match opened.script_index().map_err(Self::read_error)? {
+            Some(entries) if !entries.is_empty() => {
+                match self.load_from_index(opened, &entries, target, &file)? {
+                    Some(found) => found,
+                    None => self.load_from_catalog(opened, target)?,
+                }
+            }
+            _ => self.load_from_catalog(opened, target)?,
+        };
+        if reused && opened.take_host_changes() {
+            return Err(ReadRetry::Stale);
+        }
         let names = opened
             .calc_schema()
             .map_err(Self::read_error)?
@@ -864,13 +1110,169 @@ impl Service {
                     "The file's names are not available.",
                 )
             })?;
-        let id = self.resolve(&definitions, target)?;
-        Ok(Loaded {
-            opened,
-            definitions,
+        let id = script.id;
+        Ok(LoadedScript {
+            script,
+            definition,
+            folder,
             names,
             id,
         })
+    }
+
+    /// Resolve `target` against the script index `[17, 1]` and download only
+    /// that single script member `[17, 5, S]`. Returns `Ok(None)` when the
+    /// full catalog `[17]` is needed (e.g., separator disambiguation).
+    fn load_from_index(
+        &self,
+        opened: &mut Opened,
+        entries: &[om_data::meta::ScriptEntry],
+        target: &ScriptParams,
+        file: &str,
+    ) -> Result<Option<(Script, OwnedNode, Vec<String>)>, AuthorError> {
+        let scripts = || entries.iter().filter(|s| s.kind == ScriptKind::Script);
+        let id = match (&target.script, &target.script_name) {
+            (Some(reference), None) => refs::script_id(reference, file)?,
+            (None, Some(name)) => {
+                match Lookup::by_name(scripts().map(|s| (s.id, s.name.as_str())), name) {
+                    Lookup::One(id) => id,
+                    Lookup::Missing => {
+                        return Err(AuthorError::new(
+                            ErrorKind::NotFound,
+                            format!("{file} has no script named “{name}”."),
+                        ))
+                    }
+                    // The index does not distinguish separators from scripts;
+                    // fall back to the full catalog to resolve ambiguity.
+                    Lookup::Ambiguous => return Ok(None),
+                }
+            }
+            _ => {
+                return Err(AuthorError::new(
+                    ErrorKind::InvalidRequest,
+                    "Name the script with either `script` (a reference from inspect) or \
+                     `script_name`.",
+                ))
+            }
+        };
+        let Some((script, definition)) = opened.script_member(id).map_err(Self::read_error)? else {
+            return Err(AuthorError::new(
+                ErrorKind::NotFound,
+                format!("{file} has no script {id}."),
+            ));
+        };
+        if script.kind != ScriptKind::Script {
+            if target.script_name.is_some() {
+                // Index matched a separator by name; fall back to full catalog.
+                return Ok(None);
+            }
+            return Err(AuthorError::new(
+                ErrorKind::InvalidRequest,
+                format!(
+                    "Member {id} of {file}'s script catalog is a {}, which has no steps.",
+                    kind_name(script.kind).replace('_', " ")
+                ),
+            ));
+        }
+        let folder = Self::folder_in_entries(entries, id);
+        Ok(Some((script, definition, folder)))
+    }
+
+    fn load_from_catalog(
+        &self,
+        opened: &mut Opened,
+        target: &ScriptParams,
+    ) -> Result<(Script, OwnedNode, Vec<String>), AuthorError> {
+        let definitions = opened.script_definitions().map_err(Self::read_error)?;
+        let id = self.resolve(&definitions, target)?;
+        let folder = Self::folders(&definitions).remove(&id).unwrap_or_default();
+        let script = definitions
+            .catalog
+            .scripts
+            .into_iter()
+            .find(|s| s.id == id)
+            .expect("a resolved script");
+        let definition = definitions.definitions[&id].clone();
+        Ok((script, definition, folder))
+    }
+
+    fn folder_in_entries(entries: &[om_data::meta::ScriptEntry], target_id: u64) -> Vec<String> {
+        let mut path: Vec<String> = Vec::new();
+        for entry in entries {
+            match entry.kind {
+                ScriptKind::FolderEnd => {
+                    path.pop();
+                }
+                kind => {
+                    if entry.id == target_id {
+                        return path;
+                    }
+                    if kind == ScriptKind::Folder {
+                        path.push(entry.name.clone());
+                    }
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    /// Render `steps` as text, lazily opening only the external occurrences
+    /// whose names or fields the steps actually reference.
+    fn render_script_steps(
+        opened: &mut Opened,
+        names: &mut Arc<CalcSchema>,
+        steps: &[om_scripts::ScriptStep],
+    ) -> Result<(String, Vec<source::StepText>), AuthorError> {
+        let mut tried = BTreeSet::new();
+        loop {
+            let recording = RecordingNames::new(names);
+            let rendered = source::script_text(steps, &recording);
+            let fresh: Vec<u64> = recording
+                .into_needed()
+                .into_iter()
+                .filter(|id| tried.insert(*id))
+                .collect();
+            if fresh.is_empty() {
+                return Ok(rendered);
+            }
+            *names = opened
+                .grow_related_occurrences(fresh)
+                .map_err(Self::read_error)?;
+        }
+    }
+
+    /// Compile `edited` against `loaded`, lazily opening only the external
+    /// occurrences referenced by `loaded.script` or `edited`.
+    fn compile_script(
+        opened: &mut Opened,
+        loaded: &mut LoadedScript,
+        edited: &str,
+    ) -> Result<Result<Compiled, Vec<source::Diagnostic>>, AuthorError> {
+        let mut tried = BTreeSet::new();
+        let seeded: Vec<u64> = pending_occurrences_in_text(&loaded.names, edited)
+            .into_iter()
+            .filter(|id| tried.insert(*id))
+            .collect();
+        if !seeded.is_empty() {
+            loaded.names = opened
+                .grow_related_occurrences(seeded)
+                .map_err(Self::read_error)?;
+        }
+        loop {
+            let recording = RecordingNames::new(&loaded.names);
+            let compiled = source::compile(&loaded.script, &loaded.definition, &recording, edited);
+            let fresh: Vec<u64> = recording
+                .into_needed()
+                .into_iter()
+                .filter(|id| tried.insert(*id))
+                .collect();
+            if fresh.is_empty() {
+                return Ok(compiled);
+            }
+            loaded.names = opened
+                .grow_related_occurrences(fresh)
+                .map_err(Self::read_error)?;
+        }
     }
 
     fn resolve(
@@ -962,10 +1364,12 @@ impl Service {
         out
     }
 
-    fn script_json(&self, script: &Script, definitions: &ScriptDefinitions) -> Value {
-        let folder = Self::folders(definitions)
-            .remove(&script.id)
-            .unwrap_or_default();
+    fn script_json_entry(
+        &self,
+        script: &Script,
+        folder: &[String],
+        definition: Option<&OwnedNode>,
+    ) -> Value {
         let mut value = json!({
             "ref": reference("script", script.id, &self.file()),
             "id": script.id,
@@ -977,7 +1381,7 @@ impl Service {
         if script.kind == ScriptKind::Script {
             value["full_access"] = json!(script.runs_with_full_access());
             value["steps"] = json!(script.steps.len());
-            if let Some(definition) = definitions.definitions.get(&script.id) {
+            if let Some(definition) = definition {
                 value["revision"] = json!(revision_text(&script_revision(definition)));
             }
         }
@@ -1337,8 +1741,54 @@ impl Service {
             (Some(r), None) => Some(refs::occurrence_id(r, &file)?),
             _ => None,
         };
-        let mut opened = self.open()?;
-        let schema = opened.calc_schema().map_err(Self::read_error)?;
+        self.with_reader(|svc, opened, reused| {
+            svc.complete_calculation_on(opened, reused, params, wanted, cursor, length, limit)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn complete_calculation_on(
+        &self,
+        opened: &mut Opened,
+        reused: bool,
+        params: &CompletionParams,
+        wanted: Option<u64>,
+        cursor: usize,
+        length: usize,
+        limit: usize,
+    ) -> Result<Value, ReadRetry> {
+        let invalid = |message: String| AuthorError::new(ErrorKind::InvalidRequest, message);
+        let file = self.file();
+        if reused {
+            opened.probe_host().map_err(Self::read_error)?;
+            if opened.take_host_changes() {
+                return Err(ReadRetry::Stale);
+            }
+        }
+        let mut schema = opened.calc_schema().map_err(Self::read_error)?;
+        if let Some(s) = schema.as_deref() {
+            let mut needed = pending_occurrences_in_text(s, &params.text);
+            if let Some(id) = wanted {
+                if s.is_pending(id) {
+                    needed.push(id);
+                }
+            }
+            if let Some(name) = &params.occurrence_name {
+                let lower = name.to_lowercase();
+                for ext in s.external_occurrences() {
+                    if s.is_pending(ext.id) && ext.name.to_lowercase() == lower {
+                        needed.push(ext.id);
+                    }
+                }
+            }
+            if !needed.is_empty() {
+                schema = Some(
+                    opened
+                        .grow_related_occurrences(needed)
+                        .map_err(Self::read_error)?,
+                );
+            }
+        }
         // The context: the named occurrence, else the first, as the dialog
         // opens a new calculation. Without the file's names there is none.
         let context = match (schema.as_deref(), wanted, &params.occurrence_name) {
@@ -1423,6 +1873,15 @@ impl Service {
     }
 
     fn inspect(&mut self, params: &InspectParams) -> Result<Value, AuthorError> {
+        self.with_reader(|svc, opened, reused| svc.inspect_on(opened, reused, params))
+    }
+
+    fn inspect_on(
+        &self,
+        opened: &mut Opened,
+        reused: bool,
+        params: &InspectParams,
+    ) -> Result<Value, ReadRetry> {
         let wanted = |part: Part| {
             params
                 .include
@@ -1430,15 +1889,20 @@ impl Service {
                 .is_none_or(|parts| parts.contains(&part))
         };
         let file = self.file();
-        let mut opened = self.open()?;
         let mut out = json!({ "file": file });
+        let mut probed = false;
         if wanted(Part::Scripts) {
             let definitions = opened.script_definitions().map_err(Self::read_error)?;
+            probed = true;
+            let folders = Self::folders(&definitions);
             let scripts: Vec<Value> = definitions
                 .catalog
                 .scripts
                 .iter()
-                .map(|s| self.script_json(s, &definitions))
+                .map(|s| {
+                    let folder = folders.get(&s.id).map(Vec::as_slice).unwrap_or(&[]);
+                    self.script_json_entry(s, folder, definitions.definitions.get(&s.id))
+                })
                 .collect();
             out["scripts"] = json!(scripts);
         }
@@ -1446,6 +1910,10 @@ impl Service {
             let snapshot = opened
                 .database_schema_snapshot()
                 .map_err(Self::read_error)?;
+            probed = true;
+            if reused && opened.take_host_changes() {
+                return Err(ReadRetry::Stale);
+            }
             let schema = snapshot.schema;
             let catalogs = snapshot.field_catalogs;
             if wanted(Part::Tables) {
@@ -1509,6 +1977,13 @@ impl Service {
             }
         }
         if wanted(Part::Layouts) || wanted(Part::ValueLists) {
+            if !probed && reused {
+                opened.probe_host().map_err(Self::read_error)?;
+                probed = true;
+            }
+            if reused && opened.take_host_changes() {
+                return Err(ReadRetry::Stale);
+            }
             let names = opened
                 .calc_schema()
                 .map_err(Self::read_error)?
@@ -1538,6 +2013,7 @@ impl Service {
                     .collect();
                 out["layouts"] = json!(layouts);
                 let index = opened.layout_index().map_err(Self::read_error)?;
+                probed = true;
                 out["layouts_revision"] = json!(revision_text(&layouts_revision(index.as_ref())));
             }
             if wanted(Part::ValueLists) {
@@ -1569,6 +2045,13 @@ impl Service {
                 })
                 .collect();
             out["data_sources"] = json!(sources);
+            probed = true;
+        }
+        if !probed && reused {
+            opened.probe_host().map_err(Self::read_error)?;
+            if opened.take_host_changes() {
+                return Err(ReadRetry::Stale);
+            }
         }
         let warnings = opened.related_file_warnings().to_vec();
         if !warnings.is_empty() {
@@ -1578,31 +2061,32 @@ impl Service {
     }
 
     fn get_script(&mut self, params: &ScriptParams) -> Result<Value, AuthorError> {
-        let mut loaded = self.load(params)?;
-        let script = loaded.script();
-        let (text, steps) = source::script_text(&script.steps, loaded.names());
-        let count = |fidelity: &str| steps.iter().filter(|s| s.fidelity == fidelity).count();
-        let mut out = json!({
-            "script": self.script_json(script, &loaded.definitions),
-            "revision": revision_text(&script_revision(loaded.definition())),
-            "source_format": SOURCE_FORMAT,
-            "source": text,
-            "steps": steps,
-            "opaque": {
-                "steps_with_stored_options": count("extras"),
-                "steps_stored_whole": count("raw"),
-                "unreferenced_step_data": script.unreferenced_data.len(),
-                "kept_keys": preserved_keys(loaded.definition()),
-            },
-        });
-        out["apply"] = Self::available(&mut loaded.opened, &catalog::APPLY)?;
-        Ok(out)
-    }
-
-    /// Compile `source` against the loaded script.
-    fn compile(loaded: &Loaded, source: &str) -> Result<Compiled, AuthorError> {
-        source::compile(loaded.script(), loaded.definition(), loaded.names(), source)
-            .map_err(invalid_source)
+        let target = params.clone();
+        self.with_reader(|svc, opened, reused| {
+            let mut loaded = svc.load_script_on(opened, &target, reused)?;
+            let (text, steps) =
+                Self::render_script_steps(opened, &mut loaded.names, &loaded.script.steps)?;
+            let count = |fidelity: &str| steps.iter().filter(|s| s.fidelity == fidelity).count();
+            let mut out = json!({
+                "script": svc.script_json_entry(
+                    &loaded.script,
+                    &loaded.folder,
+                    Some(&loaded.definition),
+                ),
+                "revision": revision_text(&script_revision(&loaded.definition)),
+                "source_format": SOURCE_FORMAT,
+                "source": text,
+                "steps": steps,
+                "opaque": {
+                    "steps_with_stored_options": count("extras"),
+                    "steps_stored_whole": count("raw"),
+                    "unreferenced_step_data": loaded.script.unreferenced_data.len(),
+                    "kept_keys": preserved_keys(&loaded.definition),
+                },
+            });
+            out["apply"] = Self::available(opened, &catalog::APPLY)?;
+            Ok(out)
+        })
     }
 
     /// A conflict: the script is at `current`, not `expected`.
@@ -1621,101 +2105,106 @@ impl Service {
     }
 
     fn validate(&mut self, params: &EditParams) -> Result<Value, AuthorError> {
-        let loaded = self.load(&params.target())?;
-        let current = script_revision(loaded.definition());
-        let script = self.script_json(loaded.script(), &loaded.definitions);
-        match source::compile(
-            loaded.script(),
-            loaded.definition(),
-            loaded.names(),
-            &params.source,
-        ) {
-            Ok(compiled) => {
-                let after = script_revision(&compiled.definition);
-                if let Some(expected) = &params.expected_revision {
-                    let expected = parse_revision(expected)?;
-                    if expected != current && after != current {
-                        return Err(self.conflict(loaded.id, &current, &expected));
+        let target = params.target();
+        self.with_reader(|svc, opened, reused| {
+            let mut loaded = svc.load_script_on(opened, &target, reused)?;
+            let current = script_revision(&loaded.definition);
+            let script =
+                svc.script_json_entry(&loaded.script, &loaded.folder, Some(&loaded.definition));
+            match Self::compile_script(opened, &mut loaded, &params.source)? {
+                Ok(compiled) => {
+                    let after = script_revision(&compiled.definition);
+                    if let Some(expected) = &params.expected_revision {
+                        let expected = parse_revision(expected)?;
+                        if expected != current && after != current {
+                            return Err(svc.conflict(loaded.id, &current, &expected).into());
+                        }
                     }
+                    Ok(json!({
+                        "valid": true,
+                        "script": script,
+                        "base_revision": revision_text(&current),
+                        "after_revision": revision_text(&after),
+                        "steps": {
+                            "total": compiled.script.steps.len(),
+                            "kept": compiled.kept,
+                            "new": compiled.new,
+                            "deleted": compiled.deleted,
+                        },
+                    }))
                 }
-                Ok(json!({
-                    "valid": true,
+                Err(diagnostics) => Ok(json!({
+                    "valid": false,
                     "script": script,
                     "base_revision": revision_text(&current),
-                    "after_revision": revision_text(&after),
-                    "steps": {
-                        "total": compiled.script.steps.len(),
-                        "kept": compiled.kept,
-                        "new": compiled.new,
-                        "deleted": compiled.deleted,
-                    },
-                }))
+                    "diagnostics": diagnostics,
+                })),
             }
-            Err(diagnostics) => Ok(json!({
-                "valid": false,
-                "script": script,
-                "base_revision": revision_text(&current),
-                "diagnostics": diagnostics,
-            })),
-        }
+        })
     }
 
     fn plan(&mut self, params: &EditParams) -> Result<Value, AuthorError> {
-        let mut loaded = self.load(&params.target())?;
-        let compiled = Self::compile(&loaded, &params.source)?;
-        let current = script_revision(loaded.definition());
-        let after = script_revision(&compiled.definition);
-        let expected = params
-            .expected_revision
-            .as_deref()
-            .map(parse_revision)
-            .transpose()?;
-        if let Some(expected) = &expected {
-            if *expected != current && after != current {
-                return Err(self.conflict(loaded.id, &current, expected));
+        let target = params.target();
+        self.with_reader(|svc, opened, reused| {
+            let mut loaded = svc.load_script_on(opened, &target, reused)?;
+            let compiled = Self::compile_script(opened, &mut loaded, &params.source)?
+                .map_err(invalid_source)?;
+            let current = script_revision(&loaded.definition);
+            let after = script_revision(&compiled.definition);
+            let expected = params
+                .expected_revision
+                .as_deref()
+                .map(parse_revision)
+                .transpose()?;
+            if let Some(expected) = &expected {
+                if *expected != current && after != current {
+                    return Err(svc.conflict(loaded.id, &current, expected).into());
+                }
             }
-        }
-        let names = loaded.names();
-        let (before_text, _) = source::script_text(&loaded.script().steps, names);
-        let (after_text, _) = source::script_text(&compiled.script.steps, names);
-        let label = reference("script", loaded.id, &self.file());
-        let diff = source::unified_diff(
-            &before_text,
-            &after_text,
-            &format!("{label} {}", revision_text(&current)),
-            &format!("{label} {}", revision_text(&after)),
-        );
-        let normalized =
-            after_text.trim_end_matches('\n') != params.source.trim_end_matches(['\n', '\r']);
-        let matches_later_revision = after == current && expected.is_some_and(|e| e != current);
-        let native_save_unconfirmed = matches_later_revision
-            && loaded
-                .opened
-                .uses_native_script_save()
-                .map_err(Self::read_error)?;
-        let mut out = json!({
-            "script": self.script_json(loaded.script(), &loaded.definitions),
-            "base_revision": revision_text(&current),
-            "after_revision": revision_text(&after),
-            "changed": after != current,
-            "already_applied": matches_later_revision && !native_save_unconfirmed,
-            "steps": {
-                "before": loaded.script().steps.len(),
-                "after": compiled.script.steps.len(),
-                "kept": compiled.kept,
-                "new": compiled.new,
-                "deleted": compiled.deleted,
-            },
-            "diff": diff,
-            "after_source": after_text,
-            "normalized": normalized,
-            "kept_keys": preserved_keys(loaded.definition()),
-        });
-        if native_save_unconfirmed {
-            out["native_save_unconfirmed"] = json!(true);
-        }
-        out["apply"] = Self::available(&mut loaded.opened, &catalog::APPLY)?;
-        Ok(out)
+            let (before_text, _) =
+                Self::render_script_steps(opened, &mut loaded.names, &loaded.script.steps)?;
+            let (after_text, _) =
+                Self::render_script_steps(opened, &mut loaded.names, &compiled.script.steps)?;
+            let label = reference("script", loaded.id, &svc.file());
+            let diff = source::unified_diff(
+                &before_text,
+                &after_text,
+                &format!("{label} {}", revision_text(&current)),
+                &format!("{label} {}", revision_text(&after)),
+            );
+            let normalized =
+                after_text.trim_end_matches('\n') != params.source.trim_end_matches(['\n', '\r']);
+            let matches_later_revision = after == current && expected.is_some_and(|e| e != current);
+            let native_save_unconfirmed = matches_later_revision
+                && opened.uses_native_script_save().map_err(Self::read_error)?;
+            let mut out = json!({
+                "script": svc.script_json_entry(
+                    &loaded.script,
+                    &loaded.folder,
+                    Some(&loaded.definition),
+                ),
+                "base_revision": revision_text(&current),
+                "after_revision": revision_text(&after),
+                "changed": after != current,
+                "already_applied": matches_later_revision && !native_save_unconfirmed,
+                "steps": {
+                    "before": loaded.script.steps.len(),
+                    "after": compiled.script.steps.len(),
+                    "kept": compiled.kept,
+                    "new": compiled.new,
+                    "deleted": compiled.deleted,
+                },
+                "diff": diff,
+                "after_source": after_text,
+                "normalized": normalized,
+                "kept_keys": preserved_keys(&loaded.definition),
+            });
+            if native_save_unconfirmed {
+                out["native_save_unconfirmed"] = json!(true);
+            }
+            out["apply"] = Self::available(opened, &catalog::APPLY)?;
+            Ok(out)
+        })
     }
 
     fn apply(&mut self, params: &ApplyParams) -> Result<Value, AuthorError> {
@@ -1725,11 +2214,17 @@ impl Service {
             .as_deref()
             .map(parse_revision)
             .transpose()?;
-        let mut loaded = self.load(&params.target())?;
-        let compiled = Self::compile(&loaded, &params.source)?;
+        let mut opened = self.open()?;
+        let mut loaded = match self.load_script_on(&mut opened, &params.target(), false) {
+            Ok(loaded) => loaded,
+            Err(ReadRetry::Error(e)) => return Err(e),
+            Err(ReadRetry::Stale) => unreachable!("fresh connection cannot be stale"),
+        };
+        let compiled = Self::compile_script(&mut opened, &mut loaded, &params.source)?
+            .map_err(invalid_source)?;
         let id = loaded.id;
         let label = reference("script", id, &self.file());
-        let current = script_revision(loaded.definition());
+        let current = script_revision(&loaded.definition);
         let after = script_revision(&compiled.definition);
         if let Some(planned) = expected_after.filter(|planned| *planned != after) {
             return Err(AuthorError::new(
@@ -1745,7 +2240,7 @@ impl Service {
             })));
         }
         let steps = json!({
-            "before": loaded.script().steps.len(),
+            "before": loaded.script.steps.len(),
             "after": compiled.script.steps.len(),
             "kept": compiled.kept,
             "new": compiled.new,
@@ -1753,7 +2248,7 @@ impl Service {
         });
         if after == current {
             if expected != current {
-                let reason = match loaded.opened.uses_native_script_save() {
+                let reason = match opened.uses_native_script_save() {
                     Ok(false) => None,
                     Ok(true) => Some("The earlier native index upload cannot be verified.".into()),
                     Err(error) => Some(format!(
@@ -1784,13 +2279,11 @@ impl Service {
         if expected != current {
             return Err(self.conflict(id, &current, &expected));
         }
-        Self::require_grant(&mut loaded.opened, &catalog::APPLY)?;
-        let base = loaded.definition().clone();
+        Self::require_grant(&mut opened, &catalog::APPLY)?;
+        let base = loaded.definition.clone();
         // The step save the desktop's Script Workspace makes too.
-        let replaced = loaded
-            .opened
-            .save_script_steps(&compiled.script, &base, expected);
-        drop(loaded);
+        let replaced = opened.save_script_steps(&compiled.script, &base, expected);
+        drop(opened);
         let replaced = replaced.map_err(|e| {
             authoring_error(e, &label, |reason| {
                 AuthorError::new(
@@ -1831,17 +2324,18 @@ impl Service {
             Ok(fresh) => fresh,
             Err(e) => return Ok(unverified(e)),
         };
-        let definitions = match fresh.script_definitions() {
-            Ok(definitions) => definitions,
+        let member = match fresh.script_member(id) {
+            Ok(member) => member,
             Err(e) => return Ok(unverified(Self::read_error(e))),
         };
         let label = reference("script", id, &self.file());
-        let Some(definition) = definitions.definitions.get(&id) else {
+        let Some((_, definition)) = member else {
             return Err(AuthorError::new(
                 ErrorKind::VerificationFailed,
                 format!("The host reported {label} saved, but a new connection does not find it."),
             ));
         };
+        let definition = &definition;
         let found = script_revision(definition);
         let kept = preserved_keys(base);
         let kept_as_stored = preserved_keys(definition) == kept
@@ -2573,7 +3067,7 @@ impl Service {
             layout: params.layout.clone(),
             layout_name: params.layout_name.clone(),
         })?;
-        let schema = layout
+        let mut schema = layout
             .opened
             .calc_schema()
             .map_err(Self::read_error)?
@@ -2583,6 +3077,18 @@ impl Service {
                     "The file's names are not available, so the web address cannot be compiled.",
                 )
             })?;
+        let mut needed = pending_occurrences_in_text(&schema, &params.address);
+        if let Some(occ) = layout.occurrence {
+            if schema.is_pending(occ) {
+                needed.push(occ);
+            }
+        }
+        if !needed.is_empty() {
+            schema = layout
+                .opened
+                .grow_related_occurrences(needed)
+                .map_err(Self::read_error)?;
+        }
         let (formatted, polish) =
             layout_placement::compile_address(&params.address, &schema, layout.occurrence)
                 .map_err(placement_refusal)?;
@@ -4755,6 +5261,7 @@ impl Service {
             }
             Err(e) => return Ok(unverified(Self::read_error(e))),
         };
+        let _ = fresh.ensure_layout_member_loaded(layout);
         let names = match fresh.calc_schema() {
             Ok(names) => names,
             Err(e) => return Ok(unverified(Self::read_error(e))),

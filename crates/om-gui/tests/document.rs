@@ -1962,7 +1962,11 @@ fn refreshing_a_dirty_record_saves_before_fetching_and_blocks_fetch_after_reject
             assert_eq!(events[0], "update");
             assert!(events[1..].iter().all(|e| *e == "read"), "{events:?}");
         } else {
-            common::wait_for_label(&mut app, "Contact: Draft before refresh Mason");
+            common::wait_until(&mut app, "refresh commit and read", |app| {
+                app.query_by_label("Contact: Draft before refresh Mason")
+                    .is_some()
+                    && events.lock().unwrap().len() >= 2
+            });
             assert_eq!(
                 *events.lock().unwrap(),
                 vec!["update", "read"],
