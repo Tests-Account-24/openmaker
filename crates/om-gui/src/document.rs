@@ -9096,11 +9096,8 @@ fn paint_label_icon(
     };
     // Without a stored inset, leave the usual six points at the icon
     // edge. An explicit zero allows the icon to reach that edge.
-    let icon_inset = match direction {
-        4 if padding[3].is_none() => 6.0,
-        5 if padding[1].is_none() => 6.0,
-        _ => 0.0,
-    };
+    let edge = if direction == 5 { 1 } else { 3 };
+    let icon_inset = if padding[edge].is_none() { 6.0 } else { 0.0 };
     let size = (size.max(1) as f32).min(rect.width()).min(rect.height());
     let (at, label) = button_icon_and_label(rect, size, direction, has_label, icon_inset, || {
         let [top, right, bottom, left] = text_style.padding.map(|p| p.unwrap_or(0.0) as f32);
@@ -10608,7 +10605,10 @@ mod tests {
         let frame = button_frame();
         let (label, icon) = layout_button_icon(frame, button, true, Some(style));
         assert!(icon);
-        assert_eq!(label.unwrap().left(), frame.left() + 25.0);
+        let label = label.unwrap();
+        assert_eq!(label.left(), frame.left() + 25.0);
+        // No right padding, so reserve the usual inset, icon and gap.
+        assert_eq!(label.right(), frame.right() - 6.0 - 8.0 - 4.0);
     }
 
     #[test]

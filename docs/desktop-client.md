@@ -975,9 +975,10 @@ Browse shows no authoring part tabs or object kind captions.
   ([#1921](https://github.com/OpenMaker-Dev/openmaker/issues/1921)).
   OpenMaker uses absolute lengths and falls back to a 6 pt inset for a
   left or right icon when that edge has no padding value. The 4 pt gap
-  beside the icon is an approximation. Applying the padding to popover
-  buttons and to other icon placements is inferred from buttons with an
-  icon on the right (layout-model.md 5.6.1).
+  beside the icon is an approximation. Applying the padding to label-only
+  buttons, segments, popover buttons and other icon placements is inferred
+  from buttons with an icon on the right (layout-model.md 5.6.1).
+  Image-only buttons keep their icon centered in the whole frame.
 - A button with FileMaker Pro 26.1's "Calculated icon" (`buttonObj.flags`
   `0x4`, layout-model.md 5.3.4) shows in Browse the SVG text its
   `KButtonIconSvgCalc` formula (`91`) gives on the record, in the library

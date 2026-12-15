@@ -1816,9 +1816,11 @@ left-aligned buttons with merge fields and an 8 pt icon on the right
 inside the frame, clear of the minus buttons. Right padding was 3 or
 5 pt, with the chevrons inset from that edge.
 [I] The four padding properties 101-104 on this component inset the box
-for the label and its icon before the two are positioned. [U] Other
-directions, popover buttons and nonzero vertical padding were not
-compared in this check.
+for the label and its icon before the two are positioned. A stored
+inset, including zero, sets the distance from the edge to the icon.
+[U] The screenshot did not establish the exact icon gap or Pro version.
+Label-only buttons, segments, other directions, popover buttons and
+nonzero vertical padding were not compared in this check.
 
 OpenMaker's Browse and Layout mode share these placement directions for
 buttons and popover buttons. Browse supplies evaluated calculated icons.

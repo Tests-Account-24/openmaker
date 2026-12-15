@@ -872,16 +872,18 @@ PDFs without a stored preview, movies and sounds print as files.
 
 ## Buttons and groups
 
-An ordinary button (layout object type 10) prints as Browse draws it: its
-style's frame and fill, then its icon, then its label, laid out and
-measured like a text object's (the label may hold merge fields). A group
+An ordinary button (layout object type 10) prints its style's frame and
+fill, then its icon, then its label, laid out and measured like a text
+object's (the label may hold merge fields). Reports omit the inner
+border padding that Browse reserves for labeled buttons. FileMaker Pro's
+printed placement with that padding is unmeasured. A group
 (type 8, including a group that acts as a button) prints its own frame, then
 its members, depth first in `childkey` order, each at its group's origin
 plus its own bounds, as Browse stacks them. Groups may hold groups. The
 button's script step and the group's are not used when printing.
 
-A button's icon (its `libraryKey`'s library image) prints as Browse paints
-it when its display type is 1 or 4 (layout-model.md 5.6.1). That covers all 30
+A button's icon (its `libraryKey`'s library image) prints when its
+display type is 1 or 4 (layout-model.md 5.6.1). That covers all 30
 of the starter solutions' icon buttons within US Letter's printable width: 29
 have 1, Button Setup's "Image only", and Add Assignee's labelled button has 4,
 "Icon at left, text at right".
