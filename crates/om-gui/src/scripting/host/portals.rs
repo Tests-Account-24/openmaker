@@ -66,6 +66,18 @@ use super::{data_error, note_failure, Act, WorkerHost, BEGUN_RECORD};
 use crate::scripting::PortalIdentity as Row;
 use crate::worker::{LineParent, LinePreview};
 
+// The measured price has a lookup. Only auto-enter calculations take
+// the separate default path here (script-runtime.md 13.24).
+pub(super) fn plain_number(schema: &CalcSchema, related: u64, field: u64) -> bool {
+    schema.field(related, field).is_some_and(|f| {
+        f.class == FieldClass::Data
+            && f.value_type == om_data::calc::ValueType::Number
+            && f.auto_enter.is_none()
+            && f.repetitions == 1
+            && !f.global
+    })
+}
+
 /// The relationship checks are shared, but the field rules differ.
 enum DraftUse {
     Number,
@@ -1487,6 +1499,7 @@ impl WorkerHost<'_> {
                     if let Some(prepared) = removed.prepared {
                         self.p().discard_prepared(prepared.id);
                     }
+                    self.refresh_saved_totals(active.occurrence);
                 }
             }
             Row::Record(record) => {
@@ -1524,6 +1537,7 @@ impl WorkerHost<'_> {
                     saved: BTreeMap::new(),
                     prepared: None,
                 });
+                self.refresh_saved_totals(active.occurrence);
             }
         }
         self.s.file.window.state.portal = None;
@@ -1531,6 +1545,96 @@ impl WorkerHost<'_> {
         *self.s.file.cache.borrow_mut() = Default::default();
         self.s.file.window.touch();
         Ok(())
+    }
+
+    /// Deleting a saved line or a draft starts a new set of aggregate
+    /// readings. Deleting an untouched creation row leaves them alone (13.24).
+    fn refresh_saved_totals(&mut self, related: u64) {
+        let file = &self.s.file;
+        let (Some(parent), Some(Ok(record))) =
+            (file.occurrence, file.window.state.record.map(u64::try_from))
+        else {
+            return;
+        };
+        if self.related_key(parent, record, related).is_none() {
+            return;
+        }
+        let Some(schema) = self.schema().cloned() else {
+            return;
+        };
+        let open = &mut self.s.file.window.state.uncommitted;
+        open.refreshed_totals.entry(related).or_default().clear();
+        for draft in &mut open.related {
+            if draft.occurrence == related && draft.record.is_some() {
+                draft.first_totals.retain(|&field, _| {
+                    !draft.assigned_inputs.contains_key(&field)
+                        || !plain_number(&schema, related, field)
+                });
+            }
+        }
+    }
+
+    /// The first read after a deletion can precede the first edit of a
+    /// surviving line. Keep it separate from the readings for new lines.
+    pub(super) fn remember_refreshed_total(
+        &mut self,
+        context: &Context,
+        field: FieldId,
+        function: NumericAggregate,
+    ) {
+        let file = &self.s.file;
+        let state = &file.window.state;
+        if self.elevated
+            || self.report_record.is_some()
+            || !state
+                .uncommitted
+                .refreshed_totals
+                .contains_key(&field.occurrence)
+            || context.occurrence != file.occurrence
+            || context.record != state.record.and_then(|r| u64::try_from(r).ok())
+            || !self
+                .schema()
+                .is_some_and(|s| plain_number(s, field.occurrence, field.field))
+        {
+            return;
+        }
+        let open = &mut self.s.file.window.state.uncommitted;
+        if let Some(fields) = open.refreshed_totals.get_mut(&field.occurrence) {
+            let seen = fields.entry(field.field).or_default();
+            if !seen.contains(&function) {
+                seen.push(function);
+            }
+        }
+    }
+
+    /// Only Set Field inputs participate in the saved-row deletion trials.
+    pub(super) fn refreshed_input(
+        &self,
+        context: &Context,
+        field: FieldId,
+        record: u64,
+    ) -> Option<(usize, String)> {
+        let open = &self.s.file.window.state.uncommitted;
+        if self.elevated
+            || self.report_record.is_some()
+            || !open.refreshed_totals.contains_key(&field.occurrence)
+        {
+            return None;
+        }
+        let (index, draft) = self.aggregate_draft(
+            context.occurrence?,
+            context.record?,
+            field.occurrence,
+            field.field,
+            Some(record),
+        )?;
+        let access = self.schema()?.authenticated_account.set_access.as_ref()?;
+        if draft.typed.contains(&field.field) || !access.modifies_field_id(draft.table, field.field)
+        {
+            return None;
+        }
+        let value = draft.assigned_inputs.get(&field.field)?;
+        Some((index, value.clone().unwrap_or_default()))
     }
 
     /// A scalar read and Go to Related Record must agree on which row
