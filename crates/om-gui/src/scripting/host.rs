@@ -6065,7 +6065,7 @@ impl Fields for WorkerHost<'_> {
         let window = &self.s.file.window;
         if window.state.record.is_some()
             && !window.is_new()
-            && (!window.cells().is_empty() || !window.state.drafts.is_empty())
+            && window.has_own_field_edits()
             && self
                 .schema()
                 .and_then(|s| s.field(field.occurrence, field.field))

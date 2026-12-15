@@ -356,10 +356,18 @@ mode, [a pending edit on an existing record](https://github.com/OpenMaker-Dev/op
 changes the error to 408 for Text and Number data fields on the
 layout's occurrence. Editing a different stored field counts, even
 for a global target. Setting a global alone leaves the record closed.
-OpenMaker counts changes to the record's own fields and keeps 102
-outside this scope. The trials with an edit to a different field
-covered Read and Get File Exists. Applying that result to the other
-three steps and to typed edits is inferred.
+OpenMaker counts pending edits to the current record, including
+[typing in a later repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1862).
+It keeps 102 outside this scope. The trials with a different edited
+field covered Read and Get File Exists after Set Field. Applying
+that result to the other three steps, keyboard input and global
+Text targets is inferred.
+
+Starting a script from the desktop Scripts menu leaves the editor.
+If an [editor is still active](https://github.com/OpenMaker-Dev/openmaker/issues/1865),
+OpenMaker keeps the error and leaves the text alone. In FileMaker Pro,
+after Insert Text entered 7, Get File Exists at -1 or 0 appended 1
+there and returned 0. The specified Number field stayed empty.
 
 Without a [calculation schema](https://github.com/OpenMaker-Dev/openmaker/issues/1841),
 the desktop knows a field's name but cannot tell how many repetitions
