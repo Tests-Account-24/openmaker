@@ -3965,31 +3965,71 @@ fn in_office<'a>(cores: impl IntoIterator<Item = (usize, &'a Core)>) -> Option<u
 /// emptied (2), and the place left failing every read.
 type Injured = (Option<bool>, Option<u64>, Option<(String, u64)>);
 
-/// The batches of a segment's bytes, one after the other from its header
-/// (format sections 3.2 and 3.3): each one's offset, first index, entry
-/// count and the bytes its entries take, as far as headers follow.
+/// The batches of a segment's bytes from its header on, as the log's walk
+/// finds them (format section 3.5): each one's offset, first index, the
+/// entries the walk reads in it, and the bytes they take. Rule 2: inside a
+/// batch, a valid header of the index expected next that names the entry
+/// just read as the one before it ends the batch (a cut wrote it there,
+/// section 3.9); rule 3: between batches, only such a header begins one. A
+/// helper that stepped from header to header by each batch's length would
+/// pass over a batch a cut wrote inside an earlier one, and place a fault
+/// in a stale batch's bytes (the first review of #1821, on `main`).
 fn batches_in(seg: &[u8]) -> Vec<(u64, u64, u64, u64)> {
     batches_in_from(seg, 128)
 }
 
-/// [`batches_in`] from offset `from` of the segment.
+/// [`batches_in`] from offset `from` of the segment, where a batch header
+/// is taken whatever it follows.
 fn batches_in_from(seg: &[u8], from: u64) -> Vec<(u64, u64, u64, u64)> {
-    let mut out = Vec::new();
-    let mut at = from as usize;
     let u64_at = |i: usize| u64::from_le_bytes(seg[i..i + 8].try_into().unwrap());
-    while at + 136 <= seg.len() && seg[at..at + 8] == *b"OMBATCH\0" {
+    // A header's entry count, first index, length and the hash of the
+    // entry before its first, when one begins at `at` and fits.
+    let header = |at: usize| -> Option<(u64, u64, u64, [u8; 32])> {
+        if seg.len() < at.checked_add(136)? || seg[at..at + 8] != *b"OMBATCH\0" {
+            return None;
+        }
         let count = u64::from(u32::from_le_bytes(
             seg[at + 12..at + 16].try_into().unwrap(),
         ));
         let (first, len) = (u64_at(at + 16), u64_at(at + 24));
-        let Some(end) = (at as u64)
-            .checked_add(136 + len)
-            .filter(|e| *e <= seg.len() as u64)
-        else {
+        let end = (at as u64).checked_add(136)?.checked_add(len)?;
+        (end <= seg.len() as u64)
+            .then(|| (count, first, len, seg[at + 40..at + 72].try_into().unwrap()))
+    };
+    let mut out = Vec::new();
+    let mut at = from as usize;
+    // The index expected next and the hash of the entry just read.
+    let mut expect: Option<(u64, [u8; 32])> = None;
+    while let Some((count, first, _, prev)) = header(at) {
+        if expect.is_some_and(|(next, hash)| next != first || hash != prev) {
             break;
-        };
-        out.push((at as u64, first, count, len));
-        at = end as usize;
+        }
+        let (mut place, mut read, mut last) = (at + 136, 0u64, prev);
+        let mut cut = None;
+        while read < count {
+            let later = header(place).filter(|(_, f, _, p)| *f == first + read && *p == last);
+            if read > 0 && later.is_some() {
+                cut = Some(place);
+                break;
+            }
+            let Some(len) = seg.get(place + 28..place + 32) else {
+                break;
+            };
+            let end = place + 32 + u32::from_le_bytes(len.try_into().unwrap()) as usize + 32;
+            if end > seg.len() {
+                break;
+            }
+            last = seg[end - 32..end].try_into().unwrap();
+            place = end;
+            read += 1;
+        }
+        out.push((at as u64, first, read, (place - at - 136) as u64));
+        expect = Some((first + read, last));
+        match cut {
+            Some(next) => at = next,
+            None if read == count => at = place,
+            None => break,
+        }
     }
     out
 }
@@ -4017,6 +4057,56 @@ fn place_after(segs: &[(String, Vec<u8>)], index: u64) -> Option<(String, u64)> 
         }
     }
     None
+}
+
+/// The simulator's fault placement on a segment a cut wrote into: four
+/// entries in one batch, a cut at entry 3, then a longer entry 3 written as
+/// a batch at the old entry 3's place, inside the first batch (format
+/// section 3.5, rule 2), and entry 4 after it. The walk sees three batches,
+/// and the place after entry 3 is where entry 4's batch begins. (Stepping
+/// from header to header by the first batch's length found two, and put
+/// the place after the old, shorter entry 3, inside the live batch.)
+#[test]
+fn the_place_after_an_entry_follows_a_batch_a_cut_wrote_inside_another() {
+    let sim = Sim::new(51);
+    let fs: Arc<dyn crate::sys::Fs> = Arc::new(sim.fs());
+    Store::create_member(fs.clone(), &sim.random(), STORE).unwrap();
+    let (mut store, _) = Store::open_member(fs, STORE, crate::store::Fencing::Kept).unwrap();
+    for _ in 0..4 {
+        store.propose(1, 0, &Payload::Empty).unwrap();
+    }
+    store.flush_member(0).unwrap();
+    store.cut(0, 3).unwrap();
+    store.propose(2, 0, &put(&[7; 200])).unwrap();
+    store.flush_member(0).unwrap();
+    store.propose(2, 0, &Payload::Empty).unwrap();
+    store.flush_member(0).unwrap();
+    let folder = format!("{}/", crate::log::FOLDER);
+    let segs: Vec<(String, Vec<u8>)> = sim
+        .image()
+        .into_iter()
+        .filter(|(p, _)| p.starts_with(&folder))
+        .filter_map(|(p, b)| Some((p, b?)))
+        .collect();
+    assert_eq!(
+        segs.len(),
+        1,
+        "{:?}",
+        segs.iter().map(|s| &s.0).collect::<Vec<_>>()
+    );
+    let batches = batches_in(&segs[0].1);
+    let shape: Vec<(u64, u64)> = batches.iter().map(|b| (b.1, b.2)).collect();
+    assert_eq!(shape, vec![(1, 2), (3, 1), (4, 1)], "{batches:?}");
+    // The batch of entry 3 begins inside the first one's bytes.
+    assert!(batches[1].0 < batches[0].0 + 136 + 4 * (32 + 32));
+    assert_eq!(
+        place_after(&segs, 3),
+        Some((segs[0].0.clone(), batches[2].0))
+    );
+    assert_eq!(
+        place_after(&segs, 2),
+        Some((segs[0].0.clone(), batches[1].0))
+    );
 }
 
 /// Brings about one shape of fault that leads to repair on `sim`'s device
