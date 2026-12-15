@@ -395,10 +395,11 @@ struct Coverage {
     /// still behind (by those bounds, or its restart).
     wants_held: u64,
     pins_ended_behind: u64,
-    /// Installs cut short by a power loss at one of their own disk calls,
-    /// and the most disk calls an install took that was not; copies begun
-    /// by a member whose own durable log reaches the offered entry; and
-    /// deposed leaders' tails begun ([`Tail`]) and left behind.
+    /// Installs cut short by a power loss, placed or drawn, at one of their
+    /// own disk calls, and the most disk calls an install took that was
+    /// not; copies begun by a member whose own durable log reaches the
+    /// offered entry; and deposed leaders' tails begun ([`Tail`]) and left
+    /// behind.
     installs_cut_short: u64,
     install_calls_most: u64,
     copies_over_own_log: u64,
@@ -1303,9 +1304,16 @@ impl World {
         let result = member.perform();
         if matches!(front, Some(Action::Install)) {
             let sim = &self.nodes[i].sim;
+            // The crash placed for the install is taken back whatever
+            // ended it, another fault included: left placed, it would fire
+            // at a later call, a check's own reads among them (seed
+            // 9002846).
+            if inside {
+                sim.unplace(Fault::Crash);
+            }
             if sim.halted() {
+                self.cov.installs_cut_short += 1;
                 if inside {
-                    self.cov.installs_cut_short += 1;
                     self.cov.power_losses += 1;
                     self.cov.copy_losses += 1;
                     self.cov.faults += 1;
@@ -1313,9 +1321,6 @@ impl World {
             } else {
                 let calls = sim.steps() - install_from;
                 self.cov.install_calls_most = self.cov.install_calls_most.max(calls);
-                if inside {
-                    sim.unplace(Fault::Crash);
-                }
             }
         }
         if let Ok(Some(done)) = &result {
