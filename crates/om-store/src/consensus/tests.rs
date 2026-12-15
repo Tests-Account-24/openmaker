@@ -1219,18 +1219,14 @@ impl World {
         let member = self.nodes[i].member.as_mut().unwrap();
         let result = member.perform();
         if let Ok(Some(done)) = &result {
-            if let Some(installed) = done.installed {
-                self.check_installed(i, installed)?;
-                self.cov.installs += 1;
-                let left = self.core_of(i).repair().is_none();
-                if in_repair && left {
-                    self.cov.left_by_install += 1;
-                }
-            }
             if let (Some(Action::GiveState { to, copy, .. }), Some(m)) = (&front, &done.sent) {
                 self.check_give(i, *to, *copy, m)?;
             }
         }
+        let installed = match &result {
+            Ok(Some(done)) => done.installed,
+            _ => None,
+        };
         if matches!(front, Some(Action::BeginCopy { .. })) && self.core_of(i).receiving().is_some()
         {
             self.cov.copies += 1;
@@ -1261,6 +1257,16 @@ impl World {
         }
         if result.is_ok() && self.power_lost(i)? {
             return Ok(());
+        }
+        // An install that returned, on a member still up: what it left on
+        // the disk, read with the faults off.
+        if let Some(installed) = installed {
+            self.check_installed(i, installed)?;
+            self.cov.installs += 1;
+            let left = self.core_of(i).repair().is_none();
+            if in_repair && left {
+                self.cov.left_by_install += 1;
+            }
         }
         match result {
             Ok(Some(done)) => {
@@ -2738,8 +2744,24 @@ impl World {
     /// applied entry's are ([`World::check_applied`]).
     fn check_installed(&mut self, i: usize, installed: crate::store::Installed) -> Outcome {
         let at = installed.at;
-        let store = &self.nodes[i].member.as_ref().unwrap().store;
-        if let Err(e) = store.trees_whole() {
+        // Every read of the disk here with the faults off.
+        let (whole, base, holds, durable) = self
+            .quiet(i, |m| {
+                let holds = m
+                    .store
+                    .entry_at(at.index)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|(t, h)| t == at.term && h == at.hash.0);
+                (
+                    m.store.trees_whole(),
+                    m.store.log_base(),
+                    holds,
+                    m.store.durable_entry().0,
+                )
+            })
+            .unwrap();
+        if let Err(e) = whole {
             return Err(self.fail(
                 Check::Installed,
                 format!(
@@ -2763,13 +2785,6 @@ impl World {
                 ),
             ));
         }
-        let base = store.log_base();
-        let holds = store
-            .entry_at(at.index)
-            .ok()
-            .flatten()
-            .is_some_and(|(t, h)| t == at.term && h == at.hash.0);
-        let durable = store.durable_entry().0;
         if !(base.index == at.index || (holds && base.index < at.index)) || durable < at.index {
             return Err(self.fail(
                 Check::Installed,
