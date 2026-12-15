@@ -1223,12 +1223,112 @@ fn in_order(node: &OwnedNode) -> OwnedNode {
     node
 }
 
+/// A path beneath `node`, written at `at`, through its children: most
+/// often through those the store holds otherwise than the file engine (a
+/// key the list repeats, a list out of key order, a value the store holds
+/// in pieces), ending at one of them or at a key beneath it.
+fn beneath(rng: &mut Rng, at: &[Vec<u8>], node: &OwnedNode) -> Vec<Vec<u8>> {
+    let mut path = at.to_vec();
+    let mut node = node;
+    while !node.children.is_empty() {
+        let children = &node.children;
+        let odd: Vec<&OwnedNode> = children
+            .iter()
+            .filter(|child| {
+                children
+                    .iter()
+                    .filter(|other| other.segment == child.segment)
+                    .count()
+                    > 1
+                    || super::unordered(child)
+                    || child
+                        .value
+                        .as_ref()
+                        .is_some_and(|value| value.len() > om_store::page::MAX_VALUE)
+            })
+            .collect();
+        let child = match odd.is_empty() || rng.percent(30) {
+            true => &children[rng.below(children.len() as u64) as usize],
+            false => odd[rng.below(odd.len() as u64) as usize],
+        };
+        path.push(child.segment.clone());
+        if rng.percent(50) {
+            return path;
+        }
+        node = child;
+    }
+    path.push(hostile_segment(rng));
+    path
+}
+
 fn hostile_steps(rng: &mut Rng, count: u64, depth: u64) -> Vec<Hostile> {
+    steps_after(rng, count, depth, None)
+}
+
+/// [`hostile_steps`] after `given`, a list given out of order before them
+/// (its path, and the list as given): a savepoint's steps write beneath
+/// the list given before it, which a take-back puts back by the file
+/// engine's search.
+fn steps_after(
+    rng: &mut Rng,
+    count: u64,
+    depth: u64,
+    mut given: Option<(Vec<Vec<u8>>, OwnedNode)>,
+) -> Vec<Hostile> {
     let mut out = Vec::new();
     let mut last: Option<Vec<Vec<u8>>> = None;
     let mut last_node: Option<OwnedNode> = None;
     for _ in 0..count {
         let at = hostile_path(rng);
+        // After a list given out of order, writes beneath it, which the
+        // file engine makes in the list as given and the store in the list
+        // it holds in key order; among them a value the store holds in
+        // pieces, then a write beneath that value; now and then a value in
+        // pieces above the list, in its place. `given` is the list as the
+        // file engine holds it, as far as these writes change it.
+        if let Some((written, node)) = given.as_mut().filter(|_| rng.percent(40)) {
+            if written.len() > 1 && rng.percent(5) {
+                let long = BOUNDARIES[3 + rng.below(2) as usize];
+                let above = written[..written.len() - 1].to_vec();
+                out.push(Hostile::Upkeep(
+                    above,
+                    OwnedNode::leaf(Vec::new(), vec![b'q'; long]),
+                ));
+                given = None;
+                continue;
+            }
+            let beneath = beneath(rng, written, node);
+            let step = match rng.below(20) {
+                0..=5 => Hostile::Remove(beneath),
+                6..=11 => Hostile::Upkeep(beneath, hostile_node(rng, 1)),
+                12..=14 => {
+                    let long = BOUNDARIES[3 + rng.below(2) as usize];
+                    Hostile::Upkeep(beneath, OwnedNode::leaf(Vec::new(), vec![b'p'; long]))
+                }
+                15..=16 => Hostile::Replace(beneath, hostile_node(rng, 1)),
+                _ => Hostile::Put(beneath, hostile_node(rng, 1)),
+            };
+            let rest = |at: &[Vec<u8>]| at[written.len()..].to_vec();
+            match &step {
+                Hostile::Remove(at) => {
+                    let rest = rest(at);
+                    node.remove(&rest.iter().map(Vec::as_slice).collect::<Vec<_>>());
+                }
+                Hostile::Upkeep(at, put) | Hostile::Replace(at, put) => {
+                    let rest = rest(at);
+                    node.put(
+                        &rest.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+                        put.clone(),
+                    );
+                }
+                _ => {}
+            }
+            if !super::unordered(node) {
+                given = None;
+            }
+            out.push(step);
+            continue;
+        }
         let step = match rng.below(20) {
             // A value over 1,000 or over 65,535 bytes at the deepest level,
             // which the writer cannot write in pieces.
@@ -1250,7 +1350,8 @@ fn hostile_steps(rng: &mut Rng, count: u64, depth: u64) -> Vec<Hostile> {
             }),
             18 if depth < 2 => {
                 let count = 1 + rng.below(5);
-                Hostile::Savepoint(hostile_steps(rng, count, depth + 1), rng.percent(50))
+                let steps = steps_after(rng, count, depth + 1, given.clone());
+                Hostile::Savepoint(steps, rng.percent(50))
             }
             // The path just written, again: its node in key order (what the
             // store holds of a list given out of order), or removed (a node
@@ -1269,6 +1370,9 @@ fn hostile_steps(rng: &mut Rng, count: u64, depth: u64) -> Vec<Hostile> {
         {
             last = Some(at.clone());
             last_node = Some(node.clone());
+            if super::unordered(node) {
+                given = Some((at.clone(), node.clone()));
+            }
         }
         out.push(step);
     }
@@ -1429,7 +1533,6 @@ fn compare_steps(
             Ok(None)
         }
         (Ok(_), Some(ours)) if ours.stated.is_some() => Ok(ours.stated),
-        (Err(_), Some(ours)) if unordered && ours.stated.is_none() => Ok(Some("UNORDERED-MESSAGE")),
         (saved, refusal) => Err(format!(
             "{run}: the file engine's save {:?}, the store backing's refusal {refusal:?}",
             saved.map(|_| "stored")
@@ -1443,13 +1546,16 @@ fn compare_steps(
 /// empty or long, paths deep, lists holding values, children out of key
 /// order or repeated, values over 1,000 and over 65,535 bytes, writes in
 /// the upkeep the file engine does not check, refused writes, savepoints
-/// kept and taken back). Where both store, the two trees write the same
-/// bytes: a value over 65,535 bytes held in the writer's pieces among
-/// them. The stated difference, a path whose entry in an export's index
-/// could pass 1,019 bytes, is met and is the only one.
+/// kept and taken back, and after a list given out of order writes beneath
+/// it, inside savepoints too, most often at what the store holds
+/// otherwise: a key it repeats, a list out of order, a value in pieces;
+/// now and then a value in pieces above it). Where both store, the two
+/// trees write the same bytes: a value over 65,535 bytes held in the writer's
+/// pieces among them. The stated difference, a path whose entry in an
+/// export's index could pass 1,019 bytes, is met and is the only one.
 #[test]
 fn the_store_backing_refuses_what_the_file_engines_save_fails_on() {
-    let seeds = std::env::var("OM_MODEL_SEEDS").map_or(2_000, |n| n.parse().unwrap());
+    let seeds = std::env::var("OM_MODEL_SEEDS").map_or(15_000, |n| n.parse().unwrap());
     let mut stated = std::collections::BTreeMap::new();
     for seed in 0..seeds {
         match compare_refusal(seed) {
@@ -1494,20 +1600,136 @@ fn a_write_that_changes_nothing_in_the_store_settles_what_it_held_there() {
         ),
     ];
     for (what, steps) in cases {
-        for wrapped in [
-            steps.clone(),
-            vec![Hostile::Savepoint(steps.clone(), true)],
+        stored_alike(what, &start, &steps);
+    }
+}
+
+/// Where the store holds a node otherwise than the file engine, a later
+/// write there, and a savepoint taken back, leave the change stored alike
+/// or refused alike, with the same error (review of #1838; in brackets the
+/// seeds of the refusal comparison that found each, as it drew at
+/// 544c786e7, or as it draws since). Beneath a list given out of key order
+/// the file engine finds a child by a binary search of the order given: a
+/// removal at a key the list repeats takes the first it finds, which puts
+/// the list in key order, and the store is then given the node left
+/// (7513); a checked put beneath a value the search does not find is
+/// taken, which the store's own check refuses (since: 2287, 2476); a
+/// savepoint taken back puts a removed node back by the search, in key
+/// order (101224, 190820). A write in the upkeep beneath a value held in
+/// pieces, in a list whose later children are out of order, makes that
+/// value's node a list holding a value, which the writer meets first
+/// (25481); at a key the writer refuses, that key is what it refuses
+/// (since: 592); and where such a list holds a value at the deepest level,
+/// the writer's walk of it is met before a verdict that sees it as a list
+/// alone (since: 237619). A value in pieces put above such a list leaves
+/// nothing of it on the file engine, and the store's pieces stay (since:
+/// 3944).
+#[test]
+fn a_write_where_the_store_holds_otherwise_is_stored_or_refused_alike() {
+    let start = OwnedNode::list(Vec::new(), vec![named(9, leaf(b"x"))]);
+    let list = |children: Vec<OwnedNode>| OwnedNode::list(Vec::new(), children);
+    let long = || leaf(&[b'v'; 65_536]);
+    let cases = [
+        (
+            "a repeated key, then a removal of it",
             vec![
-                Hostile::Replace(at(&[4]), leaf(b"kept")),
-                Hostile::Savepoint(steps.clone(), false),
+                Hostile::Replace(
+                    at(&[1]),
+                    list(vec![named(2, leaf(b"a")), named(2, leaf(b"b"))]),
+                ),
+                Hostile::Remove(at(&[1, 2])),
             ],
-        ] {
-            assert_eq!(
-                compare_steps(what, start.clone(), &wrapped),
-                Ok(None),
-                "{what}: {wrapped:?}"
-            );
-        }
+        ),
+        (
+            "a value in pieces before children out of order, then a write beneath it",
+            vec![
+                Hostile::Upkeep(
+                    at(&[1]),
+                    list(vec![
+                        named(2, long()),
+                        named(3, list(vec![named(2, leaf(b"c")), named(0, leaf(b"d"))])),
+                    ]),
+                ),
+                Hostile::Upkeep(at(&[1, 2, 2]), leaf(b"e")),
+            ],
+        ),
+        (
+            "a value in pieces at a key the writer refuses, then a write beneath it",
+            vec![
+                Hostile::Upkeep(vec![vec![1], Vec::new()], long()),
+                Hostile::Upkeep(vec![vec![1], Vec::new(), vec![1]], list(Vec::new())),
+            ],
+        ),
+        (
+            "a checked put beneath a value the search does not find",
+            vec![
+                Hostile::Upkeep(
+                    at(&[1]),
+                    list(vec![
+                        named(3, leaf(b"")),
+                        named(7, leaf(b"v")),
+                        named(3, leaf(b"")),
+                    ]),
+                ),
+                Hostile::Put(at(&[1, 7, 3]), leaf(b"f")),
+                Hostile::Remove(at(&[1, 3])),
+            ],
+        ),
+        (
+            "a list holding a value at the deepest level, a key repeated, then a write beneath a value in pieces in it",
+            vec![
+                Hostile::Upkeep(at(&[1; 16]), {
+                    let mut holding = list(vec![named(3, leaf(b"k")), named(3, leaf(b"k"))]);
+                    holding.value = Some(b"l".to_vec());
+                    holding
+                }),
+                Hostile::Upkeep(at(&[1; 17]), long()),
+                Hostile::Upkeep(at(&[1; 18]), leaf(b"m")),
+            ],
+        ),
+        (
+            "a list out of order, then a value in pieces above it",
+            vec![
+                Hostile::Replace(
+                    at(&[1, 0, 1]),
+                    list(vec![named(2, leaf(b"h")), named(1, leaf(b"i"))]),
+                ),
+                Hostile::Upkeep(at(&[1, 0]), long()),
+                Hostile::Savepoint(vec![Hostile::Replace(at(&[4]), leaf(b"j"))], false),
+            ],
+        ),
+        (
+            "a removal taken back, put back in key order",
+            vec![
+                Hostile::Replace(
+                    at(&[1]),
+                    list(vec![named(3, list(Vec::new())), named(0, leaf(b"g"))]),
+                ),
+                Hostile::Savepoint(vec![Hostile::Remove(at(&[1, 0]))], false),
+            ],
+        ),
+    ];
+    for (what, steps) in cases {
+        stored_alike(what, &start, &steps);
+    }
+}
+
+/// `steps` from `start` are stored alike by both backings, or refused
+/// alike: alone, inside a savepoint kept, and inside one taken back.
+fn stored_alike(what: &str, start: &OwnedNode, steps: &[Hostile]) {
+    for wrapped in [
+        steps.to_vec(),
+        vec![Hostile::Savepoint(steps.to_vec(), true)],
+        vec![
+            Hostile::Replace(at(&[4]), leaf(b"kept")),
+            Hostile::Savepoint(steps.to_vec(), false),
+        ],
+    ] {
+        assert_eq!(
+            compare_steps(what, start.clone(), &wrapped),
+            Ok(None),
+            "{what}: {wrapped:?}"
+        );
     }
 }
 
