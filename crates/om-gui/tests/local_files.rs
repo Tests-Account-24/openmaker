@@ -2508,13 +2508,14 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         prices.clone(),
         revert.clone(),
         // Revert ends the deletion's effect. Only Min has an early read
-        // when we edit the price again.
+        // when we edit the price again, with a Units edit pending.
         last.clone(),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "13"),
         delete.clone(),
         revert.clone(),
-        reading(r#""minimum " & Min ( Notes::Amount )"#),
         second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "3"),
+        reading(r#""minimum " & Min ( Notes::Amount )"#),
         fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "11"),
         prices.clone(),
         last.clone(),

@@ -2871,7 +2871,7 @@ Omitting Go to Field gave `2/18/9/7/11` with ActivePortalRowNumber 2.
 Clearing the second price instead of assigning 11 gave `1/33/33/33/33`.
 The final Revert restored `2/40/20/7/33` on both copies.
 
-[O] In a separate invoice copy, List confirmed that
+[O] On a layout with multiple portals in a separate invoice copy, List confirmed that
 [omitting Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1867)
 left prices 11 and 7. Entering the price first left 33 and 11. LastError
 was 0 and the active row was 2 in both cases. Two more runs entered
@@ -2886,6 +2886,16 @@ assignments. Creating it first and reading Sum between the edits gave
 assignments were done gave 41. Creating the line after reading Sum
 at 44 kept Sum at 44. All three final reads gave Count 3, Min 11,
 Max 17 and List 17, 11, 13. Each case ended with Revert Record.
+
+[O] In a further local invoice copy with the lookup, setting a different
+Number on row 2 before reading Sum of the prices gave 40. Changing
+the second price to 11 kept Sum at 40. Starting a new line of 13
+instead gave 53 before and after changing the second price. In both
+cases List showed the 11 and Min gave 11. In a third run Set Field
+changed 7 to 11, Sum gave 44 and Insert Calculated Result with Select
+replaced the 11 with 17 on that row. The insert returned 0. Before
+and after moving to row 1, Sum gave 44, Min gave 17 and List showed
+33 and 17. Each run reverted. Five stored record sets were unchanged.
 
 [O] On two freshly opened copies, one from each relationship above,
 four successive script runs entered a portal field, selected row 2,

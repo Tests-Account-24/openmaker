@@ -4300,14 +4300,9 @@ impl CalcHost for WorkerHost<'_> {
             return values;
         };
         let cx = Ctx::new(&schema.locale, self.today);
-        let mut assigned = false;
         for index in 0..state.uncommitted.related.len() {
             let draft = &self.s.file.window.state.uncommitted.related[index];
-            if draft.occurrence != field.occurrence {
-                continue;
-            }
-            if draft.record.is_some() {
-                assigned |= draft.assigned_inputs.contains_key(&field.field);
+            if draft.occurrence != field.occurrence || draft.record.is_some() {
                 continue;
             }
             let Some(current) = self.new_line_total(draft, field.field) else {
@@ -4356,12 +4351,11 @@ impl CalcHost for WorkerHost<'_> {
                 counted,
             });
         }
-        // A read between two assignments fixes the other saved lines'
-        // contributions too. Record it only after any new line has had
-        // a chance to contribute. Deletion has its own readings (13.24).
+        // A pending change to a different field or a new line does not
+        // stop this read from fixing the saved prices. Record it after
+        // including new lines. Deletion has its own readings (13.24).
         let open = &self.s.file.window.state.uncommitted;
-        if assigned
-            && !open.refreshed_totals.contains_key(&field.occurrence)
+        if !open.refreshed_totals.contains_key(&field.occurrence)
             && portals::plain_number(&schema, field.occurrence, field.field)
         {
             self.remember_line_total(context, field, function);
