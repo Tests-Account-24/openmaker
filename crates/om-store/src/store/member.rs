@@ -17,7 +17,11 @@
 //! A member's open records it in repair, its required end not yet known,
 //! when it finds a sign that the member may have lost what it acknowledged
 //! (section 7.5; section 7.1, "Repair, as built"), and says so to the core
-//! ([`Recovered::repair`]), which fences it.
+//! ([`Recovered::repair`]), which fences it. The core then records the
+//! required end a leader's answer gives ([`Store::record_required_end`]),
+//! and clears the record when the member leaves repair
+//! ([`Store::leave_repair`]): each an update of `state` written to both
+//! slots.
 
 use std::sync::Arc;
 
@@ -77,6 +81,10 @@ pub struct Recovered {
     /// The member is in repair (section 7.5), and so fenced: what its open
     /// left in force ([`super::Opened::repair`]).
     pub repair: Option<Repair>,
+    /// The log ends at a place it could not read (section 6.3): it takes no
+    /// entry until a cut from the entry after its durable one gives up
+    /// what may follow ([`crate::log::Log::cut`]).
+    pub unreadable: bool,
 }
 
 /// How a member's open keeps the fence of section 7.5: as that section
@@ -103,6 +111,9 @@ pub(crate) enum Fencing {
     /// An unreadable end is in force for the start that found it, and never
     /// recorded.
     UnreadableUnrecorded,
+    /// A restart takes the marker's index as the required end when it is
+    /// lower than the one recorded.
+    EndLoweredByRestart,
 }
 
 impl Fencing {
@@ -130,6 +141,11 @@ impl Fencing {
     /// Whether a start that finds no sign clears the record.
     pub(crate) fn clears_on_restart(self) -> bool {
         self == Fencing::ClearedByRestart
+    }
+
+    /// Whether a start lowers a known required end to the marker's index.
+    pub(crate) fn lowers_end_to_marker(self) -> bool {
+        self == Fencing::EndLoweredByRestart
     }
 
     /// Whether a sign left unrecorded is recorded once the member has
@@ -240,7 +256,75 @@ impl Store {
             published: self.published.position.index,
             largest,
             repair: self.fence,
+            unreadable: self.log.ends_unreadable(),
         })
+    }
+
+    /// Records `end` as the required end of the repair in force (section
+    /// 7.5), both slots of `state` flushed: the end a leader's answer gave,
+    /// first or lower. Refused when the member is not in repair; whether a
+    /// leader's answer allows it is the core's rule.
+    pub(crate) fn record_required_end(&mut self, end: u64) -> Result<(), WriteError> {
+        self.usable()?;
+        if self.log.state().values().repair.is_none() {
+            return Err(WriteError::Rule("a required end recorded out of repair"));
+        }
+        let repair = Some(Repair {
+            required_end: Some(end),
+        });
+        match self.log.update_state(|v| v.repair = repair) {
+            Ok(()) => {
+                self.fence = repair;
+                Ok(())
+            }
+            Err(e @ LogError::State(crate::state::StateError::Refused(_))) => {
+                Err(WriteError::Log(e))
+            }
+            Err(e) => Err(self.stop_log(format!("the required end's record failed: {e}"), &e)),
+        }
+    }
+
+    /// Clears the repair record (section 7.5: the member leaves repair),
+    /// both slots of `state` flushed, before the member's first vote or
+    /// acknowledgement. Refused unless `state` records a known required end
+    /// and the log is durable through it; that the log is its leader's
+    /// through it, by the hash chain, is the core's to have checked.
+    pub(crate) fn leave_repair(&mut self) -> Result<(), WriteError> {
+        self.leave_repair_as(true)
+    }
+
+    /// [`Store::leave_repair`]; without `durable`, a planted defect
+    /// (`consensus::Plant::LeaveUndurable`) that leaves before the log is
+    /// durable through the required end.
+    pub(crate) fn leave_repair_as(&mut self, durable: bool) -> Result<(), WriteError> {
+        self.usable()?;
+        let Some(Repair {
+            required_end: Some(end),
+        }) = self.log.state().values().repair
+        else {
+            return Err(WriteError::Rule(
+                "a repair left with no required end recorded",
+            ));
+        };
+        if durable && self.log.durable().index < end {
+            return Err(WriteError::Rule(
+                "a repair left before the log is durable through its required end",
+            ));
+        }
+        match self.log.update_state(|v| v.repair = None) {
+            Ok(()) => {
+                self.fence = None;
+                Ok(())
+            }
+            Err(e) => Err(self.stop_log(format!("the repair's clearing failed: {e}"), &e)),
+        }
+    }
+
+    /// Sets the planted defect that records a term or a vote alone in one
+    /// slot of `state` (`consensus::Plant::TermOneSlot`).
+    #[cfg(test)]
+    pub(crate) fn plant_term_once(&mut self) {
+        self.log.state_mut().term_once = true;
     }
 
     /// Records the term and the vote in `state`, both slots flushed
@@ -547,6 +631,12 @@ impl Store {
     /// The hash of the log's entry at `index` ([`Store::entry_at`]).
     pub fn entry_hash(&self, index: u64) -> Result<Option<[u8; 32]>, WriteError> {
         Ok(self.entry_at(index)?.map(|e| e.1))
+    }
+
+    /// Whether the log ends at a place it could not read and takes no
+    /// append until a cut gives up what may follow (section 6.3).
+    pub fn log_ends_unreadable(&self) -> bool {
+        self.log.ends_unreadable()
     }
 
     /// The committed position the marker records.

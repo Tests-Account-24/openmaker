@@ -2345,6 +2345,20 @@ impl Log {
         &self.state
     }
 
+    /// `state`, to set the cluster simulator's planted defects on it.
+    #[cfg(test)]
+    pub(crate) fn state_mut(&mut self) -> &mut State {
+        &mut self.state
+    }
+
+    /// Whether the log ends at a place it could not read
+    /// ([`Opened::unreadable_end`]) and takes no append: until a cut from
+    /// the entry after the durable one, or [`Log::give_up_unreadable_end`],
+    /// gives up what may follow.
+    pub fn ends_unreadable(&self) -> bool {
+        self.unreadable.is_some()
+    }
+
     /// Change what `state` holds besides the log's own fields (the term and
     /// vote, the repair record), as [`State::update`] does. Refused, with
     /// nothing written, when the change touches the segment run, the marker
