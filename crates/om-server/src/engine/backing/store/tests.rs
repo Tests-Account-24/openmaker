@@ -1511,8 +1511,12 @@ fn a_write_that_changes_nothing_in_the_store_settles_what_it_held_there() {
 /// order (101224, 190820). A write in the upkeep beneath a value held in
 /// pieces, in a list whose later children are out of order, makes that
 /// value's node a list holding a value, which the writer meets first
-/// (25481). A value in pieces put above such a list leaves nothing of it
-/// on the file engine, and the store's pieces stay (since: 3944).
+/// (25481); at a key the writer refuses, that key is what it refuses
+/// (since: 592); and where such a list holds a value at the deepest level,
+/// the writer's walk of it is met before a verdict that sees it as a list
+/// alone (since: 237619). A value in pieces put above such a list leaves
+/// nothing of it on the file engine, and the store's pieces stay (since:
+/// 3944).
 #[test]
 fn a_write_where_the_store_holds_otherwise_is_stored_or_refused_alike() {
     let start = OwnedNode::list(Vec::new(), vec![named(9, leaf(b"x"))]);
@@ -1543,6 +1547,13 @@ fn a_write_where_the_store_holds_otherwise_is_stored_or_refused_alike() {
             ],
         ),
         (
+            "a value in pieces at a key the writer refuses, then a write beneath it",
+            vec![
+                Hostile::Upkeep(vec![vec![1], Vec::new()], long()),
+                Hostile::Upkeep(vec![vec![1], Vec::new(), vec![1]], list(Vec::new())),
+            ],
+        ),
+        (
             "a checked put beneath a value the search does not find",
             vec![
                 Hostile::Upkeep(
@@ -1555,6 +1566,18 @@ fn a_write_where_the_store_holds_otherwise_is_stored_or_refused_alike() {
                 ),
                 Hostile::Put(at(&[1, 7, 3]), leaf(b"f")),
                 Hostile::Remove(at(&[1, 3])),
+            ],
+        ),
+        (
+            "a list holding a value at the deepest level, a key repeated, then a write beneath a value in pieces in it",
+            vec![
+                Hostile::Upkeep(at(&[1; 16]), {
+                    let mut holding = list(vec![named(3, leaf(b"k")), named(3, leaf(b"k"))]);
+                    holding.value = Some(b"l".to_vec());
+                    holding
+                }),
+                Hostile::Upkeep(at(&[1; 17]), long()),
+                Hostile::Upkeep(at(&[1; 18]), leaf(b"m")),
             ],
         ),
         (

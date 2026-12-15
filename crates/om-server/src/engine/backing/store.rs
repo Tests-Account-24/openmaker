@@ -302,7 +302,8 @@ impl Record {
 ///   there as the file engine makes it, its own way ([`Given`]);
 /// - a write beneath a value held in pieces: a removal changes nothing on
 ///   either engine, and a put in the upkeep holds the writer's verdict on
-///   the value's node, which the file engine makes a list holding it;
+///   the value's node, which the file engine makes a list holding it, its
+///   key checked first;
 /// - a write past the store's bounds: forgotten at and beneath it; the
 ///   ancestors the store can hold made as the file engine's put makes them
 ///   (lists, a value among them a list holding it), and the writer's
@@ -1590,10 +1591,15 @@ impl StoreBacking {
             if node.is_none() {
                 return Ok(None);
             }
-            let refusal = om_hbam::Error::Write("a list key cannot carry a value").to_string();
-            self.held
-                .unheld
-                .insert(value.clone(), (value, Some(refusal)));
+            // The writer's check of that node, a list holding the value:
+            // its key first, as the writer's walk meets it.
+            let length = self.held.split.get(&value).copied().unwrap_or(1);
+            let (at, reason) = match unwritable_key_len(&value, true, length) {
+                Some(refused) => (refused.path, refused.reason),
+                None => (value.clone(), "a list key cannot carry a value"),
+            };
+            let refusal = om_hbam::Error::Write(reason).to_string();
+            self.held.unheld.insert(value, (at, Some(refusal)));
             self.record.wrote = true;
             return Ok(Some(Written {
                 feeds: feeds_derived(path),
