@@ -771,7 +771,10 @@ impl WorkerHost<'_> {
         let edits = std::iter::once(&peer.window)
             .chain(&peer.others)
             .filter(|w| !w.state.uncommitted.is_empty())
-            .filter_map(|w| Some((w.id(), w.state.layout?, w.state.record?)))
+            .filter_map(|w| {
+                let record = (w.id(), w.state.layout?, w.state.record?);
+                Some((record, w.state.uncommitted.related_input()))
+            })
             .collect();
         self.s.next_prompt += 1;
         let id = self.s.next_prompt;

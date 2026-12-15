@@ -34,8 +34,8 @@ mod keystrokes;
 mod transfer;
 use crate::document::{Focused, RelatedEdit, RelatedRow, SelectedRow};
 use crate::scripting::{
-    Answer, Cells, Prompt, RelatedDraft, ScriptEvent, ScriptJob, SessionContext, Start,
-    Uncommitted, View, WindowState, WindowUpdate,
+    Answer, Cells, CloseFileEdits, Prompt, RelatedDraft, ScriptEvent, ScriptJob, SessionContext,
+    Start, Uncommitted, View, WindowState, WindowUpdate,
 };
 use crate::session::RenderState;
 use crate::worker::Request;
@@ -1648,14 +1648,14 @@ impl OpenMakerApp {
     fn unsaved_record_message(
         &self,
         doc: &super::windows::Doc,
-        layout: u32,
+        layout: u64,
         record: i64,
     ) -> String {
         let window = self.doc_title(doc);
         let layout = doc
             .session
             .as_ref()
-            .and_then(|s| s.layouts.iter().find(|l| l.id == layout))
+            .and_then(|s| s.layouts.iter().find(|l| u64::from(l.id) == layout))
             .filter(|l| !l.name.is_empty())
             .map_or_else(
                 || format!("layout ID {layout}"),
@@ -1672,23 +1672,62 @@ impl OpenMakerApp {
         )
     }
 
-    fn check_peer_close(&self, file: u64, edits: &BTreeSet<(u32, u32, i64)>) -> Result<(), String> {
+    fn check_peer_close(&self, file: u64, mut edits: CloseFileEdits) -> Result<(), String> {
         if self.has_unsaved_layouts(Some(file)) {
             return Err(super::LAYOUT_UNSAVED.into());
         }
         for doc in self.docs().filter(|d| d.file_id == file) {
             let pending = doc.uncommitted.as_ref().map(|&(l, r, _)| (l, r));
             if let Some((layout, record)) = doc.document.unsaved_input_record(pending) {
-                return Err(self.unsaved_record_message(doc, layout, record));
+                return Err(self.unsaved_record_message(doc, layout.into(), record));
             }
-            let Some((layout, record)) = pending else {
+            let mut fields = doc.document.edited_related_fields();
+            let Some((layout, record, open)) = &doc.uncommitted else {
+                if let Some((field, _)) = fields.next() {
+                    return Err(self.unsaved_record_message(doc, field.layout, field.parent));
+                }
                 continue;
             };
-            // Even after the user returns to the edited record, the
-            // worker may still have the page that left out its edit.
-            if Self::script_edits_in(doc).is_none() || !edits.contains(&(doc.id, layout, record)) {
-                return Err(self.unsaved_record_message(doc, layout, record));
+            let reason = || self.unsaved_record_message(doc, (*layout).into(), *record);
+            if Self::script_edits_in(doc).is_none() {
+                return Err(reason());
             }
+            let mut worker = edits
+                .remove(&(doc.id, *layout, *record))
+                .ok_or_else(reason)?;
+            // Redraw copies newer typing into the desktop draft. Use its
+            // key to find the worker's value, never as proof of the value.
+            let mut rows = HashMap::new();
+            for draft in open.related.iter().filter(|d| !d.deleted) {
+                let row = match (draft.record, draft.begun) {
+                    (Some(id), _) => RelatedRow::Record(id),
+                    (None, Some(id)) => RelatedRow::New {
+                        occurrence: draft.occurrence,
+                        id,
+                    },
+                    (None, None) => continue,
+                };
+                rows.insert((draft.table, row), draft.key);
+            }
+            for (field, text) in fields {
+                let key = rows.get(&(field.table, field.row)).ok_or_else(reason)?;
+                if (field.layout, field.parent) != (u64::from(*layout), *record)
+                    || worker.remove(&(*key, field.field)).as_deref() != Some(text)
+                {
+                    return Err(reason());
+                }
+            }
+            // A user can also have cleared an entry the worker still holds.
+            if !worker.is_empty() {
+                return Err(reason());
+            }
+        }
+        // The last typed cell may have been cleared, leaving no pending
+        // record on the desktop. Don't let the worker put it back.
+        if edits.values().any(|cells| !cells.is_empty()) {
+            return Err(
+                "The file still has earlier portal input. Check its records before closing.".into(),
+            );
         }
         Ok(())
     }
@@ -1716,7 +1755,7 @@ impl OpenMakerApp {
         if self.script_edits().is_some() {
             return false;
         }
-        self.error = Some(self.unsaved_record_message(&self.w, *layout, *record));
+        self.error = Some(self.unsaved_record_message(&self.w, (*layout).into(), *record));
         // A standalone Close Window has no close id to invalidate. Don't
         // let a later layout reply revive it after the user returns.
         if self
@@ -2357,7 +2396,7 @@ impl OpenMakerApp {
             | ScriptEvent::RequestPauseWindow { .. }
             | ScriptEvent::Unsettled { .. } => {}
             ScriptEvent::CheckCloseFile { id, file, edits } => {
-                let result = self.check_peer_close(file, &edits);
+                let result = self.check_peer_close(file, edits);
                 if result.is_ok() {
                     self.script.closing_peer = Some(file);
                 }
@@ -5047,20 +5086,24 @@ mod queued_window_tests {
             };
             result
         };
-        let reason = check(&mut app, BTreeSet::new()).unwrap_err();
+        let reason = check(&mut app, CloseFileEdits::new()).unwrap_err();
         assert!(reason.contains("Invoices") && reason.contains("record ID 2"));
         assert_eq!(app.script.closing_peer, None);
         assert_eq!(app.w.id, FIRST);
         let edit = app.windows[0].uncommitted.as_ref().unwrap();
         assert_eq!(edit.2.cells[&1].as_deref(), Some("original"));
 
-        let matching = BTreeSet::from([(2, 1, 2)]);
+        let matching = CloseFileEdits::from([((2, 1, 2), HashMap::new())]);
         assert!(check(&mut app, matching.clone()).is_err());
         // The user returns to record 2 before the worker picks up its edit.
         let session = app.windows[0].session.as_mut().unwrap();
         session.current = 1;
-        assert!(check(&mut app, BTreeSet::new()).is_err());
-        assert!(check(&mut app, BTreeSet::from([(FIRST, 1, 2)])).is_err());
+        assert!(check(&mut app, CloseFileEdits::new()).is_err());
+        assert!(check(
+            &mut app,
+            CloseFileEdits::from([((FIRST, 1, 2), HashMap::new())])
+        )
+        .is_err());
 
         // The worker has the script's value but not what the user typed over it.
         for value in ["typed", "Cy"] {
@@ -5076,7 +5119,35 @@ mod queued_window_tests {
         let peer = &mut app.windows[0];
         peer.document
             .put_draft(1, 2, "Name", "Cy".into(), "original".into());
-        check(&mut app, matching).unwrap();
+        check(&mut app, matching.clone()).unwrap();
+        app.script.closing_peer = None;
+
+        // The worker may have entered a portal value itself. Only the
+        // same entry can close, even after a redraw updates the UI draft.
+        let field = crate::document::RelatedField {
+            layout: 1,
+            parent: 2,
+            table: 2,
+            row: RelatedRow::Record(8),
+            field: 1,
+        };
+        let enter = |app: &mut OpenMakerApp, value| {
+            app.with_window(2, |app| {
+                app.w
+                    .document
+                    .put_related_edit(field, 2, None, "old", value);
+                app.sync_related_edits();
+                app.w.uncommitted.as_ref().unwrap().2.related_input()
+            })
+            .unwrap()
+        };
+        let original = enter(&mut app, "inserted");
+        assert!(check(&mut app, matching).is_err());
+        let worker = CloseFileEdits::from([((2, 1, 2), original)]);
+        enter(&mut app, "later");
+        assert!(check(&mut app, worker.clone()).is_err());
+        enter(&mut app, "inserted");
+        check(&mut app, worker).unwrap();
         assert_eq!(app.script.closing_peer, Some(22));
     }
 

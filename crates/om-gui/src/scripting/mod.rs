@@ -745,6 +745,12 @@ pub(crate) struct OpenedFile {
     pub privileges: Option<om_data::host::Privileges>,
 }
 
+/// Pending records by window, layout and record ID. Keep just the text
+/// entered in related cells, keyed by the draft shared across the two
+/// copies of a window, including rows without a record ID yet.
+pub(crate) type CloseFileEdits =
+    std::collections::BTreeMap<(u32, u32, i64), std::collections::HashMap<(DraftKey, u64), String>>;
+
 /// What the worker tells the UI while scripts run.
 #[derive(Debug)]
 pub(crate) enum ScriptEvent {
@@ -758,8 +764,7 @@ pub(crate) enum ScriptEvent {
     CheckCloseFile {
         id: u64,
         file: u64,
-        /// Window, layout and record for each edit the worker can commit.
-        edits: std::collections::BTreeSet<(u32, u32, i64)>,
+        edits: CloseFileEdits,
     },
     /// Release the UI's preflight hold if the approved close could not finish.
     FileCloseRefused(u64),

@@ -2790,20 +2790,21 @@ impl DocumentState {
         edit.buffer.ui_edited = true;
     }
 
-    fn edited_parents(&self) -> impl Iterator<Item = (u32, i64)> + '_ {
+    pub(crate) fn edited_related_fields(&self) -> impl Iterator<Item = (&RelatedField, &str)> {
         self.related.iter().filter_map(|(key, edit)| {
             let edited = match key.row {
                 RelatedRow::Record(_) => edit.changed(),
                 RelatedRow::New { .. } => edit.buffer.ui_edited,
             };
-            edited.then_some((u32::try_from(key.layout).ok()?, key.parent))
+            edited.then_some((key, edit.buffer.value.as_str()))
         })
     }
 
     /// Whether a record of `layout` has unsaved edits of related records
     /// made through it.
     pub fn related_edited_on(&self, layout: u32) -> bool {
-        self.edited_parents().any(|(id, _)| id == layout)
+        self.edited_related_fields()
+            .any(|(key, _)| key.layout == u64::from(layout))
     }
 
     /// A record with editor input that another file's script may not
@@ -2818,7 +2819,6 @@ impl DocumentState {
                 (buffer.ui_edited && (buffer.value != buffer.original || Some(key) == pending))
                     .then_some(key)
             })
-            .or_else(|| self.edited_parents().next())
     }
 
     /// Whether the current record has unsaved edits of related records.
