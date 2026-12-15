@@ -921,16 +921,27 @@ fn insert_steps_write_variables_and_fields() {
         step.set_flag(flag::SELECT_ALL, select);
         step
     };
+    // Insert Text reads slot 0 even when the step also carries text in slot 1.
+    let mut extra = variable(61, &h, "$$extra", None, true);
+    extra.set_text(1, Some("9"));
+    let mut both = variable(61, &h, "$$both", None, true);
+    both.set_text(0, Some("8"));
+    both.set_text(1, Some("9"));
     let steps = vec![
         variable(77, &h, "$$t", Some("\"a\""), true),
         variable(77, &h, "$$t", Some("\"b\""), false),
         variable(13, &h, "$$date", None, true),
+        set_var(&h, "$$extra", "123"),
+        extra,
+        both,
     ];
     h.add_script(0, script(1, "Insert", steps));
     let mut rt = Runtime::default();
     run(&mut h, &mut rt, 1);
     assert_eq!(g(&mut rt, "$$t"), "ab");
     assert!(global(&mut rt, "$$date").is_some());
+    assert_eq!(g(&mut rt, "$$extra"), "");
+    assert_eq!(g(&mut rt, "$$both"), "8");
 }
 
 #[test]
