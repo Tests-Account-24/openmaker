@@ -1817,12 +1817,14 @@ before and after each step and reverted after each trial.
 | Set Field on the global only, or no edit | 0 | 102 |
 
 [O] In two local Browse copies on FileMaker Pro 26.1.1 for macOS,
-Go to Field entered repetition 1 or 2 of the stored Text field and
-Insert Text put 7 there. A second script started with that editor
-still active and record state 2. Get File Exists for an existing
-file targeted the stored Number field at -1. It returned 0. After
-Revert the same step gave 102 in state 0. Set Field putting 7 in
-Text repetition 2 without entering it gave state 2 and error 408.
+AppleScript started each of two scripts with `do script`. In the
+first, Go to Field entered repetition 1 or 2 of the stored Text field
+and Insert Text put 7 there. The second script started with that
+editor still active and record state 2. Get File Exists for an existing
+file targeted the stored Number field at -1 and returned 0. After
+Revert the same step gave 102 in state 0. Set Field put 7 in Text
+repetition 2 without entering it. The state was then 2 and the same
+step gave 408.
 
 [O] Repeating the active editor trial and reading all three values
 of both fields showed where the result went. At -1 and 0 the active
@@ -4002,7 +4004,9 @@ returned the four. It ran in FileMaker Pro and by Perform Script on Server
   edit or after keyboard entry is unknown. Only Read and Get File
   Exists were tested with an edit to a different field. Only Get File
   Exists was tested with the editor still active after Insert Text.
-  Other selections and cursor positions remain untested.
+  Whether starting the script from Pro's Scripts menu keeps the
+  editor active is unknown. Other selections and cursor positions
+  remain untested.
   The order of result assignment and host operations for steps 131,
   160 and 203, other variable targets and the editor's treatment of
   an old slot 32 calculation remain open.

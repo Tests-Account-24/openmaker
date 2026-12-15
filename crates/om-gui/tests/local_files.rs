@@ -662,8 +662,8 @@ fn a_local_data_file_result_wraps_to_the_first_stored_repetition() {
         vec![
             fixture::on(86, true),
             fixture::set_variable("$path", "Get ( FilePath )"),
-            // The Scripts menu has left the editor. An active editor
-            // changes where Pro sends the result (13.6).
+            // OpenMaker's Scripts menu leaves the editor. The Pro
+            // trial used AppleScript and kept the editor active (13.6).
             fixture::set_variable(
                 "$open",
                 r#"Get ( ActiveRepetitionNumber ) & "/" & Get ( RecordOpenState )"#,
