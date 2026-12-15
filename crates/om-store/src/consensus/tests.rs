@@ -2173,7 +2173,14 @@ impl World {
                     node.end_sim = Some(node.end_sim.map_or(last, |e| e.min(last)));
                 }
                 let core = &self.nodes[i].member.as_ref().unwrap().core;
-                if allowed && m.term == core.term() && core.leader() == Some(m.from) {
+                // An answer of an earlier start of the leader than the member
+                // has heard is passed over, as any message is (section 7.1).
+                let current_start = core.starts.get(&m.from).is_none_or(|s| m.start >= *s);
+                if allowed
+                    && current_start
+                    && m.term == core.term()
+                    && core.leader() == Some(m.from)
+                {
                     must_hold = Some(repair.required_end.map_or(last, |e| e.min(last)));
                     answered_by = Some((self.who(m.from), last));
                 } else if !allowed {
