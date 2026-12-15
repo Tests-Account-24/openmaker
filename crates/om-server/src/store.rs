@@ -635,6 +635,12 @@ impl Journal {
         self.refused.is_some()
     }
 
+    /// Why a write of the change was refused, as its save would say.
+    #[cfg(test)]
+    pub(crate) fn refusal(&self) -> Option<&str> {
+        self.refused.as_deref()
+    }
+
     /// Whether the change kept anything beside the tree to put back: the
     /// derived state, the bases, or that it counts as changed (a test's
     /// count, `engine::transaction::READ_FAULT_BESIDE`).

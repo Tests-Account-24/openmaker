@@ -6321,14 +6321,15 @@ fn an_upload_never_takes_the_key_of_a_member_the_library_holds() {
 /// A field catalog uploaded holding a value of 70,000 bytes, past the
 /// 65,535 a value of the store engine holds: the file engine accepts it,
 /// holds it whole and saves it in pieces of 1,000 bytes (`om_hbam::writer`).
-/// The shadow counts the upload once as a write past what the store holds,
-/// each later operation of that load as not run for the value past what the
-/// store holds, and compares the file's operations again once it is hosted
-/// again, the value then in pieces.
+/// The store engine's backing holds it in those pieces, so that both export
+/// alike, and the shadow counts the upload once as that difference of
+/// their trees in memory, each later operation of that load as not run for
+/// the value past what the store holds, and compares the file's operations
+/// again once it is hosted again, the value then in pieces on both.
 #[cfg(debug_assertions)]
 #[test]
 fn a_value_past_what_the_store_holds_is_counted_until_the_file_is_hosted_again() {
-    use super::shadow::{BEYOND, PAST_BOUNDS};
+    use super::shadow::{PAST_BOUNDS, SPLIT};
     let t = uint_segment(fixture::TABLE);
     let tree = fixture::tree(&[], true);
     let engine = engine();
@@ -6361,7 +6362,7 @@ fn a_value_past_what_the_store_holds_is_counted_until_the_file_is_hosted_again()
     let held = engine.shadow_counts().unwrap();
     assert_eq!(
         held.stated,
-        BTreeMap::from([(kind("UploadToCatalog", BEYOND), 1)])
+        BTreeMap::from([(kind("UploadToCatalog", SPLIT), 1)])
     );
     assert_eq!(
         held.skipped,

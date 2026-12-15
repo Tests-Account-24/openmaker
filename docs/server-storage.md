@@ -2387,7 +2387,9 @@ twin, and counted with the reason: an account edit that carries
 passwords, which are never copied; and the operations of a file whose
 tree holds a value or a path past what the store holds, or a node with
 children and no list flag, each counted apart. Counted differences: a
-write past what the store holds, which the file engine accepts (above).
+value over 65,535 bytes, which the store holds in the writer's pieces and
+the file engine whole until it loads its save again (above), and a write
+past what the store holds, which no operation is known to make.
 Counted too: net edits past one entry's bounds, which this store does
 not log yet. The oracles print what was compared, taken back, not run
 and counted at their end when the shadow is on. The write check

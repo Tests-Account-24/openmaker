@@ -15,7 +15,7 @@ use om_hbam::OwnedNode;
 use om_store::page::{MemStore, Numbering, TreeName};
 use om_store::tree::{Edit, Node};
 
-use super::{diff, put_tree, Beneath, Plant, State, StoreBacking};
+use super::{diff, put_tree, Beneath, Plant, State, StoreBacking, INDEX_BOUND};
 use crate::engine::backing::Backing;
 use crate::engine::transaction::Transaction;
 use crate::engine::view::{Direction, Head, View, NO_LIMIT};
@@ -1095,4 +1095,291 @@ fn a_read_that_fails_in_a_savepoint_taken_back_still_refuses_the_change() {
             );
         }
     }
+}
+
+/// A key the file writer may refuse now and then: empty, or long.
+fn hostile_segment(rng: &mut Rng) -> Vec<u8> {
+    match rng.below(60) {
+        0 => Vec::new(),
+        1..=2 => vec![b'k'; 200 + rng.below(30) as usize],
+        3..=6 => vec![b'm'; 150 + rng.below(70) as usize],
+        _ => segment(rng),
+    }
+}
+
+/// A value: mostly short, now and then over 1,000 bytes, rarely over
+/// 65,535 (which the store holds in pieces), or empty.
+fn hostile_value(rng: &mut Rng) -> Vec<u8> {
+    match rng.below(80) {
+        0 => vec![b'w'; 65_530 + rng.below(4_700) as usize],
+        1..=4 => vec![b'v'; 1_001 + rng.below(3_000) as usize],
+        5..=8 => Vec::new(),
+        _ => value(rng),
+    }
+}
+
+/// A node the file writer may refuse: hostile keys and values, now and
+/// then a list holding a value (empty or not), or a list whose children
+/// are out of key order or repeat a key.
+fn hostile_node(rng: &mut Rng, depth: u64) -> OwnedNode {
+    if depth == 0 || rng.percent(45) {
+        return OwnedNode::leaf(Vec::new(), hostile_value(rng));
+    }
+    let mut node = OwnedNode::list(Vec::new(), Vec::new());
+    if rng.percent(10) {
+        node.value = Some(if rng.percent(50) {
+            Vec::new()
+        } else {
+            value(rng)
+        });
+    }
+    for _ in 0..rng.below(4) {
+        let mut child = hostile_node(rng, depth - 1);
+        child.segment = hostile_segment(rng);
+        node.put(&[&child.segment.clone()], child);
+    }
+    if node.children.len() > 1 && rng.percent(10) {
+        node.children.reverse();
+    } else if !node.children.is_empty() && rng.percent(5) {
+        let twin = node.children[0].clone();
+        node.children.push(twin);
+    }
+    node
+}
+
+/// A path: mostly short, now and then 15 to 18 deep, or of five or six
+/// keys of up to 219 bytes (past what an export's index entry may cost),
+/// rarely past the store's 64 segments.
+fn hostile_path(rng: &mut Rng) -> Vec<Vec<u8>> {
+    if rng.percent(3) {
+        return (0..5 + rng.below(2))
+            .map(|i| vec![b'a' + i as u8; 190 + rng.below(30) as usize])
+            .collect();
+    }
+    let depth = match rng.below(100) {
+        0 => 65 + rng.below(4),
+        1..=4 => 15 + rng.below(4),
+        _ => 1 + rng.below(4),
+    };
+    (0..depth).map(|_| hostile_segment(rng)).collect()
+}
+
+/// One step of a run of writes the file writer may refuse.
+#[derive(Clone, Debug)]
+enum Hostile {
+    Replace(Vec<Vec<u8>>, OwnedNode),
+    Upkeep(Vec<Vec<u8>>, OwnedNode),
+    Put(Vec<Vec<u8>>, OwnedNode),
+    Remove(Vec<Vec<u8>>),
+    Refuse(String),
+    Head(Vec<Vec<u8>>),
+    Savepoint(Vec<Hostile>, bool),
+}
+
+fn hostile_steps(rng: &mut Rng, count: u64, depth: u64) -> Vec<Hostile> {
+    let mut out = Vec::new();
+    let mut last: Option<Vec<Vec<u8>>> = None;
+    for _ in 0..count {
+        let at = hostile_path(rng);
+        let step = match rng.below(20) {
+            // A value over 1,000 or over 65,535 bytes at the deepest level,
+            // which the writer cannot write in pieces.
+            _ if rng.percent(2) => {
+                let deepest = (0..16).map(|_| segment(rng)).collect();
+                let long = 1_001 + rng.below(2) as usize * 65_000;
+                Hostile::Upkeep(deepest, OwnedNode::leaf(Vec::new(), vec![b'd'; long]))
+            }
+            0..=4 => Hostile::Replace(at, hostile_node(rng, 2)),
+            5..=9 => Hostile::Upkeep(at, hostile_node(rng, 2)),
+            10..=11 => Hostile::Put(at, hostile_node(rng, 1)),
+            12..=13 => Hostile::Remove(at),
+            14 if rng.percent(30) => Hostile::Refuse(format!("refusal {}", rng.below(9))),
+            15..=17 => Hostile::Head(match &last {
+                Some(written) if rng.percent(70) => {
+                    written[..1 + rng.below(written.len() as u64) as usize].to_vec()
+                }
+                _ => at,
+            }),
+            18 if depth < 2 => {
+                let count = 1 + rng.below(5);
+                Hostile::Savepoint(hostile_steps(rng, count, depth + 1), rng.percent(50))
+            }
+            _ => Hostile::Upkeep(at, hostile_node(rng, 1)),
+        };
+        if let Hostile::Replace(at, _) | Hostile::Upkeep(at, _) | Hostile::Put(at, _) = &step {
+            last = Some(at.clone());
+        }
+        out.push(step);
+    }
+    out
+}
+
+fn run_hostile(tx: &mut Transaction<'_>, steps: &[Hostile], out: &mut Vec<String>) {
+    for step in steps {
+        match step {
+            Hostile::Replace(at, node) => out.push(format!(
+                "replace {:?}",
+                tx.replace(at.clone(), node.clone())
+                    .map_err(|e| e.to_string())
+            )),
+            Hostile::Upkeep(at, node) => out.push(format!(
+                "upkeep {:?}",
+                tx.upkeep(|tx| tx.replace(at.clone(), node.clone()))
+                    .map_err(|e| e.to_string())
+            )),
+            Hostile::Put(at, node) => out.push(format!(
+                "put {:?}",
+                tx.put(at.clone(), node.clone()).map_err(|e| e.to_string())
+            )),
+            Hostile::Remove(at) => out.push(format!(
+                "remove {:?}",
+                tx.remove(at.clone()).map_err(|e| e.to_string())
+            )),
+            Hostile::Refuse(reason) => tx.refuse(reason.clone()),
+            Hostile::Head(at) => {
+                let p: Vec<&[u8]> = at.iter().map(Vec::as_slice).collect();
+                let head = View::node(&*tx, &p).map(|h| h.map(Head::into_owned));
+                let long =
+                    matches!(&head, Ok(Some(Head { value: Some(v), .. })) if v.len() > 65_535);
+                out.push(match long {
+                    true => "head long value".to_owned(),
+                    false => format!("head {head:?}"),
+                });
+            }
+            Hostile::Savepoint(inner, keep) => {
+                let done: Result<(), ()> = tx.savepoint(|tx| {
+                    run_hostile(tx, inner, out);
+                    if *keep {
+                        Ok(())
+                    } else {
+                        Err(())
+                    }
+                });
+                out.push(format!("savepoint {done:?}"));
+            }
+        }
+    }
+}
+
+/// A page 0 the file writer writes after.
+fn page_zero() -> Vec<u8> {
+    let mut page = vec![0u8; 4096];
+    page[0x0f..0x14].copy_from_slice(om_hbam::container::MAGIC);
+    page[0x14..0x18].copy_from_slice(&4096u32.to_be_bytes());
+    page
+}
+
+/// What seed `seed`'s run of writes the file writer may refuse gives on
+/// each backing: an error when the answers differ, or the file engine's
+/// save (its journal's refusal, then the writer's `rebuild` of its tree)
+/// and the store backing's refusal before logging differ outside a stated
+/// difference, or, both storing, the two trees write other bytes; the
+/// stated difference met otherwise, if any. A head read of a value over
+/// 65,535 bytes, which the store holds in pieces, and the answers after a
+/// write the store could not hold are not compared.
+fn compare_refusal(seed: u64) -> Result<Option<&'static str>, String> {
+    let mut rng = Rng(seed ^ 0x5eed_f7e5);
+    // A tree the store's import accepts, as every version it holds is:
+    // no list holds a value.
+    fn writable(node: &mut OwnedNode) {
+        if node.push || !node.children.is_empty() {
+            node.value = None;
+        }
+        node.children.iter_mut().for_each(writable);
+    }
+    let mut start = tree(&mut rng);
+    writable(&mut start);
+    let count = 4 + rng.below(20);
+    let steps = hostile_steps(&mut rng, count, 0);
+    let mut file = store_of(start.clone());
+    let backing = store_backing(&start, &file, None);
+    let (mut theirs, mut ours) = (Vec::new(), Vec::new());
+    let refused = {
+        let mut tx = Transaction::new(&mut file);
+        run_hostile(&mut tx, &steps, &mut theirs);
+        let Transaction { backing, .. } = tx;
+        backing.into_journal().refusal().map(str::to_owned)
+    };
+    let file_root = file.node(&[]).cloned().expect("a root");
+    let saved = match refused {
+        Some(reason) => Err(format!("a write of the commit was refused: {reason}")),
+        None => om_hbam::writer::rebuild(&file_root, &page_zero()).map_err(|e| e.to_string()),
+    };
+    let mut tx = Transaction::over(Backing::store(backing));
+    run_hostile(&mut tx, &steps, &mut ours);
+    let store_root = View::subtree(&tx, &[], NO_LIMIT)
+        .map_err(|e| e.to_string())?
+        .map(|node| node.into_owned())
+        .expect("a root");
+    let Transaction { backing, .. } = tx;
+    let mut store = backing.into_store().expect("the store backing");
+    let refusal = store.refusal().map_err(|e| e.to_string())?;
+    // Reads and writes beneath a list given out of key order find its
+    // children by a search of the order given on the file engine, and of
+    // the key order on the store engine: they may answer otherwise until
+    // the change is refused, and are not compared.
+    fn writes_unordered(steps: &[Hostile]) -> bool {
+        steps.iter().any(|step| match step {
+            Hostile::Replace(_, node) | Hostile::Upkeep(_, node) => super::unordered(node),
+            Hostile::Savepoint(inner, _) => writes_unordered(inner),
+            _ => false,
+        })
+    }
+    let unordered = writes_unordered(&steps);
+    for (a, b) in theirs.iter().zip(&ours).filter(|_| !unordered) {
+        if b.contains("the store engine holds no such node") {
+            break;
+        }
+        if a != b && a != "head long value" {
+            return Err(format!(
+                "seed {seed}: an answer differs:\n file:  {a}\n store: {b}"
+            ));
+        }
+    }
+    match (saved, refusal) {
+        (Ok(bytes), None) => {
+            let ours = om_hbam::writer::rebuild(&store_root, &page_zero())
+                .map_err(|e| format!("seed {seed}: the store's tree does not write: {e}"))?;
+            match bytes == ours {
+                true => Ok(None),
+                false => Err(format!("seed {seed}: the trees write other bytes")),
+            }
+        }
+        (Err(theirs), Some(ours)) if ours.stated.is_none() && theirs == ours.error.to_string() => {
+            Ok(None)
+        }
+        (Ok(_), Some(ours)) if ours.stated.is_some() => Ok(ours.stated),
+        (Err(_), Some(ours)) if unordered && ours.stated.is_none() => Ok(Some("UNORDERED-MESSAGE")),
+        (saved, refusal) => Err(format!(
+            "seed {seed}: the file engine's save {:?}, the store backing's refusal {refusal:?}",
+            saved.map(|_| "stored")
+        )),
+    }
+}
+
+/// The store backing refuses before logging exactly what the file engine's
+/// save fails on, with the error its save gives, whose text the reply
+/// carries: over seeded runs of writes the file writer may refuse (keys
+/// empty or long, paths deep, lists holding values, children out of key
+/// order or repeated, values over 1,000 and over 65,535 bytes, writes in
+/// the upkeep the file engine does not check, refused writes, savepoints
+/// kept and taken back). Where both store, the two trees write the same
+/// bytes: a value over 65,535 bytes held in the writer's pieces among
+/// them. The stated difference, a path whose entry in an export's index
+/// could pass 1,019 bytes, is met and is the only one.
+#[test]
+fn the_store_backing_refuses_what_the_file_engines_save_fails_on() {
+    let seeds = std::env::var("OM_MODEL_SEEDS").map_or(400, |n| n.parse().unwrap());
+    let mut stated = std::collections::BTreeMap::new();
+    for seed in 0..seeds {
+        match compare_refusal(seed) {
+            Ok(Some(why)) => *stated.entry(why).or_insert(0) += 1,
+            Ok(None) => {}
+            Err(difference) => panic!("{difference}"),
+        }
+    }
+    // Every value the writer writes, the store holds (a long one in
+    // pieces): the one stated difference is the index bound's.
+    assert!(stated.contains_key(INDEX_BOUND), "{stated:?}");
+    assert!(stated.keys().all(|why| *why == INDEX_BOUND), "{stated:?}");
 }

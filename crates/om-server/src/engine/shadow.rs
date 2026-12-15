@@ -58,13 +58,15 @@
 //! file with a node that has children and no list flag, which the store
 //! holds as a list and the backings then answer otherwise
 //! ([`unlisted_parent`]); a file whose tree the store holds otherwise.
-//! **Counted differences**: a write past what the store holds
-//! (`super::backing::store`'s "Bounds"), which the file engine accepts,
-//! holds whole and saves in pieces; the twin is then made again only once
-//! the file engine's tree holds nothing past what the store holds, so not
-//! until the file is hosted again, each operation of that load counted as
-//! not run until then; net edits past one entry's bounds (`Bounds::of` the
-//! default log), which this pull request's store logs nothing of. The
+//! **Counted differences**: a value over 65,535 bytes, which the store
+//! holds in the writer's pieces (`super::backing::store`'s "Bounds") and
+//! the file engine whole until it loads its save again, and a write past
+//! what the store holds, which no operation is known to make; the twin is
+//! then made again only once the file engine's tree holds nothing past what
+//! the store holds, so not until the file is hosted again, each operation
+//! of that load counted as not run until then; net edits past one entry's
+//! bounds (`Bounds::of` the default log), which this pull request's store
+//! logs nothing of. The
 //! oracles print these counts at their end ([`ShadowCounts::line`]). While
 //! the twin runs, the tests' hooks that panic on this thread are switched
 //! off, and a test's failed read (`READ_FAULT`) is counted from where it
@@ -264,6 +266,10 @@ pub(super) const PAST_BOUNDS: &str = "a value or a path past what the store hold
 /// The counted difference of a write past what the store holds, which the
 /// file engine accepts (the module doc).
 pub(super) const BEYOND: &str = "a write past what the store holds";
+
+/// The counted difference of a value over 65,535 bytes, which the store
+/// holds in the writer's pieces and the file engine whole (the module doc).
+pub(super) const SPLIT: &str = "a value over 65,535 bytes, held in the writer's pieces";
 
 /// Whether a node of `root`, but the root, has children and no list flag
 /// (`push`). A file can hold one: the file engine's reader keeps a key that
@@ -870,7 +876,14 @@ impl Shadowed {
         let Some(mut backing) = backing.into_store() else {
             unreachable!("the twin's transaction is over the store backing");
         };
-        if backing.beyond().is_some() {
+        let stated = if backing.beyond().is_some() {
+            Some(BEYOND)
+        } else if backing.holds_split() {
+            Some(SPLIT)
+        } else {
+            None
+        };
+        if let Some(stated) = stated {
             // A counted difference: the twin is made again.
             return TwinRun {
                 shadow,
@@ -879,7 +892,7 @@ impl Shadowed {
                 twin: None,
                 backing: None,
                 differences,
-                stated: Some(BEYOND),
+                stated: Some(stated),
                 written: theirs.written.clone(),
             };
         }
