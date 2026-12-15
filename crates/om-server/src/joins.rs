@@ -83,7 +83,10 @@ pub(crate) const MAX_JOINED: usize = 9;
 /// one session per server (network-protocol.md 8), and its other
 /// connections named one live session at a time in the #968 capture, a
 /// later one only once the earlier had ended; 4 leaves room for a session
-/// it starts while another ends.
+/// it starts while another ends. The transport pages for each in a table
+/// of that session's own (`transfer::MAX_TRANSFERS` each), so that a
+/// session's end lets go of exactly what was paged for it; all of them
+/// count against the server's download memory.
 pub(crate) const MAX_SESSIONS_PER_TRANSPORT: usize = 4;
 
 /// Lines of each kind ([`Joins::refused`], [`Joins::served`]) logged at

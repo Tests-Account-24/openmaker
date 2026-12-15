@@ -441,7 +441,10 @@ OpenMaker Server does with them, its own choices throughout (`om-server`'s
   connection joins at most four sessions at once (FileMaker Pro keeps one
   session per server, section 8, and named one live session at a time
   above), and lets go of what it paged for a session once that session
-  ends. Each connection is counted at its accept under the server's caps on
+  ends. It pages for each session it joined in a table of that session's
+  own, so it can hold four times the eight downloads a connection
+  otherwise holds; the server's memory budget for downloads counts them
+  all. Each connection is counted at its accept under the server's caps on
   connections in all and from one address, and none is a client in the
   administrator's list.
 - The server's log gives, for each connection, its address, its TLS
