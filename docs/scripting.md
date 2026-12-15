@@ -605,6 +605,13 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   formula sets or clears the flag. Editing only the value leaves it alone.
 - New Window opens an OS window with its own layout, found set, mode and
   record; Select Window and Close Window work by name.
+  If a script leaves an edit before the desktop loads the record's page,
+  File > Close and Quit (including the root window's close box) still
+  save that window's edit by record ID. A refused save stops the close.
+  The same check applies to a move that saves first, Commit and Revert.
+  The desktop only displays the edit on the matching record. This timing
+  is an OpenMaker safeguard, unmeasured in FileMaker Pro
+  ([#207](https://github.com/OpenMaker-Dev/openmaker/issues/207)).
 - [Allow Formatting Bar](https://github.com/OpenMaker-Dev/openmaker/issues/93)
   controls whether the current window can show the bar. Off hides it
   and disables the View menu item and layout bar toggle. On restores

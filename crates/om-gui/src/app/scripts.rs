@@ -390,15 +390,12 @@ impl OpenMakerApp {
             .map(|s| self.w.document.changes(s))
             .unwrap_or_default();
         let layout = session.and_then(|s| s.layout);
-        let record = session.and_then(|s| s.current_record()).map(|(_, r)| r.id);
-        // What scripts left on the record. While the record's page loads
-        // it goes with its record, which the worker checks: never another
-        // record's.
-        let (record, uncommitted) = match &self.w.uncommitted {
-            Some((l, r, open)) if Some(*l) == layout && record.is_none_or(|id| id == *r) => {
-                (Some(*r), open.clone())
-            }
-            _ => (record, Uncommitted::default()),
+        let (record, uncommitted) = match self.script_edits() {
+            Some((id, open)) => (Some(id), open.clone()),
+            None => (
+                session.and_then(|s| s.current_record()).map(|(_, r)| r.id),
+                Uncommitted::default(),
+            ),
         };
         WindowState {
             id: self.w.id,
@@ -692,7 +689,20 @@ impl OpenMakerApp {
         })
     }
 
-    /// What scripts left on the current record that no commit has kept.
+    /// A script can leave an edit before the desktop has the record's
+    /// page. A close or move must still save it. Send the worker the same
+    /// record id it checks on a read, even while the page is loading.
+    pub(super) fn script_edits(&self) -> Option<(i64, &Uncommitted)> {
+        let (layout, record, open) = self.w.uncommitted.as_ref()?;
+        let session = self.w.session.as_ref()?;
+        (session.layout == Some(*layout)
+            && session
+                .current_record()
+                .is_none_or(|(_, r)| r.id == *record))
+        .then_some((*record, open))
+    }
+
+    /// Only show edits on the record the desktop has loaded.
     pub(super) fn uncommitted(&self) -> Option<&Uncommitted> {
         let session = self.w.session.as_ref()?;
         let record = session.current_record()?.1.id;
@@ -1086,7 +1096,7 @@ impl OpenMakerApp {
             .session
             .as_ref()
             .is_some_and(|s| !self.w.document.changes(s).is_empty())
-            || self.uncommitted().is_some()
+            || self.script_edits().is_some()
     }
 
     /// The user saves (`Start::Commit`) or reverts (`Start::Revert`) a
@@ -4510,6 +4520,21 @@ mod queued_window_tests {
             !after.is_current(&app),
             "the target row changed while the current record did not"
         );
+    }
+
+    /// A script can finish after changing layouts but before the desktop
+    /// has the new page. Quit must save the script's record before closing.
+    #[test]
+    fn quit_saves_the_script_edit_while_its_page_is_loading() {
+        let mut app = crate::app::tests::two_record_windows();
+        app.w.session.as_mut().unwrap().select_layout(3);
+        let mut open = Uncommitted::default();
+        open.cells.insert(1, Some("edited".into()));
+        app.w.uncommitted = Some((3, 17, open));
+
+        app.apply(&egui::Context::default(), Action::Quit);
+        assert_eq!(app.script.saving_record, Some((3, 17)));
+        assert_eq!(app.window_ids(), [FIRST, 2]);
     }
 
     /// A script's Close File closes the file once the script has ended,

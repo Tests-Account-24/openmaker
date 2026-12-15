@@ -5154,7 +5154,7 @@ impl OpenMakerApp {
                     return;
                 }
                 self.sync_related_edits();
-                if self.uncommitted().is_some() {
+                if self.script_edits().is_some() {
                     // Scripts left changes on the record, or the user
                     // edited its related records: they are committed with
                     // the user's own changes, together.
@@ -5214,7 +5214,7 @@ impl OpenMakerApp {
                 self.release_current_record(ctx);
                 self.w.deferred_action = None;
                 self.w.document.cancel_pending_focus();
-                if self.uncommitted().is_some() {
+                if self.script_edits().is_some() {
                     // What scripts left on the record goes too.
                     self.save_on_worker(ctx, Start::Revert);
                     return;
