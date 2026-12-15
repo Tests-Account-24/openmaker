@@ -1645,6 +1645,13 @@ Background updates and updates sent during a full-access step skip
 the preview. A later update can show it again under the account's
 own rights.
 
+Between script steps, the current window can [reuse a saved line's
+display values](performance/portal-line-previews.md) if all its preview
+fields had results. OpenMaker checks the draft, the parent match key,
+field save timing, account access, schema, layout, file variables and
+the provider's calculation generation. This reuse excludes new lines,
+separate record sessions, direct script reads and totals.
+
 [Tab without a save trigger](https://github.com/OpenMaker-Dev/openmaker/issues/1591)
 refreshes the displayed amounts on a saved line
 [even without a script assignment](https://github.com/OpenMaker-Dev/openmaker/issues/1604).
