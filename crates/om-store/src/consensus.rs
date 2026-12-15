@@ -344,6 +344,8 @@ pub enum Plant {
     /// A member takes an offer of a state past every committed position its
     /// leader has sent it.
     OfferUnbounded,
+    /// A member's copy takes pages past the count the offer declared.
+    CopyUncapped,
 }
 
 /// How a member's open keeps the fence, by the planted defect.
@@ -492,7 +494,8 @@ pub enum Body {
     },
     /// The leader offers the member's start `start` a copy of its state
     /// (section 7.5, "State, as built"): copy `copy`, the state at entry
-    /// `at` with its `hash`, in tree format `format`, of `trees` trees.
+    /// `at` with its `hash`, in tree format `format`, of `trees` trees and
+    /// at most `pages` pages.
     StateOffer {
         start: u64,
         copy: u64,
@@ -500,6 +503,7 @@ pub enum Body {
         hash: [u8; 32],
         format: u8,
         trees: u32,
+        pages: u64,
     },
     /// The member asks for what it lacks of copy `copy`.
     StateWant {
@@ -659,12 +663,14 @@ pub enum Action {
     },
     /// End the copy pinned for that member, or for every member.
     Unpin(Option<ServerId>),
-    /// Begin a copy of the state at `at`, with `hash`, of `trees` trees,
-    /// replacing any other; then report it ([`Core::copy_begun`]).
+    /// Begin a copy of the state at `at`, with `hash`, of `trees` trees and
+    /// at most `pages` pages, replacing any other; then report it
+    /// ([`Core::copy_begun`]).
     BeginCopy {
         at: Pos,
         hash: [u8; 32],
         trees: u32,
+        pages: u64,
     },
     /// Ask `to` for what copy `copy` lacks ([`Body::StateWant`]).
     WantState {
@@ -1786,6 +1792,7 @@ impl Core {
                 hash,
                 format,
                 trees,
+                pages,
             } => {
                 let offer = CopyIn {
                     leader: m.from,
@@ -1797,7 +1804,7 @@ impl Core {
                     asked: self.clock,
                     complete: false,
                 };
-                self.on_offer(&mut out, offer, start, format, trees);
+                self.on_offer(&mut out, offer, start, format, trees, pages);
             }
             Body::StateWant { copy, want } => {
                 // The leader answers a request of its own term for the copy
@@ -1850,6 +1857,7 @@ impl Core {
         start: u64,
         format: u8,
         trees: u32,
+        pages: u64,
     ) {
         let earlier = offer.term < self.term && planted!(self, StateOfEarlierTerm);
         let current = offer.term == self.term
@@ -1880,6 +1888,7 @@ impl Core {
                 at: offer.at,
                 hash: offer.hash,
                 trees,
+                pages,
             });
             return;
         };
@@ -1904,6 +1913,7 @@ impl Core {
             at: offer.at,
             hash: offer.hash,
             trees,
+            pages,
         });
     }
 
@@ -2161,12 +2171,16 @@ impl Core {
                 let end_term = at.term <= m.term;
                 end_position && end_within && end_term
             }
-            Body::StateOffer { at, .. } => {
+            Body::StateOffer {
+                at, trees, pages, ..
+            } => {
                 // A state is of a committed entry, at or after the first,
-                // of no later term than its sender's.
+                // of no later term than its sender's, with a root page for
+                // each of its trees.
                 let offer_position = pos(at) && at.index > 0;
                 let offer_term = at.term <= m.term;
-                offer_position && offer_term
+                let offer_pages = *pages >= u64::from(*trees);
+                offer_position && offer_term && offer_pages
             }
             Body::StateWant { .. } => true,
             Body::StateGive { give, .. } => {
@@ -2804,6 +2818,7 @@ impl Member {
                 Some(Plant::LogKeptByIndex) => Some(CopyPlant::KeptByIndex),
                 Some(Plant::CopyPagesKept) => Some(CopyPlant::PagesKept),
                 Some(Plant::KeptUnchecked) => Some(CopyPlant::KeptUnchecked),
+                Some(Plant::CopyUncapped) => Some(CopyPlant::Uncapped),
                 _ => None,
             };
             if let Some(copy) = copy {
@@ -3106,6 +3121,7 @@ impl Member {
                             hash: offered.at.hash.0,
                             format: crate::page::FORMAT_VERSION,
                             trees: offered.trees,
+                            pages: offered.pages,
                         },
                     });
                 }
@@ -3129,13 +3145,18 @@ impl Member {
                 }
             }
             Action::Unpin(to) => self.store.unpin(to),
-            Action::BeginCopy { at, hash, trees } => {
+            Action::BeginCopy {
+                at,
+                hash,
+                trees,
+                pages,
+            } => {
                 let at = crate::pagefile::EntryId {
                     index: at.index,
                     term: at.term,
                     hash: crate::page::Hash(hash),
                 };
-                let begun = self.store.begin_state_copy(at, trees)?;
+                let begun = self.store.begin_state_copy(at, trees, pages)?;
                 let next = self.core.copy_begun(begun);
                 self.queue.extend(next);
             }

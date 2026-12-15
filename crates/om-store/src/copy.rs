@@ -132,6 +132,9 @@ pub struct Serving {
     /// (`consensus::Plant::PinReleasedEarly`).
     pin: Option<Pin>,
     trees: Vec<(TreeName, Root)>,
+    /// The most pages the pinned state can have: the pages in use in the
+    /// leader's file when it pinned it, the pinned version's among them.
+    pub pages: u64,
 }
 
 impl fmt::Debug for Serving {
@@ -156,6 +159,7 @@ impl Serving {
             start,
             at,
             pin: Some(pin),
+            pages: in_use(pages).max(trees.len() as u64),
             trees,
         })
     }
@@ -163,6 +167,18 @@ impl Serving {
     /// The trees of the pinned state, in name order.
     pub fn trees(&self) -> &[(TreeName, Root)] {
         &self.trees
+    }
+
+    /// About the bytes of memory the copy holds on the leader: the table
+    /// of its trees. The pin itself keeps pages on disk, not in memory.
+    pub fn memory(&self) -> u64 {
+        use std::mem::size_of;
+        let trees: u64 = self
+            .trees
+            .iter()
+            .map(|(n, _)| (size_of::<(TreeName, Root)>() + n.as_bytes().len()) as u64)
+            .sum();
+        size_of::<Serving>() as u64 + trees
     }
 
     /// The pinned entry, while the pin holds.
@@ -284,6 +300,13 @@ impl From<CopyError> for CopyFault {
     }
 }
 
+/// The pages in use in `pages`: every page the file has that is not free,
+/// whichever versions hold it.
+fn in_use(pages: &PageFile) -> u64 {
+    let space = pages.space();
+    space.end.saturating_sub(1).saturating_sub(space.free)
+}
+
 /// A member's copy of its leader's state, being walked (module docs).
 pub struct Receiving {
     copy: pagefile::Copy,
@@ -295,6 +318,9 @@ pub struct Receiving {
     trees: u32,
     /// The rows taken, in order.
     rows: Vec<(TreeName, Hash)>,
+    /// The most pages the offer said the state has: the copy asks for no
+    /// more.
+    declared: u64,
     /// The new state's pages the member asked for, by place.
     asked: BTreeMap<Place, Asked>,
     /// Those not received yet.
@@ -312,6 +338,8 @@ pub struct Receiving {
     part_way: bool,
     #[cfg(test)]
     kept_unchecked: bool,
+    #[cfg(test)]
+    uncapped: bool,
 }
 
 impl fmt::Debug for Receiving {
@@ -336,23 +364,30 @@ pub struct Taken {
 }
 
 impl Receiving {
-    /// Begins a copy of a state at `at` of `trees` trees, against the
-    /// member's published version `own` in `pages`.
+    /// Begins a copy of a state at `at` of `trees` trees and at most
+    /// `declared` pages, against the member's published version `own` in
+    /// `pages`. The pages the copy needs even if it keeps every page the
+    /// member holds (the declared count less the pages in use in the
+    /// member's file) are set aside at once: a state that cannot fit is
+    /// refused before anything is asked.
     pub fn begin(
         pages: &Arc<PageFile>,
         own: Arc<Pin>,
         at: EntryId,
         trees: u32,
+        declared: u64,
     ) -> Result<Receiving, CopyFault> {
         if trees as usize > MAX_TREES {
             return Err(CopyFault::State("more trees than a page file holds"));
         }
-        let copy = pages.begin_copy(at)?;
+        let mut copy = pages.begin_copy(at)?;
+        copy.promise(declared.saturating_sub(in_use(pages)))?;
         Ok(Receiving {
             copy,
             pages: pages.clone(),
             own,
             trees,
+            declared,
             rows: Vec::new(),
             asked: BTreeMap::new(),
             wanted: BTreeSet::new(),
@@ -364,6 +399,8 @@ impl Receiving {
             part_way: false,
             #[cfg(test)]
             kept_unchecked: false,
+            #[cfg(test)]
+            uncapped: false,
         })
     }
 
@@ -375,10 +412,12 @@ impl Receiving {
         part_way: bool,
         pages_kept: bool,
         kept_unchecked: bool,
+        uncapped: bool,
     ) {
         self.unchecked = unchecked;
         self.part_way = part_way;
         self.kept_unchecked = kept_unchecked;
+        self.uncapped = uncapped;
         if pages_kept {
             self.copy.plant_pages_kept();
         }
@@ -403,6 +442,32 @@ impl Receiving {
     /// Pages received and written, and places kept.
     pub fn counts(&self) -> (u64, u64) {
         (self.received, self.kept.len() as u64)
+    }
+
+    /// About the bytes of memory the copy holds: its places asked for,
+    /// wanted and kept, each with its path, its rows, and the page file's
+    /// numbers taken and written. By count and size: the B-trees' own
+    /// nodes add to it.
+    pub fn memory(&self) -> u64 {
+        use std::mem::size_of;
+        let place = |p: &Place| (size_of::<Place>() + p.path.len() * size_of::<u16>()) as u64;
+        let asked: u64 = self
+            .asked
+            .keys()
+            .map(|p| place(p) + size_of::<Asked>() as u64)
+            .sum();
+        let wanted: u64 = self.wanted.iter().map(place).sum();
+        let kept: u64 = self
+            .kept
+            .keys()
+            .map(|p| place(p) + size_of::<(PageNo, Hash)>() as u64)
+            .sum();
+        let rows: u64 = self
+            .rows
+            .iter()
+            .map(|(n, _)| (size_of::<(TreeName, Hash)>() + n.as_bytes().len()) as u64)
+            .sum();
+        asked + wanted + kept + rows + self.copy.memory()
     }
 
     /// Whether every row and every page asked for is taken: the copy can be
@@ -484,6 +549,13 @@ impl Receiving {
                 self.kept.insert(place, (n, h));
                 return Ok(());
             }
+        }
+        #[cfg(test)]
+        let capped = !self.uncapped;
+        #[cfg(not(test))]
+        let capped = true;
+        if capped && self.asked.len() as u64 >= self.declared {
+            return Err(CopyFault::State("more pages than the offer declared"));
         }
         let number = self.copy.take()?;
         self.asked.insert(

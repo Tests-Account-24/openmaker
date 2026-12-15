@@ -5005,6 +5005,11 @@ is marked as OpenMaker's decision, with its reason.
   gives:
   - the entry the state is at: its index, term and hash;
   - the tree format version and the number of trees;
+  - the most pages the state can have: the pages in use in the leader's
+    file when it pinned the state, whatever versions hold them, and at
+    least one per tree (OpenMaker's decision: counting the pinned trees'
+    own pages would read nearly every page of them, while the file's
+    count costs nothing and never falls short);
   - the member's start count as the leader last heard it;
   - a copy number.
 
@@ -5105,6 +5110,32 @@ is marked as OpenMaker's decision, with its reason.
   heartbeats, so a lost message or a delay costs a repetition, not the
   copy. A page it has already received is not asked for again.
 
+  What a copy may take on the member is bounded by the offer's page
+  count (OpenMaker's decision: a leader's answers are input from the
+  network):
+  - Before it asks anything, the member sets aside the pages the copy
+    needs even if it keeps every page it holds: the declared count less
+    the pages in use in its own file, its page file grown for them if
+    need be. A state that cannot fit is refused there, the page file as
+    it was, and the leader's next offer is refused the same way.
+  - It asks for no more pages than the declared count. An index page
+    that would take it past that ends the copy, which gives back
+    everything it took.
+  - Until the install, the copy holds in memory an entry for every page
+    it asks for (its place and path, the hash its parent names, its
+    number) and the page file's sets of the numbers it took and wrote:
+    about 160 bytes a page by count, so the declared count bounds it too
+    (measured below, under "What it costs"). On the leader a copy holds
+    its pin, which keeps pages on disk, and the table of the state's
+    trees.
+
+  What this leaves: the count is the leader's word. A leader that lies
+  can declare as many pages as the member's disk can just hold, and send
+  index pages that name that many children, so that the member grows its
+  page file that far before the copy ends; the file keeps its size, the
+  pages free in it. A member trusts its leader with the entries it
+  commits all the same.
+
   A restart of the member ends the copy and it starts over (OpenMaker's
   decision: resuming would need what the copy wrote to be recorded on
   disk). The copy's pages were never part of a version, and the map on
@@ -5168,19 +5199,23 @@ is marked as OpenMaker's decision, with its reason.
   (`consensus::Member`). It is not built here, since `om-server` does not
   use the member yet.
 - **What it costs.** Measured between two simulated disks held in memory,
-  so without a device's latency (`store::tests::copy_cost`, release
-  build). The leader's state is 19,902 pages of trees, 310 MB.
-  - To a member with nothing in common: 19,902 pages, 298 MB of
-    regions, in 314 answers of up to 1 MB. The walk took 3.8 s and the
-    install 0.7 s.
+  so without a device's latency (`store::tests::copy_cost` with
+  `OM_COPY_MB=310`, release build). The leader's state is 20,566 pages
+  of trees, 321 MB; its offer declares 21,068 pages.
+  - To a member with nothing in common: 20,566 pages, 308 MB of
+    regions, in 324 answers of up to 1 MB. The walk took 4.0 s and the
+    install 0.6 s. Before the install the copy held about 3.3 MB of
+    memory on the member by count (163 bytes a page received).
   - To a member that holds the state from before its last 2% of entries
     (198 changes of eight values each, spread over the whole key range):
-    477 pages, 7 MB, in 11 answers, with 18,917 places kept. The walk
+    492 pages, 7 MB, in 11 answers, with 19,645 places kept. The walk
     took 1.0 s, reading and checking every kept page included, and the
-    install 0.1 s.
-  - The pin: while the leader changes 2% more of the state the same way
-    and checkpoints twice, its pin keeps 478 pages, 7.5 MB, that the
-    changes released. Without the pin they are free.
+    install 0.2 s. The copy held about 1.5 MB, most of it the places
+    kept.
+  - On the leader a copy held 267 bytes of memory, and its pin: while
+    the leader changes 2% more of the state the same way and checkpoints
+    twice, the pin keeps 499 pages, 7.8 MB, that the changes released.
+    Without the pin they are free.
 - **A page that moved.** The walk compares by place, so a page that a
   change moved to another place, under a split or a join, is sent again
   though the member holds it.

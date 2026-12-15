@@ -5017,9 +5017,10 @@ const PLANTS: [Plant; 38] = [
 /// the only copy of `state` that records it, or a member's own page damaged
 /// before a copy keeps it, neither of which the simulator draws (their
 /// guards are the store's tests of those disks); and an offer past what its
-/// leader has shown, which only a lying leader sends (its guard is the core
-/// test of taking an offer).
-const MEASURED: [Plant; 8] = [
+/// leader has shown, and a copy past the pages its offer declared, which
+/// only a lying leader sends (their guards are the core test of taking an
+/// offer and the store's test of a copy's declared pages).
+const MEASURED: [Plant; 9] = [
     Plant::CountPastSent,
     Plant::SizeRefusalAtMatched,
     Plant::FenceServes,
@@ -5028,6 +5029,7 @@ const MEASURED: [Plant; 8] = [
     Plant::InstallFinishedByShape,
     Plant::KeptUnchecked,
     Plant::OfferUnbounded,
+    Plant::CopyUncapped,
 ];
 
 /// Planted defects of leaving repair and of copies that need a history the
@@ -5261,6 +5263,9 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
         // Only a lying leader offers past what it has shown: held by the
         // core test of taking an offer.
         Plant::OfferUnbounded => (&[Check::StateTaken], &[]),
+        // Only a lying leader declares fewer pages than its state has: held
+        // by the store's test of a copy's declared pages.
+        Plant::CopyUncapped => (&[Check::Installed], &[]),
         // Held by the store's own tests: no cluster schedule reaches them.
         Plant::InstallFinishedByShape | Plant::KeptUnchecked => (&[Check::Installed], &[]),
         // What a member in repair stored counted as acknowledged, seen in
@@ -9312,6 +9317,7 @@ fn a_copy_s_messages_past_their_bounds_are_malformed() {
         hash: [0; 32],
         format: crate::page::FORMAT_VERSION,
         trees,
+        pages: u64::from(trees),
     };
     let want = |places: Vec<Place>| Body::StateWant {
         copy: 1,
@@ -9355,9 +9361,21 @@ fn a_copy_s_messages_past_their_bounds_are_malformed() {
         hash: [0; 32],
         format: crate::page::FORMAT_VERSION,
         trees: 2,
+        pages: 2,
     };
     assert!(!core.well_formed(&message(1, at(0, 0))));
     assert!(!core.well_formed(&message(1, at(3, 2))));
+    // Fewer pages than trees, each of which has a root.
+    let short = Body::StateOffer {
+        start: 1,
+        copy: 1,
+        at: Pos { index: 3, term: 1 },
+        hash: [0; 32],
+        format: crate::page::FORMAT_VERSION,
+        trees: 2,
+        pages: 1,
+    };
+    assert!(!core.well_formed(&message(1, short)));
 }
 
 /// A member takes an offer of its leader's state only as section 7.5 says
@@ -9424,6 +9442,7 @@ fn a_member_takes_an_offer_only_from_its_leader_of_its_term_and_start() {
             hash: [4; 32],
             format,
             trees: 2,
+            pages: 40,
         },
     };
     let begins = |actions: &[Action]| {

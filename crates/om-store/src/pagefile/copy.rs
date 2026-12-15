@@ -149,9 +149,28 @@ impl Copy {
         self.written.len() as u64
     }
 
+    /// About the bytes of memory the copy's numbers take: those taken and
+    /// those written, by count and size.
+    pub fn memory(&self) -> u64 {
+        ((self.taken.len() + self.written.len()) * std::mem::size_of::<PageNo>()) as u64
+    }
+
     /// The page file.
     pub fn file(&self) -> &Arc<PageFile> {
         &self.file
+    }
+
+    /// Sets aside `pages` more for the copy at once, as an entry's pages
+    /// are: refused, with nothing set aside, when they do not fit even
+    /// after the file grows.
+    pub fn promise(&mut self, pages: u64) -> Result<(), CopyError> {
+        if pages > 0 {
+            self.file
+                .set_aside(self.entry.index, pages, Purpose::Entry, false)
+                .map_err(CopyError::Space)?;
+            self.promised += pages;
+        }
+        Ok(())
     }
 
     /// A number for the next page of the copy: a free page, held for the

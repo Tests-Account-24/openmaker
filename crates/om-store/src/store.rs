@@ -816,6 +816,8 @@ pub(crate) enum CopyPlant {
     PagesKept,
     /// A kept page taken without reading and checking it.
     KeptUnchecked,
+    /// A copy takes pages past the count its offer declared.
+    Uncapped,
 }
 
 /// The bytes the log keeps at the end of its segment while `groups` groups

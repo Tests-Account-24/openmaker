@@ -5815,7 +5815,7 @@ fn copy_state(
 ) -> Result<Option<copy::Installed>, WriteError> {
     let to = member.server();
     let offered = leader.offer_state(to, 1, 1)?.expect("a checkpoint to pin");
-    assert!(member.begin_state_copy(offered.at, offered.trees)?);
+    assert!(member.begin_state_copy(offered.at, offered.trees, offered.pages)?);
     for _ in 0..10_000 {
         let want = member.state_want().unwrap();
         let give = leader.give_state(to, 1, &want, bytes).unwrap();
@@ -6210,7 +6210,9 @@ fn copy_cost() {
         let (_msim, mut member) = build(82, common);
         let to = member.server();
         let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
-        assert!(member.begin_state_copy(offered.at, offered.trees).unwrap());
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, offered.pages)
+            .unwrap());
         let (mut given, mut bytes, mut answers) = (0u64, 0u64, 0u64);
         let started = Instant::now();
         loop {
@@ -6225,6 +6227,8 @@ fn copy_cost() {
             }
         }
         let (received, kept) = member.copying.as_ref().unwrap().counts();
+        let held = member.copying.as_ref().unwrap().memory();
+        let serving = leader.serving[&to].memory();
         let walked = started.elapsed().as_secs_f64();
         let started = Instant::now();
         member.install_state().unwrap().unwrap();
@@ -6233,8 +6237,13 @@ fn copy_cost() {
         eprintln!(
             "{name}: {given} pages given ({} MB of regions) in {answers} answers, {received} \
              received, {kept} places kept, of {pages}; the walk {walked:.1} s, the install \
-             {installed:.1} s",
-            bytes >> 20
+             {installed:.1} s; memory held by the copy before its install {} KB on the member \
+             ({} bytes a page received), {} bytes on the leader; {} pages declared",
+            bytes >> 20,
+            held >> 10,
+            held / received.max(1),
+            serving,
+            offered.pages
         );
         leader.unpin(None);
     }
@@ -6288,9 +6297,15 @@ fn a_copy_takes_nothing_hostile_and_answers_no_place_the_pin_does_not_hold() {
     let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
     // More trees than a page file holds: no copy.
     assert!(!member
-        .begin_state_copy(offered.at, crate::pagefile::MAX_TREES as u32 + 1)
+        .begin_state_copy(
+            offered.at,
+            crate::pagefile::MAX_TREES as u32 + 1,
+            offered.pages
+        )
         .unwrap());
-    assert!(member.begin_state_copy(offered.at, offered.trees).unwrap());
+    assert!(member
+        .begin_state_copy(offered.at, offered.trees, offered.pages)
+        .unwrap());
     let honest = |leader: &Store, member: &Store| {
         leader
             .give_state(to, 1, &member.state_want().unwrap(), 16 << 10)
@@ -6516,7 +6531,9 @@ fn abandoned_copies_give_back_every_page_they_took() {
         let mut after_first = None;
         for n in 1..=50u64 {
             let offered = leader.offer_state(to, n, 1).unwrap().unwrap();
-            assert!(member.begin_state_copy(offered.at, offered.trees).unwrap());
+            assert!(member
+                .begin_state_copy(offered.at, offered.trees, offered.pages)
+                .unwrap());
             for _ in 0..1 + n % 3 {
                 let want = member.state_want().unwrap();
                 let give = leader.give_state(to, n, &want, 16 << 10).unwrap();
@@ -6541,6 +6558,81 @@ fn abandoned_copies_give_back_every_page_they_took() {
     assert!(after.held > 0 && after.end > first, "planted: {after:?}");
 }
 
+/// A copy asks for no more pages than its offer declares, and a state that
+/// cannot fit is refused before anything is asked (section 7.5, "State, as
+/// built"). A leader that declares only a page per tree has the copy
+/// dropped as soon as the member would ask for more, every page it took
+/// given back; one that declares more pages than the member's disk can
+/// hold gets no copy, the page file as it was. Planted
+/// (`consensus::Plant::CopyUncapped`), the copy asks past the declared
+/// count and installs.
+#[test]
+fn a_copy_asks_for_no_more_pages_than_its_offer_declares() {
+    let payloads = copy_payloads(40);
+    let run = |plant: Option<CopyPlant>| {
+        let (_, _, mut leader) = copy_member(95, &payloads);
+        let (_, _, mut member) = copy_member(96, &payloads[..5]);
+        if let Some(plant) = plant {
+            member.plant_copy(plant);
+        }
+        let before = member.space();
+        let to = member.server();
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert!(offered.pages > u64::from(offered.trees));
+        let short = u64::from(offered.trees);
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, short)
+            .unwrap());
+        for _ in 0..10_000 {
+            let Some(want) = member.state_want() else {
+                return (false, member.space(), before);
+            };
+            let give = leader.give_state(to, 1, &want, 16 << 10).unwrap();
+            match member.take_state(&give).unwrap() {
+                None => return (false, member.space(), before),
+                Some((_, true)) => return (true, member.space(), before),
+                Some(_) => {}
+            }
+        }
+        panic!("the copy neither completed nor was dropped");
+    };
+    let (complete, after, before) = run(None);
+    assert!(!complete);
+    assert_eq!(
+        (after.held, after.promised),
+        (0, before.promised),
+        "{after:?}"
+    );
+    let (complete, _, _) = run(Some(CopyPlant::Uncapped));
+    assert!(complete, "planted: the copy did not complete");
+    // More than the member's disk holds: refused, nothing taken or grown.
+    let (_, _, mut leader) = copy_member(95, &payloads);
+    let (sim, _, mut member) = copy_member(96, &payloads[..5]);
+    let used: u64 = sim
+        .image()
+        .into_iter()
+        .filter_map(|(_, b)| b.map(|b| b.len() as u64))
+        .sum();
+    sim.set_capacity(used + 64 * 16_384);
+    let before = member.space();
+    let to = member.server();
+    let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+    assert!(!member
+        .begin_state_copy(offered.at, offered.trees, offered.pages + 10_000)
+        .unwrap());
+    let after = member.space();
+    assert_eq!(
+        (after.end, after.held, after.promised),
+        (before.end, 0, before.promised)
+    );
+    // Within its room, the same offer as declared copies and installs.
+    sim.set_capacity(used + (offered.pages + 4_096) * 16_384);
+    copy_state(&mut leader, &mut member, 16 << 10)
+        .unwrap()
+        .expect("installed");
+    assert_eq!(member.root_hashes(), leader.root_hashes());
+}
+
 /// Every page a copy keeps of the member's own is read from the device and
 /// checked before it is kept (section 7.5): a kept page damaged on the
 /// member's disk before the copy is asked for instead, and the installed
@@ -6556,7 +6648,9 @@ fn a_kept_page_that_fails_its_check_is_asked_for() {
         let (_, _, mut member) = copy_member(100, &payloads[..38]);
         let to = member.server();
         let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
-        assert!(member.begin_state_copy(offered.at, offered.trees).unwrap());
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, offered.pages)
+            .unwrap());
         loop {
             let want = member.state_want().unwrap();
             let give = leader.give_state(to, 1, &want, 16 << 10).unwrap();

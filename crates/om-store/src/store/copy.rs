@@ -22,6 +22,9 @@ use crate::pagefile::{CopyError, EntryId, Purpose};
 pub struct Offered {
     pub at: EntryId,
     pub trees: u32,
+    /// The most pages the state can have: the pages the leader's file held
+    /// in use when it pinned it.
+    pub pages: u64,
 }
 
 /// What an install did.
@@ -67,6 +70,7 @@ impl Store {
         Ok(Some(Offered {
             at: s.at,
             trees: s.trees().len() as u32,
+            pages: s.pages,
         }))
     }
 
@@ -153,17 +157,23 @@ impl Store {
         }
     }
 
-    /// Begins a copy of a state at `at` of `trees` trees, replacing any
-    /// other. Not begun (`false`) when the state is not past the published
-    /// entry, or the page file refuses it: the page file's versions only
-    /// move on.
-    pub(crate) fn begin_state_copy(&mut self, at: EntryId, trees: u32) -> Result<bool, WriteError> {
+    /// Begins a copy of a state at `at` of `trees` trees and at most `pages`
+    /// pages, replacing any other. Not begun (`false`) when the state is not
+    /// past the published entry, or the page file refuses it: the page
+    /// file's versions only move on, and the pages the copy must take at
+    /// the least do not fit.
+    pub(crate) fn begin_state_copy(
+        &mut self,
+        at: EntryId,
+        trees: u32,
+        pages: u64,
+    ) -> Result<bool, WriteError> {
         self.usable()?;
         self.copying = None;
         if at.index <= self.published.position.index {
             return Ok(false);
         }
-        match Receiving::begin(&self.pages, self.published.pin.clone(), at, trees) {
+        match Receiving::begin(&self.pages, self.published.pin.clone(), at, trees, pages) {
             #[allow(unused_mut)]
             Ok(mut r) => {
                 #[cfg(test)]
@@ -172,6 +182,7 @@ impl Store {
                     self.copy_plant == Some(super::CopyPlant::PartWay),
                     self.copy_plant == Some(super::CopyPlant::PagesKept),
                     self.copy_plant == Some(super::CopyPlant::KeptUnchecked),
+                    self.copy_plant == Some(super::CopyPlant::Uncapped),
                 );
                 self.copying = Some(r);
                 Ok(true)
