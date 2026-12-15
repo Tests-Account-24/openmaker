@@ -429,6 +429,11 @@ impl Sim {
         self.world().placed.push((step, fault));
     }
 
+    /// Take back every placed `fault` that has not fired.
+    pub fn unplace(&self, fault: Fault) {
+        self.world().placed.retain(|&(_, placed)| placed != fault);
+    }
+
     /// Draw faults at `rates` from now on (`Rates::default()`: none).
     pub fn set_rates(&self, rates: Rates) {
         self.world().rates = rates;

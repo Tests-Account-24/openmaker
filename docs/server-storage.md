@@ -6221,6 +6221,18 @@ copy is at stake:
 - a power loss of the member that copies, right before it takes an answer
   (one in thirty) and right before it installs (one in four), and of the
   leader right before it gives an answer (one in thirty);
+- a power loss at one of an install's own disk calls (one install in two
+  of those that go ahead), drawn among the first 64 calls after it begins
+  or, half the time, the first 256 (most installs of these states take
+  fewer than 64, one that discards a long log of its own up to 180), so
+  that the next open finds the install at any of its steps;
+- a deposed leader with a tail of its own (one schedule in three, from a
+  step drawn in the first three quarters of the run): a serving leader is
+  cut off alone and the client writes to it, while it still leads, as
+  many as 16 to 63 entries past where it was cut off; the rest elect a
+  leader, which checkpoints as it publishes until its log begins past
+  that place; then the split heals, and the deposed leader comes back
+  behind, its own log often past the state it is offered.
 - a page of an answer damaged in flight (one answer in twenty);
 - a request held back for three election timeouts, longer than a pin
   lasts unasked (one in forty), so that the pin ends and the leader

@@ -395,6 +395,15 @@ struct Coverage {
     /// still behind (by those bounds, or its restart).
     wants_held: u64,
     pins_ended_behind: u64,
+    /// Installs cut short by a power loss at one of their own disk calls,
+    /// and the most disk calls an install took that was not; copies begun
+    /// by a member whose own durable log reaches the offered entry; and
+    /// deposed leaders' tails begun ([`Tail`]) and left behind.
+    installs_cut_short: u64,
+    install_calls_most: u64,
+    copies_over_own_log: u64,
+    tails: u64,
+    tails_behind: u64,
 }
 
 impl Coverage {
@@ -479,6 +488,11 @@ impl Coverage {
         self.pins_most = self.pins_most.max(o.pins_most);
         self.wants_held += o.wants_held;
         self.pins_ended_behind += o.pins_ended_behind;
+        self.installs_cut_short += o.installs_cut_short;
+        self.install_calls_most = self.install_calls_most.max(o.install_calls_most);
+        self.copies_over_own_log += o.copies_over_own_log;
+        self.tails += o.tails;
+        self.tails_behind += o.tails_behind;
     }
 }
 
@@ -684,6 +698,29 @@ enum Return {
     },
 }
 
+/// A deposed leader's own tail (section 7.5, "State, as built"): a
+/// serving leader `l` cut off alone writes `own` entries past `from` that
+/// no one else holds, while the rest elect a leader, commit and checkpoint
+/// until that leader's log begins past `from`; then the split heals and
+/// `l` comes back behind, its own log past the state it is offered (the
+/// shape of #1896's first review, finding 1). Gives up after a while.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tail {
+    Idle,
+    Writing {
+        l: usize,
+        from: u64,
+        own: u64,
+        since: u64,
+    },
+}
+
+/// The disk calls after an install begins among which the simulator places
+/// a crash, half the time each: most installs of its states take fewer
+/// than 64, one that discards a long log of its own up to 180 (the most
+/// seen over the default run's 240 seeds, `install_calls_most`).
+const INSTALL_CALLS: [u64; 2] = [64, 256];
+
 struct World {
     seed: u64,
     setup: Setup,
@@ -704,6 +741,16 @@ struct World {
     ret: bool,
     /// Where the returning-leader history stands.
     back: Return,
+    /// The draws of copies' faults (a crash inside an install, a deposed
+    /// leader's own tail), from a stream of their own, so that the other
+    /// schedules are the ones they would be without them; the step at
+    /// which a deposed leader's tail is begun, if the schedule draws one;
+    /// and where it stands.
+    draws: Rng,
+    tail_at: Option<u64>,
+    tail: Tail,
+    /// The next entry is the tail's, written to the leader cut off.
+    tail_write: bool,
     /// A follower's acknowledgements held back meanwhile.
     held: Vec<Message>,
     /// For each member, while the network is healthy and a leader stable
@@ -803,6 +850,12 @@ impl World {
         // a stream of its own, so that the others are the schedules they
         // would be without them.
         let repair = draws_repair(seed).then(|| Rng::stream(seed, 14));
+        // One schedule in three leaves a deposed leader behind with a tail
+        // of its own, begun at a step drawn in the first three quarters.
+        let mut draws = Rng::stream(seed, 17);
+        let tail_at = draws
+            .one_in(3)
+            .then(|| draws.below((setup.steps * 3 / 4).max(1)));
         let mut rng = Rng::stream(seed, 7);
         // One schedule in three churns leaders: short timeouts, one entry
         // an append, and new leaders often cut off (Raft's figure 8).
@@ -827,6 +880,10 @@ impl World {
             lag,
             ret,
             back: Return::Idle,
+            draws,
+            tail_at,
+            tail: Tail::Idle,
+            tail_write: false,
             held: Vec::new(),
             watch: vec![None; setup.members],
             writing: false,
@@ -1182,6 +1239,9 @@ impl World {
         if self.ret && self.faults {
             self.steer();
         }
+        if self.faults {
+            self.steer_tail()?;
+        }
         Ok(())
     }
 
@@ -1220,11 +1280,40 @@ impl World {
             self.cov.faults += 1;
             return Ok(());
         }
+        // And one in two of the installs that go ahead loses power at one
+        // of its own disk calls, drawn from a stream of its own: the install
+        // cut short at any of its steps (section 6.8 of the format), and the
+        // next start must come up on the old state or the new one. A crash
+        // placed past the install's last call is taken back.
+        let install_from = self.nodes[i].sim.steps();
+        let inside = self.faults && matches!(front, Some(Action::Install)) && self.draws.one_in(2);
+        if inside {
+            let span = INSTALL_CALLS[self.draws.below(2) as usize];
+            let at = install_from + 1 + self.draws.below(span);
+            self.nodes[i].sim.place(at, Fault::Crash);
+        }
         if matches!(front, Some(Action::Leave)) {
             self.check_leave(i)?;
         }
         let member = self.nodes[i].member.as_mut().unwrap();
         let result = member.perform();
+        if matches!(front, Some(Action::Install)) {
+            let sim = &self.nodes[i].sim;
+            if sim.halted() {
+                if inside {
+                    self.cov.installs_cut_short += 1;
+                    self.cov.power_losses += 1;
+                    self.cov.copy_losses += 1;
+                    self.cov.faults += 1;
+                }
+            } else {
+                let calls = sim.steps() - install_from;
+                self.cov.install_calls_most = self.cov.install_calls_most.max(calls);
+                if inside {
+                    sim.unplace(Fault::Crash);
+                }
+            }
+        }
         if let Ok(Some(done)) = &result {
             if let (Some(Action::GiveState { to, copy, .. }), Some(m)) = (&front, &done.sent) {
                 self.check_give(i, *to, *copy, m)?;
@@ -1234,9 +1323,20 @@ impl World {
             Ok(Some(done)) => done.installed,
             _ => None,
         };
-        if matches!(front, Some(Action::BeginCopy { .. })) && self.core_of(i).receiving().is_some()
-        {
-            self.cov.copies += 1;
+        if matches!(front, Some(Action::BeginCopy { .. })) {
+            if let Some(r) = self.core_of(i).receiving() {
+                self.cov.copies += 1;
+                let durable = self.nodes[i]
+                    .member
+                    .as_ref()
+                    .unwrap()
+                    .store
+                    .durable_entry()
+                    .0;
+                if durable >= r.at.index {
+                    self.cov.copies_over_own_log += 1;
+                }
+            }
         }
         if let Some(Action::Unpin(Some(to))) = &front {
             if self.core_of(i).behind().contains(to) {
@@ -1359,6 +1459,7 @@ impl World {
                         && carries
                         && serving
                         && self.back == Return::Idle
+                        && self.tail == Tail::Idle
                         && self.rng.one_in(8)
                     {
                         // The leader and this follower alone; the follower's
@@ -1401,7 +1502,12 @@ impl World {
                         self.cov.wants_held += 1;
                         self.cov.faults += 1;
                         self.flight.push((self.now + delay, self.seq, m));
-                    } else if success && self.churn && storm && self.rng.one_in(6) {
+                    } else if success
+                        && self.churn
+                        && storm
+                        && self.tail == Tail::Idle
+                        && self.rng.one_in(6)
+                    {
                         // An acknowledgement held back for several election
                         // timeouts, its leader cut off at once: the leader
                         // may be deposed, cut and elected again before it
@@ -1464,7 +1570,11 @@ impl World {
                 // whose copies count for nothing.
                 let leader = self.core_of(i).leader().map(|l| self.who(l));
                 if let (true, Some(l)) = (asked, leader) {
-                    if self.faults && self.back == Return::Idle && self.rng.one_in(8) {
+                    if self.faults
+                        && self.back == Return::Idle
+                        && self.tail == Tail::Idle
+                        && self.rng.one_in(8)
+                    {
                         let mut side = vec![false; self.nodes.len()];
                         side[i] = true;
                         side[l] = true;
@@ -1500,6 +1610,7 @@ impl World {
                     self.after_answer += 1;
                 } else if (storm || diverged && self.faults)
                     && self.back == Return::Idle
+                    && self.tail == Tail::Idle
                     && self.rng.one_in(isolate)
                 {
                     // The leader alone, right after it sent entries, in place
@@ -1546,7 +1657,7 @@ impl World {
     /// Member `l` alone, for long enough that the others may elect another
     /// leader, in place of any split before.
     fn cut_alone(&mut self, l: usize) {
-        if !self.faults || self.back != Return::Idle {
+        if !self.faults || self.back != Return::Idle || self.tail != Tail::Idle {
             return;
         }
         let mut side = vec![false; self.nodes.len()];
@@ -1822,6 +1933,92 @@ impl World {
                 }
             }
         }
+    }
+
+    /// Brings about a deposed leader's own tail ([`Tail`]) step by step.
+    fn steer_tail(&mut self) -> Outcome {
+        let election = self.timing.0;
+        match self.tail {
+            Tail::Idle => {
+                if self.tail_at.is_none_or(|at| self.step < at)
+                    || self.split.is_some()
+                    || self.back != Return::Idle
+                {
+                    return Ok(());
+                }
+                let Some(l) = self.leading() else {
+                    return Ok(());
+                };
+                let core = self.core_of(l);
+                if !core.serving() {
+                    return Ok(());
+                }
+                let from = core.last().index;
+                self.tail_at = None;
+                let own = 16 + self.draws.below(48);
+                let mut side = vec![false; self.nodes.len()];
+                side[l] = true;
+                self.split = Some((side, u64::MAX));
+                self.cov.splits += 1;
+                self.cov.faults += 1;
+                self.cov.tails += 1;
+                self.tail = Tail::Writing {
+                    l,
+                    from,
+                    own,
+                    since: self.now,
+                };
+            }
+            Tail::Writing {
+                l,
+                from,
+                own,
+                since,
+            } => {
+                // While it still leads, at every step the client writes to
+                // `l` when it is idle: a leader cut off steps down once an
+                // election timeout passes without a majority.
+                let writes = self.nodes[l].member.as_ref().is_some_and(|m| {
+                    m.core.serving() && m.idle() && m.core.last().index < from + own
+                });
+                if writes {
+                    self.tail_write = true;
+                    self.propose()?;
+                    self.tail_write = false;
+                }
+                // The rest's leader, of a later term than `l`'s: once its
+                // log begins past `from` the split heals, and `l` is
+                // behind. It checkpoints whenever it has published more,
+                // so that its log is retired past `from` soon.
+                let term = self.nodes[l].member.as_ref().map(|m| m.core.term());
+                let other = (0..self.nodes.len()).find(|j| {
+                    *j != l
+                        && self.nodes[*j].member.as_ref().is_some_and(|m| {
+                            m.core.serving() && term.is_none_or(|t| m.core.term() > t)
+                        })
+                });
+                if let Some(o) = other {
+                    let store = &self.nodes[o].member.as_ref().unwrap().store;
+                    let base = store.log_base().index;
+                    let published = store.published().index;
+                    let newest = store.checkpoints().iter().map(|c| c.entry.index).max();
+                    if base > from {
+                        self.split = None;
+                        self.tail = Tail::Idle;
+                        self.cov.tails_behind += 1;
+                        return Ok(());
+                    }
+                    if published > from && newest.is_none_or(|n| published > n) {
+                        self.checkpoint(o)?;
+                    }
+                }
+                if self.now > since + 40 * election {
+                    self.split = None;
+                    self.tail = Tail::Idle;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The held acknowledgements go into the network, due now, and the
@@ -3037,14 +3234,23 @@ impl World {
             Return::Apart { l, .. } | Return::Cut { l, .. } | Return::Elect { l, .. } => Some(l),
             Return::Idle => None,
         };
+        // A deposed leader's tail ([`Tail`]): the leader cut off takes the
+        // entries [`World::steer_tail`] writes to it, as far as `own` past
+        // where it was cut off, and no others.
+        let tail = match self.tail {
+            Tail::Writing { l, from, own, .. } => Some((l, from + own)),
+            Tail::Idle => None,
+        };
+        let to_tail = std::mem::take(&mut self.tail_write);
         let Some(i) = self.up().into_iter().find(|i| {
             // A client waits for its answers: at most four entries the
             // leader has not committed.
             let m = self.nodes[*i].member.as_ref().unwrap();
-            only.is_none_or(|o| o == *i)
-                && m.core.serving()
-                && m.idle()
-                && m.core.last().index < m.core.committed() + 4
+            let room = match tail {
+                Some((l, upto)) if l == *i => to_tail && m.core.last().index < upto,
+                _ => !to_tail && m.core.last().index < m.core.committed() + 4,
+            };
+            only.is_none_or(|o| o == *i) && m.core.serving() && m.idle() && room
         }) else {
             return Ok(());
         };
@@ -3354,7 +3560,9 @@ impl World {
                 self.cov.stops += 1;
                 self.cov.faults += 1;
             }
-            5..=7 if self.split.is_none() && self.back == Return::Idle => {
+            5..=7
+                if self.split.is_none() && self.back == Return::Idle && self.tail == Tail::Idle =>
+            {
                 let n = self.nodes.len();
                 let mut side = vec![false; n];
                 let leader = self.leading();
@@ -3375,7 +3583,7 @@ impl World {
                 self.cov.splits += 1;
                 self.cov.faults += 1;
             }
-            _ if self.back == Return::Idle => self.split = None,
+            _ if self.back == Return::Idle && self.tail == Tail::Idle => self.split = None,
             _ => {}
         }
         Ok(())
@@ -4128,6 +4336,7 @@ impl World {
     fn calm(&mut self) {
         self.faults = false;
         self.split = None;
+        self.tail = Tail::Idle;
         self.release();
         for (_, m) in std::mem::take(&mut self.held_answers) {
             self.seq += 1;
@@ -4645,9 +4854,15 @@ fn run_all(name: &str, seeds: Vec<u64>, steps: u64) {
     // With `OM_STORE_LIST`, a line for each seed whose run ends with a
     // member fenced.
     let list = std::env::var("OM_STORE_LIST").is_ok();
+    // The seeds that cut an install short, that began a copy over the
+    // member's own log, and that left a deposed leader behind with a tail.
+    let mut met = [0u64; 3];
     for seed in seeds {
         match run(seed, setup(seed, steps, None)) {
             Ok(cov) => {
+                met[0] += u64::from(cov.installs_cut_short > 0);
+                met[1] += u64::from(cov.copies_over_own_log > 0);
+                met[2] += u64::from(cov.tails_behind > 0);
                 if list && cov.fenced_at_end > 0 {
                     eprintln!(
                         "seed {seed}: repair faults {}, fenced at the end {}, steady phase \
@@ -4664,6 +4879,11 @@ fn run_all(name: &str, seeds: Vec<u64>, steps: u64) {
         }
     }
     report(name, &total, started.elapsed().as_secs_f64());
+    eprintln!(
+        "{name}: seeds with an install cut short {}, with a copy over the member's own log {}, \
+         with a deposed leader's tail left behind {}",
+        met[0], met[1], met[2]
+    );
     assert!(total.elections > 0 && total.committed > 0, "{total:?}");
     // Every steady phase ends with a verdict on every member, or the run
     // fails.
