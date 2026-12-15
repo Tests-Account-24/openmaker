@@ -7981,7 +7981,10 @@ fn a_field_cleared_during_a_pause_stays_cleared_after_cancel_and_save() {
             open_root_menu(&mut app, "Window");
             app.get_by_role_and_label(egui::accesskit::Role::Button, "W2")
                 .click();
-            app.run_steps(3);
+            // The Window command waits for the cleared field's OnObjectSave.
+            common::wait_until(&mut app, "W2 in front during the pause", |app| {
+                app.state().script_paused() && app.state().window_name() == "W2"
+            });
             assert_eq!(app.state_mut().window_titles()[0], "W2");
         }
         app.key_press(egui::Key::Escape);
