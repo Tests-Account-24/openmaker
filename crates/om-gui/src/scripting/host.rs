@@ -1447,7 +1447,13 @@ impl<'a> WorkerHost<'a> {
             }
             Act::Record(_) | Act::NewRecord | Act::Duplicate | Act::Commit(_) | Act::Print(_) => {
                 leaving_object(&mut stages, true);
-                if modified {
+                // Go to Record and Commit Records stage the edit without
+                // OnRecordCommit (13.10). A window's own record session
+                // commits separately from the transaction (8.5).
+                let stages_edit = matches!(act, Act::Record(_) | Act::Commit(_))
+                    && self.s.file.transaction.is_some()
+                    && !self.s.file.window.state.uncommitted.session;
+                if modified && !stages_edit {
                     stages.push((TriggerEvent::RecordCommit, None));
                 }
             }

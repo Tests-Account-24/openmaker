@@ -466,13 +466,21 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   kept a field active. The exact field and repetition are inferred.
   In a related portal the row number stays the same.
 
-  The transaction comparison showed three differences. OpenMaker kept
-  the field active on [Open Transaction](https://github.com/OpenMaker-Dev/openmaker/issues/1884),
-  where FileMaker Pro cleared it. In OpenMaker a refusing
+  Go to Record and Commit Records skip
   [OnRecordCommit](https://github.com/OpenMaker-Dev/openmaker/issues/1883)
-  blocked both moves with error 20. FileMaker Pro skipped the trigger.
-  Without the trigger both clients moved, but on returning to an edited
-  record [RecordOpenState](https://github.com/OpenMaker-Dev/openmaker/issues/1885)
+  when they stage changes in a script transaction. Field exit triggers
+  still run. Outside a transaction a refusing OnRecordCommit can block
+  the move with error 20. See the [local comparison](re/script-runtime.md#1310-transactions-u9-s05-s07).
+  OpenMaker still runs OnRecordCommit on a modified record when Go to
+  Portal Row changes records or a separate record session commits.
+  Those cases, field exit triggers, hosted files and mobile are inferred.
+  A [field reference](https://github.com/OpenMaker-Dev/openmaker/issues/1889)
+  can show the previous value between Commit Records and Commit Transaction.
+
+  Two differences remain in the portal trial. OpenMaker kept the field
+  active on [Open Transaction](https://github.com/OpenMaker-Dev/openmaker/issues/1884),
+  where FileMaker Pro cleared it. On returning to an edited record,
+  [RecordOpenState](https://github.com/OpenMaker-Dev/openmaker/issues/1885)
   gave 0 in OpenMaker and 2 in FileMaker Pro.
 
   OpenMaker checks the record at the requested position again after
