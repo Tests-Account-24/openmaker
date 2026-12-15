@@ -1720,6 +1720,27 @@ read target. Even on errors 5 and 102 the scratch file appeared in
 `Get ( OpenDataFileInfo )`. The script took the ID from that list and
 closed the file between trials.
 
+**Other result steps.** [O] In FileMaker Pro 26.1.1 on macOS, Insert
+File (131), Insert from URL (160, a local file URL) and Execute FileMaker
+Data API (203, a local read) gave the same results with Select. Each
+trial started with 11 and 22 in the first two repetitions of `$v` and
+`$i` set to 2. The script recorded the error and which values changed.
+Fixed 1 and 2 each changed only the requested repetition. With a zero
+in the spec, `$i` or 2.7 in calculation slot 10 changed only repetition
+2. A 2 in slot 10 won over a 1 in slot 32. Fixed 2 also won over a 1
+in slot 10. Each successful step returned 0.
+
+[O] With a zero in the spec, a missing calculation, one only at 32,
+an empty string or `1 / 0` at 10 gave 5. Zero and -1 at 10 gave 102.
+Neither repetition changed on error.
+
+[O] In two more runs, the URL or Data API request expression set
+`$i` to 1 with Let. Each step began with `$i` at 2. The target
+`$v[$i]` still changed only repetition 2. The script then read 1 for
+`$i`, even in the missing and slot-32-only trials that returned 5.
+[U] These readings do not establish whether Pro fetched the file
+or executed the request on error.
+
 ### 13.7 Steps on the server (U7; s04, s09)
 
 | Result | Steps |
@@ -3851,8 +3872,9 @@ returned the four. It ran in FileMaker Pro and by Perform Script on Server
   two inserts give 102. Hosted execution of these inserts and data file
   steps is unmeasured. For data file variables (13.6), other encodings,
   competing file and index errors and side effects in the index
-  expression are unmeasured. Other variable targets and the editor's
-  treatment of an old slot 32 calculation remain open.
+  expression are unmeasured. The order of result assignment and host
+  operations for steps 131, 160 and 203, other variable targets and the
+  editor's treatment of an old slot 32 calculation remain open.
 - U12. WebDirect and Data API runtimes were only scanned for their dispatch
   tables; their pause, error and abort overrides were not analyzed.
 - U13. Not reachable with the script oracle: fmsased's own step handlers

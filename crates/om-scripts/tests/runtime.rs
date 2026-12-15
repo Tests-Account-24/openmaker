@@ -765,6 +765,60 @@ fn insert_uses_the_variable_repetition_before_evaluating_the_value() {
 }
 
 #[test]
+fn a_host_result_uses_the_chosen_repetition_once_before_calling_the_host() {
+    let mut h = host();
+    h.other_results.insert(211, Value::number(88));
+    let mut result = ScriptStep::new(211);
+    result.set_variable_target(0, "$$v");
+    result.set_field_spec(0, Some(FieldSpec::variable(0)));
+    let mut old = result.clone();
+    old.set_calculation(32, Some(&calc(&h, "2")));
+    result.set_calculation(10, Some(&calc(&h, "Let ( $$i = $$i + 1 ; $$i )")));
+    // Pro evaluates the request even when the target index is missing.
+    let mut request = with_calc(&h, 203, r#"Let ( $$ran = 1 ; "{}" )"#);
+    request.set_variable_target(0, "$$v");
+    request.set_field_spec(0, Some(FieldSpec::variable(0)));
+    // The same slot also makes a calculated field target valid on a button.
+    let mut field = ScriptStep::new(211);
+    field.set_flag(flag::SELECT_ALL, true);
+    field.set_field_spec(0, set_age(&h, "0", 0).field_spec());
+    field.set_calculation(10, Some(&calc(&h, "Let ( $$n = $$n + 1 ; 2 )")));
+    let mut invalid = field.clone();
+    invalid.set_calculation(10, Some(&calc(&h, "4294967297")));
+    let steps = vec![
+        on(86, true),
+        set_var(&h, "$$v", "11"),
+        set_var(&h, "$$i", "1"),
+        result,
+        old,
+        set_var(&h, "$$error", "Get ( LastError )"),
+        request,
+        set_var(&h, "$$requestError", "Get ( LastError )"),
+        set_age(&h, "11", 1),
+        set_var(&h, "$$n", "0"),
+        field,
+        invalid,
+        set_var(&h, "$$fieldError", "Get ( LastError )"),
+    ];
+    h.add_script(0, script(1, "Result", steps));
+    let mut rt = Runtime::default();
+    run(&mut h, &mut rt, 1);
+    assert_eq!(g(&mut rt, "$$v"), "11");
+    assert_eq!(var_text(rt.globals(0), "$$v", 2).as_deref(), Some("88"));
+    assert_eq!(g(&mut rt, "$$i"), "2");
+    assert_eq!(g(&mut rt, "$$error"), "5");
+    assert_eq!(age_is(&h, 1), "11");
+    let second = h.calc.field_value(PEOPLE, 1, AGE, 2).unwrap();
+    let cx = om_calc::Ctx::new(h.locale(), h.today());
+    assert_eq!(second.to_text(&cx).as_str(), "88");
+    assert_eq!(g(&mut rt, "$$n"), "1");
+    assert_eq!(g(&mut rt, "$$fieldError"), "102");
+    assert_eq!(h.other_steps, [211, 211]);
+    assert_eq!(g(&mut rt, "$$ran"), "1");
+    assert_eq!(g(&mut rt, "$$requestError"), "5");
+}
+
+#[test]
 fn script_parameters_and_results_keep_their_type() {
     let mut h = host();
     h.add_script(

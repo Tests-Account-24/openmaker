@@ -318,7 +318,7 @@ step_id,step_name,order,parameter,xml_type,storage,values,default,evidence,notes
 160,Insert from URL,1,Verify SSL Certificates,Boolean,flag:0x10000000,,Off,xml+params,
 160,Insert from URL,2,Select entire contents,Boolean,flag:0x1000,,Off,xml+params,
 160,Insert from URL,3,With dialog,Boolean,flag:!0x80,,On,xml+params,On/Off; On = flag clear (kNoInteract is the stored bit)
-160,Insert from URL,4,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
+160,Insert from URL,4,Target,Target,reserved:field|slot:32:text|slot:10:calc,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); variable repetition in slot 10, [O] script-runtime.md 13.6"
 160,Insert from URL,5,URL,Calculation,slot:0:calc,,,xml+params,
 160,Insert from URL,6,cURL options,Calculation,slot:1:calc,,,xml+params,
 160,Insert from URL,7,Do not automatically encode URL,Boolean,flag:0x100,,Off,xml+params,"kOption = XML autoEncode inverted, 38/38 steps compared (script-steps.md 11.8)"
@@ -383,7 +383,7 @@ step_id,step_name,order,parameter,xml_type,storage,values,default,evidence,notes
 201,Configure NFC Reading,1,NFC options,NFCTagReader,reserved:script|value|slot:0:calc|slot:1:calc|slot:2:calc,,,xml+params,iOS only; Low
 202,Configure Machine Learning Model,1,Core ML model,ConfigureCoreML,value|slot:0:calc|slot:1:calc|key:20|key:82,,,xml+params,macOS/iOS only; Low
 203,Execute FileMaker Data API,1,Select entire contents,Boolean,flag:0x1000,,Off,xml+params,
-203,Execute FileMaker Data API,2,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
+203,Execute FileMaker Data API,2,Target,Target,reserved:field|slot:32:text|slot:10:calc,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); variable repetition in slot 10, [O] script-runtime.md 13.6"
 203,Execute FileMaker Data API,3,Request,Calculation,slot:0:calc,,,xml+params,
 205,Open Transaction,1,Commit index,Index,value,,,xml+params,mStepValue: index of the matching Commit Transaction (script-runtime.md 8.2)
 205,Open Transaction,2,Collapsed,Boolean,flag:0x2000000,,Off,xml+params,Script Workspace fold state of a block step (label 303)
@@ -407,7 +407,7 @@ step_id,step_name,order,parameter,xml_type,storage,values,default,evidence,notes
 211,Trigger Claris Connect Flow,1,Verify SSL Certificates,Boolean,flag:0x10000000,,Off,xml+params,
 211,Trigger Claris Connect Flow,2,Select entire contents,Boolean,flag:0x1000,,Off,xml+params,
 211,Trigger Claris Connect Flow,3,With dialog,Boolean,flag:!0x80,,On,xml+params,On/Off; On = flag clear (kNoInteract is the stored bit)
-211,Trigger Claris Connect Flow,4,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
+211,Trigger Claris Connect Flow,4,Target,Target,reserved:field|slot:32:text|slot:10:calc,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); variable repetition in slot 10, [I] by analogy with 160 (script-steps.md 11.8)"
 211,Trigger Claris Connect Flow,5,Flow,Calculation,slot:0:calc|slot:1:calc|slot:2:calc|slot:3:calc,,,xml+params,"URL 0, cURL/JSON data 1, JSON output 2, authentication 3"
 211,Trigger Claris Connect Flow,6,Text,Text,slot:0:text,,,xml+params,
 212,Configure AI Account,1,Verify SSL Certificates,Boolean,flag:0x10000000,,Off,xml+params+oracle,
