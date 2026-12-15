@@ -3061,10 +3061,13 @@ impl NativeProvider {
                 }
                 for (slot, key) in fallback_ui {
                     let (path, res) = iter2.next().expect("fallback UI catalog");
-                    layouts[slot] =
-                        Some(parse_node(path, res)?.ok_or_else(|| {
-                            DataError::new(format!("The server has no [{key}]."))
-                        })?);
+                    match parse_node(path, res)? {
+                        Some(node) => layouts[slot] = Some(node),
+                        None if browse => {
+                            return Err(DataError::new(format!("The server has no [{key}].")));
+                        }
+                        None => {}
+                    }
                 }
                 privileges
             };

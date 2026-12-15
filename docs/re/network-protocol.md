@@ -214,18 +214,21 @@ Observations (High):
   service context appears in captures. Unknown whether the server ever enables
   it. Low priority.
 
-- Request pipelining on one connection: omniORB's `oneCallPerConnection = 0`
-  and `maxServerThreadPerConnection = 10` above permit multiple GIOP requests
-  in flight on one connection, with replies matched by GIOP `request_id` in any
-  arrival order. OpenMaker Server accepts pipelined GIOP waves on a shared
-  connection and keeps at most 8 paged transfers (`MAX_TRANSFERS`) per
-  connection. FileMaker Server 26.0.3's behavior under pipelined `op78` Open,
-  `op80` Login, `op63` RequestNotification alongside `op92`/`op90` downloads,
-  concurrent >1 MiB paged transfers, and held replies on paused files is
-  unmeasured ([#1860](https://github.com/OpenMaker-Dev/openmaker/issues/1860));
-  `om-provider` therefore pipelines only on hosts that claim
-  OpenMaker's extension (`_is_a(IDL:OpenMaker/Authoring:1.0)`) and keeps every
-  other host (including FileMaker Server) on the serial request path.
+- Request pipelining on one connection (Inferred for FileMaker Server):
+  `oneCallPerConnection = 0` and `maxServerThreadPerConnection = 10` above are
+  FileMaker Pro's client ORB settings, and the second sizes the client's own
+  back-channel. That FileMaker Server's ORB also accepts several requests in
+  flight on one connection is inferred, not measured. OpenMaker Server accepts
+  pipelined GIOP waves on a shared connection and keeps at most 8 paged
+  transfers (`MAX_TRANSFERS`) per connection, matching replies by GIOP
+  `request_id` in any arrival order. FileMaker Server 26.0.3's behavior under
+  pipelined `op78` Open, `op80` Login, `op63` RequestNotification alongside
+  `op92`/`op90` downloads, concurrent >1 MiB paged transfers, and held replies
+  on paused files is unmeasured
+  ([#1860](https://github.com/OpenMaker-Dev/openmaker/issues/1860));
+  `om-provider` therefore pipelines only on hosts that claim OpenMaker's
+  extension (`_is_a(IDL:OpenMaker/Authoring:1.0)`) and keeps every other host
+  (including FileMaker Server) on the serial request path.
 
 ## 3. Connection handshake sequence
 
