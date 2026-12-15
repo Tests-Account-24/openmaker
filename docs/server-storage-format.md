@@ -252,9 +252,11 @@ these: every open against the copies each slot can hold, and every
 confirmed value against what the open returns.
 
 A cluster member that may have lost what it acknowledged (server-storage.md
-7.5) settles the mark by recording itself in repair with its required end
-not yet known (flag 2), in an update written to both slots before the one
-that clears the mark; a single server settles it by the store's record of
+7.5) settles the mark by recording itself in repair, in an update written
+to both slots before the one that clears the mark: with its required end
+not yet known (flag 2) when it was not in repair, while one already in
+repair keeps the record it has (flag 1 and its known end, or flag 2), as
+every open keeps it; a single server settles it by the store's record of
 the possible loss (section 7). The required end it then records, and the
 clearing of the record when it leaves repair, are updates written to both
 slots too (1.2; server-storage.md 7.1, "Repair, as built"), as is every
