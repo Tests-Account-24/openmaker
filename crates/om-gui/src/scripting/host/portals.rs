@@ -220,6 +220,21 @@ fn portal(object: &om_layout::LayoutObject) -> Option<Portal> {
 const ROW_GONE: &str = "The portal row whose button was clicked is no longer in the portal; \
                         the button did not run.";
 
+impl super::Held {
+    /// Only a return to the active row follows changes made by an exit
+    /// trigger. An explicit Go to Portal Row keeps its own destination.
+    fn returning_row(&mut self, window: u32, owner: Option<(u32, i64)>) -> Option<&mut PortalRow> {
+        match &mut self.act {
+            Act::Portal {
+                returning: Some(parent),
+                row: Some(row),
+                ..
+            } if self.window == window && Some(*parent) == owner => Some(row),
+            _ => None,
+        }
+    }
+}
+
 impl WorkerHost<'_> {
     /// The portals of the window's layout in stacking order, back-most
     /// first (the "first portal in the layout stacking order" Go to Portal
@@ -1002,6 +1017,7 @@ impl WorkerHost<'_> {
         };
         self.run_act(
             Act::Portal {
+                returning: None,
                 row: Some(PortalRow {
                     object: portal.object,
                     occurrence: portal.occurrence,
@@ -1092,17 +1108,19 @@ impl WorkerHost<'_> {
                 .portal_by_id(id)
                 .ok_or(HostError::Error(OBJECT_MISSING))?;
             let active = self.s.file.window.state.portal.filter(|r| r.object == id);
-            let identity = match self.active_related_row(&portal) {
-                Some(row) => Some(row.identity.ok_or(ErrorCode::RECORD_MISSING)?),
-                None => None,
-            };
+            if let Some(mut row) = self.active_related_row(&portal) {
+                row.field = None;
+                row.repetition = 1;
+                return self.return_to_row(row, false);
+            }
             return self.run_act(
                 Act::Portal {
+                    returning: None,
                     row: Some(PortalRow {
                         object: portal.object,
                         occurrence: portal.occurrence,
                         row: active.map_or(0, |r| r.row),
-                        identity,
+                        identity: None,
                         binding: crate::scripting::PortalBinding::Position,
                         field: None,
                         repetition: 1,
@@ -1174,6 +1192,7 @@ impl WorkerHost<'_> {
     pub(super) fn leave_objects(&mut self) -> HostResult {
         self.run_act(
             Act::Portal {
+                returning: None,
                 row: None,
                 select: false,
             },
@@ -1192,6 +1211,26 @@ impl WorkerHost<'_> {
         })
     }
 
+    fn return_to_row(&mut self, row: PortalRow, select: bool) -> HostResult {
+        // Refresh Portal may already have lost the record.
+        if row.identity.is_none() {
+            return Err(ErrorCode::RECORD_MISSING.into());
+        }
+        let state = &self.s.file.window.state;
+        let owner = state
+            .layout
+            .zip(state.record)
+            .ok_or(ErrorCode::RECORD_MISSING)?;
+        self.run_act(
+            Act::Portal {
+                returning: Some(owner),
+                row: Some(row),
+                select,
+            },
+            0,
+        )
+    }
+
     /// Enter repetition `repetition` of field object `object` of `portal`
     /// in its active row, else its first row; a portal without rows becomes
     /// the active object and the step is 101.
@@ -1202,20 +1241,9 @@ impl WorkerHost<'_> {
         (repetition, select): (u32, bool),
     ) -> HostResult {
         if let Some(mut row) = self.active_related_row(&portal) {
-            // Refresh Portal may already have lost this record. Otherwise
-            // Act::Portal resolves its identity after the exit triggers.
-            if row.identity.is_none() {
-                return Err(ErrorCode::RECORD_MISSING.into());
-            }
             row.field = Some(object);
             row.repetition = repetition;
-            return self.run_act(
-                Act::Portal {
-                    row: Some(row),
-                    select,
-                },
-                0,
-            );
+            return self.return_to_row(row, select);
         }
         // Its first drawn row: the initial row.
         let (offset, rows) = self.numbered_rows(&portal)?;
@@ -1234,6 +1262,7 @@ impl WorkerHost<'_> {
         let some = rows >= first;
         self.run_act(
             Act::Portal {
+                returning: None,
                 row: Some(PortalRow {
                     object: portal.object,
                     occurrence: portal.occurrence,
@@ -1777,11 +1806,9 @@ impl WorkerHost<'_> {
     /// for a numbered row, so later steps can distinguish two drafts.
     fn bind_created_row(&mut self, occurrence: u64, key: crate::scripting::DraftKey) {
         let window = self.s.file.window.id();
-        let Some(active) = self
-            .s
-            .file
-            .window
-            .state
+        let state = &mut self.s.file.window.state;
+        let owner = state.layout.zip(state.record);
+        let Some(active) = state
             .portal
             .as_mut()
             .filter(|row| row.occurrence == occurrence && row.identity == Some(Row::Creation))
@@ -1792,22 +1819,38 @@ impl WorkerHost<'_> {
 
         // A move back to this portal or into another column can be
         // waiting for the exit trigger that started this draft.
-        for held in self.s.held.values_mut().filter(|h| h.window == window) {
-            let Act::Portal {
-                row: Some(to),
-                select,
-            } = &mut held.act
-            else {
-                continue;
-            };
-            // Go to Portal Row with Select explicitly chooses a whole row.
-            if (to.field.is_some() || !*select)
-                && to.object == active.object
+        for to in self
+            .s
+            .held
+            .values_mut()
+            .filter_map(|h| h.returning_row(window, owner))
+        {
+            if to.object == active.object
                 && to.occurrence == occurrence
                 && to.row == active.row
                 && to.identity == Some(Row::Creation)
             {
                 to.identity = active.identity;
+            }
+        }
+    }
+
+    /// Commit Records in an exit trigger replaces a draft with a saved
+    /// record. A held return must follow its assigned id, never its position.
+    pub(super) fn bind_committed_rows(&mut self, pending: &super::super::window::Pending) {
+        let window = &self.s.file.window;
+        let owner = window.state.layout.zip(window.state.record);
+        for to in self
+            .s
+            .held
+            .values_mut()
+            .filter_map(|h| h.returning_row(window.id(), owner))
+        {
+            let Some(Row::New(key)) = to.identity else {
+                continue;
+            };
+            if let Some(id) = window.committed_related_id(pending, key) {
+                to.identity = Some(Row::Record(id));
             }
         }
     }

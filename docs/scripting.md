@@ -313,11 +313,16 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   Go to Object on the [same portal](https://github.com/OpenMaker-Dev/openmaker/issues/1777)
   and [Go to Field or Go to Object on one of its fields](https://github.com/OpenMaker-Dev/openmaker/issues/1771)
   find the saved record, draft or blank row at its new position.
-  If the row disappeared, the step returns 101 and keeps the old
-  target so a following Set Field also fails. If the field's exit
-  trigger starts a draft on that blank row, the move keeps the draft.
-  Go to Portal Row can explicitly select a replacement. These are
-  OpenMaker safety choices, unmeasured in FileMaker Pro.
+  If the field's exit trigger starts a draft on the blank row, the
+  move follows that draft. If the trigger also
+  [commits it](https://github.com/OpenMaker-Dev/openmaker/issues/1785),
+  the move finds the saved record by its assigned ID. If the row
+  disappears or the trigger reverts the draft without moving the focus
+  elsewhere, the move and a following Set Field both return 101.
+  Go to Portal Row can explicitly select a replacement. If it chooses
+  the blank row and the exit trigger starts a draft there, it follows
+  the new blank row with or without Select. These are OpenMaker safety
+  choices, unmeasured in FileMaker Pro.
   [Reads and Go to Related Record](https://github.com/OpenMaker-Dev/openmaker/issues/1782)
   can still use a different record at the old position.
 - If OnObjectExit [refuses a move into a portal](https://github.com/OpenMaker-Dev/openmaker/issues/1710),

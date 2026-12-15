@@ -2197,9 +2197,12 @@ creating Attachments; its option word is 257.
   the original row, and whether Go to Object on the portal follows it.
   The same questions apply when a deletion moves a draft up a row.
   Reads and Go to Related Record after a concurrent insert are also
-  unmeasured. With a single client, it is unknown whether Go to Field
-  or Go to Object keeps a draft that its exit trigger started on the
-  selected blank row.
+  unmeasured.
+- [U] With a single client, which row Go to Field or Go to Object
+  enters if the field's exit trigger starts a draft on the blank row,
+  [commits that draft](https://github.com/OpenMaker-Dev/openmaker/issues/1785)
+  or reverts it. Whether Go to Portal Row with or without Select follows
+  the draft or the new blank row is also unmeasured.
 - [O] In [four local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1731)
   in Browse in FileMaker Pro 26.1.1 on macOS, a click on a View Only
   field made one of two saved rows active. A script read the active row

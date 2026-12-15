@@ -2320,58 +2320,85 @@ fn delete_portal_row_deletes_the_active_rows_record() {
     assert_eq!(ids, [1, 3]);
 }
 
-/// Go to Object leaves the note editor. If that exit starts a draft,
-/// returning to the portal should keep that draft active.
+/// Returning to this row follows the draft an exit trigger starts, even
+/// through Commit Records. Revert must not redirect a write to note one.
 #[test]
-fn naming_a_portal_keeps_the_draft_started_by_its_exit_trigger() {
-    let hosted = host_with("exit-starts-draft", |root| {
-        add_object_exit_trigger(root, PORTAL_BODY, 92);
-        add_script(
-            root,
-            &hidden(fixture::script(
-                92,
-                "Begin note",
-                vec![
-                    set_field(NOTES_OCCURRENCE, BODY, 0, r#""from exit""#),
-                    fixture::exit_with("1"),
-                ],
-            )),
-        );
-        add_script(
-            root,
-            &fixture::script(
-                91,
-                "Return to notes",
-                vec![
-                    fixture::on(86, true),
-                    go_to_object(r#""Notes portal""#),
-                    go_to_portal_row_number("3"),
-                    go_to_object(r#""Notes portal""#),
-                    note(
-                        "$row",
-                        r#"Get ( ActivePortalRowNumber ) & "/" & Notes::Body"#,
-                    ),
-                    set_field(NOTES_OCCURRENCE, BODY, 0, r#""updated""#),
-                    without_dialog(75),
-                    show(r#""kept " & $row & "/" & Get ( LastError )"#),
-                ],
-            ),
-        );
-    });
-    let mut app = open(&hosted);
-    expect(&mut app, "Show portals", "on Portals");
-    let mut before = stored(&hosted, NOTES, &[(BODY, 1)]);
-    expect(&mut app, "Return to notes", "kept 3/from exit/0");
-    before.push((4, vec!["updated".into()]));
-    assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), before);
+fn a_return_follows_the_draft_started_by_its_exit_trigger() {
+    for (tag, enter, settle, reverted) in [
+        (
+            "exit-starts-draft",
+            go_to_object(r#""Notes portal""#),
+            None,
+            false,
+        ),
+        (
+            "exit-saves-draft",
+            go_to_field(NOTES_OCCURRENCE, extra_raw()),
+            Some(without_dialog(75)),
+            false,
+        ),
+        (
+            "exit-reverts-draft",
+            go_to_object(r#""Note extra""#),
+            Some(without_dialog(51)),
+            true,
+        ),
+    ] {
+        let hosted = host_with(tag, |root| {
+            add_object_exit_trigger(root, PORTAL_BODY, 92);
+            let mut exit = vec![set_field(NOTES_OCCURRENCE, BODY, 0, r#""from exit""#)];
+            exit.extend(settle);
+            exit.push(fixture::exit_with("1"));
+            add_script(root, &hidden(fixture::script(92, "Begin note", exit)));
+            add_script(
+                root,
+                &fixture::script(
+                    91,
+                    "Return to notes",
+                    vec![
+                        fixture::on(86, true),
+                        go_to_object(r#""Notes portal""#),
+                        go_to_portal_row_number("3"),
+                        enter,
+                        note(
+                            "$row",
+                            r#"Get ( LastError ) & "/" & Get ( ActivePortalRowNumber ) & "/" & Notes::Body"#,
+                        ),
+                        set_field(NOTES_OCCURRENCE, BODY, 0, r#""updated""#),
+                        note("$write", "Get ( LastError )"),
+                        without_dialog(75),
+                        show(r#""kept " & $row & "/" & $write & "/" & Get ( LastError )"#),
+                    ],
+                ),
+            );
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        let mut before = stored(&hosted, NOTES, &[(BODY, 1)]);
+        if reverted {
+            expect(&mut app, "Return to notes", "kept 101/3//101/0");
+        } else {
+            expect(&mut app, "Return to notes", "kept 0/3/from exit/0/0");
+            before.push((4, vec!["updated".into()]));
+        }
+        assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), before);
+    }
 }
 
 /// A peer fills the position of a blank row or a draft. A direct
-/// assignment must not edit the peer's note. Naming the portal again
+/// assignment must not edit the peer's note. Naming the portal or a field
 /// should find the original row before the script deletes it.
 #[test]
 fn a_portal_keeps_its_unsaved_target_after_a_peer_insert() {
-    for (tag, draft) in [("blank-shifts", false), ("draft-shifts", true)] {
+    for (tag, draft, enter) in [
+        ("blank-shifts", false, go_to_object(r#""Notes portal""#)),
+        ("draft-shifts", true, go_to_object(r#""Notes portal""#)),
+        (
+            "draft-field-shifts",
+            true,
+            go_to_field(NOTES_OCCURRENCE, extra_raw()),
+        ),
+    ] {
         let hosted = host_with(tag, |root| {
             let mut select = go_to_portal_row_number("3");
             select.set_flag(flag::SELECT_ALL, true);
@@ -2390,7 +2417,7 @@ fn a_portal_keeps_its_unsaved_target_after_a_peer_insert() {
                 refresh,
                 set_field(NOTES_OCCURRENCE, BODY, 0, r#""wrong""#),
                 note("$write", "Get ( LastError )"),
-                go_to_object(r#""Notes portal""#),
+                enter,
                 note("$row", "Get ( ActivePortalRowNumber ) & Notes::Body"),
                 without_dialog(104),
                 note("$delete", "Get ( LastError )"),
