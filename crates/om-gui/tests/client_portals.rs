@@ -2426,6 +2426,55 @@ fn a_portal_keeps_its_unsaved_target_after_a_peer_insert() {
     }
 }
 
+/// The first pause lets the editor take the keyboard before the script
+/// selects a whole row. Continue must not send Delete back to that editor.
+#[test]
+fn a_pause_keeps_the_selected_row_after_leaving_a_portal_field() {
+    let hosted = host_with("pause-after-field", |root| {
+        let mut timed = ScriptStep::new(62);
+        timed.set_calculation(0, Some(&calc("1")));
+        let mut blank = go_to_portal_row_number("3");
+        blank.set_flag(flag::SELECT_ALL, true);
+        add_script(
+            root,
+            &fixture::script(
+                90,
+                "Select blank row",
+                vec![
+                    fixture::on(86, true),
+                    go_to_field(NOTES_OCCURRENCE, BODY),
+                    timed,
+                    blank,
+                    ScriptStep::new(62),
+                    note("$row", "Get ( ActivePortalRowNumber )"),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#""temporary""#),
+                    without_dialog(104),
+                    note("$deleted", "Get ( LastError )"),
+                    without_dialog(75),
+                    show(r#""selected " & $row & "/" & $deleted & "/" & Get ( LastError )"#),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    let before = stored(&hosted, NOTES, &[(BODY, 1)]);
+    run_to_pause(&mut app, "Select blank row");
+    common::wait_until(&mut app, "the first note to take focus", |app| {
+        app.query_all(
+            By::new()
+                .role(egui::accesskit::Role::TextInput)
+                .label("Notes::Body"),
+        )
+        .next()
+        .is_some_and(|n| n.is_focused())
+    });
+    common::wait_for_label(&mut app, "Script paused");
+    common::click(&mut app, "Continue");
+    expect_shown(&mut app, "selected 3/0/0");
+    assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), before);
+}
+
 /// A different note, the creation row or nothing can take the place
 /// of the saved note the script selected before it paused.
 #[test]

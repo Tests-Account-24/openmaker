@@ -265,6 +265,8 @@ pub(crate) struct DocumentState {
     /// When `active` is a related field object's: which, and its row.
     pub active_related: Option<RelatedFocus>,
     seen_related: Option<RelatedFocus>,
+    /// The editor that had the keyboard when this window last painted.
+    related_editor: Option<egui::Id>,
     /// The portal editor last drawn with focus and its two cursor positions.
     portal_selection: Option<(RelatedFocus, (usize, usize))>,
     /// The related field object the focus last left (`end_frame`).
@@ -1951,9 +1953,25 @@ impl DocumentState {
         self.seen_active = None;
         self.seen_object = None;
         self.seen_related = None;
+        self.related_editor = None;
         self.waiting_portal_set = false;
         if let Some(editor) = &mut self.editor_selection {
             editor.focused = false;
+        }
+    }
+
+    /// The worker already ran the field's exit triggers and selected a
+    /// whole row. Release the old editor in its own viewport before it
+    /// can take the row back, without firing that exit a second time.
+    pub(crate) fn leave_portal_editor(&mut self, ctx: &egui::Context) {
+        if self.portal_field_exit_pending {
+            if let Some(id) = self.related_editor.take() {
+                ctx.memory_mut(|memory| memory.surrender_focus(id));
+            }
+            self.active = None;
+            self.active_related = None;
+            self.painted_object = None;
+            self.portal_selection = None;
         }
     }
 
@@ -7323,6 +7341,7 @@ fn related_field(
             }
             state.seen_active = Some(target.name.clone());
             state.seen_object = Some(object.id);
+            state.related_editor = Some(id);
             state.seen_related = Some(RelatedFocus {
                 object: object.id,
                 field,
