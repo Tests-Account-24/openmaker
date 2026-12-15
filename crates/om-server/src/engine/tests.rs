@@ -5981,6 +5981,33 @@ struct Unread {
 /// for the next load).
 /// `None` when the tree is not hosted.
 #[cfg(debug_assertions)]
+/// Whether a failed read makes `operation` not stored with the rule's 800
+/// (docs/server-storage.md 5, "A read that fails"): every kind that saves,
+/// also where its request only reads (op72 with flags 0, op87 with a delta
+/// of 0, op240's Save), but a record commit and field work, which keep
+/// their own rules. Listed here apart from `file::unread_rule`, which the
+/// sweep checks against it.
+fn under_the_rule(operation: &Operation) -> bool {
+    match operation {
+        Operation::ReserveRecordIds(op) => op.durable,
+        Operation::EditDesign(_)
+        | Operation::SetNextSerial(_)
+        | Operation::ChangePassword(_)
+        | Operation::ResetPassword(_)
+        | Operation::EnableAccount(_)
+        | Operation::DeleteAccount(_)
+        | Operation::SaveFoundSet(_)
+        | Operation::AdvanceSerial(_)
+        | Operation::UploadToCatalog(_)
+        | Operation::ChangeSchema(_)
+        | Operation::StoreIndexes(_)
+        | Operation::StoreContainerData(_)
+        | Operation::AdjustContainerCount(_)
+        | Operation::SaveFile => true,
+        _ => false,
+    }
+}
+
 fn each_failed_read_is_not_stored(tag: &str, tree: &OwnedNode) -> Option<Unread> {
     use crate::engine::transaction::READ_FAULT;
     let host = |tag: &str| -> Option<(fixture::TempFile, Arc<Hosted>)> {
@@ -6016,7 +6043,11 @@ fn each_failed_read_is_not_stored(tag: &str, tree: &OwnedNode) -> Option<Unread>
             Step::Draft(draft) => engine.submit_draft(file, draft.clone()),
         };
         let rule = match &step {
-            Step::Operation(operation) => file::unread_rule(operation),
+            Step::Operation(operation) => {
+                let rule = under_the_rule(operation);
+                assert_eq!(file::unread_rule(operation), rule, "{what}");
+                rule
+            }
             Step::Draft(_) => true,
         };
         let deferred = matches!(step, Step::Operation(Operation::FinishDeferredWork));
@@ -6053,6 +6084,14 @@ fn each_failed_read_is_not_stored(tag: &str, tree: &OwnedNode) -> Option<Unread>
             assert!(
                 outcome.notices.changes.is_empty(),
                 "{what}: read {n} failing: notices"
+            );
+            // The rule's reply says that a read of the file failed and no
+            // more: not the read's own error, whose text names what it read.
+            let said = format!("{:?}", outcome.reply);
+            assert!(
+                !rule || !said.contains("a test fails this read"),
+                "{what}: read {n} failing: the reply carries the read's error: {}",
+                reply_kind(&outcome.reply)
             );
             if rule && is_storage_error(&outcome.reply) {
                 unread.answered += 1;

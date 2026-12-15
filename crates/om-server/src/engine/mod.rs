@@ -963,6 +963,41 @@ impl Outcome {
         }
     }
 
+    /// [`Self::not_stored`] for an operation whose transaction met a read
+    /// of the file that failed ([`StorageError::unread`]): its reply says
+    /// that and no more, whatever its run answered. An account edit answers
+    /// that it was not written, as what it read of the accounts may be what
+    /// the failed read left out (it reads some of them through `.ok()`); an
+    /// authoring edit answers the storage error and that nothing was
+    /// changed, where its run may have answered the read's own error, whose
+    /// text names what it read
+    /// ([#1864](https://github.com/OpenMaker-Dev/openmaker/issues/1864));
+    /// every other operation the rule
+    /// covers answers as a save that failed: op71 and op72 with status 800
+    /// and no id or value (op72 also when it only reads, flags 0, as it
+    /// would otherwise answer from what the failed read left), op13 and
+    /// op86's schema instructions with the storage error, a find's indexes
+    /// not stored, op88 with status 800, op87 with its failure count (also
+    /// when it only reads, a delta of 0), op240's Save as failed, a server
+    /// script's Set Next Serial Value with 800, a found set as not kept.
+    pub(crate) fn unread(self, error: &StorageError) -> Outcome {
+        let reply = match self.reply {
+            Reply::ChangePassword(_) => Reply::ChangePassword(Ok(())),
+            Reply::ResetPassword(_) => Reply::ResetPassword(Ok(())),
+            Reply::EnableAccount(_) => Reply::EnableAccount(Ok(false)),
+            Reply::DeleteAccount(_) => Reply::DeleteAccount(Ok(())),
+            Reply::EditDesign(Edited { reply, not_stored }) => Reply::EditDesign(Edited {
+                reply,
+                not_stored: Some(not_stored.unwrap_or_else(|| NotStored {
+                    not_done: "not done".into(),
+                    kept: "nothing was changed".into(),
+                })),
+            }),
+            other => other,
+        };
+        Outcome { reply, ..self }.not_stored(error)
+    }
+
     /// The outcome when what the operation did could not be stored, or may
     /// not have been (`error.unknown`): the storage error in place of its
     /// reply, and no notices (docs/server-storage.md 5, where the table of
@@ -979,22 +1014,6 @@ impl Outcome {
     /// save's FileMaker error, the commit's message saying the file could
     /// not be saved; an account edit as unwritten with the save's message,
     /// or as of an unknown outcome; a found set as not kept.
-    /// [`Self::not_stored`] for an operation whose transaction met a read
-    /// of the file that failed ([`StorageError::unread`]): an account edit
-    /// answers that it was not written whatever its run answered, as what it
-    /// read of the accounts may be what the failed read left out (it reads
-    /// some of them through `.ok()`).
-    pub(crate) fn unread(self, error: &StorageError) -> Outcome {
-        let reply = match self.reply {
-            Reply::ChangePassword(_) => Reply::ChangePassword(Ok(())),
-            Reply::ResetPassword(_) => Reply::ResetPassword(Ok(())),
-            Reply::EnableAccount(_) => Reply::EnableAccount(Ok(false)),
-            Reply::DeleteAccount(_) => Reply::DeleteAccount(Ok(())),
-            other => other,
-        };
-        Outcome { reply, ..self }.not_stored(error)
-    }
-
     fn not_stored(self, error: &StorageError) -> Outcome {
         let unwritten = || format!("the file could not be saved: {error}");
         let account_error = || {

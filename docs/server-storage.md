@@ -2912,8 +2912,22 @@ first, each with the test view's runs of its tests:
    [#1833](https://github.com/OpenMaker-Dev/openmaker/issues/1833)), and
    those the store engine's backing makes for itself. Everything the
    operation changed is taken back, and its reply is its storage error
-   800, "a read of the file failed" (`Outcome::unread`); an account edit
-   answers that it was not written whatever its run answered. Some of
+   800, "a read of the file failed", and no more (`Outcome::unread`),
+   whatever its run answered: an account edit answers that it was not
+   written; an authoring edit (op240) answers 800, "The file could not be
+   saved (a read of the file failed)", and what the file keeps (nothing
+   changed), where its run may have answered the read's own error, whose
+   text names what it read
+   ([#1864](https://github.com/OpenMaker-Dev/openmaker/issues/1864));
+   the others as a save that failed (op71 and op72 with status 800 and no
+   id or value, op13 and op86's schema instructions with the storage
+   error, a find's indexes not stored, op88 with status 800, op87 with its
+   failure count, op240's Save as failed, a found set as not kept). The
+   rule goes by the operation's kind, so it also answers a request that
+   only reads: op72 with flags 0, op87 with a delta of 0 and op240's Save
+   answer 800 on a failed read, where op72 answered from what the failed
+   read left (status 0 and a value) before the rule. OpenMaker's choice:
+   FileMaker's answer to a failed read is unmeasured. Some of
    these operations read through `.ok()`, which turns a failed read into
    something else: op86's member-key counter
    (`schema::write_member_keys`), which would put a counter lower than the
