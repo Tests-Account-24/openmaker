@@ -4469,7 +4469,8 @@ answer; it asks again with the next append it takes otherwise, at the
 later of its required end and its log's base. The entry can be beyond
 comparing three ways: its own checkpoint retired it since it asked (an
 idle leader, which sends no entry, would otherwise leave a member that
-holds its whole log in repair for good: the second review's schedule);
+holds its whole log in repair for good: `answer_past_own_checkpoint`,
+section 12);
 it lies past the member's durable log; or the member holds another term
 there. In each the next request names a place the member holds or the
 leader's entries reach it, and none loops: a request goes out at most once
@@ -4548,7 +4549,8 @@ leader of its current term by the hash chain (`chain`). A log that ends
 at a place it could not read takes none until its leader's check reaches
 its last readable entry and the cut that gives the place up is made: a
 member that left before would be elected with a log whose first entry of
-its own, its `empty`, the log refuses (the second review's schedule). What
+its own, its `empty`, the log refuses (`unreadable_end_left_behind`,
+section 12). What
 it compared is kept across that cut, which is queued ahead of whatever
 follows it, so the cut and its flush finish the repair without another
 answer. The evidence of the hash chain: it appended, from that leader in that
@@ -6120,8 +6122,8 @@ three members, M started again with a place after entry 1 it cannot read
 asks, its leader's answer is held, M starts again, hears that leader and
 asks again, and the held answer then arrives; it must change nothing, and
 planted the end check sees M take it. A sixth, a member that leaves while its log still
-ends at a place it could not read, has a schedule of its own (the second
-review's, `unreadable_end_left_behind`): three members, entry 1 committed
+ends at a place it could not read, has a schedule of its own (the
+schedule of a review by reading, `unreadable_end_left_behind`): three members, entry 1 committed
 everywhere, M started again with a place right after it that cannot be
 read; A's heartbeat gets M to ask, and A's answer gives the end 1 and the
 entry 1, which M compares equal before any cut. Either A's next
