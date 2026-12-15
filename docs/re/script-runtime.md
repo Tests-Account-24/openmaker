@@ -802,7 +802,7 @@ repetition calculation slot 2 (empty means 1), the value calculation slot 1.
 - steps that insert into a variable without replacing (Insert Text etc. with
   a variable target) append text to an existing value unless that value
   has data type 6 (inf: container), which is replaced (replace=false path)
-  (obs; which steps use it is for `script-steps.md`).
+  (obs, including Insert Text and Insert Calculated Result in 13.6).
 
 Calculation errors in the value are not reported by Set Variable as a step
 error (the evaluation error is dropped) (obs; the value becomes whatever the
@@ -1674,6 +1674,72 @@ End Loop; nested loops behave independently.
   repetition 1.7 is repetition 1 (truncated).
 - Set Variable with the names `$`, `$$` or `$1x` fails with 5 (logged); the
   name `$a b` is accepted.
+
+**Insert steps with a variable target.** [O] In constructed local scripts
+on FileMaker Pro 26.1.1 for macOS, Insert Current Date, Insert Current
+Time, Insert Current User Name, Insert Text and Insert Calculated Result
+(13, 14, 60, 61, 77) took a positive repetition from the variable spec.
+With repetition 0 they read calculation slot 10. Starting with `$v` = 11,
+`$v[2]` = 22 and `$i` = 2, with Select on, `$i` at 10 changed only the
+second value. This held with 2 at 10 and 1 at 32 as well. No calculation,
+or `$i` at 32 alone, gave error 5 and left both values intact. The name
+was always text at 32.
+
+[O] For steps 61 and 77, inserting 8 without Select with `$i` or 2.7 at
+10 left 11 and 228. With a fixed repetition of 2, a calculation of 1
+at 10 had no effect. With spec repetition 0, a calculation only at 2,
+an empty string at 10 or `1 / 0` at 10 gave error 5. Zero, -1 and the
+text "word" gave 102. Neither error changed the values.
+With Select, step 77 wrote to repetitions
+32767, 32768, 65537 and 10²⁰ separately. A repetition expression that
+set `$i` to 1 and returned 2 wrote the value expression `$i` as 1 at
+repetition 2. When the value expression then set `$i` to 2, the target
+`$v[$i]` still wrote to repetition 1.
+
+**Data file steps with a variable.** [O] Local scripts in FileMaker Pro
+26.1.1 on macOS used a 12-byte file containing six pairs of 8s. Each
+trial started with `$v` = 11, `$v[2]` = 22 and `$i` = 2. Get File Exists,
+Get File Size, Get Data File Position and Read from Data File (188, 189,
+194, 193) replaced repetition 2 with the result when the spec held 2
+or when it held 0 with `$i` or 2.7 in calculation slot 10. A calculation
+of 1 in slot 32 beside a 2 in slot 10 did not change that choice.
+With spec repetition 0, a missing calculation, one only at 32, an empty
+string or `1 / 0` at 10 gave error 5. Zero and -1 at 10 gave 102.
+In all these error cases both variable values stayed intact.
+
+[O] A two-byte UTF-8 read advanced the position by two even when the
+variable target gave 5 or 102. Write to Data File (192) took its source
+from the same repetition as the read target, but zero and -1 gave 3.
+On errors 3 and 5 it left the bytes and position unchanged. Seeking to
+offsets 0, 2, 4, 6, 8 and 10 and writing from repetitions 1, 2, missing
+calculation, slot 32 only, `$i` at 10 and 2 at 10 with 1 at 32 left
+`112288882222`.
+
+[O] Open Data File (191) assigned its file ID by the same rule as the
+read target. Even on errors 5 and 102 the scratch file appeared in
+`Get ( OpenDataFileInfo )`. The script took the ID from that list and
+closed the file between trials.
+
+**Other result steps.** [O] In FileMaker Pro 26.1.1 on macOS, Insert
+File (131), Insert from URL (160, a local file URL) and Execute FileMaker
+Data API (203, a local read) gave the same results with Select. Each
+trial started with 11 and 22 in the first two repetitions of `$v` and
+`$i` set to 2. The script recorded the error and which values changed.
+Fixed 1 and 2 each changed only the requested repetition. With a zero
+in the spec, `$i` or 2.7 in calculation slot 10 changed only repetition
+2. A 2 in slot 10 won over a 1 in slot 32. Fixed 2 also won over a 1
+in slot 10. Each successful step returned 0.
+
+[O] With a zero in the spec, a missing calculation, one only at 32,
+an empty string or `1 / 0` at 10 gave 5. Zero and -1 at 10 gave 102.
+Neither repetition changed on error.
+
+[O] In two more runs, the URL or Data API request expression set
+`$i` to 1 with Let. Each step began with `$i` at 2. The target
+`$v[$i]` still changed only repetition 2. The script then read 1 for
+`$i`, even in the missing and slot-32-only trials that returned 5.
+[U] These readings do not establish whether Pro fetched the file
+or executed the request on error.
 
 ### 13.7 Steps on the server (U7; s04, s09)
 
@@ -3801,9 +3867,14 @@ returned the four. It ran in FileMaker Pro and by Perform Script on Server
   The calc-side code path was not traced.
 - U10. Settled (run, 13.26): the JSON (formatted, tables in key order)
   and the moment: queued below the running script, run when it ends.
-- U11. Which steps use the append-to-variable path (5.3) is open.
-  Repetition handling observed (run, 13.6): 0 and -1 valid, fractions
-  truncated, `$v` = `$v[1]`; invalid names `$`, `$$`, `$1x` give 5.
+- U11. Steps 61 and 77 append without Select (13.6). Other steps'
+  append behavior remains open. Set Variable accepts 0 and -1 where the
+  two inserts give 102. Hosted execution of these inserts and data file
+  steps is unmeasured. For data file variables (13.6), other encodings,
+  competing file and index errors and side effects in the index
+  expression are unmeasured. The order of result assignment and host
+  operations for steps 131, 160 and 203, other variable targets and the
+  editor's treatment of an old slot 32 calculation remain open.
 - U12. WebDirect and Data API runtimes were only scanned for their dispatch
   tables; their pause, error and abort overrides were not analyzed.
 - U13. Not reachable with the script oracle: fmsased's own step handlers
