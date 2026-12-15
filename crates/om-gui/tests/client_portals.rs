@@ -3783,8 +3783,26 @@ fn a_portal_tab_runs_only_the_triggers_for_the_move() {
             |name: &'static str| By::new().role(egui::accesskit::Role::TextInput).label(name);
         let body = "Notes::Body";
         let extra = "Notes::Extra";
+        // Before the related records arrive, the empty editor can take
+        // focus and then lose it when the saved row replaces it.
+        common::wait_until(&mut app, "the first saved portal row", |app| {
+            app.state().is_settled()
+                && app
+                    .query_all(column(body))
+                    .next()
+                    .and_then(|n| n.value())
+                    .as_deref()
+                    == Some("first")
+        });
+        let focused = |app: &common::App, field| {
+            app.query_all(column(field))
+                .next()
+                .is_some_and(|node| node.is_focused())
+        };
         app.query_all(column(body)).next().unwrap().focus();
-        app.run_steps(2);
+        common::wait_until(&mut app, "focus in the first Body editor", |app| {
+            focused(app, body)
+        });
         app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         app.run_steps(2);
         let started = app.state().scripts_started().len();
@@ -3804,7 +3822,8 @@ fn a_portal_tab_runs_only_the_triggers_for_the_move() {
         } else {
             &["ObjectExit 90"]
         };
-        common::wait_until(&mut app, "the portal move", |app| {
+        let movement = format!("Tab to {target} (request {request:?}, approve {approve})");
+        common::wait_until(&mut app, &movement, |app| {
             let scripts = &app.state().scripts_started()[started..];
             assert!(
                 scripts.len() <= expected.len(),
@@ -3813,10 +3832,7 @@ fn a_portal_tab_runs_only_the_triggers_for_the_move() {
             !scripts.is_empty()
                 && !app.state().script_running()
                 && app.state().is_settled()
-                && app
-                    .query_all(column(target))
-                    .next()
-                    .is_some_and(|node| node.is_focused())
+                && focused(app, target)
         });
         app.run_steps(4);
         assert_eq!(
