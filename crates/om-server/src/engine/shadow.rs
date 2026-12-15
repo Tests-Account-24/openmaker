@@ -148,6 +148,10 @@ pub struct ShadowCounts {
     pub batches: u64,
     pub batch_edits: u64,
     pub forced_by_reads: u64,
+    /// Operations, by kind, whose run on the twin read with a limit, which
+    /// the store backing does not answer as the file engine
+    /// (`backing::store`, "Reads with a limit"): compared as they answered.
+    pub limited: BTreeMap<String, u64>,
 }
 
 /// One file's twin (the module doc).
@@ -877,6 +881,12 @@ impl TwinRun {
             counts.batches += stats.batches;
             counts.batch_edits += stats.batch_edits;
             counts.forced_by_reads += stats.forced_by_reads;
+            if stats.limited_reads > 0 {
+                *counts.limited.entry(kind.clone()).or_default() += 1;
+            }
+        }
+        if stats.limited_reads > 0 {
+            shadow.note(&kind, "read with a limit");
         }
         if !differences.is_empty() {
             shadow.note(&kind, "different");

@@ -2194,6 +2194,14 @@ answers every call as the file engine's does:
   65,535 bytes of path or of value), which the file engine holds in
   memory when it is written unchecked and fails to save, is refused, with
   nothing applied, and recorded.
+- **A read with a limit** (a subtree or a page of subtrees asked for
+  with a limit of bytes) is not answered as the file engine answers it:
+  the store counts the subtree it builds, the file engine the memory of
+  the tree it holds, whose room depends on how it was built, and the
+  store's page is whole or nothing on an error where the file engine's
+  keeps what came before. No operation reads with a limit through its
+  transaction; the backing counts any such read, the shadow reports it,
+  and a debug build warns of it.
 - **A node with children and no list flag** is one the two backings
   answer otherwise. A file can hold one: the file engine's reader keeps a
   key that slots beneath it made a parent without a push of its own as it

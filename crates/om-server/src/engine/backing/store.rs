@@ -53,6 +53,18 @@
 //! level records it as it was, and what the change changed of it, exactly
 //! as the file engine's journal does, so that both answer the same.
 //!
+//! **Reads with a limit.** A subtree or a page of subtrees read with a
+//! limit other than `NO_LIMIT` is not answered as the file engine answers
+//! it: the store backing counts the subtree it builds (`PagedView`), each
+//! list as large as its children, where the file engine counts the memory
+//! of the owned tree it holds, whose vectors' room depends on how it was
+//! built; and its page of subtrees is whole or nothing on an error, where
+//! the file engine's keeps the subtrees before the one refused. So near a
+//! limit one may refuse what the other gives. No operation makes such a
+//! read through its transaction (they pass `NO_LIMIT`); the backing counts
+//! any it is given (`Stats::limited_reads`, which the shadow reports) and a
+//! debug build warns of it, naming the path.
+//!
 //! **Bounds.** A write whose edits pass what the store holds
 //! (`om_store::tree::check_edits`: 64 segments, 65,535 bytes of path or of
 //! value) is refused, with nothing applied, and recorded
@@ -260,6 +272,9 @@ pub(crate) struct Stats {
     /// Time spent finding the edits of writes ([`diff`]), the reads of the
     /// nodes they replace included, the batches those reads made apart.
     pub(crate) write_time: Duration,
+    /// Reads made with a limit other than `NO_LIMIT` (the module doc's
+    /// "Reads with a limit").
+    pub(crate) limited_reads: u64,
 }
 
 /// The draft and the writes waiting for it.
@@ -872,11 +887,29 @@ impl StoreBacking {
         self.read(path, |view| Ok(view.node(path)?.map(Head::into_owned)))
     }
 
+    /// A read with a limit other than `NO_LIMIT` is not answered as the
+    /// file engine answers it (the module doc's "Reads with a limit"):
+    /// counted, and a debug build warns of it.
+    fn limited(&self, path: &[&[u8]], limit: usize) {
+        if limit == NO_LIMIT {
+            return;
+        }
+        self.work().stats.limited_reads += 1;
+        #[cfg(not(debug_assertions))]
+        let _ = path;
+        #[cfg(debug_assertions)]
+        log::warn!(
+            "a read of {path:02x?} with a limit of {limit} bytes through the store engine's \
+             backing, which may answer it otherwise than the file engine's"
+        );
+    }
+
     pub(crate) fn subtree(
         &self,
         path: &[&[u8]],
         limit: usize,
     ) -> Result<Option<OwnedNode>, ReadError> {
+        self.limited(path, limit);
         self.read(path, |view| {
             Ok(view.subtree(path, limit)?.map(Cow::into_owned))
         })
@@ -922,6 +955,7 @@ impl StoreBacking {
         limit: usize,
         out: &mut Vec<Cow<'v, OwnedNode>>,
     ) -> Result<bool, ReadError> {
+        self.limited(path, limit);
         self.read(path, |view| {
             let mut page = Vec::new();
             let more = view.subtrees_page(path, from, direction, max, limit, &mut page)?;
