@@ -1755,10 +1755,6 @@ value with 88. Opening and closing each file gave 0.
 | 4, 32000, 32001, 65536, 2147483647, 2147483648, 4294967295, 4294967296, 9223372036854775808, 10²⁰ | 0, LF only | 111, none |
 | -1, -4294967295, -9223372036854775809, -10²⁰ | 3, no bytes | 102, none |
 
-[I] The positive indices in these trials behaved as if only the low
-16 bits selected the field repetition. The negative indices failed
-even when those bits would have selected a value.
-
 [O] Four more local copies on FileMaker Pro 26.1.1 for macOS used the
 same three-repetition global Text field. Each trial began with 11 and
 22 in the first two repetitions. Get File Exists (188), Get File Size
@@ -1772,6 +1768,40 @@ gave 111. A calculated zero gave 102. Both values stayed unchanged
 on each error. Open Data File still listed the file in
 `Get ( OpenDataFileInfo )` in all six trials. The script used the
 listed ID to close the file each time.
+
+[O] Six further copies on FileMaker Pro 26.1.1 for macOS ran 18
+calculated indices each on the same three-repetition global Text
+field. The first two values started at 11 and 22. Write used Append
+line feed and Read consumed two bytes per trial, including on errors.
+The four other results were 1, 72, the open file ID and 5. Each open
+file remained listed until the script closed it.
+
+| Calculated index | Write to Data File | Read and the four file information steps |
+| --- | --- | --- |
+| 1, 65537, 131073, 2147483649, 2⁶³ + 1, 10²⁰ + 1 | 11 and LF | Replaced the first value |
+| 2, 65538.7, 131074, 4294967298, 2⁶⁴ + 2, 10³⁰ + 2 | 22 and LF | Replaced the second value |
+| 65539 | LF only | Returned 0 and left the first two values intact |
+| 32769, 65535, 65536, 65540 | LF only | Returned 111 and left both values intact |
+| -65535 | Error 3 and no bytes | Returned 102 and left both values intact |
+
+[O] Six more local copies on FileMaker Pro 26.1.1 for macOS tested
+stored Text, stored Number and global Number fields. Each trial set
+three repetitions to 41, 52 and 63, checked all three after the step,
+then reverted. Indices 1 and 65537 selected the first value, 2 and
+65538.7 the second, and 65539 the third. Write exported that value
+and LF. The other five steps replaced only that value with 88 (Read),
+1 (Exists), 96 (Size), the open file ID or 5 (Position).
+
+[O] At 65536 and 65540, Write exported just LF and the other steps
+gave 111. At -65535, Write gave 3 without writing bytes. The other
+five steps gave 408 on both stored fields and 102 on the global
+Number. No error changed any value. Read consumed two bytes each
+time, and every Open left the file listed until the script closed it.
+
+[I] The six steps appear to truncate positive indices toward zero
+and use the low 16 bits as the field repetition. A zero remainder
+behaves like a repetition past the end. Negative indices failed even
+when the low bits would have selected a value.
 
 **Other result steps.** [O] In FileMaker Pro 26.1.1 on macOS, Insert
 File (131), Insert from URL (160, a local file URL) and Execute FileMaker
@@ -3925,12 +3955,13 @@ returned the four. It ran in FileMaker Pro and by Perform Script on Server
   two inserts give 102. Hosted execution of these inserts and data file
   steps is unmeasured. For data file variables (13.6), other encodings,
   competing file and index errors and side effects in the index
-  expression are unmeasured. For field sources and targets, non-global
+  expression are unmeasured. For field sources and targets, related
   fields, competing errors (including a missing field), other encodings
   and hosted execution remain unmeasured. The field trials establish
   which effects survive a bad index. The order of the argument and
   index expressions on Read and the four file information steps remains
-  open. Large indices on those four steps are also unmeasured.
+  open. Large indices were tested only on Text and Number data fields.
+  The range of stored field indices that give 408 is unknown.
   The order of result assignment and host operations for steps 131,
   160 and 203, other variable targets and the editor's treatment of
   an old slot 32 calculation remain open.
