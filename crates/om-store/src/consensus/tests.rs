@@ -4404,7 +4404,7 @@ fn long_clusters_keep_the_rules_of_consensus() {
 }
 
 /// The planted defects a seed of the default run must find.
-const PLANTS: [Plant; 37] = [
+const PLANTS: [Plant; 34] = [
     Plant::VoteUnflushed,
     Plant::CountOlderTerm,
     Plant::CommitUnchecked,
@@ -4432,13 +4432,10 @@ const PLANTS: [Plant; 37] = [
     Plant::RepairClearedByRestart,
     Plant::MarkUnsettled,
     Plant::UnreadableUnrecorded,
-    Plant::EndOfEarlierTerm,
     Plant::EndOfEarlierStart,
     Plant::EndRecordedLate,
     Plant::EndLoweredByRestart,
-    Plant::EndNotReplaced,
     Plant::LeaveUndurable,
-    Plant::LeaveUnchecked,
     Plant::AckBeforeClearing,
     Plant::StoredCounted,
     Plant::TermOneSlot,
@@ -4457,12 +4454,23 @@ const PLANTS: [Plant; 37] = [
 /// office by fenced members, which costs nothing on a network split in two
 /// sides, the only kind the simulator draws (its guard is the fixed test of
 /// one cut link).
-const MEASURED: [Plant; 6] = [
+const MEASURED: [Plant; 5] = [
     Plant::CountPastSent,
     Plant::SizeRefusalAtMatched,
     Plant::FenceServes,
     Plant::Unfenced,
     Plant::FencedKeepsLeader,
+];
+
+/// Planted defects of leaving repair that need a history the seeded runs
+/// draw too rarely to rest on (an answer held across a change of term, a
+/// later leader whose log ends before the end, one on another branch): each
+/// must be found by an order of [`across_two_leaders`], whatever the seeds
+/// find, and the seeded runs only measure them.
+const SCHEDULED: [Plant; 4] = [
+    Plant::EndOfEarlierTerm,
+    Plant::EndNotReplaced,
+    Plant::LeaveUnchecked,
     Plant::LeaveCheckedEarlierTerm,
 ];
 
@@ -4617,6 +4625,25 @@ fn planted_defects_are_found() {
         let again = run(seed, setup(seed, STEPS, Some(plant))).err();
         assert_eq!(again.as_ref(), Some(&failure), "{plant:?} replays");
     }
+    // The thin plants of leaving repair, by the fixed schedule.
+    for plant in SCHEDULED {
+        let found = late_orders().into_iter().find_map(|(order, before)| {
+            across_two_leaders(Some(plant), order, before)
+                .err()
+                .map(|e| (order, before, e))
+        });
+        let Some((order, before, failure)) = found else {
+            panic!("{plant:?} is not found by the schedule across two leaders");
+        };
+        eprintln!("{plant:?}: {failure}");
+        assert!(
+            is_expected(plant, &failure),
+            "{plant:?} must break {:?}: {failure}",
+            expected(plant)
+        );
+        let again = across_two_leaders(Some(plant), order, before).err();
+        assert_eq!(again.as_ref(), Some(&failure), "{plant:?} replays");
+    }
 }
 
 /// How many seeds of a run find each planted defect, by which check, and
@@ -4626,7 +4653,7 @@ fn planted_defects_are_found() {
 fn planted_defects_found_by_how_many_seeds() {
     // `OM_PLANT=<name>[,<name>...]` measures those defects alone.
     let only = std::env::var("OM_PLANT").ok();
-    for plant in PLANTS.into_iter().chain(MEASURED) {
+    for plant in PLANTS.into_iter().chain(SCHEDULED).chain(MEASURED) {
         let name = format!("{plant:?}");
         if only
             .as_ref()
@@ -4667,6 +4694,14 @@ fn planted_defects_found_by_how_many_seeds() {
         }
         let found: u64 = kinds.values().map(|k| k.0).sum();
         eprintln!("{plant:?}: found by {found} of {} seeds", seeds.len());
+        if SCHEDULED.contains(&plant) {
+            let (orders, first) = across_two_leaders_finds(plant);
+            eprintln!(
+                "  and by {orders} of {} orders of the schedule across two leaders; the first: {}",
+                late_orders().len(),
+                first.map_or(String::new(), |f| f.to_string())
+            );
+        }
         if list {
             eprintln!("  each seed: {}", listed.join(", "));
         }
@@ -5054,6 +5089,32 @@ fn a_follower_catches_up_through_entries_larger_than_a_batch() {
 /// A fixed schedule's world: no faults, and nothing moves but what the
 /// script does.
 impl World {
+    /// [`World::scripted`] with appends of at most `batch` entries and the
+    /// election timeout and heartbeat `timing`, every member started again
+    /// with them.
+    fn scripted_with(
+        members: usize,
+        plant: Option<Plant>,
+        batch: u64,
+        timing: (u64, u64),
+    ) -> World {
+        let setup = Setup {
+            members,
+            steps: 0,
+            plant,
+            store: STORE,
+            batch: Some((batch, 16 << 10)),
+        };
+        let mut w = World::new(7, setup).unwrap();
+        w.calm();
+        w.small = None;
+        w.timing = timing;
+        for i in 0..members {
+            w.restart(i).unwrap();
+        }
+        w
+    }
+
     fn scripted(members: usize, plant: Option<Plant>) -> World {
         World::scripted_seed(7, members, plant)
     }
@@ -5106,6 +5167,24 @@ impl World {
             self.deliver(k)?;
             self.drain(to)?;
         }
+    }
+
+    /// Delivers the oldest message in the network `pick` chooses (by
+    /// message, sender and receiver), and what it leads to at its receiver;
+    /// whether there was one.
+    fn one(&mut self, pick: impl Fn(&Message, usize, usize) -> bool) -> Outcome<bool> {
+        let chosen = (0..self.flight.len()).find(|k| {
+            let m = &self.flight[*k].2;
+            pick(m, self.who(m.from), self.who(m.to))
+        });
+        let Some(k) = chosen else {
+            return Ok(false);
+        };
+        let to = self.who(self.flight[k].2.to);
+        self.drain(to)?;
+        self.deliver(k)?;
+        self.drain(to)?;
+        Ok(true)
     }
 
     /// Takes out of the network every message `pick` chooses.
@@ -6806,6 +6885,227 @@ fn a_member_that_lost_an_acknowledged_entry_helps_elect_no_leader_without_it() {
         .unwrap();
     w.check_entry(b, target, Check::Completeness, "held")
         .unwrap();
+}
+
+/// An event of the last step of [`across_two_leaders`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Late {
+    /// B's first append of term 3 reaches M.
+    Append,
+    /// M's request for its required end reaches B.
+    Request,
+    /// B's answer reaches M.
+    Answer,
+    /// A's answer of term 1, held back, reaches M.
+    Held,
+    /// M starts again.
+    Restart,
+}
+
+/// The orders of the last step of [`across_two_leaders`]: the five events
+/// in every order in which B's append comes before M's request, and that
+/// before B's answer (20), each with A's held answer given before or after
+/// A's writes (40).
+fn late_orders() -> Vec<([Late; 5], bool)> {
+    use Late::*;
+    let all = [Append, Request, Answer, Held, Restart];
+    let mut orders = Vec::new();
+    let mut order = [Append; 5];
+    // Each way of giving the five places the five events, each once.
+    for code in 0..5u32.pow(5) {
+        let mut used = [false; 5];
+        let mut ok = true;
+        for (k, slot) in order.iter_mut().enumerate() {
+            let e = (code / 5u32.pow(k as u32) % 5) as usize;
+            if used[e] {
+                ok = false;
+                break;
+            }
+            used[e] = true;
+            *slot = all[e];
+        }
+        let at = |e: Late| order.iter().position(|x| *x == e);
+        if ok && at(Append) < at(Request) && at(Request) < at(Answer) {
+            for before in [true, false] {
+                orders.push((order, before));
+            }
+        }
+    }
+    orders
+}
+
+/// A member in repair across two leaders on different branches (the first
+/// review of #1821; five members A, B, C, D and M, appends of two entries,
+/// a timeout of 40 and a heartbeat of 1, every message delivered by hand):
+///
+/// 1. A leads term 1, its `empty` entry (1) everywhere and committed.
+/// 2. M starts again with a place after its marker that cannot be read: it
+///    is in repair, its required end not yet known.
+/// 3. A writes entries 2 to 6, which reach no one else.
+/// 4. M asks twice; A answers both. M takes one (end 6); the other is held
+///    back, given before A's writes (its end 1) or after them (6).
+/// 5. A stores 2 to 5 at M: M's log through 5 is A's, by the hash chain.
+/// 6. B leads term 2 alone (its `empty` at 2), starts again, and leads term
+///    3 with C and D (its `empty` at 3); M refuses B's vote and so takes
+///    term 3.
+/// 7. The five events of `order`, then everything flows until M leaves.
+///
+/// B's first append of term 3 is refused at M (its entry 2 is A's), so what
+/// M checked against A is still there when B's answer lowers its end to 3:
+/// only the rule that a higher term discards it keeps M from leaving with
+/// A's entry 3. M must leave holding B's log through 3; each planted rule of
+/// leaving repair this reaches breaks a check of the simulator's.
+fn across_two_leaders(plant: Option<Plant>, order: [Late; 5], before: bool) -> Outcome<World> {
+    let (a, b, c, d, m) = (0, 1, 2, 3, 4);
+    let mut w = World::scripted_with(5, plant, 2, (40, 1));
+    let election = w.timing.0;
+    let is_append = |x: &Message| matches!(x.body, Body::Append { .. });
+    // 1.
+    w.win(a, &[b, c, d, m])?;
+    w.exchange(a, &[b, c, d, m])?;
+    w.tick_member(a, 1)?;
+    w.exchange(a, &[b, c, d, m])?;
+    assert_eq!(w.core_of(a).committed(), 1);
+    // 2.
+    w.nodes[m].member = None;
+    w.nodes[m].sim.crash(Fates::KeepAll);
+    w.nodes[m].sim.restart();
+    let Some((None, None, Some(place))) = injure(&w.nodes[m].sim, 4, 0, 0) else {
+        panic!("no place after M's marker");
+    };
+    w.nodes[m].bad = Some(place);
+    w.take(|_, f, t| f == m || t == m);
+    w.open(m)?;
+    assert_eq!(w.core_of(m).repair(), Some(Repair { required_end: None }));
+    // A's appends reach M alone from here.
+    let writes = |w: &mut World| -> Outcome {
+        for _ in 0..5 {
+            w.write(a, Payload::Empty)?;
+            w.take(|_, f, _| f == a);
+        }
+        Ok(())
+    };
+    // M asks: A's heartbeat reaches it, its request reaches A, and A's
+    // answer is out.
+    let ask = |w: &mut World| -> Outcome<Message> {
+        w.tick_member(a, 1)?;
+        w.take(|x, f, t| f == a && t != m && is_append(x));
+        w.one(|x, f, t| f == a && t == m && is_append(x))?;
+        w.pass(|_, f, t| f == m && t == a)?;
+        let answers = w.take(|x, f, t| f == a && t == m && matches!(x.body, Body::EndReply { .. }));
+        assert_eq!(answers.len(), 1);
+        Ok(answers.into_iter().next().unwrap())
+    };
+    // 3 and 4.
+    let held = if before {
+        let held = ask(&mut w)?;
+        writes(&mut w)?;
+        let taken = ask(&mut w)?;
+        w.flight.push((w.now, 0, taken));
+        held
+    } else {
+        writes(&mut w)?;
+        let taken = ask(&mut w)?;
+        let held = ask(&mut w)?;
+        w.flight.push((w.now, 0, taken));
+        held
+    };
+    w.one(|x, _, t| t == m && matches!(x.body, Body::EndReply { .. }))?;
+    assert_eq!(w.core_of(m).repair().unwrap().required_end, Some(6));
+    // 5. Entry 6 stays with A.
+    w.tick_member(a, 1)?;
+    w.take(|x, f, t| f == a && t != m && is_append(x));
+    let through_5 = |x: &Message| match &x.body {
+        Body::Append { entries, .. } => entries.iter().all(|e| e.index <= 5),
+        _ => false,
+    };
+    w.pass(|x, f, t| (f == a && t == m && through_5(x)) || (f == m && t == a))?;
+    w.take(|_, f, _| f == a);
+    assert_eq!(w.core_of(m).durable().index, 5);
+    assert_eq!(w.core_of(m).chain, Some((1, 5)));
+    // 6.
+    w.win(b, &[c, d])?;
+    w.take(|_, f, _| f == b);
+    w.restart(b)?;
+    w.win(b, &[c, d, m])?;
+    assert_eq!(w.core_of(m).term(), 3);
+    w.exchange(b, &[c, d])?;
+    assert_eq!(w.core_of(b).committed(), 3);
+    // 7.
+    for event in order {
+        match event {
+            Late::Append => {
+                assert!(w.one(|x, f, t| f == b && t == m && is_append(x))?);
+            }
+            Late::Request => {
+                assert!(w.one(|x, f, t| f == m && t == b && matches!(x.body, Body::End { .. }))?);
+                w.drain(b)?;
+            }
+            Late::Answer => {
+                let answer =
+                    |x: &Message, f, t| f == b && t == m && matches!(x.body, Body::EndReply { .. });
+                assert!(w.one(answer)?);
+            }
+            Late::Held => {
+                w.flight.push((w.now, 0, held.clone()));
+                assert!(
+                    w.one(|x, f, t| f == a && t == m && matches!(x.body, Body::EndReply { .. }))?
+                );
+            }
+            Late::Restart => w.restart(m)?,
+        }
+    }
+    let left = |w: &World| {
+        w.nodes[m]
+            .member
+            .as_ref()
+            .is_some_and(|x| x.core.repair().is_none() && x.store.repair_record().is_none())
+    };
+    if !w.run_until(40 * election, left)? {
+        return Err(w.fail(
+            Check::Settle,
+            "M did not leave repair across the two leaders",
+        ));
+    }
+    Ok(w)
+}
+
+/// [`across_two_leaders`] in each of its 40 orders, with nothing planted:
+/// M leaves, holding B's log through its end, lowered to 3, and every check
+/// of the simulator holds on the way.
+#[test]
+fn a_member_in_repair_leaves_across_two_leaders_in_every_order() {
+    let (b, m) = (1, 4);
+    for (order, before) in late_orders() {
+        let w = across_two_leaders(None, order, before)
+            .unwrap_or_else(|e| panic!("{order:?}, held before the writes {before}: {e}"));
+        assert!(w.cov.ends_lowered >= 1, "{order:?} {before}: {:?}", w.cov);
+        for index in 1..=3 {
+            let ours = w.quiet(m, |x| x.store.entry_hash(index)).unwrap().unwrap();
+            let theirs = w.quiet(b, |x| x.store.entry_hash(index)).unwrap().unwrap();
+            assert_eq!(ours, theirs, "{order:?} {before}: entry {index}");
+        }
+    }
+    assert_eq!(late_orders().len(), 40);
+}
+
+/// How many of [`across_two_leaders`]'s 40 orders find `plant`, each by a
+/// check it names, and the first finding.
+fn across_two_leaders_finds(plant: Plant) -> (usize, Option<Failure>) {
+    let mut found = 0;
+    let mut first = None;
+    for (order, before) in late_orders() {
+        if let Err(e) = across_two_leaders(Some(plant), order, before) {
+            assert!(
+                is_expected(plant, &e),
+                "{plant:?} must break {:?}: {e}",
+                expected(plant)
+            );
+            found += 1;
+            first.get_or_insert(e);
+        }
+    }
+    (found, first)
 }
 
 /// With two of three in repair the cluster waits (section 7.5): B lost

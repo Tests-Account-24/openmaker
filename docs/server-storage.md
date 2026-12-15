@@ -6044,21 +6044,42 @@ Only where more members are fenced than may go down, as their disks
 record, is the phase skipped, counted: whoever goes down, what is left
 cannot elect.
 
-Thirty-seven planted defects (`consensus::Plant`) each name the checks
-they must break, and a seed of the default run must find each one by one
-of them. A leader counting a success of an earlier term is thin: it needs
+Thirty-eight planted defects (`consensus::Plant`) each name the checks
+they must break, and each must be found by one of them: thirty-four by a
+seed of the default run, and four of leaving repair by an order of a
+fixed schedule (below). A leader counting a success of an earlier term is
+thin: it needs
 the returning-leader history and then an acknowledgement past the new
 `empty`, and only 5 seeds of 240 find it (the first 15). Under round 4's
 schedules no seed of the default run found it, and a search pinned to its
 first seed stood in; any change to the schedules can move it out again.
 Its guard is the fixed returning-leader test, which plays that history by
-hand and fails with the plant in. Three plants of leaving repair are thin
-too, each needing a history that the faults drawn where its rule is at
-stake make likelier but not common: an answer of an earlier term taken
-(3 seeds of 240, the first 21), a required end left as it was when the
-leader's log ends before it (5, the first 21), and leaving with nothing
-checked against the leader (13, the first 22); the core-level test of
-the answer rules holds the first two. The plants:
+hand and fails with the plant in. Four plants of leaving repair need a
+history the seeded runs draw too rarely to rest on, though the faults
+drawn where their rules are at stake make it likelier: an answer of an
+earlier term taken (3 seeds of 240), a required end left as it was when
+the leader's log ends before it (5), leaving with nothing checked against
+the leader (13), and what was checked against an earlier term's leader
+kept after a higher term (none: it needs a later leader on another branch
+of the log, whose first append the member refuses). The seeded runs only
+measure them; the schedule across two leaders must find each, whatever
+the seeds find. That schedule (`across_two_leaders`), the first review's,
+runs five members A, B, C, D and M with real stores, appends of two
+entries, a timeout of 40 and every message delivered by hand: A leads term
+1, its `empty` entry committed everywhere; M starts again with a place
+after its marker that cannot be read; A writes entries 2 to 6, which reach
+no one else; M asks twice, takes one answer (its end 6) and the other is
+held back, given before A's writes (end 1) or after them (6); A stores 2
+to 5 at M; B leads term 2 alone, starts again and leads term 3 with C and
+D, M taking term 3 from B's vote; then, in each of the 20 orders of B's
+first append to M, M's request, B's answer (in that order among
+themselves), A's held answer and a restart of M, both ways, everything
+flows until M leaves. B's first append is refused at M, whose entry 2 is
+A's, so what M checked against A is still there when B's answer lowers its
+end to 3. With nothing planted every order leaves, M holding B's log
+through 3, every check holding; the four plants are found by 19, 40, 20
+and 10 of the 40 orders, by the end check, the end check, the leave check
+and the leave check. The plants:
 - a vote answered before it is recorded; the term recorded with a vote
   but not the vote; a follower answering an append without recording the
   leader's term; an acknowledgement sent before its flush (what a member
@@ -6112,8 +6133,10 @@ the answer rules holds the first two. The plants:
   lowered by a restart to the marker's index (the leave check), and left
   as it was when the leader's log ends before it (the end check);
 - a member that leaves repair once its appended log reaches its required
-  end, before it is durable, and that leaves once its durable log reaches
-  it, with nothing checked against the leader (the leave check);
+  end, before it is durable, that leaves once its durable log reaches it,
+  with nothing checked against the leader, and that keeps what it checked
+  against the leader of an earlier term after a higher term (the leave
+  check);
 - a member that sends the acknowledgement that follows its leaving before
   the clearing has run (the fenced answer check);
 - a leader that counts what a member in repair says it stored as an
@@ -6122,7 +6145,7 @@ the answer rules holds the first two. The plants:
 - a term recorded alone in one slot of `state`, as a marker advance is
   (the term check).
 
-Six are measured but not required, and a fixed test holds each: a
+Five are measured but not required, and a fixed test holds each: a
 leader counting a success past what it sent (only a member that lies
 claims more than it was sent), and a leader taking a size refusal of an
 entry the follower acknowledged (a follower that follows the protocol
@@ -6138,18 +6161,7 @@ seeds of 240, the first 58, by the completeness check (its guard is the
 fixed schedule below); and a leader that counts a fenced
 member's answer as hearing from it, which costs nothing on a network
 split in two sides, the only kind the simulator draws, and which the
-fixed test of one cut link holds; and a member that keeps what it checked
-against the leader of an earlier term after a higher term, which matters
-only where a later term's answer lowers the required end to or below what
-the member stored of the earlier leader's log, and is then almost always
-too late: a member asks a new term's leader only while it takes that
-leader's first append, which carries the new leader's `empty` entry, and
-where the two logs agree before it the member cuts its log there and
-checks against the new leader before any answer of that term arrives.
-Only a new leader on another branch, whose log the member's disagrees
-with before its `empty` entry, leaves the earlier evidence in place; no
-seed of 240 draws that, and the core-level test of the answer rules holds
-it. The checks that a leader keeps
+fixed test of one cut link holds. The checks that a leader keeps
 its entries, that logs match, that states are equal, that held views
 keep reading and that every server starts have no planted defect. Nor
 are four rules checked whose breach only disturbs on these disks: a
@@ -6233,7 +6245,10 @@ keeps it across a restart, and clears the record only once the log is
 durable through it; `state` writes a known, lowered and cleared end to
 both slots and refuses to make a known end unknown again, and a term
 recorded alone to both (planted, one). The relations test plays each
-relation of `Fenced`'s finding and of `EndReply` broken alone. Of five bare cores, two fenced, a leader cut off from one
+relation of `Fenced`'s finding and of `EndReply` broken alone. The schedule
+across two leaders (above) holds, in all 40 of its orders with nothing
+planted, that a member in repair leaves holding the current leader's log
+through its lowered end. Of five bare cores, two fenced, a leader cut off from one
 unfenced follower, on a link cut both ways, steps down, and the follower
 that still heard it is elected and commits (the review by experiment's
 cut link; with the fenced members' answers counted as hearing, the old
