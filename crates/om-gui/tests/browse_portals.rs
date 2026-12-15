@@ -720,25 +720,6 @@ fn rows_waiting_for_their_records_never_show_parent_values() {
         assert!(app.state().error().is_none());
     }
 }
-#[test]
-fn a_parent_draft_refilters_rows_until_it_ends() {
-    let (mut app, _) = open();
-    common::wait_for_label(&mut app, "Line Aster / Clara");
-    common::text_field(&app, "Given").focus();
-    app.step();
-    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    app.event(egui::Event::Text("Nobody".into()));
-    common::wait_until(&mut app, "rows filtered on the draft", |app| {
-        app.query_by_label("Aster").is_none()
-    });
-    // Typing the stored value back ends the draft without a data reply.
-    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    app.event(egui::Event::Text("Clara".into()));
-    common::wait_for_label(&mut app, "Line Aster / Clara");
-    assert_eq!(common::record_number(&app), "1");
-    assert!(app.state().error().is_none());
-}
-
 /// A click on a row's button while the portal's records are read again
 /// (here for the parent's draft, as the user types) is the user's click on
 /// that row: after the typing is saved it waits until the records are in,

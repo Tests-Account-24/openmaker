@@ -4997,6 +4997,7 @@ dependencies = [
  "om-sql",
  "rcgen 0.13.2",
  "rustls",
+ "socket2",
  "zeroize",
 ]
 

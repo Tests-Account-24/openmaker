@@ -1460,7 +1460,20 @@ impl ExternalFiles {
     /// connections asked keep what their replies brought; the pass is not
     /// complete, so the next read asks again.
     pub fn freshen_until(&self, asked: Option<[u8; 16]>, stop: &dyn Fn() -> bool) -> Option<bool> {
-        let mut done: Vec<[u8; 16]> = asked.into_iter().collect();
+        let excluded: BTreeSet<[u8; 16]> = asked.into_iter().collect();
+        self.freshen_until_excluding(&excluded, stop)
+    }
+
+    /// [`Self::freshen_until`], skipping every connection whose key is already
+    /// in `excluded` (for example connections already contacted by a wire
+    /// request in the current calculation read, whose reply carried any
+    /// waiting backchannel notifications).
+    pub fn freshen_until_excluding(
+        &self,
+        excluded: &BTreeSet<[u8; 16]>,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<bool> {
+        let mut done: Vec<[u8; 16]> = excluded.iter().copied().collect();
         let mut answered = true;
         for file in &self.files {
             if stop() {

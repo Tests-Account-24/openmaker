@@ -136,6 +136,38 @@ pub enum Hold<'h, 'a> {
     Transaction(&'h mut Transaction<'a>),
 }
 
+/// Why a write of the transaction was not made ([`Transaction::replace`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WriteError {
+    /// What the file cannot hold there, or a write the operation may not
+    /// make: the reason, for a log line or a reply.
+    Refused(String),
+    /// A read the write needed failed (the store engine's; the file
+    /// engine's never fail): the transaction met a failed read and is never
+    /// stored (docs/server-storage.md 5, "A read that fails").
+    Unread(ReadError),
+}
+
+/// A refusal's reason; for a failed read, that a read failed and no more:
+/// the error names the path read in full (a record's key, an index's key,
+/// which is the text indexed) and the storage's own reason, and an
+/// operation's answer and the log print a write's error as it is (a
+/// commit's refusal, `Transaction::refuse`).
+impl std::fmt::Display for WriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WriteError::Refused(reason) => f.write_str(reason),
+            WriteError::Unread(_) => f.write_str("a read the write needed failed"),
+        }
+    }
+}
+
+impl From<WriteError> for String {
+    fn from(error: WriteError) -> String {
+        error.to_string()
+    }
+}
+
 /// A transaction on a file's tree, over the file engine's store: what an
 /// operation reads and the changes it makes, kept so that the engine can
 /// store them or take them back (docs/server-storage.md 5, "The
@@ -171,38 +203,6 @@ pub enum Hold<'h, 'a> {
 /// and op88's library entries, and op73's records, work list, global
 /// values, indexes, library entries and basis, which the deferred field
 /// work finished at opening keeps the same way.
-/// Why a write of the transaction was not made ([`Transaction::replace`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WriteError {
-    /// What the file cannot hold there, or a write the operation may not
-    /// make: the reason, for a log line or a reply.
-    Refused(String),
-    /// A read the write needed failed (the store engine's; the file
-    /// engine's never fail): the transaction met a failed read and is never
-    /// stored (docs/server-storage.md 5, "A read that fails").
-    Unread(ReadError),
-}
-
-/// A refusal's reason; for a failed read, that a read failed and no more:
-/// the error names the path read in full (a record's key, an index's key,
-/// which is the text indexed) and the storage's own reason, and an
-/// operation's answer and the log print a write's error as it is (a
-/// commit's refusal, `Transaction::refuse`).
-impl std::fmt::Display for WriteError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            WriteError::Refused(reason) => f.write_str(reason),
-            WriteError::Unread(_) => f.write_str("a read the write needed failed"),
-        }
-    }
-}
-
-impl From<WriteError> for String {
-    fn from(error: WriteError) -> String {
-        error.to_string()
-    }
-}
-
 pub struct Transaction<'a> {
     /// What it reads and writes through: the file engine's store and the
     /// journal of the change ([`Backing`]).

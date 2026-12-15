@@ -131,20 +131,20 @@ fn refusal(n: &OwnedNode, depth: usize, open: usize) -> Option<&'static str> {
     refusal_of(
         &n.segment,
         n.push || !n.children.is_empty(),
-        n.value.as_deref().unwrap_or_default(),
+        n.value.as_deref().map_or(0, <[u8]>::len),
         depth,
         open,
     )
 }
 
-/// [`refusal`] of a key with this `segment`, a list or not, holding
-/// `value` (empty for none). A page holds the re-pushed path and at least
+/// [`refusal`] of a key with this `segment`, a list or not, holding a
+/// value of `value` bytes (0 for none). A page holds the re-pushed path and at least
 /// one item, so an item that does not fit after its open path fits on no
 /// page.
 fn refusal_of(
     segment: &[u8],
     list: bool,
-    value: &[u8],
+    value: usize,
     depth: usize,
     open: usize,
 ) -> Option<&'static str> {
@@ -154,7 +154,7 @@ fn refusal_of(
     // A push and its begin are one unit.
     let opened = open + push_len(segment);
     if list {
-        if !value.is_empty() {
+        if value > 0 {
             return Some("a list key cannot carry a value");
         }
         if depth == MAX_DEPTH {
@@ -163,14 +163,14 @@ fn refusal_of(
         if opened + 1 > BODY {
             return Some("a key path too long to paginate");
         }
-    } else if value.len() > MAX_INLINE_VALUE {
+    } else if value > MAX_INLINE_VALUE {
         if depth == MAX_DEPTH {
             return Some("a chunked value at the deepest level");
         }
-        let Ok(pieces) = u32::try_from(value.len().div_ceil(MAX_INLINE_VALUE)) else {
+        let Ok(pieces) = u32::try_from(value.div_ceil(MAX_INLINE_VALUE)) else {
             return Some("value over 4 GiB");
         };
-        if u32::try_from(value.len()).is_err() {
+        if u32::try_from(value).is_err() {
             return Some("value over 4 GiB");
         }
         // The longest piece key is the last one's.
@@ -178,7 +178,7 @@ fn refusal_of(
         if opened + 1 > BODY || opened + piece > BODY {
             return Some("a key path too long to paginate");
         }
-    } else if open + leaf_len(segment, value.len()) > BODY {
+    } else if open + leaf_len(segment, value) > BODY {
         return Some("a key path too long to paginate");
     }
     None
@@ -249,13 +249,24 @@ pub fn unwritable(parents: &[&[u8]], node: &OwnedNode, limit: usize) -> Vec<Unwr
 /// an import makes it for every node it reads. `None` for an empty path,
 /// which is no node.
 pub fn unwritable_key<S: AsRef<[u8]>>(path: &[S], list: bool, value: &[u8]) -> Option<Unwritable> {
+    unwritable_key_len(path, list, value.len())
+}
+
+/// [`unwritable_key`] of a node whose value is `value` bytes long (0 for
+/// none): the check reads the value's length alone, so a caller holding a
+/// long value elsewhere (in pieces) asks it without the bytes.
+pub fn unwritable_key_len<S: AsRef<[u8]>>(
+    path: &[S],
+    list: bool,
+    value: usize,
+) -> Option<Unwritable> {
     let mut open = 0;
     for (i, segment) in path.iter().enumerate() {
         let segment = segment.as_ref();
         let (list, value) = if i + 1 == path.len() {
             (list, value)
         } else {
-            (true, &[][..])
+            (true, 0)
         };
         if let Some(reason) = refusal_of(segment, list, value, i + 1, open) {
             return Some(Unwritable {

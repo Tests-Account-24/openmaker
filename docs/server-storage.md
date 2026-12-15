@@ -2300,6 +2300,18 @@ It checks, over the change's net edits (`StoreBacking::net`):
 5. the export index's bound for every new path (`index_entry_cost` at most
    `MAX_INDEX_ENTRY`, 1,019 bytes), as the import checks it.
 
+What the change holds otherwise than the file engine (a list given out of
+key order, as given; a value held in pieces; what lies past the store's
+bounds, with the writer's verdict on it) is kept by each savepoint level,
+and settled by every later write at, above or beneath its path as the
+file engine's tree there then is: also by a write that changes nothing in
+the store, so that a list given out of order and then in order is stored
+on both, and a node the store could not hold, then removed, is forgotten.
+A write past the store's bounds makes in the store the ancestors the file
+engine's put makes (lists, a value among them a list holding it), so that
+only the part past the bounds differs, and its verdict is kept where that
+part begins (`engine::backing::store::Held`).
+
 A refused change is not stored: nothing of it is kept, and the reply is
 the failed save's, from the same code (`Outcome::not_stored` with
 storage error 800, the locks taken back, staged uploads as a failed save
@@ -2332,10 +2344,12 @@ write side:
   write at, beneath or above it, answers alike, and its export writes a
   bare list, as the file engine's save does. Once the file engine has
   loaded that save again it reads a bare list where the store keeps the
-  empty value: a download of the node then differs in that one value. That
-  is a stated difference no test compares, as none loads the file engine's
-  save again beside the store engine's version; no FileMaker Pro 26
-  template holds such a list.
+  empty value: a download of the node then differs in that one value, on
+  the first load after the save that wrote it and from then on. That is a
+  stated difference, which the shadow counts at the operation that stores
+  it (below); no FileMaker Pro 26 template holds such a list, and what
+  FileMaker does with one is unmeasured
+  ([#754](https://github.com/OpenMaker-Dev/openmaker/issues/754)).
 - **A value of 1,001 to 65,535 bytes held whole** comes from any upload or
   commit with a value over 1,000 bytes. It is held whole on both, and
   exported in pieces as the save writes it; after a load the file engine
@@ -2418,12 +2432,23 @@ passwords, which are never copied; and the operations of a file whose
 tree holds a value or a path past what the store holds, or a node with
 children and no list flag, each counted apart. Counted differences: a
 value over 65,535 bytes, which the store holds in the writer's pieces and
-the file engine whole until it loads its save again (above), and a write
-past what the store holds, which no operation is known to make.
+the file engine whole until it loads its save again (above); a list
+carrying an empty value, stored, which the file engine's next load reads
+as a bare list (above); and a write past what the store holds, which no
+operation is known to make.
 Counted too: net edits past one entry's bounds, which this store does
 not log yet; and an operation whose failed save took an index the file
 cannot hold out of the file engine's tree, whose outcome is compared and
-whose tree, state and end are not. The oracles print what was compared,
+whose tree, state and end are not. That is one of the three ways a save
+can fail on content already in the tree before the change, which the
+refusal before logging, checking what the change made, does not see: a
+file loaded with content its writer cannot write is hosted read-only
+(`ReadOnlyCause::Unwritable`), so none of its changes is saved; an index
+a read left waiting, dropped by the save (counted, as above); and a change
+the file engine kept unsaved (a server script's op71), refused before
+logging where it was made (counted, `UNSAVED_REFUSED`). Every version the
+store engine holds is one its writer writes (its import refuses the
+rest, and every entry is checked), so none arises there. The oracles print what was compared,
 taken back, refused alike, not run and counted at their end when the
 shadow is on. A difference panics with where it is and no content of the
 file: kinds, counts, short digests, and paths whose segments that can hold
@@ -2914,8 +2939,22 @@ first, each with the test view's runs of its tests:
    [#1833](https://github.com/OpenMaker-Dev/openmaker/issues/1833)), and
    those the store engine's backing makes for itself. Everything the
    operation changed is taken back, and its reply is its storage error
-   800, "a read of the file failed" (`Outcome::unread`); an account edit
-   answers that it was not written whatever its run answered. Some of
+   800, "a read of the file failed", and no more (`Outcome::unread`),
+   whatever its run answered: an account edit answers that it was not
+   written; an authoring edit (op240) answers 800, "The file could not be
+   saved (a read of the file failed)", and what the file keeps (nothing
+   changed), where its run may have answered the read's own error, whose
+   text names what it read
+   ([#1864](https://github.com/OpenMaker-Dev/openmaker/issues/1864));
+   the others as a save that failed (op71 and op72 with status 800 and no
+   id or value, op13 and op86's schema instructions with the storage
+   error, a find's indexes not stored, op88 with status 800, op87 with its
+   failure count, op240's Save as failed, a found set as not kept). The
+   rule goes by the operation's kind, so it also answers a request that
+   only reads: op72 with flags 0, op87 with a delta of 0 and op240's Save
+   answer 800 on a failed read, where op72 answered from what the failed
+   read left (status 0 and a value) before the rule. OpenMaker's choice:
+   FileMaker's answer to a failed read is unmeasured. Some of
    these operations read through `.ok()`, which turns a failed read into
    something else: op86's member-key counter
    (`schema::write_member_keys`), which would put a counter lower than the

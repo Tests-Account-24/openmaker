@@ -303,6 +303,13 @@ pub(super) const UNSAVED_REFUSED: &str =
 /// holds in the writer's pieces and the file engine whole (the module doc).
 pub(super) const SPLIT: &str = "a value over 65,535 bytes, held in the writer's pieces";
 
+/// The counted difference of a list carrying an empty value, stored: the
+/// file engine's save writes a bare list, so after its next load a download
+/// of that node differs from the store engine's, which keeps the empty
+/// value ([#754](https://github.com/OpenMaker-Dev/openmaker/issues/754)).
+pub(super) const EMPTY_LIST_VALUE: &str =
+    "a list carrying an empty value, which the file engine's save writes bare";
+
 /// Whether a node of `root`, but the root, has children and no list flag
 /// (`push`). A file can hold one: the file engine's reader keeps a key that
 /// slots beneath it made a parent without a push of its own as it found it
@@ -1067,6 +1074,8 @@ impl Shadowed {
             Some(BEYOND)
         } else if backing.holds_split() {
             Some(SPLIT)
+        } else if backing.stores_empty_list_value() {
+            Some(EMPTY_LIST_VALUE)
         } else {
             None
         };
