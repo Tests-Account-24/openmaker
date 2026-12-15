@@ -63,7 +63,7 @@ mod tests;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::state::{Marker, Segments, State, StateError, Values};
+use crate::state::{Marker, Repair, Segments, State, StateError, Values};
 use crate::sys::{self, ErrorKind, File, FileOptions, Fs};
 
 use format::{encode_entry, segment_number, segment_path, BatchHeader, SegmentHeader};
@@ -1419,6 +1419,67 @@ impl WriteBack {
         self.at = None;
         self.run.clear();
     }
+}
+
+/// Writes the header of segment file `file`, the next after run `old`, to
+/// begin after `base`, then lists it alone in `state` with the marker and
+/// the committed position at `base`, in one update written to both slots
+/// (format section 6.8, step 5). The same update settles a mark of a
+/// passed-over copy: what was confirmed after the marker may be lost, so
+/// the server is recorded in repair, its required end not yet known.
+fn begin_after(
+    state: &mut State,
+    file: &dyn File,
+    old: Segments,
+    base: Position,
+    config: Config,
+) -> Result<(u64, SegmentHeader), LogError> {
+    let values = *state.values();
+    let number = old
+        .first
+        .checked_add(old.count)
+        .filter(|n| n.checked_add(1).is_some())
+        .ok_or(LogError::Refused("the segment numbers are spent"))?;
+    let header = SegmentHeader {
+        store: values.server_id.0,
+        number,
+        size: config.segment_size,
+        first: base.index + 1,
+        prev_term: base.term,
+        prev_hash: base.hash,
+    };
+    file.write_at(0, &header.encode()).map_err(LogError::Disk)?;
+    file.flush().map_err(LogError::Disk)?;
+    state
+        .update(|v| {
+            v.segments = Segments {
+                first: number,
+                count: 1,
+            };
+            v.marker = Marker {
+                index: base.index,
+                hash: base.hash,
+                committed: base.index,
+            };
+            if v.mark.take().is_some() {
+                v.repair.get_or_insert(Repair { required_end: None });
+            }
+        })
+        .map_err(LogError::State)?;
+    Ok((number, header))
+}
+
+/// Removes the segment files of run `old`, which `state` no longer lists,
+/// and flushes the folder. A file already gone is passed over.
+fn remove_run(fs: &dyn Fs, old: Segments) -> sys::Result<()> {
+    for number in old.first..old.first.saturating_add(old.count) {
+        match fs.remove(&segment_path(number)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    fs.flush_folder(FOLDER)
 }
 
 impl Log {
@@ -3096,6 +3157,117 @@ impl Log {
             fence: Some(number),
             ..CutDone::nothing(last)
         })
+    }
+
+    /// Discards the whole log for a state installed at `base`
+    /// (server-storage-format.md 6.8, step 5): the next segment, which
+    /// begins after `base`, is made, then one update of `state`, written to
+    /// both slots, lists it alone with the marker and the committed position
+    /// at `base`, then the old segment files are removed and the folder
+    /// flushed. Refused, writing nothing, while a batch is open. A crash
+    /// before the update leaves the old log; after it, the new one, and the
+    /// next open removes the files `state` no longer lists. A failure after
+    /// the segment is written stops the log.
+    pub fn discard(&mut self, base: Position) -> Result<(), LogError> {
+        self.usable()?;
+        self.check_lock()?;
+        if !self.batch.is_empty() {
+            return Err(LogError::Refused("a batch is open"));
+        }
+        if base.index >= MAX_INDEX {
+            return Err(LogError::Refused("the log is at its last index"));
+        }
+        self.prepare()?;
+        let file = self.spare.take().expect("prepared");
+        let old = self.segments();
+        let (number, header) = match begin_after(&mut self.state, &*file, old, base, self.config) {
+            Ok(made) => made,
+            Err(e) => {
+                self.poisoned = true;
+                return Err(e);
+            }
+        };
+        if let Err(e) = remove_run(&*self.fs, old) {
+            return Err(self.failed(e));
+        }
+        self.segs = vec![Seg {
+            number,
+            header,
+            file,
+        }];
+        self.write = Some(SEGMENT_HEADER);
+        self.durable = base;
+        self.appended = base;
+        self.anchor = base;
+        self.floor = base.index;
+        self.unreadable = None;
+        Ok(())
+    }
+
+    /// [`Log::discard`] for an open that finishes an install cut short
+    /// between its checkpoint and its update of `state` (format section
+    /// 6.8): the log is not open, and `state` is the one its open handed
+    /// back. The next segment is made as [`Log::prepare`] makes it; the
+    /// update also settles `state`'s mark of a passed-over copy, recording
+    /// the server in repair, its required end not yet known, when the mark
+    /// is set. Then the log is opened from `base` as usual.
+    pub fn open_discarding(
+        fs: Arc<dyn Fs>,
+        mut state: State,
+        config: Config,
+        base: Position,
+    ) -> Result<(Log, Opened), Box<OpenFailed>> {
+        let fail = |error, state| Err(Box::new(OpenFailed { error, state }));
+        if let Err(e) = config.check() {
+            return fail(e, state);
+        }
+        if !state.holds_lock_of(&*fs) {
+            return fail(
+                LogError::Refused(
+                    "the state's lock is not this store folder's, or is no longer held",
+                ),
+                state,
+            );
+        }
+        if base.index >= MAX_INDEX {
+            return fail(LogError::Refused("the log is at its last index"), state);
+        }
+        let old = state.values().segments;
+        let Some(number) = old
+            .first
+            .checked_add(old.count)
+            .filter(|n| n.checked_add(1).is_some())
+        else {
+            return fail(LogError::Refused("the segment numbers are spent"), state);
+        };
+        let path = segment_path(number);
+        let made = (|| -> sys::Result<Box<dyn File>> {
+            let file = match fs.open(&path, FileOptions::PLAIN) {
+                Ok(file) => file,
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    fs.create(&path, FileOptions::PLAIN)?
+                }
+                Err(e) => return Err(e),
+            };
+            file.allocate(config.segment_size)?;
+            file.flush()?;
+            fs.flush_folder(FOLDER)?;
+            drop(file);
+            fs.open(&path, FileOptions::SYNC)
+        })();
+        let file = match made {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::NoSpace => return fail(LogError::NoSpace(e), state),
+            Err(e) => return fail(LogError::Disk(e), state),
+        };
+        if let Err(e) = begin_after(&mut state, &*file, old, base, config) {
+            return fail(e, state);
+        }
+        drop(file);
+        if let Err(e) = remove_run(&*fs, old) {
+            return fail(LogError::Disk(e), state);
+        }
+        Log::open(fs, state, config, base)
     }
 
     /// Retire segments from the front once nothing needs their entries:

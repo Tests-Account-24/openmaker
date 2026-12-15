@@ -100,6 +100,7 @@ use crate::state::{Repair, SlotFault, State, StateError};
 use crate::sys::{self, ErrorKind, Fs, Random};
 use crate::tree::{self, Root, Tree};
 
+mod copy;
 mod member;
 pub(crate) use member::Fencing;
 pub use member::Recovered;
@@ -782,6 +783,11 @@ pub struct Store {
     /// ([`Store::take_applied`]).
     #[cfg(test)]
     applied: Vec<member::Applied>,
+    /// A leader's copies of its state, one per member at most, each with
+    /// the checkpoint it pins (section 7.5, "State, as built").
+    serving: std::collections::BTreeMap<ServerId, crate::copy::Serving>,
+    /// A member's copy of its leader's state, being walked.
+    copying: Option<crate::copy::Receiving>,
 }
 
 /// The bytes the log keeps at the end of its segment while `groups` groups
@@ -1514,6 +1520,25 @@ impl Store {
                             Log::open_settling(fs.clone(), f.state, config.log, start)
                                 .map_err(|f| failed(f.error))?
                         }
+                        // An install cut short between its checkpoint and
+                        // its update of `state` (format section 6.8): the
+                        // newest checkpoint is past the marker, and the log
+                        // ends before its entry or holds another there. The
+                        // open finishes it, discarding the log; with the
+                        // mark of a passed-over copy set, the same update
+                        // records the member in repair.
+                        LogError::Damaged(d)
+                            if member
+                                && matches!(
+                                    d.kind,
+                                    log::DamageKind::Gap | log::DamageKind::Start
+                                )
+                                && start.index > f.state.values().marker.index =>
+                        {
+                            found |= f.state.values().mark.is_some();
+                            Log::open_discarding(fs.clone(), f.state, config.log, start)
+                                .map_err(|f| failed(f.error))?
+                        }
                         e => return Err(failed(e)),
                     },
                 };
@@ -1803,6 +1828,8 @@ impl Store {
             fence_unrecorded,
             #[cfg(test)]
             applied: replay_applied,
+            serving: std::collections::BTreeMap::new(),
+            copying: None,
         };
         if member {
             // A member writes no entry of its own: its leader appends (section
@@ -2370,8 +2397,12 @@ impl Store {
             .restore_points()
             .into_iter()
             .map(|(rp, _)| rp.entry.index);
+        // A copy a leader serves: the entries after its state are there
+        // when the member has installed it (section 7.5).
+        let copies = self.serving.values().map(|s| s.entry());
         checkpoints
             .chain(points)
+            .chain(copies)
             .min()
             .unwrap_or(self.published.position.index)
             .saturating_add(1)

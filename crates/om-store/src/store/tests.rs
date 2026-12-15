@@ -5742,3 +5742,195 @@ fn a_member_s_leaving_outlasts_a_crash_at_every_step() {
     }
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
 }
+
+/// The payloads of a state to copy: a file, then changes to it, some with
+/// values long enough to spill to overflow pages.
+fn copy_payloads(n: u64) -> Vec<(u64, Payload)> {
+    let mut out = vec![(
+        1,
+        Payload::File(FileEvent::Added {
+            name: b"copied".to_vec(),
+            flags: 0,
+            page0: vec![7; 16],
+        }),
+    )];
+    for i in 2..=n {
+        let mut edits = Vec::new();
+        for k in 0..6u64 {
+            let len = if (i + k) % 7 == 0 { 5_000 } else { 300 };
+            let path = vec![b"r".to_vec(), ((i * 6 + k) % 40).to_be_bytes().to_vec()];
+            edits.push(Edit::leaf(path, vec![(i + k) as u8; len]));
+        }
+        let change = Change {
+            edits,
+            ..Change::default()
+        };
+        out.push((1, Payload::Change(change)));
+    }
+    out
+}
+
+/// A member store on its own disk holding `payloads`, committed, published
+/// and checkpointed.
+fn copy_member(seed: u64, payloads: &[(u64, Payload)]) -> (Sim, Arc<dyn Fs>, Store) {
+    let sim = Sim::new(seed);
+    let fs: Arc<dyn Fs> = Arc::new(sim.fs());
+    Store::create_member(fs.clone(), &sim.random(), CONFIG).unwrap();
+    let (mut store, _) = Store::open_member(fs.clone(), CONFIG, Fencing::Kept).unwrap();
+    for (file, payload) in payloads {
+        store.propose(1, *file, payload).unwrap();
+        let durable = store.flush_member(0).unwrap();
+        store.set_committed(durable.index).unwrap();
+        store.publish(durable.index).unwrap();
+    }
+    store.checkpoint_member().unwrap();
+    (sim, fs, store)
+}
+
+/// Every page of every tree of `store`'s newest version reads back,
+/// checked against the hash its parent holds.
+fn trees_whole(store: &Store) -> Result<u64, String> {
+    use crate::page::PageStore;
+    let mut pages = 0;
+    for (name, root) in store.pages.trees() {
+        let mut stack = vec![(root.page, root.hash)];
+        while let Some((n, h)) = stack.pop() {
+            let page = store
+                .pages
+                .read(n, &h)
+                .map_err(|f| format!("tree {name}, page {n}: {f}"))?;
+            pages += 1;
+            stack.extend(page.references());
+        }
+    }
+    Ok(pages)
+}
+
+/// Runs a copy of `leader`'s state into `member` by hand, each request
+/// answered within `bytes`, and installs it.
+fn copy_state(
+    leader: &mut Store,
+    member: &mut Store,
+    bytes: u64,
+) -> Result<Option<copy::Installed>, WriteError> {
+    let to = member.server();
+    let offered = leader.offer_state(to, 1, 1)?.expect("a checkpoint to pin");
+    assert!(member.begin_state_copy(offered.at, offered.trees)?);
+    for _ in 0..10_000 {
+        let want = member.state_want().unwrap();
+        let give = leader.give_state(to, 1, &want, bytes).unwrap();
+        let Some((_, complete)) = member.take_state(&give)? else {
+            return Ok(None);
+        };
+        if complete {
+            return member.install_state();
+        }
+    }
+    panic!("the copy did not end");
+}
+
+/// A member copies its leader's state (section 7.5, "State, as built"):
+/// with nothing in common, and holding an older state of the same log,
+/// whose unchanged pages it keeps. Either way it ends with the leader's
+/// root hashes, every page whole, its log beginning after the installed
+/// entry, and opens again on the installed state.
+#[test]
+fn a_member_installs_its_leader_s_state_and_opens_on_it() {
+    let payloads = copy_payloads(60);
+    for common in [0usize, 40] {
+        let (_, _, mut leader) = copy_member(61, &payloads);
+        let (_, fs, mut member) = copy_member(62, &payloads[..common]);
+        let before = trees_whole(&member).unwrap();
+        let installed = copy_state(&mut leader, &mut member, 16 << 10)
+            .unwrap()
+            .expect("installed");
+        assert_eq!(installed.at.index, 60);
+        assert!(!installed.kept_log);
+        assert_eq!(member.root_hashes(), leader.root_hashes());
+        let pages = trees_whole(&member).unwrap();
+        assert!(pages > before, "{pages} pages, {before} before");
+        assert_eq!(member.log_base().index, 60);
+        assert_eq!(member.published().index, 60);
+        assert_eq!(member.committed_position(), 60);
+        assert_eq!(
+            member.checkpoints().len(),
+            1,
+            "the older checkpoint retired"
+        );
+        let hashes = member.root_hashes();
+        drop(member);
+        let (member, _) = Store::open_member(fs, CONFIG, Fencing::Kept).unwrap();
+        assert_eq!(member.published().index, 60);
+        assert_eq!(member.root_hashes(), hashes);
+        trees_whole(&member).unwrap();
+    }
+}
+
+/// A copy and its install outlast a crash at every disk call (format
+/// section 6.8): the member opens on its old state or on the installed
+/// one, each whole, with the root hashes of its entry, and both are
+/// reached; an open after a crash between the install's checkpoint and its
+/// update of `state` finishes the install.
+#[test]
+fn a_copy_and_its_install_outlast_a_crash_at_every_disk_call() {
+    let payloads = copy_payloads(30);
+    let (_, _, leader) = copy_member(71, &payloads);
+    let new = leader.root_hashes();
+    let build = || {
+        let (_, _, leader) = copy_member(71, &payloads);
+        let (sim, fs, member) = copy_member(72, &payloads[..12]);
+        (leader, sim, fs, member)
+    };
+    let (old, steps) = {
+        let (mut leader, sim, _, mut member) = build();
+        let old = member.root_hashes();
+        let begin = sim.steps();
+        copy_state(&mut leader, &mut member, 16 << 10)
+            .unwrap()
+            .unwrap();
+        (old, sim.steps() - begin)
+    };
+    let mut seen = [0u64; 2];
+    let mut finished = 0;
+    for step in 1..=steps {
+        for fates in [Fates::KeepAll, Fates::LoseAll, Fates::Drawn] {
+            let (mut leader, sim, fs, mut member) = build();
+            sim.set_crash_fates(fates);
+            sim.place(sim.steps() + step, Fault::Crash);
+            let r = copy_state(&mut leader, &mut member, 16 << 10);
+            assert!(
+                !matches!(r, Ok(Some(_))),
+                "step {step}: installed through a crash"
+            );
+            drop(member);
+            sim.restart();
+            sim.set_crash_fates(Fates::Drawn);
+            // The marker `state` records before the open: one before the
+            // installed entry, opened on the installed state, is an install
+            // the open finished.
+            let marker = crate::state::copies_in(&sim.durable(crate::state::FILE).unwrap())
+                .iter()
+                .flatten()
+                .map(|(number, v)| (*number, v.marker.index))
+                .max()
+                .map(|(_, index)| index);
+            let (member, _) = Store::open_member(fs, CONFIG, Fencing::Kept)
+                .unwrap_or_else(|e| panic!("step {step}, {fates:?}: {e}"));
+            let hashes = member.root_hashes();
+            let at = member.published().index;
+            trees_whole(&member).unwrap_or_else(|e| panic!("step {step}, {fates:?}: {e}"));
+            match at {
+                12 => assert_eq!(hashes, old, "step {step}"),
+                30 => {
+                    assert_eq!(hashes, new, "step {step}");
+                    assert_eq!(member.log_base().index, 30, "step {step}");
+                    finished += u64::from(marker.is_some_and(|m| m < 30));
+                }
+                _ => panic!("step {step}, {fates:?}: opened at {at}"),
+            }
+            seen[usize::from(at == 30)] += 1;
+        }
+    }
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+    assert!(finished > 0, "no open finished an install: {seen:?}");
+}

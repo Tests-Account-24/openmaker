@@ -524,7 +524,7 @@ impl Store {
     }
 
     /// Publishes the version of applied entry `last`.
-    fn publish_at(&mut self, last: Position) -> Result<(), WriteError> {
+    pub(super) fn publish_at(&mut self, last: Position) -> Result<(), WriteError> {
         if last.index == self.published.position.index {
             return Ok(());
         }

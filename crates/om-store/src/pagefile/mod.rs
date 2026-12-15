@@ -86,6 +86,7 @@
 //! a tree's page, not an overflow page, which the unit wrote.
 
 mod cache;
+mod copy;
 mod map;
 mod meta;
 mod space;
@@ -99,6 +100,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+pub use copy::{Copy, CopyError};
 pub use map::Version;
 pub use meta::{MetaFault, MAX_RESTORE_NAME, MAX_RESTORE_POINTS, MAX_TREES};
 pub use space::entry_bound;
@@ -1786,6 +1788,11 @@ impl PageFile {
         };
         let pf = PageFile::assemble(file, config, loaded.map, newest, older, next_number, mark);
         Ok((pf, opened))
+    }
+
+    /// Pages of the newest version waiting in memory for a checkpoint.
+    pub fn waiting(&self) -> u64 {
+        self.lock().live_dirty()
     }
 
     /// Whether a write or flush has failed (the store must stop).

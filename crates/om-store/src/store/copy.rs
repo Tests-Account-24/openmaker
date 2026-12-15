@@ -1,0 +1,224 @@
+//! A copy of a member's state between stores (`docs/server-storage.md`
+//! section 7.5, "State, as built"): a leader's pins and answers, and a
+//! member's walk and install. Reached only through
+//! [`crate::consensus::Member`], which runs what its core asks.
+//!
+//! A copy that cannot go on for its member's own reasons (no room, a page
+//! that fails to write, a root that does not read back) is dropped and the
+//! member goes on: the leader offers again. A failure from the install's
+//! flush on stops the store, which opens on the old state or the installed
+//! one (server-storage-format.md 6.8).
+
+use super::{Position, Store, WriteError};
+use crate::copy::{Give, Receiving, Serving, Taken, Want};
+use crate::entry::ServerId;
+use crate::log;
+use crate::page::Hash;
+use crate::pagefile::{CopyError, EntryId};
+
+/// What a leader offers for a copy: the state's entry and its number of
+/// trees, in this build's tree format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Offered {
+    pub at: EntryId,
+    pub trees: u32,
+}
+
+/// What an install did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Installed {
+    pub at: EntryId,
+    /// The log held the installed entry and was kept; otherwise it was
+    /// discarded and begins after it.
+    pub kept_log: bool,
+}
+
+/// A copy a leader holds, as the simulator sees it: the member, the copy's
+/// number, the member's start and the entry pinned.
+#[cfg(test)]
+pub(crate) type Pinned = (ServerId, u64, u64, u64);
+
+impl Store {
+    /// The offer of copy `copy` to member `to`'s start `start`: the one
+    /// already pinned for it, or the newest checkpoint pinned anew, which
+    /// replaces any other copy for that member. `None` when no checkpoint
+    /// can be pinned now: nothing is offered.
+    pub(crate) fn offer_state(
+        &mut self,
+        to: ServerId,
+        copy: u64,
+        start: u64,
+    ) -> Result<Option<Offered>, WriteError> {
+        self.usable()?;
+        if !self
+            .serving
+            .get(&to)
+            .is_some_and(|s| s.copy == copy && s.start == start)
+        {
+            self.serving.remove(&to);
+            match Serving::pin(&self.pages, copy, start) {
+                Ok(serving) => {
+                    self.serving.insert(to, serving);
+                }
+                Err(_) => return Ok(None),
+            }
+        }
+        let s = &self.serving[&to];
+        Ok(Some(Offered {
+            at: s.at,
+            trees: s.trees().len() as u32,
+        }))
+    }
+
+    /// What copy `copy` to member `to` gives for `want`, within
+    /// `max_bytes`; `None` when no such copy is pinned.
+    pub(crate) fn give_state(
+        &self,
+        to: ServerId,
+        copy: u64,
+        want: &Want,
+        max_bytes: u64,
+    ) -> Option<Give> {
+        let s = self.serving.get(&to).filter(|s| s.copy == copy)?;
+        Some(s.give(&self.pages, want, max_bytes))
+    }
+
+    /// Ends the copy pinned for member `to`, or every copy.
+    pub(crate) fn unpin(&mut self, to: Option<ServerId>) {
+        match to {
+            Some(to) => {
+                self.serving.remove(&to);
+            }
+            None => self.serving.clear(),
+        }
+    }
+
+    /// The copies pinned.
+    #[cfg(test)]
+    pub(crate) fn pinned(&self) -> Vec<Pinned> {
+        self.serving
+            .iter()
+            .map(|(to, s)| (*to, s.copy, s.start, s.entry()))
+            .collect()
+    }
+
+    /// Begins a copy of a state at `at` of `trees` trees, replacing any
+    /// other. Not begun (`false`) when the state is not past the published
+    /// entry, or the page file refuses it: the page file's versions only
+    /// move on.
+    pub(crate) fn begin_state_copy(&mut self, at: EntryId, trees: u32) -> Result<bool, WriteError> {
+        self.usable()?;
+        self.copying = None;
+        if at.index <= self.published.position.index {
+            return Ok(false);
+        }
+        match Receiving::begin(&self.pages, self.published.pin.clone(), at, trees) {
+            Ok(r) => {
+                self.copying = Some(r);
+                Ok(true)
+            }
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// What the copy asks next; `None` without a copy.
+    pub(crate) fn state_want(&self) -> Option<Want> {
+        self.copying.as_ref().map(|r| r.want())
+    }
+
+    /// The entry the copy's state is at; `None` without a copy.
+    pub(crate) fn copying_at(&self) -> Option<EntryId> {
+        self.copying.as_ref().map(|r| r.at())
+    }
+
+    /// Takes an answer into the copy: what it took, and whether the copy is
+    /// complete. `None` without a copy, or when the copy could not go on
+    /// and was dropped.
+    pub(crate) fn take_state(&mut self, give: &Give) -> Result<Option<(Taken, bool)>, WriteError> {
+        self.usable()?;
+        let Some(r) = self.copying.as_mut() else {
+            return Ok(None);
+        };
+        match r.take(give) {
+            Ok(taken) => Ok(Some((taken, r.complete()))),
+            Err(_) => {
+                self.copying = None;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Drops the copy: what it took is given back.
+    pub(crate) fn drop_state_copy(&mut self) {
+        self.copying = None;
+    }
+
+    /// Installs the complete copy (section 7.5; server-storage-format.md
+    /// 6.8): the page file's install, then the log kept when it holds the
+    /// installed entry durable with the same term and hash, otherwise
+    /// discarded, then the installed entry published. `None` when there is
+    /// nothing to install or the copy could not go on and was dropped.
+    /// Refused when the copy is not complete, or the published entry moved
+    /// since it began. A failure from the install's flush on stops the
+    /// store.
+    pub(crate) fn install_state(&mut self) -> Result<Option<Installed>, WriteError> {
+        self.usable()?;
+        let Some(r) = self.copying.take() else {
+            return Ok(None);
+        };
+        let at = r.at();
+        if r.own_entry() != self.published.position.index || at.index <= r.own_entry() {
+            return Err(WriteError::Rule(
+                "a copy installed over another version than the one it was compared with",
+            ));
+        }
+        let Some((trees, released)) = r.plan() else {
+            return Err(WriteError::Rule("a copy installed before it is complete"));
+        };
+        // Pages of the published version waiting in memory are written
+        // first: the install's checkpoint writes only what its new trees
+        // reach through pages in memory.
+        if self.pages.waiting() > 0 {
+            self.checkpoint_member()?;
+        }
+        match r.into_copy().install(&trees, &released) {
+            Ok(_) => {}
+            Err(CopyError::Space(_) | CopyError::Root { .. }) if !self.pages.failed() => {
+                return Ok(None);
+            }
+            Err(CopyError::Refused(why)) if !self.pages.failed() => {
+                return Err(self.stop(format!("a copy's install was refused: {why}")));
+            }
+            Err(e) => return Err(self.stop(format!("a copy's install failed: {e}"))),
+        }
+        let position = log::Position {
+            index: at.index,
+            term: at.term,
+            hash: at.hash.0,
+        };
+        let holds = at.index <= self.log.durable().index
+            && self.entry_at(at.index)? == Some((at.term, at.hash.0));
+        if holds {
+            if self.log.committed() < at.index {
+                self.set_committed(at.index)?;
+            }
+        } else if let Err(e) = self.log.discard(position) {
+            return Err(self.stop_log(format!("the log's discard for an install: {e}"), &e));
+        }
+        self.publish_at(Position {
+            index: at.index,
+            term: at.term,
+            hash: Hash(at.hash.0),
+        })?;
+        #[cfg(test)]
+        self.applied.push((
+            at.index,
+            at.hash.0,
+            super::member::newest_root_hashes(&self.pages),
+        ));
+        Ok(Some(Installed {
+            at,
+            kept_log: holds,
+        }))
+    }
+}
