@@ -2271,12 +2271,12 @@ It checks, over the change's net edits (`StoreBacking::net`):
    `om_hbam::writer::unwritable_key` (a segment over 219 bytes, a path
    deeper than 16, a list holding a value, a list or a value in pieces at
    the deepest level, an item no page holds);
-2. every list an operation gave whole to `Transaction::replace`, on the
-   node before it becomes edits: its children in strictly increasing key
-   order, without repeats, as the writer requires (an op13 upload out of
-   order fails the file engine's save,
-   [#1244](https://github.com/OpenMaker-Dev/openmaker/issues/1244)), where
-   the store's tree would put them in order and hold them;
+2. every list an operation gave whole to `Transaction::replace`, as the
+   file engine's tree holds it after the change's later writes: its
+   children in strictly increasing key order, without repeats, as the
+   writer requires (an op13 upload out of order fails the file engine's
+   save, [#1244](https://github.com/OpenMaker-Dev/openmaker/issues/1244)),
+   where the store's tree would put them in order and hold them;
 3. a write the transaction refused (`Transaction::refuse`), as on the file
    engine;
 4. the store's own bounds (`om_store::tree::check_edits`: 64 segments and
@@ -2286,13 +2286,26 @@ It checks, over the change's net edits (`StoreBacking::net`):
 5. the export index's bound for every new path (`index_entry_cost` at most
    `MAX_INDEX_ENTRY`, 1,019 bytes), as the import checks it.
 
-What the change holds otherwise than the file engine (a list given out of
-key order, as given; a value held in pieces; what lies past the store's
-bounds, with the writer's verdict on it) is kept by each savepoint level,
-and settled by every later write at, above or beneath its path as the
-file engine's tree there then is: also by a write that changes nothing in
-the store, so that a list given out of order and then in order is stored
-on both, and a node the store could not hold, then removed, is forgotten.
+What the change holds otherwise than the file engine (a value held in
+pieces; what lies past the store's bounds, with the writer's verdict on
+it) is kept by each savepoint level, and settled by every later write at,
+above or beneath its path as the file engine's tree there then is: also
+by a write that changes nothing in the store, so that a node the store
+could not hold, then removed, is forgotten. Where a write gives a list out
+of key order or with a key repeated, the backing keeps the file engine's
+tree there for the rest of the change (`engine::backing::store::Given`):
+the file engine finds a child in such a list by a binary search of the
+order given, which can find another node than the store's search of key
+order, or none, so a later write there changes another node, a put's
+check (`put_refusals`) can take a put the store refuses, and a savepoint
+taken back puts each node back by the same search, elsewhere than it was
+or with the list in key order again. Each write at, above or beneath it
+is made there as the file engine makes it and kept in a journal of the
+savepoint level as the file engine's journal keeps it, and a level taken
+back is rolled back there the same way. While that tree is out of order
+the check is the writer's walk of it; once it is in key order the store
+is given it, so that a list given out of order and then put in order, by
+a write or by a take-back, is stored on both.
 A write past the store's bounds makes in the store the ancestors the file
 engine's put makes (lists, a value among them a list holding it), so that
 only the part past the bounds differs, and its verdict is kept where that
