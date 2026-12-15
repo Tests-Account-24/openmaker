@@ -868,11 +868,25 @@ impl OpenMakerApp {
                         pending: true,
                         ..
                     }) => {
-                        self.presentation = Some(Presentation::Window {
-                            id: target,
-                            pending: true,
-                            last: true,
-                        });
+                        let target_hidden = if target == id {
+                            finished_hidden
+                        } else {
+                            self.window_hidden(target)
+                        };
+                        if target_hidden || !self.has_window(target) {
+                            self.presentation =
+                                (!finished_hidden).then_some(Presentation::Window {
+                                    id,
+                                    pending: true,
+                                    last: true,
+                                });
+                        } else {
+                            self.presentation = Some(Presentation::Window {
+                                id: target,
+                                pending: true,
+                                last: true,
+                            });
+                        }
                     }
                     None => {}
                 }
@@ -1107,8 +1121,17 @@ impl OpenMakerApp {
             }
             return;
         }
-        if self.window_hidden(id) || self.w.connection_lost.is_some() {
+        if self.w.connection_lost.is_some() {
             self.presentation = None;
+            return;
+        }
+        if self.window_hidden(id) {
+            // A frozen window can announce selection before its thaw/reveal
+            // update arrives: keep the explicit selection pending while the
+            // script runs, and drop it if still hidden at completion.
+            if last || !self.script.running {
+                self.presentation = None;
+            }
             return;
         }
         let id = self.blocking_dialog(id).unwrap_or(id);

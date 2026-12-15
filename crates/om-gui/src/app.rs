@@ -10468,6 +10468,104 @@ mod tests {
     }
 
     #[test]
+    fn a_frozen_selected_peer_survives_an_intervening_frame_and_hidden_peer_stays_hidden() {
+        use crate::scripting::{ScriptEvent, WindowUpdate};
+        let ctx = egui::Context::default();
+        let make_update = |state, background| {
+            Box::new(WindowUpdate {
+                file: 0,
+                state,
+                data_changed: false,
+                refreshed: false,
+                objects: Vec::new(),
+                scroll: Vec::new(),
+                fronted: Vec::new(),
+                originals: Default::default(),
+                found_set: None,
+                background,
+            })
+        };
+
+        // Case 1: Peer (2) is hidden when Focus(2) arrives, a UI frame ticks
+        // `present_window`, then Peer thaws in a background Window update and
+        // the script finishes in Root (1). Peer must come to the front.
+        let mut app = two_record_windows();
+        let epoch = app.epoch;
+        app.script.running = true;
+        app.windows[0].hidden = true;
+        let root_state = app.with_window(1, |app| app.window_state()).unwrap();
+        let mut peer_state = app.with_window(2, |app| app.window_state()).unwrap();
+        peer_state.hidden = false;
+
+        app.on_response(
+            &ctx,
+            worker::Response {
+                epoch,
+                window: 2,
+                reply: Reply::Script(ScriptEvent::Viewport(egui::ViewportCommand::Focus)),
+            },
+        );
+        app.present_window(&ctx);
+        assert_eq!(app.window_ids()[0], 1);
+
+        app.on_response(
+            &ctx,
+            worker::Response {
+                epoch,
+                window: 2,
+                reply: Reply::Script(ScriptEvent::Window(make_update(peer_state, true))),
+            },
+        );
+        app.on_response(
+            &ctx,
+            worker::Response {
+                epoch,
+                window: 1,
+                reply: Reply::Script(ScriptEvent::Finished {
+                    window: make_update(root_state.clone(), false),
+                    globals: Box::default(),
+                    message: None,
+                }),
+            },
+        );
+        app.present_window(&ctx);
+        assert_eq!(app.window_ids()[0], 2);
+        assert!(!app.w.hidden);
+
+        // Case 2: Peer (2) stays hidden through Finished(Root). Peer must
+        // stay hidden and behind Root, and the pending presentation is cleared.
+        let mut app = two_record_windows();
+        let epoch = app.epoch;
+        app.script.running = true;
+        app.windows[0].hidden = true;
+        app.on_response(
+            &ctx,
+            worker::Response {
+                epoch,
+                window: 2,
+                reply: Reply::Script(ScriptEvent::Viewport(egui::ViewportCommand::Focus)),
+            },
+        );
+        app.present_window(&ctx);
+        app.on_response(
+            &ctx,
+            worker::Response {
+                epoch,
+                window: 1,
+                reply: Reply::Script(ScriptEvent::Finished {
+                    window: make_update(root_state, false),
+                    globals: Box::default(),
+                    message: None,
+                }),
+            },
+        );
+        app.present_window(&ctx);
+        assert_eq!(app.window_ids()[0], 1);
+        assert!(app.windows[0].hidden);
+        assert!(app.presentation.is_none());
+    }
+
+    #[test]
     fn a_refused_save_behind_cancels_its_click_but_not_the_front_windows_focus() {
         let ctx = egui::Context::default();
         let mut app = two_record_windows();
