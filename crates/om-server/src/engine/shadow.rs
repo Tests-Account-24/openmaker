@@ -59,18 +59,22 @@
 //! holds as a list and the backings then answer otherwise
 //! ([`unlisted_parent`]); a file whose tree the store holds otherwise.
 //! **Counted differences**: a write past what the store holds
-//! (`super::backing::store`'s "Bounds"), which the file engine holds in
-//! memory and refuses to save, after which the twin is
-//! made again; net edits past one entry's bounds (`Bounds::of` the default
-//! log), which this pull request's store logs nothing of. While the twin
-//! runs, the tests' hooks that panic on this thread are switched off, and a
-//! test's failed read (`READ_FAULT`) is counted from where it stood when the
-//! file engine's run began, so that the twin's run fails the same read: the
-//! fault tests (`field_work_faults`, the commits' and field work's failing
-//! reads) run every failed read on the store backing too, and the number of
-//! reads and what the failed read found (past the first write, beside the
-//! tree) are compared as well. The twin's run writes the operation's log
-//! lines again; a test that reads the log leaves those out ([`in_twin`]).
+//! (`super::backing::store`'s "Bounds"), which the file engine accepts,
+//! holds whole and saves in pieces; the twin is then made again only once
+//! the file engine's tree holds nothing past what the store holds, so not
+//! until the file is hosted again, each operation of that load counted as
+//! not run until then; net edits past one entry's bounds (`Bounds::of` the
+//! default log), which this pull request's store logs nothing of. The
+//! oracles print these counts at their end ([`ShadowCounts::line`]). While
+//! the twin runs, the tests' hooks that panic on this thread are switched
+//! off, and a test's failed read (`READ_FAULT`) is counted from where it
+//! stood when the file engine's run began, so that the twin's run fails the
+//! same read: the fault tests (`field_work_faults`, the commits' and field
+//! work's failing reads) run every failed read on the store backing too,
+//! and the number of reads and what the failed read found (past the first
+//! write, beside the tree) are compared as well. The twin's run writes the
+//! operation's log lines again; a test that reads the log leaves those out
+//! ([`in_twin`]).
 //!
 //! **Switched on** with the write check (`FileEngine::check_writes`, so
 //! `Server::checking_reads`), and in the oracles, when `OM_STORE_SHADOW` is
@@ -148,6 +152,8 @@ impl Default for Shadow {
 pub struct ShadowCounts {
     /// Operations run on both engines' backings and compared, by kind.
     pub compared: BTreeMap<String, u64>,
+    /// Of those compared, the operations whose change was taken back.
+    pub taken_back: u64,
     /// Operations not run on the twin, by kind and why.
     pub skipped: BTreeMap<(String, &'static str), u64>,
     /// Twins made from the file engine's tree, by why.
@@ -163,6 +169,50 @@ pub struct ShadowCounts {
     /// the store backing does not answer as the file engine
     /// (`backing::store`, "Reads with a limit"): compared as they answered.
     pub limited: BTreeMap<String, u64>,
+}
+
+impl ShadowCounts {
+    /// `other`'s counts added to these: what several servers' shadows
+    /// compared, as the oracles sum them over their seeds.
+    pub fn add(&mut self, other: &ShadowCounts) {
+        fn sum<K: Clone + Ord>(into: &mut BTreeMap<K, u64>, from: &BTreeMap<K, u64>) {
+            for (key, count) in from {
+                *into.entry(key.clone()).or_default() += count;
+            }
+        }
+        sum(&mut self.compared, &other.compared);
+        self.taken_back += other.taken_back;
+        sum(&mut self.skipped, &other.skipped);
+        sum(&mut self.made, &other.made);
+        sum(&mut self.stated, &other.stated);
+        self.batches += other.batches;
+        self.batch_edits += other.batch_edits;
+        self.forced_by_reads += other.forced_by_reads;
+        sum(&mut self.limited, &other.limited);
+    }
+
+    /// The counts on one line, each by why rather than by kind: compared
+    /// (and of those taken back), not run, and counted differences.
+    pub fn line(&self) -> String {
+        fn by_why(counts: &BTreeMap<(String, &'static str), u64>) -> String {
+            let mut whys: BTreeMap<&str, u64> = BTreeMap::new();
+            for ((_, why), count) in counts {
+                *whys.entry(why).or_default() += count;
+            }
+            let whys: Vec<String> = whys.iter().map(|(why, n)| format!("{why} {n}")).collect();
+            match whys.is_empty() {
+                true => "none".into(),
+                false => whys.join(", "),
+            }
+        }
+        format!(
+            "shadow: compared {} ({} taken back); not run: {}; counted differences: {}",
+            self.compared.values().sum::<u64>(),
+            self.taken_back,
+            by_why(&self.skipped),
+            by_why(&self.stated),
+        )
+    }
 }
 
 /// One file's twin (the module doc).
@@ -209,7 +259,11 @@ const UNLISTED: &str = "a node holds children without a list flag, which the sto
 
 /// Why no twin is made of a tree with a value or a path past what the store
 /// holds (`om_store::tree::check_edits`).
-const PAST_BOUNDS: &str = "a value or a path past what the store holds";
+pub(super) const PAST_BOUNDS: &str = "a value or a path past what the store holds";
+
+/// The counted difference of a write past what the store holds, which the
+/// file engine accepts (the module doc).
+pub(super) const BEYOND: &str = "a write past what the store holds";
 
 /// Whether a node of `root`, but the root, has children and no list flag
 /// (`push`). A file can hold one: the file engine's reader keeps a key that
@@ -825,7 +879,7 @@ impl Shadowed {
                 twin: None,
                 backing: None,
                 differences,
-                stated: Some("a write past what the store holds"),
+                stated: Some(BEYOND),
                 written: theirs.written.clone(),
             };
         }
@@ -989,7 +1043,10 @@ impl TwinRun {
             return Err(differences.join("; "));
         }
         shadow.count(
-            |c| *c.compared.entry(kind.clone()).or_default() += 1,
+            |c| {
+                *c.compared.entry(kind.clone()).or_default() += 1;
+                c.taken_back += u64::from(!kept);
+            },
             &kind,
             if kept {
                 "compared"

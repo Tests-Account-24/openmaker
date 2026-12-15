@@ -6317,3 +6317,76 @@ fn an_upload_never_takes_the_key_of_a_member_the_library_holds() {
     );
     assert_eq!(node_at(&file, &photo), Some(before.0));
 }
+
+/// A field catalog uploaded holding a value of 70,000 bytes, past the
+/// 65,535 a value of the store engine holds: the file engine accepts it,
+/// holds it whole and saves it in pieces of 1,000 bytes (`om_hbam::writer`).
+/// The shadow counts the upload once as a write past what the store holds,
+/// each later operation of that load as not run for the value past what the
+/// store holds, and compares the file's operations again once it is hosted
+/// again, the value then in pieces.
+#[cfg(debug_assertions)]
+#[test]
+fn a_value_past_what_the_store_holds_is_counted_until_the_file_is_hosted_again() {
+    use super::shadow::{BEYOND, PAST_BOUNDS};
+    let t = uint_segment(fixture::TABLE);
+    let tree = fixture::tree(&[], true);
+    let engine = engine();
+    engine.shadow_writes();
+    let disk = fixture::TempFile::from_tree("value-past-the-store", &tree);
+    let file = load_with(&disk, &engine);
+    let mut catalog = tree.at(&[&t, &[3]]).unwrap().clone();
+    let value: [&[u8]; 3] = [&[5], &uint_segment(fixture::CODE), &[0x40]];
+    catalog.put(&value, OwnedNode::leaf(Vec::new(), vec![b'x'; 70_000]));
+    let upload = || {
+        Operation::UploadToCatalog(UploadToCatalog {
+            path: vec![t.clone(), vec![3]],
+            node: catalog.clone(),
+        })
+    };
+    let update = || {
+        Operation::UpdateTable(UpdateTable {
+            table: t.clone(),
+            account: fixture::ACCOUNT.into(),
+        })
+    };
+    let before = engine.shadow_counts().unwrap();
+    let kind = |kind: &str, why| (kind.to_owned(), why);
+    assert_eq!(
+        engine.submit(&file, upload()).reply,
+        Reply::UploadToCatalog(Ok(true))
+    );
+    engine.submit(&file, update());
+    engine.submit(&file, upload());
+    let held = engine.shadow_counts().unwrap();
+    assert_eq!(
+        held.stated,
+        BTreeMap::from([(kind("UploadToCatalog", BEYOND), 1)])
+    );
+    assert_eq!(
+        held.skipped,
+        BTreeMap::from([
+            (kind("UpdateTable", PAST_BOUNDS), 1),
+            (kind("UploadToCatalog", PAST_BOUNDS), 1),
+        ])
+    );
+    assert_eq!(held.compared, before.compared);
+    // Saved in pieces, and hosted again.
+    let saved = om_hbam::HbamFile::open(&disk.0).unwrap();
+    let pieces = saved
+        .subtree(&[&t, &[3], value[0], value[1], value[2]])
+        .unwrap();
+    assert_eq!(pieces.map(|node| node.children.len()), Some(71));
+    drop(file);
+    let file = load_with(&disk, &engine);
+    engine.submit(&file, update());
+    let hosted_again = engine.shadow_counts().unwrap();
+    assert_eq!(
+        (hosted_again.stated, hosted_again.skipped),
+        (held.stated, held.skipped)
+    );
+    assert_eq!(
+        hosted_again.compared.get("UpdateTable"),
+        Some(&(held.compared.get("UpdateTable").unwrap_or(&0) + 1))
+    );
+}

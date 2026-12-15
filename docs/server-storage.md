@@ -2194,10 +2194,17 @@ answers every call as the file engine's does:
   kept counts, the bases, and the count of changes against which the
   accounts were last decoded) is kept by each savepoint level as the
   journal keeps it, so that both backings give the same.
-- **A write past what the store holds** (section 6.11: 64 segments,
-  65,535 bytes of path or of value), which the file engine holds in
-  memory when it is written unchecked and fails to save, is refused, with
-  nothing applied, and recorded.
+- **A write past what the store holds** (section 6.11: 64 segments, 65,535
+  bytes of path or of value) is refused, with nothing applied, and
+  recorded. The file engine accepts such a value: a checked upload (op13)
+  of one 70,000-byte leaf is held whole in memory and saved as a list of
+  71 nodes, its length and 70 pieces of 1,000 bytes, as the writer saves
+  every value over 1,000 bytes (`om_hbam::writer`, which refuses only a
+  value past 4 GiB). Where the file engine accepts a value over 65,535
+  bytes, the store engine must split it as the writer does or refuse the
+  write; that is not built, and belongs to the step that refuses a change
+  before it is logged
+  ([#764](https://github.com/OpenMaker-Dev/openmaker/issues/764)).
 - **A read with a limit** (a subtree or a page of subtrees asked for
   with a limit of bytes) is not answered as the file engine answers it:
   the store counts the subtree it builds, the file engine the memory of
@@ -2236,8 +2243,12 @@ of its draft are applied to it in one unit, the entry the store engine
 will log, or nothing when the file engine took the change back. It is
 made again when the file engine's tree changed outside a shadowed
 operation (a debug build counts the tree's changes), when a save that
-failed took out an index, and after a counted difference; each operation
-starts from the file engine's state beside the tree as it is then.
+failed took out an index, and after a counted difference, once the file
+engine's tree holds nothing past what the store holds: after a value it
+accepted past that, not until the file is hosted again, the value then
+in pieces, each operation of that load counted as not run until then.
+Each operation starts from the file engine's state beside the tree as it
+is then.
 Compared for each operation:
 - its outcome (reply, notices, read-only hold);
 - what the transaction keeps beside its writes (a commit begun, ids
@@ -2256,17 +2267,18 @@ Compared for each operation:
   compared whole then), the derived state, the verified-index marks, the
   kept counts and the bases.
 
-A test that fails a read of the file engine's transaction
-(`READ_FAULT`) fails the same read of the twin's: the fault tests run
-every failed read on both backings, and the number of reads and what the
-failed read found (past the first write, beside the tree) are compared
-too. Not run on the twin, and counted with the reason: an account edit
-that carries passwords, which are never copied; and the operations of a
-file whose tree holds a value or a path past what the store holds, or a
-node with children and no list flag, each counted apart. Counted
-differences, after which the twin is made
-again: a write past what the store holds. Counted too: net edits past one
-entry's bounds, which this store does not log yet. The write check
+A test that fails a read of the file engine's transaction (`READ_FAULT`)
+fails the same read of the twin's: the fault tests run every failed read
+on both backings, and the number of reads and what the failed read found
+(past the first write, beside the tree) are compared too. Not run on the
+twin, and counted with the reason: an account edit that carries
+passwords, which are never copied; and the operations of a file whose
+tree holds a value or a path past what the store holds, or a node with
+children and no list flag, each counted apart. Counted differences: a
+write past what the store holds, which the file engine accepts (above).
+Counted too: net edits past one entry's bounds, which this store does
+not log yet. The oracles print what was compared, taken back, not run
+and counted at their end when the shadow is on. The write check
 (`Server::checking_reads`) and the oracles switch the shadow on when
 `OM_STORE_SHADOW` is set to anything but `0`; it is off otherwise, as it
 made om-server's suite take 1.9 times as long

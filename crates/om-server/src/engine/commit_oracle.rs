@@ -744,6 +744,7 @@ fn commit_oracle() {
         connection: 0x4000_0001,
         txn: 1,
     };
+    let mut shadowed = super::super::ShadowCounts::default();
     for seed in first..first + seeds {
         let mut draws = Draws64::new(seed);
         let tree = oracle_tree(seed, &mut draws);
@@ -958,8 +959,15 @@ fn commit_oracle() {
         );
         println!("{line}");
         all.update(line.as_bytes());
+        if let Some(counts) = engine.shadow_counts() {
+            shadowed.add(&counts);
+        }
         drop(file);
         drop(disk);
     }
     println!("all seeds: {}", hex(all.finish()));
+    // What the shadow compared and did not, over every seed, when it is on.
+    if super::super::shadow::asked() {
+        println!("{}", shadowed.line());
+    }
 }

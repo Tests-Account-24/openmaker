@@ -73,11 +73,15 @@
 //! **Bounds.** A write whose edits pass what the store holds
 //! (`om_store::tree::check_edits`: 64 segments, 65,535 bytes of path or of
 //! value) is refused, with nothing applied, and recorded
-//! ([`StoreBacking::beyond`]): the file engine holds such a node in memory
-//! when it is written unchecked (a commit's upkeep, a container library's
-//! change) and fails its save. A read that fails beneath the draft (a page
-//! that does not read or check) fails the read; met by a write, it refuses
-//! the write and records the refusal, so the change is not stored.
+//! ([`StoreBacking::beyond`]). The file engine accepts such a value,
+//! checked or not: it holds it whole and its save writes it in pieces of
+//! 1,000 bytes, as every value over 1,000 bytes (`om_hbam::writer`, which
+//! refuses only one past 4 GiB). The store engine is to split such a value
+//! as the writer does or refuse the write before it is logged (#764); the
+//! shadow counts each such write as a difference. A read that fails beneath
+//! the draft (a page that does not read or check) fails the read; met by a
+//! write, it refuses the write and records the refusal, so the change is
+//! not stored.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -678,8 +682,8 @@ pub(crate) struct StoreBacking {
     version: Version,
     read_only: bool,
     /// Why a write was refused for passing what the store holds, which
-    /// the file engine holds in memory (the module doc's "Bounds"): the
-    /// first such write.
+    /// the file engine accepts (the module doc's "Bounds"): the first such
+    /// write.
     beyond: Option<String>,
 }
 
