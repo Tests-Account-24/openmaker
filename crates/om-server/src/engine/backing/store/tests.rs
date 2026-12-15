@@ -549,6 +549,21 @@ fn a_read_that_reaches_a_waiting_write_applies_it_and_no_other_does() {
     );
     assert_eq!(head(&tx, &[3, 15]).as_deref(), Some(&b"r"[..]));
     assert_eq!(batches(&tx), 3);
+    // A record a commit writes as it is, while another waits: a change,
+    // with no edit to wait, so a read of it applies nothing.
+    tx.upkeep(|tx| tx.replace_counted(at(&[3, 30]), leaf(b"new")))
+        .unwrap();
+    tx.upkeep(|tx| tx.replace_counted(at(&[3, 15]), leaf(b"r")))
+        .unwrap();
+    assert_eq!(head(&tx, &[3, 15]).as_deref(), Some(&b"r"[..]));
+    let Backing::Store(store) = &tx.backing else {
+        unreachable!()
+    };
+    assert_eq!(
+        (store.stats().batches, store.stats().forced_by_reads),
+        (3, 3),
+        "a write with no edit holds no read up"
+    );
 }
 
 /// A write puts only the nodes that differ and deletes those that go; a

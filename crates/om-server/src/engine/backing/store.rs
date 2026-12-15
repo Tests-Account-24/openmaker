@@ -1003,7 +1003,11 @@ impl StoreBacking {
             return Err(reason);
         }
         let work = self.work.get_mut().unwrap_or_else(PoisonError::into_inner);
-        work.waiting.add(path, put, edits);
+        // A counted put of the node there is a change with no edit: nothing
+        // waits for it, and no read is held up by it.
+        if !edits.is_empty() {
+            work.waiting.add(path, put, edits);
+        }
         if work.waiting.edits.len() >= WAITING_EDITS || work.waiting.bytes >= WAITING_BYTES {
             if let Err(why) = work.apply_waiting() {
                 self.record.refused.get_or_insert(why.clone());
