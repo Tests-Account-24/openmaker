@@ -448,6 +448,16 @@ impl<'a> WorkerHost<'a> {
         Some(grown.unwrap_or_else(|| Arc::clone(own)))
     }
 
+    /// Scope of the local field repetition trials (script-runtime.md 13.6).
+    fn local_data_file_field(&self, field: FieldRef, def: &om_data::host::FieldDef) -> bool {
+        let file = &self.s.file;
+        file.context.local.is_some()
+            && file.window.state.mode == Mode::Browse
+            && file.occurrence == Some(field.occurrence)
+            && def.class == FieldClass::Data
+            && matches!(def.value_type, ValueType::Text | ValueType::Number)
+    }
+
     pub(super) fn p(&mut self) -> &mut dyn DataProvider {
         self.provider.get_mut().as_mut()
     }
@@ -6045,19 +6055,25 @@ impl Fields for WorkerHost<'_> {
         else {
             return false;
         };
-        if def.class != FieldClass::Data {
-            return false;
+        (def.class == FieldClass::Data && def.global && info.value_type == ValueType::Text)
+            || self.local_data_file_field(field, def)
+    }
+
+    fn nonpositive_data_file_target_error(&self, field: FieldRef) -> ErrorCode {
+        // An edit to a different stored field also gives 408, even for
+        // a global target. Setting a global alone leaves the record closed.
+        let window = &self.s.file.window;
+        if window.state.record.is_some()
+            && !window.is_new()
+            && (!window.cells().is_empty() || !window.state.drafts.is_empty())
+            && self
+                .schema()
+                .and_then(|s| s.field(field.occurrence, field.field))
+                .is_some_and(|def| self.local_data_file_field(field, def))
+        {
+            return ErrorCode(408);
         }
-        if def.global && info.value_type == ValueType::Text {
-            return true;
-        }
-        // The stored Text, stored Number and global Number trials used
-        // the current occurrence of a local file (script-runtime.md 13.6).
-        let file = &self.s.file;
-        file.context.local.is_some()
-            && file.window.state.mode == Mode::Browse
-            && file.occurrence == Some(field.occurrence)
-            && matches!(info.value_type, ValueType::Text | ValueType::Number)
+        ErrorCode::FIELD_MISSING
     }
 
     fn set_data_file_field(&mut self, field: FieldRef, value: Value) -> HostResult {

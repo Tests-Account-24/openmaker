@@ -337,19 +337,29 @@ Write to Data File evaluates a [field repetition](https://github.com/OpenMaker-D
 after the file ID. Fixed 2 and a calculation of 2 in slot 10 both
 export the second value. A missing, empty or invalid (`?`) calculation
 or a positive index that selects no repetition supplies empty data.
-Append line feed still writes LF. Zero and negative indices give 3
-and write nothing.
+Append line feed still writes LF. An index that truncates to zero
+or below gives 3 and writes nothing.
 
 Get File Exists, Get File Size, Open Data File, Get Data File Position
 and Read from Data File [replace the selected field repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1840).
 For a 12-byte file, Get File Size replaces 11 with 12.
-An absent, empty or invalid index calculation or a positive index that
-selects no repetition gives 111. Zero and [negative indices of any magnitude](https://github.com/OpenMaker-Dev/openmaker/issues/1842)
-give 102 in OpenMaker. At -65535, FileMaker Pro gave 102 on globals
-and [408 on stored Text and Number fields](https://github.com/OpenMaker-Dev/openmaker/issues/1853).
-An index error leaves the field unchanged. The file stays
-open after Open Data File and a successful read still advances the
-position. The desktop refuses non-global related targets.
+An absent, empty or invalid index calculation gives 111, as does a
+positive integer that selects no repetition after wrapping. An index
+error leaves the field unchanged. The file stays open after Open Data
+File and a successful read still advances the position. The desktop
+refuses non-global related targets.
+
+When the calculated index truncates to zero or is
+[negative](https://github.com/OpenMaker-Dev/openmaker/issues/1842),
+the five result steps give 102 on a closed record. In local Browse
+mode, [a pending edit on an existing record](https://github.com/OpenMaker-Dev/openmaker/issues/1853)
+changes the error to 408 for Text and Number data fields on the
+layout's occurrence. Editing a different stored field counts, even
+for a global target. Setting a global alone leaves the record closed.
+OpenMaker counts changes to the record's own fields and keeps 102
+outside this scope. The trials with an edit to a different field
+covered Read and Get File Exists. Applying that result to the other
+three steps and to typed edits is inferred.
 
 Without a [calculation schema](https://github.com/OpenMaker-Dev/openmaker/issues/1841),
 the desktop knows a field's name but cannot tell how many repetitions

@@ -484,7 +484,7 @@ impl Runtime {
                 return Err(if step.id() == 192 {
                     ErrorCode::UNAVAILABLE
                 } else {
-                    ErrorCode::FIELD_MISSING
+                    host.nonpositive_data_file_target_error(field)
                 });
             }
             // Pro takes the low 16 bits even beyond i64 (13.6).
