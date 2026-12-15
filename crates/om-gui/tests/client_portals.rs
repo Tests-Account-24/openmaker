@@ -3260,27 +3260,47 @@ fn the_users_save_commits_what_scripts_left_on_the_record() {
     );
 }
 
-/// Type `text` over the first portal row's Notes::Body (#189).
-fn retype_first_row(app: &mut common::App, text: &str) {
-    let row = || {
-        By::new()
-            .role(egui::accesskit::Role::TextInput)
-            .label("Notes::Body")
-    };
-    // The rows paint once their related records are read.
-    common::wait_until(app, "the portal rows", |app| {
-        app.query_all(row()).next().is_some()
+fn body_editor() -> By<'static> {
+    By::new()
+        .role(egui::accesskit::Role::TextInput)
+        .label("Notes::Body")
+}
+
+// While the related records load, the creation row alone can supply an
+// editor. Check which row is first before giving it focus or counting rows.
+fn wait_for_first_body(app: &mut common::App, expected: &str) {
+    common::wait_until(
+        app,
+        &format!("first portal editor showing {expected:?}"),
+        |app| {
+            app.state().is_settled()
+                && app
+                    .query_all(body_editor())
+                    .next()
+                    .and_then(|node| node.value())
+                    .as_deref()
+                    == Some(expected)
+        },
+    );
+}
+
+fn select_first_body(app: &mut common::App, expected: &str) {
+    wait_for_first_body(app, expected);
+    app.query_all(body_editor()).next().unwrap().focus();
+    common::wait_until(app, "focus in the first portal editor", |app| {
+        app.state().is_settled()
+            && app
+                .query_all(body_editor())
+                .next()
+                .is_some_and(|editor| editor.is_focused())
     });
-    app.query_all(row())
-        .next()
-        .expect("a portal row editor")
-        .focus();
-    app.run_steps(2);
     app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    app.query_all(row())
-        .next()
-        .expect("the row's editor")
-        .type_text(text);
+}
+
+/// Type `text` over the first portal row's Notes::Body (#189).
+fn retype_first_row(app: &mut common::App, expected: &str, text: &str) {
+    select_first_body(app, expected);
+    app.query_all(body_editor()).next().unwrap().type_text(text);
     app.run_steps(2);
 }
 
@@ -3294,7 +3314,7 @@ fn the_users_portal_row_edit_is_committed_with_the_record() {
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
     // Notes::Body is validated Always: at most 10 characters.
-    retype_first_row(&mut app, "far too long for it");
+    retype_first_row(&mut app, "first", "far too long for it");
     retype(&mut app, "Code", "c1");
     common::save_record(&mut app);
     common::wait_until(&mut app, "the refusal", |app| {
@@ -3311,7 +3331,7 @@ fn the_users_portal_row_edit_is_committed_with_the_record() {
     assert_eq!(note(&hosted).as_deref(), Some("first"));
     assert_eq!(stored(&hosted, TABLE, &[(CODE, 1)])[0].1, [""]);
     assert!(common::unsaved(&app), "both edits are kept");
-    retype_first_row(&mut app, "edited");
+    retype_first_row(&mut app, "far too long for it", "edited");
     common::save_record(&mut app);
     wait_saved(&mut app);
     assert_eq!(note(&hosted).as_deref(), Some("edited"));
@@ -3342,7 +3362,7 @@ fn a_save_keeps_the_portal_rows_while_they_are_read_again() {
         app.query_all(By::new())
             .any(|node| node.value().as_deref() == Some(text))
     };
-    retype_first_row(&mut app, "edited");
+    retype_first_row(&mut app, "first", "edited");
     common::wait_until(&mut app, "unsaved record changes", common::unsaved);
     common::save_record(&mut app);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -3460,28 +3480,21 @@ fn a_portal_fields_object_triggers_run_for_the_users_edit() {
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
-    let row = || {
-        By::new()
-            .role(egui::accesskit::Role::TextInput)
-            .label("Notes::Body")
-    };
-    common::wait_until(&mut app, "the portal rows", |app| {
-        app.query_all(row()).next().is_some()
-    });
+    wait_for_first_body(&mut app, "first");
     let idle = |app: &common::App| !app.state().script_running() && app.state().is_settled();
-    app.query_all(row()).next().unwrap().focus();
+    app.query_all(body_editor()).next().unwrap().focus();
     common::wait_until(&mut app, "OnObjectEnter", idle);
     // The trigger's script read the portal's rows again (it set a
     // variable): the row's editor keeps the focus through it.
     common::wait_until(&mut app, "the editor's focus back", |app| {
-        app.query_all(row())
+        app.query_all(body_editor())
             .next()
             .is_some_and(|editor| editor.accesskit_node().is_focused())
     });
     app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    app.query_all(row()).next().unwrap().type_text("ab");
+    app.query_all(body_editor()).next().unwrap().type_text("ab");
     common::wait_until(&mut app, "OnObjectModify", idle);
-    let nth = |app: &common::App, n: usize| app.query_all(row()).nth(n).unwrap().focus();
+    let nth = |app: &common::App, n: usize| app.query_all(body_editor()).nth(n).unwrap().focus();
     nth(&app, 1);
     common::wait_until(
         &mut app,
@@ -3491,7 +3504,7 @@ fn a_portal_fields_object_triggers_run_for_the_users_edit() {
     // The creation row's field.
     nth(&app, 2);
     common::wait_until(&mut app, "the creation row's OnObjectEnter", idle);
-    app.query_all(row()).nth(2).unwrap().type_text("cd");
+    app.query_all(body_editor()).nth(2).unwrap().type_text("cd");
     common::wait_until(&mut app, "the begun row's OnObjectModify", idle);
     common::text_field(&app, "Code").focus();
     common::wait_until(&mut app, "the begun row's OnObjectSave", idle);
@@ -3524,33 +3537,26 @@ fn a_sorted_portals_rows_answer_their_records_in_triggers() {
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
-    let row = || {
-        By::new()
-            .role(egui::accesskit::Role::TextInput)
-            .label("Notes::Body")
-    };
-    common::wait_until(&mut app, "the portal rows", |app| {
-        app.query_all(row()).next().is_some()
-    });
+    wait_for_first_body(&mut app, "second");
     let idle = |app: &common::App| !app.state().script_running() && app.state().is_settled();
     let focused = |app: &common::App, n: usize| {
-        app.query_all(row())
+        app.query_all(body_editor())
             .nth(n)
             .is_some_and(|editor| editor.accesskit_node().is_focused())
     };
-    app.query_all(row()).next().unwrap().focus();
+    app.query_all(body_editor()).next().unwrap().focus();
     common::wait_until(&mut app, "row 1's OnObjectEnter", idle);
     common::wait_until(&mut app, "row 1's editor", |app| focused(app, 0));
     app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    app.query_all(row()).next().unwrap().type_text("ab");
+    app.query_all(body_editor()).next().unwrap().type_text("ab");
     common::wait_until(&mut app, "row 1's OnObjectModify", idle);
     common::text_field(&app, "Code").focus();
     common::wait_until(&mut app, "row 1's OnObjectSave", idle);
     // The creation row's field.
-    app.query_all(row()).nth(2).unwrap().focus();
+    app.query_all(body_editor()).nth(2).unwrap().focus();
     common::wait_until(&mut app, "the creation row's OnObjectEnter", idle);
     common::wait_until(&mut app, "the creation row's editor", |app| focused(app, 2));
-    app.query_all(row()).nth(2).unwrap().type_text("cd");
+    app.query_all(body_editor()).nth(2).unwrap().type_text("cd");
     common::wait_until(&mut app, "the begun row's OnObjectModify", idle);
     common::text_field(&app, "Code").focus();
     common::wait_until(&mut app, "the begun row's OnObjectSave", idle);
@@ -3582,11 +3588,6 @@ fn a_step_leaving_a_changed_field_runs_its_save_trigger() {
             .find(|(record, _)| *record == id)
             .map(|(_, values)| values[0].clone())
     };
-    let row = || {
-        By::new()
-            .role(egui::accesskit::Role::TextInput)
-            .label("Notes::Body")
-    };
     let idle = |app: &common::App| !app.state().script_running() && app.state().is_settled();
 
     // The row's field, changed: OnObjectModify commits, and OnObjectSave
@@ -3603,13 +3604,8 @@ fn a_step_leaving_a_changed_field_runs_its_save_trigger() {
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
-    common::wait_until(&mut app, "the portal rows", |app| {
-        app.query_all(row()).next().is_some()
-    });
-    app.query_all(row()).next().unwrap().focus();
-    common::wait_until(&mut app, "row 1's editor", idle);
-    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    app.query_all(row()).next().unwrap().type_text("x");
+    select_first_body(&mut app, "first");
+    app.query_all(body_editor()).next().unwrap().type_text("x");
     common::wait_until(&mut app, "the commit", |app| {
         idle(app) && !common::unsaved(app)
     });
@@ -3633,11 +3629,9 @@ fn a_step_leaving_a_changed_field_runs_its_save_trigger() {
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
-    common::wait_until(&mut app, "the portal rows", |app| {
-        app.query_all(row()).next().is_some()
-    });
+    wait_for_first_body(&mut app, "first");
     retype(&mut app, "Code", "ab");
-    app.query_all(row()).next().unwrap().focus();
+    app.query_all(body_editor()).next().unwrap().focus();
     common::wait_until(&mut app, "the commit", |app| {
         idle(app) && !common::unsaved(app)
     });
@@ -3693,19 +3687,9 @@ fn a_refused_exit_gives_a_portal_rows_field_the_focus_back() {
         });
         let mut app = open(&hosted);
         expect(&mut app, "Show portals", "on Portals");
-        let row = || {
-            By::new()
-                .role(egui::accesskit::Role::TextInput)
-                .label("Notes::Body")
-        };
         let idle = |app: &common::App| !app.state().script_running() && app.state().is_settled();
-        common::wait_until(&mut app, "the portal rows", |app| {
-            app.query_all(row()).next().is_some()
-        });
-        app.query_all(row()).next().unwrap().focus();
-        common::wait_until(&mut app, "row 1's editor", idle);
-        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-        app.query_all(row()).next().unwrap().type_text("x");
+        select_first_body(&mut app, "first");
+        app.query_all(body_editor()).next().unwrap().type_text("x");
         let started = app.state().scripts_started().len();
         if row_click {
             app.get_by_label("Portal Row 2").click_accesskit();
@@ -3718,13 +3702,13 @@ fn a_refused_exit_gives_a_portal_rows_field_the_focus_back() {
             app.state().scripts_started().len() > started
                 && idle(app)
                 && app
-                    .query_all(row())
+                    .query_all(body_editor())
                     .next()
                     .is_some_and(|editor| editor.accesskit_node().is_focused())
         });
         assert!(!common::text_field(&app, "Code").is_focused());
         let value = app
-            .query_all(row())
+            .query_all(body_editor())
             .next()
             .unwrap()
             .accesskit_node()
@@ -3861,20 +3845,10 @@ fn a_portal_tab_runs_only_the_triggers_for_the_move() {
 /// the field again runs it again.
 #[test]
 fn a_saved_portal_field_left_again_is_not_saved_again() {
-    let row = || {
-        By::new()
-            .role(egui::accesskit::Role::TextInput)
-            .label("Notes::Body")
-    };
     let idle = |app: &common::App| !app.state().script_running() && app.state().is_settled();
     let type_into_row_1 = |app: &mut common::App| {
-        common::wait_until(app, "the portal rows", |app| {
-            app.query_all(row()).next().is_some()
-        });
-        app.query_all(row()).next().unwrap().focus();
-        common::wait_until(app, "row 1's editor", idle);
-        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-        app.query_all(row()).next().unwrap().type_text("x");
+        select_first_body(app, "first");
+        app.query_all(body_editor()).next().unwrap().type_text("x");
     };
 
     // A step leaves the field, then returns to it and commits.
@@ -3906,15 +3880,15 @@ fn a_saved_portal_field_left_again_is_not_saved_again() {
     type_into_row_1(&mut app);
     common::text_field(&app, "Code").focus();
     common::wait_until(&mut app, "the first save", idle);
-    app.query_all(row()).next().unwrap().focus();
+    app.query_all(body_editor()).next().unwrap().focus();
     common::wait_until(&mut app, "row 1's editor again", idle);
     common::text_field(&app, "Code").focus();
     common::wait_until(&mut app, "leaving it again", idle);
     // A new value, though, is saved again.
-    app.query_all(row()).next().unwrap().focus();
+    app.query_all(body_editor()).next().unwrap().focus();
     common::wait_until(&mut app, "row 1's editor a third time", idle);
     app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    app.query_all(row()).next().unwrap().type_text("y");
+    app.query_all(body_editor()).next().unwrap().type_text("y");
     common::text_field(&app, "Code").focus();
     common::wait_until(&mut app, "saving the new value", idle);
     expect(
@@ -3960,7 +3934,7 @@ fn a_saved_portal_field_left_again_is_not_saved_again() {
     common::text_field(&app, "Code").focus();
     common::wait_until(&mut app, "the refused save", idle);
     // Back to the row's field, unchanged, and out of it again.
-    app.query_all(row()).next().unwrap().focus();
+    app.query_all(body_editor()).next().unwrap().focus();
     common::wait_until(&mut app, "row 1's editor again", idle);
     common::text_field(&app, "Code").focus();
     common::wait_until(&mut app, "the second save", idle);
@@ -3997,7 +3971,7 @@ fn deleting_a_scripts_new_record_leaves_the_next_records_portal_edit_to_save() {
             app.state().is_settled()
         });
     }
-    retype_first_row(&mut app, "edited");
+    retype_first_row(&mut app, "first", "edited");
     common::wait_until(&mut app, "unsaved record changes", common::unsaved);
     common::save_record(&mut app);
     wait_saved(&mut app);
@@ -4066,13 +4040,9 @@ fn typing_into_the_creation_row_creates_a_related_record() {
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
-    let body = || {
-        By::new()
-            .role(egui::accesskit::Role::TextInput)
-            .label("Notes::Body")
-    };
+    wait_for_first_body(&mut app, "first");
     // "first", "second", then the creation row.
-    assert_eq!(app.query_all(body()).count(), 3);
+    assert_eq!(app.query_all(body_editor()).count(), 3);
     // Clicking the adjacent field must not let typing edit a saved row
     // or start a draft in the creation row.
     let try_extra = |app: &mut common::App, row| {
@@ -4102,7 +4072,7 @@ fn typing_into_the_creation_row_creates_a_related_record() {
         common::click(&mut app, "Cancel");
         expect(&mut app, "Clicked row", reading);
     }
-    app.query_all(body()).nth(2).unwrap().click();
+    app.query_all(body_editor()).nth(2).unwrap().click();
     app.run_steps(2);
     // One key a frame, as a person types: the row the first key begins
     // appears between them, and keeps every key (#536).
@@ -4112,7 +4082,7 @@ fn typing_into_the_creation_row_creates_a_related_record() {
     }
     common::wait_until(&mut app, "unsaved record changes", common::unsaved);
     let typed: Vec<String> = app
-        .query_all(body())
+        .query_all(body_editor())
         .filter_map(|n| n.accesskit_node().value())
         .collect();
     assert!(typed.iter().any(|v| v == "third"), "{typed:?}");
@@ -4125,7 +4095,10 @@ fn typing_into_the_creation_row_creates_a_related_record() {
     common::wait_until(&mut app, "refused exit from the new line", |app| {
         !app.state().script_running()
             && app.state().is_settled()
-            && app.query_all(body()).nth(2).is_some_and(|f| f.is_focused())
+            && app
+                .query_all(body_editor())
+                .nth(2)
+                .is_some_and(|f| f.is_focused())
     });
     app.query_all(By::new().label("Notes::Extra"))
         .nth(2)
@@ -4134,7 +4107,7 @@ fn typing_into_the_creation_row_creates_a_related_record() {
     common::wait_until(&mut app, "allowed exit from the new line", |app| {
         !app.state().script_running()
             && app.state().is_settled()
-            && app.query_all(body()).all(|f| !f.is_focused())
+            && app.query_all(body_editor()).all(|f| !f.is_focused())
     });
     app.run_steps(3);
     assert!(common::unsaved(&app));
@@ -4158,7 +4131,7 @@ fn typing_into_the_creation_row_creates_a_related_record() {
         ])
     );
     common::wait_until(&mut app, "the created row", |app| {
-        app.query_all(body())
+        app.query_all(body_editor())
             .filter_map(|n| n.accesskit_node().value())
             .any(|v| v == "third")
     });
@@ -5424,7 +5397,7 @@ fn a_sorted_portals_rows_are_edited_created_and_deleted_by_record() {
     });
 
     // Row 1 is note 3 ("second").
-    retype_first_row(&mut app, "zz edited");
+    retype_first_row(&mut app, "second", "zz edited");
     common::save_record(&mut app);
     wait_saved(&mut app);
     assert_eq!(note(&hosted, 3).as_deref(), Some("zz edited"));
@@ -8449,7 +8422,7 @@ fn a_held_new_records_refused_save_writes_its_portal_row_once_when_retried() {
     });
     // Its creation row. Notes::Body is validated Always: at most 10
     // characters.
-    retype_first_row(&mut app, "far too long for it");
+    retype_first_row(&mut app, "", "far too long for it");
     common::save_record(&mut app);
     common::wait_until(&mut app, "the refusal", |app| {
         app.state().error().is_some() && !app.state().script_running()
@@ -8458,7 +8431,7 @@ fn a_held_new_records_refused_save_writes_its_portal_row_once_when_retried() {
     app.run_steps(2);
     assert!(common::unsaved(&app), "the row is kept");
     assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), before);
-    retype_first_row(&mut app, "kept");
+    retype_first_row(&mut app, "far too long for it", "kept");
     common::save_record(&mut app);
     wait_saved(&mut app);
     let notes = stored(&hosted, NOTES, &[(BODY, 1), (TASK, 1)]);
