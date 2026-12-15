@@ -35,9 +35,9 @@
 //! its children alone, each child on their way a list in the draft
 //! already, is read from the draft too: writes beneath a list leave it as
 //! it is. So is a full forward page of children whose waiting writes among
-//! the node's children all come after its last child and are none of them
-//! a delete (a commit's changed records, after the first page a check of
-//! the records node reads). So a commit's records, each written beneath the
+//! the node's children all come after its last child, when a child after
+//! it survives them (a commit's changed records, after the first page a
+//! check of the records node reads). So a commit's records, each written beneath the
 //! table's records node, wait together until something reads where one of
 //! them is.
 //!
@@ -495,13 +495,14 @@ impl Work {
 
     /// A forward page of the children of the node at `path` read from the
     /// draft, when the waiting writes cannot change it: none is at or above
-    /// `path`; the page is full and more follow; every waiting write among
-    /// the node's children is after the page's last child, and none of
-    /// them is a delete (which could take out every child after the page,
-    /// and with them the "more follow" the draft answers); and each child of
-    /// the page with waiting writes deeper beneath it is a list, which they
-    /// leave as it is. `None` when the page must be read with them applied
-    /// (or nothing waits beneath `path`).
+    /// `path`; the draft has a child after the page; every waiting write
+    /// among the node's children is after the page's last child, and a
+    /// child after the page survives them (the draft's next, when no delete
+    /// waits at it, or one a put waits at and no delete did), so that more
+    /// follow as the draft says (deletes of every child after the page would
+    /// leave none); and each child of the page with waiting writes deeper
+    /// beneath it is a list, which they leave as it is. `None` when the page
+    /// must be read with them applied (or nothing waits beneath `path`).
     fn page_above_waiting(
         &self,
         path: &[&[u8]],
@@ -526,15 +527,36 @@ impl Work {
             return Ok(None);
         }
         let view = self.view(version)?;
+        // The page and the draft's child after it.
+        let Some(ahead) = max.checked_add(1) else {
+            return Ok(None);
+        };
         let mut page = Vec::new();
-        let more = view.children_page(path, from, Direction::Forward, max, &mut page)?;
-        let Some(last) = page.last().filter(|_| more && page.len() == max) else {
+        view.children_page(path, from, Direction::Forward, ahead, &mut page)?;
+        if page.len() != ahead {
+            return Ok(None);
+        }
+        let Some(next) = page.pop() else {
+            return Ok(None);
+        };
+        let Some(last) = page.last() else {
             return Ok(None);
         };
         let last = last.segment.as_ref();
-        let changed =
-            |(segment, deleted): (&Vec<u8>, &bool)| *deleted || segment.as_slice() <= last;
-        if children.is_some_and(|children| children.iter().any(changed)) {
+        if children.is_some_and(|children| children.keys().any(|s| s.as_slice() <= last)) {
+            return Ok(None);
+        }
+        // A child after the page survives the waiting writes: the draft's
+        // next, when no delete waits at it, or one a put waits at and no
+        // delete did. Then more follow, as the draft says.
+        let deleted_waits = |segment: &[u8]| {
+            children
+                .and_then(|children| children.get(segment))
+                .is_some_and(|deleted| *deleted)
+        };
+        let survives = !deleted_waits(next.segment.as_ref())
+            || children.is_some_and(|children| children.values().any(|deleted| !deleted));
+        if !survives {
             return Ok(None);
         }
         let ways_kept = ways.is_none_or(|ways| {
@@ -553,7 +575,7 @@ impl Work {
                 head: child.head.into_owned(),
             })
             .collect();
-        Ok(Some((page, more)))
+        Ok(Some((page, true)))
     }
 
     /// The draft as it is, read at `version`.
