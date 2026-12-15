@@ -76,6 +76,8 @@ pub(crate) struct Doc {
     /// The shown layout's capabilities while another layout loads, put
     /// back with it if the connection is lost meanwhile.
     pub shown_capabilities: Option<RecordCapabilities>,
+    /// Layout, record and command waiting for the layout's pre-event triggers.
+    pub after_layout: Option<(u32, i64, Action)>,
     pub deferred_action: Option<Action>,
     /// The menus' New Record or Duplicate Record runs as its step: once
     /// that job ends with the focus still on the step's first field, the
@@ -254,6 +256,7 @@ impl Doc {
             record_capabilities: RecordCapabilities::default(),
             shown_capabilities: None,
             deferred_action: None,
+            after_layout: None,
             new_record_focus: false,
             in_flight: None,
             unanswered: None,
@@ -931,6 +934,7 @@ impl OpenMakerApp {
                 self.on_script_event(ctx, ScriptEvent::Failed(message));
             }
             Reply::Script(ScriptEvent::CloseFile) if !self.has_window(window) => {
+                self.script.discard_pending_close();
                 self.script.running = false;
                 self.script.owner_file = None;
                 self.script.paused = None;
