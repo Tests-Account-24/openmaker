@@ -3130,6 +3130,15 @@ impl<'a> WorkerHost<'a> {
         } else {
             0
         };
+        let open_related_records = if find {
+            0
+        } else {
+            let parent = window
+                .table
+                .zip(state.record)
+                .filter(|_| record_open_state != 0);
+            state.uncommitted.open_related_records(parent)
+        };
         let sorted = window.sorted;
         let table_name = occurrence
             .and_then(|o| schema.as_ref()?.occurrence(o).map(|o| o.name.clone()))
@@ -3273,6 +3282,7 @@ impl<'a> WorkerHost<'a> {
             request_omit: state.find.get(state.find_index).is_some_and(|r| r.omit),
             sorted,
             record_open_state: Some(record_open_state),
+            open_related_records,
             modified_fields: modified,
             windows,
             other_files,

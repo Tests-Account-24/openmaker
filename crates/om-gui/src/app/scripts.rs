@@ -604,6 +604,12 @@ impl OpenMakerApp {
             .zip(schema)
             .and_then(|(occurrence, schema)| schema.table_of(occurrence))
             .map(|table| table.id);
+        let open_parent = table
+            .zip(current)
+            .filter(|_| info.record_open_state != Some(0));
+        info.open_related_records = uncommitted
+            .filter(|_| !find)
+            .map_or(0, |u| u.open_related_records(open_parent));
         let (Some(table), Some(record), Mode::Browse) = (table, current, self.w.mode) else {
             return;
         };

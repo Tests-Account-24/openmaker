@@ -1009,7 +1009,7 @@ s33)", says otherwise. Answers that only a hosted file gives are marked
 | 75 | HostIPAddress | empty for a local file; hosted [U] | empty [=] | empty | FileMaker Pro 6.3 (O1); server s31 |
 | 76 | RequestOmitState | `1` on an omitting request, else `0`; `0` in Browse | `0` [=] | empty | FileMaker Pro 6.3 (O3); server s31 |
 | 77 | PreferencesPath | empty in the capture copy (no Library/Preferences in its home [I]) | empty [=] | empty | FileMaker Pro 6.3 (O1); server s31 |
-| 78 | RecordOpenCount | `1` with the record open (new or edited), else `0`. Starting a portal draft with Set Field gave `1` even with RecordOpenState `0` | `0` / `1` [=] | empty | FileMaker Pro 6.3 (O3), [portal rows](script-runtime.md#1324-portal-rows-s35-portals); server s31 |
+| 78 | RecordOpenCount | Open records, including related records. Set Field on two portal rows gave `2` with RecordOpenState `0` | `0` / `1` [=] | empty | FileMaker Pro 6.3 (O3), [portal rows](script-runtime.md#1324-portal-rows-s35-portals); server s31 |
 | 79 | RecordOpenState | `0`; `1` new record; `2` edited (leaving the field commits) | `0` / `1` [=] | empty | FileMaker Pro 6.3 (O3); server s31 |
 | 80 | ScriptResult | runtime | empty [runtime] | empty | runtime; server s31 |
 | 81 | SystemDrive | `/Macintosh HD/` (the boot volume) | empty [=] | empty | FileMaker Pro 6.3 (O1); server s31 |

@@ -2484,6 +2484,54 @@ fn a_portal_keeps_its_unsaved_target_after_a_peer_insert() {
     }
 }
 
+/// Count the records held by the window, including a draft and a
+/// pending deletion. Assigning again to one record adds nothing.
+#[test]
+fn record_open_count_includes_each_changed_portal_row_once() {
+    const SAMPLE: &str = r#"$log & Get ( RecordOpenState ) & "/" & Get ( RecordOpenCount ) & " ""#;
+    let hosted = host_with("portal-open-count", |root| {
+        let select = |row| {
+            let mut step = go_to_portal_row_number(row);
+            step.set_flag(flag::SELECT_ALL, true);
+            step
+        };
+        add_script(
+            root,
+            &fixture::script(
+                91,
+                "Count notes",
+                vec![
+                    fixture::on(86, true),
+                    go_to_object(r#""Notes portal""#),
+                    select("2"),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#""saved""#),
+                    note("$log", SAMPLE),
+                    select("3"),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#""draft""#),
+                    note("$log", SAMPLE),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#""again""#),
+                    note("$log", SAMPLE),
+                    without_dialog(104),
+                    note("$log", SAMPLE),
+                    without_dialog(51),
+                    note("$log", SAMPLE),
+                    go_to_object(r#""Notes portal""#),
+                    select("2"),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#""saved""#),
+                    select("1"),
+                    without_dialog(104),
+                    note("$log", SAMPLE),
+                    without_dialog(51),
+                    show(r#""open " & $log & Get ( RecordOpenCount )"#),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    expect(&mut app, "Count notes", "open 0/1 0/2 0/2 2/2 0/0 2/3 0");
+}
+
 /// The first pause lets the editor take the keyboard before the script
 /// selects a whole row. Continue must not send Delete back to that editor.
 #[test]

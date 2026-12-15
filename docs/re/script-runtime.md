@@ -2379,6 +2379,31 @@ creating Attachments; its option word is 257.
   record's validation failing the whole commit (507; Set Field 0, also for
   "only during data entry" rules), Revert Record drops them. Commit Records
   leaves the portal (row 0).
+- [O] In five local invoice copies in FileMaker Pro 26.1.1 on macOS,
+  a script selected price rows by number and used Set Field to assign
+  11 and then 13. Rows 1 and 2 were saved, row 3 was blank. Starting a
+  draft on row 3 made row 4 the next blank row. RecordOpenState stayed
+  0. [RecordOpenCount](https://github.com/OpenMaker-Dev/openmaker/issues/1805)
+  went from 0 to 1 after the first assignment. It stayed 1 for a second
+  assignment to the same saved row or draft (2 then 2, 3 then 3). It
+  became 2 for two saved rows (2 then 1), two drafts (3 then 4) or a
+  saved row and a draft (2 then 3). OnRecordRevert saw the same state
+  and count, and Revert Record returned the count to 0.
+  [O] In five more copies, assigning the existing price 33 to row 1
+  after changing row 2 also gave 0/2 (state/count). Changing row 2
+  and then a text field of the parent gave 2/2. Deleting saved row 2
+  alone gave 2/2. Changing row 2 then deleting saved row 1 gave 2/3,
+  and changing row 2 then creating and deleting a draft gave 2/2.
+  With saved prices 33 and 7, Sum stayed at 40 after assigning 11
+  to row 2. It became [11 after deleting row 1](https://github.com/OpenMaker-Dev/openmaker/issues/1808)
+  and 44 after deleting the draft in the other copy.
+  Revert restored 0/0 and the stored records were unchanged.
+  [O] With Insert Text and Select on instead, rows 2 then 1 gave 2/2
+  then 2/3. Row 3 twice gave 2/1 then 2/2. Both copies ran the
+  OnRecordRevert script twice and ended at 0/0.
+  [U] When an entered new line starts contributing to the count,
+  the trigger sequence for inserts, and counts across windows,
+  transactions and hosted files.
 - Delete Portal Row without an active row is 3; with one it deletes the
   row's record (the creation row: nothing) and no row is active
   afterwards; the deletion is the parent's: Revert Record brings it back.

@@ -1509,6 +1509,10 @@ Under the same local relationship and field conditions, the single-argument
 forms of Count, Sum, Average, Min and Max use a related Number's saved value
 until commit, even when an [edit](https://github.com/OpenMaker-Dev/openmaker/issues/1534)
 clears that amount. Direct references and List see the change immediately.
+After assigning 11 to a saved price of 7 and deleting the other line,
+[Sum](https://github.com/OpenMaker-Dev/openmaker/issues/1808) gave 7
+in OpenMaker and 11 in FileMaker Pro before Revert. Keeping the other
+line at 33 and adding then deleting a draft gave 40 and 44 respectively.
 If a field save script copies Sum into a stored field before commit,
 that field can keep the previous total even after the edit is saved.
 See the [saved-row readings](re/script-runtime.md#aggregates-while-editing-a-saved-portal-row).
@@ -1931,22 +1935,29 @@ with unchanged positions, Delete Portal Row on a saved line changed
 the totals and set the parent's
 [RecordOpenState](https://github.com/OpenMaker-Dev/openmaker/issues/1774)
 to 2. Revert restored the totals and returned the state to 0.
-OpenMaker also reports RecordOpenCount 1 while the deletion is
-pending. That count is unmeasured in FileMaker Pro.
+The pending deletion counts as two open records, the parent and
+the saved line. Deleting the untouched blank row leaves both the
+state and count at 0.
 
-Deleting the untouched blank row left the state at 0 in both clients.
-After Set Field starts a draft there, RecordOpenState is still 0.
-At this point FileMaker Pro reported
-[RecordOpenCount 1](https://github.com/OpenMaker-Dev/openmaker/issues/1805)
-and OpenMaker reports 0.
+[RecordOpenCount](https://github.com/OpenMaker-Dev/openmaker/issues/1805)
+counts each related record with pending changes once, plus the parent
+if it is open. Set Field can change a saved line or start a draft
+while RecordOpenState stays 0. Repeating the assignment on the same
+line leaves the count at 1. Changing another line brings it to 2.
+Changing one line and deleting another brings it to 3. The desktop
+uses the current window's edits for both scripts and layout calculations.
+Counts during typing, across windows and through multiple relationships
+are inferred. In two further trials, OpenMaker stopped at
+[Insert Text with Select](https://github.com/OpenMaker-Dev/openmaker/issues/1809)
+on a saved or blank row before it could report a count.
 
-[Deleting the draft](https://github.com/OpenMaker-Dev/openmaker/issues/1803)
+[Deleting the only draft](https://github.com/OpenMaker-Dev/openmaker/issues/1803)
 leaves the parent open with state 2 and count 1. Commit Records or
 Revert Record runs its record trigger and returns the state and count
 to 0. With no other changes there is nothing to write. The record
-trigger does not run for an untouched blank row. The behavior across
-a pause after deletion, in transactions, on mobile, in hosted files
-and for deletion from the menu is inferred.
+trigger does not run for an untouched blank row. The behavior with
+a refusing trigger, across a pause after deletion, in transactions,
+on mobile, in hosted files and for deletion from the menu is inferred.
 
 After Go to Field enters a portal field, Go to Portal Row with Select
 releases that editor. [Continuing a paused script](https://github.com/OpenMaker-Dev/openmaker/issues/1780)
