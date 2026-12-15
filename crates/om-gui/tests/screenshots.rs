@@ -174,7 +174,7 @@ fn script_workspace_screenshots() {
     fill(&mut app, "Path", "fmnet:/fmhost/test project.fmp12");
     click(&mut app, "Open");
     common::wait_until(&mut app, "the file", |app| {
-        app.query_by_label("Scripts").is_some()
+        app.state().is_open() && app.state().is_settled()
     });
     open_menu(&mut app, "Scripts");
     click(&mut app, "Script Workspace...");
@@ -220,7 +220,7 @@ fn script_workspace_paste_screenshot() {
     fill(&mut app, "Path", "fmnet:/fmhost/test project.fmp12");
     click(&mut app, "Open");
     common::wait_until(&mut app, "the file", |app| {
-        app.query_by_label("Scripts").is_some()
+        app.state().is_open() && app.state().is_settled()
     });
     open_menu(&mut app, "Scripts");
     click(&mut app, "Script Workspace...");
@@ -275,7 +275,7 @@ fn script_workspace_option_dialogs_screenshots() {
     fill(&mut app, "Path", "fmnet:/fmhost/test project.fmp12");
     click(&mut app, "Open");
     common::wait_until(&mut app, "the file", |app| {
-        app.query_by_label("Scripts").is_some()
+        app.state().is_open() && app.state().is_settled()
     });
     open_menu(&mut app, "Scripts");
     click(&mut app, "Script Workspace...");
@@ -360,7 +360,7 @@ fn specify_calculation_screenshot() {
     fill(&mut app, "Path", "fmnet:/fmhost/test project.fmp12");
     click(&mut app, "Open");
     common::wait_until(&mut app, "the file", |app| {
-        app.query_by_label("Scripts").is_some()
+        app.state().is_open() && app.state().is_settled()
     });
     open_menu(&mut app, "Scripts");
     click(&mut app, "Script Workspace...");

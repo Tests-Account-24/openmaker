@@ -301,6 +301,17 @@ impl NativeProvider {
 
     /// Ask for the files of `occurrences`, and when that changes what the
     /// schema has, build it again from the opened file's own (module docs).
+    /// Returns the resulting calculation schema.
+    pub fn grow_related_occurrences(
+        &mut self,
+        occurrences: impl IntoIterator<Item = u64>,
+    ) -> Result<Arc<CalcSchema>, DataError> {
+        self.grow_related(occurrences)?;
+        self.calc_schema_cached()
+    }
+
+    /// Ask for the files of `occurrences`, and when that changes what the
+    /// schema has, build it again from the opened file's own (module docs).
     /// `true` when it grew.
     pub(crate) fn grow_related(
         &mut self,

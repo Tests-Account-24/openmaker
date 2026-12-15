@@ -4650,8 +4650,11 @@ fn refused_log_correction(reconnect: bool, changed: bool, new_root: bool) {
                 && a.query_by_role_and_label(egui::Role::Button, "New Record")
                     .is_some_and(|button| !button.accesskit_node().is_disabled())
         });
+        let before = common::record_number(&app);
         common::click(&mut app, "New Record");
-        common::wait_until(&mut app, "the new Root", idle);
+        common::wait_until(&mut app, "the new Root", |a| {
+            idle(a) && common::record_number(a) != before
+        });
         common::fill(&mut app, "Count", "9");
         app.key_press(egui::Key::Tab);
         let waited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -4805,7 +4808,10 @@ fn refused_log_correction(reconnect: bool, changed: bool, new_root: bool) {
         common::open_menu(&mut app, "Records");
         common::click(&mut app, "Refresh Window");
         common::wait_until(&mut app, "B connection lost", |a| {
-            a.query_by_label("Reconnect…").is_some()
+            use egui_kittest::kittest::NodeT;
+            !a.state().script_running()
+                && a.query_by_label("Reconnect…")
+                    .is_some_and(|button| !button.accesskit_node().is_disabled())
         });
         if changed {
             let mut fresh = peer.open("Related.fmp12");
@@ -4858,7 +4864,8 @@ fn refused_log_correction(reconnect: bool, changed: bool, new_root: bool) {
             // editors to be drawn, whatever they show, then check what they
             // show, so a failure tells a late editor from a wrong value.
             common::wait_until(&mut app, "both drafts' editors", |a| {
-                a.query_all(field("Remote Tasks::Name")).next().is_some()
+                idle(a)
+                    && a.query_all(field("Remote Tasks::Name")).next().is_some()
                     && a.query_all(field("Other Tasks::Name")).next().is_some()
             });
             assert!(app

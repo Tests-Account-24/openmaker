@@ -24,7 +24,10 @@ impl StepNames for CalcSchema {
 
     fn layout_occurrence_name(&self, id: u64) -> Option<&str> {
         let layout = self.layouts().iter().find(|l| u64::from(l.id) == id)?;
-        self.occurrence(layout.occurrence?).map(|o| o.name.as_str())
+        let occ = layout.occurrence?;
+        self.occurrence(occ)
+            .map(|o| o.name.as_str())
+            .or_else(|| self.external_occurrence(occ).map(|o| o.name.as_str()))
     }
 
     fn script_name(&self, id: u64) -> Option<&str> {

@@ -442,6 +442,7 @@ const CORPUS: &[Answer] = &[
     add(122, "Window style and options", "", "slot:1-3:num", OPTIONS),
     add(128, "Find/Replace", "", "slot:0-5:num", OPTIONS),
     add(131, "Insert File options", "", "slot:0:calc|key:8c", "KFileFilterSpec (8c) with kExtendedData"),
+    add(131, "Target", "", "slot:10:calc", "repetition calculation of the inline field (spec repetition 0)"),
     add(131, "Store only a reference", "Boolean", "flag:0x800", "kStoreReference"),
     add(134, "List choice", "List", "value", CHOICE),
     add(136, "List choice", "List", "value", CHOICE),
@@ -569,6 +570,14 @@ fn schemas() -> &'static BTreeMap<u16, StepSchema> {
                     };
                     if !param.storage.contains(&name) {
                         param.storage.push(name);
+                    }
+                    if crate::step::is_text_insert(schema.id)
+                        || matches!(schema.id, 188 | 189 | 191..=194)
+                    {
+                        param.storage.push(Location::Slot {
+                            slot: 10,
+                            kind: SlotKind::Calculation,
+                        });
                     }
                 }
             }

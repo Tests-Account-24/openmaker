@@ -1426,8 +1426,42 @@ impl NativeProvider {
         self.calc.schema = None;
         self.calc.recovery_catalogs = None;
         self.calc.root = None;
+        self.calc.scripts_download = None;
         self.status_download = None;
         self.recovery_creation = None;
+    }
+
+    /// Ensure layout `id`'s member `[4, 5, L]` is loaded into the calculation
+    /// schema when only the catalog index was read at open.
+    pub fn ensure_layout_member_loaded(&mut self, id: u64) -> Result<(), DataError> {
+        self.ensure_layout_member(id)
+    }
+
+    /// Whether the host has delivered any change notification or a connection
+    /// was lost since the last check. Drains pending notifications.
+    pub fn take_host_changes(&mut self) -> bool {
+        let root_lost = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.connection_lost().is_some());
+        let root_notified = self
+            .session
+            .as_mut()
+            .is_some_and(|s| !s.take_notifications().is_empty());
+        let related_notified = self.external.take_notifications();
+        let related_lost = !self.external.lost_connections().is_empty();
+        root_lost || root_notified || related_notified || related_lost
+    }
+
+    /// Lightweight probe of `[2]` so any queued host notifications arrive on
+    /// this connection and connectivity is verified.
+    pub fn probe_host(&mut self) -> Result<(), DataError> {
+        self.require_open()?;
+        let _ = download_node(
+            self.session.as_mut().expect("open session"),
+            vec![key_bytes(STATUS)],
+        )?;
+        Ok(())
     }
 
     /// The file's font families (`[25]`), read now if its open did not read
@@ -2701,7 +2735,7 @@ impl NativeProvider {
         // On demand, the layout and theme catalogs' indexes first, and each
         // member when a layout is first read or decoded, as FileMaker Pro 26
         // reads them (#1019, #1129).
-        let layout_index = self.related_on_demand && browse;
+        let layout_index = self.related_on_demand;
         let connect = || {
             Session::connect_trusting(
                 &connection.host,
@@ -2918,10 +2952,15 @@ impl NativeProvider {
             };
             canceled()?;
             // Wave 1: [3], UI catalogs/indexes [4, THEMES, 25, 31], and stage 1
-            // of security metadata in one pipelined round trip.
-            let ui_keys: [u64; 4] = [4, THEMES, 25, 31];
+            // of security metadata in one pipelined round trip. Metadata
+            // authoring with layout_index skips the optional image library [31].
+            let ui_keys: Vec<u64> = if !browse && layout_index {
+                vec![4, THEMES, 25]
+            } else {
+                vec![4, THEMES, 25, 31]
+            };
             let mut wave1: Vec<Vec<Vec<u8>>> = vec![vec![key_bytes(3)]];
-            for key in ui_keys {
+            for &key in &ui_keys {
                 if (key == 4 || key == THEMES) && layout_index {
                     wave1.push(vec![key_bytes(key), vec![1]]);
                 } else {

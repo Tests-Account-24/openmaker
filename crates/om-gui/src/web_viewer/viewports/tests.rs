@@ -45,12 +45,15 @@ fn immediate_viewports_get_their_own_x11_windows() {
     };
     // A display set but gone is the environment's fault, as when
     // `xvfb-run -a` gave it to two jobs and the other one stopped it.
-    if let Err(e) = x11rb::connect(None) {
-        panic!(
+    // Keep the probe connection open across `eframe::run_ui_native` so an X
+    // server without `-noreset` does not reset between the probe and winit.
+    let _probe = match x11rb::connect(None) {
+        Ok(conn) => conn,
+        Err(e) => panic!(
             "the X display {display:?} cannot be opened ({e}): run under \
              tools/xvfb-run.sh (docs/development.md, Checks)"
-        );
-    }
+        ),
+    };
     let seen = Arc::new(Mutex::new(Seen::default()));
     let record = Arc::clone(&seen);
     let mut windows = ViewportWindows::default();
