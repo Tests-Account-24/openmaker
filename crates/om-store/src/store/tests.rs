@@ -5683,3 +5683,62 @@ fn a_member_records_its_required_end_and_leaves_repair_only_durable_through_it()
     let (store, _) = Store::open_member(fs, CONFIG, Fencing::Kept).unwrap();
     assert_eq!(store.repair_record(), None);
 }
+
+/// The clearing of a member's repair record outlasts a crash at every step
+/// of it (server-storage.md 7.5): the next open finds the record as it was,
+/// with its known required end, or cleared, and both outcomes are reached;
+/// or, where the crash tore the copy it was writing beside a log that ends
+/// at the marker, a new sign, and the member is in repair again with its
+/// end not yet known (section 6.1: such a tear cannot be told from a lost
+/// advance).
+#[test]
+fn a_member_s_leaving_outlasts_a_crash_at_every_step() {
+    let build = || {
+        let sim = Sim::new(43);
+        let fs: Arc<dyn Fs> = Arc::new(sim.fs());
+        Store::create_member(fs.clone(), &sim.random(), CONFIG).unwrap();
+        let (mut store, _) = Store::open_member(fs.clone(), CONFIG, Fencing::Kept).unwrap();
+        store
+            .log
+            .update_state(|v| v.repair = Some(Repair { required_end: None }))
+            .unwrap();
+        store.record_required_end(1).unwrap();
+        store.propose(1, 0, &Payload::Empty).unwrap();
+        store.flush_member(0).unwrap();
+        (sim, fs, store)
+    };
+    let steps = {
+        let (sim, _, mut store) = build();
+        let begin = sim.steps();
+        store.leave_repair().unwrap();
+        sim.steps() - begin
+    };
+    let known = Some(Repair {
+        required_end: Some(1),
+    });
+    let mut seen = [0u64; 2];
+    for step in 1..=steps {
+        for fates in [Fates::KeepAll, Fates::LoseAll, Fates::Drawn] {
+            let (sim, fs, mut store) = build();
+            sim.set_crash_fates(fates);
+            sim.place(sim.steps() + step, Fault::Crash);
+            assert!(store.leave_repair().is_err(), "step {step}");
+            drop(store);
+            sim.restart();
+            sim.set_crash_fates(Fates::Drawn);
+            let (store, opened) = Store::open_member(fs, CONFIG, Fencing::Kept).unwrap();
+            let record = store.repair_record();
+            let sign = opened.passed_over_state.is_some() && opened.last_batch_may_be_lost;
+            if record == Some(Repair { required_end: None }) {
+                assert!(sign, "step {step}");
+                continue;
+            }
+            assert!(
+                record == known || record.is_none(),
+                "step {step}: {record:?}"
+            );
+            seen[usize::from(record.is_none())] += 1;
+        }
+    }
+    assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}

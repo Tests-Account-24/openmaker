@@ -5743,16 +5743,26 @@ cannot be opened short of it (#1227's case, not built). The other faults
 make a sign too, now and then: a crash that tears a write of `state` that
 covers no new batch leaves a damaged copy beside a log that ends at the
 marker, and the member is fenced though it lost nothing (section 7.5).
-Where a rule of leaving repair is at stake the schedules that draw these
-faults also draw, in the fault phase: a power loss of a member in repair
-right after it asks for its required end, right before and right after
-it records one, right after the first entry it stores, and right before
-and right after it clears its record; a leader cut off or stopped right
-after it answers a request, so that the next leader's log may end before
-the required end it gave; and an answer held back for several election
-timeouts, so that it arrives after the member started again or a new term
-began. A fenced member leaves repair only with a leader in office, so a
-schedule can still end with a majority fenced. Of 240 seeds, 82 draw the faults that lead to repair: 92 copies
+Where a rule of leaving repair is at stake the schedules draw, in the
+fault phase, wherever a member is in repair: a power loss of that member
+right before and right after it records its required end, right after
+the first entry it stores, and right before and right after it clears its
+record (one in eight each), and right after it asks for its required end
+(one in twenty: it asks with every append until an answer comes); that
+member cut off with its leader from the others right after it asks (one
+in eight), so that what the leader writes meanwhile reaches only a member
+whose copies count for nothing; its leader cut off alone, for at least
+two election timeouts, right after the member took an answer (one in
+eight), and one time in two when the end the answer gave, or the entry
+the member stores toward it, lies past what every other member holds, so
+that the next leader's log may end before it; and an answer held back
+(one in three): one time in three its member loses power meanwhile and
+the answer arrives once the member, started again, follows that leader
+(an answer to a request of an earlier start), in five members otherwise
+its leader is cut off and the answer arrives once the member took a
+higher term (an answer of an earlier term), and else it arrives up to two
+election timeouts late. A fenced member leaves repair only with a leader
+in office, so a schedule can still end with a majority fenced. Of 240 seeds, 82 draw the faults that lead to repair: 92 copies
 damaged and 64 unreadable at a start, 24 tails after them (8 damaged, 6
 cut short, 10 emptied) and 73 places at a log's end that fail reads (none
 is drawn on a disk whose cache shows other bytes than the device, after
@@ -5859,12 +5869,14 @@ every step it checks:
 - that a member in repair stores nothing, its log ending where its start
   left it, until both copies of `state` record a known required end (the
   store check);
-- that a member in repair records the required end the answers it takes
-  give (section 7.5): an answer of its term from the leader the
-  simulator's record names for that term, which the member follows,
-  naming its start, leaves its core with that answer's end when the end
-  was not yet known or the leader's log ends before it (the end check,
-  seen as the answer is taken);
+- that a member in repair takes only the answers the rule allows and
+  records the required end they give (section 7.5): an answer of its term
+  from the leader the simulator's record names for that term, which the
+  member follows, naming its start, leaves its core with that answer's
+  end when the end was not yet known or the leader's log ends before it,
+  and an answer of an earlier term or start, or not of that leader,
+  changes nothing in it, neither its end, what it checked, nor its
+  actions (the end check, seen as the answer is taken);
 - that a member clears its record only as section 7.5 says, judged
   before the clearing runs, by the simulator's own record and the disks,
   not the member's word (the leave check): both copies of `state` record
@@ -5880,6 +5892,10 @@ every step it checks:
 - that the term a member's open reads is never below one its `state`
   recorded before (the term check: a term is in both copies once its
   update returned, section 6.1);
+- that a leader counts, toward a commit, no more of a follower than the
+  acknowledgements the follower sent it said: what a member in repair
+  says it stored counts for nothing (the count check, after every step of
+  a leader);
 - that the first message a member releases after a start that found a
   sign, or came up fenced, finds the repair in both copies of `state` on
   its disk (the record check: recorded before the member answers
@@ -6072,25 +6088,23 @@ hand and fails with the plant in. The plants:
   before answering anyone and the place then reads, the fence kept
   check);
 - a required end taken from an answer of a term below the member's, and
-  from an answer to a request of an earlier start (the leave check: an
-  end lower than the rule allows), recorded only after the first entry
-  stored (the store check), lowered by a restart to the marker's index
-  (the leave check), and left as it was when the leader's log ends before
-  it (the end check);
+  from an answer to a request of an earlier start (the end check as the
+  answer is taken, or the leave check: an end lower than the rule
+  allows), recorded only after the first entry stored (the store check),
+  lowered by a restart to the marker's index (the leave check), and left
+  as it was when the leader's log ends before it (the end check);
 - a member that leaves repair once its appended log reaches its required
-  end, before it is durable (the leave check), that leaves once its
-  durable log reaches it, with nothing checked against the leader (the
-  leave check), and that keeps what it checked against the leader of an
-  earlier term after a higher term (the leave check);
+  end, before it is durable, and that leaves once its durable log reaches
+  it, with nothing checked against the leader (the leave check);
 - a member that sends the acknowledgement that follows its leaving before
   the clearing has run (the fenced answer check);
 - a leader that counts what a member in repair says it stored as an
-  acknowledgement (a commit before the disks show it: what a member in
-  repair holds is not counted there);
+  acknowledgement (the count check, or a commit before the disks show
+  it: what a member in repair holds is not counted there);
 - a term recorded alone in one slot of `state`, as a marker advance is
   (the term check).
 
-Five are measured but not required, and a fixed test holds each: a
+Six are measured but not required, and a fixed test holds each: a
 leader counting a success past what it sent (only a member that lies
 claims more than it was sent), and a leader taking a size refusal of an
 entry the follower acknowledged (a follower that follows the protocol
@@ -6106,7 +6120,15 @@ seeds of 240, the first 58, by the completeness check (its guard is the
 fixed schedule below); and a leader that counts a fenced
 member's answer as hearing from it, which costs nothing on a network
 split in two sides, the only kind the simulator draws, and which the
-fixed test of one cut link holds. The checks that a leader keeps
+fixed test of one cut link holds; and a member that keeps what it checked
+against the leader of an earlier term after a higher term, which can
+have no effect where leaders follow the protocol: a member asks a new
+term's leader only while it takes that leader's first append, which
+carries that leader's `empty` entry (a term of its own at an index of the
+member's log at or before what it stored of the earlier leader's), so
+the member's log is cut there and what it checked replaced before any
+answer of that term arrives; the core-level test of the answer rules
+holds it. The checks that a leader keeps
 its entries, that logs match, that states are equal, that held views
 keep reading and that every server starts have no planted defect. Nor
 are four rules checked whose breach only disturbs on these disks: a
@@ -6155,23 +6177,42 @@ batch at a restart while the leader is down; without the fence it is
 elected with the third member's vote, neither holding entry 3 (the
 completeness check), and with it no leader is elected until the old
 leader returns, which then leads and commits with the third member (one
-fenced member of three costs nothing); then the third member's start
-finds an unreadable end too, and with two of three fenced nothing more
-is committed, no leader is elected once the leader starts again, and
-nothing committed is lost. The repair outlasts a crash at every step of
+fenced member of three costs nothing), and the member recovers from it:
+it asks for its required end, records it before it stores anything,
+stores the leader's log, and leaves repair holding entry 3 again, both
+copies of its `state` cleared, its first acknowledgement ending the
+leader's report; and in the same history, the third member's start
+finding an unreadable end before the old leader returns, two of three
+are fenced: no leader is elected once it starts again, neither fenced
+member recovers, nothing more is committed and nothing committed is
+lost. The repair outlasts a crash at every step of
 the open that records it, each settled three ways: after a passed-over
 copy with no whole batch the copy the next open reads holds the mark or
 the record and that open is fenced; after an unreadable end the next open
 is fenced while the place cannot be read, and once it reads, exactly
 when the crashed open had made its record durable, judging the log as it
 reads it otherwise. A fenced core refuses a vote and a pre-vote, records
-a higher term, answers an append with `Fenced` taking nothing, does not
-stand and does not serve; a leader takes `Fenced` only for an append it
-sent, reports the member and sends it only empty heartbeats, across its
-restarts, until it acknowledges an entry; a member reported in repair
+a higher term, answers an append with `Fenced` taking nothing while its
+required end is not yet known and asks its leader for it, does not stand
+and does not serve; a leader takes `Fenced` only for an append it sent,
+reports the member and sends it only empty heartbeats, across its
+restarts, until it acknowledges an entry; a member that restarts into
+repair is reported by its first `Fenced`, also when another message of
+the restart reached the leader first (#1506); a member reported in repair
 counts not toward staying in office, however recently it answered (the
 leader steps down at its next tick; with round 0's rule planted it
-stays). Of five bare cores, two fenced, a leader cut off from one
+stays), and a `Fenced` of a start in which it acknowledged an entry is
+old and changes nothing. A member in repair takes an answer for its
+required end only from the leader it follows, of its term and start,
+records it first, replaces it only by a lower one, and leaves on a check
+point compared equal; what it checked against an earlier term's leader
+counts for nothing in a later term (planted, it leaves on it). A member's
+store records a required end only in repair, in both copies of `state`,
+keeps it across a restart, and clears the record only once the log is
+durable through it; `state` writes a known, lowered and cleared end to
+both slots and refuses to make a known end unknown again, and a term
+recorded alone to both (planted, one). The relations test plays each
+relation of `Fenced`'s finding and of `EndReply` broken alone. Of five bare cores, two fenced, a leader cut off from one
 unfenced follower, on a link cut both ways, steps down, and the follower
 that still heard it is elected and commits (the review by experiment's
 cut link; with the fenced members' answers counted as hearing, the old
