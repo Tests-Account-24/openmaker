@@ -5703,8 +5703,9 @@ commit's error, not 0.
   folder 0: files imported outside the log, hosted read-only; not a
   format promise"), is refused untouched (decided 2026-12-15,
   [#1600](https://github.com/OpenMaker-Dev/openmaker/issues/1600)): the
-  server does not start, and its log and standard error say, with the
-  folder's path:
+  server does not start (exit status 1) and says on standard error, after
+  `error: `, with the folder's path (the check runs before the server
+  writes a log or makes anything):
 
   ```text
   the store folder <folder> is of an earlier format (mark 0), which this
