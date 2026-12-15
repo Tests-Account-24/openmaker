@@ -35,8 +35,9 @@
 //! its children alone, each child on their way a list in the draft
 //! already, is read from the draft too: writes beneath a list leave it as
 //! it is. So is a full forward page of children whose waiting writes among
-//! the node's children all come after its last child (a commit's new
-//! records, after the first page a check of the records node reads). So a commit's records, each written beneath the
+//! the node's children all come after its last child and are none of them
+//! a delete (a commit's changed records, after the first page a check of
+//! the records node reads). So a commit's records, each written beneath the
 //! table's records node, wait together until something reads where one of
 //! them is.
 //!
@@ -62,7 +63,7 @@
 //! the write and records the refusal, so the change is not stored.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Bound;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -283,8 +284,9 @@ struct Waiting {
     /// beneath it.
     paths: BTreeSet<Vec<Vec<u8>>>,
     puts_beneath: HashMap<Vec<Vec<u8>>, usize>,
-    /// For each node a waiting write is a child of, those children.
-    children: HashMap<Vec<Vec<u8>>, BTreeSet<Vec<u8>>>,
+    /// For each node a waiting write is a child of, those children, each
+    /// with whether a delete of it waits.
+    children: HashMap<Vec<Vec<u8>>, BTreeMap<Vec<u8>, bool>>,
     /// For each node with waiting writes deeper than its children, the
     /// children on the way to them.
     ways: HashMap<Vec<Vec<u8>>, BTreeSet<Vec<u8>>>,
@@ -324,10 +326,12 @@ impl Waiting {
             }
         }
         if let Some((child, parent)) = path.split_last() {
-            self.children
+            *self
+                .children
                 .entry(parent.to_vec())
                 .or_default()
-                .insert(child.clone());
+                .entry(child.clone())
+                .or_default() |= !put;
         }
         for n in 0..path.len().saturating_sub(1) {
             self.ways
@@ -477,10 +481,12 @@ impl Work {
     /// A forward page of the children of the node at `path` read from the
     /// draft, when the waiting writes cannot change it: none is at or above
     /// `path`; the page is full and more follow; every waiting write among
-    /// the node's children is after the page's last child, and each child
-    /// of the page with waiting writes deeper beneath it is a list, which
-    /// they leave as it is. `None` when the page must be read with them
-    /// applied (or nothing waits beneath `path`).
+    /// the node's children is after the page's last child, and none of
+    /// them is a delete (which could take out every child after the page,
+    /// and with them the "more follow" the draft answers); and each child of
+    /// the page with waiting writes deeper beneath it is a list, which they
+    /// leave as it is. `None` when the page must be read with them applied
+    /// (or nothing waits beneath `path`).
     fn page_above_waiting(
         &self,
         path: &[&[u8]],
@@ -511,7 +517,9 @@ impl Work {
             return Ok(None);
         };
         let last = last.segment.as_ref();
-        if children.is_some_and(|children| children.iter().any(|s| s.as_slice() <= last)) {
+        let changed =
+            |(segment, deleted): (&Vec<u8>, &bool)| *deleted || segment.as_slice() <= last;
+        if children.is_some_and(|children| children.iter().any(changed)) {
             return Ok(None);
         }
         let ways_kept = ways.is_none_or(|ways| {

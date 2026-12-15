@@ -2172,7 +2172,8 @@ answers every call as the file engine's does:
   a listing or a count of a node's children with waiting writes deeper
   than its children alone, each child on their way a list in the draft
   already; and a full forward page of children before every waiting
-  child. A put asks the same of each of its ancestors, whether it is a
+  child, none of which is a delete. A put asks the same of each of its
+  ancestors, whether it is a
   list. So a commit's records, each written beneath the table's records
   node, wait together until something reads where one of them is.
 - **Its savepoint** is a mark of the draft and a record of its own,

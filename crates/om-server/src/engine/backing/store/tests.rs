@@ -468,3 +468,46 @@ fn a_write_puts_only_what_differs() {
         "the net change is the three"
     );
 }
+
+/// A full page of a node's children read while deletes of every child after
+/// it wait: the store backing must answer, as the file backing does, that
+/// no more follow, though the draft beneath still holds the children the
+/// deletes take out (review of #1660, round 1, finding 1).
+#[test]
+fn a_full_page_with_deletes_waiting_after_it_says_no_more_follow() {
+    let mut start = OwnedNode::list(Vec::new(), Vec::new());
+    for child in [&[2u8][..], &[3], &[5], &[0x80, 0x01], &[0x90], &[0x91]] {
+        start.put(&[&[9], child], leaf(b"v"));
+    }
+    let mut file = store_of(start.clone());
+    let backing = store_backing(&start, &file, None);
+    let page = |tx: &mut Transaction<'_>| {
+        for gone in [0x90, 0x91] {
+            tx.remove(vec![vec![9], vec![gone]]).unwrap();
+        }
+        let mut page = Vec::new();
+        let more = View::children_page(
+            &*tx,
+            &[&[9]],
+            Bound::Unbounded,
+            Direction::Forward,
+            4,
+            &mut page,
+        );
+        let segments: Vec<Vec<u8>> = page.into_iter().map(|c| c.segment.into_owned()).collect();
+        (more, segments)
+    };
+    let theirs = page(&mut Transaction::new(&mut file));
+    let ours = page(&mut Transaction::over(Backing::store(backing)));
+    assert_eq!(
+        theirs,
+        (
+            Ok(false),
+            at(&[2, 3, 5])
+                .into_iter()
+                .chain([vec![0x80, 0x01]])
+                .collect()
+        )
+    );
+    assert_eq!(ours, theirs);
+}
