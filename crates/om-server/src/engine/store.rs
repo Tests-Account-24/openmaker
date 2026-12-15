@@ -23,7 +23,9 @@
 //! error 3 ([`StoreEngine::submit`]; docs/server-storage.md 11 lists each
 //! answer).
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+#[cfg(debug_assertions)]
+use std::sync::{Mutex, PoisonError};
 
 use log::{info, warn};
 use om_store::store::View as StoreView;

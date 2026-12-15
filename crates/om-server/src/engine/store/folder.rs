@@ -592,7 +592,7 @@ impl StoreFolder {
 
     /// The folder, its imports in batches of `batch`: for tests of imports
     /// in several parts, and the test view's copies (`engine::copies`).
-    #[cfg(debug_assertions)]
+    #[cfg(any(test, debug_assertions))]
     pub(crate) fn with_batch(self, batch: Batch) -> StoreFolder {
         self.lock().batch = batch;
         self
