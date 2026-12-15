@@ -1042,6 +1042,16 @@ impl WorkerHost<'_> {
                     .ok_or(ErrorCode::RECORD_MISSING)?,
             )
         };
+        // Without Select the active field and repetition stay put (13.24).
+        // A peer may have replaced the record at this number during a pause.
+        if !select
+            && identity.is_some()
+            && kept.is_some_and(|r| {
+                r.occurrence == portal.occurrence && r.row == row && r.identity == identity
+            })
+        {
+            return Ok(true);
+        }
         let target = PortalRow {
             object: portal.object,
             occurrence: portal.occurrence,
