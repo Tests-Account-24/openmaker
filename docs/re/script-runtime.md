@@ -2363,6 +2363,31 @@ creating Attachments; its option word is 257.
   repetition 1), Previous 101 (nothing active). With Select On the row is
   active without a field (`ActiveLayoutObjectName` the portal, repetition
   0).
+- [O] In three local invoice copies in FileMaker Pro 26.1.1 on macOS,
+  the [first portal](https://github.com/OpenMaker-Dev/openmaker/issues/1867)
+  defined in the object store showed prices. The layout had two named
+  portals (the found set and prices) and an unnamed portal in a tab
+  panel. None had a Hide calculation. With no active portal on record 2,
+  Go to Portal Row by number 2 with Select returned 0 and made row 2
+  active. Set Field on the related price to 11 also returned 0. Only
+  the order of the root object IDs varied. The first of the three in
+  that order determined the active object name and List of prices.
+
+  | First in the root list | Active object name | Prices after Set Field |
+  |---|---|---|
+  | Found-set portal | Found-set portal | 11, 7 |
+  | Price portal | Price portal | 33, 11 |
+  | Tab control | Empty | 11, 7 |
+
+  Revert left five stored record sets unchanged in each copy.
+- [O] On another copy with the found-set portal first, selecting rows
+  1 and 2 moved to records 1 and 2 and named that portal each time.
+  Selecting row 4 returned 101 and kept record and row 2. Choosing
+  row 2 without Select then activated a field.
+- [I] Scan the layout in stacking order, visiting children before the
+  next sibling. The empty name is consistent with the unnamed portal.
+- [U] The effect of changing the visible tab, hiding a portal by
+  calculation or putting it in a closed popover.
 - Rows: the related records, then one empty **creation row** when the
   relationship allows creating records and the portal scrolls (option bit
   `0x1`); a portal that does not scroll reaches only its visible rows.

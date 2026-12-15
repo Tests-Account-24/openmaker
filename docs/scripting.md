@@ -439,6 +439,19 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
 - Go to Portal Row, Go to Object, Delete Portal Row, Set Field into the
   active row (or a new related record), and `Get` of the active row; a
   parent's related edits commit and revert with it.
+  Go to Portal Row keeps the active portal. With none active it uses
+  the [first portal in stacking order](https://github.com/OpenMaker-Dev/openmaker/issues/1867),
+  visiting children before the next object. On a local invoice with
+  prices 33 and 7, selecting row 2 and setting the price to 11 gave
+  11 and 7 with the found-set portal first, and 33 and 11 with the
+  price portal first. Both matched FileMaker Pro. OpenMaker includes
+  hidden objects and inactive panels in this search. That choice is
+  inferred. See the [layout tests](re/script-runtime.md#1324-portal-rows-s35-portals).
+  In a [found-set portal](https://github.com/OpenMaker-Dev/openmaker/issues/1873),
+  OpenMaker moves the current record but can leave the active row at
+  zero. A request past the end goes to the last record. FileMaker Pro
+  kept the selected row and returned 101 for an out-of-range number.
+
   In a related portal with a known order, Set Field and Delete Portal
   Row check a numbered position before acting. Both keep the
   old number and return 101 if the position has disappeared

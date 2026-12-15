@@ -271,24 +271,15 @@ impl super::Held {
 }
 
 impl WorkerHost<'_> {
-    /// The portals of the window's layout in stacking order, back-most
-    /// first (the "first portal in the layout stacking order" Go to Portal
-    /// Row uses when none is active).
-    pub(super) fn portals(&mut self) -> Vec<Portal> {
-        let Some(layout) = self.s.file.window.state.layout else {
-            return Vec::new();
-        };
-        let Some(render) = self.render(layout) else {
-            return Vec::new();
-        };
-        render
-            .layout
-            .objects
-            .objects
-            .iter()
+    /// The root and child lists give the stacking order. Definitions
+    /// can be stored in a different order (script-runtime.md 13.24).
+    fn first_portal(&mut self) -> Option<Portal> {
+        let layout = self.s.file.window.state.layout?;
+        let render = self.render(layout)?;
+        om_data::host::layout_objects::objects_in_order(&render.layout)
+            .into_iter()
             .filter(|o| o.kind() == ObjectKind::Portal)
-            .filter_map(portal)
-            .collect()
+            .find_map(portal)
     }
 
     /// The portal that contains layout object `object` (its parent chain).
@@ -479,7 +470,14 @@ impl WorkerHost<'_> {
 
     /// The portal (object) of an active row.
     pub(super) fn portal_by_id(&mut self, object: u64) -> Option<Portal> {
-        self.portals().into_iter().find(|p| p.object == object)
+        let layout = self.s.file.window.state.layout?;
+        let render = self.render(layout)?;
+        render
+            .layout
+            .objects
+            .get(object)
+            .filter(|o| o.kind() == ObjectKind::Portal)
+            .and_then(portal)
     }
 
     /// The rows of `portal` for the current record, as Browse draws them
@@ -995,14 +993,10 @@ impl WorkerHost<'_> {
     /// current record, as Go to Record does.
     pub(super) fn go_to_row(&mut self, movement: RecordMove, select: bool) -> HostResult<bool> {
         let active = self.s.file.window.state.portal;
-        let portal = match active.and_then(|r| self.portal_by_id(r.object)) {
-            Some(portal) => portal,
-            None => self
-                .portals()
-                .first()
-                .copied()
-                .ok_or(HostError::Error(ErrorCode::UNAVAILABLE))?,
-        };
+        let portal = active
+            .and_then(|r| self.portal_by_id(r.object))
+            .or_else(|| self.first_portal())
+            .ok_or(HostError::Error(ErrorCode::UNAVAILABLE))?;
         if Some(portal.occurrence) == self.s.file.occurrence {
             return om_data::runtime::Navigation::go_to_record(self, movement, false);
         }
