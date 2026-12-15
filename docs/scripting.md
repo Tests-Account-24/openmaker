@@ -1927,10 +1927,12 @@ the totals in both. Before Revert, OpenMaker reported
 0 where FileMaker Pro reported 2. The same difference occurred after
 deleting a draft started with Set Field on the blank row.
 
-After Go to Field enters a portal field and Go to Portal Row selects
-a whole row, [resuming a pause](https://github.com/OpenMaker-Dev/openmaker/issues/1780)
-can restore the earlier field's row. A later write or deletion can then
-affect that record even if nobody changed the portal during the pause.
+After Go to Field enters a portal field, Go to Portal Row with Select
+releases that editor. [Continuing a paused script](https://github.com/OpenMaker-Dev/openmaker/issues/1780)
+keeps the selected row unless the user changes the target. In the local
+comparison, assigning a price twice and deleting the draft on blank
+row 3 left both saved prices intact. FileMaker Pro resumed on a timer.
+The same behavior with the Continue button is inferred.
 
 ## Last in a desktop portal
 

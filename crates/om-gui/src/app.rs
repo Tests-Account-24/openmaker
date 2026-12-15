@@ -2190,6 +2190,13 @@ impl OpenMakerApp {
             }
         }
         self.w.document.begun_rows = begun;
+        if self
+            .w
+            .portal
+            .is_some_and(|(_, _, row)| row.row > 0 && row.field.is_none())
+        {
+            self.w.document.leave_portal_editor(&ctx);
+        }
         self.take_keystrokes(&ctx);
         let scroll_context = self.scroll_context();
         let zoom = self.w.document.zoom.percent();
