@@ -2886,18 +2886,65 @@ impl NativeProvider {
                     login
                 }
             };
-            let privileges = privileges::read_current_account(
-                &mut session,
-                &login.result_key,
-                &self.close_requests,
-            );
+            let take_download = |res: Result<om_session::BatchReply, _>| match res.ok()? {
+                om_session::BatchReply::Download(d) => Some(d),
+                _ => None,
+            };
+            let parse_node = |path: Vec<Vec<u8>>,
+                              res: Result<om_session::BatchReply, om_session::SessionError>|
+             -> Result<Option<Download>, DataError> {
+                let reply = match res
+                    .map_err(|e| failure(&format!("download server path {path:02x?}"), e))?
+                {
+                    om_session::BatchReply::Download(d) => d,
+                    _ => return Err(DataError::new(format!("Unexpected reply for {path:02x?}."))),
+                };
+                node_from_reply(path, reply)
+            };
+            let run_downloads = |session: &mut Session, paths: &[Vec<Vec<u8>>]| {
+                let slices: Vec<Vec<&[u8]>> = paths
+                    .iter()
+                    .map(|p| p.iter().map(Vec::as_slice).collect())
+                    .collect();
+                let ops: Vec<om_session::BatchOp<'_>> = slices
+                    .iter()
+                    .map(|p| om_session::BatchOp::Download {
+                        handle: 0,
+                        key_path: p.as_slice(),
+                    })
+                    .collect();
+                Session::execute_batch(&mut [session], &ops)
+                    .map_err(|e| failure("download server catalogs", e))
+            };
             canceled()?;
-            let mut schema = if browse {
-                vec![download(&mut session, &[3])?]
-            } else {
-                download_node(&mut session, vec![key_bytes(3)])?
-                    .into_iter()
-                    .collect()
+            // Wave 1: [3], UI catalogs/indexes [4, THEMES, 25, 31], and stage 1
+            // of security metadata in one pipelined round trip.
+            let ui_keys: [u64; 4] = [4, THEMES, 25, 31];
+            let mut wave1: Vec<Vec<Vec<u8>>> = vec![vec![key_bytes(3)]];
+            for key in ui_keys {
+                if (key == 4 || key == THEMES) && layout_index {
+                    wave1.push(vec![key_bytes(key), vec![1]]);
+                } else {
+                    wave1.push(vec![key_bytes(key)]);
+                }
+            }
+            let priv_account = privileges::account_key(&login.result_key).map(<[u8]>::to_vec);
+            if let Some(acct) = &priv_account {
+                wave1.push(vec![vec![23], vec![1], vec![5], acct.clone(), vec![0x0b]]);
+                wave1.push(vec![vec![23], vec![3], vec![5]]);
+            }
+            let mut replies1 = run_downloads(&mut session, &wave1)?;
+            let priv_stage1 = priv_account.as_deref().map(|acct| {
+                let ext = replies1.pop().and_then(take_download);
+                let reference = replies1.pop().and_then(take_download);
+                privileges::decode_stage1(acct, reference, ext)
+            });
+            let mut iter1 = wave1.into_iter().zip(replies1);
+            let (p3, r3) = iter1.next().expect("[3]");
+            let mut schema: Vec<Download> = match (parse_node(p3, r3)?, browse) {
+                (Some(n), _) => vec![n],
+                (None, true) => return Err(DataError::new("The server has no [3].")),
+                (None, false) => Vec::new(),
             };
             let base = if schema.is_empty() {
                 Catalog::default()
@@ -2905,37 +2952,75 @@ impl NativeProvider {
                 Catalog::from_tree(&download_tree(&schema)?)
                     .map_err(|e| failure("decode server schema", e))?
             };
-            for table in &base.tables {
-                canceled()?;
-                schema.push(download(&mut session, &[table.id, 3])?);
+            let mut layouts: Vec<Option<Download>> = (0..ui_keys.len()).map(|_| None).collect();
+            let mut fallback_ui: Vec<(usize, u64)> = Vec::new();
+            for (slot, ((path, res), key)) in iter1.zip(ui_keys).enumerate() {
+                let indexed = (key == 4 || key == THEMES) && layout_index;
+                match parse_node(path, res)? {
+                    Some(node) => layouts[slot] = Some(node),
+                    None if indexed => fallback_ui.push((slot, key)),
+                    None if browse && key != 31 => {
+                        return Err(DataError::new(format!("The server has no [{key}].")));
+                    }
+                    None => {}
+                }
             }
+            canceled()?;
+            // Wave 2: [T, 3] field catalogs, missing layout/theme fallbacks, and
+            // stage 2 of security metadata.
+            let mut wave2: Vec<Vec<Vec<u8>>> = base
+                .tables
+                .iter()
+                .map(|t| vec![key_bytes(t.id), key_bytes(3)])
+                .chain(fallback_ui.iter().map(|&(_, k)| vec![key_bytes(k)]))
+                .collect();
+            let set_keys = priv_stage1
+                .as_ref()
+                .map(privileges::Stage1::set_keys)
+                .unwrap_or_default();
+            for key in &set_keys {
+                wave2.push(vec![vec![23], vec![2], vec![5], key.clone()]);
+            }
+            let privileges = if wave2.is_empty() {
+                privileges::CatalogPrivileges::default()
+            } else {
+                let mut replies2 = run_downloads(&mut session, &wave2)?;
+                let priv_raw: Vec<_> = replies2
+                    .drain(base.tables.len() + fallback_ui.len()..)
+                    .collect();
+                let privileges = match priv_stage1 {
+                    Some(stage1) => {
+                        let pairs = set_keys
+                            .into_iter()
+                            .zip(priv_raw.into_iter().map(take_download))
+                            .collect();
+                        privileges::finish_stage2(stage1, pairs)
+                    }
+                    None => privileges::CatalogPrivileges::default(),
+                };
+                let mut iter2 = wave2.into_iter().zip(replies2);
+                for table in &base.tables {
+                    let (path, res) = iter2.next().expect("table field catalog");
+                    schema.push(parse_node(path, res)?.ok_or_else(|| {
+                        DataError::new(format!("The server has no [{}, 3].", table.id))
+                    })?);
+                }
+                for (slot, key) in fallback_ui {
+                    let (path, res) = iter2.next().expect("fallback UI catalog");
+                    layouts[slot] =
+                        Some(parse_node(path, res)?.ok_or_else(|| {
+                            DataError::new(format!("The server has no [{key}]."))
+                        })?);
+                }
+                privileges
+            };
             let mut catalog = if schema.is_empty() {
                 Catalog::default()
             } else {
                 Catalog::from_tree(&download_tree(&schema)?)
                     .map_err(|e| failure("decode server fields", e))?
             };
-            canceled()?;
-            let mut layouts = Vec::new();
-            // Metadata authoring permits absent UI catalogs. Missing and
-            // malformed remain distinct; decoding errors still fail open.
-            // The image library [31] is optional: a blank file FileMaker
-            // Pro 26 makes has none (file-format.md 8), and a layout
-            // with no images reads none from it (library-images.md).
-            for key in [4, THEMES, 25, 31] {
-                if (key == 4 || key == THEMES) && layout_index {
-                    match download_node(&mut session, vec![key_bytes(key), vec![1]])? {
-                        Some(index) => layouts.push(index),
-                        // A catalog with no index, which FileMaker does not
-                        // make: read whole, as before.
-                        None => layouts.push(download(&mut session, &[key])?),
-                    }
-                } else if browse && key != 31 {
-                    layouts.push(download(&mut session, &[key])?);
-                } else if let Some(node) = download_node(&mut session, vec![key_bytes(key)])? {
-                    layouts.push(node);
-                }
-            }
+            let layouts: Vec<Download> = layouts.into_iter().flatten().collect();
             catalog.layouts = catalog_layouts(&layouts)?;
             if browse && (catalog.tables.is_empty() || catalog.layouts.is_empty()) {
                 return Err(DataError::new(
@@ -3444,6 +3529,23 @@ impl NativeProvider {
             });
         }
         self.delete_related_record(table, record_id)
+    }
+}
+
+impl NativeProvider {
+    /// Release any locks, transactions and schema edits held by this provider
+    /// before its session handle is batch-closed with sibling handles.
+    pub(crate) fn prepare_close_session(&mut self) {
+        self.park_asset_receipt();
+        self.close_unsettled();
+        self.close_desktop_file();
+        if self.transaction.is_some() {
+            let _ = self.revert();
+        }
+        for session in std::mem::take(&mut self.record_sessions).into_values() {
+            self.end_parked_session(session);
+        }
+        let _ = self.cancel_schema_edit();
     }
 }
 
@@ -6463,6 +6565,30 @@ fn download_node(session: &mut Session, path: Vec<Vec<u8>>) -> Result<Option<Dow
         .download(&refs)
         .map_err(|e| failure(&format!("download server path {path:02x?}"), e))?;
     node_from_reply(path, reply)
+}
+
+/// Download several nodes (op90) in one pipelined round trip, returning `None`
+/// for any path the server reports as missing.
+fn download_nodes(
+    session: &mut Session,
+    paths: Vec<Vec<Vec<u8>>>,
+) -> Result<Vec<Option<Download>>, DataError> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let slice_paths: Vec<Vec<&[u8]>> = paths
+        .iter()
+        .map(|p| p.iter().map(Vec::as_slice).collect())
+        .collect();
+    let refs: Vec<&[&[u8]]> = slice_paths.iter().map(Vec::as_slice).collect();
+    let replies = session
+        .download_many(&refs)
+        .map_err(|e| failure("download server paths", e))?;
+    paths
+        .into_iter()
+        .zip(replies)
+        .map(|(path, reply)| node_from_reply(path, reply))
+        .collect()
 }
 
 /// The value stored at `path` (a leaf), `None` when the host has no such
