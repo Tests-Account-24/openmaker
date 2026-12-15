@@ -1,105 +1,121 @@
-# Related-table scan bounds benchmark
+# Related-table scan bounds and round-trip latency
 
-Baseline: `49642d80` (`origin/main` before [#1299](https://github.com/OpenMaker-Dev/openmaker/issues/1299)).
+Baseline: `49642d80` before [#1299](https://github.com/OpenMaker-Dev/openmaker/issues/1299), and `a3425a535` before [#1714](https://github.com/OpenMaker-Dev/openmaker/issues/1714).
 
-Previously, `NativeSource::related` answered a relationship path from the
+Previously ([#1299](https://github.com/OpenMaker-Dev/openmaker/issues/1299)), `NativeSource::related` answered a relationship path from the
 host's value index only when every hop was pure `x` or had a usable `=`
 predicate without mixed `x` predicates. Any hop with a range or inequality
 predicate (`≠`, `<`, `≤`, `>`, `≥`), a mixed `x` predicate, an unindexed
 target, or a missing index fell back to `related_by_scan` for the whole path,
 prefetching every row of the target table in 500-row `DownloadList` (op92)
-batches even when only the first related record was needed. Between script
-steps (`calc_data_without_scans`), relationship sorts and eager
-`CalcNeed::Related` reads over `x` relationships also downloaded the whole
-target table.
+batches even when only the first related record was needed.
 
-The change:
+After [#1299](https://github.com/OpenMaker-Dev/openmaker/issues/1299) bounded the target rows, warm related reads still spent 4-6 round trips ([#1714](https://github.com/OpenMaker-Dev/openmaker/issues/1714)):
+- `Recorder::fetch` answered `CalcNeed::RelatedFirst` with only the target record ID, forcing a second `calc_data` call to fetch that 1 row body.
+- `NativeProvider::read_calc_data_for` sent an upfront `HostTimeStamp` (op82) before every `calc_data` batch whenever `self.calc.page` was non-empty, adding 1-2 extra round trips even when `op86`/`op90`/`op92` already returned any waiting notifications on their `PerformReply` backchannel (`docs/re/write-path.md` 6.4).
+- `scan_hop_impl` unconditionally fetched `source.globals(...)` for both tables even when no predicate used a global field.
+- Broad `Number ≠` scanned every distinct index key via two range scans `(01, lo)` and `(hi, fe ff)` and materialized `BTreeSet`s in `indexed_hop_first` just to take the lowest record ID.
+- A sorted indexed read deferred by `calc_data_without_scans` discarded its `op86` result and ran the same `op86` a second time in the follow-up `calc_data`.
+
+Current behavior:
 - Answers `=`, `≠`, `<`, `≤`, `>`, `≥` on value-indexed `Number`, `Date`,
   `Time` and `Timestamp` target fields (and `=` on English `Text`, including
   mixed `x` predicates) in one checked op86 program (`checked_related_program`)
   returning definite matches without downloading their rows and verifying only
-  borderline candidates (rounding/sub-microsecond strips, invalid keys `fe ff`,
-  text `=`, or unindexed companion predicates).
-- Resolves multi-hop paths per hop so an unindexed later hop scans only that
-  hop while keeping earlier indexed hops narrowed.
-- Adds `CalcNeed::RelatedFirst` / `CalcSource::related_first` for first-record
-  reads (`Rel::field`, `Lookup`, `GetNthRecord(Rel::field; 1)`), stopping at
-  the first creation-order match on unsorted final hops with progressive scan
-  chunks (`16, 64, 256`, then `500`).
+  borderline candidates. Single-repetition `Number ≠` with one exact source
+  value uses `InvertRidList` (op 8) over `empty ∪ eq` instead of two full-index
+  range scans, and `indexed_hop_first` takes the lowest definite ID directly
+  from `RidList`.
+- `CalcNeed::RelatedFirst` fetches the first matching target record body in the
+  same `calc_data` call, stopping at the first creation-order match on unsorted
+  final hops with progressive scan chunks (`16, 64, 256`, then `500`), and
+  `scan_hop_impl` reads table globals only when a predicate references a global.
+- `read_calc_data_for` runs `read_calc_batch` first and sends `op82 HostTimeStamp`
+  only for connections not contacted on the wire during that batch (preserving
+  cache-hit and multi-file freshness while eliminating upfront `op82` on
+  wire-contacted reads).
+- A deferred `calc_data_without_scans` carries its bounded `op86` query results
+  (stamped with `calc.generation`) into the follow-up `calc_data` so sorted or
+  borderline reads do not repeat `op86`.
 - Guards table-wide (pure `x`, range/inequality-only, or scanned) relationship
   sorts, multi-hop reads, and eager `CalcNeed::Related` body fetches with
-  `may_read_hop_records` during `calc_data_without_scans`, allowing up to 8
-  uncached records without deferring while keeping sets narrowed by a
-  value-indexed `=` predicate answered between script steps.
+  `may_read_hop_records` during `calc_data_without_scans`.
 
 ## Reproduce
 
 ```sh
 cargo run --release --locked -p om-provider --example related_scan_perf
+cargo run --release --locked -p om-provider --example related_scan_perf -- --one-way-ms 8
 cargo run --release --locked -p om-provider --example related_scan_perf -- --one-way-ms 10
 ```
 
 The example starts an ephemeral loopback `om-server` hosting a synthetic
-in-memory file with 12,000 target rows in `Notes` and 20 rows in a third table
-`Tags`, warms the value indexes once, and measures each scenario on a fresh
-`NativeProvider` (no pre-populated record cache). With `--one-way-ms 10`, a
-loopback TCP proxy adds 10 ms per direction (20 ms RTT) to simulate WAN
+in-memory file with 12,000 target rows in `Notes` and 20 rows in `Tags`, warms
+the value indexes once, preloads the parent row into `provider.calc.page`
+(matching desktop browsing), and measures each scenario on a fresh
+`NativeProvider`. With `--one-way-ms 8` (16 ms RTT) or `--one-way-ms 10`
+(20 ms RTT), a loopback TCP proxy adds fixed symmetric delay to simulate WAN
 latency. No external service, fixture or FileMaker Server is used.
 
-## Measurements
+## Measurements (#1714: before `a3425a535` vs after)
 
-Synthetic loopback probe, 12,000 target rows, release build (`--locked`).
+Synthetic loopback probe, 12,000 target rows, warm parent row, release build (`--locked`), single run per latency.
+
+### 8 ms one-way delay (16 ms RTT)
+
+| Scenario | Before ms | Before reqs (op82) | After ms | After reqs (op82) | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `S1: num ≠ (1/12k match) [first val]` | 67.26 | 4 (2) | 34.09 | 2 (0) | 2.0x |
+| `S2: num ≠ (11999/12k match) [first val]` | 76.15 | 4 (2) | 33.80 | 2 (0) | 2.3x |
+| `S3: num < (1/12k match) [first val]` | 67.26 | 4 (2) | 33.65 | 2 (0) | 2.0x |
+| `S4: date < (100/12k match) [first val]` | 75.95 | 4 (2) | 33.41 | 2 (0) | 2.3x |
+| `S5: text ≠ (11999/12k match) [first val]` | 82.78 | 5 (2) | 33.45 | 2 (0) | 2.5x |
+| `S6: calc src < num (1/12k) [first val]` | 68.92 | 4 (2) | 34.04 | 2 (0) | 2.0x |
+| `S7: unindexed calc target [first val]` | 84.56 | 5 (2) | 33.93 | 2 (0) | 2.5x |
+| `S8: mixed x + = (1/12k) [first val]` | 69.55 | 4 (2) | 33.74 | 2 (0) | 2.1x |
+| `S9: 2-hop (= 12k->2, then ≠ 20)` | 104.92 | 6 (2) | 67.51 | 4 (0) | 1.6x |
+| `S10b: plain x [first val]` | 69.22 | 4 (2) | 33.38 | 2 (0) | 2.1x |
+| `S11: sorted < (100/12k) [first val]` | 69.12 | 4 (2) | 34.96 | 2 (0) | 2.0x |
+| `S1-ids: num ≠ (1/12k) [RelatedIds]` | 34.22 | 2 (1) | 17.36 | 1 (0) | 2.0x |
+| `S2-ids: num ≠ (11999/12k) [RelatedIds]` | 43.86 | 2 (1) | 18.91 | 1 (0) | 2.3x |
+| `S3-ids: num < (1/12k) [RelatedIds]` | 33.88 | 2 (1) | 17.90 | 1 (0) | 1.9x |
+| `S4-ids: date < (100/12k) [RelatedIds]` | 34.25 | 2 (1) | 17.28 | 1 (0) | 2.0x |
+| `S6-ids: calc src < num (1/12k) [Ids]` | 34.19 | 2 (1) | 17.20 | 1 (0) | 2.0x |
+| `S8-ids: mixed x + = (1/12k) [Ids]` | 33.81 | 2 (1) | 17.36 | 1 (0) | 1.9x |
+| `S9-ids: 2-hop (= 12k->2, ≠ 20) [Ids]` | 90.83 | 5 (1) | 67.40 | 4 (0) | 1.3x |
+| `S10b-ids: plain x [RelatedIds]` | 39.25 | 2 (1) | 17.59 | 1 (0) | 2.2x |
+| `S11-ids: sorted < (100/12k) [Ids]` | 52.17 | 3 (1) | 34.93 | 2 (0) | 1.5x |
+| `S11-defer: sorted < (without_scans+calc)` | 86.65 | 5 (2; 2 op86) | 34.85 | 2 (0; 1 op86) | 2.5x |
 
 ### 10 ms one-way delay (20 ms RTT)
 
-| Scenario | Baseline ms | Baseline op92 / rows | After ms | After op92 / rows |
-| --- | ---: | ---: | ---: | ---: |
-| `S1: num ≠ (1/12k match) [first val]` | 792.44 | 24 / 12,000 | 84.63 | 1 / 1 |
-| `S2: num ≠ (11999/12k match) [first val]` | 762.13 | 24 / 12,000 | 94.88 | 1 / 1 |
-| `S3: num < (1/12k match) [first val]` | 734.12 | 24 / 12,000 | 85.24 | 1 / 1 |
-| `S4: date < (100/12k match) [first val]` | 734.34 | 24 / 12,000 | 84.85 | 1 / 1 |
-| `S5: text ≠ (11999/12k match) [first val]` | 765.07 | 24 / 12,000 | 105.09 | 1 / 16 |
-| `S6: calc src < num (1/12k) [first val]` | 741.39 | 24 / 12,000 | 85.53 | 1 / 1 |
-| `S7: unindexed calc target [first val]` | 767.44 | 24 / 12,000 | 106.28 | 1 / 16 |
-| `S8: mixed x + = (1/12k) [first val]` | 703.80 | 24 / 12,000 | 85.17 | 1 / 1 |
-| `S9: 2-hop (= 12k->2, then ≠ 20) [first val]` | 816.99 | 25 / 12,000 | 124.92 | 1 / 2 |
-| `S1-ids: num ≠ (1/12k) [RelatedIds]` | 692.14 | 24 / 12,000 | 42.75 | 0 / 0 |
-| `S2-ids: num ≠ (11999/12k) [RelatedIds]` | 685.17 | 24 / 12,000 | 51.88 | 0 / 0 |
-| `S3-ids: num < (1/12k) [RelatedIds]` | 672.97 | 24 / 12,000 | 41.92 | 0 / 0 |
-| `S4-ids: date < (100/12k) [RelatedIds]` | 687.48 | 24 / 12,000 | 41.89 | 0 / 0 |
-| `S6-ids: calc src < num (1/12k) [Ids]` | 685.19 | 24 / 12,000 | 41.83 | 0 / 0 |
-| `S8-ids: mixed x + = (1/12k) [Ids]` | 682.13 | 24 / 12,000 | 41.98 | 0 / 0 |
-| `S9-ids: 2-hop (= 12k->2, ≠ 20) [Ids]` | 763.94 | 25 / 12,000 | 105.66 | 1 / 2 |
-| `S10a: sorted x [without_scans]` | 626.92 | 24 / 12,000 | 21.57 | 0 / 0 (deferred) |
-| `S10b: eager Related x [without_scans]` | 614.88 | 24 / 12,000 | 21.31 | 0 / 0 (deferred) |
+| Scenario | Before ms | Before reqs (op82) | After ms | After reqs (op82) | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `S1: num ≠ (1/12k match) [first val]` | 84.76 | 4 (2) | 42.15 | 2 (0) | 2.0x |
+| `S2: num ≠ (11999/12k match) [first val]` | 104.41 | 4 (2) | 42.00 | 2 (0) | 2.5x |
+| `S3: num < (1/12k match) [first val]` | 83.10 | 4 (2) | 41.80 | 2 (0) | 2.0x |
+| `S5: text ≠ (11999/12k match) [first val]` | 104.23 | 5 (2) | 42.02 | 2 (0) | 2.5x |
+| `S7: unindexed calc target [first val]` | 104.38 | 5 (2) | 41.88 | 2 (0) | 2.5x |
+| `S9: 2-hop (= 12k->2, then ≠ 20)` | 125.66 | 6 (2) | 83.78 | 4 (0) | 1.5x |
+| `S10b: plain x [first val]` | 87.22 | 4 (2) | 42.20 | 2 (0) | 2.1x |
+| `S11: sorted < (100/12k) [first val]` | 84.12 | 4 (2) | 43.70 | 2 (0) | 1.9x |
+| `S1-ids: num ≠ (1/12k) [RelatedIds]` | 42.02 | 2 (1) | 21.33 | 1 (0) | 2.0x |
+| `S2-ids: num ≠ (11999/12k) [RelatedIds]` | 59.22 | 2 (1) | 23.75 | 1 (0) | 2.5x |
+| `S11-defer: sorted < (without_scans+calc)` | 105.69 | 5 (2; 2 op86) | 44.07 | 2 (0; 1 op86) | 2.4x |
 
 ### 0 ms one-way delay (pure loopback)
 
-| Scenario | Baseline ms | Baseline op92 / rows | After ms | After op92 / rows |
-| --- | ---: | ---: | ---: | ---: |
-| `S1: num ≠ (1/12k match) [first val]` | 131.19 | 24 / 12,000 | 1.53 | 1 / 1 |
-| `S2: num ≠ (11999/12k match) [first val]` | 119.69 | 24 / 12,000 | 12.73 | 1 / 1 |
-| `S3: num < (1/12k match) [first val]` | 109.66 | 24 / 12,000 | 1.14 | 1 / 1 |
-| `S4: date < (100/12k match) [first val]` | 105.55 | 24 / 12,000 | 0.79 | 1 / 1 |
-| `S5: text ≠ (11999/12k match) [first val]` | 119.94 | 24 / 12,000 | 0.91 | 1 / 16 |
-| `S6: calc src < num (1/12k) [first val]` | 111.23 | 24 / 12,000 | 1.09 | 1 / 1 |
-| `S7: unindexed calc target [first val]` | 131.22 | 24 / 12,000 | 0.83 | 1 / 16 |
-| `S8: mixed x + = (1/12k) [first val]` | 191.92 | 24 / 12,000 | 0.82 | 1 / 1 |
-| `S9: 2-hop (= 12k->2, then ≠ 20) [first val]` | 120.96 | 25 / 12,000 | 1.02 | 1 / 2 |
-| `S1-ids: num ≠ (1/12k) [RelatedIds]` | 111.79 | 24 / 12,000 | 0.69 | 0 / 0 |
-| `S2-ids: num ≠ (11999/12k) [RelatedIds]` | 112.14 | 24 / 12,000 | 13.44 | 0 / 0 |
-| `S3-ids: num < (1/12k) [RelatedIds]` | 106.05 | 24 / 12,000 | 0.57 | 0 / 0 |
-| `S4-ids: date < (100/12k) [RelatedIds]` | 114.66 | 24 / 12,000 | 0.63 | 0 / 0 |
-| `S6-ids: calc src < num (1/12k) [Ids]` | 119.72 | 24 / 12,000 | 0.65 | 0 / 0 |
-| `S8-ids: mixed x + = (1/12k) [Ids]` | 119.65 | 24 / 12,000 | 0.62 | 0 / 0 |
-| `S9-ids: 2-hop (= 12k->2, ≠ 20) [Ids]` | 107.87 | 25 / 12,000 | 0.96 | 1 / 2 |
-| `S10a: sorted x [without_scans]` | 112.63 | 24 / 12,000 | 0.84 | 0 / 0 (deferred) |
-| `S10b: eager Related x [without_scans]` | 98.04 | 24 / 12,000 | 0.79 | 0 / 0 (deferred) |
+| Scenario | Before ms | After ms | Speedup |
+| --- | ---: | ---: | ---: |
+| `S1: num ≠ (1/12k match) [first val]` | 0.99 | 0.93 | 1.1x |
+| `S2: num ≠ (11999/12k match) [first val]` | 13.63 | 0.71 | 19.2x |
+| `S2-ids: num ≠ (11999/12k) [RelatedIds]` | 14.40 | 1.89 | 7.6x |
+| `S11-defer: sorted < (without_scans+calc)` | 2.20 | 1.48 | 1.5x |
 
 ## Limits
 
-- FileMaker Pro and FileMaker Server behavior on these relationships was not
-  measured here.
+- Live FileMaker Server 26.0.3 / FileMaker Pro 26.1.1 timings after [#1714](https://github.com/OpenMaker-Dev/openmaker/issues/1714) are unmeasured here (synthetic loopback `om-server` only).
+- Single-hop `RelatedIds` now takes 1 round trip (matching FileMaker Pro's ~16.8 ms Count on a 16 ms link), but a cold single-hop first related field still takes 2 round trips (~33-35 ms at 16 ms RTT vs FileMaker Pro's ~16.6 ms in #1493): in the documented RCFMP12 protocol (`docs/re/query-program.md`, `docs/re/network-protocol.md`), `op86 QueryProgram` returns record IDs rather than record bodies and `op92 DownloadList` requires known record IDs. How FileMaker Pro answers a cold related field in ~1 round trip is unmeasured and requires a wire capture.
 - Text inequalities and ranges (`Text ≠`, `Text <`, etc.) cannot safely use
   the value index against `om-calc`'s grapheme-by-grapheme collation or skip
   `EMPTY_TEXT_KEY` (control-only strings key to `01` while remaining non-empty),

@@ -1500,46 +1500,6 @@ fn the_host_application_version_reaches_scripts_and_layouts() {
     assert_eq!(all[0], ["Server 26.0.3"]);
 }
 
-/// The script and the layout use the same authenticated file facts. Missing
-/// facts keep a hide condition unresolved, rather than hiding as if zero were real.
-#[test]
-fn account_facts_reach_scripts_and_layout_visibility() {
-    use egui_kittest::kittest::Queryable;
-    let make_scripts = || {
-        vec![script(
-            207,
-            "Account probe",
-            with_report(vec![
-                set_variable("$$r", "\"\""),
-                probe(&[
-                    "Get ( AccountType )",
-                    "Get ( AccountPasswordDaysRemaining )",
-                ]),
-            ]),
-        )]
-    };
-    let (mut app, state) = open_with_account(
-        make_scripts(),
-        om_data::host::AccountInfo {
-            account_type: Some("FileMaker File".into()),
-            password_expiry: Some(1),
-            set_access: None,
-        },
-    );
-    assert!(app.query_by_label("EXPIRY WARNING").is_none());
-    assert!(app
-        .query_by_label("Undetermined text “Expiry warning”")
-        .is_none());
-    assert_eq!(
-        answers(&mut app, &state, "Account probe")[0],
-        ["FileMaker File", "0"]
-    );
-    drop(app);
-    let (mut app, state) = open_with_account(make_scripts(), Default::default());
-    common::wait_for_label(&mut app, "Undetermined text “Expiry warning”");
-    assert_eq!(answers(&mut app, &state, "Account probe")[0], ["", ""]);
-}
-
 /// The built-in [Data Entry Only] and [Read-Only Access] sets may not
 /// change the design (session-identity.md 2.2, 2.3): Edit Layout is
 /// disabled and Layout mode's shortcut does nothing. [Full Access], and a

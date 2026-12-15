@@ -30,8 +30,8 @@
 
 use std::sync::Arc;
 
-use om_calc::eval::{CalcHost, Context, Variables};
-use om_calc::Value;
+use om_calc::eval::{CalcHost, Context, FieldInfo, Storage, Variables};
+use om_calc::{Value, ValueType};
 use om_hbam::OwnedNode;
 
 use super::error::ErrorCode;
@@ -1100,7 +1100,33 @@ pub trait Fields {
     fn field_by_name(&mut self, _name: &str) -> HostResult<FieldRef> {
         Err(HostError::Unsupported)
     }
-    /// The value of a field target (Show Custom Dialog's inputs).
+    /// Whether the field metadata gives actual repetition counts. A host
+    /// with only layout names can report one as a placeholder.
+    fn knows_field_repetitions(&self) -> bool {
+        true
+    }
+    /// Whether a large data file index may address an existing repetition
+    /// by its low 16 bits. Only hosts that can distinguish ordinary data
+    /// from stored calculations should extend this to stored values.
+    fn supports_wrapped_data_file_field(&self, _field: FieldRef, info: &FieldInfo) -> bool {
+        matches!(info.storage, Storage::Global) && info.value_type == ValueType::Text
+    }
+    /// The five result steps have already performed the file operation.
+    /// A pending record edit can change which error a bad index reports.
+    fn nonpositive_data_file_target_error(&self, _field: FieldRef) -> ErrorCode {
+        ErrorCode::FIELD_MISSING
+    }
+    /// A data file result replaces the entire target repetition.
+    fn set_data_file_field(&mut self, field: FieldRef, value: Value) -> HostResult {
+        self.insert(
+            InsertTarget {
+                field: Some(field),
+                select_all: true,
+            },
+            value,
+        )
+    }
+    /// The value of a field target (dialog inputs and Write to Data File).
     fn field_value_of(&mut self, _field: FieldRef) -> HostResult<Value> {
         Err(HostError::Unsupported)
     }
