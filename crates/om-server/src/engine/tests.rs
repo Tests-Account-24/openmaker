@@ -6877,6 +6877,43 @@ fn a_value_past_what_the_store_holds_is_counted_until_the_file_is_hosted_again()
     );
 }
 
+/// An upload of a list carrying an empty value is stored by both engines:
+/// the file engine holds it so in memory and its save writes a bare list,
+/// so after its next load a download of that node differs from the store
+/// engine's, which keeps the empty value (a stated difference,
+/// [#754](https://github.com/OpenMaker-Dev/openmaker/issues/754)). The
+/// shadow counts it at the upload that stores it (review of #1838: it
+/// compared it as equal, and a twin made after the reload hid it).
+#[cfg(debug_assertions)]
+#[test]
+fn a_list_carrying_an_empty_value_is_counted_where_it_is_stored() {
+    use super::shadow::EMPTY_LIST_VALUE;
+    let engine = engine();
+    engine.shadow_writes();
+    let disk = fixture::TempFile::from_tree("empty-list-value", &seeded_base());
+    let file = load_with(&disk, &engine);
+    let mut node = OwnedNode::list(Vec::new(), vec![OwnedNode::leaf(vec![2], vec![7])]);
+    node.value = Some(Vec::new());
+    let upload = Operation::UploadToCatalog(UploadToCatalog {
+        path: vec![vec![0x30], vec![1]],
+        node,
+    });
+    assert_eq!(
+        engine.submit(&file, upload).reply,
+        Reply::UploadToCatalog(Ok(true))
+    );
+    let counts = engine.shadow_counts().unwrap();
+    assert_eq!(
+        counts.stated,
+        BTreeMap::from([(("UploadToCatalog".to_owned(), EMPTY_LIST_VALUE), 1)]),
+        "{counts:?}"
+    );
+    // Saved, and loaded again: a bare list on the file engine.
+    let saved = om_hbam::HbamFile::open(&disk.0).unwrap();
+    let held = saved.subtree(&[&[0x30], &[1]]).unwrap().unwrap();
+    assert_eq!(held.value, None);
+}
+
 /// An op86 program's two writes at one path, a list out of key order and
 /// then the same list in order, are stored by the file engine, which holds
 /// the list in order; the store engine's backing, run as the shadow, stores

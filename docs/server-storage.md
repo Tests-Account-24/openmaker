@@ -2330,10 +2330,12 @@ write side:
   write at, beneath or above it, answers alike, and its export writes a
   bare list, as the file engine's save does. Once the file engine has
   loaded that save again it reads a bare list where the store keeps the
-  empty value: a download of the node then differs in that one value. That
-  is a stated difference no test compares, as none loads the file engine's
-  save again beside the store engine's version; no FileMaker Pro 26
-  template holds such a list.
+  empty value: a download of the node then differs in that one value, on
+  the first load after the save that wrote it and from then on. That is a
+  stated difference, which the shadow counts at the operation that stores
+  it (below); no FileMaker Pro 26 template holds such a list, and what
+  FileMaker does with one is unmeasured
+  ([#754](https://github.com/OpenMaker-Dev/openmaker/issues/754)).
 - **A value of 1,001 to 65,535 bytes held whole** comes from any upload or
   commit with a value over 1,000 bytes. It is held whole on both, and
   exported in pieces as the save writes it; after a load the file engine
@@ -2416,8 +2418,10 @@ passwords, which are never copied; and the operations of a file whose
 tree holds a value or a path past what the store holds, or a node with
 children and no list flag, each counted apart. Counted differences: a
 value over 65,535 bytes, which the store holds in the writer's pieces and
-the file engine whole until it loads its save again (above), and a write
-past what the store holds, which no operation is known to make.
+the file engine whole until it loads its save again (above); a list
+carrying an empty value, stored, which the file engine's next load reads
+as a bare list (above); and a write past what the store holds, which no
+operation is known to make.
 Counted too: net edits past one entry's bounds, which this store does
 not log yet; and an operation whose failed save took an index the file
 cannot hold out of the file engine's tree, whose outcome is compared and

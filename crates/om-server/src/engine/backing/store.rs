@@ -1208,6 +1208,26 @@ impl StoreBacking {
         !self.held.split.is_empty()
     }
 
+    /// Whether the change stores a list carrying an empty value, which the
+    /// file engine holds so in memory and its save writes as a bare list
+    /// ([#754](https://github.com/OpenMaker-Dev/openmaker/issues/754)): its
+    /// next load holds the bare list, the store engine the empty value, and
+    /// a download of that node then differs. A net edit that cannot be made
+    /// says no.
+    #[cfg(debug_assertions)]
+    pub(crate) fn stores_empty_list_value(&mut self) -> bool {
+        let unbounded = Bounds {
+            edits: usize::MAX,
+            bytes: usize::MAX,
+            pages: None,
+        };
+        self.net(&unbounded).is_ok_and(|net| {
+            net.edits.iter().any(
+                |edit| matches!(edit, Edit::Put { node: Node::Both(value), .. } if value.is_empty()),
+            )
+        })
+    }
+
     // Reads.
 
     pub(crate) fn version(&self) -> Version {
