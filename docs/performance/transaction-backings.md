@@ -114,9 +114,12 @@ differences holds from one round to the next.
 
 ## The store engine's backing against the file engine's
 
-`engine::backing_timings`, the branch's release build at `2acf8841c`, on
-the 200,000-record file above, each run a process of its own under an 8 GB
-cap, load averages 2.5 to 6.0 at the starts.
+`engine::backing_timings`, a release build of
+[#1838](https://github.com/OpenMaker-Dev/openmaker/pull/1838) with the
+harness's intervals separated
+([#1849](https://github.com/OpenMaker-Dev/openmaker/issues/1849)), on the
+200,000-record file above, each run a process of its own under an 8 GB
+cap, load averages 5.4 to 8.9 at the starts.
 
 ```sh
 cap /usr/bin/time -f "maxrss %M KB" env OM_BACKING_FILE=$PWD/target/m/a/Tasks.fmp12 \
@@ -136,38 +139,42 @@ rm -rf target/m/store   # then OM_BACKING_BATCH=50000 OM_BACKING_DELETIONS=50000
   kept counts), as the file engine keeps its own; the file engine keeps
   each change in memory. So each store run measures its operation, not a
   sequence of stored changes.
-- **Reported** for the store backing: the batches applied to its draft and
-  how many a read made, the time in them, the time its writes took
-  finding their edits (the reads of the nodes they replace; the batches
-  those reads made apart), the rest of the run, and then the net edits
-  (`Draft::edits`), timed apart.
+- **Reported** for the store backing: the batches applied to its draft
+  during the run and how many a read made, the time in them, the time its
+  writes took finding their edits (the reads of the nodes they replace;
+  the batches those reads made apart), the rest of the run, and then the
+  net edits (`Draft::edits`), timed apart. The writes still waiting when
+  the run ends are applied by the net edits, as one batch: its time is
+  counted in the net edits alone, and given beside them.
 - **The 1,000,000-record file** was not measured on the store backing: its
   page file would be about 1.1 GB, past the 1 GB a measurement here may
   write.
 
-| 200,000 records | File backing | Store backing | Batches (by reads) | In batches | Writes' edits | Rest | Net edits |
+| 200,000 records | File backing | Store backing | Batches in the run (by reads) | In those batches | Writes' edits | Rest | Net edits, the batch they apply among them |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| One record's Name, 5 timed | 0.94 to 1.52 ms | 1.09 to 1.48 ms | 1 (0) | 0.55 to 0.61 ms | 0.06 to 0.09 ms | 0.46 to 0.77 ms | 0.74 to 0.80 ms, 5 edits, 411 bytes |
-| One record, the warm-up (each index checked against every record) | 685 ms | 2,093 ms | 1 (0) | 0.67 ms | 0.12 ms | 2,092 ms | 0.88 ms |
-| 1,000 records' Names | 506 ms | 598 ms | 3 (2) | 208 ms | 21 ms | 370 ms | 280 ms, 5,000 edits, 386,401 bytes |
-| 50,000 records' Names | 34.9 s | 45.7 s | 107 (91) | 3.65 s | 1.46 s | 40.6 s | 0.79 s, 250,000 edits, 19.8 MB |
-| 50,000 records deleted | 112.8 s | 127.9 s | 45,023 (45,022) | 25.2 s | 5.75 s | 97.0 s | 0.50 s, 105,104 edits, 8.8 MB |
-| op73, `Length ( Name )` added | 4.35 s | 11.25 s | 391 (390) | 3.79 s | 2.09 s | 5.37 s | 0.52 s, 400,007 edits, 9.2 MB |
+| One record's Name, 5 timed, two runs | 0.95 to 1.50 ms | 1.11 to 1.49 ms | 0 | 0 | 0.06 to 0.08 ms | 1.04 to 1.41 ms | 0.74 to 0.82 ms, its batch of 5 edits 0.55 to 0.61 ms; 5 edits, 411 to 416 bytes |
+| One record, the warm-up (each index checked against every record), two runs | 674, 684 ms | 2,095, 2,162 ms | 0 | 0 | 0.09 ms | 2,094, 2,162 ms | 0.84, 0.86 ms, its batch 0.64, 0.66 ms |
+| 1,000 records' Names | 602 ms | 630 ms | 2 (2) | 1.04 ms | 23 ms | 606 ms | 280 ms, its batch of 4,990 edits 206 ms; 5,000 edits, 386,401 bytes |
+| 50,000 records' Names | 33.1 s | 51.7 s | 106 (91) | 3.80 s | 1.74 s | 46.2 s | 0.86 s, its batch of 3,785 edits 0.14 s; 250,000 edits, 19.8 MB |
+| 50,000 records deleted | 122.5 s | 135.2 s | 45,022 (45,022) | 25.95 s | 6.23 s | 103.0 s | 0.53 s, its batch of 56 edits 1.5 ms; 105,104 edits, 8.8 MB |
+| op73, `Length ( Name )` added | 4.79 s | 14.59 s | 391 (390) | 4.29 s | 2.60 s | 7.69 s | 0.80 s, no batch left to apply; 400,007 edits, 9.2 MB |
 
-Peak memory above the resident memory before: none to 29 MB on both for
-the commits but 228 MB on the store backing for the 50,000 records'
-Names; op73 166 MB on the file backing, 3 MB on the store backing, whose
-page cache, full after the import, gave back about what the draft took.
+Peak memory above the resident memory before: none to 29 MB on the file
+backing for the commits, on the store backing 89 MB for the first
+record's checks and 223 MB for the 50,000 records' Names; op73 173 MB on
+the file backing and 260 MB on the store backing.
 
 What the numbers say:
 
 - **One record** costs the store backing what it costs the file engine,
-  about 1 ms, and its net edits another 0.75 ms; then come an entry's
-  append and flush (PR 1's
+  about 1 ms, with no batch in the run: its one batch of 5 edits, 0.55 to
+  0.61 ms, is applied by the net edits, which take 0.74 to 0.82 ms with
+  it; then come an entry's append and flush (PR 1's
   [store-draft.md](store-draft.md): about 0.5 and 1 to 1.6 ms).
-- **The batches do not dominate.** They are 35% of the 1,000-record
-  commit, 8% of the 50,000-record one, 20% of the deletions and 34% of
-  op73. The largest share is the rest: the operation's own reads, through
+- **The batches do not dominate.** Counted where they are applied, the
+  net edits' own included, they are 23% of the 1,000-record commit with
+  its net edits, 7% of the 50,000-record one, 19% of the deletions and 28%
+  of op73. The largest share is the rest: the operation's own reads, through
   pages, of records and index entries the file engine reads from its tree
   in memory. Deferring the pages' hashes (a draft page named by its
   number alone, hashed only if an entry ever had to name it, since nothing
