@@ -296,15 +296,15 @@ impl Sockets {
     /// Keep a handle of `socket` until the returned id is
     /// [`Sockets::close`]d; the flag is set when [`Sockets::close_all`]
     /// closes it.
-    pub fn track(&self, socket: &std::net::TcpStream) -> Option<(u64, Arc<AtomicBool>)> {
-        let handle = socket.try_clone().ok()?;
+    pub fn track(&self, socket: &std::net::TcpStream) -> std::io::Result<(u64, Arc<AtomicBool>)> {
+        let handle = socket.try_clone()?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let closed = Arc::new(AtomicBool::new(false));
         self.open
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id, (handle, closed.clone()));
-        Some((id, closed))
+        Ok((id, closed))
     }
 
     /// Shut the socket `id` down both ways and stop keeping it: its

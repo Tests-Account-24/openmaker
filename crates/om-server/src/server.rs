@@ -732,14 +732,21 @@ impl Server {
                 }
             };
             // Tracked from its accept to its end, so that it can be closed
-            // during its handshake too (`Sockets`).
-            let tracked = self.shared.sockets.track(&stream);
-            let closed = tracked
-                .as_ref()
-                .map(|(_, closed)| closed.clone())
-                .unwrap_or_default();
+            // during its handshake too (`Sockets`). One that cannot be
+            // tracked (no descriptor left for the handle) is closed here: a
+            // bulk close would pass it by, and with it the sessions it
+            // starts.
+            let (socket, closed) = match self.shared.sockets.track(&stream) {
+                Ok(tracked) => tracked,
+                Err(e) => {
+                    refusals.warn(&format!(
+                        "{address}: connection refused: its socket cannot be tracked: {e}"
+                    ));
+                    continue;
+                }
+            };
             let served = Served {
-                socket: tracked.map(|(id, _)| id),
+                socket,
                 shared: self.shared.clone(),
                 _slot: slot,
             };
@@ -783,15 +790,13 @@ impl Server {
 /// that the client sees the connection end.
 struct Served {
     shared: Arc<Shared>,
-    socket: Option<u64>,
+    socket: u64,
     _slot: Slot,
 }
 
 impl Drop for Served {
     fn drop(&mut self) {
-        if let Some(id) = self.socket {
-            self.shared.sockets.close(id);
-        }
+        self.shared.sockets.close(self.socket);
     }
 }
 
