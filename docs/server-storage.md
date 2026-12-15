@@ -4845,7 +4845,14 @@ it.
   when the leader's log ends before it. A server that learns of a higher
   term while it recovers records that term first and begins again with
   that term's leader: what it had checked against the earlier one no
-  longer counts toward leaving.
+  longer counts toward leaving. That is OpenMaker's conservative choice,
+  stricter than safety needs: every acknowledgement the server gave in an
+  earlier start was in a term at most the one it held, so an entry
+  committed with it is in both leaders' logs at the same index, at or
+  before the later leader's last entry, which its end then is at most,
+  and the server already holds the earlier leader's log there. Checking
+  again against the later leader costs a round trip at most; the schedule
+  across two leaders of section 12 holds the rule.
 - **The term it records.** That argument needs the server's term never
   to go back: a term it held back would let it take an answer of a leader
   whose term is below one it acknowledged in, or leave against a leader
