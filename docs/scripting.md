@@ -325,8 +325,17 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   the new blank row with or without Select. That blank-row case is
   unmeasured in FileMaker Pro. For a discarded draft, see
   [portal focus between desktop scripts](#portal-focus-between-desktop-scripts).
-  [Reads and Go to Related Record](https://github.com/OpenMaker-Dev/openmaker/issues/1782)
-  can still use a different record at the old position.
+- If a numbered row in a related portal
+  [disappears](https://github.com/OpenMaker-Dev/openmaker/issues/1753)
+  or [now shows a different record](https://github.com/OpenMaker-Dev/openmaker/issues/1782),
+  a direct field reference reads empty. Go to Related Record from
+  the current record returns 101 and stays on the source layout.
+  Explicitly choosing the position again selects its new occupant.
+  A focused editor follows its record or the blank creation row by
+  identity. With no active row or a valid blank creation row, the
+  step still opens the first match if there is one. "Match all
+  records in current found set" ignores the active row. The concurrent
+  cases are OpenMaker safety choices, unmeasured in FileMaker Pro.
 - If OnObjectExit [refuses a move into a portal](https://github.com/OpenMaker-Dev/openmaker/issues/1710),
   Go to Field returns 20. The original field keeps its caret or
   selection even when the destination requests Select/perform.
