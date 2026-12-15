@@ -1349,8 +1349,8 @@ impl WorkerHost<'_> {
     /// back; inside a transaction Commit Transaction deletes it), a record
     /// the script was creating is dropped, the creation row deletes
     /// nothing. No active row is error 3. A portal of the layout's own
-    /// occurrence deletes the current record, as Delete Record does. No
-    /// row is active afterwards.
+    /// occurrence deletes the current record, as Delete Record does.
+    /// Success clears the active row. A stale position returns 101.
     pub(super) fn delete_row(&mut self, with_dialog: bool) -> HostResult {
         let Some(active) = self.s.file.window.state.portal.filter(|r| r.row > 0) else {
             return Err(ErrorCode::UNAVAILABLE.into());
@@ -1376,13 +1376,25 @@ impl WorkerHost<'_> {
             return om_data::runtime::Records::delete_record(self, false);
         }
         let row = match (clicked, unsaved) {
-            (Some(record), _) => Some(Row::Record(record)),
-            (None, Some(row)) => Some(row),
-            (None, None) => self.row_of(&portal, active.row)?,
+            (Some(record), _) => Row::Record(record),
+            (None, Some(row)) => row,
+            (None, None) => {
+                // A pause can leave another record at the old position.
+                // A scripted Set Field can also turn the creation row
+                // into a draft without moving the active position.
+                let current = self
+                    .row_of(&portal, active.row)?
+                    .ok_or(ErrorCode::RECORD_MISSING)?;
+                match (active.identity, current) {
+                    (Some(chosen), _) if chosen == current => current,
+                    (Some(Row::Creation), Row::New(_)) => current,
+                    _ => return Err(ErrorCode::RECORD_MISSING.into()),
+                }
+            }
         };
         match row {
-            None | Some(Row::Creation) => {}
-            Some(Row::New(key)) => {
+            Row::Creation => {}
+            Row::New(key) => {
                 self.release_removed_containers(|d| d.key == key);
                 let uncommitted = &mut self.s.file.window.state.uncommitted;
                 if let Some(draft) = uncommitted.draft_index(key) {
@@ -1393,7 +1405,7 @@ impl WorkerHost<'_> {
                     }
                 }
             }
-            Some(Row::Record(record)) => {
+            Row::Record(record) => {
                 let table = self
                     .schema()
                     .and_then(|s| s.table_of(active.occurrence))

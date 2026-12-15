@@ -2362,6 +2362,11 @@ creating Attachments; its option word is 257.
   None of the option words tried (0, 1, 256, 257, 273) stopped it; none
   has `0x4`, "Allow deletion of portal records" (layout-model.md 5.3.2),
   so the step does not need that option.
+  [U] Delete Portal Row after another client removes a record during
+  a pause. The active position may [no longer exist](https://github.com/OpenMaker-Dev/openmaker/issues/1754)
+  or [show a different record](https://github.com/OpenMaker-Dev/openmaker/issues/1769)
+  or the creation row. The error, active row and records left after
+  commit are unmeasured in FileMaker Pro.
 - Go to Related Record from the active row: that row's record is current
   in the related layout (Show only related records on or off).
 - Go to Record keeps the active row number on the next record (101 after

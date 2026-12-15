@@ -1905,6 +1905,14 @@ can put the old row back in the window's state, where a later script
 may see it once the outside field loses focus. Behavior with intervening
 clicks, triggers, other windows and hosted files is inferred.
 
+If a script selects a saved related record by number and pauses,
+Delete Portal Row returns 101 when the [position has disappeared](https://github.com/OpenMaker-Dev/openmaker/issues/1754)
+or [another record or the creation row has taken its place](https://github.com/OpenMaker-Dev/openmaker/issues/1769).
+The step keeps the old number and schedules no deletion. Go to Portal
+Row can select the new occupant explicitly. This is a safety choice,
+unmeasured in FileMaker Pro. Deleting a blank creation row selected
+as such still succeeds and deletes nothing.
+
 ## Last in a desktop portal
 
 For a non-repeating Text or Number data field on the portal row or on
