@@ -1100,6 +1100,11 @@ pub trait Fields {
     fn field_by_name(&mut self, _name: &str) -> HostResult<FieldRef> {
         Err(HostError::Unsupported)
     }
+    /// Whether the field metadata gives actual repetition counts. A host
+    /// with only layout names can report one as a placeholder.
+    fn knows_field_repetitions(&self) -> bool {
+        true
+    }
     /// Read from Data File replaces the entire target repetition.
     fn set_data_file_field(&mut self, field: FieldRef, value: Value) -> HostResult {
         self.insert(

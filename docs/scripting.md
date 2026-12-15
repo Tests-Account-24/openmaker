@@ -323,10 +323,16 @@ give 3 and write nothing.
 
 Read from Data File replaces the selected field repetition. Once the
 read succeeds, the position advances even if the index fails. A missing,
-empty or invalid calculation gives 111, as does an index past the last
-repetition. Zero and negative indices give 102. The desktop refuses
-non-global related targets and later repetitions it can address only
-by name.
+empty or invalid calculation gives 111. OpenMaker infers the same error
+for an index past the last repetition. Zero and negative indices give
+102. The desktop refuses non-global related targets.
+
+Without a [calculation schema](https://github.com/OpenMaker-Dev/openmaker/issues/1841),
+the desktop knows a field's name but cannot tell how many repetitions
+it has. For a later repetition, Write to Data File returns 3 before
+writing any bytes, including LF. Read from Data File returns 3 after
+the read and leaves the field unchanged. This is an OpenMaker safeguard.
+The order of the read arguments and the index calculation is inferred.
 
 The [comparison](re/script-runtime.md#136-variables-s03-u11-in-part)
 used local files, UTF-8 and global Text fields. The rules for other

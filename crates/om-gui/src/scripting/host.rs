@@ -6033,6 +6033,10 @@ impl Fields for WorkerHost<'_> {
         })
     }
 
+    fn knows_field_repetitions(&self) -> bool {
+        self.schema().is_some()
+    }
+
     fn set_data_file_field(&mut self, field: FieldRef, value: Value) -> HostResult {
         // A named insert cannot distinguish repetitions. Use the same
         // checked cell assignment as a dialog result in Browse mode.
