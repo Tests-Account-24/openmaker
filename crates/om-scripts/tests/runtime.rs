@@ -1281,6 +1281,63 @@ fn data_file_steps_use_the_indexed_variable_and_keep_the_read_position_on_error(
 }
 
 #[test]
+fn file_results_replace_the_selected_field_and_an_index_error_keeps_the_file_open() {
+    let mut h = host();
+    let mut global = FieldInfo::stored(ValueType::Text, 3);
+    global.storage = om_calc::eval::Storage::Global;
+    h.add_field(1, 3, "Scratch", global);
+    let path = "file:existing.txt";
+    h.data_files.insert(path.into(), b"123".to_vec());
+    let mut exists = ScriptStep::new(188);
+    set_path(&mut exists, path);
+    exists.set_field_spec(0, set_age(&h, "0", 0).field_spec());
+    exists.set_calculation(10, Some(&calc(&h, "Let ( $$calls = $$calls + 1 ; 2 )")));
+    let mut wrapped = exists.clone();
+    wrapped.set_calculation(10, Some(&calc(&h, "18446744073709551618")));
+    let mut stored = wrapped.clone();
+    stored.set_calculation(10, Some(&calc(&h, "65537")));
+    wrapped.set_field_spec(
+        0,
+        Some(FieldSpec::new(
+            StoredKey::from_id(PEOPLE).unwrap(),
+            StoredKey::from_id(3).unwrap(),
+            0,
+        )),
+    );
+    let mut open = ScriptStep::new(191);
+    set_path(&mut open, path);
+    open.set_field_spec(0, exists.field_spec());
+    open.set_calculation(10, Some(&calc(&h, "0")));
+    let steps = vec![
+        on(86, true),
+        set_age(&h, "11", 1),
+        set_age(&h, "22", 2),
+        exists,
+        wrapped,
+        set_var(&h, "$$scratch", "People::Scratch[2]"),
+        stored,
+        set_var(&h, "$$stored", "Get ( LastError )"),
+        open,
+        set_var(&h, "$$open", "Get ( LastError )"),
+        // The memory host gives the first open file ID 1.
+        with_calc(&h, 196, "1"),
+        set_var(&h, "$$close", "Get ( LastError )"),
+    ];
+    h.add_script(0, script(1, "File results", steps));
+    let mut rt = Runtime::default();
+    run(&mut h, &mut rt, 1);
+    assert_eq!(g(&mut rt, "$$calls"), "1");
+    assert_eq!(g(&mut rt, "$$scratch"), "1");
+    assert_eq!(g(&mut rt, "$$stored"), "3");
+    assert_eq!(age_is(&h, 1), "11");
+    let second = h.calc.field_value(PEOPLE, 1, AGE, 2).unwrap();
+    let cx = om_calc::Ctx::new(h.locale(), h.today());
+    assert_eq!(second.to_text(&cx).as_str(), "1");
+    assert_eq!(g(&mut rt, "$$open"), "102");
+    assert_eq!(g(&mut rt, "$$close"), "0");
+}
+
+#[test]
 fn data_file_transfers_keep_the_calculated_field_repetition() {
     let mut h = host();
     let path = "file:repeating.txt";
@@ -1296,6 +1353,8 @@ fn data_file_transfers_keep_the_calculated_field_repetition() {
     };
     let mut empty = field(192, "1 / 0");
     empty.set_flag(flag::OPTION2, true);
+    let mut negative = field(192, "-100000000000000000000");
+    negative.set_flag(flag::OPTION2, true);
     let mut read = field(193, "2");
     read.set_calculation(1, Some(&calc(&h, "2")));
     let mut bad = read.clone();
@@ -1308,6 +1367,8 @@ fn data_file_transfers_keep_the_calculated_field_repetition() {
         field(192, "Let ( $$count = $$count + 1 ; 2 )"),
         field(192, "0"),
         set_var(&h, "$$write", "Get ( LastError )"),
+        negative,
+        set_var(&h, "$$negative", "Get ( LastError )"),
         field(192, "1"),
         empty,
         with_calc(&h, 196, "$id"),
@@ -1323,6 +1384,7 @@ fn data_file_transfers_keep_the_calculated_field_repetition() {
     assert_eq!(h.data_files[path], b"2211\n");
     assert_eq!(g(&mut rt, "$$count"), "1");
     assert_eq!(g(&mut rt, "$$write"), "3");
+    assert_eq!(g(&mut rt, "$$negative"), "3");
     assert_eq!(g(&mut rt, "$$read"), "111");
     assert_eq!(age_is(&h, 1), "77");
     let second = h.calc.field_value(PEOPLE, 1, AGE, 2).unwrap();
