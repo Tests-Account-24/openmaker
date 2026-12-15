@@ -2285,21 +2285,25 @@ It checks, over the change's net edits (`StoreBacking::net`):
    `MAX_INDEX_ENTRY`, 1,019 bytes), as the import checks it.
 
 A refused change is not stored: nothing of it is kept, and the reply is
-the failed save's, from the same code (`Outcome::not_stored` with storage
-error 800, the locks taken back, staged uploads as a failed save leaves
-them). What the writer accepts and writes in another shape is held as the
-file engine holds it in memory and exported as its save writes it: a list
-with an empty value as a bare list
+the failed save's, from the same code (`Outcome::not_stored` with
+storage error 800, the locks taken back, staged uploads as a failed save
+leaves them). What the writer accepts and writes in another shape is
+held as the file engine holds it in memory and exported as its save
+writes it: a list with an empty value as a bare list
 ([#754](https://github.com/OpenMaker-Dev/openmaker/issues/754)), a value
-of 1,001 to 65,535 bytes in pieces. The one stated difference is check 5:
-the file engine fails its save only when its whole index passes 16 levels,
-which no check of one path can know, so a path past the bound is refused
-where the file engine may store it. No request FileMaker Pro sends reaches
-it: FileMaker's 66 templates reach 155 bytes against 1,019, and a
-catalog's keys are short ids; only an op13 upload of many keys of up to
-219 bytes each does. The shapes oracle
-(`engine::tests::export_refusal_oracle`) and the shadow compare every
-other case, and count that one.
+of 1,001 to 65,535 bytes in pieces. The one stated difference is check
+5: the file engine fails its save only when its whole index passes 16
+levels, which no check of one path can know, so a path past the bound is
+refused where the file engine may store it. No request FileMaker Pro
+sends reaches it: FileMaker's 66 templates reach 155 bytes against
+1,019, and a catalog's keys are short ids; only an op13 upload of many
+keys of up to 219 bytes each does. The shapes oracle
+(`engine::tests::export_refusal_oracle`: #751's shaped trees, every kind
+of operation and hostile op13 uploads, each saved for real) and the
+shadow compare every other case and count that one, and the oracle
+exports every version both store, from the change number the file
+engine's save started from, and compares it with the file that save
+wrote, byte for byte.
 
 The shapes the import refuses
 ([#792](https://github.com/OpenMaker-Dev/openmaker/issues/792)), on the

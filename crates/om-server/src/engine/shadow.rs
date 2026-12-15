@@ -310,6 +310,34 @@ fn unlisted_parent(root: &OwnedNode) -> bool {
 }
 
 #[cfg(test)]
+impl Shadow {
+    /// The twin of the load `key` as the store engine's export of it would
+    /// be: written into `target` with `page_zero` from `change_number`
+    /// (`export::write_checked`). `None` when the load has no twin now.
+    pub(crate) fn export_twin(
+        &self,
+        key: (u32, u64),
+        page_zero: &[u8],
+        change_number: u64,
+        target: &mut std::fs::File,
+    ) -> Option<Result<(), super::export::ExportError>> {
+        let twins = self.twins.lock().unwrap_or_else(PoisonError::into_inner);
+        let twin = twins.get(&key)?;
+        let view = match PagedView::open(&*twin.pages, twin.root) {
+            Ok(view) => view,
+            Err(error) => return Some(Err(super::export::ExportError::Read(error))),
+        };
+        Some(super::export::write_checked(
+            &view,
+            page_zero,
+            change_number,
+            target,
+            super::export::Progress::none(),
+        ))
+    }
+}
+
+#[cfg(test)]
 thread_local! {
     /// A defect planted in the store engine's backing of each twin run on
     /// this thread, for a test to see the shadow find it.

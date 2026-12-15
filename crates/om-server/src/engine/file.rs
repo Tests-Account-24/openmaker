@@ -291,6 +291,26 @@ impl FileEngine {
         self.shadow.get_or_init(Default::default);
     }
 
+    /// The shadow's twin of `file`'s current load written into `target`
+    /// as the store engine's export of it would be, from the change number
+    /// `file`'s last save started from: byte for byte the file that save
+    /// wrote, when the twin holds what the file engine held. `None` when
+    /// the shadow is off, the load has no twin or the file was not saved.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn shadow_export(
+        &self,
+        file: &Hosted,
+        target: &mut std::fs::File,
+    ) -> Option<Result<(), super::export::ExportError>> {
+        let shadow = self.shadow.get()?;
+        let store = file.read_store();
+        let change_number = store.saved_from()?;
+        let key = (file.id, store.derived().instance());
+        let page_zero = store.derived().page_zero().to_vec();
+        drop(store);
+        shadow.export_twin(key, &page_zero, change_number, target)
+    }
+
     /// What the shadow compared so far, when it is on.
     #[cfg(debug_assertions)]
     pub(crate) fn shadow_counts(&self) -> Option<super::ShadowCounts> {

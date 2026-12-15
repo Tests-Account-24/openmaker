@@ -21,6 +21,9 @@ use crate::store::{ReadOnlyCause, SaveFault};
 
 #[path = "commit_oracle.rs"]
 mod commit_oracle;
+#[cfg(debug_assertions)]
+#[path = "export_refusal_oracle.rs"]
+mod export_refusal_oracle;
 #[path = "field_work_faults.rs"]
 mod field_work_faults;
 #[path = "field_work_oracle.rs"]
