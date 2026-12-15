@@ -989,8 +989,8 @@ impl WorkerHost<'_> {
     /// Go to Portal Row: the active portal, else the first portal in the
     /// stacking order. `Ok(false)` past the first or last row (Exit after
     /// last: 101). A move to a row the portal does not have is 101 and
-    /// changes nothing. A portal of the layout's own occurrence moves the
-    /// current record, as Go to Record does.
+    /// changes nothing. In a found-set portal, selecting the current
+    /// record leaves edits open. Moving to a different record commits them.
     pub(super) fn go_to_row(&mut self, movement: RecordMove, select: bool) -> HostResult<bool> {
         let active = self.s.file.window.state.portal;
         let portal = active
@@ -1062,7 +1062,9 @@ impl WorkerHost<'_> {
                 .state
                 .layout
                 .ok_or(ErrorCode::RECORD_MISSING)?;
-            let (id, _) = self.found_row(layout, row)?;
+            let (id, _) = self
+                .found_row(layout, row)?
+                .ok_or(ErrorCode::RECORD_MISSING)?;
             // A peer may have changed the position of the current
             // record. Do not silently turn a selection into a move.
             if (row == current) != (self.s.file.window.state.record == Some(id)) {
@@ -1130,18 +1132,18 @@ impl WorkerHost<'_> {
         Ok(true)
     }
 
-    fn found_row(&mut self, layout: u32, row: u64) -> HostResult<(i64, Option<u64>)> {
+    fn found_row(
+        &mut self,
+        layout: u32,
+        row: u64,
+    ) -> HostResult<Option<(i64, om_data::RecordPage)>> {
         let index = row.checked_sub(1).ok_or(ErrorCode::RECORD_MISSING)?;
         let page = self
             .p()
             .records_with_calculations(layout, index, 1, &[])
             .map_err(data_error)?;
-        let record = page
-            .records
-            .first()
-            .filter(|r| r.id >= 0)
-            .ok_or(ErrorCode::RECORD_MISSING)?;
-        Ok((record.id, page.versions.get(&record.id).copied()))
+        let id = page.records.first().map(|r| r.id).filter(|id| *id >= 0);
+        Ok(id.map(|id| (id, page)))
     }
 
     /// Recheck the destination after exit and commit triggers. A new
@@ -1170,17 +1172,16 @@ impl WorkerHost<'_> {
         if moving {
             self.commit_window()?;
         }
-        let (record, version) = self.found_row(layout, row.row)?;
+        let (record, page) = self
+            .found_row(layout, row.row)?
+            .ok_or(ErrorCode::RECORD_MISSING)?;
         if record as u64 != id {
             return Err(ErrorCode::RECORD_MISSING.into());
         }
         if moving {
             let window = &mut self.s.file.window;
             window.go_to(row.row - 1);
-            // Pin the version with the id, as Window::current does when
-            // it first reads the destination. Later writes need both.
-            window.state.record = Some(record);
-            window.state.record_version = version;
+            window.accept_current_page(page);
             self.after(om_data::runtime::TriggerEvent::RecordLoad, None);
         }
         Ok(())
@@ -1765,7 +1766,23 @@ impl WorkerHost<'_> {
             return Err(ErrorCode::UNAVAILABLE.into());
         }
         if Some(occurrence) == self.s.file.occurrence {
-            return self.row_of(&portal, active.row);
+            // Every step calculation comes through here. Go to Portal Row
+            // made this record current, so use the window's checked page.
+            // Other steps can keep a row at a different position.
+            let (window, provider) = self.wp();
+            if active.row == window.state.index.saturating_add(1) {
+                let current = window.record_id(provider).map_err(data_error)?;
+                // A refresh can relocate the current record by ID.
+                if active.row == window.state.index.saturating_add(1) {
+                    return Ok(current
+                        .and_then(|id| u64::try_from(id).ok())
+                        .map(Row::Record));
+                }
+            }
+            let layout = window.state.layout.ok_or(ErrorCode::RECORD_MISSING)?;
+            return Ok(self
+                .found_row(layout, active.row)?
+                .map(|(id, _)| Row::Record(id as u64)));
         }
         self.checked_position(&portal, active).map(Some)
     }

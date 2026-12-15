@@ -2444,7 +2444,8 @@ creating Attachments; its option word is 257.
   and FoundCount were all 1. Revert Transaction restored record 2,
   row 0 and both records. The records in five tables were unchanged.
 - [U] A found set changed by the trigger or a second client, new records,
-  deleting the last or only record and portals with an initial row above 1.
+  deleting the last or only record, and found-set portals with a sort,
+  filter or initial row above 1.
 - [O] In [four local invoice copies](https://github.com/OpenMaker-Dev/openmaker/issues/1795)
   in Browse in FileMaker Pro 26.1.1 on macOS, two saved lines had
   prices 33 and 7. A script with error capture on assigned price 11
