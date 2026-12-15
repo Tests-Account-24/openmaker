@@ -633,9 +633,13 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   If the record is unreachable, the window cannot close and Quit cannot
   finish while the edit remains. There is no separate discard command
   ([#1907](https://github.com/OpenMaker-Dev/openmaker/issues/1907)).
-  A script finishing on the visible record can replace the hidden edit
-  ([#1905](https://github.com/OpenMaker-Dev/openmaker/issues/1905)), as can
-  a successful reply preparing typed input on that record
+  A script on the visible record starts without the hidden edit. If it
+  leaves no pending changes, the window keeps the hidden edit and its
+  related field buffers
+  ([#1905](https://github.com/OpenMaker-Dev/openmaker/issues/1905)).
+  A second pending script edit can still replace the first
+  ([#1910](https://github.com/OpenMaker-Dev/openmaker/issues/1910)), as
+  can a successful reply preparing typed input on the visible record
   ([#1906](https://github.com/OpenMaker-Dev/openmaker/issues/1906)).
   These are OpenMaker behaviors, unmeasured in FileMaker Pro.
 - [Allow Formatting Bar](https://github.com/OpenMaker-Dev/openmaker/issues/93)

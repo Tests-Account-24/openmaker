@@ -400,11 +400,12 @@ impl OpenMakerApp {
             .map(|s| self.w.document.changes(s))
             .unwrap_or_default();
         let layout = session.and_then(|s| s.layout);
-        let (record, uncommitted) = match self.script_edits() {
-            Some((id, open)) => (Some(id), open.clone()),
+        let (record, uncommitted, omitted_edit) = match self.script_edits() {
+            Some((id, open)) => (Some(id), open.clone(), None),
             None => (
                 session.and_then(|s| s.current_record()).map(|(_, r)| r.id),
                 Uncommitted::default(),
+                self.w.uncommitted.as_ref().map(|(l, r, _)| (*l, *r)),
             ),
         };
         WindowState {
@@ -479,6 +480,7 @@ impl OpenMakerApp {
             select: false,
             portal,
             uncommitted,
+            omitted_edit,
             title: self.w.title.clone(),
             toolbar: self.w.show_toolbar,
             toolbar_locked: self.w.toolbar_locked,
@@ -1260,6 +1262,7 @@ impl OpenMakerApp {
                 window.layout = Some(*layout);
                 window.record = Some(*record);
                 window.uncommitted = open.clone();
+                window.omitted_edit = None;
                 window.drafts = self
                     .w
                     .document
@@ -3082,8 +3085,22 @@ impl OpenMakerApp {
             self.w.find = FindState::default();
         }
         self.w.find.current = self.w.find.current.min(self.w.find.requests.len() - 1);
-        // The record's unsaved values.
-        if let (Some(layout), Some(record)) = (state.layout, state.record) {
+        // Even an unchanged script sends its final window. Only the
+        // snapshot that carried an edit can report it saved or reverted.
+        // The page can change again while that answer is in flight.
+        let omitted = state.omitted_edit.filter(|&key| {
+            state.uncommitted.is_empty()
+                && self
+                    .w
+                    .uncommitted
+                    .as_ref()
+                    .is_some_and(|(l, r, _)| (*l, *r) == key)
+        });
+        if let Some((layout, record)) = state
+            .layout
+            .zip(state.record)
+            .filter(|key| Some(*key) != omitted || !state.drafts.is_empty())
+        {
             // A Browse commit with later repetitions comes back through
             // the worker. Revert reports a data change only when it
             // discards a new record, which clears the current record.
@@ -3207,6 +3224,33 @@ impl OpenMakerApp {
                     .place_cursor(ctx, at, field, state.selection, len);
             }
         }
+        if omitted.is_none() {
+            self.apply_script_edits(&state, &previous);
+        }
+        if let Some(focus) = &state.focus {
+            if state.field_focus || self.w.document.active.as_ref() != Some(focus) {
+                self.w.document.focus = Some(focus.clone());
+                self.w.document.select_all = state.select;
+                if state.field_focus {
+                    self.w.document.focus_first = false;
+                }
+            }
+        }
+        self.w.document.scroll.queue(scroll, &state);
+        self.w.hidden = state.hidden;
+        self.w.title = state.title;
+        self.w.show_toolbar = state.toolbar;
+        self.w.toolbar_locked = state.toolbar_locked;
+        self.w.formatting_allowed = state.formatting_allowed;
+        self.w.menubar = state.menubar;
+        self.w.document.zoom.set_percent(state.zoom);
+        self.w.zoom_locked = state.zoom_locked;
+        self.w.requests = state.requests;
+        self.w.uuid = state.uuid;
+        self.w.style = state.style;
+    }
+
+    fn apply_script_edits(&mut self, state: &WindowState, previous: &WindowState) {
         self.w.uncommitted = state
             .layout
             .zip(state.record)
@@ -3306,27 +3350,6 @@ impl OpenMakerApp {
                 }
             }
         }
-        if let Some(focus) = &state.focus {
-            if state.field_focus || self.w.document.active.as_ref() != Some(focus) {
-                self.w.document.focus = Some(focus.clone());
-                self.w.document.select_all = state.select;
-                if state.field_focus {
-                    self.w.document.focus_first = false;
-                }
-            }
-        }
-        self.w.document.scroll.queue(scroll, &state);
-        self.w.hidden = state.hidden;
-        self.w.title = state.title;
-        self.w.show_toolbar = state.toolbar;
-        self.w.toolbar_locked = state.toolbar_locked;
-        self.w.formatting_allowed = state.formatting_allowed;
-        self.w.menubar = state.menubar;
-        self.w.document.zoom.set_percent(state.zoom);
-        self.w.zoom_locked = state.zoom_locked;
-        self.w.requests = state.requests;
-        self.w.uuid = state.uuid;
-        self.w.style = state.style;
     }
 
     /// The user's input in the viewport being drawn, any window of the
@@ -4802,6 +4825,25 @@ mod queued_window_tests {
             );
             assert!(app.script_edits().is_none());
             app.error = None;
+            if waiting == "layout" {
+                // Even a script that changes nothing sends its window
+                // back. It saw 18 and had no say over the edit on 17.
+                let mut window = crate::scripting::window::Window::default();
+                window.adopt(app.window_state());
+                let update = window.take_update(true).unwrap();
+                assert_eq!(update.state.record, Some(18));
+                assert!(update.state.uncommitted.is_empty());
+                app.script.running = true;
+                app.on_script_event(
+                    &ctx,
+                    ScriptEvent::Finished {
+                        window: Box::new(update),
+                        globals: Box::default(),
+                        message: None,
+                    },
+                );
+                assert!(app.window_state().uncommitted.is_empty());
+            }
             app.apply(&ctx, Quit);
             assert_eq!(app.window_ids(), [FIRST, 2]);
             assert!(app.error().is_some_and(|s| s.contains("17")));
