@@ -6735,24 +6735,40 @@ fn a_browse_save_validates_the_proposed_repetitions_of_a_required_global() {
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
+    common::wait_until(&mut app, "the global field on Portals", |app| {
+        app.state().is_settled() && common::find_text_field(app, "Setting").is_some()
+    });
     common::text_field(&app, "Setting").focus();
     app.step();
     app.event(egui::Event::Text("7".into()));
-    app.run_steps(2);
-    common::save_record(&mut app);
-    wait_saved(&mut app);
+    // The save can finish before the editors reload. Clearing the old
+    // editor can leave the first repetition at 7.
+    common::save_edited_record(&mut app);
+    common::wait_until(&mut app, "the saved first repetition", |app| {
+        common::find_text_field(app, "Setting")
+            .and_then(|f| f.value())
+            .as_deref()
+            == Some("7")
+    });
 
     common::text_field(&app, "Setting").focus();
     app.step();
     app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     app.key_press(egui::Key::Backspace);
-    app.run_steps(2);
+    common::wait_until(
+        &mut app,
+        "the cleared first repetition and second editor",
+        |app| {
+            common::unsaved(app)
+                && common::find_text_field(app, "Setting")
+                    .is_some_and(|f| f.value().unwrap_or_default().is_empty())
+                && common::find_text_field(app, "Tasks::Setting").is_some()
+        },
+    );
     common::text_field(&app, "Tasks::Setting").focus();
     app.step();
     app.event(egui::Event::Text("3".into()));
-    app.run_steps(2);
-    common::save_record(&mut app);
-    wait_saved(&mut app);
+    common::save_edited_record(&mut app);
     expect(&mut app, "Read setting", "setting :3");
 }
 
