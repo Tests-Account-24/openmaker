@@ -148,8 +148,8 @@ For Insert File (131), the Target parameter includes the inline field's
 [repetition calculation](re/script-steps.md#10-corpus-answers-implementation)
 in slot 10. Design analysis reads its references and button placement
 checks its calculation streams. OpenMaker still refuses a button step
-with unreadable calculations or unexplained data. Editing and running
-an Insert File step with a calculated repetition remain unverified in Pro.
+with unreadable calculations or unexplained data. Calculated field
+repetitions remain unverified in Pro. Variable targets are covered below.
 
 Perform Script on Server with Callback reads the slots FileMaker Pro
 writes (script-steps.md 12.2): the callback by name (`[00 6]` = 1, slot 7)
@@ -302,9 +302,49 @@ keeps those bytes as unclassified data. It returns error 5 and leaves
 the variable untouched. A calculated index that truncates to zero or
 below gives 102. Insert Text and Insert Calculated Result gave this
 error for zero and negative one in Pro. Other nonpositive cases, XML
-import in Pro, hosted files and mobile are unverified. Data file steps
-can still [use the first repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1827)
-when the index is calculated.
+import in Pro, hosted files and mobile are unverified.
+
+Get File Exists, Get File Size, Open Data File, Write to Data File,
+Read from Data File and Get Data File Position use the same slot 10
+for a [calculated variable repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1827).
+A missing or empty calculation or a result of `?` gives error 5.
+For zero and negative indices, Write to Data File gives 3 and the
+other five steps give 102. A failed source leaves the file unchanged.
+When a target index fails, the variable stays unchanged but a successful
+read has already advanced the file position. Open Data File leaves the
+file open. Its ID is available in `Get ( OpenDataFileInfo )`.
+
+The [comparison](re/script-runtime.md#136-variables-s03-u11-in-part)
+used local files and two-byte UTF-8 transfers. Other encodings, hosted
+execution, mobile and XML import in Pro are unverified. Write to Data
+File can still [read repetition 1](https://github.com/OpenMaker-Dev/openmaker/issues/1835)
+when its source is a field with a calculated repetition.
+
+Insert File, Insert from URL and Execute FileMaker Data API use
+calculation slot 10 for a [variable result](https://github.com/OpenMaker-Dev/openmaker/issues/1829).
+A missing index calculation, an empty result or `?` gives 5. An index
+that truncates to zero or below gives 102. A URL or Data API request
+expression can change the index variable without changing the target
+already chosen. The expression runs even when the index is missing.
+As a precaution, OpenMaker skips the host call on an invalid index.
+The local Pro trials did not establish whether Pro began the operation
+in that case.
+
+OpenMaker infers slot 10 for Trigger Claris Connect Flow. For that
+step and other generic host results, an invalid variable index stops
+the step before it evaluates the arguments. An unknown storage location
+for a calculated variable index gives error 3. Host support, including
+the [Data API](https://github.com/OpenMaker-Dev/openmaker/issues/94),
+is separate. The comparison used Select and local files. Remote
+requests, XML import in Pro and mobile are unverified.
+
+When the Target parameter lists calculation slot 10, the runtime also
+resolves a calculated field repetition once before calling the host.
+An unindexed field with no slot uses repetition 1. A stored calculation
+that fails or gives a value outside 1 through 4,294,967,295 after
+truncation gives 102. When the desktop can address a field only by
+name, it stops the script as unsupported (3) for a later repetition.
+These field rules are OpenMaker safeguards, unmeasured in Pro.
 
 Go to Related Record's "Table by Calculation" (FileMaker Pro 26.1: step
 flag `0x400` with the occurrence's name in calculation slot 8,

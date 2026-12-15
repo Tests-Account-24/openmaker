@@ -571,7 +571,9 @@ fn schemas() -> &'static BTreeMap<u16, StepSchema> {
                     if !param.storage.contains(&name) {
                         param.storage.push(name);
                     }
-                    if crate::step::is_text_insert(schema.id) {
+                    if crate::step::is_text_insert(schema.id)
+                        || matches!(schema.id, 188 | 189 | 191..=194)
+                    {
                         param.storage.push(Location::Slot {
                             slot: 10,
                             kind: SlotKind::Calculation,

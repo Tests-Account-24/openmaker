@@ -6,8 +6,8 @@
 //! A step's `<Options>` is its stored flags word; its Booleans spell out
 //! some of the same bits and stand in for it when it is missing. Each
 //! `Calculation` is compiled against the open file's names. Its `position`
-//! gives the slot except for certain Insert steps' variable repetitions
-//! (script-steps.md 11.8). Fields, table occurrences, layouts,
+//! gives the slot except for the variable repetitions listed in
+//! script-steps.md 11.8. Fields, table occurrences, layouts,
 //! scripts, base tables and value lists are found by name in the open
 //! file. The XML's ids are another file's: a name the file lacks, or that
 //! several of its objects share, fails the step rather than take an id that
