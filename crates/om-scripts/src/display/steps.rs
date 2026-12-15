@@ -189,7 +189,7 @@ impl Line<'_> {
             // [O: FileMaker's Save as XML].
             let rep = match spec.repetition() {
                 0 => self
-                    .calc(VARIABLE_NAME_SLOT + slot)
+                    .calc(self.step.variable_repetition_slot(slot))
                     .filter(|r| !r.trim().is_empty()),
                 n if n > 1 => Some(n.to_string()),
                 _ => None,

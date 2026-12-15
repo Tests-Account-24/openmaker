@@ -736,6 +736,35 @@ fn variables_repetitions_names_and_deletion() {
 }
 
 #[test]
+fn insert_uses_the_variable_repetition_before_evaluating_the_value() {
+    let mut h = host();
+    let mut insert = with_calc(&h, 77, "Let ( $i = 1 ; 8 )");
+    insert.set_variable_target(0, "$$v");
+    insert.set_field_spec(0, Some(FieldSpec::variable(0)));
+    insert.set_calculation(10, Some(&calc(&h, "$i")));
+    let mut old = ScriptStep::new(61);
+    old.set_variable_target(0, "$$v");
+    old.set_field_spec(0, Some(FieldSpec::variable(0)));
+    old.set_text(0, Some("9"));
+    old.set_calculation(32, Some(&calc(&h, "$i")));
+    let steps = vec![
+        on(86, true),
+        set_var(&h, "$$v", "11"),
+        set_var_rep(&h, "$$v", "2", "22"),
+        set_var(&h, "$i", "2"),
+        insert,
+        old,
+        set_var(&h, "$$error", "Get ( LastError )"),
+    ];
+    h.add_script(0, script(1, "Insert", steps));
+    let mut rt = Runtime::default();
+    run(&mut h, &mut rt, 1);
+    assert_eq!(g(&mut rt, "$$v"), "11");
+    assert_eq!(var_text(rt.globals(0), "$$v", 2).as_deref(), Some("228"));
+    assert_eq!(g(&mut rt, "$$error"), "5");
+}
+
+#[test]
 fn script_parameters_and_results_keep_their_type() {
     let mut h = host();
     h.add_script(
