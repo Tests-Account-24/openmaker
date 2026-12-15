@@ -32,6 +32,9 @@ om-rctransaction = { path = "../om-rctransaction" }
 om-scripts = { path = "../om-scripts" }
 om-sql = { path = "../om-sql", features = ["fmp12"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# tests/related_files_open.rs binds a port without listening to hold it free
+# until the host starts; already in the workspace through tokio.
+socket2 = "0.6"
 
 [lints]
 workspace = true
