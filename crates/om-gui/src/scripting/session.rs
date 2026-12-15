@@ -124,6 +124,9 @@ pub(crate) struct FileState {
     /// #1104), with the pending records it was computed over: computed
     /// again when they change.
     pub pending: RefCell<Option<PendingComputed>>,
+    pub line_previews: RefCell<Option<host::LinePreviews>>,
+    /// The provider uses these variables when computing pending values.
+    file_variables_revision: u64,
     /// Variables of calculations outside the runtime (unused by steps).
     pub variables: Variables,
     /// The UI was told the connection to the host was lost: the session's
@@ -227,6 +230,18 @@ pub(crate) fn unrecoverable_changes(
 }
 
 impl FileState {
+    pub(super) fn forget_previews(&mut self) {
+        self.pending.take();
+        self.line_previews.take();
+    }
+
+    pub(super) fn observe_variables(&mut self, variables: &Variables) {
+        if self.file_variables_revision != variables.revision() {
+            self.file_variables_revision = variables.revision();
+            self.forget_previews();
+        }
+    }
+
     /// The file opened again in a fresh session after its connection was
     /// lost: what was read of the lost session (catalogs, layouts, data,
     /// the host's address) is read again, and what belonged to it (an open
@@ -244,6 +259,7 @@ impl FileState {
         self.fields.clear();
         self.record_values.clear();
         *self.cache.get_mut() = CalcData::default();
+        self.forget_previews();
         self.told_lost = false;
         self.timer = None;
         self.idle = None;
@@ -461,6 +477,8 @@ impl Shared {
                 record_values: HashMap::new(),
                 cache: RefCell::default(),
                 pending: RefCell::default(),
+                line_previews: RefCell::default(),
+                file_variables_revision: 0,
                 variables: Variables::new(),
                 told_lost: false,
                 timer: None,
@@ -505,16 +523,19 @@ impl Shared {
                 self.file.scripts.clear();
             }
             Request::CommitSchema => {
+                self.file.forget_previews();
                 self.file.schema = None;
                 self.file.layouts = None;
                 self.file.rendered.clear();
                 *self.file.cache.get_mut() = CalcData::default();
             }
             Request::PlaceLayoutField(_) | Request::PlaceLayoutButton(_) => {
+                self.file.forget_previews();
                 self.file.layouts = None;
                 self.file.rendered.clear();
             }
             Request::UpdateRecord { .. } | Request::DeleteRecord { .. } => {
+                self.file.forget_previews();
                 *self.file.cache.get_mut() = CalcData::default();
             }
             // The request goes to the window's file, which is current here.

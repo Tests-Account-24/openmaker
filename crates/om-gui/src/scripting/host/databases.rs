@@ -93,6 +93,7 @@ impl WorkerHost<'_> {
     /// a related file opened or a sign-in: the rest of the script reads the
     /// file's tables, as the window does.
     pub(super) fn reread_schema(&mut self) {
+        self.s.file.forget_previews();
         self.s.file.schema = Some(self.p().calc_schema().ok().flatten());
         self.s.file.layouts = None;
         self.s.file.rendered.clear();

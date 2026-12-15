@@ -5,8 +5,9 @@
 //!
 //! A step's `<Options>` is its stored flags word; its Booleans spell out
 //! some of the same bits and stand in for it when it is missing. Each
-//! `Calculation` names the slot holding it (`position`) and is compiled
-//! against the open file's names. Fields, table occurrences, layouts,
+//! `Calculation` is compiled against the open file's names. Its `position`
+//! gives the slot except for the variable repetitions listed in
+//! script-steps.md 11.8. Fields, table occurrences, layouts,
 //! scripts, base tables and value lists are found by name in the open
 //! file. The XML's ids are another file's: a name the file lacks, or that
 //! several of its objects share, fails the step rather than take an id that
@@ -609,6 +610,13 @@ impl StepReader<'_> {
         let number = match repetition(rep)? {
             Some(Repetition::Number(n)) => n,
             Some(Repetition::Calculation(at, text)) => {
+                // An exported variable position can differ from the slot
+                // the step reads for its repetition (script-steps.md 11.8).
+                let at = if at == crate::VARIABLE_NAME_SLOT + slot {
+                    self.step.variable_repetition_slot(slot)
+                } else {
+                    at
+                };
                 self.compile_into(at, &text)?;
                 0
             }
@@ -1840,7 +1848,7 @@ mod tests {
         );
         assert_eq!(insert.variable_name(0).as_deref(), Some("$v"));
         assert_eq!(insert.field_spec().unwrap().repetition(), 0);
-        assert_eq!(insert.calculation(0x20), Some(calc("$i")));
+        assert_eq!(insert.calculation(10), Some(calc("$i")));
         assert_eq!(insert.text(0).as_deref(), Some("hello"));
     }
 

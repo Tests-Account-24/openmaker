@@ -802,7 +802,7 @@ repetition calculation slot 2 (empty means 1), the value calculation slot 1.
 - steps that insert into a variable without replacing (Insert Text etc. with
   a variable target) append text to an existing value unless that value
   has data type 6 (inf: container), which is replaced (replace=false path)
-  (obs; which steps use it is for `script-steps.md`).
+  (obs, including Insert Text and Insert Calculated Result in 13.6).
 
 Calculation errors in the value are not reported by Set Variable as a step
 error (the evaluation error is dropped) (obs; the value becomes whatever the
@@ -1675,6 +1675,72 @@ End Loop; nested loops behave independently.
 - Set Variable with the names `$`, `$$` or `$1x` fails with 5 (logged); the
   name `$a b` is accepted.
 
+**Insert steps with a variable target.** [O] In constructed local scripts
+on FileMaker Pro 26.1.1 for macOS, Insert Current Date, Insert Current
+Time, Insert Current User Name, Insert Text and Insert Calculated Result
+(13, 14, 60, 61, 77) took a positive repetition from the variable spec.
+With repetition 0 they read calculation slot 10. Starting with `$v` = 11,
+`$v[2]` = 22 and `$i` = 2, with Select on, `$i` at 10 changed only the
+second value. This held with 2 at 10 and 1 at 32 as well. No calculation,
+or `$i` at 32 alone, gave error 5 and left both values intact. The name
+was always text at 32.
+
+[O] For steps 61 and 77, inserting 8 without Select with `$i` or 2.7 at
+10 left 11 and 228. With a fixed repetition of 2, a calculation of 1
+at 10 had no effect. With spec repetition 0, a calculation only at 2,
+an empty string at 10 or `1 / 0` at 10 gave error 5. Zero, -1 and the
+text "word" gave 102. Neither error changed the values.
+With Select, step 77 wrote to repetitions
+32767, 32768, 65537 and 10²⁰ separately. A repetition expression that
+set `$i` to 1 and returned 2 wrote the value expression `$i` as 1 at
+repetition 2. When the value expression then set `$i` to 2, the target
+`$v[$i]` still wrote to repetition 1.
+
+**Data file steps with a variable.** [O] Local scripts in FileMaker Pro
+26.1.1 on macOS used a 12-byte file containing six pairs of 8s. Each
+trial started with `$v` = 11, `$v[2]` = 22 and `$i` = 2. Get File Exists,
+Get File Size, Get Data File Position and Read from Data File (188, 189,
+194, 193) replaced repetition 2 with the result when the spec held 2
+or when it held 0 with `$i` or 2.7 in calculation slot 10. A calculation
+of 1 in slot 32 beside a 2 in slot 10 did not change that choice.
+With spec repetition 0, a missing calculation, one only at 32, an empty
+string or `1 / 0` at 10 gave error 5. Zero and -1 at 10 gave 102.
+In all these error cases both variable values stayed intact.
+
+[O] A two-byte UTF-8 read advanced the position by two even when the
+variable target gave 5 or 102. Write to Data File (192) took its source
+from the same repetition as the read target, but zero and -1 gave 3.
+On errors 3 and 5 it left the bytes and position unchanged. Seeking to
+offsets 0, 2, 4, 6, 8 and 10 and writing from repetitions 1, 2, missing
+calculation, slot 32 only, `$i` at 10 and 2 at 10 with 1 at 32 left
+`112288882222`.
+
+[O] Open Data File (191) assigned its file ID by the same rule as the
+read target. Even on errors 5 and 102 the scratch file appeared in
+`Get ( OpenDataFileInfo )`. The script took the ID from that list and
+closed the file between trials.
+
+**Other result steps.** [O] In FileMaker Pro 26.1.1 on macOS, Insert
+File (131), Insert from URL (160, a local file URL) and Execute FileMaker
+Data API (203, a local read) gave the same results with Select. Each
+trial started with 11 and 22 in the first two repetitions of `$v` and
+`$i` set to 2. The script recorded the error and which values changed.
+Fixed 1 and 2 each changed only the requested repetition. With a zero
+in the spec, `$i` or 2.7 in calculation slot 10 changed only repetition
+2. A 2 in slot 10 won over a 1 in slot 32. Fixed 2 also won over a 1
+in slot 10. Each successful step returned 0.
+
+[O] With a zero in the spec, a missing calculation, one only at 32,
+an empty string or `1 / 0` at 10 gave 5. Zero and -1 at 10 gave 102.
+Neither repetition changed on error.
+
+[O] In two more runs, the URL or Data API request expression set
+`$i` to 1 with Let. Each step began with `$i` at 2. The target
+`$v[$i]` still changed only repetition 2. The script then read 1 for
+`$i`, even in the missing and slot-32-only trials that returned 5.
+[U] These readings do not establish whether Pro fetched the file
+or executed the request on error.
+
 ### 13.7 Steps on the server (U7; s04, s09)
 
 | Result | Steps |
@@ -2182,13 +2248,48 @@ creating Attachments; its option word is 257.
   are 101 and keep the row; By calculation truncates (1.5 is 1, `"2"` is
   2), and 0, -1, past the last row, `abc` and empty are 101 and change
   nothing. Exit after last leaves the loop with 101 as LastError.
-- [U] Which record Set Field changes after a second client deletes a
-  record during a pause. A script's numbered row may
+- [U] What a field reference reads, which record Set Field changes
+  and where [Go to Related Record](https://github.com/OpenMaker-Dev/openmaker/issues/1753)
+  lands after another client deletes a record during a pause. A
+  script's numbered row may
   [disappear](https://github.com/OpenMaker-Dev/openmaker/issues/1749)
   or [show another record or the creation row](https://github.com/OpenMaker-Dev/openmaker/issues/1752).
   The original record might also move if an earlier record is deleted.
-  Returning to the portal by name and choosing the number again with
-  Go to Portal Row are both unmeasured in these cases.
+  Returning to the portal by name, entering one of its fields with
+  [Go to Field or Go to Object](https://github.com/OpenMaker-Dev/openmaker/issues/1771)
+  and choosing the number again with Go to Portal Row are unmeasured
+  in these cases.
+- [U] Which row a script keeps when a second client adds a related
+  record ahead of a blank creation row or a draft during a pause.
+  In particular, whether Set Field and Delete Portal Row still act on
+  the original row, and whether Go to Object on the portal follows it.
+  The same questions apply when a deletion moves a draft up a row.
+  Reads and Go to Related Record after a concurrent insert are also
+  unmeasured.
+- [U] With a single client, which row Go to Field or Go to Object
+  enters if the field's exit trigger starts a draft on the blank row,
+  [commits that draft](https://github.com/OpenMaker-Dev/openmaker/issues/1785)
+  or reverts it. Whether Go to Portal Row with or without Select follows
+  the draft or the new blank row is also unmeasured.
+- [O] In [four local invoice copies](https://github.com/OpenMaker-Dev/openmaker/issues/1795)
+  in Browse in FileMaker Pro 26.1.1 on macOS, two saved lines had
+  prices 33 and 7. A script with error capture on assigned price 11
+  on blank row 3, entered cost there and ran Go to Portal Row [3].
+  Cost's OnObjectExit was set to revert the record or delete the
+  portal row without a dialog and return True.
+  - With Select, the trigger ran on row 3. Both discard steps gave 0
+    and left row 0. Go to Portal Row returned 101 with no active field.
+    RecordOpenState was 0 after Revert and 2 after Delete Portal Row.
+    Price read 33. Set Field on price returned 0 and changed the first
+    price to 13. Count was 2 and Sum was 20.
+  - [Without Select](https://github.com/OpenMaker-Dev/openmaker/issues/1798),
+    neither exit ran. The step returned 0 in cost on row 3 with
+    price 11. Set Field returned 0 and changed the draft price to 13.
+    Count was 3 and Sum was 53.
+  - A final Revert Record returned 0 in all four copies. The first
+    price was 33, Count was 2 and Sum was 40.
+- [U] The same move when the trigger commits the chosen draft or
+  deletes a saved destination, other fields and hosted files.
 - [O] In [four local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1731)
   in Browse in FileMaker Pro 26.1.1 on macOS, a click on a View Only
   field made one of two saved rows active. A script read the active row
@@ -2295,6 +2396,19 @@ creating Attachments; its option word is 257.
   refusal again kept the caret at 4. When the exit was allowed and
   the destination requested Select/perform, the step returned 0 and
   selected both digits in row 1. [U] Partial selections and hosted files.
+
+  [O] In two further local copies on macOS, FileMaker Pro 26.1.1 ran
+  [constructed Insert Text steps](https://github.com/OpenMaker-Dev/openmaker/issues/1712)
+  after the same refusal. The Number held 123 with the caret at 4.
+  With 9 in text slot 1 alone, Insert Text without a target or Select
+  left 123 and the caret at 4. With 8 in slot 0 and 9 in slot 1 it
+  left 1238 and the caret at 5. The next two steps used Select, first
+  targeting that field and then a variable initialized to 123. Both
+  targets ended empty in the first copy and held 8 in the second.
+  All inserts returned 0. Revert left the stored records unchanged.
+  [U] Whether Pro writes text in slot 1 itself and how its options
+  dialog displays a step carrying both slots.
+
   [O] In two more local copies, Go to Field entered a
   [field of the layout's own table](https://github.com/OpenMaker-Dev/openmaker/issues/1687)
   outside a portal, with Select/perform in one copy and without it in
@@ -2371,6 +2485,31 @@ creating Attachments; its option word is 257.
   record's validation failing the whole commit (507; Set Field 0, also for
   "only during data entry" rules), Revert Record drops them. Commit Records
   leaves the portal (row 0).
+- [O] In five local invoice copies in FileMaker Pro 26.1.1 on macOS,
+  a script selected price rows by number and used Set Field to assign
+  11 and then 13. Rows 1 and 2 were saved, row 3 was blank. Starting a
+  draft on row 3 made row 4 the next blank row. RecordOpenState stayed
+  0. [RecordOpenCount](https://github.com/OpenMaker-Dev/openmaker/issues/1805)
+  went from 0 to 1 after the first assignment. It stayed 1 for a second
+  assignment to the same saved row or draft (2 then 2, 3 then 3). It
+  became 2 for two saved rows (2 then 1), two drafts (3 then 4) or a
+  saved row and a draft (2 then 3). OnRecordRevert saw the same state
+  and count, and Revert Record returned the count to 0.
+  [O] In five more copies, assigning the existing price 33 to row 1
+  after changing row 2 also gave 0/2 (state/count). Changing row 2
+  and then a text field of the parent gave 2/2. Deleting saved row 2
+  alone gave 2/2. Changing row 2 then deleting saved row 1 gave 2/3,
+  and changing row 2 then creating and deleting a draft gave 2/2.
+  With saved prices 33 and 7, Sum stayed at 40 after assigning 11
+  to row 2. It became [11 after deleting row 1](https://github.com/OpenMaker-Dev/openmaker/issues/1808)
+  and 44 after deleting the draft in the other copy.
+  Revert restored 0/0 and the stored records were unchanged.
+  [O] With Insert Text and Select on instead, rows 2 then 1 gave 2/2
+  then 2/3. Row 3 twice gave 2/1 then 2/2. Both copies ran the
+  OnRecordRevert script twice and ended at 0/0.
+  [U] When an entered new line starts contributing to the count,
+  the trigger sequence for inserts, and counts across windows,
+  transactions and hosted files.
 - Delete Portal Row without an active row is 3; with one it deletes the
   row's record (the creation row: nothing) and no row is active
   afterwards; the deletion is the parent's: Revert Record brings it back.
@@ -2387,6 +2526,27 @@ creating Attachments; its option word is 257.
   Deleting the blank creation row 3 cleared the active row and left
   Count, Sum and RecordOpenState at 2, 40 and 0. Delete Portal Row
   and Revert both returned 0 in both copies.
+  [O] In another local copy on the same version, Go to Field entered
+  the price and Go to Portal Row with Select on chose blank row 3.
+  After a five-second pause two Set Field steps assigned 11 and then 13.
+  Each returned 0 and read back its own value on row 3. Count and Sum
+  stayed at 2 and 40. Delete Portal Row without a dialog returned 0,
+  cleared the active row and left both original prices in the total.
+  RecordOpenState was 0 after each assignment, 2 after deletion and
+  0 after Revert. No other client changed the records.
+  [O] Four more local invoice copies (FileMaker Pro 26.1.1 on macOS)
+  used the same blank row without a pause. In two, Set Field assigned
+  11 once. RecordOpenState and RecordOpenCount went from 0/0 to 0/1
+  on assignment and 2/1 on Delete Portal Row. Commit Records in one
+  copy and Revert Record in the other each fired the corresponding
+  OnRecordCommit or OnRecordRevert script once. It read 2/1 and
+  returned true. Both steps returned 0 and left 0/0. In the other
+  two copies, deleting the untouched blank row left 0/0 and neither
+  closing step fired its record trigger. In all four, the parent's
+  RecordModificationCount stayed at 3, Count and Sum stayed at 2 and
+  40, and the stored records were unchanged on close.
+  [U] Discarding a draft inside a transaction, with a refusing record
+  trigger or in a hosted file.
   [U] Delete Portal Row after another client removes a record during
   a pause. The active position may [no longer exist](https://github.com/OpenMaker-Dev/openmaker/issues/1754)
   or [show a different record](https://github.com/OpenMaker-Dev/openmaker/issues/1769)
@@ -2522,6 +2682,52 @@ direct 20, Count 2 and Sum 17 before Revert.
 After committing 30, Sum was 37 and [Last](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
 was 7 with no row selected. Reverting either clear restored List to
 10, 7.
+
+[O] [Delete Portal Row](https://github.com/OpenMaker-Dev/openmaker/issues/1808)
+changed which prices the aggregates used in a local invoice in FileMaker
+Pro 26.1.1 on macOS. The price was an indexed Number with a lookup
+(options `0x80000400`). Each script selected row 2 by number with Select
+on and set its price from 7 to 11. The five readings below are Count,
+Sum, Average, Min and Max of the related price. Before and after Set Field
+they were `2/40/20/7/33`. Each action used a separate copy.
+
+| Next action | Readings before Revert Record |
+|---|---|
+| Select row 1 without deleting it | 2/40/20/7/33 |
+| Delete the untouched creation row | 2/40/20/7/33 |
+| Delete row 1 (price 33) | 1/11/11/11/11 |
+| Set the creation row to 13 and delete it | 2/44/22/11/33 |
+| Also set row 1 to 17 before creating and deleting the 13 | 2/28/14/11/17 |
+
+[O] Repeating the saved-row and draft deletions without earlier reads
+gave the same results. In two more copies the script deleted row 1 and
+then set the remaining price to 17. Reading the aggregates between the
+delete and the second assignment gave `1/11/11/11/11` both times. With
+no reads until after the second assignment they gave `1/17/17/17/17`.
+
+[O] Two controls left 7 untouched until after deleting row 1. Reading
+the totals then and again after setting 17 gave `1/7/7/7/7` twice.
+Waiting until after setting 17 gave `1/17/17/17/17`. Revert Record
+restored `2/40/20/7/33` in all eleven copies.
+
+[O] Eight more copies tested the [first read](https://github.com/OpenMaker-Dev/openmaker/issues/1818)
+after setting 7 to 11. With no earlier aggregate read or deletion,
+the five functions gave `2/44/22/11/33`. This differs from the earlier
+trial with 10 and 7. The same 44 appeared when the script first ran
+Revert Record on an unchanged parent, a new draft of 13, a deleted
+saved line or a draft of 13 that Delete Portal Row had removed.
+
+[O] Three variants also discarded the 13 and reverted before assigning
+11. Reading the totals before creating the draft gave 40 then 44.
+Reading them between Revert and the assignment gave 40 then 40. In the
+last copy the first read after the assignment gave 44 and deleting
+the untouched creation row kept 44. The final Revert restored 40
+in all eight copies.
+
+[U] Reading the functions separately across a deletion, typing instead
+of Set Field, repeated deletions, commit, deletion from the Records menu,
+other relationships and hosted files. Whether the lookup explains the
+difference between the two first-read trials is unknown.
 
 [O] [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1555)
 with Select on replaced 10 with 20 on row 1. On moving to another column,
@@ -3661,9 +3867,14 @@ returned the four. It ran in FileMaker Pro and by Perform Script on Server
   The calc-side code path was not traced.
 - U10. Settled (run, 13.26): the JSON (formatted, tables in key order)
   and the moment: queued below the running script, run when it ends.
-- U11. Which steps use the append-to-variable path (5.3) is open.
-  Repetition handling observed (run, 13.6): 0 and -1 valid, fractions
-  truncated, `$v` = `$v[1]`; invalid names `$`, `$$`, `$1x` give 5.
+- U11. Steps 61 and 77 append without Select (13.6). Other steps'
+  append behavior remains open. Set Variable accepts 0 and -1 where the
+  two inserts give 102. Hosted execution of these inserts and data file
+  steps is unmeasured. For data file variables (13.6), other encodings,
+  competing file and index errors and side effects in the index
+  expression are unmeasured. The order of result assignment and host
+  operations for steps 131, 160 and 203, other variable targets and the
+  editor's treatment of an old slot 32 calculation remain open.
 - U12. WebDirect and Data API runtimes were only scanned for their dispatch
   tables; their pause, error and abort overrides were not analyzed.
 - U13. Not reachable with the script oracle: fmsased's own step handlers

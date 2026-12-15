@@ -642,8 +642,12 @@ fn pasted_text_stores_what_filemaker_shows() {
     assert!(list.calculation(7).is_some() && list.calculation(0).is_none());
     assert!(list.has_flag(flag::TURN_ON) && !list.has_flag(flag::OPTION));
     // Insert Text's text is slot 0.
-    let text = pasted(lines[0]);
+    let mut text = pasted(lines[0]);
     assert_eq!((text.text(0).as_deref(), text.text(1)), (Some("x"), None));
+    // Only slot 0 is displayed, but copying the step keeps both.
+    text.set_text(1, Some("9"));
+    assert_eq!(shown(&text), lines[0]);
+    assert_eq!(pasted(&step_text(&text, &Contacts::new())), text);
     // A number is the variable's spec repetition, a calculation goes with
     // spec repetition 0.
     let number = text.field_spec().unwrap();
@@ -652,7 +656,8 @@ fn pasted_text_stores_what_filemaker_shows() {
     assert_eq!(text.calculation(VARIABLE_NAME_SLOT), None);
     let calculated = pasted(lines[1]);
     assert_eq!(calculated.field_spec().unwrap().repetition(), 0);
-    assert!(calculated.calculation(VARIABLE_NAME_SLOT).is_some());
+    assert!(calculated.calculation(10).is_some());
+    assert!(calculated.unclassified().is_empty());
     // By name: `[00 1]` = 1, the name in slot 2 and 0x800 | 0x2000000.
     for line in &lines[2..4] {
         let step = pasted(line);

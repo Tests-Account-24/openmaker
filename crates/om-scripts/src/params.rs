@@ -398,10 +398,23 @@ mod tests {
         );
         assert_eq!(
             step.parameter("Value").unwrap().value(),
-            Some(ParamValue::Calculation(calc))
+            Some(ParamValue::Calculation(calc.clone()))
         );
         assert!(!step.parameter("Repetition").unwrap().is_stored());
         assert!(step.unclassified().is_empty());
+
+        // Insert File's calculated repetition belongs to the inline target.
+        let mut file = ScriptStep::new(131);
+        let table = StoredKey::from_id(0xd0_0001).unwrap();
+        let field = StoredKey::from_id(1).unwrap();
+        file.set_field_spec(0, Some(FieldSpec::new(table, field, 0)));
+        file.set_calculation(10, Some(&calc));
+        let target = file.parameter("Target").unwrap();
+        assert!(target
+            .parts
+            .iter()
+            .any(|(_, part)| matches!(part, Some(Item::Calculation(c)) if c == &calc)));
+        assert!(file.unclassified().is_empty());
 
         let mut dialog = ScriptStep::new(9);
         assert_eq!(
@@ -412,6 +425,18 @@ mod tests {
             .set_parameter("With dialog", ParamValue::Bool(false))
             .unwrap();
         assert!(dialog.has_flag(flag::NO_INTERACT));
+
+        // Trigger Claris Connect Flow stores text even without a target.
+        let mut flow = ScriptStep::new(211);
+        flow.set_text(0, Some("literal"));
+        assert!(!flow.parameter("Target").unwrap().is_stored());
+        let target = ParamValue::Variable("$out".into());
+        flow.set_parameter("Target", target.clone()).unwrap();
+        assert_eq!(flow.parameter("Target").unwrap().value(), Some(target));
+        assert_eq!(
+            flow.parameter("Text").unwrap().value(),
+            Some(ParamValue::Text("literal".into()))
+        );
 
         let mut insert = ScriptStep::new(61);
         insert

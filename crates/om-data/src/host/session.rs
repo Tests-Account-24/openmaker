@@ -279,6 +279,9 @@ pub struct SessionInfo {
     pub sorted: bool,
     /// 0 no open record, 1 new, 2 modified.
     pub record_open_state: Option<i64>,
+    /// Other records held with the current one. Set Field can open
+    /// related records while the parent still reports state 0.
+    pub open_related_records: u64,
     /// Names of the fields modified in the current record (without an
     /// occurrence, in field order).
     pub modified_fields: Vec<String>,
@@ -543,6 +546,7 @@ impl SessionInfo {
             request_omit,
             sorted,
             record_open_state,
+            open_related_records,
             modified_fields,
             page_number,
             report_page_number,
@@ -608,6 +612,7 @@ impl SessionInfo {
             && *request_omit == other.request_omit
             && *sorted == other.sorted
             && *record_open_state == other.record_open_state
+            && *open_related_records == other.open_related_records
             && *modified_fields == other.modified_fields
             && *page_number == other.page_number
             && *report_page_number == other.report_page_number
@@ -778,7 +783,10 @@ impl SessionInfo {
             ACTIVE_MODIFIER_KEYS if desktop => number(self.modifier_keys),
             ACTIVE_RECORD_NUMBER => optional(self.active_record_number),
             RECORD_OPEN_STATE => number(self.record_open_state.unwrap_or(0)),
-            RECORD_OPEN_COUNT => number(i64::from(self.record_open_state.unwrap_or(0) != 0)),
+            RECORD_OPEN_COUNT => {
+                let parent = self.record_open_state.unwrap_or(0) != 0;
+                number(self.open_related_records.saturating_add(u64::from(parent)) as i64)
+            }
             MODIFIED_FIELDS => text(&self.modified_fields.join("\r")),
             REQUEST_COUNT if desktop => number(self.request_count as i64),
             REQUEST_OMIT_STATE if desktop => number(i64::from(find && self.request_omit)),

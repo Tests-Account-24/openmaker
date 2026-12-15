@@ -553,7 +553,17 @@ fn parameterized_buttons_use_current_record_calculations_and_shared_assignment_s
     common::wait_for_label(&mut app, "SCRIPTED DETAILS");
     assert_eq!(common::loaded_record_number(&mut app), "2");
     click_canvas_button(&mut app, "Single step assignment");
-    common::wait_for_value(&mut app, "Changed by button");
+    common::wait_until(&mut app, "button assignment staged", |app| {
+        !app.state().script_running()
+            && common::unsaved(app)
+            && app
+                .query(
+                    By::new()
+                        .role(egui::Role::TextInput)
+                        .value("Changed by button"),
+                )
+                .is_some()
+    });
     assert_eq!(
         state.lock().unwrap().rows[1].values[0].as_deref(),
         Some("1")
@@ -868,7 +878,7 @@ fn direct_new_record_button_and_unsupported_parameters_use_the_same_runtime_safe
     click_canvas_button(&mut app, "New Blank Contact");
     common::wait_until(&mut app, "direct new record", |app| {
         assert!(app.state().error().is_none());
-        state.lock().unwrap().rows.len() == 2
+        state.lock().unwrap().rows.len() == 2 && common::record_number(app) == "2"
     });
     assert_eq!(state.lock().unwrap().events, ["create"]);
     assert_eq!(state.lock().unwrap().rows[1].values[0], None);

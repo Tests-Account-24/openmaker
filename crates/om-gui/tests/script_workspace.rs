@@ -41,7 +41,7 @@ fn open_catalog(
     );
     common::click(&mut app, "Open");
     common::wait_until(&mut app, "the file to open", |app| {
-        app.query_by_label("Scripts").is_some()
+        app.state().is_open() && app.state().is_settled()
     });
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Script Workspace...");

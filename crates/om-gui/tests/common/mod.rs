@@ -187,6 +187,20 @@ pub fn save_record(app: &mut App) {
     app.run_steps(2);
 }
 
+/// Wait until the window counts the record as edited (`unsaved`), then press
+/// Save Record and wait until the save has completed with no error.
+pub fn save_edited_record(app: &mut App) {
+    wait_until(app, "the edit registered", |app| {
+        assert!(app.state().error().is_none(), "{:?}", app.state().error());
+        unsaved(app)
+    });
+    save_record(app);
+    wait_until(app, "the record saved", |app| {
+        assert!(app.state().error().is_none(), "{:?}", app.state().error());
+        !unsaved(app) && !saving(app) && app.state().is_settled()
+    });
+}
+
 /// A click on the Portals layout's background, right of the Name field and
 /// above the portal.
 pub fn click_portal_background(app: &mut App) {

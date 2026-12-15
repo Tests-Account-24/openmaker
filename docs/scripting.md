@@ -42,6 +42,13 @@ om-gui      calculation dialog, Script Workspace editing and the desktop
 `om-formula` knows nothing about values: number literals stay in their
 stored decimal form, and `om-calc` converts them.
 
+In `om-scripts`, a [variable target](https://github.com/OpenMaker-Dev/openmaker/issues/1820)
+uses text slot 32 for its name when the field spec is inline. Trigger
+Claris Connect Flow can store a literal in slot 0 with no Target set.
+If no parameter accounts for text in slot 0, OpenMaker preserves it as
+unclassified data. This can make design analysis report incomplete
+references and prevent placing the step on a button.
+
 For a [long stored concatenation](re/calc-encoding.md#long-concatenations),
 the decoder represents 151 to 1,000 consecutive prefix `&` operators as one
 call. The evaluator joins the values from left to right and checks the text
@@ -136,6 +143,13 @@ Done, verified against FileMaker:
   answer it through one source over hosted data (batched reads, host-side
   finds for indexed `field = constant`); all 1,244 runnable sample-file
   vectors match on the hosted path.
+
+For Insert File (131), the Target parameter includes the inline field's
+[repetition calculation](re/script-steps.md#10-corpus-answers-implementation)
+in slot 10. Design analysis reads its references and button placement
+checks its calculation streams. OpenMaker still refuses a button step
+with unreadable calculations or unexplained data. Calculated field
+repetitions remain unverified in Pro. Variable targets are covered below.
 
 Perform Script on Server with Callback reads the slots FileMaker Pro
 writes (script-steps.md 12.2): the callback by name (`[00 6]` = 1, slot 7)
@@ -276,6 +290,62 @@ Arithmetic still produces elapsed time even with CurrentTime on the left
 ([#1514](https://github.com/OpenMaker-Dev/openmaker/issues/1514),
 [FileMaker comparison](re/calc-functions.md#614-currenttime-as-text)).
 
+Insert Current Date, Insert Current Time, Insert Current User Name,
+Insert Text and Insert Calculated Result resolve a
+[variable repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1824)
+before evaluating the value to insert. For `$v[$i]`, the target stores
+the name in text slot 32 and the calculation in slot 10. Pasting step
+text or XML with repetition position 32 writes the calculation at 10.
+This mapping follows [local Pro runs](re/script-runtime.md#136-variables-s03-u11-in-part).
+An older stored step with repetition 0 and a calculation only at 32
+keeps those bytes as unclassified data. It returns error 5 and leaves
+the variable untouched. A calculated index that truncates to zero or
+below gives 102. Insert Text and Insert Calculated Result gave this
+error for zero and negative one in Pro. Other nonpositive cases, XML
+import in Pro, hosted files and mobile are unverified.
+
+Get File Exists, Get File Size, Open Data File, Write to Data File,
+Read from Data File and Get Data File Position use the same slot 10
+for a [calculated variable repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1827).
+A missing or empty calculation or a result of `?` gives error 5.
+For zero and negative indices, Write to Data File gives 3 and the
+other five steps give 102. A failed source leaves the file unchanged.
+When a target index fails, the variable stays unchanged but a successful
+read has already advanced the file position. Open Data File leaves the
+file open. Its ID is available in `Get ( OpenDataFileInfo )`.
+
+The [comparison](re/script-runtime.md#136-variables-s03-u11-in-part)
+used local files and two-byte UTF-8 transfers. Other encodings, hosted
+execution, mobile and XML import in Pro are unverified. Write to Data
+File can still [read repetition 1](https://github.com/OpenMaker-Dev/openmaker/issues/1835)
+when its source is a field with a calculated repetition.
+
+Insert File, Insert from URL and Execute FileMaker Data API use
+calculation slot 10 for a [variable result](https://github.com/OpenMaker-Dev/openmaker/issues/1829).
+A missing index calculation, an empty result or `?` gives 5. An index
+that truncates to zero or below gives 102. A URL or Data API request
+expression can change the index variable without changing the target
+already chosen. The expression runs even when the index is missing.
+As a precaution, OpenMaker skips the host call on an invalid index.
+The local Pro trials did not establish whether Pro began the operation
+in that case.
+
+OpenMaker infers slot 10 for Trigger Claris Connect Flow. For that
+step and other generic host results, an invalid variable index stops
+the step before it evaluates the arguments. An unknown storage location
+for a calculated variable index gives error 3. Host support, including
+the [Data API](https://github.com/OpenMaker-Dev/openmaker/issues/94),
+is separate. The comparison used Select and local files. Remote
+requests, XML import in Pro and mobile are unverified.
+
+When the Target parameter lists calculation slot 10, the runtime also
+resolves a calculated field repetition once before calling the host.
+An unindexed field with no slot uses repetition 1. A stored calculation
+that fails or gives a value outside 1 through 4,294,967,295 after
+truncation gives 102. When the desktop can address a field only by
+name, it stops the script as unsupported (3) for a later repetition.
+These field rules are OpenMaker safeguards, unmeasured in Pro.
+
 Go to Related Record's "Table by Calculation" (FileMaker Pro 26.1: step
 flag `0x400` with the occurrence's name in calculation slot 8,
 script-steps.md 12.4) goes to the occurrence that name gives, found as
@@ -298,20 +368,58 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
 - Go to Portal Row, Go to Object, Delete Portal Row, Set Field into the
   active row (or a new related record), and `Get` of the active row; a
   parent's related edits commit and revert with it.
-  When a script targets a saved related record by position, a direct
-  Set Field returns 101 if [that position is gone](https://github.com/OpenMaker-Dev/openmaker/issues/1749)
-  or [another record or the creation row has taken it](https://github.com/OpenMaker-Dev/openmaker/issues/1752).
-  With a known portal order, Go to Object on the same portal looks up
-  the original saved record again. It follows the record if it moved
-  and returns 101 if it disappeared. Go to Portal Row can explicitly
-  select the replacement, including a blank creation row. These are
-  OpenMaker safety choices, unmeasured in FileMaker Pro.
+  In a related portal with a known order, Set Field and Delete Portal
+  Row check a numbered position before acting. Both keep the
+  old number and return 101 if the position has disappeared
+  ([write](https://github.com/OpenMaker-Dev/openmaker/issues/1749),
+  [delete](https://github.com/OpenMaker-Dev/openmaker/issues/1754))
+  or the selected record has moved or been replaced
+  ([write](https://github.com/OpenMaker-Dev/openmaker/issues/1752),
+  [delete](https://github.com/OpenMaker-Dev/openmaker/issues/1769)).
+  This also protects a [blank creation row](https://github.com/OpenMaker-Dev/openmaker/issues/1772)
+  and a [draft](https://github.com/OpenMaker-Dev/openmaker/issues/1773).
+  Once Set Field starts a draft on the blank row, further assignments
+  and deletion target [that draft](https://github.com/OpenMaker-Dev/openmaker/issues/1778).
+  Go to Object on the [same portal](https://github.com/OpenMaker-Dev/openmaker/issues/1777)
+  and [Go to Field or Go to Object on one of its fields](https://github.com/OpenMaker-Dev/openmaker/issues/1771)
+  find the saved record, draft or blank row at its new position.
+  If the field's exit trigger starts a draft on the blank row, the
+  move follows that draft. If the trigger also
+  [commits it](https://github.com/OpenMaker-Dev/openmaker/issues/1785),
+  the move finds the saved record by its assigned ID. If the row
+  disappears or the trigger reverts the draft, the move and a
+  following Set Field both return 101 if the trigger stays on the
+  same parent and layout without redirecting focus.
+  Go to Portal Row can explicitly select a replacement. If it chooses
+  the blank row and the exit trigger starts a draft there, it follows
+  the new blank row with or without Select. That blank-row case is
+  unmeasured in FileMaker Pro. For a discarded draft, see
+  [portal focus between desktop scripts](#portal-focus-between-desktop-scripts).
+- If a numbered row in a related portal
+  [disappears](https://github.com/OpenMaker-Dev/openmaker/issues/1753)
+  or [now shows a different record](https://github.com/OpenMaker-Dev/openmaker/issues/1782),
+  a direct field reference reads empty. Go to Related Record from
+  the current record returns 101 and stays on the source layout.
+  Explicitly choosing the position again selects its new occupant.
+  A focused editor follows its record or the blank creation row by
+  identity. With no active row or a valid blank creation row, the
+  step still opens the first match if there is one. "Match all
+  records in current found set" ignores the active row. The concurrent
+  cases are OpenMaker safety choices, unmeasured in FileMaker Pro.
 - If OnObjectExit [refuses a move into a portal](https://github.com/OpenMaker-Dev/openmaker/issues/1710),
   Go to Field returns 20. The original field keeps its caret or
   selection even when the destination requests Select/perform.
   Insert Text without Select inserts at the caret or replaces the
   selected text. This was measured on a local Number field in
   FileMaker Pro 26.1.1. Other field types are inferred.
+- Insert Text reads its [literal from slot 0](https://github.com/OpenMaker-Dev/openmaker/issues/1712).
+  With only slot 1 present, the insert uses empty text. This can
+  clear a field or variable with Select on. The script workspace
+  shows and edits slot 0 and preserves any slot 1 data. The display
+  is inferred from FileMaker's XML export and the local script runs.
+  OpenMaker treats the extra text in slot 1 as unclassified data.
+  With that data present, design analysis reports incomplete references
+  and button placement refuses the step.
 - A step into a field of a portal row gives that row's control the
   keyboard: its edit box, or its pop-up menu with the list closed (also
   after Go to Field [Select/perform]), as FileMaker Pro 26 leaves the
@@ -1493,12 +1601,37 @@ new matches and carrying readings across scripts are inferred.
 
 ## Aggregates on a saved related row
 
-Under the same local relationship and field conditions, the single-argument
-forms of Count, Sum, Average, Min and Max use a related Number's saved value
-until commit, even when an [edit](https://github.com/OpenMaker-Dev/openmaker/issues/1534)
-clears that amount. Direct references and List see the change immediately.
-If a field save script copies Sum into a stored field before commit,
-that field can keep the previous total even after the edit is saved.
+Under the same local relationship and field conditions, Count, Sum,
+Average, Min and Max with a single related Number normally keep its saved
+value until commit. This includes an [edit](https://github.com/OpenMaker-Dev/openmaker/issues/1534)
+that clears the amount. Direct references and List see the edit immediately.
+A field save script that stores Sum before commit can leave the previous
+total on the parent even after the edit is saved.
+
+[Delete Portal Row](https://github.com/OpenMaker-Dev/openmaker/issues/1808)
+starts those readings over for Number inputs in the same related
+occurrence when it removes a saved line or a draft. With saved prices
+33 and 7, reading Sum before changing 7 to 11 keeps it at 40 until
+the deletion. Deleting the 33 then gives 11. Keeping the 33 and
+creating then deleting a draft gives 44. Deleting an untouched
+creation row leaves 40.
+
+The first reading after deletion includes assignments up to that read.
+After deleting the 33, reading Sum before replacing 11 with 17 keeps
+Sum at 11. Waiting until after the replacement gives 17. Revert restores
+40. A later edit in the same script starts with the ordinary saved-row
+rule. With no aggregate read between Revert and that edit, OpenMaker
+gave 40 and FileMaker Pro gave 44. The same [difference](https://github.com/OpenMaker-Dev/openmaker/issues/1818)
+occurred without any deletion or Revert.
+
+The local comparison used Set Field on a price with a lookup and read
+all five functions together. Separate reads, other defaults such as serial
+numbers and constants, validation, repeated deletions, deleting a typed
+draft and commit are inferred. Surviving new lines keep their earlier
+readings. The rule excludes typed inputs, calculated fields, auto-enter
+calculations, full-access and report reads, and hosted files. Deleting
+a row from the [Records menu](https://github.com/OpenMaker-Dev/openmaker/issues/1817)
+does not restart the readings. That case is unmeasured in FileMaker Pro.
 See the [saved-row readings](re/script-runtime.md#aggregates-while-editing-a-saved-portal-row).
 
 [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1555)
@@ -1632,6 +1765,13 @@ window under the account's own access rights.
 Background updates and updates sent during a full-access step skip
 the preview. A later update can show it again under the account's
 own rights.
+
+Between script steps, the current window can [reuse a saved line's
+display values](performance/portal-line-previews.md) if all its preview
+fields had results. OpenMaker checks the draft, the parent match key,
+field save timing, account access, schema, layout, file variables and
+the provider's calculation generation. This reuse excludes new lines,
+separate record sessions, direct script reads and totals.
 
 [Tab without a save trigger](https://github.com/OpenMaker-Dev/openmaker/issues/1591)
 refreshes the displayed amounts on a saved line
@@ -1907,20 +2047,67 @@ can put the old row back in the window's state, where a later script
 may see it once the outside field loses focus. Behavior with intervening
 clicks, triggers, other windows and hosted files is inferred.
 
-If a script selects a saved related record by number and pauses,
-resuming directly with Delete Portal Row returns 101 when the
-[position has disappeared](https://github.com/OpenMaker-Dev/openmaker/issues/1754)
-or [another record or the creation row has taken its place](https://github.com/OpenMaker-Dev/openmaker/issues/1769).
-The step keeps the old number and schedules no deletion. Go to Portal
-Row can select the new occupant explicitly. This is a safety choice,
-unmeasured in FileMaker Pro.
-
 In the [local comparison](re/script-runtime.md#1324-portal-rows-s35-portals)
-with unchanged positions, deleting a blank creation row succeeded
-and deleted nothing in both clients. Deleting a saved row changed
-the totals in both. Before Revert, OpenMaker reported
+with unchanged positions, Delete Portal Row on a saved line changed
+the totals and set the parent's
 [RecordOpenState](https://github.com/OpenMaker-Dev/openmaker/issues/1774)
-0 where FileMaker Pro reported 2.
+to 2. Revert restored the totals and returned the state to 0.
+The pending deletion counts as two open records, the parent and
+the saved line. Deleting the untouched blank row leaves both the
+state and count at 0.
+
+[RecordOpenCount](https://github.com/OpenMaker-Dev/openmaker/issues/1805)
+counts each related record with pending changes once, plus the parent
+if it is open. Set Field can change a saved line or start a draft
+while RecordOpenState stays 0. Repeating the assignment on the same
+line leaves the count at 1. Changing another line brings it to 2.
+Changing one line and deleting another brings it to 3. The desktop
+uses the current window's edits for both scripts and layout calculations.
+Counts during typing, across windows and through multiple relationships
+are inferred. In two further trials, OpenMaker stopped at
+[Insert Text with Select](https://github.com/OpenMaker-Dev/openmaker/issues/1809)
+on a saved or blank row before it could report a count.
+
+[Deleting the only draft](https://github.com/OpenMaker-Dev/openmaker/issues/1803)
+leaves the parent open with state 2 and count 1. Commit Records or
+Revert Record runs its record trigger and returns the state and count
+to 0. With no other changes there is nothing to write. The record
+trigger does not run for an untouched blank row. The behavior with
+a refusing trigger, across a pause after deletion, in transactions,
+on mobile, in hosted files and for deletion from the menu is inferred.
+
+After Go to Field enters a portal field, Go to Portal Row with Select
+releases that editor. [Continuing a paused script](https://github.com/OpenMaker-Dev/openmaker/issues/1780)
+keeps the selected row unless the user changes the target. In the local
+comparison, assigning a price twice and deleting the draft on blank
+row 3 left both saved prices intact. FileMaker Pro resumed on a timer.
+The same behavior with the Continue button is inferred.
+
+In a related portal with a known order, Go to Portal Row
+[without Select](https://github.com/OpenMaker-Dev/openmaker/issues/1798)
+keeps the active field and repetition when the requested row number
+still shows the same record, draft or blank row. No exit trigger runs.
+In the local invoice comparison, both clients stayed in cost on row 3
+and changed the draft price from 11 to 13. Saved and blank rows,
+text selections and hosted files are inferred. A different record
+at the same number still counts as a move.
+
+When the step leaves the field, it chooses its destination before
+the exit trigger runs. In a related portal with a known order, if the trigger
+commits the chosen draft, the step follows the saved record. If the
+trigger [discards the draft or deletes the chosen record](https://github.com/OpenMaker-Dev/openmaker/issues/1795)
+and clears the row, OpenMaker keeps the number without a write target.
+The move and a following Set Field return 101. Next and Previous count
+from the retained number. The script can also choose another row
+explicitly. This assumes the trigger stays on the same
+parent and layout without redirecting focus.
+
+This protects the first saved line. In the local invoice comparison
+with Select, FileMaker Pro also returned 101 after the trigger discarded
+the draft, but left row 0 active. Set Field then changed the first
+saved price from 33 to 13. OpenMaker deliberately refuses that write.
+Relative moves after the failure, a trigger that commits the draft
+and deletion of a saved destination are unmeasured in Pro.
 
 ## Last in a desktop portal
 
