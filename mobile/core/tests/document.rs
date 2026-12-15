@@ -126,7 +126,9 @@ fn a_composition_is_committed_in_its_field_before_a_tap_moves_on() {
         text: "Drafted".into(),
     });
     local.doc.send(Input::Tap { x: 80., y: 110. });
-    local.until("the next record", |state, _| state.position == 1);
+    local.until("the next record", |state, _| {
+        state.position == 1 && !state.busy && state.can_previous
+    });
     local.command(Command::Previous);
     local.until("the first record's text", |state, elements| {
         state.position == 0

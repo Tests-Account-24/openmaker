@@ -1026,9 +1026,11 @@ mod tests {
         assert!(!allowed.allows(&row("Denied"), &environment()));
         assert!(limit(&[3, 0xd0, 0, 3], 1).is_err());
         assert!(limit(CONTEXT, 2).is_err());
-        // A limit that builds text until one function takes long: refused
-        // quickly by the text limit, not run under the host's lock (the
-        // review's probe, 8 MiB of text by doubling).
+        // A limit that builds text until one function takes long: refused by
+        // the text limit, not the time budget or the host's lock (the
+        // review's probe, 8 MiB of text by doubling). A frozen stopwatch
+        // guarantees the time budget never fires, and counting its readings
+        // bounds the work done without depending on wall-clock speed.
         let source = "Let ( t = While ( [ i = 0 ; t = \"a\" ] ; i < 23 ; \
                       [ t = t & t ; i = i + 1 ] ; t ) ; PatternCount ( t ; \"\" ) = 0 )";
         let names = crate::formula::NameTable::default();
@@ -1036,12 +1038,22 @@ mod tests {
             crate::formula::compile(source, &crate::formula::Context::new(&names)).unwrap();
         let code = crate::formula::polish::encode(&compiled.expr);
         let probe = RecordLimit::new(&table, &tree, &file, &code, Some(CONTEXT)).unwrap();
-        let started = std::time::Instant::now();
-        assert!(!probe.allows(&row("Allowed"), &environment()));
+        let ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&ticks);
+        let mut probe_env = environment();
+        probe_env.sources = Some(crate::rules::WriteSources::new(
+            0,
+            0,
+            Arc::new(move || {
+                counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                std::time::Duration::ZERO
+            }),
+        ));
+        assert!(!probe.allows(&row("Allowed"), &probe_env));
         assert!(
-            started.elapsed() < std::time::Duration::from_millis(500),
-            "{:?}",
-            started.elapsed()
+            ticks.load(std::sync::atomic::Ordering::Relaxed) < 100,
+            "expected text limit to stop before 100 checks, got {}",
+            ticks.load(std::sync::atomic::Ordering::Relaxed)
         );
     }
 

@@ -1126,11 +1126,17 @@ fn a_data_source_follows_fmnet_paths_to_the_opened_host() {
 fn a_related_file_whose_host_was_down_opens_when_next_read() {
     use om_data::host::CalcNeed;
     let ca = related::Ca::new();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // Bind a TCP socket without calling `listen()` so the OS reserves the
+    // ephemeral port while refusing connections until the host starts.
+    let hold = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::STREAM,
+        Some(socket2::Protocol::TCP),
+    )
+    .unwrap();
+    let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+    hold.bind(&addr.into()).unwrap();
+    let port = hold.local_addr().unwrap().as_socket_ipv4().unwrap().port();
     let mut root = fixture::tree(&[], true);
     let there = format!("\u{E000}127.0.0.1:{port}\u{E000}");
     reference_with(
@@ -1178,6 +1184,7 @@ fn a_related_file_whose_host_was_down_opens_when_next_read() {
         "no account asked for"
     );
 
+    drop(hold);
     let other = Host::serving_at(
         "retry-other",
         vec![("Related.fmp12", fixture::tree(&[], true))],

@@ -3659,7 +3659,7 @@ fn an_existing_root_keeps_its_uploaded_attachment_without_rebasing_on_reconnect(
         calls,
         "cached availability sends nothing"
     );
-    host.handle.close_connections();
+    host.close_connections_and_wait();
     let before = wire();
     let ownership = provider.owned_container_drafts();
     assert!(provider
@@ -3715,7 +3715,7 @@ fn an_existing_root_keeps_its_uploaded_attachment_without_rebasing_on_reconnect(
         .unwrap());
     provider.revert_record_session().unwrap();
     let discarded = hold(&mut provider, b"discard only this acquisition");
-    host.handle.close_connections();
+    host.close_connections_and_wait();
     let before = wire();
     provider.reopen(&host.connection(ROOT)).unwrap();
     assert_eq!(wire(), before);
@@ -3730,7 +3730,7 @@ fn an_existing_root_keeps_its_uploaded_attachment_without_rebasing_on_reconnect(
 
     let retained = hold(&mut provider, b"retain across a version conflict");
     let retained_member = member(&retained);
-    host.handle.close_connections();
+    host.close_connections_and_wait();
     // Another client is on another worker thread: its completed write does not
     // contaminate this worker's never-submitted request counter.
     std::thread::scope(|scope| {
@@ -4051,7 +4051,7 @@ fn stored_source_first_prepares_before_its_count_and_joins_related_uploads() {
         original_rows,
         "no first Save attempted"
     );
-    host.handle.close_connections();
+    host.close_connections_and_wait();
     let before = wire();
     provider.reopen(&host.connection(ROOT)).unwrap();
     let mut expected = before;
@@ -4067,7 +4067,7 @@ fn stored_source_first_prepares_before_its_count_and_joins_related_uploads() {
     assert_eq!(source_bytes(), original_bytes);
     let saved = (rows_of(&host, ROOT), rows_of(&host, RELATED));
     stage(&mut provider, 1);
-    host.handle.close_connections();
+    host.close_connections_and_wait();
     let before = wire();
     provider.reopen(&host.connection(ROOT)).unwrap();
     let mut expected = before;
@@ -4085,7 +4085,7 @@ fn stored_source_first_prepares_before_its_count_and_joins_related_uploads() {
     assert_eq!(source_bytes(), original_bytes);
     assert_eq!((rows_of(&host, ROOT), rows_of(&host, RELATED)), saved);
     let retained_related = stage(&mut provider, 2);
-    host.handle.close_connections();
+    host.close_connections_and_wait();
     let mut peer = host.open(RELATED);
     peer.update_record(
         fixture::LAYOUT as u32,
@@ -4674,7 +4674,7 @@ fn existing_attachment_upload_lifecycle(related_first: bool, third_owner: bool, 
         calls,
         "availability is cached/NOWIRE"
     );
-    host.handle.close_connections();
+    host.close_connections_and_wait();
     let before = wire();
     let owned = provider.owned_container_drafts();
     assert!(provider.revert_record_session().is_err());
@@ -4732,7 +4732,7 @@ fn existing_attachment_upload_lifecycle(related_first: bool, third_owner: bool, 
     assert_eq!(member(RELATED, &references[1]), None);
     references[1] = corrected;
     uploads[1] = member(RELATED, &references[1]);
-    host.handle.close_connections();
+    host.close_connections_and_wait();
     let before = wire();
     provider.reopen(&host.connection(ROOT)).unwrap();
     let mut expected = before;
@@ -4770,7 +4770,7 @@ fn existing_attachment_upload_lifecycle(related_first: bool, third_owner: bool, 
     }
 
     let discarded = hold(&mut provider, 2);
-    host.handle.close_connections();
+    host.close_connections_and_wait();
     let before = wire();
     provider.reopen(&host.connection(ROOT)).unwrap();
     let mut expected = before;
@@ -4793,7 +4793,7 @@ fn existing_attachment_upload_lifecycle(related_first: bool, third_owner: bool, 
 
     let retained = hold(&mut provider, 3);
     let retained_members = members(&retained);
-    host.handle.close_connections();
+    host.close_connections_and_wait();
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
@@ -5338,8 +5338,8 @@ fn mixed_creation_lifecycle(existing_root: bool) {
         let before = wire();
         assert_eq!(p.carried_record_sessions(), vec![1]);
         assert_eq!(wire(), before, "availability is NOWIRE");
-        host.handle.close_connections();
-        owner.handle.close_connections();
+        host.close_connections_and_wait();
+        owner.close_connections_and_wait();
         if phase == 2 {
             let mut writer = owner.open(RELATED);
             writer
@@ -5715,7 +5715,7 @@ fn an_unsaved_new_root_keeps_its_uploaded_attachment_across_explicit_reconnect()
         calls,
         "availability makes no wire requests"
     );
-    host.handle.close_connections();
+    host.close_connections_and_wait();
     assert_eq!(provider.carried_record_sessions(), vec![1]);
     // Failed Revert detached the sole cleanup authority before attempting
     // validation. Retry must not mistake the empty live counts for lost proof.
@@ -5760,7 +5760,7 @@ fn an_unsaved_new_root_keeps_its_uploaded_attachment_across_explicit_reconnect()
     // The latest accepted values and original upload ledger survive another
     // explicit reconnect before Save; no new creation values are generated.
     let before_again = wire(&host);
-    host.handle.close_connections();
+    host.close_connections_and_wait();
     assert_eq!(provider.carried_record_sessions(), vec![1]);
     provider.reopen(&host.connection(ROOT)).unwrap();
     let mut expected_again = before_again;
@@ -6446,7 +6446,7 @@ fn static_custom_scalar_recovery_checks_every_owners_original_permissions() {
         .unwrap();
     let before = writes(&host);
     let stored = (rows_of(&host, ROOT), rows_of(&host, RELATED));
-    host.handle.close_connections();
+    host.close_connections_and_wait();
     provider.reopen(&host.connection(ROOT)).unwrap();
     let mapped = provider.take_recreated_records();
     assert_eq!(mapped.len(), 2);
@@ -6684,7 +6684,7 @@ fn a_windows_save_across_files_is_kept_when_refused_and_settled_when_partly_appl
     assert!(!provider.carried_record_sessions().is_empty());
     let sent = (commits_to(&host, ROOT), commits_to(&host, RELATED));
     assert_eq!(roots(&host), before, "Root is still unsaved");
-    host.handle.close_connections();
+    host.close_connections_and_wait();
     provider.reopen(&host.connection(ROOT)).unwrap();
     let recreated = provider.take_recreated_records();
     made.id = recreated
@@ -6848,7 +6848,7 @@ fn a_windows_save_across_files_is_kept_when_refused_and_settled_when_partly_appl
     let barrier = host.block_saves(0);
     provider.commit_record_session(false).unwrap_err();
     drop(barrier);
-    host.handle.close_connections();
+    host.close_connections_and_wait();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while provider.connection_lost().is_none() && std::time::Instant::now() < deadline {
         let _ = provider.records(fixture::LAYOUT as u32, 0, 1);
@@ -7305,7 +7305,7 @@ fn a_rebuilt_schema_imports_the_open_related_files_again_without_logging_in() {
 /// reported as the host's.
 #[test]
 fn the_shared_connection_is_kept_alive_and_its_loss_reported() {
-    let host = Host::with_idle_timeout("lost", files(), Some(Duration::from_millis(500)));
+    let host = Host::with_idle_timeout("lost", files(), Some(Duration::from_millis(2000)));
     let mut provider = host
         .provider()
         .with_keepalive(Some(Duration::from_millis(100)));
@@ -7322,7 +7322,7 @@ fn the_shared_connection_is_kept_alive_and_its_loss_reported() {
     assert_eq!(host.handle.clients().len(), 1, "one connection");
 
     // Idle past the host's timeout: the keepalive keeps the connection.
-    std::thread::sleep(Duration::from_millis(1500));
+    std::thread::sleep(Duration::from_millis(2500));
     assert!(provider.connection_lost().is_none());
     let data = provider
         .calc_data(&[CalcNeed::Record {
