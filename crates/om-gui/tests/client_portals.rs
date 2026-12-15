@@ -2323,6 +2323,61 @@ fn delete_portal_row_deletes_the_active_rows_record() {
     assert_eq!(ids, [1, 3]);
 }
 
+/// Discarding the only draft still leaves a record event to fire, even
+/// if the script pauses before it closes the parent.
+#[test]
+fn deleting_a_portal_draft_keeps_the_parent_open() {
+    for (tag, event, step) in [
+        ("discard-commit", TriggerEvent::RecordCommit, 75),
+        ("discard-revert", TriggerEvent::RecordRevert, 51),
+    ] {
+        let hosted = host_with(tag, |root| {
+            add_layout_trigger_script(root, event, 92, "Observe parent");
+            add_script(
+                root,
+                &hidden(fixture::script(
+                    92,
+                    "Observe parent",
+                    vec![
+                        note("$$seen", "$$seen & Get ( RecordOpenState )"),
+                        fixture::exit_with("1"),
+                    ],
+                )),
+            );
+            let mut blank = go_to_portal_row_number("3");
+            blank.set_flag(flag::SELECT_ALL, true);
+            add_script(
+                root,
+                &fixture::script(
+                    91,
+                    "Discard note",
+                    vec![
+                        fixture::on(86, true),
+                        go_to_object(r#""Notes portal""#),
+                        blank,
+                        set_field(NOTES_OCCURRENCE, BODY, 0, r#""discard""#),
+                        note("$assigned", "Get ( RecordOpenState )"),
+                        without_dialog(104),
+                        note("$deleted", "Get ( RecordOpenState )"),
+                        ScriptStep::new(62),
+                        without_dialog(step),
+                        show(
+                            r#""discard " & $assigned & "/" & $deleted & "/" & $$seen & "/" & Get ( RecordOpenState )"#,
+                        ),
+                    ],
+                ),
+            );
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        let before = stored(&hosted, NOTES, &[(BODY, 1)]);
+        run_to_pause(&mut app, "Discard note");
+        common::click(&mut app, "Continue");
+        expect_shown(&mut app, "discard 0/2/2/0");
+        assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), before);
+    }
+}
+
 /// Repeating the row number keeps the field. Selecting the whole row
 /// leaves it, and the exit can remove the destination (13.24).
 #[test]

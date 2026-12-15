@@ -2430,6 +2430,19 @@ creating Attachments; its option word is 257.
   cleared the active row and left both original prices in the total.
   RecordOpenState was 0 after each assignment, 2 after deletion and
   0 after Revert. No other client changed the records.
+  [O] Four more local invoice copies (FileMaker Pro 26.1.1 on macOS)
+  used the same blank row without a pause. In two, Set Field assigned
+  11 once. RecordOpenState and RecordOpenCount went from 0/0 to 0/1
+  on assignment and 2/1 on Delete Portal Row. Commit Records in one
+  copy and Revert Record in the other each fired the corresponding
+  OnRecordCommit or OnRecordRevert script once. It read 2/1 and
+  returned true. Both steps returned 0 and left 0/0. In the other
+  two copies, deleting the untouched blank row left 0/0 and neither
+  closing step fired its record trigger. In all four, the parent's
+  RecordModificationCount stayed at 3, Count and Sum stayed at 2 and
+  40, and the stored records were unchanged on close.
+  [U] Discarding a draft inside a transaction, with a refusing record
+  trigger or in a hosted file.
   [U] Delete Portal Row after another client removes a record during
   a pause. The active position may [no longer exist](https://github.com/OpenMaker-Dev/openmaker/issues/1754)
   or [show a different record](https://github.com/OpenMaker-Dev/openmaker/issues/1769)

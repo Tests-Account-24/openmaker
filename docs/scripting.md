@@ -1952,10 +1952,19 @@ to 2. Revert restored the totals and returned the state to 0.
 OpenMaker also reports RecordOpenCount 1 while the deletion is
 pending. That count is unmeasured in FileMaker Pro.
 
-Deleting the blank creation row left the state at 0 in both clients. After
-[discarding a draft](https://github.com/OpenMaker-Dev/openmaker/issues/1803)
-started with Set Field, OpenMaker still reports 0 where FileMaker Pro
-reports 2. Hosted files and deletion from the menu are inferred.
+Deleting the untouched blank row left the state at 0 in both clients.
+After Set Field starts a draft there, RecordOpenState is still 0.
+At this point FileMaker Pro reported
+[RecordOpenCount 1](https://github.com/OpenMaker-Dev/openmaker/issues/1805)
+and OpenMaker reports 0.
+
+[Deleting the draft](https://github.com/OpenMaker-Dev/openmaker/issues/1803)
+leaves the parent open with state 2 and count 1. Commit Records or
+Revert Record runs its record trigger and returns the state and count
+to 0. With no other changes there is nothing to write. The record
+trigger does not run for an untouched blank row. The behavior across
+a pause after deletion, in transactions, on mobile, in hosted files
+and for deletion from the menu is inferred.
 
 After Go to Field enters a portal field, Go to Portal Row with Select
 releases that editor. [Continuing a paused script](https://github.com/OpenMaker-Dev/openmaker/issues/1780)
