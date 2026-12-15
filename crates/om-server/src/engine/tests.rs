@@ -4787,8 +4787,11 @@ fn a_read_that_fails_ends_field_work_and_changes_nothing() {
     // The same op73 over the store engine's backing, each read of a page
     // beneath its draft failed once in turn. There a write reads the node it
     // replaces, and that read can fail too (the removal of the work list,
-    // just read, is one): the work ends as on any read that failed, or the
-    // change stays refused, and nothing panics.
+    // just read, is one): the work ends as on any read that failed, with
+    // nothing panicking. Behind a write, the answer (which the log repeats
+    // word for word) says only that: the backing's own text for it names
+    // the path read in full and the storage's reason, and a path can hold
+    // what a record holds.
     {
         use super::backing::store::{put_tree, Beneath, State, StoreBacking};
         use super::backing::Backing;
@@ -4802,6 +4805,7 @@ fn a_read_that_fails_ends_field_work_and_changes_nothing() {
         let (root, entry) = put_tree(&*pages, &name, &tree, 7).unwrap();
         let environment = Seeded(AtomicU64::new(0));
         let mut ended = [0u32; 2];
+        let mut behind_writes = std::collections::BTreeSet::new();
         for n in 0.. {
             pages.fail_call(None);
             let state = State {
@@ -4832,6 +4836,9 @@ fn a_read_that_fails_ends_field_work_and_changes_nothing() {
             match done {
                 Err(NotDone::Unread(why)) => {
                     assert!(why.contains("a read of the file failed"), "{why}");
+                    if why.contains("of the field work failed") {
+                        behind_writes.insert(why);
+                    }
                     ended[0] += 1;
                 }
                 other => {
@@ -4844,7 +4851,21 @@ fn a_read_that_fails_ends_field_work_and_changes_nothing() {
             }
         }
         println!("op73 over the store backing: {ended:?} (ended unread, went on refused)");
-        assert!(ended[0] > 0);
+        // Every fault of this work ends it unread: a change that went on,
+        // refused, would be a failed read taken for something else.
+        assert!(ended[0] > 0 && ended[1] == 0, "{ended:?}");
+        // A removal (the work list's) and a put are among them, and their
+        // answers hold no path and nothing of the storage's text.
+        let answer = |what: &str| {
+            format!(
+                "a read of the file failed ([] could not be read: a read behind {what} of the \
+                 field work failed); nothing was changed, and the work stays pending"
+            )
+        };
+        assert_eq!(
+            behind_writes.into_iter().collect::<Vec<_>>(),
+            [answer("a put"), answer("a removal")]
+        );
     }
 
     // The same work pending when the file is opened, but Code's deletion,

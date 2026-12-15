@@ -183,11 +183,16 @@ pub enum WriteError {
     Unread(ReadError),
 }
 
+/// A refusal's reason; for a failed read, that a read failed and no more:
+/// the error names the path read in full (a record's key, an index's key,
+/// which is the text indexed) and the storage's own reason, and an
+/// operation's answer and the log print a write's error as it is (a
+/// commit's refusal, `Transaction::refuse`).
 impl std::fmt::Display for WriteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             WriteError::Refused(reason) => f.write_str(reason),
-            WriteError::Unread(error) => write!(f, "a read the write needed failed: {error}"),
+            WriteError::Unread(_) => f.write_str("a read the write needed failed"),
         }
     }
 }
@@ -627,11 +632,13 @@ impl<'a> Transaction<'a> {
                 .count();
             debug_assert!(
                 shared < lent.len(),
-                "a write or read beneath the subtree lent out at {lent:02x?}"
+                "a write or read beneath the subtree lent out at {}",
+                super::backing::shown_path(lent)
             );
             debug_assert!(
                 !(above && shared == path.len()),
-                "a write or a whole read above the subtree lent out at {lent:02x?}"
+                "a write or a whole read above the subtree lent out at {}",
+                super::backing::shown_path(lent)
             );
         }
     }

@@ -426,10 +426,22 @@ fn removed_in_upkeep(tx: &mut Transaction<'_>, path: Vec<Vec<u8>>) -> Read<()> {
         // A read the removal needed failed (the store engine's): the work
         // ends there, as at any read that fails, never taken for a
         // refusal ([#1833](https://github.com/OpenMaker-Dev/openmaker/issues/1833)).
-        Err(WriteError::Unread(error)) => Err(error),
+        Err(WriteError::Unread(_)) => Err(behind("a removal")),
         Err(WriteError::Refused(reason)) => {
             unreachable!("a removal in the upkeep was refused: {reason}")
         }
+    }
+}
+
+/// The read that failed behind `what`, a write of the upkeep, as the work
+/// answers it: that much and no more. The backing's own error names the
+/// path read in full (a library member's key, an index's key, which is the
+/// text indexed) and the storage's own reason, and the operation's answer
+/// and the log print a read error as it is.
+fn behind(what: &str) -> ReadError {
+    ReadError::Unreadable {
+        path: Vec::new(),
+        why: format!("a read behind {what} of the field work failed"),
     }
 }
 
@@ -472,7 +484,7 @@ fn put_in_upkeep(tx: &mut Transaction<'_>, path: Vec<Vec<u8>>, node: OwnedNode) 
         // A read the put needed failed (the store engine's): the work ends
         // there, as at any read that fails, never taken for a refusal
         // ([#1833](https://github.com/OpenMaker-Dev/openmaker/issues/1833)).
-        Err(WriteError::Unread(error)) => Err(error),
+        Err(WriteError::Unread(_)) => Err(behind("a put")),
         Err(WriteError::Refused(reason)) => {
             unreachable!("a put in the upkeep was refused: {reason}")
         }

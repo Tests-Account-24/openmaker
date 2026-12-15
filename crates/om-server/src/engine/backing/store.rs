@@ -1397,7 +1397,7 @@ impl StoreBacking {
             Ok(None) => return Ok(None),
             Err(Refused::Put(reason)) => return Err(WriteError::Refused(reason)),
             Err(Refused::Read(error)) => {
-                self.fail(format!("a read the write needed failed: {error}"));
+                self.fail("a read the write needed failed".into());
                 return Err(WriteError::Unread(error));
             }
             Err(Refused::Beyond(error, verdict)) => {
@@ -1666,7 +1666,7 @@ impl StoreBacking {
             });
         match read {
             Ok(derived) => self.state.derived = Arc::new(derived),
-            Err((true, why)) => self.fail(format!("a read the derived state needed failed: {why}")),
+            Err((true, _)) => self.fail("a read the derived state needed failed".into()),
             // The reason is not logged: it can name a path in full, and a
             // path can hold what a record holds (`backing::shown_path`).
             Err((false, _)) => debug!(
@@ -1697,8 +1697,8 @@ impl StoreBacking {
         // accounts: it is the change's failed read, and the accounts stay to
         // be read again. Accounts past their limit are the file engine's
         // answer too.
-        if let Err(error @ ReadError::Unreadable { .. }) = &accounts {
-            self.fail(format!("a read of the accounts failed: {error}"));
+        if let Err(ReadError::Unreadable { .. }) = &accounts {
+            self.fail("a read of the accounts failed".into());
             return;
         }
         self.keep_schema();
