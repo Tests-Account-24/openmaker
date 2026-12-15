@@ -2912,7 +2912,8 @@ impl OpenMakerApp {
         // The record's unsaved values.
         if let (Some(layout), Some(record)) = (state.layout, state.record) {
             // A Browse commit with later repetitions comes back through
-            // the worker. Revert already removed the editor drafts.
+            // the worker. Revert reports a data change only when it
+            // discards a new record, which also changes the record id.
             if data_changed
                 && !self.w.record_capabilities.globals.is_empty()
                 && self.script.saving == Some(self.w.id)

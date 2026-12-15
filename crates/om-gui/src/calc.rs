@@ -785,46 +785,57 @@ impl Calculations {
         let Some(table) = self.schema.as_ref().and_then(|s| s.table_of(occurrence)) else {
             return;
         };
-        // Later repetitions of the current record share the related
-        // editors' draft store. A portal row's edits do not belong here.
-        let own = related.iter().find(|d| {
-            !d.deleted && d.table == table.id && d.record == Some(record) && !d.typed.is_empty()
-        });
-        if changes.is_empty() && own.is_none() {
+        // Later repetitions share the related editors' draft store.
+        // Take only typed cells belonging to the record that was saved.
+        let mut later = HashMap::new();
+        for draft in related {
+            if draft.deleted || draft.table != table.id || draft.record != Some(record) {
+                continue;
+            }
+            for cell in &draft.typed {
+                if let Some(text) = draft.cells.get(cell) {
+                    later.insert(*cell, text);
+                }
+            }
+        }
+        if changes.is_empty() && later.is_empty() {
             return;
         }
-        for object in &render.layout.objects.objects {
-            let Some(spec) = object
-                .field_spec()
-                .filter(|s| om_layout::occurrence_id(s.table_key) == Some(occurrence))
-            else {
+        let globals: HashMap<_, _> = render
+            .layout
+            .objects
+            .objects
+            .iter()
+            .filter_map(|object| {
+                let spec = object.field_spec()?;
+                if om_layout::occurrence_id(spec.table_key)? != occurrence {
+                    return None;
+                }
+                let field = table.fields.get(&spec.field_id()?)?;
+                field.global.then_some((object.id, field))
+            })
+            .collect();
+        // A single field object can draw several repetitions. Each cached
+        // cell knows its own repetition, and every List row shares the
+        // session value. Leave portal rows and other layouts alone.
+        for (&((layout, object, _, portal), rep), (value, _)) in &mut self.last.get_mut().values {
+            if layout != render.layout.id || portal.is_some() {
+                continue;
+            }
+            let Some(field) = globals.get(&object) else {
                 continue;
             };
-            let Some(field) = spec
-                .field_id()
-                .and_then(|id| table.fields.get(&id))
-                .filter(|f| f.global)
-            else {
+            if rep as u32 > field.repetitions.max(1) {
                 continue;
-            };
-            let rep = spec.repetition.max(1);
+            }
             let text = if rep == 1 {
                 changes.get(&field.name)
             } else {
-                own.and_then(|draft| {
-                    let cell = om_data::rules::cell_of(field.id, rep as u32)?;
-                    draft
-                        .cells
-                        .get(&cell)
-                        .filter(|_| draft.typed.contains(&cell))
-                })
+                om_data::rules::cell_of(field.id, rep as u32)
+                    .and_then(|cell| later.get(&cell).copied())
             };
             if let Some(text) = text {
-                let key = ((render.layout.id, object.id, record, None), rep);
-                // Only the objects already drawn can show an old value.
-                if let Some((value, _)) = self.last.get_mut().values.get_mut(&key) {
-                    *value = Value::text(text.as_deref().unwrap_or_default());
-                }
+                *value = Value::text(text.as_deref().unwrap_or_default());
             }
         }
     }

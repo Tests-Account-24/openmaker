@@ -2081,9 +2081,12 @@ Browse edits Text, Number, Date, Time and Timestamp data globals through
 session-value operations. A global edit changes no stored record and reaches
 no other client. Its editor opens with the session's value and takes no
 typing while that value reloads, including after a script changes it.
-After a Browse save, visible field objects on the edited record show the
-accepted text until the session returns the formatted value. This includes
-clears and later repetitions. The display timing is an OpenMaker choice
+After a Browse save, field objects already drawn on the current layout
+for its own table occurrence show the accepted text until the session
+returns the formatted value. This includes clears, List rows and several
+repetitions in one object. Objects first drawn during the reload, portal
+rows, Table columns, merge fields and calculations can still show an
+earlier value. The display timing is an OpenMaker choice
 ([#1893](https://github.com/OpenMaker-Dev/openmaker/issues/1893)),
 unmeasured in FileMaker Pro.
 

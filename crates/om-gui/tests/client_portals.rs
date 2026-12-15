@@ -6779,15 +6779,23 @@ fn a_browse_save_validates_the_proposed_repetitions_of_a_required_global() {
     let hosted = host_with("required-global-repetitions", |root| {
         fixture::add_field(root, TABLE, SETTING, "Setting", 1, 2, 0, 0x1_0000, 0x8);
         fixture::set_field_repetitions(root, TABLE, SETTING, 2);
-        let second = repetition_object(
-            602,
-            OCCURRENCE,
-            SETTING,
-            (2, 1),
-            rect(164.0, 120.0, 184.0, 320.0),
+        let store = portal_store_with(
+            PORTAL_FLAGS,
+            0,
+            field_object(
+                PORTAL_EXTRA,
+                NOTES_OCCURRENCE,
+                EXTRA,
+                rect(0.0, 310.0, 20.0, 390.0),
+            ),
+            repetition_object(
+                TASK_SETTING,
+                OCCURRENCE,
+                SETTING,
+                (1, 2),
+                rect(140.0, 120.0, 180.0, 320.0),
+            ),
         );
-        let store =
-            om_layout::encode::append_to_store(&portal_store(PORTAL_FLAGS), &[602], &[second]);
         root.put(
             &[&[4], &[5], &uint_segment(PORTALS), &[7]],
             OwnedNode::leaf(Vec::new(), store),
@@ -6812,8 +6820,8 @@ fn a_browse_save_validates_the_proposed_repetitions_of_a_required_global() {
     app.step();
     app.event(egui::Event::Text("7".into()));
     // The session reload can lag behind either save. Once the edit is
-    // accepted, the first editor must never go back to its old value.
-    let save = |app: &mut common::App, expected: &str| {
+    // accepted, both cells of the same object must show the new values.
+    let save = |app: &mut common::App, first: &str, second: &str| {
         common::wait_until(app, "the edit registered", common::unsaved);
         common::save_record(app);
         common::wait_until(app, "the saved global", |app| {
@@ -6823,12 +6831,22 @@ fn a_browse_save_validates_the_proposed_repetitions_of_a_required_global() {
             }
             assert_eq!(
                 common::text_field(app, "Setting").value().as_deref(),
-                Some(expected)
+                Some(first)
             );
+            // Until the related editor returns, the second repetition
+            // is painted as text. Its value is unique on this layout.
+            if !second.is_empty() {
+                assert!(
+                    app.output().shapes.iter().any(|s| {
+                        matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == second)
+                    }),
+                    "missing second repetition {second}"
+                );
+            }
             app.state().is_settled()
         });
     };
-    save(&mut app, "7");
+    save(&mut app, "7", "");
 
     common::text_field(&app, "Setting").focus();
     app.step();
@@ -6846,9 +6864,9 @@ fn a_browse_save_validates_the_proposed_repetitions_of_a_required_global() {
     );
     common::text_field(&app, "Tasks::Setting").focus();
     app.step();
-    app.event(egui::Event::Text("3".into()));
-    save(&mut app, "");
-    expect(&mut app, "Read setting", "setting :3");
+    app.event(egui::Event::Text("37".into()));
+    save(&mut app, "", "37");
+    expect(&mut app, "Read setting", "setting :37");
 }
 
 /// Typing only into a text, number or date global and saving writes no record
