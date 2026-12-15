@@ -398,10 +398,23 @@ mod tests {
         );
         assert_eq!(
             step.parameter("Value").unwrap().value(),
-            Some(ParamValue::Calculation(calc))
+            Some(ParamValue::Calculation(calc.clone()))
         );
         assert!(!step.parameter("Repetition").unwrap().is_stored());
         assert!(step.unclassified().is_empty());
+
+        // Insert File's calculated repetition belongs to the inline target.
+        let mut file = ScriptStep::new(131);
+        let table = StoredKey::from_id(0xd0_0001).unwrap();
+        let field = StoredKey::from_id(1).unwrap();
+        file.set_field_spec(0, Some(FieldSpec::new(table, field, 0)));
+        file.set_calculation(10, Some(&calc));
+        let target = file.parameter("Target").unwrap();
+        assert!(target
+            .parts
+            .iter()
+            .any(|(_, part)| matches!(part, Some(Item::Calculation(c)) if c == &calc)));
+        assert!(file.unclassified().is_empty());
 
         let mut dialog = ScriptStep::new(9);
         assert_eq!(
