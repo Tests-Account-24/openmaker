@@ -1371,6 +1371,14 @@ impl Window {
         }
     }
 
+    /// After a successful commit, match the assigned record id to the
+    /// original draft by its index in the submitted batch.
+    pub fn committed_related_id(&self, pending: &Pending, key: DraftKey) -> Option<u64> {
+        let index = pending.uncommitted.draft_index(key)?;
+        let (_, id) = self.reserved_made.iter().find(|(i, _)| *i == index)?;
+        u64::try_from(*id).ok()
+    }
+
     /// Put back what [`Self::pending`] took: the record stays open. A new
     /// related record the failed commit wrote keeps the id it was given
     /// (`RelatedDraft::reserved`), for its next write to name when the

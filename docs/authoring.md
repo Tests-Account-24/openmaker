@@ -1859,9 +1859,13 @@ arguments are the command's params; its result is the JSON response as
 structured content, marked as an error when `ok` is false. Protocol
 revisions: **2026-07-28** (stateless `server/discover`, per-request
 `_meta`) and **2025-11-25** (`initialize`); no others are offered. stdout
-carries protocol messages only. Each tool call whose command needs the
-file (`needs` in `commands`) opens it over a new connection with the
-configured account, so the server holds no session state between calls.
+carries protocol messages only. Consecutive read-only tool calls reuse one
+authenticated reading connection (`om_provider::NativeProvider`) with
+on-demand related files and layout/theme indexes; each read still fetches its
+target from the host and reopens fresh whenever the host reports a change
+notification or drops the connection. Every write command drops the reading
+connection, executes on a dedicated connection, and reads its verification back
+over a new connection.
 
 Starting MCP, listing its tools and calling `openmaker_commands` need no
 connection settings or credentials. They are loaded when the first tool

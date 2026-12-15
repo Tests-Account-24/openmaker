@@ -314,6 +314,10 @@ pub(crate) struct CalcState {
     /// The schema grew since the window last asked
     /// ([`om_data::DataProvider::take_grown_schema`]).
     pub grown: bool,
+    /// A script catalog (`[17]`) or index (`[17, 1]`) already downloaded on
+    /// this connection before `calc_schema_cached` ran, reused so the schema
+    /// build does not download scripts a second time.
+    pub scripts_download: Option<crate::Download>,
 }
 
 /// A file's font families once read ([`CalcState::fonts`]).
@@ -329,6 +333,62 @@ fn names_font(cell: &Cell) -> bool {
                 .iter()
                 .any(|run| run.style.font_id.is_some())
         })
+}
+
+/// Read `[CUSTOM_FUNCTIONS]`, `[VALUE_LISTS]` and `[DATA_SOURCES]` in one
+/// `op92` `download_list` round trip, falling back to individual `download_node`
+/// reads if the host refuses the root-parent selection (for example status 200
+/// on a restricted account). Returns `(downloads, recovery_complete)`.
+fn download_calc_catalogs(session: &mut Session) -> (Vec<crate::Download>, bool) {
+    let keys = [
+        key_bytes(CUSTOM_FUNCTIONS),
+        key_bytes(VALUE_LISTS),
+        key_bytes(DATA_SOURCES),
+    ];
+    let refs: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+    if let Ok(reply) = session.download_list(&[], &refs, 0) {
+        if reply.status == 0 {
+            let mut reader = om_hbam::SlotReader::new(&reply.slots);
+            if let Ok(tree) = om_hbam::KeyTree::from_slots(reader.by_ref()) {
+                if reader.root_closed() && reader.path().is_empty() {
+                    let mut out = Vec::new();
+                    let mut ok = true;
+                    for node in &tree.root.children {
+                        if !keys.iter().any(|k| k.as_slice() == node.segment.0)
+                            || (!node.push && node.children.is_empty())
+                        {
+                            ok = false;
+                            break;
+                        }
+                        if let Some(slots) = node.to_wire() {
+                            out.push(crate::Download {
+                                path: vec![node.segment.0.to_vec()],
+                                slots,
+                            });
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if ok {
+                        return (out, true);
+                    }
+                }
+            }
+        }
+    }
+    let mut recovery_complete = true;
+    let downloads = keys
+        .into_iter()
+        .filter_map(|key| match download_node(session, vec![key]) {
+            Ok(download) => download,
+            Err(_) => {
+                recovery_complete = false;
+                None
+            }
+        })
+        .collect();
+    (downloads, recovery_complete)
 }
 
 /// A file's font families, read from its font catalog `[25]` on `session`:
@@ -1297,42 +1357,28 @@ impl NativeProvider {
         // reads it (network-protocol.md 5.5): the schema lists the scripts
         // by name, and their steps come with the window's script catalog
         // ([`NativeProvider::adopt_scripts`]). Read whole without an index.
-        let scripts = if self.related_on_demand {
-            download_node(session, script_index())
+        let scripts = match self.calc.scripts_download.take() {
+            Some(stashed) => Some(stashed),
+            None if self.related_on_demand => download_node(session, script_index())
                 .ok()
                 .flatten()
                 .or_else(|| {
                     download_node(session, vec![key_bytes(SCRIPTS)])
                         .ok()
                         .flatten()
-                })
-        } else {
-            download_node(session, vec![key_bytes(SCRIPTS)])
+                }),
+            None => download_node(session, vec![key_bytes(SCRIPTS)])
                 .ok()
-                .flatten()
+                .flatten(),
         };
         let status = match status {
             Some(status) => Some(status),
             None => download_node(session, vec![key_bytes(FILE)]).ok().flatten(),
         };
-        let mut recovery_complete = true;
+        let (catalog_downloads, recovery_complete) = download_calc_catalogs(session);
         let extra: Vec<crate::Download> = status
             .into_iter()
-            .chain(
-                [
-                    vec![key_bytes(CUSTOM_FUNCTIONS)],
-                    vec![key_bytes(VALUE_LISTS)],
-                    vec![key_bytes(DATA_SOURCES)],
-                ]
-                .into_iter()
-                .filter_map(|path| match download_node(session, path) {
-                    Ok(download) => download,
-                    Err(_) => {
-                        recovery_complete = false;
-                        None
-                    }
-                }),
-            )
+            .chain(catalog_downloads)
             .chain(scripts)
             .collect();
         let tree = {
