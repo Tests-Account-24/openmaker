@@ -104,7 +104,7 @@ impl WorkerHost<'_> {
             Some(self.item_through_row(row, related)?)
         } else {
             self.check_row_order(related)?;
-            self.active_row_record(related)
+            self.active_row_record(related)?
         };
         let mut ids = Vec::new();
         for record in records {
@@ -137,6 +137,9 @@ impl WorkerHost<'_> {
             .filter(|r| ids.contains(r));
         if intermediate.is_some() && selected.is_none() {
             return Err(HostError::Unsupported);
+        }
+        if row_record.is_some() && selected.is_none() {
+            return Err(ErrorCode::RECORD_MISSING.into());
         }
         let first = selected.unwrap_or(ids[0]);
 

@@ -2627,6 +2627,68 @@ fn go_to_related_record_starts_from_the_active_row() {
     expect(&mut app, "Related", "off 0:2:2:first, on 0:2:2:second");
 }
 
+/// A peer can take the blank row's position or remove the last saved
+/// row. Reading and following the old position must not pick a new note.
+#[test]
+fn a_stale_portal_position_cannot_redirect_go_to_related_record() {
+    for (tag, insert, number) in [("peer-insert", true, "3"), ("peer-delete", false, "2")] {
+        let hosted = host_with(tag, |root| {
+            if !insert {
+                relationship_options(root, 1, 0);
+            }
+            let mut refresh = ScriptStep::new(80);
+            refresh.set_flag(flag::OPTION, true);
+            add_script(
+                root,
+                &fixture::script(
+                    90,
+                    "Follow note",
+                    vec![
+                        fixture::on(86, true),
+                        go_to_object(r#""Notes portal""#),
+                        go_to_portal_row_number(number),
+                        go_to_object(r#""Notes portal""#),
+                        ScriptStep::new(62),
+                        refresh,
+                        note(
+                            "$read",
+                            r#"Get ( ActivePortalRowNumber ) & "/" & Notes::Body"#,
+                        ),
+                        go_to_related_notes(insert),
+                        show(
+                            r#""target " & $read & "/" & Get ( LastError ) & "/" & Get ( LayoutName ) & "/" & Get ( RecordID )"#,
+                        ),
+                    ],
+                ),
+            );
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        common::wait_for_label(&mut app, &format!("Portal Row {number}"));
+        run_to_pause(&mut app, "Follow note");
+        let mut other = hosted.opened();
+        let layout = fixture::NOTES_LAYOUT as u32;
+        if insert {
+            other
+                .create_record(
+                    layout,
+                    [
+                        ("Body".into(), Some("peer".into())),
+                        ("Task".into(), Some("Write tests".into())),
+                    ]
+                    .into(),
+                )
+                .unwrap();
+        } else {
+            other.records(layout, 0, 10).unwrap();
+            other.delete_record(layout, 3).unwrap();
+        }
+        other.close();
+        common::click(&mut app, "Continue");
+        expect_shown(&mut app, &format!("target {number}//101/Portals/1"));
+    }
+}
+
 /// The active note picks the task beyond it, but both tasks stay in the
 /// found set. A blank third row must never lead a script to the first task.
 #[test]
