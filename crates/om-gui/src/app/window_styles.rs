@@ -199,11 +199,14 @@ impl OpenMakerApp {
             && dialog.is_none()
             && matches!(
                 self.presentation,
-                Some(super::windows::Presentation::Window { pending: false, .. })
+                Some(
+                    super::windows::Presentation::Window { pending: false, .. }
+                        | super::windows::Presentation::Window { deferred: true, .. }
+                )
             )
         {
             let focus_elsewhere = matches!(self.presentation,
-                Some(super::windows::Presentation::Window { id: target, pending: false, .. })
+                Some(super::windows::Presentation::Window { id: target, .. })
                     if self.base_window(target) != id);
             let user_input = ui.input(|i| {
                 i.pointer.any_pressed()

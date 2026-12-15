@@ -25,7 +25,15 @@ pub(crate) const FIRST: u32 = 1;
 /// in them.
 #[derive(Clone, Copy)]
 pub(super) enum Presentation {
-    Window { id: u32, pending: bool, last: bool },
+    Window {
+        id: u32,
+        pending: bool,
+        /// Deferred past a frame because the target was still hidden: a user
+        /// selection on any subsequent frame may supersede it, while the
+        /// initiating frame's click cannot.
+        deferred: bool,
+        last: bool,
+    },
     User,
 }
 
@@ -845,6 +853,7 @@ impl OpenMakerApp {
                         self.presentation = Some(Presentation::Window {
                             id,
                             pending: true,
+                            deferred: false,
                             last: true,
                         });
                     }
@@ -878,12 +887,14 @@ impl OpenMakerApp {
                                 (!finished_hidden).then_some(Presentation::Window {
                                     id,
                                     pending: true,
+                                    deferred: false,
                                     last: true,
                                 });
                         } else {
                             self.presentation = Some(Presentation::Window {
                                 id: target,
                                 pending: true,
+                                deferred: false,
                                 last: true,
                             });
                         }
@@ -965,6 +976,7 @@ impl OpenMakerApp {
                 self.presentation = Some(Presentation::Window {
                     id: window,
                     pending: true,
+                    deferred: false,
                     last: false,
                 });
             }
@@ -1097,6 +1109,7 @@ impl OpenMakerApp {
         self.presentation = Some(Presentation::Window {
             id: window,
             pending: true,
+            deferred: false,
             last: true,
         });
     }
@@ -1108,6 +1121,7 @@ impl OpenMakerApp {
             id,
             pending: true,
             last,
+            ..
         }) = self.presentation
         else {
             return;
@@ -1128,9 +1142,17 @@ impl OpenMakerApp {
         if self.window_hidden(id) {
             // A frozen window can announce selection before its thaw/reveal
             // update arrives: keep the explicit selection pending while the
-            // script runs, and drop it if still hidden at completion.
+            // script runs (marked deferred so a user selection on a later
+            // frame still wins), and drop it if still hidden at completion.
             if last || !self.script.running {
                 self.presentation = None;
+            } else {
+                self.presentation = Some(Presentation::Window {
+                    id,
+                    pending: true,
+                    deferred: true,
+                    last: false,
+                });
             }
             return;
         }
@@ -1144,6 +1166,7 @@ impl OpenMakerApp {
         self.presentation = (self.script.running && !last).then_some(Presentation::Window {
             id,
             pending: false,
+            deferred: false,
             last: false,
         });
     }
