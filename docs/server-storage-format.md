@@ -77,8 +77,20 @@ A flag byte other than 0 or 1 (the repair flag: 0 to 2 in version 4,
 0, a required end that is not zero where the repair flag is not 1, a
 reserved field that is not zero, or a segment number and count whose sum
 overflows, makes the copy malformed. "Not yet known" is a state of its
-own, not an index: a required end of zero is a known one, the marker's
-index of a server whose log was empty.
+own, not an index: a required end of zero is a known one (a leader whose
+log was empty gave it, or the marker's index of a server whose log was
+empty).
+
+The repair record goes through these values, each change an update
+written to both slots (1.3): 0 to 2 when an open finds a sign
+(server-storage.md 7.5); 2 to 1, with the end a leader's answer gave,
+before the server stores anything from that leader; 1 to 1 with a lower
+end, when a later answer says the leader's log ends before it; and 1 to
+0 when the server leaves repair. An update that makes a known end not yet
+known again (1 to 2) is refused, and an open keeps the record it read as
+it is. Flag 1 with a version 3 copy's meaning (in repair, with that
+required end) is the same, so code that reads only version 3 reads such a
+copy as a member in repair, which it is.
 
 **The segments in use** are a contiguous run of numbered files: the log
 retires segments from its front and cuts them from its back
@@ -243,8 +255,11 @@ A cluster member that may have lost what it acknowledged (server-storage.md
 7.5) settles the mark by recording itself in repair with its required end
 not yet known (flag 2), in an update written to both slots before the one
 that clears the mark; a single server settles it by the store's record of
-the possible loss (section 7). Nothing clears a repair record yet:
-leaving repair is not built (server-storage.md 7.1, "Repair, as built").
+the possible loss (section 7). The required end it then records, and the
+clearing of the record when it leaves repair, are updates written to both
+slots too (1.2; server-storage.md 7.1, "Repair, as built"), as is every
+term and vote it records meanwhile: a copy damaged or unreadable at a
+later start loses none of them.
 
 ## 2. Pages and trees
 
