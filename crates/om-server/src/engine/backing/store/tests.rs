@@ -1,6 +1,7 @@
 //! The store engine's backing against the file engine's: the same writes,
-//! reads, savepoints and loans, drawn from a seed, run on a transaction over
-//! each from the same tree, every answer compared
+//! reads, savepoints, loans and verified-index marks and kept counts, drawn
+//! from a seed, run on a transaction over each from the same tree, every
+//! answer, and the marks and kept counts after every step, compared
 //! ([`the_store_backing_answers_as_the_file_backing`]), with a defect
 //! planted in the store backing for each thing it must get right that the
 //! comparison finds ([`the_comparison_finds_each_planted_defect`]); and
@@ -19,7 +20,7 @@ use crate::engine::backing::Backing;
 use crate::engine::transaction::Transaction;
 use crate::engine::view::{Direction, Head, View, NO_LIMIT};
 use crate::store::tests::store_of;
-use crate::store::Store;
+use crate::store::{IndexId, Store};
 
 /// A small random source (splitmix64), so that a seed draws the same on
 /// every machine.
@@ -50,6 +51,47 @@ fn segment(rng: &mut Rng) -> Vec<u8> {
 
 fn path(rng: &mut Rng, deepest: u64) -> Vec<Vec<u8>> {
     (0..1 + rng.below(deepest)).map(|_| segment(rng)).collect()
+}
+
+/// One of two tables, `80 01` and `80 02`.
+fn table(rng: &mut Rng) -> Vec<u8> {
+    vec![0x80, 1 + rng.below(2) as u8]
+}
+
+/// One of two fields of a table, `1` and `2`.
+fn field(rng: &mut Rng) -> Vec<u8> {
+    vec![1 + rng.below(2) as u8]
+}
+
+/// A path in a table that `crate::store::verified_at` tells apart from the
+/// others: the table's own node, a record or the record list, its indexes,
+/// a field's, one index's postings, a field's counts (`10`, `11`), a serial
+/// value, or the rest of the table.
+fn table_path(rng: &mut Rng) -> Vec<Vec<u8>> {
+    let mut at = vec![table(rng)];
+    match rng.below(9) {
+        0 => {}
+        1 => at.extend([vec![0x05], segment(rng)]),
+        2 => at.extend([vec![0x0d], segment(rng)]),
+        3 => at.push(vec![0x01]),
+        4 => at.extend([vec![0x01], field(rng)]),
+        5 => at.extend([
+            vec![0x01],
+            field(rng),
+            vec![rng.below(2) as u8],
+            segment(rng),
+        ]),
+        6 => at.extend([vec![0x01], field(rng), vec![0x10 + rng.below(2) as u8]]),
+        7 => at.extend([vec![0x03], vec![0x05], field(rng), vec![0x0c]]),
+        _ => at.extend([vec![0x07], segment(rng)]),
+    }
+    at
+}
+
+/// An index of one of the tables: its table, field and kind (value or
+/// word).
+fn index_id(rng: &mut Rng) -> IndexId {
+    (table(rng), field(rng), rng.below(2) as u8)
 }
 
 fn value(rng: &mut Rng) -> Vec<u8> {
@@ -108,6 +150,10 @@ enum Step {
     /// page drawn by that number, for good. Nothing on the file backing,
     /// whose reads never fail.
     Fault(u64, bool),
+    /// `Transaction::mark_index`: the index's mark kept, agreeing or not.
+    Mark(IndexId, bool),
+    /// `Transaction::keep_counts`: the index's counts kept.
+    Counts(IndexId, (u64, u64)),
     /// A savepoint around the steps, kept or taken back.
     Savepoint(Vec<Step>, bool),
     /// A loan of the path around the steps, which stay clear of it.
@@ -193,11 +239,15 @@ fn steps(rng: &mut Rng, count: u64, depth: u64, lent: Option<&[Vec<u8>]>) -> Vec
     // ancestors, so that they meet the writes waiting there.
     let mut last: Option<Vec<Vec<u8>>> = None;
     while (out.len() as u64) < count {
-        let at = path(rng, 4);
+        let at = if rng.percent(35) {
+            table_path(rng)
+        } else {
+            path(rng, 4)
+        };
         if lent.is_some_and(|lent| !clear_of(&at, lent)) {
             continue;
         }
-        let step = match rng.below(20) {
+        let step = match rng.below(22) {
             0..=1 => Step::Put(at, node(rng, 1)),
             2..=4 => Step::Replace(at, node(rng, 2)),
             5..=6 => Step::Upkeep(at, node(rng, 2)),
@@ -247,6 +297,8 @@ fn steps(rng: &mut Rng, count: u64, depth: u64, lent: Option<&[Vec<u8>]>) -> Vec
                 Step::Lend(lent, inner)
             }
             19 if rng.percent(40) => Step::Fault(rng.below(24), rng.percent(30)),
+            20 => Step::Mark(index_id(rng), rng.percent(70)),
+            21 => Step::Counts(index_id(rng), (rng.below(9), rng.below(9))),
             _ => Step::Read(at, read(rng)),
         };
         if let Step::Put(at, _)
@@ -379,6 +431,8 @@ fn run(tx: &mut Transaction<'_>, steps: &[Step], out: &mut Vec<String>, pages: O
                 }
                 out.push(format!("fault {n} {for_good}"));
             }
+            Step::Mark(id, agrees) => tx.mark_index(id.clone(), *agrees),
+            Step::Counts(id, counts) => tx.keep_counts(id.clone(), *counts),
             Step::Savepoint(inner, keep) => {
                 let done: Result<(), ()> = tx.savepoint(|tx| {
                     run(tx, inner, out, pages);
@@ -406,6 +460,12 @@ fn run(tx: &mut Transaction<'_>, steps: &[Step], out: &mut Vec<String>, pages: O
             "past first write {}, refused {}",
             tx.past_first_write(),
             tx.backing.is_refused()
+        ));
+        let derived = tx.backing.derived();
+        out.push(format!(
+            "marks {:?}, counts {:?}",
+            derived.marks(),
+            derived.counts()
         ));
     }
 }
@@ -496,7 +556,9 @@ fn compare(seed: u64, plant: Option<Plant>) -> Result<(), String> {
 }
 
 /// Every write, read, savepoint and loan of a seeded run answers on the
-/// store backing as on the file backing, and leaves the same tree. Each
+/// store backing as on the file backing, leaves the same verified-index
+/// marks and kept counts after each step (writes in the tables at each kind
+/// of path the marks' rule tells apart), and leaves the same tree. Each
 /// read is a step of its own, made against whatever waits then, so that the
 /// reads the store backing answers without applying the waiting writes
 /// meet them. A read of the page store beneath the store backing's draft
@@ -514,12 +576,19 @@ fn the_store_backing_answers_as_the_file_backing() {
 
 /// A defect planted for each thing the store backing must get right is
 /// found by the comparison: a read that does not apply the waiting writes
-/// it reaches, a savepoint taken back that leaves the draft as it is. A
+/// it reaches, a savepoint taken back that leaves the draft as it is, a
+/// write that keeps the verified-index marks or the kept counts it should
+/// forget. A
 /// write that puts a subtree whole answers the same (only its cost
 /// differs): the next test finds that one.
 #[test]
 fn the_comparison_finds_each_planted_defect() {
-    for plant in [Plant::ReadsBeforeApplying, Plant::KeepsTakenBack] {
+    for plant in [
+        Plant::ReadsBeforeApplying,
+        Plant::KeepsTakenBack,
+        Plant::MarksKept,
+        Plant::CountsKept,
+    ] {
         assert!(
             (0..1_000).any(|seed| compare(seed, Some(plant)).is_err()),
             "{plant:?} went unseen"

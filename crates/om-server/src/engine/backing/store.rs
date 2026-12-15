@@ -265,6 +265,10 @@ pub(crate) enum Plant {
     PutsWhole,
     /// A savepoint taken back leaves the draft as it is.
     KeepsTakenBack,
+    /// A write keeps the verified-index marks it should forget.
+    MarksKept,
+    /// A write keeps the kept counts it should forget.
+    CountsKept,
 }
 
 /// What a backing did, for the measurements and the shadow's report.
@@ -1312,6 +1316,17 @@ impl StoreBacking {
         marks.retain(|id, _| !affected(id));
         let mut counts = derived.counts().clone();
         counts.retain(|id, _| !affected(id));
+        #[cfg(test)]
+        match self
+            .work
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .plant
+        {
+            Some(Plant::MarksKept) => marks = derived.marks().clone(),
+            Some(Plant::CountsKept) => counts = derived.counts().clone(),
+            _ => {}
+        }
         self.keep_schema();
         self.state.derived = Arc::new(self.state.derived.with_marks(marks).with_counts(counts));
     }
