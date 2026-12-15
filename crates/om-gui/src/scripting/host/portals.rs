@@ -1092,10 +1092,7 @@ impl WorkerHost<'_> {
                 .portal_by_id(id)
                 .ok_or(HostError::Error(OBJECT_MISSING))?;
             let active = self.s.file.window.state.portal.filter(|r| r.object == id);
-            // Resolve the same record, draft or creation row after exit
-            // triggers. The old number alone can name a different record.
-            let related = Some(portal.occurrence) != self.s.file.occurrence;
-            let identity = match active.filter(|r| related && !portal.ordered && r.row > 0) {
+            let identity = match self.active_related_row(&portal) {
                 Some(row) => Some(row.identity.ok_or(ErrorCode::RECORD_MISSING)?),
                 None => None,
             };
@@ -1184,6 +1181,17 @@ impl WorkerHost<'_> {
         )
     }
 
+    /// Returning to the same related portal or one of its fields keeps
+    /// what the script chose. The old number can now name another record.
+    fn active_related_row(&self, portal: &Portal) -> Option<PortalRow> {
+        self.s.file.window.state.portal.filter(|row| {
+            row.object == portal.object
+                && row.row > 0
+                && Some(portal.occurrence) != self.s.file.occurrence
+                && !portal.ordered
+        })
+    }
+
     /// Enter repetition `repetition` of field object `object` of `portal`
     /// in its active row, else its first row; a portal without rows becomes
     /// the active object and the step is 101.
@@ -1193,6 +1201,22 @@ impl WorkerHost<'_> {
         object: u64,
         (repetition, select): (u32, bool),
     ) -> HostResult {
+        if let Some(mut row) = self.active_related_row(&portal) {
+            // Refresh Portal may already have lost this record. Otherwise
+            // Act::Portal resolves its identity after the exit triggers.
+            if row.identity.is_none() {
+                return Err(ErrorCode::RECORD_MISSING.into());
+            }
+            row.field = Some(object);
+            row.repetition = repetition;
+            return self.run_act(
+                Act::Portal {
+                    row: Some(row),
+                    select,
+                },
+                0,
+            );
+        }
         // Its first drawn row: the initial row.
         let (offset, rows) = self.numbered_rows(&portal)?;
         let (rows, first) = (
@@ -1313,8 +1337,8 @@ impl WorkerHost<'_> {
     /// field of a portal of that occurrence, entered in the active row,
     /// else the first row (a portal without rows: 101); a related field
     /// outside a portal gets no row. A field not on the layout, or a
-    /// repetition it does not have, is 102. A failed step leaves nothing
-    /// active.
+    /// repetition it does not have, is 102. A missing active row stays
+    /// the target so a later write also fails.
     pub(super) fn go_to_portal_field(&mut self, field: FieldRef, select: bool) -> HostResult {
         let object = self.s.file.window.state.layout.and_then(|layout| {
             let render = self.render(layout)?;
@@ -1344,7 +1368,9 @@ impl WorkerHost<'_> {
             Some(portal) => {
                 let entered =
                     self.enter_portal_field(portal, object, (field.repetition.max(1), select));
-                if entered.is_err() {
+                // Clearing a missing active target would send the next
+                // Set Field to the first related record.
+                if entered.is_err() && self.active_related_row(&portal).is_none() {
                     self.s.file.window.state.portal = None;
                 }
                 entered
@@ -1764,17 +1790,18 @@ impl WorkerHost<'_> {
         };
         active.identity = Some(Row::New(key));
 
-        // Go to Object can be waiting for this field's exit trigger.
-        // Return to the draft the trigger started on this row.
+        // A move back to this portal or into another column can be
+        // waiting for the exit trigger that started this draft.
         for held in self.s.held.values_mut().filter(|h| h.window == window) {
             let Act::Portal {
                 row: Some(to),
-                select: false,
+                select,
             } = &mut held.act
             else {
                 continue;
             };
-            if to.field.is_none()
+            // Go to Portal Row with Select explicitly chooses a whole row.
+            if (to.field.is_some() || !*select)
                 && to.object == active.object
                 && to.occurrence == occurrence
                 && to.row == active.row

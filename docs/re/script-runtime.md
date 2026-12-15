@@ -2187,16 +2187,19 @@ creating Attachments; its option word is 257.
   [disappear](https://github.com/OpenMaker-Dev/openmaker/issues/1749)
   or [show another record or the creation row](https://github.com/OpenMaker-Dev/openmaker/issues/1752).
   The original record might also move if an earlier record is deleted.
-  Returning to the portal by name and choosing the number again with
-  Go to Portal Row are both unmeasured in these cases.
+  Returning to the portal by name, entering one of its fields with
+  [Go to Field or Go to Object](https://github.com/OpenMaker-Dev/openmaker/issues/1771)
+  and choosing the number again with Go to Portal Row are unmeasured
+  in these cases.
 - [U] Which row a script keeps when a second client adds a related
   record ahead of a blank creation row or a draft during a pause.
   In particular, whether Set Field and Delete Portal Row still act on
   the original row, and whether Go to Object on the portal follows it.
   The same questions apply when a deletion moves a draft up a row.
   Reads and Go to Related Record after a concurrent insert are also
-  unmeasured. With a single client, it is unknown whether Go to Object
-  keeps a draft that its exit trigger started on the selected blank row.
+  unmeasured. With a single client, it is unknown whether Go to Field
+  or Go to Object keeps a draft that its exit trigger started on the
+  selected blank row.
 - [O] In [four local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1731)
   in Browse in FileMaker Pro 26.1.1 on macOS, a click on a View Only
   field made one of two saved rows active. A script read the active row

@@ -5953,15 +5953,27 @@ fn a_paused_row_button_keeps_its_record_after_another_row_was_selected() {
 }
 
 /// A pause can leave the script on a number whose record is gone.
-/// Neither returning to the same portal by name nor writing directly
-/// should edit the first match, the next record or a new creation row.
+/// Returning to a portal or one of its fields follows the original
+/// note. A missing note must not redirect a write to another row.
 #[test]
 fn a_missing_portal_position_refuses_a_related_write() {
-    for (tag, replacement, by_name) in [
-        ("missing-position", None, true),
-        ("blank-position", Some(""), false),
-        ("replaced-position", Some("third"), true),
+    let portal = || go_to_object(r#""Notes portal""#);
+    let field = || go_to_field(NOTES_OCCURRENCE, BODY);
+    // Deleting id 2 moves the chosen note up. Deleting id 3 removes it.
+    for (tag, replacement, deleted, enter) in [
+        ("missing-position", None, 3, Some(portal())),
+        ("blank-position", Some(""), 3, None),
+        ("replaced-position", Some("third"), 3, Some(portal())),
+        ("missing-field", None, 3, Some(field())),
+        (
+            "replaced-object",
+            Some("third"),
+            3,
+            Some(go_to_object(r#""Note body""#)),
+        ),
+        ("moved-field", Some("third"), 2, Some(field())),
     ] {
+        let entering = enter.is_some();
         let hosted = host_with(tag, |root| {
             match replacement {
                 None => relationship_options(root, 1, 0),
@@ -5975,11 +5987,12 @@ fn a_missing_portal_position_refuses_a_related_write() {
                 note("$before", "Get ( ActivePortalRowNumber )"),
                 ScriptStep::new(62),
             ];
-            if by_name {
-                steps.push(go_to_object(r#""Notes portal""#));
-            }
+            steps.extend(enter);
             steps.extend([
-                note("$row", "Get ( ActivePortalRowNumber )"),
+                note(
+                    "$row",
+                    r#"Get ( LastError ) & "/" & Get ( ActivePortalRowNumber )"#,
+                ),
                 set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
                 note("$error", "Get ( LastError )"),
                 without_dialog(75),
@@ -5994,11 +6007,12 @@ fn a_missing_portal_position_refuses_a_related_write() {
         let mut other = hosted.opened();
         other.records(fixture::NOTES_LAYOUT as u32, 0, 10).unwrap();
         other
-            .delete_record(fixture::NOTES_LAYOUT as u32, 3)
+            .delete_record(fixture::NOTES_LAYOUT as u32, deleted)
             .unwrap();
         other.close();
-        let before = stored(&hosted, NOTES, &[(BODY, 1)]);
-        assert_eq!(before[1].1, ["first"]);
+        let mut before = stored(&hosted, NOTES, &[(BODY, 1)]);
+        let first = if deleted == 2 { "second" } else { "first" };
+        assert_eq!(before[1].1, [first]);
         common::open_menu(&mut app, "Records");
         common::click(&mut app, "Refresh Window");
         common::wait_until(&mut app, "deleted row to disappear", |app| {
@@ -6010,15 +6024,19 @@ fn a_missing_portal_position_refuses_a_related_write() {
                 )
                 .map(|n| n.accesskit_node().value().unwrap_or_default());
             app.state().script_paused()
-                && bodies.next().as_deref() == Some("first")
+                && bodies.next().as_deref() == Some(first)
                 && bodies.next().as_deref() == replacement
         });
         common::click(&mut app, "Continue");
-        common::wait_until(&mut app, "position result", |app| {
-            app.query(By::new().label_contains("position ")).is_some()
-        });
+        if deleted == 2 {
+            before[1].1[0].push('!');
+            expect_shown(&mut app, "position 2/0/1/0");
+        } else if entering {
+            expect_shown(&mut app, "position 2/101/2/101");
+        } else {
+            expect_shown(&mut app, "position 2/0/2/101");
+        }
         assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), before, "{tag}");
-        expect_shown(&mut app, "position 2/2/101");
     }
 }
 
