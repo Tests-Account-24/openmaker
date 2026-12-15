@@ -4436,8 +4436,9 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
         // refused by its log.
         Plant::FenceGrantsVote | Plant::FenceGrantsPreVote => (&[Check::FenceAnswer], &[]),
         // A fenced member that takes entries, refuses or acknowledges as a
-        // follower does: seen as it takes them, or as it answers.
-        Plant::FenceAcknowledges => (&[Check::FenceAnswer], &[]),
+        // follower does: seen as it answers, or as it takes them before its
+        // required end is recorded.
+        Plant::FenceAcknowledges => (&[Check::FenceAnswer, Check::FenceStore], &[]),
         Plant::FenceStands | Plant::FenceServes => (&[Check::FenceStand], &[]),
         // A first answer out before the record.
         Plant::RepairAfterAnswer => (&[Check::FenceRecorded], &[]),
