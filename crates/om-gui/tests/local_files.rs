@@ -85,6 +85,10 @@ fn bytes(number: u32, b: &[u8], out: &mut Vec<u8>) {
 
 /// Layout 1 "Tasks" drawing Tasks::Name in a 200-point Body part.
 fn add_name_field(root: &mut om_hbam::OwnedNode) {
+    add_name_repetitions(root, 1);
+}
+
+fn add_name_repetitions(root: &mut om_hbam::OwnedNode, shown: u16) {
     use om_hbam::slot::uint_segment;
     use om_hbam::{serial, OwnedNode};
     const NAME_OBJECT: u64 = 1;
@@ -106,7 +110,8 @@ fn add_name_field(root: &mut om_hbam::OwnedNode) {
         OwnedNode::leaf(Vec::new(), body),
     );
     let mut bounds = Vec::new();
-    for (number, value) in [(1, 20.0), (2, 10.0), (3, 40.0), (4, 210.0)] {
+    let bottom = 20.0 + 20.0 * f64::from(shown);
+    for (number, value) in [(1, 20.0), (2, 10.0), (3, bottom), (4, 210.0)] {
         double(number, value, &mut bounds);
     }
     let mut spec = Vec::new();
@@ -114,6 +119,9 @@ fn add_name_field(root: &mut om_hbam::OwnedNode) {
     uint(2, fixture::NAME, &mut spec);
     let mut field = Vec::new();
     bytes(2, &spec, &mut field);
+    if shown > 1 {
+        uint(3, u64::from(shown), &mut field);
+    }
     let mut object = Vec::new();
     uint(1, 1, &mut object);
     uint(2, NAME_OBJECT, &mut object);
@@ -619,28 +627,33 @@ fn show(text: &str) -> om_scripts::ScriptStep {
     step
 }
 
-/// A calculated data file index of 65537 can replace a stored value
-/// even on a field with only one repetition (script-runtime.md 13.6).
+/// Get File Exists at 65537 replaces the first value. A negative index
+/// leaves both typed and scripted edits intact and gives 408 before
+/// Revert, 102 after (script-runtime.md 13.6).
 #[test]
 fn a_local_data_file_result_wraps_to_the_first_stored_repetition() {
     use om_scripts::{flag, ScriptStep, StepData};
 
     let folder = Folder::new("wrapped-result");
-    let mut exists = ScriptStep::new(188);
-    exists.flags |= flag::FILE_PATH;
-    exists.set_data_leaf(
-        StepData::PATH_STRING,
-        Some(om_scripts::text_node(&[StepData::PATH_STRING], "$path")),
-    );
-    exists.set_field_spec(
-        0,
-        Some(om_scripts::FieldSpec::new(
-            om_scripts::StoredKey::from_id(fixture::OCCURRENCE).unwrap(),
-            om_scripts::StoredKey::from_id(fixture::NAME).unwrap(),
+    let exists = |field, index: &str| {
+        let mut exists = ScriptStep::new(188);
+        exists.flags |= flag::FILE_PATH;
+        exists.set_data_leaf(
+            StepData::PATH_STRING,
+            Some(om_scripts::text_node(&[StepData::PATH_STRING], "$path")),
+        );
+        exists.set_field_spec(
             0,
-        )),
-    );
-    exists.set_calculation(10, Some(&fixture::calc("65537")));
+            Some(om_scripts::FieldSpec::new(
+                om_scripts::StoredKey::from_id(fixture::OCCURRENCE).unwrap(),
+                om_scripts::StoredKey::from_id(field).unwrap(),
+                0,
+            )),
+        );
+        exists.set_calculation(10, Some(&fixture::calc(index)));
+        exists
+    };
+    let negative = exists(fixture::NAME, "-65535");
     let mut revert = ScriptStep::new(51);
     revert.set_flag(flag::NO_INTERACT, true);
     let scripts = [fixture::script(
@@ -649,22 +662,42 @@ fn a_local_data_file_result_wraps_to_the_first_stored_repetition() {
         vec![
             fixture::on(86, true),
             fixture::set_variable("$path", "Get ( FilePath )"),
-            exists,
+            // OpenMaker's Scripts menu leaves the editor. The Pro
+            // trial used AppleScript and kept the editor active (13.6).
+            fixture::set_variable(
+                "$open",
+                r#"Get ( ActiveRepetitionNumber ) & "/" & Get ( RecordOpenState )"#,
+            ),
+            exists(fixture::COUNT, "-1"),
+            fixture::set_variable("$typed", r#"$open & "/" & Get ( LastError ) & "/" & Tasks::Name[2]"#),
+            revert.clone(),
+            exists(fixture::NAME, "65537"),
             fixture::set_variable("$result", "Get ( LastError ) & \"/\" & Tasks::Name"),
+            fixture::set_field(fixture::NAME, "\"kept\""),
+            negative.clone(),
+            fixture::set_variable("$error", "Get ( LastError ) & \"/\" & Tasks::Name"),
             revert,
-            show("$result & \"/\" & Tasks::Name"),
+            negative,
+            show("$typed & \"/\" & $result & \"/\" & $error & \"/\" & Get ( LastError ) & \"/\" & Tasks::Name"),
         ],
     )];
     let mut root = fixture::tree(&scripts, true);
     fixture::add_local_accounts(&mut root);
-    add_name_field(&mut root);
+    fixture::set_field_repetitions(&mut root, fixture::TABLE, fixture::NAME, 2);
+    add_name_repetitions(&mut root, 2);
     fixture::write_tree(&folder.file(), &root);
     let mut app = app();
     common::show_open_file(&mut app);
     choose(&mut app, &folder.file());
     sign_in(&mut app, fixture::PASSWORD);
     wait_open(&mut app);
-    run_and_read(&mut app, "Check file", "0/1/Write tests");
+    // Only the later repetition uses the qualified editor label.
+    common::fill(&mut app, "Tasks::Name", "7");
+    run_and_read(
+        &mut app,
+        "Check file",
+        "0/2/408/7/0/1/408/kept/102/Write tests",
+    );
 }
 
 /// Save a Copy as [ `path` ; `kind` ] (37), the path a variable's.

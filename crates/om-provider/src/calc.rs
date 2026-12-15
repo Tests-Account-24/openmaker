@@ -318,6 +318,11 @@ pub(crate) struct CalcState {
     /// this connection before `calc_schema_cached` ran, reused so the schema
     /// build does not download scripts a second time.
     pub scripts_download: Option<crate::Download>,
+    /// One-shot carry of checked op86 related-query results from a
+    /// `calc_data_without_scans` call that deferred a sorted or borderline
+    /// read, stamped with `generation` so the follow-up `calc_data` reuses
+    /// the op86 answer instead of running it a second time (#1714).
+    pub deferred_queries: Option<(u64, RelatedQueryCache, usize)>,
 }
 
 /// A file's font families once read ([`CalcState::fonts`]).
@@ -545,6 +550,10 @@ pub(crate) struct NativeSource<'a> {
     /// provider's own schema opens them and evaluates again, as the
     /// window's reads open them ([`NativeProvider::grow_for`]).
     occurrences: RefCell<BTreeSet<u64>>,
+    /// Connections that answered at least one wire request during this batch
+    /// (so their `Perform` reply already delivered any waiting backchannel
+    /// notifications, avoiding a redundant upfront `op82` HostTimeStamp).
+    contacted: RefCell<BTreeSet<[u8; 16]>>,
 }
 
 /// What a calculation the provider evaluated asked for that the schema did
@@ -592,7 +601,13 @@ impl<'a> NativeSource<'a> {
             own_fonts: RefCell::default(),
             layouts: RefCell::default(),
             occurrences: RefCell::default(),
+            contacted: RefCell::default(),
         }
+    }
+
+    /// Connections that answered at least one wire request during this call.
+    fn take_contacted(&self) -> BTreeSet<[u8; 16]> {
+        std::mem::take(&mut self.contacted.borrow_mut())
     }
 
     /// What the calculations asked for that the schema did not hold
@@ -653,9 +668,14 @@ impl<'a> NativeSource<'a> {
         if !cells.any(names_font) {
             return Ok(Arc::default());
         }
-        let read = Arc::new(
-            read_fonts(&mut self.session.borrow_mut()).map_err(|e| self.fail_table(table, e))?,
-        );
+        let read = Arc::new({
+            let mut session = self.session.borrow_mut();
+            let fonts = read_fonts(&mut session).map_err(|e| self.fail_table(table, e))?;
+            self.contacted
+                .borrow_mut()
+                .insert(*session.connection_key());
+            fonts
+        });
         *fonts.borrow_mut() = Some(Arc::clone(&read));
         Ok(read)
     }
@@ -898,13 +918,30 @@ impl<'a> NativeSource<'a> {
         }
         let route = self.external.and_then(|e| Some((e, e.route(table)?)));
         let result = match route {
-            Some((external, route)) => external.with_session(route, read),
+            Some((external, route)) => external.with_session(route, |session, wire| {
+                let value = read(session, wire)?;
+                self.contacted
+                    .borrow_mut()
+                    .insert(*session.connection_key());
+                Ok(value)
+            }),
             // A client-only id means nothing on the opened file's
             // connection.
             None if self.schema.table_context(table).is_some() => Err(DataError::new(
                 "The related file holding this table is not open.",
             )),
-            None => read(&mut self.session.borrow_mut(), table),
+            None => {
+                let mut session = self.session.borrow_mut();
+                match read(&mut session, table) {
+                    Ok(value) => {
+                        self.contacted
+                            .borrow_mut()
+                            .insert(*session.connection_key());
+                        Ok(value)
+                    }
+                    Err(error) => Err(error),
+                }
+            }
         };
         result.map_err(|e| self.fail_table(table, e))
     }
@@ -1304,6 +1341,7 @@ impl NativeProvider {
     pub(crate) fn invalidate_calc_data(&mut self) {
         self.calc.page = CalcData::default();
         self.calc.scans.get_mut().clear();
+        self.calc.deferred_queries = None;
         self.calc.generation = self.calc.generation.wrapping_add(1);
     }
 
@@ -1669,38 +1707,20 @@ impl NativeProvider {
         if stopped() {
             return Ok(CalcData::superseded());
         }
-        // Kept scans and the working set are only as fresh as the
-        // notifications taken. A host sends them with its replies
-        // (OpenMaker Server only so; FileMaker Server also calls a client
-        // quiet for 250 ms, write-path.md 6.4), so before reusing either,
-        // one HostTimeStamp (op82) on each connection of the session (a
-        // related file on this computer has its own) brings any waiting
-        // (#804, #1067). One that fails brings none, and may leave some
-        // waiting: the kept data is dropped instead.
-        if !self.calc.scans.get_mut().is_empty() || !self.calc.page.is_empty() {
-            let mut fresh = true;
-            let mut asked = None;
-            if let Some(session) = self.session.as_mut() {
-                fresh &= session.host_timestamp().is_ok();
-                asked = Some(*session.connection_key());
-            }
-            // A read the window stopped asks no further connection (#987);
-            // the next read checks freshness again.
-            if stopped() {
-                return Ok(CalcData::superseded());
-            }
-            let Some(answered) = self.external.freshen_until(asked, &stopped) else {
-                return Ok(CalcData::superseded());
-            };
-            fresh &= answered;
-            if stopped() {
-                return Ok(CalcData::superseded());
-            }
-            if !fresh {
-                self.invalidate_calc_data();
-            }
-        }
+        // Kept scans, the working set, and any deferred op86 query carry are
+        // only as fresh as the notifications taken. Every `Perform` reply
+        // piggybacks waiting notifications on its backchannel (write-path.md
+        // 6.4), so run the batch first and send `HostTimeStamp` (op82) only
+        // for connections that the batch did not contact on the wire (#1714,
+        // preserving #804 and #1067 for pure cache hits and uncontacted peers).
         self.invalidate_calc_notifications();
+        let mut had_cached = !self.calc.scans.get_mut().is_empty()
+            || !self.calc.page.is_empty()
+            || self
+                .calc
+                .deferred_queries
+                .as_ref()
+                .is_some_and(|(gen, _, _)| *gen == self.calc.generation);
         let mut asked = BTreeSet::new();
         let mut changed = 0;
         loop {
@@ -1708,7 +1728,19 @@ impl NativeProvider {
             if stopped() {
                 return Ok(CalcData::superseded());
             }
-            let (mut data, pending) = batch?;
+            let (mut data, pending, mut contacted) = match batch {
+                Ok(ok) => ok,
+                Err(error) => {
+                    // A stale cached seed may have caused the failure; if a
+                    // piggybacked notification invalidated the cache, retry
+                    // once from a clean state.
+                    if had_cached && self.invalidate_calc_notifications() {
+                        had_cached = false;
+                        continue;
+                    }
+                    return Err(error);
+                }
+            };
             // Catalog needs raised during a read must settle before its
             // answer can be cached as an empty record or a missing field.
             let pending: Vec<CalcNeed> = pending
@@ -1728,22 +1760,58 @@ impl NativeProvider {
             }
             // A reply may itself carry a change notification. Do not return
             // IDs from the old seed mixed with newly downloaded bodies.
-            if !self.invalidate_calc_notifications() {
-                self.mark_no_access(&mut data);
-                // Stopped while it was being marked: superseded, not data.
+            if self.invalidate_calc_notifications() {
+                if had_cached {
+                    had_cached = false;
+                    continue;
+                }
+                changed += 1;
+                if changed == 2 {
+                    return Err(DataError::new(
+                        "Calculation data changed while reading it. Refresh to read it again.",
+                    ));
+                }
+                continue;
+            }
+            // If cached data could have been reused and any open connection
+            // was not contacted on the wire during this batch, probe only
+            // those uncontacted connections with op82 HostTimeStamp.
+            if had_cached {
+                let mut fresh = true;
+                if let Some(session) = self.session.as_mut() {
+                    let key = *session.connection_key();
+                    if !contacted.contains(&key) {
+                        fresh &= session.host_timestamp().is_ok();
+                        contacted.insert(key);
+                    }
+                }
                 if stopped() {
                     return Ok(CalcData::superseded());
                 }
-                // What waits for an unreachable host is asked again then.
-                data.retry_after = self.external.retry_in();
-                return Ok(data);
+                let Some(answered) = self.external.freshen_until_excluding(&contacted, &stopped)
+                else {
+                    return Ok(CalcData::superseded());
+                };
+                fresh &= answered;
+                if stopped() {
+                    return Ok(CalcData::superseded());
+                }
+                if !fresh {
+                    self.invalidate_calc_data();
+                }
+                if !fresh || self.invalidate_calc_notifications() {
+                    had_cached = false;
+                    continue;
+                }
             }
-            changed += 1;
-            if changed == 2 {
-                return Err(DataError::new(
-                    "Calculation data changed while reading it. Refresh to read it again.",
-                ));
+            self.mark_no_access(&mut data);
+            // Stopped while it was being marked: superseded, not data.
+            if stopped() {
+                return Ok(CalcData::superseded());
             }
+            // What waits for an unreachable host is asked again then.
+            data.retry_after = self.external.retry_in();
+            return Ok(data);
         }
     }
 
@@ -1814,7 +1882,7 @@ impl NativeProvider {
         needs: &[CalcNeed],
         cancel: Option<&CalcCancel>,
         defer_scans: bool,
-    ) -> Result<(CalcData, SchemaNeeds), DataError> {
+    ) -> Result<(CalcData, SchemaNeeds, BTreeSet<[u8; 16]>), DataError> {
         let schema = self.calc_schema_cached()?;
         let session_info = self.session_info();
         let today = om_data::host::session::today(session_info.utc_offset);
@@ -1841,6 +1909,11 @@ impl NativeProvider {
                 }
             }
         }
+        let deferred_queries = self
+            .calc
+            .deferred_queries
+            .take()
+            .filter(|(gen, _, _)| *gen == self.calc.generation);
         let session = self.session.as_mut().expect("open session");
         let source = NativeSource::new(session, &schema, today)
             .with_calculation_session(session_info)
@@ -1851,6 +1924,10 @@ impl NativeProvider {
             .with_scans(&self.calc.scans)
             .with_cancel(cancel)
             .deferring_scans(defer_scans);
+        if let Some((_, queries, bytes)) = deferred_queries {
+            source.related_queries.replace(queries);
+            source.related_queries_bytes.set(bytes);
+        }
         source.seed(&page);
         source.unseeded.replace(unseeded);
         // Records in as few op92 requests as possible (a query's found set
@@ -1940,7 +2017,20 @@ impl NativeProvider {
         self.calc.page = bounded_page(page);
         let failures = source.table_failures();
         let pending = source.take_needs();
+        let contacted = source.take_contacted();
+        let carry_queries = (!data.deferred.is_empty()).then(|| {
+            (
+                self.calc.generation,
+                source.related_queries.take(),
+                source.related_queries_bytes.get(),
+            )
+        });
         drop(source);
+        if let Some((_, queries, bytes)) = carry_queries {
+            if !queries.is_empty() {
+                self.calc.deferred_queries = Some((self.calc.generation, queries, bytes));
+            }
+        }
         self.overlay_held_new(&schema, needs, &mut data, today);
         self.overlay_unsettled_related(&schema, &mut data, today)?;
         match failure {
@@ -1949,7 +2039,7 @@ impl NativeProvider {
             Some(error) if data.is_empty() && data.deferred.is_empty() => Err(error),
             _ => {
                 data.failures = failures;
-                Ok((data, pending))
+                Ok((data, pending, contacted))
             }
         }
     }

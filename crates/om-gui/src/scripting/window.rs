@@ -944,6 +944,23 @@ impl Window {
         Ok(())
     }
 
+    /// Typing in a later repetition uses the related edit buffer even
+    /// for the current record. Edits to other records don't count here.
+    pub fn has_own_field_edits(&self) -> bool {
+        if !self.state.drafts.is_empty() || !self.cells().is_empty() {
+            return true;
+        }
+        let Some(record) = self.state.record.and_then(|id| u64::try_from(id).ok()) else {
+            return false;
+        };
+        self.state.uncommitted.related.iter().any(|d| {
+            Some(d.table) == self.table
+                && d.record == Some(record)
+                && !d.deleted
+                && !d.typed.is_empty()
+        })
+    }
+
     /// Whether leaving the record needs to run its record triggers.
     pub fn is_modified(&self) -> bool {
         self.state.uncommitted.discarded_related_draft || self.has_writes()

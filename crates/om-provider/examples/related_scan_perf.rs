@@ -67,6 +67,7 @@ const OCC_MIXED_CART_EQ: u64 = 0xd0_0027;
 const OCC_HOP1_EQ: u64 = 0xd0_0028;
 const OCC_SORTED_CART: u64 = 0xd0_0029;
 const OCC_PLAIN_CART: u64 = 0xd0_002a;
+const OCC_SORTED_LT: u64 = 0xd0_002b;
 
 // Field for S1 (11,999 rows = 1, 1 row = 2).
 const NOTE_GROUP: u64 = 6;
@@ -280,6 +281,7 @@ fn build_tree() -> OwnedNode {
         (TAGS_OCC, "TagsAfterHop1", TAGS),
         (OCC_SORTED_CART, "NotesSortedCart", NOTES),
         (OCC_PLAIN_CART, "NotesPlainCart", NOTES),
+        (OCC_SORTED_LT, "NotesSortedLt", NOTES),
     ] {
         fixture::add_occurrence(&mut root, occ, label, table);
     }
@@ -384,6 +386,30 @@ fn build_tree() -> OwnedNode {
         6,
         (OCC_PLAIN_CART, NOTE_NUM),
     );
+    // 22: S11 — Sorted < (Due < NoteDate, 100 matches: rows 11901..=12000, sorted descending by NoteNum)
+    let sort_lt_desc = SortSpec {
+        keep_sorted: true,
+        blanks_last: false,
+        fields: vec![SortEntry {
+            field: SpecField {
+                occurrence: Some(OCC_SORTED_LT),
+                field: NOTE_NUM,
+                repetition: 1,
+            },
+            summary: None,
+            value_list: None,
+            descending: true,
+            locale: 0,
+        }],
+    };
+    add_multi_pred_relationship(
+        &mut root,
+        22,
+        OCCURRENCE,
+        OCC_SORTED_LT,
+        &[(2, DUE, NOTE_DATE)],
+        Some(sort_lt_desc),
+    );
 
     let _ = KEY;
     root
@@ -473,6 +499,8 @@ impl Drop for DelayProxy {
 
 #[derive(Default, Clone, Copy)]
 struct WireStats {
+    total_performs: usize,
+    op82_pings: usize,
     op92_batches: usize,
     target_rows: usize,
     op86_queries: usize,
@@ -509,7 +537,11 @@ fn read_wire_stats(record_dir: &std::path::Path, target_table: u64) -> WireStats
                 continue;
             };
             let txn = perform.transaction;
+            stats.total_performs += 1;
             match txn.first().copied() {
+                Some(op) if op == om_protocol::Opcode::HostTimeStamp as u8 => {
+                    stats.op82_pings += 1;
+                }
                 Some(op) if op == om_protocol::Opcode::DownloadList as u8 => {
                     if let Ok(dl) = om_protocol::parse_download_list_request(txn) {
                         if let [table, records] = dl.key_path.as_slice() {
@@ -541,6 +573,8 @@ fn read_wire_stats(record_dir: &std::path::Path, target_table: u64) -> WireStats
 
 fn diff(after: WireStats, before: WireStats) -> WireStats {
     WireStats {
+        total_performs: after.total_performs - before.total_performs,
+        op82_pings: after.op82_pings - before.op82_pings,
         op92_batches: after.op92_batches - before.op92_batches,
         target_rows: after.target_rows - before.target_rows,
         op86_queries: after.op86_queries - before.op86_queries,
@@ -688,11 +722,11 @@ fn main() {
     let connect_port = _proxy.as_ref().map_or(server_port, |p| p.port);
 
     println!(
-        "=== Issue #1299 loopback probe ({TARGET_ROWS} target rows, one-way delay {one_way_ms} ms) ==="
+        "=== Issue #1299 / #1714 loopback probe ({TARGET_ROWS} target rows, one-way delay {one_way_ms} ms) ==="
     );
     println!(
-        "{:<42} {:>9} {:>7} {:>7} {:>6} {:>6}  result",
-        "Scenario", "ms", "op92", "rows", "op86", "op90"
+        "{:<42} {:>9} {:>5} {:>5} {:>6} {:>7} {:>6} {:>6}  result",
+        "Scenario", "ms", "reqs", "op82", "op92", "rows", "op86", "op90"
     );
 
     // 1..9: first-related-value scenarios (each on a fresh provider so caches are cold).
@@ -769,20 +803,46 @@ fn main() {
             NOTES,
             "Note 1",
         ),
+        (
+            "S10b: plain × [first val]",
+            1,
+            OCC_PLAIN_CART,
+            BODY,
+            NOTES,
+            "Write tests",
+        ),
+        (
+            "S11: sorted < (100/12k) [first val]",
+            1,
+            OCC_SORTED_LT,
+            BODY,
+            NOTES,
+            "Note 12000",
+        ),
     ];
 
     for (name, parent, occ, field, counted_table, expected) in &first_value_cases {
         let mut provider = open_provider(connect_port, &ca_pem);
         provider.calc_schema().unwrap();
+        // Preload the source row into provider.calc.page (matching desktop browsing
+        // and #1714's hosted benchmark where schema and source row are already loaded).
+        provider
+            .calc_data(&[CalcNeed::Record {
+                table: TABLE,
+                record: *parent,
+            }])
+            .unwrap();
         let before = read_wire_stats(&record_dir, *counted_table);
         let (val, elapsed) = eval_first_related_value(&mut provider, *parent, *occ, *field);
         let after = read_wire_stats(&record_dir, *counted_table);
         let d = diff(after, before);
         assert_eq!(val, *expected, "{name}: got {val:?}, expected {expected:?}");
         println!(
-            "{:<42} {:>9.2} {:>7} {:>7} {:>6} {:>6}  {val}",
+            "{:<42} {:>9.2} {:>5} {:>5} {:>6} {:>7} {:>6} {:>6}  {val}",
             name,
             elapsed.as_secs_f64() * 1000.0,
+            d.total_performs,
+            d.op82_pings,
             d.op92_batches,
             d.target_rows,
             d.op86_queries,
@@ -809,11 +869,19 @@ fn main() {
         ),
         ("S8-ids: mixed × + = (1/12k) [Ids]", 1, OCC_MIXED_CART_EQ, 1),
         ("S9-ids: 2-hop (= 12k->2, ≠ 20) [Ids]", 1, TAGS_OCC, 20),
+        ("S10b-ids: plain × [RelatedIds]", 1, OCC_PLAIN_CART, 12_000),
+        ("S11-ids: sorted < (100/12k) [Ids]", 1, OCC_SORTED_LT, 100),
     ];
 
     for (name, parent, occ, expected_len) in &ids_cases {
         let mut provider = open_provider(connect_port, &ca_pem);
         provider.calc_schema().unwrap();
+        provider
+            .calc_data(&[CalcNeed::Record {
+                table: TABLE,
+                record: *parent,
+            }])
+            .unwrap();
         let before = read_wire_stats(&record_dir, NOTES);
         let start = Instant::now();
         let ans = provider
@@ -829,9 +897,51 @@ fn main() {
         let len = ans.related_ids[&(OCCURRENCE, *parent, *occ)].len();
         assert_eq!(len, *expected_len, "{name}: len {len} != {expected_len}");
         println!(
-            "{:<42} {:>9.2} {:>7} {:>7} {:>6} {:>6}  {len} ids",
+            "{:<42} {:>9.2} {:>5} {:>5} {:>6} {:>7} {:>6} {:>6}  {len} ids",
             name,
             elapsed.as_secs_f64() * 1000.0,
+            d.total_performs,
+            d.op82_pings,
+            d.op92_batches,
+            d.target_rows,
+            d.op86_queries,
+            d.op90_lists,
+        );
+    }
+
+    // S11 deferral + follow-up calc_data (measuring op86 carry across deferral).
+    {
+        let mut provider = open_provider(connect_port, &ca_pem);
+        provider.calc_schema().unwrap();
+        provider
+            .calc_data(&[CalcNeed::Record {
+                table: TABLE,
+                record: 1,
+            }])
+            .unwrap();
+        let need = CalcNeed::RelatedIds {
+            from: OCCURRENCE,
+            record: 1,
+            to: OCC_SORTED_LT,
+        };
+        let before = read_wire_stats(&record_dir, NOTES);
+        let start = Instant::now();
+        let step1 = provider
+            .calc_data_without_scans(std::slice::from_ref(&need), &CalcCancel::default())
+            .unwrap();
+        assert!(!step1.deferred.is_empty(), "S11 should defer at 100 rows");
+        let step2 = provider.calc_data(std::slice::from_ref(&need)).unwrap();
+        let elapsed = start.elapsed();
+        let after = read_wire_stats(&record_dir, NOTES);
+        let d = diff(after, before);
+        let len = step2.related_ids[&(OCCURRENCE, 1, OCC_SORTED_LT)].len();
+        assert_eq!(len, 100);
+        println!(
+            "{:<42} {:>9.2} {:>5} {:>5} {:>6} {:>7} {:>6} {:>6}  {len} ids (defer+finish)",
+            "S11-defer: sorted < (without_scans+calc)",
+            elapsed.as_secs_f64() * 1000.0,
+            d.total_performs,
+            d.op82_pings,
             d.op92_batches,
             d.target_rows,
             d.op86_queries,
@@ -876,9 +986,11 @@ fn main() {
             "downloaded"
         };
         println!(
-            "{:<42} {:>9.2} {:>7} {:>7} {:>6} {:>6}  {status}",
+            "{:<42} {:>9.2} {:>5} {:>5} {:>6} {:>7} {:>6} {:>6}  {status}",
             name,
             elapsed.as_secs_f64() * 1000.0,
+            d.total_performs,
+            d.op82_pings,
             d.op92_batches,
             d.target_rows,
             d.op86_queries,
