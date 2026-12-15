@@ -489,6 +489,11 @@ impl Runtime {
             };
             field.repetition = rep;
         }
+        // Only a known bound can make a later source empty. Otherwise
+        // even an empty write could append a line feed to the file.
+        if field.repetition > 1 && !host.knows_field_repetitions() {
+            return Err(ErrorCode::UNAVAILABLE);
+        }
         Ok((field.repetition <= info.repetitions).then_some(field))
     }
 
