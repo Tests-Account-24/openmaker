@@ -226,9 +226,9 @@ pub(super) struct ScriptUi {
     /// Exit Application asked to quit: when its script has ended, every
     /// window of the file closes as Quit closes them.
     quit: bool,
-    /// A pending Revert stopped the close this job was running. Its
-    /// Exit Application or Close File must not start that close again.
-    close_stopped_by_revert: bool,
+    /// Files where this job interrupted a pending Revert. A close trigger
+    /// in another file can still ask to quit before the job ends.
+    interrupted_reverts: BTreeSet<u64>,
     /// A close trigger's Close File or Exit Application took its close over
     /// (`take_over_close`): the close goes on once the script has ended.
     taken_over: bool,
@@ -270,8 +270,8 @@ impl ScriptUi {
         self.running && self.paused.is_none()
     }
 
-    fn discard_pending_close(&mut self) {
-        self.close_stopped_by_revert = false;
+    pub(super) fn discard_pending_close(&mut self) {
+        self.interrupted_reverts.clear();
         self.taken_over = false;
         self.quit = false;
         self.close_file = None;
@@ -1659,6 +1659,9 @@ impl OpenMakerApp {
                 // Closing saves the record. Never let it override a request
                 // to discard that edit, whichever command arrived first.
                 let held = self.scoped_close_action(action.clone());
+                if pending == Some(&held) {
+                    return true;
+                }
                 if pending == Some(&Action::RevertRecord) {
                     self.cancel_close(held.close_id());
                 } else if pending.is_none()
@@ -1695,14 +1698,17 @@ impl OpenMakerApp {
         };
         // Quit or File > Close may still be saving another window. Even
         // if that job prevents Revert, it must not go on to save this edit.
-        if action == Action::RevertRecord
-            && self
+        if action == Action::RevertRecord {
+            if self.script.busy() {
+                self.script.interrupted_reverts.insert(self.w.file_id);
+            }
+            if self
                 .closing
                 .as_ref()
                 .is_some_and(|close| close.quit || close.windows.contains(&self.w.id))
-        {
-            self.script.close_stopped_by_revert = self.script.busy();
-            self.closing = None;
+            {
+                self.closing = None;
+            }
         }
         let proceed = loaded == Some(layout)
             && !self.script.busy()
@@ -2654,9 +2660,19 @@ impl OpenMakerApp {
     /// took over, goes on, and Exit Application (or Quit chosen while the
     /// close waited) quits after it, or at once with none.
     pub(super) fn close_or_quit_after_script(&mut self, ctx: &egui::Context) {
-        if self.script.close_stopped_by_revert {
-            self.script.discard_pending_close();
-            return;
+        // Check the final scope: Exit Application can turn a close of
+        // another file into a Quit after the layout reply.
+        let interrupted = std::mem::take(&mut self.script.interrupted_reverts);
+        if !interrupted.is_empty() {
+            self.script.quit = false;
+            self.script.close_file = self
+                .script
+                .close_file
+                .filter(|id| !interrupted.contains(id));
+            self.closing = self
+                .closing
+                .take()
+                .filter(|close| !close.quit && !interrupted.contains(&close.file));
         }
         let quit = std::mem::take(&mut self.script.quit);
         if !self.close_after_script(ctx, quit) && quit {
@@ -4668,13 +4684,17 @@ mod queued_window_tests {
         assert!(app.closing.is_none());
         assert_eq!(app.script.started, ["Commit"]);
 
-        // A close trigger may ask to quit before or after this reply.
-        for exit_first in [true, false] {
+        // A close trigger may ask to quit before or after this reply,
+        // including when only the other file was closing at first.
+        for (quit, exit_first) in [(true, true), (true, false), (false, true), (false, false)] {
             let mut app = loading();
             app.apply(&ctx, RevertRecord);
             assert!(app.bring_to_front(2));
             loaded(&mut app);
-            app.closing = Some(app.closing_front(true));
+            if !quit {
+                app.w.file_id = 2;
+            }
+            app.closing = Some(app.closing_front(quit));
             let close = app.scoped_close_action(CloseWindow);
             app.script.held.insert(7, (2, Held::Action(close, 1)));
             app.script.running = true;
@@ -4687,7 +4707,10 @@ mod queued_window_tests {
             }
             app.script.running = false;
             app.close_or_quit_after_script(&ctx);
-            assert!(app.script.started.is_empty(), "Exit first: {exit_first}");
+            assert!(
+                app.script.started.is_empty(),
+                "Quit: {quit}, Exit first: {exit_first}"
+            );
             assert_eq!(app.window_ids(), [2, FIRST]);
             assert!(app.windows[0].uncommitted.is_some());
             assert!(app.closing.is_none());

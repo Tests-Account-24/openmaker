@@ -934,6 +934,7 @@ impl OpenMakerApp {
                 self.on_script_event(ctx, ScriptEvent::Failed(message));
             }
             Reply::Script(ScriptEvent::CloseFile) if !self.has_window(window) => {
+                self.script.discard_pending_close();
                 self.script.running = false;
                 self.script.owner_file = None;
                 self.script.paused = None;
