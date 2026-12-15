@@ -2362,6 +2362,16 @@ creating Attachments; its option word is 257.
   None of the option words tried (0, 1, 256, 257, 273) stopped it; none
   has `0x4`, "Allow deletion of portal records" (layout-model.md 5.3.2),
   so the step does not need that option.
+  [O] On two local copies in FileMaker Pro 26.1.1 on macOS a script
+  entered a related price field, chose a row by number, paused for
+  five seconds, ran Delete Portal Row without a dialog and reverted.
+  Deleting saved row 2 (price 7) cleared the active row. Count and Sum of
+  the prices went from 2 and 40 to 1 and 33. The parent's
+  [RecordOpenState](https://github.com/OpenMaker-Dev/openmaker/issues/1774)
+  went from 0 to 2. Revert restored 2 and 40 and closed the record.
+  Deleting the blank creation row 3 cleared the active row and left
+  Count, Sum and RecordOpenState at 2, 40 and 0. Delete Portal Row
+  and Revert both returned 0 in both copies.
   [U] Delete Portal Row after another client removes a record during
   a pause. The active position may [no longer exist](https://github.com/OpenMaker-Dev/openmaker/issues/1754)
   or [show a different record](https://github.com/OpenMaker-Dev/openmaker/issues/1769)
