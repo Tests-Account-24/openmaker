@@ -417,7 +417,9 @@ fn update_in_upkeep(
 }
 
 /// Remove the node at `path` within the upkeep, where a removal is refused
-/// only at the root, and nothing here removes the root.
+/// only at the root, and nothing here removes the root. On the store
+/// engine's backing the removal's own read of the node can fail: that is a
+/// read that failed, which ends the work.
 fn removed_in_upkeep(tx: &mut Transaction<'_>, path: Vec<Vec<u8>>) -> Read<()> {
     match tx.remove(path) {
         Ok(()) => Ok(()),

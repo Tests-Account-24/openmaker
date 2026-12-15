@@ -1224,8 +1224,9 @@ impl StoreBacking {
         let _ = path;
         #[cfg(debug_assertions)]
         log::warn!(
-            "a read of {path:02x?} with a limit of {limit} bytes through the store engine's \
-             backing, which may answer it otherwise than the file engine's"
+            "a read of {} with a limit of {limit} bytes through the store engine's backing, \
+             which may answer it otherwise than the file engine's",
+            crate::engine::backing::shown_path(path)
         );
     }
 
@@ -1666,10 +1667,13 @@ impl StoreBacking {
             });
         match read {
             Ok(derived) => self.state.derived = Arc::new(derived),
-            // `why` names a path, an offset or a fixed reason, never a
-            // node's value (`om_hbam::Error`, `ReadError`).
             Err((true, why)) => self.fail(format!("a read the derived state needed failed: {why}")),
-            Err((false, why)) => debug!("the store backing kept the schema it last read: {why}"),
+            // The reason is not logged: it can name a path in full, and a
+            // path can hold what a record holds (`backing::shown_path`).
+            Err((false, _)) => debug!(
+                "the store backing kept the schema it last read: its catalog does not decode or \
+                 is past a limit"
+            ),
         }
     }
 

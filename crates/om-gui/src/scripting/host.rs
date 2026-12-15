@@ -3390,6 +3390,9 @@ impl<'a> WorkerHost<'a> {
     /// The field an insert or clipboard step works on.
     fn target_name(&mut self, field: Option<FieldRef>) -> Result<String, HostError> {
         match field {
+            // A name alone cannot address a later repetition, even in
+            // Find mode or when only layout fields are available.
+            Some(field) if field.repetition > 1 => Err(HostError::Unsupported),
             Some(field) => self.field_name(field),
             None => self
                 .s

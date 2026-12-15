@@ -266,9 +266,11 @@ stored steps and malformed keys has not been measured.
 **Variable targets.** A target that is a variable is a field spec whose table
 key is `HBAbstractKey(0)` and field key `HBAbstractKey(0x20)`
 (`VariableStore::kTargetVariableTableKey`/`kTargetVariableFieldKey`, compared by
-`ScriptStep::IsVariable` and `TargetHelper`) [O]; the variable name is text
-data and its repetition a calculation (`ScriptStep::GetVariableString` reads
-text, then calculation slot 2 when `kCalculation` is set) [O shape, Med slots].
+`ScriptStep::IsVariable` and `TargetHelper`) [O]. The name is text. The
+repetition slot depends on the step. `ScriptStep::GetVariableString` reads
+text, then calculation slot 2 when `kCalculation` is set [Med slots].
+Set Variable uses slot 2 (5.1). The inserts and file steps in 11.8 read
+slot 10.
 
 ### 4.2 The step data subtree
 
@@ -637,7 +639,7 @@ indexes, none differ).
 | Export Records, Save a Copy as, Save Records as PDF, Snapshot Link (36, 37, 144, 152) | `kOpenAutomatically` and `kCreateEmail` |
 | Show Custom Dialog (87) | input labels are the calculations in slots 2-4; slots 5-7 hold calculated button labels beside the text labels; numeric slots 3-5 are always stored (slot 3 = 1 in 1,224 of 1,391, OK commits) and 0-2 only with input fields (831/831), so 3-5 are the commit flags and 0-2 the password flags, the CSV's assignment swapped (Med) |
 | Replace Field Contents (91) | `[00 1, 03]` 1 current contents, 2 serial numbers, 3 calculated result (111 calculated = 111 with a calculation); `[00 2, 03]` increment, `[00 3, 01]` initial value, `[00 0, 11]` = `01 00`, `[00 4-6, 03]` options (meanings in 11.8) |
-| Insert File (131) | `8c` (`KFileFilterSpec`, with `kExtendedData`), a calculation in slot 0, `kStoreReference`. In a separate local file, both inline field targets with repetition 0 had formatted and Polish calculation streams in slot 10. The nine with repetition 1 had no calculation there [O]. Slot 10 holds the field repetition by the inline field convention in “FileMaker XML on paste” [I]. Editing and running these steps in Pro remain unmeasured. |
+| Insert File (131) | `8c` (`KFileFilterSpec`, with `kExtendedData`), a calculation in slot 0, `kStoreReference`. In a separate local file, both inline field targets with repetition 0 had formatted and Polish calculation streams in slot 10. The nine with repetition 1 had no calculation there [O]. Slot 10 holds the field repetition by the inline field convention in “FileMaker XML on paste” [I]. Editing and running these field targets in Pro remain unmeasured. |
 | Read from Data File, Set Data File Position (193, 195) | `kExtendedData` accompanies the slot 1 calculation |
 | Get Folder Path (181) | a calculation in slot 2 beside the target variable (its repetition, as Set Variable) |
 | Perform JavaScript in Web Viewer (175) | `[00 0, 03]` = the parameter count; parameter i is the calculation in slot 10 + i (17 parameters reach slot 26) |
@@ -1209,10 +1211,17 @@ Snapshot Link: records in `mStepValue` (section 3.2).
 
 ### 11.8 Other compound parameters
 
-**Calculation slots from the XML.** Every `Calculation` in FileMaker's XML
-has `position` = the step slot holding it (Set Field value 0, repetition
-10; target variable repetition `0x20 + n`) [O]. A writer can take slot
-numbers for any step from an XML export.
+**Calculation slots from the XML.** [O] The XML gives each calculation a
+`position`, including 0 for Set Field's value, 10 for its repetition and
+`0x20 + n` for a variable target's repetition. The position can differ
+from the slot used at run time. For steps 13, 14, 60, 61, 77, 131, 160,
+188, 189, 191 through 194 and 203, Pro reads the inline variable's
+repetition from calculation slot 10 and its name from text slot 32
+([script-runtime.md 13.6](script-runtime.md#136-variables-s03-u11-in-part)).
+
+[I] The reader also uses slot 10 for Trigger Claris Connect Flow (211)
+by analogy with 160, and for response targets with a slot 10 calculation
+in the parameter catalog. These assignments were not run in Pro.
 
 **Go to Related Record (74)** [O 117 steps, 63 compared with XML]:
 related occurrence at `[00 0, 11]`; `mStepValue` 1 original layout, 5
@@ -2604,9 +2613,11 @@ store:
 way (the XML oracle below) asks for these forms, and the reader writes
 them [O]:
 - Insert Text's text in slot 0;
-- a variable target's repetition as a field's: a number is the spec's
-  repetition, anything else a calculation at `0x20 + n` with spec
-  repetition 0 (the formatter shows a variable's repetition the same way);
+- a variable target's positive repetition in the spec, a calculated
+  repetition with spec repetition 0. For the steps listed in 11.8
+  under "Calculation slots from the XML", the step text reader and
+  formatter use calculation slot 10.
+  Other variable targets use `0x20 + n`;
 - "Specified: By name" of Perform Script and Perform Script on Server in
   their canonical form (section 10: `[00 1]` = 1, the name calculation in
   slot 2, `0x800 | 0x2000000`);
@@ -3072,9 +3083,9 @@ forms listed at the end.
 | `Options` (decimal, signed 32-bit: `-2147483648`) | the flags word, taken as is; the Booleans only stand in when it is missing |
 | `Boolean id=bits value` | those bits (inverted for "With dialog" 0x80, PSOS "Wait for completion" 0x100, Convert File "Open File" 0x100); without `id`: "Exit after last" 0x2000, "With dialog" 0x80 inverted |
 | Account steps' `Boolean value` without `id` | OpenMaker stores step value 0 or 1. `True` means 1 for Expire password and 0 for Activate. The Boolean carries no original nonzero value. |
-| `Calculation position=n` (anywhere) | compiled into slot n against the open file's names; `datatype` is the result type |
+| `Calculation position=n` | compiled into slot n against the open file's names, except for the variable repetitions below. `datatype` is the result type |
 | `FieldReference` + `TableOccurrenceReference` (Parameter `FieldReference` or `Target`) | target field spec (`mReserved`, slot n for Show Custom Dialog input n + 1) |
-| `repetition` of a field or variable target | digits = the spec's repetition; anything else = spec repetition 0 and the calculation in its `position` (10 for a field, 0x20 + n for a target) |
+| `repetition` of a field or variable target | positive integers in range go in the spec. Otherwise the spec holds 0 and the calculation uses its XML position. For the inline variables in 11.8 the reader maps position 32 to slot 10 [I]. |
 | `Variable value` (in `Target`) | variable target: variable field spec, name text at 0x20 + n |
 | `Comment value`, `Text value`, `Flow value`, `Name value` | text slot 0 (Insert Text's text is slot 0: the writer shows no other) |
 | `Restore value` | `kRestore` |

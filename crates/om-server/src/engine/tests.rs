@@ -4738,6 +4738,16 @@ fn a_read_that_fails_ends_field_work_and_changes_nothing() {
         Reply::UploadToCatalog(Ok(true))
     );
     let before = state(&file, &disk);
+    // The file as op73 finds it, for the store engine's backing below.
+    let op73_finds = {
+        let store = file.read_store();
+        (
+            store.tree().clone(),
+            store.derived().clone(),
+            store.bases().clone(),
+            store.version(),
+        )
+    };
     let mut answers = BTreeMap::new();
     for fails in 1.. {
         fail(fails);
@@ -4773,6 +4783,69 @@ fn a_read_that_fails_ends_field_work_and_changes_nothing() {
             .eq(["after a write", "before a write"].iter()),
         "{answers:?}"
     );
+
+    // The same op73 over the store engine's backing, each read of a page
+    // beneath its draft failed once in turn. There a write reads the node it
+    // replaces, and that read can fail too (the removal of the work list,
+    // just read, is one): the work ends as on any read that failed, or the
+    // change stays refused, and nothing panics.
+    {
+        use super::backing::store::{put_tree, Beneath, State, StoreBacking};
+        use super::backing::Backing;
+        use super::schema::{update_table, NotDone};
+        use super::transaction::Transaction;
+        use om_store::page::{MemStore, Numbering, TreeName};
+        let (tree, derived, bases, version) = op73_finds;
+        let pages = Arc::new(MemStore::new(Numbering::Sequential));
+        let name = TreeName::new(b"t".to_vec()).unwrap();
+        // Small units, so that the tree spans many pages.
+        let (root, entry) = put_tree(&*pages, &name, &tree, 7).unwrap();
+        let environment = Seeded(AtomicU64::new(0));
+        let mut ended = [0u32; 2];
+        for n in 0.. {
+            pages.fail_call(None);
+            let state = State {
+                derived: derived.clone(),
+                bases: bases.clone(),
+                generation: 0,
+                accounts_at: 0,
+            };
+            let beneath = Arc::new(Beneath::new(pages.clone()));
+            let backing = StoreBacking::over(beneath, root, entry, version, state, false).unwrap();
+            let mut tx = Transaction::over(Backing::store(backing));
+            let Operation::UpdateTable(op) = update() else {
+                unreachable!()
+            };
+            let read = pages.calls();
+            pages.fail_call(Some(n));
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                update_table(op, &mut tx, &environment)
+            }));
+            let Ok(done) = done else {
+                panic!("op73 over the store backing panicked, its page read {n} failing");
+            };
+            if pages.calls() - read <= n {
+                assert_eq!(done, Ok(true));
+                assert!(n > 20, "op73 read pages beneath the draft");
+                break;
+            }
+            match done {
+                Err(NotDone::Unread(why)) => {
+                    assert!(why.contains("a read of the file failed"), "{why}");
+                    ended[0] += 1;
+                }
+                other => {
+                    assert!(
+                        tx.backing.is_refused(),
+                        "page read {n} failing: {other:?}, and the change not refused"
+                    );
+                    ended[1] += 1;
+                }
+            }
+        }
+        println!("op73 over the store backing: {ended:?} (ended unread, went on refused)");
+        assert!(ended[0] > 0);
+    }
 
     // The same work pending when the file is opened, but Code's deletion,
     // whose removal of values a file opened without a basis cannot do (it

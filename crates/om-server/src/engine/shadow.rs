@@ -53,9 +53,12 @@
 //! locks; a call of the lock table; a draw), each side's reply kind and
 //! enum causes, numbers (notices, log lines, locks, draws, reads), short
 //! digests of the values that differ, and paths (the tree's first
-//! difference, a library, a lock's path). Never a reply's or a notice's
-//! values, a log line's text, a lock holder's name, a draw's bytes or a
-//! panic's message (the panic hook prints that).
+//! difference, a library, a lock's path) with every segment that can hold
+//! content as its length alone: an index's key is the text indexed, so
+//! nothing beneath a field's index is printed, nor any segment longer than
+//! an id (`backing::shown_path`). Never a reply's or a notice's values, a
+//! log line's text, a lock holder's name, a draw's bytes, a storage error's
+//! own text or a panic's message (the panic hook prints that).
 //!
 //! **Not run on the twin**, counted by operation and why: an account edit
 //! that carries passwords (they are never copied, `super::Password`); a
@@ -71,7 +74,10 @@
 //! the store holds, so not until the file is hosted again, each operation
 //! of that load counted as not run until then; net edits past one entry's
 //! bounds (`Bounds::of` the default log), which this pull request's store
-//! logs nothing of. The
+//! logs nothing of; an operation whose failed save took an index the file
+//! cannot hold out of the file engine's tree, whose outcome is compared and
+//! whose tree, state and end are not (the twin still holds the index, and
+//! is made again). The
 //! oracles print these counts at their end ([`ShadowCounts::line`]). While
 //! the twin runs, the tests' hooks that panic on this thread are switched
 //! off, and a test's failed read (`READ_FAULT`) is counted from where it
@@ -103,7 +109,7 @@ use om_store::draft::Bounds;
 use om_store::page::{MemStore, Numbering, Root, TreeName};
 
 use super::backing::store::{put_tree, Beneath, State, Stats, StoreBacking, Unstorable};
-use super::backing::Backing;
+use super::backing::{shown_path, shown_read_error, Backing};
 use super::paged::{apply_unit, PagedView};
 use super::transaction::{Hold, LockAnswer, LockAsk, Locks, LocksState, Transaction};
 use super::view::{View, NO_LIMIT};
@@ -270,6 +276,14 @@ fn kind_of(operation: &Operation) -> String {
 /// Why no twin is made of a tree with a node that has children and no
 /// list flag ([`unlisted_parent`]).
 const UNLISTED: &str = "a node holds children without a list flag, which the store holds as a list";
+
+/// What is counted of an operation whose failed save took an index the
+/// file cannot hold out of the file engine's tree
+/// (`Store::drop_unwritable_indexes`): its outcome and what it kept were
+/// compared, the tree and the state beside it were not, as the twin still
+/// holds the index.
+const INDEX_DROPPED: &str =
+    "a failed save took out an index: the outcome compared, the tree and the state not";
 
 /// Why no twin is made of a tree with a value or a path past what the store
 /// holds (`om_store::tree::check_edits`).
@@ -478,8 +492,9 @@ impl Twin {
 
     /// The twin's tree, owned.
     fn tree(&self) -> Result<OwnedNode, String> {
-        let view = PagedView::open(&*self.pages, self.root).map_err(|e| e.to_string())?;
-        let tree = view.subtree(&[], NO_LIMIT).map_err(|e| e.to_string())?;
+        let unread = |error| shown_read_error(&error);
+        let view = PagedView::open(&*self.pages, self.root).map_err(unread)?;
+        let tree = view.subtree(&[], NO_LIMIT).map_err(unread)?;
         Ok(tree.map(Cow::into_owned).unwrap_or_default())
     }
 
@@ -494,7 +509,7 @@ impl Twin {
                 ours.value = theirs.value.clone();
                 ours.push = theirs.push;
                 super::checking::first_difference(&ours, theirs)
-                    .map(|path| format!("the tree differs, first at {path:02x?}"))
+                    .map(|path| format!("the tree differs, first at {}", shown_path(&path)))
             }
         }
     }
@@ -517,14 +532,22 @@ impl Twin {
         }
         let view = match PagedView::open(&*self.pages, self.root) {
             Ok(view) => view,
-            Err(error) => return Some(format!("the twin's tree could not be read: {error}")),
+            Err(error) => {
+                return Some(format!(
+                    "the twin's tree could not be read: {}",
+                    shown_read_error(&error)
+                ))
+            }
         };
         for path in tops {
             let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
             let ours = match view.subtree(&segments, NO_LIMIT) {
                 Ok(ours) => ours.map(Cow::into_owned),
                 Err(error) => {
-                    return Some(format!("the twin's {path:02x?} could not be read: {error}"))
+                    return Some(format!(
+                        "the twin's tree could not be read: {}",
+                        shown_read_error(&error)
+                    ))
                 }
             };
             let theirs = store.tree().at(&segments);
@@ -535,7 +558,7 @@ impl Twin {
                 _ => Some(path.clone()),
             };
             if let Some(at) = differs {
-                return Some(format!("the tree differs, first at {at:02x?}"));
+                return Some(format!("the tree differs, first at {}", shown_path(&at)));
             }
         }
         None
@@ -749,6 +772,12 @@ impl FileRun {
     }
 }
 
+/// Paths as a difference prints them ([`shown_path`]).
+fn shown_paths(paths: &[Vec<Vec<u8>>]) -> String {
+    let shown: Vec<String> = paths.iter().map(|path| shown_path(path)).collect();
+    format!("[{}]", shown.join(", "))
+}
+
 /// The start of `value`'s `Debug` up to its first `(`, space or `{`: an
 /// enum's variant, which holds no content.
 fn variant(value: &dyn std::fmt::Debug) -> String {
@@ -844,14 +873,16 @@ fn beside_difference(ours: &Beside, theirs: &Beside) -> String {
     }
     if ours.released_libraries != theirs.released_libraries {
         parts.push(format!(
-            "the libraries released ({:02x?} on the store backing, {:02x?} on the file engine)",
-            ours.released_libraries, theirs.released_libraries
+            "the libraries released ({} on the store backing, {} on the file engine)",
+            shown_paths(&ours.released_libraries),
+            shown_paths(&theirs.released_libraries)
         ));
     }
     if ours.emptied_libraries != theirs.emptied_libraries {
         parts.push(format!(
-            "the libraries emptied ({:02x?} on the store backing, {:02x?} on the file engine)",
-            ours.emptied_libraries, theirs.emptied_libraries
+            "the libraries emptied ({} on the store backing, {} on the file engine)",
+            shown_paths(&ours.emptied_libraries),
+            shown_paths(&theirs.emptied_libraries)
         ));
     }
     format!(
@@ -959,7 +990,10 @@ impl Shadowed {
         ) {
             Ok(backing) => backing,
             Err(error) => {
-                differences.push(format!("the twin's draft could not be made: {error}"));
+                differences.push(format!(
+                    "the twin's draft could not be made ({})",
+                    variant(&error)
+                ));
                 return TwinRun {
                     shadow,
                     key,
@@ -1131,8 +1165,13 @@ impl TwinRun {
         let (Some(mut twin), Some(mut backing)) = (twin, backing) else {
             return Err(differences.join("; "));
         };
-        let stats: Stats = backing.stats();
         let kept = end.kept();
+        // A failed save that took out an index the file cannot hold failed
+        // on what the tree held before the operation, which the refusal
+        // before logging does not see (it checks what the operation
+        // changed): its end is not compared, and the operation is counted
+        // apart below (`INDEX_DROPPED`).
+        let indexes_dropped = store.dropped_indexes().len() != twin.dropped;
         // The store engine's refusal before logging agrees with how the
         // file engine's save ended: what its save failed on content, the
         // store engine refuses with the same error, whose text the reply
@@ -1141,6 +1180,7 @@ impl TwinRun {
         let mut refused_alike = false;
         let refusal = backing.refusal();
         let stated = match (&end, refusal) {
+            _ if indexes_dropped => None,
             (_, Err(_)) => {
                 differences.push("a read failed as the twin's net edits were made".into());
                 None
@@ -1228,12 +1268,16 @@ impl TwinRun {
                                 twin.entry += 1;
                             }
                             Err(error) => differences.push(format!(
-                                "the twin's net edits could not be applied in one unit: {error}"
+                                "the twin's net edits could not be applied in one unit ({})",
+                                variant(&error)
                             )),
                         }
                     }
                 }
-                Err(error) => differences.push(format!("the twin's net edits: {error}")),
+                Err(error) => differences.push(format!(
+                    "the twin's net edits could not be made ({})",
+                    variant(&error)
+                )),
             }
             twin.state = backing.state().clone();
         } else {
@@ -1242,6 +1286,8 @@ impl TwinRun {
             twin.state.generation += 1;
             twin.state.accounts_at = twin.state.generation;
         }
+        // What the backing did, the batch its net edits applied included.
+        let stats: Stats = backing.stats();
         drop(backing);
         twin.tree_changes = store.tree_changes();
         let dropped = store.dropped_indexes().len();
@@ -1270,6 +1316,18 @@ impl TwinRun {
             shadow.note(&kind, "different");
             return Err(differences.join("; "));
         }
+        if remade {
+            // A save that failed took out indexes the twin still holds, so
+            // the tree and the state beside it were not compared: counted
+            // apart, not as compared, and the twin is made again at the
+            // next operation.
+            shadow.count(
+                |c| *c.stated.entry((kind.clone(), INDEX_DROPPED)).or_default() += 1,
+                &kind,
+                INDEX_DROPPED,
+            );
+            return Ok(());
+        }
         shadow.count(
             |c| {
                 *c.compared.entry(kind.clone()).or_default() += 1;
@@ -1283,12 +1341,6 @@ impl TwinRun {
                 (false, false) => "compared, taken back",
             },
         );
-        if remade {
-            // A save that failed took out indexes the twin still holds: it
-            // is made again at the next operation.
-            shadow.note(&kind, "a failed save took out indexes");
-            return Ok(());
-        }
         shadow
             .twins
             .lock()
@@ -1571,7 +1623,7 @@ impl Environment for Replayer {
 mod tests {
     use om_hbam::OwnedNode;
 
-    use super::{Twin, PAST_BOUNDS, UNLISTED};
+    use super::{shown_path, Twin, PAST_BOUNDS, UNLISTED};
     use crate::store::tests::store_of;
 
     /// No twin is made of a tree with a node that has children and no list
@@ -1594,6 +1646,43 @@ mod tests {
         );
         assert_eq!(Twin::of(&store_of(unlisted)).err(), Some(UNLISTED));
         assert_eq!(Twin::of(&store_of(large)).err(), Some(PAST_BOUNDS));
+    }
+
+    /// A difference beneath a field's index says which index, not its key:
+    /// the key of a posting is the text indexed (`01` and the text as
+    /// UTF-16BE, for an index that keeps it raw). Nor is a longer segment
+    /// printed anywhere else.
+    #[test]
+    fn a_difference_in_a_posting_names_the_index_not_its_key() {
+        let text: Vec<u8> = "AB".encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let key = [&[1][..], &text[..]].concat();
+        let tree = |record: u8| {
+            let mut root = OwnedNode::list(Vec::new(), Vec::new());
+            root.put(
+                &[&[0x80, 1], &[1], &[2], &[0], &key, &[record]],
+                OwnedNode::leaf(Vec::new(), Vec::new()),
+            );
+            root.put(
+                &[&[0x80, 1], &[5], &[1, 0, 0], &[2]],
+                OwnedNode::leaf(Vec::new(), b"AB".to_vec()),
+            );
+            root
+        };
+        let twin = Twin::of(&store_of(tree(1))).unwrap();
+        let index: Vec<Vec<u8>> = vec![vec![0x80, 1], vec![1], vec![2], vec![0]];
+        let said = twin
+            .subtrees_differ(&store_of(tree(2)), vec![index])
+            .expect("the postings differ");
+        assert_eq!(
+            said,
+            "the tree differs, first at [80 01, 01, 02, 00, <5 bytes>]"
+        );
+        // A record's id of three bytes is no content, and is not printed
+        // either: a segment's size is all that tells it from a name.
+        assert_eq!(
+            shown_path(&[&[0x80, 1][..], &[5], &[1, 0, 0], &[2]]),
+            "[80 01, 05, <3 bytes>, 02]"
+        );
     }
 
     /// A difference's message says where the outcomes differ and each
