@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 om-data = { path = "../om-data" }
+om-formula = { path = "../om-formula" }
 om-hbam = { path = "../om-hbam" }
 om-layout = { path = "../om-layout" }
 om-protocol = { path = "../om-protocol" }
@@ -26,7 +27,6 @@ tokio = { version = "1", features = ["rt", "io-std"] }
 
 [dev-dependencies]
 om-crypto = { path = "../om-crypto" }
-om-formula = { path = "../om-formula" }
 om-giop = { path = "../om-giop" }
 om-server = { path = "../om-server" }
 om-session = { path = "../om-session" }
