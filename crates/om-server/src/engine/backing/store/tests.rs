@@ -1608,21 +1608,22 @@ fn a_write_that_changes_nothing_in_the_store_settles_what_it_held_there() {
 /// write there, and a savepoint taken back, leave the change stored alike
 /// or refused alike, with the same error (review of #1838; in brackets the
 /// seeds of the refusal comparison that found each, as it drew at
-/// 544c786e7, or as it draws since). Beneath a list given out of key order
+/// 544c786e7, or, marked "round 2", as that review's round 2 first widened
+/// it, before its last two draws). Beneath a list given out of key order
 /// the file engine finds a child by a binary search of the order given: a
 /// removal at a key the list repeats takes the first it finds, which puts
 /// the list in key order, and the store is then given the node left
 /// (7513); a checked put beneath a value the search does not find is
-/// taken, which the store's own check refuses (since: 2287, 2476); a
+/// taken, which the store's own check refuses (round 2: 2287, 2476); a
 /// savepoint taken back puts a removed node back by the search, in key
 /// order (101224, 190820). A write in the upkeep beneath a value held in
 /// pieces, in a list whose later children are out of order, makes that
 /// value's node a list holding a value, which the writer meets first
 /// (25481); at a key the writer refuses, that key is what it refuses
-/// (since: 592); and where such a list holds a value at the deepest level,
+/// (round 2: 592); and where such a list holds a value at the deepest level,
 /// the writer's walk of it is met before a verdict that sees it as a list
-/// alone (since: 237619). A value in pieces put above such a list leaves
-/// nothing of it on the file engine, and the store's pieces stay (since:
+/// alone (round 2: 237619). A value in pieces put above such a list leaves
+/// nothing of it on the file engine, and the store's pieces stay (round 2:
 /// 3944).
 #[test]
 fn a_write_where_the_store_holds_otherwise_is_stored_or_refused_alike() {
