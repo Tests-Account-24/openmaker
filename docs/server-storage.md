@@ -5879,7 +5879,11 @@ commit's error, not 0.
   (`engine::store::folder::tests::an_import_stopped_at_any_step_leaves_the_file_whole_or_as_it_was`,
   which stops an import, and a start, at every call of `om_store::sim`'s
   disk). An import stopped part way and done again leaves no page of the
-  first behind: the discard gives its tree's pages back. The store stops
+  first in use: the discard gives its tree's pages back, freed as
+  checkpoints let them go (each examines 4,096 dying pages), and each start
+  logs the page file's pages, how many are free and how many wait to be;
+  the page file does not shrink, and reuses what it frees
+  ([store-folder.md](performance/store-folder.md)). The store stops
   (section 6.12) on a failure after a unit committed and on a flush or a
   checkpoint that fails: the hold fails, every later hold in the process
   fails with the store's reason, and the files already hosted are still
