@@ -362,6 +362,9 @@ fn a_new_script_is_saved_in_a_file_on_this_computer_and_runs_after_reopening() {
     common::click(&mut app, "Say Built");
     common::wait_for_label(&mut app, "Made on this computer");
     common::click(&mut app, "OK");
+    common::wait_until(&mut app, "Say Built finished", |app| {
+        !app.state().script_running()
+    });
     assert!(app.state().error().is_none(), "{:?}", app.state().error());
 
     // Deleting a script empties it in the file.
@@ -1188,12 +1191,19 @@ fn consecutive_fields_are_drafts_until_save_and_survive_reopen() {
     });
     drop(app);
     let mut reader = clean_provider();
-    reader
-        .open_local(&om_data::LocalFile {
-            path,
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match reader.open_local(&om_data::LocalFile {
+            path: path.clone(),
             credentials: None,
-        })
-        .unwrap();
+        }) {
+            Ok(_) => break,
+            Err(err) if err.code == Some(300) && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(err) => panic!("reopen local file: {err:?}"),
+        }
+    }
     let layout = reader
         .layouts()
         .unwrap()
@@ -2861,6 +2871,14 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         if let Some(label) = on_save {
             common::wait_for_label(app, label);
             assert!(app.query_by_label("Saving in state 2").is_some());
+            // The portal must also show the saving amount. The dialog
+            // reads it separately and cannot detect a stale preview.
+            // The first saved line already shows 20.
+            assert_eq!(
+                app.query_all_by_label(extended).count(),
+                1 + usize::from(extended == "20"),
+                "{label}"
+            );
             common::click(app, "OK");
         }
         common::wait_until(app, "the user save of the related row", |app| {
@@ -2903,6 +2921,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     // Extended changes from 14 to 18 in OnObjectSave. Sum stays at 34,
     // but Min, first read in the trigger, sees 18.
     common::wait_for_label(&mut app, "0|2|27|20/9|9|14|20/14|34");
+    assert!(app.query_by_label("14").is_some());
     common::click(&mut app, "OK");
     save(
         &mut app,

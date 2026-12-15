@@ -43,6 +43,7 @@
 //! that identity, as before.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use om_data::calc::eval::{CalcHost, Context, FieldId, NumericAggregate};
 use om_data::calc::Value;
@@ -82,10 +83,32 @@ enum LineRead<'a> {
 }
 
 /// Match a pending related row against the same key as the saved rows.
+#[derive(PartialEq, Eq)]
 struct AggregateKey {
     table: u64,
     field: u64,
     value: om_data::calc::Text,
+}
+
+/// A script flushes after each step. Keep only the last window's
+/// displayed calculations, separate from script reads and totals.
+pub(crate) struct LinePreviews {
+    schema: Arc<CalcSchema>,
+    render: Arc<om_data::RenderLayout>,
+    window: u32,
+    record: u64,
+    generation: u64,
+    privileges: Option<String>,
+    keys: BTreeMap<u64, AggregateKey>,
+    lines: Vec<Option<Box<SavedLine>>>,
+}
+
+struct SavedLine {
+    /// Includes the draft key and the saved and typed inputs. The
+    /// display itself is output, so it is empty in both operands.
+    input: RelatedDraft,
+    saving: bool,
+    display: BTreeMap<u64, String>,
 }
 
 impl AggregateKey {
@@ -2379,12 +2402,14 @@ impl WorkerHost<'_> {
     /// taking a first aggregate reading or running rules on the UI thread.
     pub(crate) fn preview_portal_lines(&self, update: &mut crate::scripting::WindowUpdate) {
         let state = &mut update.state;
-        self.preview_lines(
+        if !self.preview_lines(
             state.layout,
             state.record,
             &mut state.uncommitted.related,
             None,
-        );
+        ) {
+            self.s.file.line_previews.take();
+        }
     }
 
     pub(crate) fn refresh_line_display(&mut self, preview: &mut LinePreview) -> bool {
@@ -2456,20 +2481,128 @@ impl WorkerHost<'_> {
                 fields.entry(related).or_default().insert(field);
             }
         }
-        for draft in drafts.iter_mut().filter(|d| d.can_preview_line()) {
+        // The single editor preview supplies its own parent values. Only
+        // script updates of saved records share the worker's context.
+        let mut previews = if ui.is_none() {
+            self.saved_line_previews(parent, record, render, drafts, &fields)
+        } else {
+            None
+        };
+        let saving = self.saving_line(parent, record);
+        for (index, draft) in drafts.iter_mut().enumerate() {
+            let mut slot = previews.as_mut().map(|cache| &mut cache.lines[index]);
+            let previous = slot.as_deref_mut().and_then(Option::take);
+            if !draft.can_preview_line() {
+                continue;
+            }
             draft.line_display.clear();
             let Some(shown) = fields.get(&draft.occurrence) else {
                 continue;
             };
+            let saving = saving == Some((draft.occurrence, draft.record));
+            if let Some(cached) = previous.filter(|p| p.saving == saving && p.input == *draft) {
+                draft.line_display.clone_from(&cached.display);
+                if let Some(slot) = slot {
+                    *slot = Some(cached);
+                }
+                continue;
+            }
+            let mut display = BTreeMap::new();
             for &field in shown {
                 if let Some(text) =
                     self.line_result(parent, record, draft, field, LineRead::Display(ui))
                 {
-                    draft.line_display.insert(field, text);
+                    display.insert(field, text);
                 }
             }
+            // Retry unavailable or incomplete results on the next flush.
+            if let Some(slot) =
+                slot.filter(|_| draft.record.is_some() && display.len() == shown.len())
+            {
+                *slot = Some(Box::new(SavedLine {
+                    input: draft.clone(),
+                    saving,
+                    display: display.clone(),
+                }));
+            }
+            draft.line_display = display;
+        }
+        if ui.is_none() {
+            // A provider read can itself advance the generation.
+            file.line_previews.replace(previews.filter(|cache| {
+                self.provider.borrow().calc_generation() == Some(cache.generation)
+            }));
         }
         true
+    }
+
+    fn saved_line_previews(
+        &self,
+        parent: u64,
+        record: u64,
+        render: &Arc<om_data::RenderLayout>,
+        drafts: &[RelatedDraft],
+        fields: &BTreeMap<u64, BTreeSet<u64>>,
+    ) -> Option<LinePreviews> {
+        let file = &self.s.file;
+        if fields.is_empty() || file.window.state.uncommitted.session {
+            return None;
+        }
+        let generation = self.provider.borrow().calc_generation()?;
+        let schema = self.schema()?;
+        let window = file.window.id();
+        let privileges = self.privilege_set_name();
+        // A parent edit can break the join without changing the child
+        // or the provider generation. Check it once per occurrence.
+        let mut keys = BTreeMap::new();
+        for draft in drafts.iter().filter(|d| {
+            d.record.is_some() && d.can_preview_line() && fields.contains_key(&d.occurrence)
+        }) {
+            if let std::collections::btree_map::Entry::Vacant(entry) = keys.entry(draft.occurrence)
+            {
+                entry.insert(self.line_key(parent, record, draft.occurrence, None)?);
+            }
+        }
+        if keys.is_empty() {
+            return None;
+        }
+        let mut cache = file
+            .line_previews
+            .take()
+            .filter(|old| {
+                old.window == window
+                    && old.record == record
+                    && old.generation == generation
+                    && Arc::ptr_eq(&old.schema, schema)
+                    && Arc::ptr_eq(&old.render, render)
+                    && old.privileges == privileges
+                    && old.keys == keys
+            })
+            .unwrap_or_else(|| LinePreviews {
+                schema: schema.clone(),
+                render: render.clone(),
+                window,
+                record,
+                generation,
+                privileges,
+                keys,
+                lines: Vec::new(),
+            });
+        cache.lines.resize_with(drafts.len(), || None);
+        Some(cache)
+    }
+
+    fn saving_line(&self, parent: u64, current: u64) -> Option<(u64, Option<u64>)> {
+        let saving = (
+            self.s.file.window.id(),
+            om_data::runtime::TriggerEvent::ObjectSave.id(),
+        );
+        self.s
+            .firing
+            .values()
+            .any(|f| *f == saving)
+            .then(|| self.calculation_row(parent, current))
+            .flatten()
     }
 
     /// A total can be read in a different script before there is any
@@ -2785,8 +2918,6 @@ impl WorkerHost<'_> {
         read: LineRead<'_>,
     ) -> Option<String> {
         use om_data::calc::ValueType;
-        use om_data::runtime::TriggerEvent;
-
         let related = draft.occurrence;
         let schema = self.schema()?;
         let result = schema.field(related, field)?;
@@ -2865,11 +2996,9 @@ impl WorkerHost<'_> {
         if schema.table_of(origin)?.id != draft.table {
             return None;
         }
-        let saving = (self.s.file.window.id(), TriggerEvent::ObjectSave.id());
         let saving_row = ui.is_none()
             && draft.record.is_some()
-            && self.s.firing.values().any(|f| *f == saving)
-            && self.calculation_row(parent, current) == Some((related, draft.record));
+            && self.saving_line(parent, current) == Some((related, draft.record));
         let inputs = formula.polish.field_references();
         // A second input can make the calculation available before
         // OnObjectSave. Only typing up to the assignment counts (13.24).

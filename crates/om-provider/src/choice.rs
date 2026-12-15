@@ -74,6 +74,11 @@ impl NativeProvider {
             .map_err(|_| ChoiceError::Unavailable(Unavailable::NoCalcHost))?;
         let list = choice::value_list(&schema, object)?.clone();
         let occurrence = om_layout::occurrence_id(alias).ok_or(ChoiceError::NoControl)?;
+        if schema.is_pending(occurrence) {
+            let mut needs = crate::calc::SchemaNeeds::default();
+            needs.occurrences.insert(occurrence);
+            return Ok((Err(ChoiceError::NoControl), needs));
+        }
         let table = schema
             .table_of(occurrence)
             .map(|table| table.id)

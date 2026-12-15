@@ -179,11 +179,7 @@ fn a_placed_field_is_shown_and_edited_after_the_file_is_hosted_again() {
     app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     app.event(egui::Event::Text("Write more tests".into()));
     app.run_steps(2);
-    common::save_record(&mut app);
-    common::wait_until(&mut app, "the record saved", |app| {
-        assert!(app.state().error().is_none(), "{:?}", app.state().error());
-        !common::unsaved(app) && !common::saving(app)
-    });
+    common::save_edited_record(&mut app);
 
     let mut reader = hosted.opened();
     let page = reader
@@ -261,6 +257,7 @@ fn a_placed_number_field_keeps_the_text_typed_into_it() {
     let typed = editor(&app, "Count");
     shot(&mut app, "02-typed", &format!("Count editor {typed:?}"));
     assert_eq!(typed.as_deref(), Some("007"));
+    common::wait_until(&mut app, "the edit registered", common::unsaved);
     common::save_record(&mut app);
     // Until the saved record is read back, the editor shows the page's
     // earlier value (#608): wait for the saved one.
@@ -332,6 +329,7 @@ fn a_placed_date_field_stores_a_typed_date_and_refuses_other_text() {
     let typed = editor(&app, "Due");
     shot(&mut app, "date-02-typed", &format!("Due editor {typed:?}"));
     assert_eq!(typed.as_deref(), Some("1/2/26"));
+    common::wait_until(&mut app, "the edit registered", common::unsaved);
     common::save_record(&mut app);
     // Until the saved record is read back, the editor shows the page's
     // earlier value (#608): wait for the saved one.
@@ -346,6 +344,7 @@ fn a_placed_date_field_stores_a_typed_date_and_refuses_other_text() {
     assert_eq!(saved.as_deref(), Some("1/2/2026"));
 
     retype(&mut app, "Due", "abc");
+    common::wait_until(&mut app, "the invalid edit registered", common::unsaved);
     common::save_record(&mut app);
     common::wait_until(&mut app, "the refusal", |app| app.state().error().is_some());
     let refusal = app.state().error().map(str::to_owned);
@@ -523,11 +522,7 @@ fn a_drop_down_calendar_picks_a_day_into_its_date_field() {
         "Due 11/20/2026, calendar closed",
     );
     assert!(common::text_field(&app, "Due").is_focused());
-    common::save_record(&mut app);
-    common::wait_until(&mut app, "the record saved", |app| {
-        assert!(app.state().error().is_none(), "{:?}", app.state().error());
-        !common::unsaved(app) && !common::saving(app)
-    });
+    common::save_edited_record(&mut app);
     drop(app);
 
     let mut reader = hosted.opened();

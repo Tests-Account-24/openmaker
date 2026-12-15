@@ -1317,6 +1317,59 @@ impl NativeProvider {
         })
     }
 
+    /// The script catalog index `[17, 1]` as stored on the host, read now.
+    /// Returns `Ok(None)` when the host has no script index. Stashes the index
+    /// for a later `calc_schema` build when none exists yet.
+    pub fn script_index(&mut self) -> Result<Option<Vec<om_data::meta::ScriptEntry>>, DataError> {
+        self.require_open()?;
+        let Some(index) = download_node(
+            self.session.as_mut().expect("open session"),
+            vec![key_bytes(SCRIPTS), vec![INDEX as u8]],
+        )?
+        else {
+            return Ok(None);
+        };
+        let tree = download_tree(std::slice::from_ref(&index))?;
+        let entries = om_data::meta::indexed_scripts(&tree);
+        if self.calc.schema.is_none() && self.calc.scripts_download.is_none() {
+            self.calc.scripts_download = Some(index);
+        }
+        Ok(Some(entries))
+    }
+
+    /// One script member `[17, 5, S]` as stored on the host, read now.
+    /// Returns `Ok(None)` when the script is absent or deleted (emptied).
+    pub fn script_member(&mut self, id: u64) -> Result<Option<(Script, OwnedNode)>, DataError> {
+        self.require_open()?;
+        let seg = serial::encode(id);
+        let path = vec![key_bytes(SCRIPTS), vec![DEFINITIONS as u8], seg.clone()];
+        let Some(downloaded) = download_node(self.session.as_mut().expect("open session"), path)?
+        else {
+            return Ok(None);
+        };
+        let tree = download_tree(std::slice::from_ref(&downloaded))?;
+        let Some(node) = tree
+            .at(&[SCRIPTS, DEFINITIONS])
+            .and_then(|members| members.child(&seg))
+        else {
+            return Ok(None);
+        };
+        if node.children.is_empty() && node.value.is_none() {
+            return Ok(None);
+        }
+        let script =
+            Script::decode(node).map_err(|error| failure("decode server script", error))?;
+        // The op90 response starts inside `[17, 5, S]`, so `download_tree`
+        // creates the ancestor with `push: false` even though `node_from_reply`
+        // verified `NodeState::NonTerminal`; restore `push: true` so the
+        // member's `script_form_revision` matches a full `[17]` download.
+        let owned = OwnedNode {
+            push: true,
+            ..node.to_owned_node()
+        };
+        Ok(Some((script, owned)))
+    }
+
     /// The scripts as stored on the host, read now.
     pub fn script_definitions(&mut self) -> Result<ScriptDefinitions, DataError> {
         self.require_open()?;
@@ -1326,9 +1379,12 @@ impl NativeProvider {
         )?];
         let read = Self::definitions_of(&downloads)?;
         // A calculation schema built from the catalog's index takes the
-        // whole catalog now read (`calc/demand.rs`).
+        // whole catalog now read (`calc/demand.rs`); before the first schema,
+        // stash it so `calc_schema_cached` does not download `[17]` again.
         if let Some(whole) = downloads.into_iter().next() {
-            if let Err(error) = self.adopt_scripts(whole) {
+            if self.calc.root.is_none() && self.calc.schema.is_none() {
+                self.calc.scripts_download = Some(whole);
+            } else if let Err(error) = self.adopt_scripts(whole) {
                 log::warn!("the calculation schema kept the script index: {error}");
             }
         }

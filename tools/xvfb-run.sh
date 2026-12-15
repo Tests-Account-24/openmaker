@@ -107,7 +107,7 @@ while :; do
     # shellcheck disable=SC2086
     (
         trap '' USR1
-        exec Xvfb ":$number" -nolisten tcp -auth "$dir/auth" $screen 2>"$dir/log"
+        exec Xvfb ":$number" -noreset -nolisten tcp -auth "$dir/auth" $screen 2>"$dir/log"
     ) &
     pid=$!
     waited=0
