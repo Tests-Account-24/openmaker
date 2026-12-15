@@ -997,19 +997,35 @@ impl WorkerHost<'_> {
             .and_then(|r| self.portal_by_id(r.object))
             .or_else(|| self.first_portal())
             .ok_or(HostError::Error(ErrorCode::UNAVAILABLE))?;
-        if Some(portal.occurrence) == self.s.file.occurrence {
-            return om_data::runtime::Navigation::go_to_record(self, movement, false);
-        }
         // The rows are numbered from the initial row, the first a step
         // reaches; `rows` is the last one's number.
-        let (offset, targets) = self.numbered_rows(&portal)?;
-        let (rows, first) = (
-            offset.saturating_add(targets.len() as u64),
-            offset.saturating_add(1),
-        );
-        let current = active
-            .filter(|r| r.object == portal.object)
-            .map_or(0, |r| r.row);
+        let found = Some(portal.occurrence) == self.s.file.occurrence;
+        let (first, rows, current, targets) = if found {
+            let state = &self.s.file.window.state;
+            if state.mode != om_data::runtime::Mode::Browse || state.uncommitted.new {
+                return om_data::runtime::Navigation::go_to_record(self, movement, false);
+            }
+            // Relative moves start at the current record even with no
+            // portal active. Read the destination by position below.
+            let (window, provider) = self.wp();
+            window
+                .record_id(provider)
+                .map_err(data_error)?
+                .ok_or(ErrorCode::RECORD_MISSING)?;
+            let count = window.found_count(provider).map_err(data_error)?;
+            (1, count, window.state.index.saturating_add(1), Vec::new())
+        } else {
+            let (offset, targets) = self.numbered_rows(&portal)?;
+            let current = active
+                .filter(|r| r.object == portal.object)
+                .map_or(0, |r| r.row);
+            (
+                offset.saturating_add(1),
+                offset.saturating_add(targets.len() as u64),
+                current,
+                targets,
+            )
+        };
         let missing = || Err(HostError::Error(ErrorCode::RECORD_MISSING));
         let row = match movement {
             _ if rows < first => return missing(),
@@ -1038,7 +1054,22 @@ impl WorkerHost<'_> {
         };
         // Choose from the same rows we numbered. A trigger may remove
         // this record or draft before the step can enter it.
-        let identity = if portal.ordered {
+        let identity = if found {
+            let layout = self
+                .s
+                .file
+                .window
+                .state
+                .layout
+                .ok_or(ErrorCode::RECORD_MISSING)?;
+            let (id, _) = self.found_row(layout, row)?;
+            // A peer may have changed the position of the current
+            // record. Do not silently turn a selection into a move.
+            if (row == current) != (self.s.file.window.state.record == Some(id)) {
+                return missing();
+            }
+            Some(Row::Record(id as u64))
+        } else if portal.ordered {
             None
         } else {
             Some(
@@ -1067,7 +1098,22 @@ impl WorkerHost<'_> {
             field,
             repetition,
         };
-        if matches!(identity, Some(Row::Record(_) | Row::New(_))) {
+        if found {
+            let state = &self.s.file.window.state;
+            let (layout, from) = state
+                .layout
+                .zip(state.record)
+                .ok_or(ErrorCode::RECORD_MISSING)?;
+            self.run_act(
+                Act::FoundRow {
+                    layout,
+                    from,
+                    row: target,
+                    select,
+                },
+                0,
+            )?;
+        } else if matches!(identity, Some(Row::Record(_) | Row::New(_))) {
             self.enter_bound_row(target, select)?;
         } else {
             // An explicit move to the blank row still wants the blank
@@ -1082,6 +1128,74 @@ impl WorkerHost<'_> {
             )?;
         }
         Ok(true)
+    }
+
+    fn found_row(&mut self, layout: u32, row: u64) -> HostResult<(i64, Option<u64>)> {
+        let index = row.checked_sub(1).ok_or(ErrorCode::RECORD_MISSING)?;
+        let page = self
+            .p()
+            .records_with_calculations(layout, index, 1, &[])
+            .map_err(data_error)?;
+        let record = page
+            .records
+            .first()
+            .filter(|r| r.id >= 0)
+            .ok_or(ErrorCode::RECORD_MISSING)?;
+        Ok((record.id, page.versions.get(&record.id).copied()))
+    }
+
+    /// Recheck the destination after exit and commit triggers. A new
+    /// occupant of the requested position must not receive a later write.
+    pub(super) fn move_in_found_set(
+        &mut self,
+        layout: u32,
+        from: i64,
+        row: PortalRow,
+    ) -> HostResult {
+        let state = &self.s.file.window.state;
+        if state.mode != om_data::runtime::Mode::Browse
+            || state.layout.zip(state.record) != Some((layout, from))
+            || self.s.file.occurrence != Some(row.occurrence)
+        {
+            return Err(ErrorCode::RECORD_MISSING.into());
+        }
+        let Some(Row::Record(id)) = row.identity else {
+            return Err(ErrorCode::RECORD_MISSING.into());
+        };
+        let moving = id != from as u64;
+        if moving == (state.index.saturating_add(1) == row.row) {
+            // An exit trigger changed the found set under this move.
+            return Err(ErrorCode::RECORD_MISSING.into());
+        }
+        if moving {
+            self.commit_window()?;
+        }
+        let (record, version) = self.found_row(layout, row.row)?;
+        if record as u64 != id {
+            return Err(ErrorCode::RECORD_MISSING.into());
+        }
+        if moving {
+            let window = &mut self.s.file.window;
+            window.go_to(row.row - 1);
+            // Pin the version with the id, as Window::current does when
+            // it first reads the destination. Later writes need both.
+            window.state.record = Some(record);
+            window.state.record_version = version;
+            self.after(om_data::runtime::TriggerEvent::RecordLoad, None);
+        }
+        Ok(())
+    }
+
+    pub(super) fn focus_portal_row(&mut self, row: Option<PortalRow>, select: bool) {
+        let state = &mut self.s.file.window.state;
+        state.focus = None;
+        state.object = None;
+        state.typing = None;
+        state.selection = None;
+        state.select = select;
+        state.field_focus = row.is_some_and(|row| row.field.is_some());
+        state.portal = row;
+        self.s.file.window.touch();
     }
 
     /// Go to Record keeps the active row's number on the record it goes

@@ -447,10 +447,23 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   price portal first. Both matched FileMaker Pro. OpenMaker includes
   hidden objects and inactive panels in this search. That choice is
   inferred. See the [layout tests](re/script-runtime.md#1324-portal-rows-s35-portals).
-  In a [found-set portal](https://github.com/OpenMaker-Dev/openmaker/issues/1873),
-  OpenMaker moves the current record but can leave the active row at
-  zero. A request past the end goes to the last record. FileMaker Pro
-  kept the selected row and returned 101 for an out-of-range number.
+
+  In a [found-set portal](https://github.com/OpenMaker-Dev/openmaker/issues/1873)
+  on a saved record in Browse, Go to Portal Row makes the requested
+  record current and selects the row or enters its field. Next and Previous
+  count from the current record. Selecting the current row leaves an
+  edit open. A number outside the found set returns 101 and keeps the
+  selection. Moving to another record commits pending edits. In the
+  local comparison, a refusing OnRecordCommit returned 20 and cleared
+  the whole-row selection, leaving the edit open.
+
+  OpenMaker checks the record at the requested position again after
+  triggers run. A replacement returns 101. That check, retaining a
+  field across moves, hosted files and mobile are inferred. On a new
+  record or outside Browse the step still uses Go to Record. In a
+  transaction, [deleting row 1 of 2](https://github.com/OpenMaker-Dev/openmaker/issues/1877)
+  left row 1 active in FileMaker Pro and cleared the row in OpenMaker.
+  Rollback restored both records and made record 2 current in both clients.
 
   In a related portal with a known order, Set Field and Delete Portal
   Row check a numbered position before acting. Both keep the
