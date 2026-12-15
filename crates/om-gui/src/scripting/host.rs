@@ -1591,7 +1591,7 @@ impl<'a> WorkerHost<'a> {
             }
             Act::Record(index) => {
                 self.commit_window()?;
-                // The active portal row's number carries over (s35 A7).
+                // Save the portal selection before go_to clears focus.
                 let row = self.s.file.window.state.portal;
                 self.s.file.window.go_to(index);
                 if self.s.file.window.state.mode == Mode::Browse {

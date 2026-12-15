@@ -1956,18 +1956,22 @@ fn a_found_set_portal_commits_only_when_moving_to_another_record() {
                     go_to_portal_row(3),
                     note("$previous", state),
                     note("$field", "Get ( ActiveFieldName )"),
-                    // Even if Go to Record kept the field in row 1, choosing
-                    // that row again must also make its record current.
                     fixture::go_to_record(2),
-                    note("$last", "Get ( RecordNumber )"),
+                    note(
+                        "$last",
+                        r#"Get ( ActivePortalRowNumber ) & "/" & Get ( ActiveFieldContents ) & "/" & Tasks::Name"#,
+                    ),
                     go_to_portal_row_number("1"),
                     note("$back", state),
                     set_field(OCCURRENCE, NAME, 1, r#""saved""#),
                     select("2"),
                     note("$saved", state),
+                    fixture::go_to_record(1),
+                    note("$whole", state),
                     show(
                         r#""found " & $same & " " & $past & " " & $veto & " " & $second &
-                            " " & $previous & " " & $field & " " & $last & " " & $back & " " & $saved"#,
+                            " " & $previous & " " & $field & " " & $last & " " & $back &
+                            " " & $saved & " " & $whole"#,
                     ),
                 ],
             ),
@@ -1979,7 +1983,7 @@ fn a_found_set_portal_commits_only_when_moving_to_another_record() {
     expect(
         &mut app,
         "Found rows",
-        "found 0/1/1/2/0 101/1/1/2/0 20/1/0/2/1 0/2/2/0/1 0/1/1/0/1 Name 2 0/1/1/0/1 0/2/2/0/2",
+        "found 0/1/1/2/0 101/1/1/2/0 20/1/0/2/1 0/2/2/0/1 0/1/1/0/1 Name 2/Ship/Ship 0/1/1/0/1 0/2/2/0/2 0/1/1/0/2",
     );
     assert_eq!(stored(&hosted, TABLE, &[(NAME, 1)]), expected);
 }
