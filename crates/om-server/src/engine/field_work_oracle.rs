@@ -14,8 +14,9 @@
 //!
 //! `OM_ORACLE_FIRST` sets the first seed (0), `OM_ORACLE_SEEDS` the number
 //! of seeds (96), `OM_ORACLE_VERBOSE` prints the start of each reply,
-//! and `OM_ORACLE_CHECK` runs every operation under the checking
-//! transaction (`FileEngine::check_writes`).
+//! `OM_ORACLE_CHECK` runs every operation under the checking transaction
+//! (`FileEngine::check_writes`), and `OM_STORE_SHADOW` runs every operation
+//! again on the store engine's backing and compares (`engine::shadow`).
 //!
 //! Each seed hosts a file of its own. Its tree is, by the seed's remainder
 //! by 5, one of #751's shaped trees (4: `shaped_tree`, records, record list,
@@ -1099,7 +1100,9 @@ impl log::Log for Logged {
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
+        // The lines the shadow's twin writes again (`OM_STORE_SHADOW`) are
+        // not the file engine's.
+        if self.enabled(record.metadata()) && !super::super::shadow::in_twin() {
             let line = format!("{} {}", record.level(), record.args());
             self.0.lock().unwrap().push(line);
         }
@@ -1226,6 +1229,10 @@ impl Side {
         if check {
             engine.check_writes();
         }
+        // The store engine's backing run as a shadow, when asked.
+        if super::super::shadow::asked() {
+            engine.shadow_writes();
+        }
         Side {
             engine,
             drawn,
@@ -1338,7 +1345,11 @@ pub(super) fn run_seed(
     check: bool,
     logged: Option<&Logged>,
     mut explore: Option<&mut dyn Explore>,
-) -> (String, std::collections::BTreeSet<&'static str>) {
+) -> (
+    String,
+    std::collections::BTreeSet<&'static str>,
+    Option<super::super::ShadowCounts>,
+) {
     let verbose = std::env::var_os("OM_ORACLE_VERBOSE").is_some();
     let t = uint_segment(fixture::TABLE);
     let script = LockUser {
@@ -1600,7 +1611,7 @@ pub(super) fn run_seed(
         hex(logs.finish()),
         marks.join(" "),
     );
-    (line, reached)
+    (line, reached, file.engine.shadow_counts())
 }
 
 #[test]
@@ -1623,8 +1634,12 @@ fn field_work_oracle() {
         .chain(AIMS.iter().map(|aim| (aim_name(*aim), 0)))
         .collect();
     let mut all = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut shadowed = super::super::ShadowCounts::default();
     for seed in first..first + seeds {
-        let (line, reached) = run_seed(seed, check, Some(logged), None);
+        let (line, reached, counts) = run_seed(seed, check, Some(logged), None);
+        if let Some(counts) = counts {
+            shadowed.add(&counts);
+        }
         for kind in reached {
             *reach.entry(kind).or_default() += 1;
         }
@@ -1636,6 +1651,10 @@ fn field_work_oracle() {
         println!("reach: {kind}: {seeds} seeds");
     }
     println!("all seeds: {}", hex(all.finish()));
+    // What the shadow compared and did not, over every seed, when it is on.
+    if super::super::shadow::asked() {
+        println!("{}", shadowed.line());
+    }
 }
 
 /// What [`field_work_over_pages`] leaves on `main`'s side, where the
