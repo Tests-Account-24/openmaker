@@ -1594,8 +1594,28 @@ impl Store {
             (_, None) => {}
         }
         // The repair in force from this open on: the record, an earlier
-        // start's or this one's (section 7.5).
+        // start's or this one's (section 7.5). A known required end stays
+        // as it is: nothing but a leader's answer lowers it.
         let mut fence = log.state().values().repair;
+        let marker = log.state().values().marker.index;
+        if let (
+            true,
+            Some(Repair {
+                required_end: Some(end),
+            }),
+        ) = (member && fencing.lowers_end_to_marker(), fence)
+        {
+            // Planted: the restart takes the marker's index as the required
+            // end when it is lower.
+            if marker < end {
+                let lowered = Some(Repair {
+                    required_end: Some(marker),
+                });
+                log.update_state(|v| v.repair = lowered)
+                    .map_err(OpenError::Log)?;
+                fence = lowered;
+            }
+        }
         if member && fence.is_some() && !found && fencing.clears_on_restart() {
             // Planted: a restart that found no sign clears the record.
             log.update_state(|v| v.repair = None)
