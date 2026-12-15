@@ -7,7 +7,7 @@
 use super::{StepNames, UNKNOWN};
 use crate::key::{FieldSpec, StoredKey};
 use crate::runtime::WindowOptions;
-use crate::step::{flag, Calculation, ScriptStep, VARIABLE_NAME_SLOT};
+use crate::step::{flag, Calculation, ScriptStep};
 use crate::value::bytes_node;
 
 /// The part of a step an issue leaves unset; a `Stored …` option for that
@@ -339,7 +339,7 @@ impl<'a> Parser<'a> {
                 None => 1,
                 Some((_, Ok(n))) if n >= 1 => n,
                 Some((rep, _)) => {
-                    self.calc_into(VARIABLE_NAME_SLOT + slot, rep);
+                    self.calc_into(self.step.variable_repetition_slot(slot), rep);
                     0
                 }
             };

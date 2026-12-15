@@ -656,7 +656,8 @@ fn pasted_text_stores_what_filemaker_shows() {
     assert_eq!(text.calculation(VARIABLE_NAME_SLOT), None);
     let calculated = pasted(lines[1]);
     assert_eq!(calculated.field_spec().unwrap().repetition(), 0);
-    assert!(calculated.calculation(VARIABLE_NAME_SLOT).is_some());
+    assert!(calculated.calculation(10).is_some());
+    assert!(calculated.unclassified().is_empty());
     // By name: `[00 1]` = 1, the name in slot 2 and 0x800 | 0x2000000.
     for line in &lines[2..4] {
         let step = pasted(line);

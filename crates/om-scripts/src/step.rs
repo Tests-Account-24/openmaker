@@ -415,7 +415,25 @@ pub struct ScriptStep {
 /// The variable name of target `n` is text in slot `0x20 + n` (corpus).
 pub const VARIABLE_NAME_SLOT: u16 = 0x20;
 
+pub(crate) fn is_text_insert(id: u16) -> bool {
+    matches!(id, 13 | 14 | 60 | 61 | 77)
+}
+
+/// These steps read the variable repetition from the inline field's
+/// calculation slot, even when XML shows position 32 (script-runtime.md 13.6).
+pub(crate) fn uses_inline_variable_repetition(id: u16) -> bool {
+    is_text_insert(id) || matches!(id, 188 | 189 | 191..=194)
+}
+
 impl ScriptStep {
+    pub(crate) fn variable_repetition_slot(&self, slot: u16) -> u16 {
+        if slot == 0 && uses_inline_variable_repetition(self.id()) {
+            10
+        } else {
+            VARIABLE_NAME_SLOT + slot
+        }
+    }
+
     /// An enabled step with no parameters and no data key yet.
     pub fn new(id: u16) -> Self {
         Self {

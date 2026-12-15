@@ -20,13 +20,15 @@ const CURRENT_TIME: u8 = 29;
 const USER_NAME: u8 = 31;
 
 /// How a step's result reaches its target.
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Write {
     /// The insert steps: into a field at the insertion point (or over its
     /// contents with "Select entire contents"); a variable gets the text
     /// appended unless "Select entire contents" is on (script-runtime.md
     /// 5.3).
-    Insert { select_all: bool },
+    Insert {
+        select_all: bool,
+        repetition: Repetition,
+    },
     /// A result (URL, file, Data API, dialog): replaces a variable; a
     /// field gets it as [`Write::Insert`] does.
     Result { select_all: bool },
@@ -350,6 +352,39 @@ impl Runtime {
         }
     }
 
+    /// Inserts resolve the index before the value calculation. Data file
+    /// steps resolve a source before writing, but a target after reading
+    /// or opening the file, even if the index fails (script-runtime.md 13.6).
+    fn variable_repetition(
+        &mut self,
+        host: &mut dyn ScriptHost,
+        step: &ScriptStep,
+    ) -> Result<Repetition, ErrorCode> {
+        let Some(spec) = step.field_spec().filter(FieldSpec::is_variable) else {
+            return Ok(Repetition::from(1));
+        };
+        if spec.repetition() != 0 || !crate::step::uses_inline_variable_repetition(step.id()) {
+            return Ok(Repetition::from(i64::from(spec.repetition().max(1))));
+        }
+        let index = self
+            .eval_slot(host, step, 10)
+            .filter(|e| !e.value.is_empty())
+            .ok_or(ErrorCode::INVALID)?;
+        let n = index
+            .value
+            .to_number(&Ctx::new(host.locale(), host.today()));
+        let rep = Repetition::from_number(&n).ok_or(ErrorCode::INVALID)?;
+        if n.is_negative() || rep.as_i64() == Some(0) {
+            // Write to Data File reads a source instead of assigning a target.
+            return Err(if step.id() == 192 {
+                ErrorCode::UNAVAILABLE
+            } else {
+                ErrorCode::FIELD_MISSING
+            });
+        }
+        Ok(rep)
+    }
+
     /// Write a step's result to its target: a variable (here) or a field
     /// (the host).
     fn write_target(
@@ -359,20 +394,24 @@ impl Runtime {
         value: Value,
         write: Write,
     ) -> Exec {
-        let (select_all, insert) = match write {
-            Write::Insert { select_all } => (select_all, true),
-            Write::Result { select_all } => (select_all, false),
+        let select_all = match write {
+            Write::Insert { select_all, .. } | Write::Result { select_all } => select_all,
         };
         match step.field_spec() {
             Some(spec) if spec.is_variable() => {
                 let Some(name) = step.variable_name(0).filter(|n| valid_variable_name(n)) else {
                     return Exec::error(ErrorCode::INVALID);
                 };
-                let repetition = i64::from(spec.repetition().max(1));
-                let value = if insert && !select_all {
-                    self.appended(host, &name, repetition, value)
-                } else {
-                    value
+                let (repetition, value) = match write {
+                    Write::Insert { repetition, .. } if !select_all => {
+                        let text = self.appended(host, &name, repetition.clone(), value);
+                        (repetition, text)
+                    }
+                    Write::Insert { repetition, .. } => (repetition, value),
+                    Write::Result { .. } => match self.variable_repetition(host, step) {
+                        Ok(rep) => (rep, value),
+                        Err(code) => return Exec::error(code),
+                    },
                 };
                 self.variables(host, &name).set(&name, repetition, value);
                 Exec::ok()
@@ -405,7 +444,7 @@ impl Runtime {
         &mut self,
         host: &mut dyn ScriptHost,
         name: &str,
-        repetition: i64,
+        repetition: Repetition,
         value: Value,
     ) -> Value {
         let cx_locale = host.locale().clone();
@@ -434,7 +473,7 @@ impl Runtime {
                 let name = step
                     .variable_name(0)
                     .ok_or(HostError::Error(ErrorCode::INVALID))?;
-                let repetition = i64::from(spec.repetition().max(1));
+                let repetition = self.variable_repetition(host, step)?;
                 Ok(self
                     .variables(host, &name)
                     .get(&name, repetition)
@@ -1326,33 +1365,37 @@ impl Runtime {
                     .map_or_else(Value::empty_text, |e| e.value);
                 host.set_field_by_name(&name, value)
             }
-            13 | 14 | 60 => {
-                let selector = match id {
-                    13 => CURRENT_DATE,
-                    14 => CURRENT_TIME,
-                    _ => USER_NAME,
+            _ if crate::step::is_text_insert(id) => {
+                let repetition = match self.variable_repetition(host, step) {
+                    Ok(rep) => rep,
+                    Err(code) => return Exec::error(code),
                 };
-                let context = host.calc_context();
-                let value = self
-                    .calc(host)
-                    .get(selector, &context)
-                    .unwrap_or_else(|_| Value::empty_text());
-                return self.write_target(host, step, value, Write::Insert { select_all });
-            }
-            61 => {
-                let text = step.text(0).unwrap_or_default();
+                let value = match id {
+                    61 => Value::text(step.text(0).unwrap_or_default()),
+                    77 => self
+                        .eval_slot(host, step, 0)
+                        .map_or_else(Value::empty_text, |e| e.value),
+                    _ => {
+                        let selector = match id {
+                            13 => CURRENT_DATE,
+                            14 => CURRENT_TIME,
+                            _ => USER_NAME,
+                        };
+                        let context = host.calc_context();
+                        self.calc(host)
+                            .get(selector, &context)
+                            .unwrap_or_else(|_| Value::empty_text())
+                    }
+                };
                 return self.write_target(
                     host,
                     step,
-                    Value::text(text),
-                    Write::Insert { select_all },
+                    value,
+                    Write::Insert {
+                        select_all,
+                        repetition,
+                    },
                 );
-            }
-            77 => {
-                let value = self
-                    .eval_slot(host, step, 0)
-                    .map_or_else(Value::empty_text, |e| e.value);
-                return self.write_target(host, step, value, Write::Insert { select_all });
             }
             11 | 12 => host.insert_from(insert, id == 12),
             46 => host.clipboard(Clipboard::Cut, insert),
