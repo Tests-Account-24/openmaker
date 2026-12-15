@@ -1419,6 +1419,7 @@ impl WorkerHost<'_> {
                 let uncommitted = &mut self.s.file.window.state.uncommitted;
                 if let Some(draft) = uncommitted.draft_index(key) {
                     let removed = uncommitted.related.remove(draft);
+                    uncommitted.discarded_related_draft = true;
                     // Its record is not to be created: its preview goes (#1047).
                     if let Some(prepared) = removed.prepared {
                         self.p().discard_prepared(prepared.id);

@@ -291,6 +291,9 @@ pub(crate) struct Uncommitted {
     pub assigned_history: Option<om_data::rules::HistoryAssignment>,
     /// Related records changed, created or deleted through the record.
     pub related: Vec<RelatedDraft>,
+    /// Delete Portal Row removed a draft. The parent stays open for
+    /// record triggers even when there is nothing left to write (13.24).
+    pub discarded_related_draft: bool,
     /// New Record made the record: Revert Record removes it. The fields
     /// that held a value when it was made (its auto-entered ones).
     pub new: bool,
@@ -335,6 +338,7 @@ impl Uncommitted {
         !self.session
             && self.cells.is_empty()
             && self.related.is_empty()
+            && !self.discarded_related_draft
             && !self.new
             && self.attachment_field.is_none()
             && self.related_attachments.is_empty()
@@ -922,8 +926,12 @@ impl Window {
         Ok(())
     }
 
-    /// Whether the current record or its related records have unsaved edits.
+    /// Whether leaving the record needs to run its record triggers.
     pub fn is_modified(&self) -> bool {
+        self.state.uncommitted.discarded_related_draft || self.has_writes()
+    }
+
+    fn has_writes(&self) -> bool {
         let open = &self.state.uncommitted;
         !self.state.drafts.is_empty() || !open.cells.is_empty() || !open.related.is_empty()
     }
@@ -1022,9 +1030,12 @@ impl Window {
             // Its writes go through the session, never another transaction.
             Self::require_session(provider)?;
         }
-        if !self.is_modified() {
+        if !self.has_writes() {
             if session {
                 self.commit_session(provider, skip_validation)?;
+            }
+            if std::mem::take(&mut self.state.uncommitted.discarded_related_draft) {
+                self.early_line_totals.clear();
             }
             let new = std::mem::take(&mut self.state.uncommitted.new);
             if new && session && self.state.record.is_some() {
