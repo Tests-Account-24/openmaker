@@ -640,6 +640,9 @@ fn more_scripts() -> Vec<Script> {
     later.set_calculation(0, Some(&file_id()));
     later.value = 2;
     later.flags |= flag::OPTION2;
+    let mut oversized = later.clone();
+    oversized.set_field_spec(0, Some(FieldSpec::new(name.table(), name.field(), 0)));
+    oversized.set_calculation(10, Some(&calc("4294967296")));
     let mut seek = step(195);
     seek.set_calculation(0, Some(&file_id()));
     seek.set_calculation(1, Some(&calc("6")));
@@ -731,6 +734,8 @@ fn more_scripts() -> Vec<Script> {
                 write,
                 later,
                 set_variable("$later", "Get ( LastError )"),
+                oversized,
+                set_variable("$later", "$later & Get ( LastError )"),
                 seek,
                 read,
                 position,
@@ -1716,11 +1721,11 @@ fn on_record_commit_fires_when_a_record_is_left_not_at_commit_transaction() {
 #[test]
 fn data_file_steps_write_read_rename_and_delete() {
     // "Hello files" and LF take 12 bytes. Only a known single repetition
-    // lets Name[2] supply empty data and append another LF. Either way
+    // lets Name[2] and Name[2^32] each append another LF. Either way
     // reading five bytes at position 6 gives "files" and leaves us at 11.
     for (calc_schema, expected) in [
-        (true, "files|11|1|13|1|0|0|0"),
-        (false, "files|11|1|12|1|0|0|3"),
+        (true, "files|11|1|14|1|0|0|00"),
+        (false, "files|11|1|12|1|0|0|33"),
     ] {
         let (mut app, state) = open_with(State {
             calc_schema,

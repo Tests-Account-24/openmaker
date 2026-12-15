@@ -1741,6 +1741,24 @@ calculated 2 and calculated 2.7 replaced only repetition 2 with 88.
 A missing index calculation, one only in slot 32, `1 / 0` or an empty
 string gave 111. Zero and -1 gave 102. Both values survived each error.
 
+[O] Two more local copies in FileMaker Pro 26.1.1 used the same global
+Text field. Each script reset the values to 11 and 22 and sought to a
+fresh four-byte region of a 72-byte file of 8s for each calculated
+index. Write used Append line feed. Read consumed two bytes even on
+error. Only successful reads changed a field, replacing the indicated
+value with 88. Opening and closing each file gave 0.
+
+| Index in slot 10 | Write error and bytes | Read error and target |
+| --- | --- | --- |
+| 2, 4294967298 | 0, 22 and LF | 0, second |
+| 65537, 4294967297 | 0, 11 and LF | 0, first |
+| 4, 32000, 32001, 65536, 2147483647, 2147483648, 4294967295, 4294967296, 9223372036854775808, 10²⁰ | 0, LF only | 111, none |
+| -1, -4294967295, -9223372036854775809, -10²⁰ | 3, no bytes | 102, none |
+
+[I] The positive indices in these trials behaved as if only the low
+16 bits selected the field repetition. The negative indices failed
+even when those bits would have selected a value.
+
 [O] Four more local copies on FileMaker Pro 26.1.1 for macOS used the
 same three-repetition global Text field. Each trial began with 11 and
 22 in the first two repetitions. Get File Exists (188), Get File Size
@@ -3908,12 +3926,14 @@ returned the four. It ran in FileMaker Pro and by Perform Script on Server
   steps is unmeasured. For data file variables (13.6), other encodings,
   competing file and index errors and side effects in the index
   expression are unmeasured. For field sources and targets, non-global
-  fields, competing errors, other encodings and hosted execution remain
-  unmeasured. The field trials establish which effects survive a bad
-  index. The evaluation order of the argument and index expressions is
-  unmeasured for the four file results. The order of result assignment
-  and host operations for steps 131, 160 and 203, other variable targets
-  and the editor's treatment of an old slot 32 calculation remain open.
+  fields, competing errors (including a missing field), other encodings
+  and hosted execution remain unmeasured. The field trials establish
+  which effects survive a bad index. The order of the argument and
+  index expressions on Read and the four file information steps remains
+  open. Large indices on those four steps are also unmeasured.
+  The order of result assignment and host operations for steps 131,
+  160 and 203, other variable targets and the editor's treatment of
+  an old slot 32 calculation remain open.
 - U12. WebDirect and Data API runtimes were only scanned for their dispatch
   tables; their pause, error and abort overrides were not analyzed.
 - U13. Not reachable with the script oracle: fmsased's own step handlers
