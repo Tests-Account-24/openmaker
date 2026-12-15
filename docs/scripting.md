@@ -312,10 +312,12 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   and deletion target [that draft](https://github.com/OpenMaker-Dev/openmaker/issues/1778).
   Go to Object on the [same portal](https://github.com/OpenMaker-Dev/openmaker/issues/1777)
   finds the saved record, draft or blank row at its new position, or
-  returns 101 if it is gone. Go to Portal Row can explicitly select the
-  replacement. Entering a [field by name](https://github.com/OpenMaker-Dev/openmaker/issues/1771)
-  can still change the target. These rules for concurrent changes are
-  OpenMaker safety choices, unmeasured in FileMaker Pro.
+  returns 101 if it is gone. If the field's exit trigger starts a draft
+  on that blank row, Go to Object keeps the draft. Go to Portal Row can
+  explicitly select the replacement. These are OpenMaker safety choices,
+  unmeasured in FileMaker Pro. Entering a [field by name](https://github.com/OpenMaker-Dev/openmaker/issues/1771)
+  can still change the target. [Reads and Go to Related Record](https://github.com/OpenMaker-Dev/openmaker/issues/1782)
+  can still use a different record at the old position.
 - If OnObjectExit [refuses a move into a portal](https://github.com/OpenMaker-Dev/openmaker/issues/1710),
   Go to Field returns 20. The original field keeps its caret or
   selection even when the destination requests Select/perform.
@@ -1922,7 +1924,8 @@ with unchanged positions, deleting a blank creation row succeeded
 and deleted nothing in both clients. Deleting a saved row changed
 the totals in both. Before Revert, OpenMaker reported
 [RecordOpenState](https://github.com/OpenMaker-Dev/openmaker/issues/1774)
-0 where FileMaker Pro reported 2.
+0 where FileMaker Pro reported 2. The same difference occurred after
+deleting a draft started with Set Field on the blank row.
 
 After Go to Field enters a portal field and Go to Portal Row selects
 a whole row, [resuming a pause](https://github.com/OpenMaker-Dev/openmaker/issues/1780)

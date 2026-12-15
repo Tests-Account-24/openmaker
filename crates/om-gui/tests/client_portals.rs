@@ -2320,6 +2320,52 @@ fn delete_portal_row_deletes_the_active_rows_record() {
     assert_eq!(ids, [1, 3]);
 }
 
+/// Go to Object leaves the note editor. If that exit starts a draft,
+/// returning to the portal should keep that draft active.
+#[test]
+fn naming_a_portal_keeps_the_draft_started_by_its_exit_trigger() {
+    let hosted = host_with("exit-starts-draft", |root| {
+        add_object_exit_trigger(root, PORTAL_BODY, 92);
+        add_script(
+            root,
+            &hidden(fixture::script(
+                92,
+                "Begin note",
+                vec![
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#""from exit""#),
+                    fixture::exit_with("1"),
+                ],
+            )),
+        );
+        add_script(
+            root,
+            &fixture::script(
+                91,
+                "Return to notes",
+                vec![
+                    fixture::on(86, true),
+                    go_to_object(r#""Notes portal""#),
+                    go_to_portal_row_number("3"),
+                    go_to_object(r#""Notes portal""#),
+                    note(
+                        "$row",
+                        r#"Get ( ActivePortalRowNumber ) & "/" & Notes::Body"#,
+                    ),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#""updated""#),
+                    without_dialog(75),
+                    show(r#""kept " & $row & "/" & Get ( LastError )"#),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    let mut before = stored(&hosted, NOTES, &[(BODY, 1)]);
+    expect(&mut app, "Return to notes", "kept 3/from exit/0");
+    before.push((4, vec!["updated".into()]));
+    assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), before);
+}
+
 /// A peer fills the position of a blank row or a draft. A direct
 /// assignment must not edit the peer's note. Naming the portal again
 /// should find the original row before the script deletes it.
@@ -2345,7 +2391,7 @@ fn a_portal_keeps_its_unsaved_target_after_a_peer_insert() {
                 set_field(NOTES_OCCURRENCE, BODY, 0, r#""wrong""#),
                 note("$write", "Get ( LastError )"),
                 go_to_object(r#""Notes portal""#),
-                note("$row", "Get ( ActivePortalRowNumber )"),
+                note("$row", "Get ( ActivePortalRowNumber ) & Notes::Body"),
                 without_dialog(104),
                 note("$delete", "Get ( LastError )"),
                 without_dialog(75),
@@ -2374,7 +2420,8 @@ fn a_portal_keeps_its_unsaved_target_after_a_peer_insert() {
         let before = stored(&hosted, NOTES, &[(BODY, 1)]);
         assert_eq!(before.last().unwrap().1, ["peer"]);
         common::click(&mut app, "Continue");
-        expect_shown(&mut app, "shifted 101/4/0/0");
+        let row = if draft { "4mine" } else { "4" };
+        expect_shown(&mut app, &format!("shifted 101/{row}/0/0"));
         assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), before, "{tag}");
     }
 }

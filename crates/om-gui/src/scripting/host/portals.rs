@@ -840,8 +840,8 @@ impl WorkerHost<'_> {
     }
 
     /// A peer can move a draft or the blank row just as it can move a
-    /// saved record. A write or delete at the old number must still
-    /// reach the row the script chose.
+    /// saved record. Refuse a write or deletion with 101 if the old
+    /// number no longer identifies the selected row.
     fn checked_position(&mut self, portal: &Portal, active: PortalRow) -> HostResult<Row> {
         self.row_of(portal, active.row)?
             .filter(|row| Some(*row) == active.identity)
@@ -1739,19 +1739,50 @@ impl WorkerHost<'_> {
                         saved: BTreeMap::new(),
                         prepared,
                     });
-                // The selected blank is now this draft. Remember its key
-                // even for a numbered row, so a later step cannot mistake
-                // a different draft for the one this assignment started.
-                if let Some(active) = self.s.file.window.state.portal.as_mut().filter(|row| {
-                    row.occurrence == occurrence && row.identity == Some(Row::Creation)
-                }) {
-                    active.identity = Some(Row::New(key));
-                }
+                self.bind_created_row(occurrence, key);
             }
         }
         *self.s.file.cache.borrow_mut() = Default::default();
         self.s.file.window.touch();
         Ok(())
+    }
+
+    /// The selected blank is now this draft. Remember its key even
+    /// for a numbered row, so later steps can distinguish two drafts.
+    fn bind_created_row(&mut self, occurrence: u64, key: crate::scripting::DraftKey) {
+        let window = self.s.file.window.id();
+        let Some(active) = self
+            .s
+            .file
+            .window
+            .state
+            .portal
+            .as_mut()
+            .filter(|row| row.occurrence == occurrence && row.identity == Some(Row::Creation))
+        else {
+            return;
+        };
+        active.identity = Some(Row::New(key));
+
+        // Go to Object can be waiting for this field's exit trigger.
+        // Return to the draft the trigger started on this row.
+        for held in self.s.held.values_mut().filter(|h| h.window == window) {
+            let Act::Portal {
+                row: Some(to),
+                select: false,
+            } = &mut held.act
+            else {
+                continue;
+            };
+            if to.field.is_none()
+                && to.object == active.object
+                && to.occurrence == occurrence
+                && to.row == active.row
+                && to.identity == Some(Row::Creation)
+            {
+                to.identity = active.identity;
+            }
+        }
     }
 
     /// Evaluate the measured replacing Self assignment to the stored match
