@@ -66,6 +66,18 @@ use super::{data_error, note_failure, Act, WorkerHost, BEGUN_RECORD};
 use crate::scripting::PortalIdentity as Row;
 use crate::worker::{LineParent, LinePreview};
 
+// The measured price has a lookup. Only auto-enter calculations take
+// the separate default path here (script-runtime.md 13.24).
+pub(super) fn plain_number(schema: &CalcSchema, related: u64, field: u64) -> bool {
+    schema.field(related, field).is_some_and(|f| {
+        f.class == FieldClass::Data
+            && f.value_type == om_data::calc::ValueType::Number
+            && f.auto_enter.is_none()
+            && f.repetitions == 1
+            && !f.global
+    })
+}
+
 /// The relationship checks are shared, but the field rules differ.
 enum DraftUse {
     Number,
@@ -878,7 +890,7 @@ impl WorkerHost<'_> {
     }
 
     /// A peer can move a draft or the blank row just as it can move a
-    /// saved record. Refuse a write or deletion with 101 if the old
+    /// saved record. Refuse the operation with 101 if the old
     /// number no longer identifies the selected row.
     fn checked_position(&mut self, portal: &Portal, active: PortalRow) -> HostResult<Row> {
         self.row_of(portal, active.row)?
@@ -898,7 +910,7 @@ impl WorkerHost<'_> {
     }
 
     /// The active row of a portal of `occurrence`, if any, and its portal.
-    fn active_row(&mut self, occurrence: u64) -> Option<(Portal, u64)> {
+    fn active_row(&mut self, occurrence: u64) -> Option<(Portal, PortalRow)> {
         let active = self
             .s
             .file
@@ -906,7 +918,7 @@ impl WorkerHost<'_> {
             .state
             .portal
             .filter(|r| r.occurrence == occurrence && r.row > 0)?;
-        Some((self.portal_by_id(active.object)?, active.row))
+        Some((self.portal_by_id(active.object)?, active))
     }
 
     /// [`Self::check_order`] for the active row of a portal of
@@ -1350,21 +1362,8 @@ impl WorkerHost<'_> {
         let render = self.render(state.layout?)?;
         let spec = render.layout.objects.get(row.field?)?.field_spec()?;
         let occurrence = om_layout::occurrence_id(spec.table_key)?;
-        let portal = self.portal_by_id(row.object)?;
         let field = spec.field_id()?;
-        // A row the window identified (a button's click, the user's focus)
-        // is that row in any order; another one only in the relationship's
-        // order (#1027).
-        let identified = match self.clicked_record(&portal).ok()? {
-            Some(record) => Some(Row::Record(record)),
-            None => self.clicked_unsaved(&portal),
-        };
-        let row_kind = match identified {
-            Some(identified) => identified,
-            None if portal.ordered => return None,
-            None => self.row_of(&portal, row.row).ok()??,
-        };
-        let record = match row_kind {
+        let record = match self.active_row_target(row.occurrence).ok()?? {
             Row::Record(record) => record,
             // A record begun in the creation row: what it holds so far.
             Row::New(key) => {
@@ -1495,10 +1494,12 @@ impl WorkerHost<'_> {
                 let uncommitted = &mut self.s.file.window.state.uncommitted;
                 if let Some(draft) = uncommitted.draft_index(key) {
                     let removed = uncommitted.related.remove(draft);
+                    uncommitted.discarded_related_draft = true;
                     // Its record is not to be created: its preview goes (#1047).
                     if let Some(prepared) = removed.prepared {
                         self.p().discard_prepared(prepared.id);
                     }
+                    self.refresh_saved_totals(active.occurrence);
                 }
             }
             Row::Record(record) => {
@@ -1536,6 +1537,7 @@ impl WorkerHost<'_> {
                     saved: BTreeMap::new(),
                     prepared: None,
                 });
+                self.refresh_saved_totals(active.occurrence);
             }
         }
         self.s.file.window.state.portal = None;
@@ -1545,43 +1547,128 @@ impl WorkerHost<'_> {
         Ok(())
     }
 
-    /// The record of the active row of a portal of `occurrence`: what a
-    /// related field reads and where `Go to Related Record` starts from
-    /// (Claris: the related record of the selected row). `None` without
-    /// one, on a row a script is creating, on the creation row, and in a
-    /// portal that sorts or filters its rows.
-    pub(super) fn active_row_record(&mut self, occurrence: u64) -> Option<u64> {
-        let (portal, row) = self.active_row(occurrence)?;
-        match self.clicked_record(&portal) {
-            Ok(Some(record)) => return Some(record),
-            Err(_) => return None,
-            Ok(None) => {}
+    /// Deleting a saved line or a draft starts a new set of aggregate
+    /// readings. Deleting an untouched creation row leaves them alone (13.24).
+    fn refresh_saved_totals(&mut self, related: u64) {
+        let file = &self.s.file;
+        let (Some(parent), Some(Ok(record))) =
+            (file.occurrence, file.window.state.record.map(u64::try_from))
+        else {
+            return;
+        };
+        if self.related_key(parent, record, related).is_none() {
+            return;
         }
-        if portal.ordered || self.clicked_unsaved(&portal).is_some() {
-            return None;
-        }
-        match self.row_of(&portal, row).ok()?? {
-            Row::Record(id) => Some(id),
-            Row::New(_) | Row::Creation => None,
+        let Some(schema) = self.schema().cloned() else {
+            return;
+        };
+        let open = &mut self.s.file.window.state.uncommitted;
+        open.refreshed_totals.entry(related).or_default().clear();
+        for draft in &mut open.related {
+            if draft.occurrence == related && draft.record.is_some() {
+                draft.first_totals.retain(|&field, _| {
+                    !draft.assigned_inputs.contains_key(&field)
+                        || !plain_number(&schema, related, field)
+                });
+            }
         }
     }
 
-    /// The related draft (its index in `Uncommitted::related`) a begun
-    /// active row of a portal of `occurrence` is creating, as
-    /// [`Self::active_row_record`] answers a stored row's record; `None`
-    /// for another row, and in a portal that sorts or filters its rows.
-    pub(super) fn active_begun_row(&mut self, occurrence: u64) -> Option<usize> {
-        let (portal, row) = self.active_row(occurrence)?;
-        // A row the window identified is that row in any order (#1027).
-        let row = match self.clicked_unsaved(&portal) {
-            Some(row) => row,
-            None if portal.ordered => return None,
-            None => self.row_of(&portal, row).ok()??,
-        };
-        match row {
-            Row::New(key) => self.s.file.window.state.uncommitted.draft_index(key),
-            Row::Record(_) | Row::Creation => None,
+    /// The first read after a deletion can precede the first edit of a
+    /// surviving line. Keep it separate from the readings for new lines.
+    pub(super) fn remember_refreshed_total(
+        &mut self,
+        context: &Context,
+        field: FieldId,
+        function: NumericAggregate,
+    ) {
+        let file = &self.s.file;
+        let state = &file.window.state;
+        if self.elevated
+            || self.report_record.is_some()
+            || !state
+                .uncommitted
+                .refreshed_totals
+                .contains_key(&field.occurrence)
+            || context.occurrence != file.occurrence
+            || context.record != state.record.and_then(|r| u64::try_from(r).ok())
+            || !self
+                .schema()
+                .is_some_and(|s| plain_number(s, field.occurrence, field.field))
+        {
+            return;
         }
+        let open = &mut self.s.file.window.state.uncommitted;
+        if let Some(fields) = open.refreshed_totals.get_mut(&field.occurrence) {
+            let seen = fields.entry(field.field).or_default();
+            if !seen.contains(&function) {
+                seen.push(function);
+            }
+        }
+    }
+
+    /// Only Set Field inputs participate in the saved-row deletion trials.
+    pub(super) fn refreshed_input(
+        &self,
+        context: &Context,
+        field: FieldId,
+        record: u64,
+    ) -> Option<(usize, String)> {
+        let open = &self.s.file.window.state.uncommitted;
+        if self.elevated
+            || self.report_record.is_some()
+            || !open.refreshed_totals.contains_key(&field.occurrence)
+        {
+            return None;
+        }
+        let (index, draft) = self.aggregate_draft(
+            context.occurrence?,
+            context.record?,
+            field.occurrence,
+            field.field,
+            Some(record),
+        )?;
+        let access = self.schema()?.authenticated_account.set_access.as_ref()?;
+        if draft.typed.contains(&field.field) || !access.modifies_field_id(draft.table, field.field)
+        {
+            return None;
+        }
+        let value = draft.assigned_inputs.get(&field.field)?;
+        Some((index, value.clone().unwrap_or_default()))
+    }
+
+    /// A scalar read and Go to Related Record must agree on which row
+    /// the script chose. A stale position has no value and cannot supply
+    /// the destination record, even when another row took its place.
+    pub(super) fn active_row_target(&mut self, occurrence: u64) -> HostResult<Option<Row>> {
+        let Some((portal, active)) = self.active_row(occurrence) else {
+            return Ok(None);
+        };
+        if let Some(record) = self.clicked_record(&portal)? {
+            return Ok(Some(Row::Record(record)));
+        }
+        if let Some(unsaved) = self.clicked_unsaved(&portal) {
+            if let Row::New(key) = unsaved {
+                self.draft_target(key)?;
+            }
+            return Ok(Some(unsaved));
+        }
+        if portal.ordered {
+            return Err(ErrorCode::UNAVAILABLE.into());
+        }
+        if Some(occurrence) == self.s.file.occurrence {
+            return self.row_of(&portal, active.row);
+        }
+        self.checked_position(&portal, active).map(Some)
+    }
+
+    /// A valid creation row or draft has no saved record. A stale
+    /// position is an error instead of a request for the first match.
+    pub(super) fn active_row_record(&mut self, occurrence: u64) -> HostResult<Option<u64>> {
+        Ok(match self.active_row_target(occurrence)? {
+            Some(Row::Record(id)) => Some(id),
+            _ => None,
+        })
     }
 
     /// A script's write of `text` into `cell` of a related record of
@@ -3291,7 +3378,7 @@ impl WorkerHost<'_> {
     pub(super) fn item_through_row(&mut self, row: PortalRow, related: u64) -> HostResult<u64> {
         self.check_row_order(row.occurrence)?;
         let id = self
-            .active_row_record(row.occurrence)
+            .active_row_record(row.occurrence)?
             .ok_or(ErrorCode::RECORD_MISSING)?;
         if row.identity.is_some_and(|saved| saved != Row::Record(id)) {
             return Err(ErrorCode::RECORD_MISSING.into());

@@ -332,11 +332,18 @@ occurrence [I; script-runtime.md].
 | "With dialog" Boolean | inverse of `kNoInteract` 0x80 |
 | "Select entire contents" | `kSelectAll` 0x1000 |
 | FieldReference (Specify field) | `kFieldSpec` + `mReserved` |
-| Target (field or variable) | as FieldReference; variable as in 4.1 |
+| Target (field or variable) | as FieldReference, with the variable spec from 4.1 and the variable name in text slot `0x20 + n` for target n (section 10 and [FileMaker XML on paste](#filemaker-xml-on-paste)) |
 | File list (`SerializeFileNames(slot 0)`) | `kFilePath` + `82` path list, `20` references |
 | Restore | `kRestore` 0x2000000 |
 | On/Off steps (Allow User Abort, Set Error Capture, Set Use System Formats, Allow Formatting Bar, Set Layout Object Animation, Set Revert Transaction on Error) | On = `kTurnOn` 0x20000; `kSetOnOff` 0x10000 also read, seen with On (0x30000) in FMServer_Sample [O] |
 | Script reference stored "with position" (callback scripts) | the script key as a calculation in a slot whose formula is a quoted text literal of the key segment in hex (`"08"`), with a flag bit marking it present (`SetScriptKeyWithStorePosition`; Perform Script on Server with Callback: slot 3, `0x100`, section 12.2) [O] |
+
+[O] A local file contained 14 Insert from URL steps, one Open Data File
+step and one Write to Data File step with variable targets. All 16 had a
+name in text slot 32 and no text in slot 0. [I] The same convention applies
+to Save Records as PDF and Trigger Claris Connect Flow. The latter has
+a separate Text parameter in slot 0. [U] A Pro-authored variable target
+on either of those two steps.
 
 ## 5. Schemas
 
@@ -630,7 +637,7 @@ indexes, none differ).
 | Export Records, Save a Copy as, Save Records as PDF, Snapshot Link (36, 37, 144, 152) | `kOpenAutomatically` and `kCreateEmail` |
 | Show Custom Dialog (87) | input labels are the calculations in slots 2-4; slots 5-7 hold calculated button labels beside the text labels; numeric slots 3-5 are always stored (slot 3 = 1 in 1,224 of 1,391, OK commits) and 0-2 only with input fields (831/831), so 3-5 are the commit flags and 0-2 the password flags, the CSV's assignment swapped (Med) |
 | Replace Field Contents (91) | `[00 1, 03]` 1 current contents, 2 serial numbers, 3 calculated result (111 calculated = 111 with a calculation); `[00 2, 03]` increment, `[00 3, 01]` initial value, `[00 0, 11]` = `01 00`, `[00 4-6, 03]` options (meanings in 11.8) |
-| Insert File (131) | `8c` (`KFileFilterSpec`, with `kExtendedData`), a calculation in slot 0, `kStoreReference` |
+| Insert File (131) | `8c` (`KFileFilterSpec`, with `kExtendedData`), a calculation in slot 0, `kStoreReference`. In a separate local file, both inline field targets with repetition 0 had formatted and Polish calculation streams in slot 10. The nine with repetition 1 had no calculation there [O]. Slot 10 holds the field repetition by the inline field convention in “FileMaker XML on paste” [I]. Editing and running these steps in Pro remain unmeasured. |
 | Read from Data File, Set Data File Position (193, 195) | `kExtendedData` accompanies the slot 1 calculation |
 | Get Folder Path (181) | a calculation in slot 2 beside the target variable (its repetition, as Set Variable) |
 | Perform JavaScript in Web Viewer (175) | `[00 0, 03]` = the parameter count; parameter i is the calculation in slot 10 + i (17 parameters reach slot 26) |
@@ -2759,7 +2766,7 @@ and the cached indexes:
 | Flag (one flag or numeric location) | checkbox | `set_flag`, `set_number_bool` |
 | Choice (step value or slot list value) with labels | pop-up menu | `set_parameter` (step value and `kMenuSelection`), `set_list_value`; the parameter's flag bits are set with it (Loop's Flush is read only with `kOption`) |
 | Calculation (one slot) | text field of the calculation text and Specify… (Specify Calculation above) | `set_calculation`; flag bits of the parameter follow the calculation (Set Field By Name's `kFieldSpecByCalc`, Read from Data File's amount) |
-| Text (one slot; Insert Text's slot 1 or 0, the one holding the text) | text field | `set_text` |
+| Text (one slot, slot 0 for Insert Text) | text field | `set_text` |
 | Number (one slot) | text field | `set_number` |
 | Field, Target (one spec) | the field (`Table::Field`) or variable, Specify… (Specify Field, Specify Target) | `set_field_spec`, `set_variable_target`; a variable target made a field loses its name text at `0x20 + n` |
 | Layout (`mReserved`) | the layout's name, Specify… (Specify Layout); for Go to Related Record `<Current Layout>` for step value 1, first in its Specify Layout list | `set_member_key`; Go to Layout and Go to Related Record also get step value 5; New Window gets value 5 without `kMenuSelection`. Go to Related Record's `<Current Layout>`, once chosen, is step value 1 (with `kMenuSelection`, as the choice setter writes it) and no layout key, as the step text and XML store it, also for a step that read as no layout (value 0, or 5 without a key); a value 1 step shows it whatever key it still holds. A layout by name or number calculation (values 3 and 4, inferred from Go to Layout, 11.8) keeps the row as stored |

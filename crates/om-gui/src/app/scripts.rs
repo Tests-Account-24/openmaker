@@ -590,8 +590,11 @@ impl OpenMakerApp {
             1
         } else if !drafts.is_empty()
             || document.related_edited(session)
-            || uncommitted
-                .is_some_and(|u| !u.cells.is_empty() || u.related.iter().any(|d| d.deleted))
+            || uncommitted.is_some_and(|u| {
+                !u.cells.is_empty()
+                    || u.discarded_related_draft
+                    || u.related.iter().any(|d| d.deleted)
+            })
         {
             2
         } else {
@@ -601,6 +604,12 @@ impl OpenMakerApp {
             .zip(schema)
             .and_then(|(occurrence, schema)| schema.table_of(occurrence))
             .map(|table| table.id);
+        let open_parent = table
+            .zip(current)
+            .filter(|_| info.record_open_state != Some(0));
+        info.open_related_records = uncommitted
+            .filter(|_| !find)
+            .map_or(0, |u| u.open_related_records(open_parent));
         let (Some(table), Some(record), Mode::Browse) = (table, current, self.w.mode) else {
             return;
         };

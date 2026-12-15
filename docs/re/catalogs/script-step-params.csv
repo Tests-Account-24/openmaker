@@ -21,9 +21,9 @@ step_id,step_name,order,parameter,xml_type,storage,values,default,evidence,notes
 12,Insert from Last Visited,1,Select entire contents,Boolean,flag:0x1000,,Off,xml+params,
 12,Insert from Last Visited,2,Field,FieldReference,reserved:field,,,xml+params,kFieldSpec 0x1 + 14-byte DBFieldSpec in mReserved
 13,Insert Current Date,1,Select entire contents,Boolean,flag:0x1000,,Off,xml+params,
-13,Insert Current Date,2,Target,Target,reserved:field|slot:0:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0, kTextData); see script-steps.md 4.4"
+13,Insert Current Date,2,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
 14,Insert Current Time,1,Select entire contents,Boolean,flag:0x1000,,Off,xml+params,
-14,Insert Current Time,2,Target,Target,reserved:field|slot:0:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0, kTextData); see script-steps.md 4.4"
+14,Insert Current Time,2,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
 16,Go to Record/Request/Page,1,With dialog,Boolean,flag:!0x80,,On,xml+params,On/Off; On = flag clear (kNoInteract is the stored bit)
 16,Go to Record/Request/Page,2,Record/Request/Page,List,value,1 First; 2 Last; 3 Previous; 4 Next; 5 By calculation; 6 By number (stored),,xml+params,ScriptRuntimeBase::GetGotoValue; mStepValue with kMenuSelection 0x2
 16,Go to Record/Request/Page,3,Number,Calculation,slot:0:calc,,,xml+params,record number when mStepValue = 5
@@ -104,10 +104,10 @@ step_id,step_name,order,parameter,xml_type,storage,values,default,evidence,notes
 57,Send Event,3,Options,Boolean,slot:2:num|slot:4:num|slot:5:num,,,xml+params+oracle,"XML Options Wait = [00 2]/03, Copy = [00 4]/03, Foreground = [00 5]/03 (u8)"
 59,Insert QuickTime,0,,,,,,xml+params,no parameters: absent from both XML dispatchers and from GenerateParameters
 60,Insert Current User Name,1,Select entire contents,Boolean,flag:0x1000,,Off,xml+params,
-60,Insert Current User Name,2,Target,Target,reserved:field|slot:0:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0, kTextData); see script-steps.md 4.4"
+60,Insert Current User Name,2,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
 61,Insert Text,1,Select entire contents,Boolean,flag:0x1000,,Off,xml+params,
-61,Insert Text,2,Target,Target,reserved:field|slot:0:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0, kTextData); see script-steps.md 4.4"
-61,Insert Text,3,Text,Text,slot:0:text|slot:1:text,,,xml+params,literal text; see script-steps.md
+61,Insert Text,2,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
+61,Insert Text,3,Text,Text,slot:0:text,,,xml+params,literal text; see script-runtime.md 13.24
 62,Pause/Resume Script,1,Pause,List,value,indefinitely / for duration,,xml+params,PauseResumeOptions; mStepValue with kMenuSelection 0x2
 62,Pause/Resume Script,2,Duration (seconds),Calculation,slot:0:calc,,,xml+params,
 63,Send Mail,1,With dialog,Boolean,flag:!0x80,,On,xml+params+oracle,"On/Off; On = flag clear (kNoInteract is the stored bit); written only for client mail; with SMTP or OAuth the writer shows Boolean No dialog True, which stores nothing"
@@ -141,7 +141,7 @@ step_id,step_name,order,parameter,xml_type,storage,values,default,evidence,notes
 76,Set Field,2,Value,Calculation,slot:0:calc,,,xml+params,
 76,Set Field,3,Repetition,Calculation,slot:1:calc,,,xml+params,target repetition calculation (kStandardRepetitionCalculationPos = 1)
 77,Insert Calculated Result,1,Select entire contents,Boolean,flag:0x1000,,Off,xml+params,
-77,Insert Calculated Result,2,Target,Target,reserved:field|slot:0:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0, kTextData); see script-steps.md 4.4"
+77,Insert Calculated Result,2,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
 77,Insert Calculated Result,3,Value,Calculation,slot:0:calc,,,xml+params,
 78,Insert Object,0,,,,,,xml+params,no parameters: absent from both XML dispatchers and from GenerateParameters
 79,Freeze Window,0,,,,,,xml+params,no parameters: absent from both XML dispatchers and from GenerateParameters
@@ -240,7 +240,7 @@ step_id,step_name,order,parameter,xml_type,storage,values,default,evidence,notes
 130,Set Selection,2,Start position,Calculation,slot:0:calc,,,xml+params,
 130,Set Selection,3,End position,Calculation,slot:1:calc,,,xml+params,
 131,Insert File,1,Insert File options,InsertFileOptions,slot:0:num|slot:1:num|slot:2:num|slot:3:calc|slot:4:calc,,,xml+params,"storage (insert/reference), display, compress; dialog title/filters calcs; Low"
-131,Insert File,2,Target,Target,reserved:field|slot:0:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0, kTextData); see script-steps.md 4.4"
+131,Insert File,2,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
 131,Insert File,3,File paths,List,key:20|key:82|flag:0x20,,,xml+params,"kFilePath 0x20; path list text in 82 (KPathString), file references in 20 (KFileReferences)"
 131,Insert File,4,Dialog options,Boolean,flag:0x200,,,xml+params,set on all 6 corpus instances; meaning not recovered
 132,Export Field Contents,1,Create folders,Boolean,flag:0x200,,Off,xml+params,kOption2
@@ -284,7 +284,7 @@ step_id,step_name,order,parameter,xml_type,storage,values,default,evidence,notes
 143,Save Records as Excel,7,Create email,Boolean,flag:0x40000000,,Off,xml+params,
 144,Save Records as PDF,1,Restore,Boolean,flag:0x2000000,,Off,xml+params,kRestore: the stored spec is used without asking
 144,Save Records as PDF,2,Source,List,slot:11:list,,,xml+params,file/target choice
-144,Save Records as PDF,3,Target,Target,reserved:field|slot:0:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0, kTextData); see script-steps.md 4.4"
+144,Save Records as PDF,3,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
 144,Save Records as PDF,4,Append to existing PDF,Boolean,flag:0x100,,Off,xml+params,
 144,Save Records as PDF,5,File paths,List,key:20|key:82|flag:0x20,,,xml+params,"kFilePath 0x20; path list text in 82 (KPathString), file references in 20 (KFileReferences)"
 144,Save Records as PDF,6,Create folders,Boolean,flag:0x200,,Off,xml+params,kOption2
@@ -318,7 +318,7 @@ step_id,step_name,order,parameter,xml_type,storage,values,default,evidence,notes
 160,Insert from URL,1,Verify SSL Certificates,Boolean,flag:0x10000000,,Off,xml+params,
 160,Insert from URL,2,Select entire contents,Boolean,flag:0x1000,,Off,xml+params,
 160,Insert from URL,3,With dialog,Boolean,flag:!0x80,,On,xml+params,On/Off; On = flag clear (kNoInteract is the stored bit)
-160,Insert from URL,4,Target,Target,reserved:field|slot:0:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0, kTextData); see script-steps.md 4.4"
+160,Insert from URL,4,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
 160,Insert from URL,5,URL,Calculation,slot:0:calc,,,xml+params,
 160,Insert from URL,6,cURL options,Calculation,slot:1:calc,,,xml+params,
 160,Insert from URL,7,Do not automatically encode URL,Boolean,flag:0x100,,Off,xml+params,"kOption = XML autoEncode inverted, 38/38 steps compared (script-steps.md 11.8)"
@@ -355,23 +355,23 @@ step_id,step_name,order,parameter,xml_type,storage,values,default,evidence,notes
 185,Configure Region Monitor Script,1,Region monitor,ConfigureRegionMonitorScript,reserved:script|slot:0:calc|slot:1:calc|slot:2:calc|slot:3:calc|slot:4:calc|slot:5:calc,,,xml+params,iOS only; Low
 187,Configure Local Notification,1,Local notification,ConfigureLocalNotification,reserved:script|value|slot:0:calc|slot:1:calc|slot:2:calc|slot:3:calc|slot:4:calc|slot:5:calc,,,xml+params,iOS only; Low
 188,Get File Exists,1,File paths,List,key:20|key:82|flag:0x20,,,xml+params,"kFilePath 0x20; path list text in 82 (KPathString), file references in 20 (KFileReferences)"
-188,Get File Exists,2,Target,Target,reserved:field|slot:0:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0, kTextData); see script-steps.md 4.4"
+188,Get File Exists,2,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
 189,Get File Size,1,File paths,List,key:20|key:82|flag:0x20,,,xml+params,"kFilePath 0x20; path list text in 82 (KPathString), file references in 20 (KFileReferences)"
-189,Get File Size,2,Target,Target,reserved:field|slot:0:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0, kTextData); see script-steps.md 4.4"
+189,Get File Size,2,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
 190,Create Data File,1,File paths,List,key:20|key:82|flag:0x20,,,xml+params,"kFilePath 0x20; path list text in 82 (KPathString), file references in 20 (KFileReferences)"
 190,Create Data File,2,Create folders,Boolean,flag:0x200,,Off,xml+params,kOption2
 191,Open Data File,1,File paths,List,key:20|key:82|flag:0x20,,,xml+params,"kFilePath 0x20; path list text in 82 (KPathString), file references in 20 (KFileReferences)"
-191,Open Data File,2,Target,Target,reserved:field|slot:0:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0, kTextData); see script-steps.md 4.4"
+191,Open Data File,2,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
 192,Write to Data File,1,File ID,Calculation,slot:0:calc,,,xml+params,
-192,Write to Data File,2,Target,Target,reserved:field|slot:0:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0, kTextData); see script-steps.md 4.4"
+192,Write to Data File,2,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
 192,Write to Data File,3,Write as,List,value,1 UTF-16; 2 UTF-8,,xml+params,UserFileEncoding; mStepValue with kMenuSelection 0x2
 192,Write to Data File,4,Append line feed,Boolean,flag:0x200,,Off,xml+params,
 193,Read from Data File,1,File ID,Calculation,slot:0:calc,,,xml+params,
 193,Read from Data File,2,Amount,Calculation,slot:1:calc,,,xml+params,
-193,Read from Data File,3,Target,Target,reserved:field|slot:0:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0, kTextData); see script-steps.md 4.4"
+193,Read from Data File,3,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
 193,Read from Data File,4,Read as,List,value,1 UTF-16; 2 UTF-8; 3 Bytes,,xml+params,UserFileEncoding; mStepValue with kMenuSelection 0x2
 194,Get Data File Position,1,File ID,Calculation,slot:0:calc,,,xml+params,
-194,Get Data File Position,2,Target,Target,reserved:field|slot:0:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0, kTextData); see script-steps.md 4.4"
+194,Get Data File Position,2,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
 195,Set Data File Position,1,File ID,Calculation,slot:0:calc,,,xml+params,
 195,Set Data File Position,2,New position,Calculation,slot:1:calc,,,xml+params,
 196,Close Data File,1,File ID,Calculation,slot:0:calc,,,xml+params,
@@ -383,7 +383,7 @@ step_id,step_name,order,parameter,xml_type,storage,values,default,evidence,notes
 201,Configure NFC Reading,1,NFC options,NFCTagReader,reserved:script|value|slot:0:calc|slot:1:calc|slot:2:calc,,,xml+params,iOS only; Low
 202,Configure Machine Learning Model,1,Core ML model,ConfigureCoreML,value|slot:0:calc|slot:1:calc|key:20|key:82,,,xml+params,macOS/iOS only; Low
 203,Execute FileMaker Data API,1,Select entire contents,Boolean,flag:0x1000,,Off,xml+params,
-203,Execute FileMaker Data API,2,Target,Target,reserved:field|slot:0:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0, kTextData); see script-steps.md 4.4"
+203,Execute FileMaker Data API,2,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
 203,Execute FileMaker Data API,3,Request,Calculation,slot:0:calc,,,xml+params,
 205,Open Transaction,1,Commit index,Index,value,,,xml+params,mStepValue: index of the matching Commit Transaction (script-runtime.md 8.2)
 205,Open Transaction,2,Collapsed,Boolean,flag:0x2000000,,Off,xml+params,Script Workspace fold state of a block step (label 303)
@@ -407,7 +407,7 @@ step_id,step_name,order,parameter,xml_type,storage,values,default,evidence,notes
 211,Trigger Claris Connect Flow,1,Verify SSL Certificates,Boolean,flag:0x10000000,,Off,xml+params,
 211,Trigger Claris Connect Flow,2,Select entire contents,Boolean,flag:0x1000,,Off,xml+params,
 211,Trigger Claris Connect Flow,3,With dialog,Boolean,flag:!0x80,,On,xml+params,On/Off; On = flag clear (kNoInteract is the stored bit)
-211,Trigger Claris Connect Flow,4,Target,Target,reserved:field|slot:0:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0, kTextData); see script-steps.md 4.4"
+211,Trigger Claris Connect Flow,4,Target,Target,reserved:field|slot:32:text,,,xml+params,"field (kFieldSpec + mReserved) or variable (name text in slot 0x20, kTextData); see script-steps.md 4.4"
 211,Trigger Claris Connect Flow,5,Flow,Calculation,slot:0:calc|slot:1:calc|slot:2:calc|slot:3:calc,,,xml+params,"URL 0, cURL/JSON data 1, JSON output 2, authentication 3"
 211,Trigger Claris Connect Flow,6,Text,Text,slot:0:text,,,xml+params,
 212,Configure AI Account,1,Verify SSL Certificates,Boolean,flag:0x10000000,,Off,xml+params+oracle,

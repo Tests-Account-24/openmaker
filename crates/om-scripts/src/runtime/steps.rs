@@ -1340,7 +1340,7 @@ impl Runtime {
                 return self.write_target(host, step, value, Write::Insert { select_all });
             }
             61 => {
-                let text = step.text(1).or_else(|| step.text(0)).unwrap_or_default();
+                let text = step.text(0).unwrap_or_default();
                 return self.write_target(
                     host,
                     step,
