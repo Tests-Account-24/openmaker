@@ -137,6 +137,9 @@ pub(crate) struct WindowState {
     pub portal: Option<PortalRow>,
     /// What scripts left on the current record that no commit has kept.
     pub uncommitted: window::Uncommitted,
+    /// Layout, record and revision of the edit the desktop left out of
+    /// this snapshot. An empty reply cannot acknowledge that edit.
+    pub omitted_edit: Option<(u32, i64, u64)>,
     pub title: Option<String>,
     pub toolbar: bool,
     pub toolbar_locked: bool,
@@ -260,6 +263,7 @@ impl Default for WindowState {
             select: false,
             portal: None,
             uncommitted: window::Uncommitted::default(),
+            omitted_edit: None,
             title: None,
             toolbar: true,
             toolbar_locked: false,
