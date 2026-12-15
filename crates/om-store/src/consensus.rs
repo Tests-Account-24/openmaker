@@ -338,6 +338,9 @@ pub enum Plant {
     /// A page the member keeps under the copy is taken without reading and
     /// checking it.
     KeptUnchecked,
+    /// A new copy of the state a member is copying, from the same leader,
+    /// begins again from nothing.
+    CopyNotContinued,
 }
 
 /// How a member's open keeps the fence, by the planted defect.
@@ -1849,12 +1852,30 @@ impl Core {
         {
             return;
         }
-        let same = self.receiving.is_some_and(|r| {
-            (r.leader, r.term, r.leader_start, r.copy)
-                == (offer.leader, offer.term, offer.leader_start, offer.copy)
-        });
-        if same {
+        let Some(r) = self.receiving.as_mut() else {
+            self.receiving = Some(offer);
+            out.push(Action::BeginCopy {
+                at: offer.at,
+                hash: offer.hash,
+                trees,
+            });
             return;
+        };
+        let leader = (r.leader, r.term, r.leader_start);
+        if leader == (offer.leader, offer.term, offer.leader_start) {
+            if r.copy == offer.copy {
+                return;
+            }
+            // A new copy of the same state from the same leader and start,
+            // its last pin ended (by age, or by a pause in the member's
+            // requests): the member goes on with what it took, under the
+            // new copy's number (OpenMaker's decision: what it took is
+            // still that state's).
+            if (r.at, r.hash) == (offer.at, offer.hash) && !planted!(self, CopyNotContinued) {
+                r.copy = offer.copy;
+                self.want(out);
+                return;
+            }
         }
         self.receiving = Some(offer);
         out.push(Action::BeginCopy {

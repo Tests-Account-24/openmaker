@@ -790,6 +790,9 @@ struct World {
     damage_give: bool,
     /// A fixed schedule's fault: every answer of a copy is lost.
     lose_gives: bool,
+    /// A fixed schedule's fault: every answer of a copy is delivered this
+    /// many ticks late.
+    delay_gives: u64,
     /// Answers for a required end held back until their member has taken a
     /// higher term than theirs, or until a tick.
     held_answers: Vec<(u64, Message)>,
@@ -896,6 +899,7 @@ impl World {
             judge_fence: setup.plant != Some(Plant::Unfenced),
             damage_give: false,
             lose_gives: false,
+            delay_gives: 0,
             cov: Coverage {
                 repair_schedules: u64::from(repair.is_some()),
                 ..Coverage::default()
@@ -1492,6 +1496,10 @@ impl World {
                     if give && self.lose_gives {
                         self.cov.sent += 1;
                         self.cov.dropped += 1;
+                    } else if give && self.delay_gives > 0 {
+                        self.seq += 1;
+                        self.cov.sent += 1;
+                        self.flight.push((self.now + self.delay_gives, self.seq, m));
                     } else if want && self.faults && self.rng.one_in(40) {
                         // A copy's request held back for longer than the
                         // leader's pin lasts unasked: the pin ends, and the
@@ -2702,6 +2710,7 @@ impl World {
         let healthy = self.split.is_none()
             && self.back == Return::Idle
             && !self.lose_gives
+            && self.delay_gives == 0
             && self.nodes.iter().all(|n| n.member.is_some())
             && (!self.faults || (self.storm.weight == 0 && !self.lag));
         let newest = self.oracle.leaders.keys().next_back().copied();
@@ -5030,7 +5039,7 @@ const MEASURED: [Plant; 7] = [
 /// past the state, cut short or whole): each must be
 /// found by a case of its fixed schedule ([`scheduled_case`]), whatever the
 /// seeds find, and the seeded runs only measure them.
-const SCHEDULED: [Plant; 17] = [
+const SCHEDULED: [Plant; 18] = [
     Plant::EndOfEarlierTerm,
     Plant::EndOfEarlierStart,
     Plant::EndNotReplaced,
@@ -5048,6 +5057,7 @@ const SCHEDULED: [Plant; 17] = [
     Plant::LogKeptByIndex,
     Plant::CopyPagesKept,
     Plant::PinAgeless,
+    Plant::CopyNotContinued,
 ];
 
 /// How many cases the fixed schedule that must find `plant` has.
@@ -5068,6 +5078,7 @@ fn copy_case(plant: Plant) -> Option<usize> {
         Plant::InstalledPartWay | Plant::PageHashUnchecked => Some(0),
         Plant::CopyPagesKept => Some(3),
         Plant::PinAgeless => Some(4),
+        Plant::CopyNotContinued => Some(5),
         Plant::AckBeforeStateClearing => Some(1),
         Plant::LeaveByStateBeforeEnd => Some(2),
         Plant::StateOfEarlierTerm | Plant::LeaveByStateEarlierTerm => Some(3),
@@ -5242,6 +5253,8 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
         Plant::LogKeptByIndex => (&[Check::Installed], &[]),
         Plant::CopyPagesKept => (&[Check::CopyHeld], &[]),
         Plant::PinAgeless => (&[Check::Pinned], &[]),
+        // A copy that outlasts its pin never completes.
+        Plant::CopyNotContinued => (&[Check::Settle], &[]),
         // Held by the store's own tests: no cluster schedule reaches them.
         Plant::InstallFinishedByShape | Plant::KeptUnchecked => (&[Check::Installed], &[]),
         // What a member in repair stored counted as acknowledged, seen in
@@ -9076,7 +9089,11 @@ fn copy_change(k: u64) -> Payload {
 ///   term 1: M drops the copy and copies B's;
 /// - 4: every answer of the copy is lost for 70 election timeouts while M
 ///   keeps asking: A ends its pin once the copy has been open 64, and
-///   offers again; then the answers flow and M catches up.
+///   offers again; then the answers flow and M goes on with the copy and
+///   catches up;
+/// - 5: every answer of the copy arrives 25 election timeouts late, so that
+///   the copy outlasts its pin: A offers its state again, and M goes on
+///   with what it took and catches up.
 fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
     let (a, b, m) = (0, 1, 2);
     let mut w = World::scripted_with(3, plant, 8, (40, 1));
@@ -9176,6 +9193,10 @@ fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
         w.run_until(70 * election, |_| false)?;
         w.lose_gives = false;
     }
+    let began = w.now;
+    if case == 5 {
+        w.delay_gives = 25 * election;
+    }
     if case == 3 {
         // A is cut off; B wins term 2 with M's vote, M's copy part way.
         w.take(|_, f, t| f == a || t == a);
@@ -9203,7 +9224,8 @@ fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
                 && !l.behind().contains(&x.core.me())
         })
     };
-    if !w.run_until(60 * election, caught_up)? {
+    let within = if case == 5 { 600 } else { 60 };
+    if !w.run_until(within * election, caught_up)? {
         let c = w.core_of(m);
         let text = format!(
             "M did not catch up: {:?}, published {}, receiving {:?}; the leader's committed {}",
@@ -9216,6 +9238,17 @@ fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
     }
     if w.cov.installs == 0 {
         return Err(w.fail(Check::Settle, "M caught up without an install"));
+    }
+    if case == 5 {
+        w.delay_gives = 0;
+        if w.now - began <= 64 * election || w.cov.copies != 1 {
+            let text = format!(
+                "the copy took {} ticks in {} copies begun: it did not outlast its pin in one",
+                w.now - began,
+                w.cov.copies
+            );
+            return Err(w.fail(Check::Settle, text));
+        }
     }
     if case == 0 && (w.damage_give || w.cov.page_damage != 1) {
         return Err(w.fail(Check::Settle, "no page below a root was damaged in flight"));
@@ -9241,7 +9274,7 @@ fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
 /// was in it, every check holding on the way.
 #[test]
 fn a_member_behind_the_leader_s_base_copies_its_state_and_catches_up() {
-    for case in 0..5 {
+    for case in 0..6 {
         let w = copy_behind(None, case).unwrap_or_else(|e| panic!("case {case}: {e}"));
         let left = w.cov.left_by_install;
         assert_eq!(left, u64::from(case == 1), "case {case}: {:?}", w.cov);

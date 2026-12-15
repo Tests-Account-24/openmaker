@@ -4824,7 +4824,14 @@ Not built yet, and what stands in for it:
   would apply entries that are not committed
   ([#850](https://github.com/OpenMaker-Dev/openmaker/issues/850)).
 - Resuming a copy of the leader's state across a restart of the member
-  (section 7.5, "State, as built"): the copy starts over.
+  (section 7.5, "State, as built"): the copy starts over
+  ([#1901](https://github.com/OpenMaker-Dev/openmaker/issues/1901)).
+- Keeping what a copy took when the leader's next offer is of a later
+  state (section 7.5, "The pin"): the copy begins again, so under a
+  leader that checkpoints at least once every 64 election timeouts a copy
+  must complete within one pin, and a state larger than that allows is
+  never copied
+  ([#1913](https://github.com/OpenMaker-Dev/openmaker/issues/1913)).
 - Dropping client connections when a member installs a state (section
   7.5): a duty of whatever runs the member, which nothing does yet.
 - The transport between servers and sessions in the log (sections 7.3,
@@ -5030,7 +5037,25 @@ is marked as OpenMaker's decision, with its reason.
   hostile, holds the leader's space or log for more than 64 election
   timeouts at a time (OpenMaker's bounds). Once a pin has ended, the
   leader's next heartbeat to a member that is still behind offers a new
-  copy, of its newest checkpoint then.
+  copy, of its newest checkpoint then. When that is the state the member
+  is copying, from the same leader and leader start, the member goes on
+  with what it took, under the new copy's number (OpenMaker's decision:
+  what it took is still that state's, and a re-pin of the leader's newest
+  checkpoint holds nothing a pin of an older one would not). Otherwise it
+  begins again from its own published state, and gives back what the
+  copy took.
+
+  The limit this leaves: a leader that checkpoints at least once every
+  64 election timeouts, as one under writes does, offers another state
+  after each pin, so a copy must complete within one pin. The member
+  keeps one request's places outstanding, an answer carries at most
+  `min(64, batch_bytes / 16 KiB)` pages, and each level of a tree costs a
+  round trip, so a state that differs from the member's by more than
+  about `64 × election timeout / round trip × pages per answer` pages is
+  never copied from such a leader, and the member stays behind: about
+  82,000 pages (1.3 GB) with a 1 s election timeout, a 50 ms round trip
+  and 1 MiB answers
+  ([#1913](https://github.com/OpenMaker-Dev/openmaker/issues/1913)).
 - **The walk.** The member asks for what it lacks (`Body::StateWant`):
   - the table of the state's trees, each tree's name with its root's
     hash;
@@ -6289,7 +6314,7 @@ Over 3,000 seeds not run before (5000000 to 5002999) the counts were:
   committed.
 
 A fixed schedule plays the copies by hand (`copy_behind`), and fails with
-none planted if any of its five cases goes wrong. Of three members, A
+none planted if any of its six cases goes wrong. Of three members, A
 leads, M stops while A and B commit 30 entries and checkpoint twice, and
 M comes back behind. The cases:
 - a page below a root damaged in flight, which M must not take;
@@ -6300,9 +6325,12 @@ M comes back behind. The cases:
 - B elected in term 2 with M's vote while M copies A's state of term 1,
   so that M drops that copy and copies B's;
 - every answer of a copy lost for 70 election timeouts, M asking all the
-  while, so that A ends each pin at 64 election timeouts and offers a
-  new copy, M dropping the one it took; then the answers flow and M
-  catches up.
+  while, so that A ends its pin at 64 election timeouts and offers a new
+  copy of the same state; then the answers flow and M catches up;
+- every answer of a copy delivered 25 election timeouts late, so that the
+  copy outlasts its pin: A offers the same state again, M goes on with
+  what it took under the new copy's number, and installs with one copy
+  begun.
 
 A second fixed schedule (`copy_over_own_tail`, the review by
 experiment's) copies over a member's own log past the state: M leads
@@ -6607,10 +6635,10 @@ Only where more members are fenced than may go down, as their disks
 record, is the phase skipped, counted: whoever goes down, what is left
 cannot elect.
 
-Fifty-five planted defects (`consensus::Plant`) each name the checks they
+Fifty-six planted defects (`consensus::Plant`) each name the checks they
 must break, and each must be found by one of them: thirty-eight by a seed
-of the default run, and seventeen by a case of a fixed schedule (below):
-seven of leaving repair and ten of copies. A leader counting a success of an earlier term needs
+of the default run, and eighteen by a case of a fixed schedule (below):
+seven of leaving repair and eleven of copies. A leader counting a success of an earlier term needs
 the returning-leader history and then an acknowledgement past the new
 `empty`; since the count check bounds a leader's count by the
 acknowledgements of its own term and start, it sees the wrong count
@@ -6675,7 +6703,7 @@ and leave, and planted it stays in repair, which the progress check finds
 (the leader in office on a healthy network, M short of leaving by its
 deadline). The seeded runs draw each step of that history but hardly
 their order: an answer held past the member's own checkpoint, with no
-entry written after it. Six plants of copies are required of a case of
+entry written after it. Nine plants of copies are required of a case of
 the copy schedule (`copy_behind`, "State copies" above), each found by
 the case of its own and by few seeds of 240:
 - a copy kept across a higher term (11 seeds, 4 of the first 60, case 3);
@@ -6688,7 +6716,9 @@ the case of its own and by few seeds of 240:
 - the acknowledgement that follows the install before the clearing (3,
   case 1);
 - a copy dropped that keeps the pages it took (case 3);
-- a pin with no bound on its age (case 4).
+- a pin with no bound on its age (case 4);
+- a copy of the same state begun again from nothing after its pin ended
+  (case 5: M never catches up).
 
 Two more are required of `copy_over_own_tail`: an install that writes
 no record before its checkpoint (by the start check at 17 of its 61
@@ -6777,6 +6807,8 @@ The other five plants of copies are found by 34 to 39 seeds of 240 and by
   - a pin released as soon as the copy is offered, pins never released,
     and a pin with no bound on its age (the pin check);
   - a copy dropped that keeps the pages it took (the held check);
+  - a copy of the same state begun again after its pin ended (the
+    schedule's own check: the member never catches up);
   - an install that writes no record before its checkpoint (the start
     check, after a power loss part way), and a log kept across an
     install by the state's index alone, not its term and hash (the
