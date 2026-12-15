@@ -14,8 +14,9 @@
 //!   rows;
 //! - the window keeps the active row ([`PortalRow`]; row 0 when the portal
 //!   itself is active): Go to Portal Row, Go to Object and Go to Field set
-//!   it, Go to Record keeps its number on the next record, Commit Records
-//!   and leaving the layout clear it;
+//!   it, Go to Record keeps a related row's number or follows the current
+//!   record in a found-set portal, Commit Records and leaving the layout
+//!   clear it;
 //! - a field step into the portal's occurrence writes the active row's
 //!   record, the creation row a new record; Delete Portal Row deletes the
 //!   row's record; both belong to the current record and are committed
@@ -989,27 +990,43 @@ impl WorkerHost<'_> {
     /// Go to Portal Row: the active portal, else the first portal in the
     /// stacking order. `Ok(false)` past the first or last row (Exit after
     /// last: 101). A move to a row the portal does not have is 101 and
-    /// changes nothing. A portal of the layout's own occurrence moves the
-    /// current record, as Go to Record does.
+    /// changes nothing. In a found-set portal, selecting the current
+    /// record leaves edits open. Moving to a different record commits them.
     pub(super) fn go_to_row(&mut self, movement: RecordMove, select: bool) -> HostResult<bool> {
         let active = self.s.file.window.state.portal;
         let portal = active
             .and_then(|r| self.portal_by_id(r.object))
             .or_else(|| self.first_portal())
             .ok_or(HostError::Error(ErrorCode::UNAVAILABLE))?;
-        if Some(portal.occurrence) == self.s.file.occurrence {
-            return om_data::runtime::Navigation::go_to_record(self, movement, false);
-        }
         // The rows are numbered from the initial row, the first a step
         // reaches; `rows` is the last one's number.
-        let (offset, targets) = self.numbered_rows(&portal)?;
-        let (rows, first) = (
-            offset.saturating_add(targets.len() as u64),
-            offset.saturating_add(1),
-        );
-        let current = active
-            .filter(|r| r.object == portal.object)
-            .map_or(0, |r| r.row);
+        let found = Some(portal.occurrence) == self.s.file.occurrence;
+        let (first, rows, current, targets) = if found {
+            let state = &self.s.file.window.state;
+            if state.mode != om_data::runtime::Mode::Browse || state.uncommitted.new {
+                return om_data::runtime::Navigation::go_to_record(self, movement, false);
+            }
+            // Relative moves start at the current record even with no
+            // portal active. Read the destination by position below.
+            let (window, provider) = self.wp();
+            window
+                .record_id(provider)
+                .map_err(data_error)?
+                .ok_or(ErrorCode::RECORD_MISSING)?;
+            let count = window.found_count(provider).map_err(data_error)?;
+            (1, count, window.state.index.saturating_add(1), Vec::new())
+        } else {
+            let (offset, targets) = self.numbered_rows(&portal)?;
+            let current = active
+                .filter(|r| r.object == portal.object)
+                .map_or(0, |r| r.row);
+            (
+                offset.saturating_add(1),
+                offset.saturating_add(targets.len() as u64),
+                current,
+                targets,
+            )
+        };
         let missing = || Err(HostError::Error(ErrorCode::RECORD_MISSING));
         let row = match movement {
             _ if rows < first => return missing(),
@@ -1038,7 +1055,24 @@ impl WorkerHost<'_> {
         };
         // Choose from the same rows we numbered. A trigger may remove
         // this record or draft before the step can enter it.
-        let identity = if portal.ordered {
+        let identity = if found {
+            let layout = self
+                .s
+                .file
+                .window
+                .state
+                .layout
+                .ok_or(ErrorCode::RECORD_MISSING)?;
+            let (id, _) = self
+                .found_row(layout, row)?
+                .ok_or(ErrorCode::RECORD_MISSING)?;
+            // A peer may have changed the position of the current
+            // record. Do not silently turn a selection into a move.
+            if (row == current) != (self.s.file.window.state.record == Some(id)) {
+                return missing();
+            }
+            Some(Row::Record(id as u64))
+        } else if portal.ordered {
             None
         } else {
             Some(
@@ -1050,7 +1084,9 @@ impl WorkerHost<'_> {
         };
         // Without Select the active field and repetition stay put (13.24).
         // A peer may have replaced the record at this number during a pause.
+        // A field can also be active on a different found-set record.
         if !select
+            && (!found || row == current)
             && identity.is_some()
             && kept.is_some_and(|r| {
                 r.occurrence == portal.occurrence && r.row == row && r.identity == identity
@@ -1067,7 +1103,22 @@ impl WorkerHost<'_> {
             field,
             repetition,
         };
-        if matches!(identity, Some(Row::Record(_) | Row::New(_))) {
+        if found {
+            let state = &self.s.file.window.state;
+            let (layout, from) = state
+                .layout
+                .zip(state.record)
+                .ok_or(ErrorCode::RECORD_MISSING)?;
+            self.run_act(
+                Act::FoundRow {
+                    layout,
+                    from,
+                    row: target,
+                    select,
+                },
+                0,
+            )?;
+        } else if matches!(identity, Some(Row::Record(_) | Row::New(_))) {
             self.enter_bound_row(target, select)?;
         } else {
             // An explicit move to the blank row still wants the blank
@@ -1084,9 +1135,75 @@ impl WorkerHost<'_> {
         Ok(true)
     }
 
-    /// Go to Record keeps the active row's number on the record it goes
-    /// to (s35 A7); a record without that row has no active row and the
-    /// move is 101.
+    fn found_row(
+        &mut self,
+        layout: u32,
+        row: u64,
+    ) -> HostResult<Option<(i64, om_data::RecordPage)>> {
+        let index = row.checked_sub(1).ok_or(ErrorCode::RECORD_MISSING)?;
+        let page = self
+            .p()
+            .records_with_calculations(layout, index, 1, &[])
+            .map_err(data_error)?;
+        let id = page.records.first().map(|r| r.id).filter(|id| *id >= 0);
+        Ok(id.map(|id| (id, page)))
+    }
+
+    /// Recheck the destination after exit and commit triggers. A new
+    /// occupant of the requested position must not receive a later write.
+    pub(super) fn move_in_found_set(
+        &mut self,
+        layout: u32,
+        from: i64,
+        row: PortalRow,
+    ) -> HostResult {
+        let state = &self.s.file.window.state;
+        if state.mode != om_data::runtime::Mode::Browse
+            || state.layout.zip(state.record) != Some((layout, from))
+            || self.s.file.occurrence != Some(row.occurrence)
+        {
+            return Err(ErrorCode::RECORD_MISSING.into());
+        }
+        let Some(Row::Record(id)) = row.identity else {
+            return Err(ErrorCode::RECORD_MISSING.into());
+        };
+        let moving = id != from as u64;
+        if moving == (state.index.saturating_add(1) == row.row) {
+            // An exit trigger changed the found set under this move.
+            return Err(ErrorCode::RECORD_MISSING.into());
+        }
+        if moving {
+            self.commit_window()?;
+        }
+        let (record, page) = self
+            .found_row(layout, row.row)?
+            .ok_or(ErrorCode::RECORD_MISSING)?;
+        if record as u64 != id {
+            return Err(ErrorCode::RECORD_MISSING.into());
+        }
+        if moving {
+            let window = &mut self.s.file.window;
+            window.go_to(row.row - 1);
+            window.accept_current_page(page);
+            self.after(om_data::runtime::TriggerEvent::RecordLoad, None);
+        }
+        Ok(())
+    }
+
+    pub(super) fn focus_portal_row(&mut self, row: Option<PortalRow>, select: bool) {
+        let state = &mut self.s.file.window.state;
+        state.focus = None;
+        state.object = None;
+        state.typing = None;
+        state.selection = None;
+        state.select = select;
+        state.field_focus = row.is_some_and(|row| row.field.is_some());
+        state.portal = row;
+        self.s.file.window.touch();
+    }
+
+    /// Go to Record keeps the row number in a related portal (s35 A7).
+    /// A found-set row follows the current record instead (13.24).
     pub(super) fn keep_row(&mut self, kept: Option<PortalRow>) -> HostResult {
         let Some(mut row) = kept else {
             return Ok(());
@@ -1094,18 +1211,31 @@ impl WorkerHost<'_> {
         let Some(portal) = self.portal_by_id(row.object) else {
             return Ok(());
         };
-        if row.row == 0 || self.row_of(&portal, row.row)?.is_some() {
-            row.identity = if portal.ordered {
-                None
-            } else {
+        let found = Some(portal.occurrence) == self.s.file.occurrence;
+        let target = if row.row == 0 {
+            None
+        } else if found {
+            // Reading the destination can adjust the index when the found
+            // set shrank. Take both the ID and the position from the window.
+            let (window, provider) = self.wp();
+            let id = window
+                .record_id(provider)
+                .map_err(data_error)?
+                .and_then(|id| u64::try_from(id).ok())
+                .ok_or(ErrorCode::RECORD_MISSING)?;
+            row.row = window.state.index.saturating_add(1);
+            Some(Row::Record(id))
+        } else {
+            Some(
                 self.row_of(&portal, row.row)?
-            };
-            row.bind_after_move(portal.own_order);
-            self.s.file.window.state.portal = Some(row);
-            self.s.file.window.touch();
-            return Ok(());
-        }
-        Err(ErrorCode::RECORD_MISSING.into())
+                    .ok_or(ErrorCode::RECORD_MISSING)?,
+            )
+        };
+        row.identity = if portal.ordered { None } else { target };
+        row.bind_after_move(!found && portal.own_order);
+        self.s.file.window.state.portal = Some(row);
+        self.s.file.window.touch();
+        Ok(())
     }
 
     /// Go to Object: the layout object named `name` (layout-model.md 5.5),
@@ -1615,8 +1745,9 @@ impl WorkerHost<'_> {
     }
 
     /// A scalar read and Go to Related Record must agree on which row
-    /// the script chose. A stale position has no value and cannot supply
-    /// the destination record, even when another row took its place.
+    /// the script chose. In a related portal a stale position has no
+    /// value and cannot supply the destination record. A found-set
+    /// portal still reads by position.
     pub(super) fn active_row_target(&mut self, occurrence: u64) -> HostResult<Option<Row>> {
         let Some((portal, active)) = self.active_row(occurrence) else {
             return Ok(None);
@@ -1634,7 +1765,23 @@ impl WorkerHost<'_> {
             return Err(ErrorCode::UNAVAILABLE.into());
         }
         if Some(occurrence) == self.s.file.occurrence {
-            return self.row_of(&portal, active.row);
+            // Every step calculation comes through here. Go to Portal Row
+            // made this record current, so use the window's checked page.
+            // Other steps can keep a row at a different position.
+            let (window, provider) = self.wp();
+            if active.row == window.state.index.saturating_add(1) {
+                let current = window.record_id(provider).map_err(data_error)?;
+                // A refresh can relocate the current record by ID.
+                if active.row == window.state.index.saturating_add(1) {
+                    return Ok(current
+                        .and_then(|id| u64::try_from(id).ok())
+                        .map(Row::Record));
+                }
+            }
+            let layout = window.state.layout.ok_or(ErrorCode::RECORD_MISSING)?;
+            return Ok(self
+                .found_row(layout, active.row)?
+                .map(|(id, _)| Row::Record(id as u64)));
         }
         self.checked_position(&portal, active).map(Some)
     }
