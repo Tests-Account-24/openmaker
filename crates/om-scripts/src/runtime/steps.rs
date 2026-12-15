@@ -451,29 +451,79 @@ impl Runtime {
         }
     }
 
-    /// The value of a step's data source (Write to Data File): a variable
-    /// or a field.
+    /// For data file transfers an absent repetition supplies empty data
+    /// on write, but cannot receive a result (script-runtime.md 13.6).
+    fn data_file_field(
+        &mut self,
+        host: &mut dyn ScriptHost,
+        step: &ScriptStep,
+        spec: &FieldSpec,
+    ) -> Result<Option<FieldRef>, ErrorCode> {
+        let field = field_ref(spec, 1).ok_or(ErrorCode::FIELD_MISSING)?;
+        let info = host
+            .field(field.occurrence, field.field)
+            .ok_or(ErrorCode::FIELD_MISSING)?;
+        if spec.repetition() < 0 {
+            return Err(ErrorCode::UNAVAILABLE);
+        }
+        let repetition = if spec.repetition() == 0 {
+            let Some(index) = self.eval_slot(host, step, 10).map(|e| e.value) else {
+                return Ok(None);
+            };
+            if index.is_empty() || index.is_invalid() {
+                return Ok(None);
+            }
+            let cx = Ctx::new(host.locale(), host.today());
+            let number = index.to_number(&cx);
+            if number.is_nan() {
+                return Ok(None);
+            }
+            let n = number.to_i64();
+            // The sign still matters when the integer part overflows.
+            if number.is_negative() || n == Some(0) {
+                return Err(if step.id() == 192 {
+                    ErrorCode::UNAVAILABLE
+                } else {
+                    ErrorCode::FIELD_MISSING
+                });
+            }
+            n.and_then(|n| u32::try_from(n).ok())
+        } else {
+            Some(field.repetition)
+        };
+        // Even an overflowing positive index needs the same metadata
+        // check. Treating it as absent can append LF or report 111.
+        if repetition != Some(1) && !host.knows_field_repetitions() {
+            return Err(ErrorCode::UNAVAILABLE);
+        }
+        Ok(repetition
+            .filter(|&r| r <= info.repetitions)
+            .map(|repetition| FieldRef {
+                repetition,
+                ..field
+            }))
+    }
+
+    /// Write to Data File resolves its source after the file ID, before
+    /// writing. Even an empty source can append a line feed.
     fn read_target(
         &mut self,
         host: &mut dyn ScriptHost,
         step: &ScriptStep,
     ) -> Result<Value, HostError> {
-        match step.field_spec() {
-            Some(spec) if spec.is_variable() => {
-                let name = step
-                    .variable_name(0)
-                    .ok_or(HostError::Error(ErrorCode::INVALID))?;
-                let repetition = self.variable_repetition(host, step)?;
-                Ok(self
-                    .variables(host, &name)
-                    .get(&name, repetition)
-                    .cloned()
-                    .unwrap_or_else(Value::empty_text))
-            }
-            Some(spec) => host.field_value_of(
-                field_ref(&spec, 1).ok_or(HostError::Error(ErrorCode::FIELD_MISSING))?,
-            ),
-            None => Err(HostError::Error(ErrorCode::FIELD_MISSING)),
+        let spec = step.field_spec().ok_or(ErrorCode::FIELD_MISSING)?;
+        if spec.is_variable() {
+            let name = step.variable_name(0).ok_or(ErrorCode::INVALID)?;
+            let repetition = self.variable_repetition(host, step)?;
+            return Ok(self
+                .variables(host, &name)
+                .get(&name, repetition)
+                .cloned()
+                .unwrap_or_else(Value::empty_text));
+        }
+        match self.data_file_field(host, step, &spec)? {
+            Some(field) => host.field_value_of(field),
+            None => Ok(Value::empty_text()),
         }
     }
 
@@ -1098,6 +1148,10 @@ impl Runtime {
         let dialog = !step.has_flag(flag::NO_INTERACT);
         let select_all = step.has_flag(flag::SELECT_ALL);
         let field = match step.field_spec().filter(|s| !s.is_variable()) {
+            // Write resolves its source after the file ID. The other data
+            // file steps resolve the destination after the operation, so
+            // an index error can leave a file open or a read advanced.
+            Some(_) if matches!(id, 188 | 189 | 191..=194) => None,
             Some(spec) => match self.field_target(host, step, &spec) {
                 Some(field) => Some(field),
                 None => return Exec::error(ErrorCode::FIELD_MISSING),
@@ -1565,7 +1619,7 @@ impl Runtime {
                     189 => host.file_size(&paths).map(Value::number),
                     _ => host.open_data_file(&paths).map(Value::number),
                 };
-                return self.data_file_result(host, step, field, value);
+                return self.data_file_result(host, step, value);
             }
             190 => {
                 let paths = self.paths(host, step);
@@ -1587,12 +1641,12 @@ impl Runtime {
                 let file = self.slot_integer(host, step, 0).unwrap_or(0);
                 let amount = self.slot_integer(host, step, 1);
                 let value = host.read_data_file(file, amount, encoding(step.value));
-                return self.data_file_result(host, step, field, value);
+                return self.data_file_result(host, step, value);
             }
             194 => {
                 let file = self.slot_integer(host, step, 0).unwrap_or(0);
                 let value = host.data_file_position(file).map(Value::number);
-                return self.data_file_result(host, step, field, value);
+                return self.data_file_result(host, step, value);
             }
             195 => {
                 let file = self.slot_integer(host, step, 0).unwrap_or(0);
@@ -1981,20 +2035,26 @@ impl Runtime {
         &mut self,
         host: &mut dyn ScriptHost,
         step: &ScriptStep,
-        field: Option<FieldRef>,
         value: HostResult<Value>,
     ) -> Exec {
         let value = match value {
             Ok(value) => value,
             Err(e) => return Exec::from_host(Err(e)),
         };
+        if let Some(spec) = step.field_spec().filter(|s| !s.is_variable()) {
+            return match self.data_file_field(host, step, &spec) {
+                Ok(Some(target)) => Exec::from_host(host.set_data_file_field(target, value)),
+                Ok(None) => Exec::error(ErrorCode(111)),
+                Err(code) => Exec::error(code),
+            };
+        }
         match self.result_variable(host, step) {
             Ok(variable) => self.write_target(
                 host,
                 step,
                 value,
                 InsertTarget {
-                    field,
+                    field: None,
                     select_all: false,
                 },
                 variable,
