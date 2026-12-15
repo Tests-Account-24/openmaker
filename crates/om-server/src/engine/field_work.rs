@@ -428,14 +428,18 @@ fn removed_in_upkeep(tx: &mut Transaction<'_>, path: Vec<Vec<u8>>) -> Read<()> {
 /// The read that failed behind a write of the upkeep that answered
 /// `reason`: the store engine's backing reads the node a write replaces,
 /// and says so when that read failed (`Transaction::read_failed`). Nothing
-/// else refuses a write of the upkeep, on either backing.
+/// else refuses a write of the upkeep, on either backing. The error says
+/// that much and no more: `reason` is the backing's text, which names the
+/// path read in full (a library member's key, an index's key, which is the
+/// text indexed) and the storage's own reason, and the operation's answer
+/// and the log print a read error as it is.
 fn unread_in_upkeep(tx: &Transaction<'_>, what: &str, reason: String) -> ReadError {
     if !tx.read_failed() {
         unreachable!("{what} in the upkeep was refused: {reason}");
     }
     ReadError::Unreadable {
         path: Vec::new(),
-        why: reason,
+        why: format!("a read behind {what} of the field work failed"),
     }
 }
 

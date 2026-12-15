@@ -50,8 +50,9 @@ pub(crate) use store::{StoreBacking, StoreSavepoint};
 /// since an index's key is the text or the value indexed. A debug server
 /// run on a real file writes such messages to its log (the shadow's
 /// differences, `super::shadow`; the store backing's warnings): they name
-/// where to look, never a record's content.
-#[cfg(debug_assertions)]
+/// where to look, never a record's content. Built in every build, as the
+/// loan's guard names its path through it (a `debug_assert`'s message is
+/// compiled in a release build too).
 pub(crate) fn shown_path<S: AsRef<[u8]>>(path: &[S]) -> String {
     let beneath_index = path.len() > 4
         && om_hbam::slot::be_uint(path[0].as_ref()).is_some_and(|table| table >= 0x8000)

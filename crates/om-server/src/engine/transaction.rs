@@ -551,11 +551,13 @@ impl<'a> Transaction<'a> {
                 .count();
             debug_assert!(
                 shared < lent.len(),
-                "a write or read beneath the subtree lent out at {lent:02x?}"
+                "a write or read beneath the subtree lent out at {}",
+                super::backing::shown_path(lent)
             );
             debug_assert!(
                 !(above && shared == path.len()),
-                "a write or a whole read above the subtree lent out at {lent:02x?}"
+                "a write or a whole read above the subtree lent out at {}",
+                super::backing::shown_path(lent)
             );
         }
     }
