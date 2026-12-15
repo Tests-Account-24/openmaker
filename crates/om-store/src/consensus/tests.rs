@@ -9212,6 +9212,16 @@ fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
         w.delay_gives = 25 * election;
     }
     if case == 3 {
+        // Part way: M's copy has taken pages of A's state.
+        let taken = |w: &World| {
+            w.nodes[m]
+                .member
+                .as_ref()
+                .is_some_and(|x| x.store.space().held > 0)
+        };
+        if !w.run_until(20 * election, taken)? {
+            return Err(w.fail(Check::Settle, "M's copy took no page of A's state"));
+        }
         // A is cut off; B wins term 2 with M's vote, M's copy part way.
         w.take(|_, f, t| f == a || t == a);
         w.win(b, &[m])?;
