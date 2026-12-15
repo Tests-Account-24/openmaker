@@ -1142,11 +1142,22 @@ impl<'a> Run<'a> {
             }
             6 => v.segments.count += 1,
             7 => {
-                // In repair with the marker's index as its required end,
-                // or with its required end not yet known.
+                // In repair with the marker's index as its required end, or
+                // with its required end not yet known; a leader's answer
+                // records one, or a lower one; the repair ends.
                 v.repair = match v.repair {
                     None => Some(Repair {
                         required_end: (self.plan.below(2) == 0).then_some(v.marker.index),
+                    }),
+                    Some(Repair { required_end: None }) if self.plan.below(2) == 0 => {
+                        Some(Repair {
+                            required_end: Some(self.plan.below(100)),
+                        })
+                    }
+                    Some(Repair {
+                        required_end: Some(end),
+                    }) if self.plan.below(2) == 0 => Some(Repair {
+                        required_end: Some(self.plan.below(end + 1)),
                     }),
                     Some(_) => None,
                 }
@@ -1516,6 +1527,68 @@ fn a_version_1_copy_is_read_with_no_cuts() {
         decode(&as_version(4)),
         Ok(Decoded::Valid(20, v, _)) if v.repair == unknown
     ));
+}
+
+/// A repair record goes from a required end not yet known to a known one,
+/// then to a lower one, and ends (format section 1.2): each change an
+/// update written to both slots, as the bytes of each slot show; a known
+/// end is never made unknown again; and a term recorded alone is in both
+/// slots, but for the cluster simulator's planted defect, which writes it to
+/// one.
+#[test]
+fn a_known_required_end_is_written_to_both_slots_and_never_forgotten() {
+    let sim = Sim::new(31);
+    let fs = sim.fs();
+    let mut state = State::create(&fs, &sim.random(), fs.lock().unwrap()).unwrap();
+    let in_both = |sim: &Sim, repair: Option<Repair>| {
+        let bytes = sim.visible(FILE).unwrap();
+        for (slot, copy) in copies_in(&bytes).into_iter().enumerate() {
+            let (_, values) = copy.unwrap_or_else(|| panic!("slot {slot} holds no valid copy"));
+            assert_eq!(values.repair, repair, "slot {slot}");
+        }
+    };
+    let steps = [
+        Some(Repair { required_end: None }),
+        Some(Repair {
+            required_end: Some(40),
+        }),
+        Some(Repair {
+            required_end: Some(12),
+        }),
+        // A required end of zero is a known one.
+        Some(Repair {
+            required_end: Some(0),
+        }),
+    ];
+    for repair in steps {
+        state.update(|v| v.repair = repair).unwrap();
+        in_both(&sim, repair);
+    }
+    let known = state.values().repair;
+    assert!(matches!(
+        state.update(|v| v.repair = Some(Repair { required_end: None })),
+        Err(StateError::Refused(_))
+    ));
+    assert_eq!(state.values().repair, known);
+    in_both(&sim, known);
+    // Read back as written, after an open too.
+    drop(state);
+    let mut state = open(&sim).unwrap();
+    assert_eq!(state.values().repair, known);
+    state.update(|v| v.repair = None).unwrap();
+    in_both(&sim, None);
+    // A term alone: both slots; planted, one.
+    let terms = |sim: &Sim| {
+        let bytes = sim.visible(FILE).unwrap();
+        copies_in(&bytes).map(|c| c.unwrap().1.term)
+    };
+    state.update(|v| v.term = 3).unwrap();
+    assert_eq!(terms(&sim), [3, 3]);
+    state.term_once = true;
+    state.update(|v| v.term = 4).unwrap();
+    let mut seen = terms(&sim);
+    seen.sort_unstable();
+    assert_eq!(seen, [3, 4]);
 }
 
 /// A copy of version 1, as the device holds it: `values`, numbered
