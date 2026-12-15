@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 use om_hbam::OwnedNode;
 
-use super::transaction::Lent;
+use super::transaction::{Lent, WriteError};
 use super::view::{Child, Direction, Head, ReadError, Step, Version, View};
 use crate::derived::Derived;
 use crate::recalc::TableBasis;
@@ -245,11 +245,25 @@ impl<'a> Backing<'a> {
         path: &[Vec<u8>],
         node: Option<OwnedNode>,
         how: Writing,
-    ) -> Result<Option<Written>, String> {
+    ) -> Result<Option<Written>, WriteError> {
         match self {
-            Backing::File(file) => file.store.write_in(&mut file.journal, path, node, how),
+            Backing::File(file) => file
+                .store
+                .write_in(&mut file.journal, path, node, how)
+                .map_err(WriteError::Refused),
             #[cfg(any(test, debug_assertions))]
             Backing::Store(store) => store.write(path, node, how),
+        }
+    }
+
+    /// A read the backing made for itself that failed, or that broke the
+    /// store engine's draft: the change's (`StoreBacking::failed`). The
+    /// file engine's never fail.
+    pub(crate) fn read_failure(&self) -> Option<ReadError> {
+        match self {
+            Backing::File(_) => None,
+            #[cfg(any(test, debug_assertions))]
+            Backing::Store(store) => store.read_failure(),
         }
     }
 

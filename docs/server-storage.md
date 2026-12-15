@@ -2190,10 +2190,9 @@ answers every call as the file engine's does:
   change's, not a savepoint's: no savepoint taken back or unwound forgets
   it, and the change is refused from then on and never stored, while a
   refusal of what the file cannot hold stays with its savepoint, as in the
-  file engine's journal. Not built: a write's error does not tell a failed
-  read from such a refusal, so op73's per-record container store takes one
-  for a library refusal and goes on to the end of its work before the
-  change fails
+  file engine's journal. A write whose own read fails answers it as such
+  (`WriteError::Unread`), so op73's per-record container store ends the
+  work there rather than taking it for a library refusal
   ([#1833](https://github.com/OpenMaker-Dev/openmaker/issues/1833)).
 - **Its loan** is a frozen version taken once the waiting writes are
   applied, read at the lent path. A read that fails as the backing looks
@@ -2866,6 +2865,34 @@ first, each with the test view's runs of its tests:
    every opening of the field-work oracle's seeds 0 to 299, each file
    compared after the failure with itself before and, run again, with a
    twin that saw no failure).
+
+   Every other operation that saves follows one rule, OpenMaker's own, on
+   both engines: a transaction that met a read of the file that failed is
+   never stored (`engine::file::unread_rule`). The transaction notes the
+   first such read (`Transaction::failed_read`): one of its reads, its
+   loan's, a write's own (`WriteError::Unread`, so that a write's error
+   tells a read that failed from a refusal of what the file cannot hold,
+   and op73's container stores end the work there,
+   [#1833](https://github.com/OpenMaker-Dev/openmaker/issues/1833)), and
+   those the store engine's backing makes for itself. Everything the
+   operation changed is taken back, and its reply is its storage error
+   800, "a read of the file failed" (`Outcome::unread`); an account edit
+   answers that it was not written whatever its run answered. Some of
+   these operations read through `.ok()`, which turns a failed read into
+   something else: op86's member-key counter
+   (`schema::write_member_keys`), which would put a counter lower than the
+   stored one; Set Next Serial Value's serial and field definition
+   (`writes::set_next_serial`), which would set the serial counting from
+   1; and the account edits' reads of the accounts, their index and a
+   privilege set (`hosting`), which answered an account missing or not
+   allowed. Under the rule none of these is stored. The file engine's
+   reads never fail, so on it the rule is met only in a test:
+   `engine::tests::every_operation_that_meets_a_failed_read_stores_nothing`
+   fails each read of every kind of operation in turn on both engines'
+   backings, and
+   `every_operation_that_meets_a_failed_page_read_on_the_store_engine_stores_nothing`
+   each read of a page beneath the store engine's backing, once and for
+   good.
 
    What the store engine will need of this: no step holds a table's
    records or its library whole, but three things are held in memory

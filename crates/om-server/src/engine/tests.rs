@@ -5821,6 +5821,310 @@ fn each_change_is_taken_back_whole(tag: &str, tree: &OwnedNode) -> Option<Swept>
     Some(swept)
 }
 
+/// What [`each_failed_read_is_not_stored`] did on one tree: how many runs
+/// met a failed read, by the step's kind, and how many of those the
+/// failed-read rule answered (`file::unread_rule`).
+#[cfg(debug_assertions)]
+#[derive(Debug, Default)]
+struct Unread {
+    faults: BTreeMap<usize, u64>,
+    answered: u64,
+    /// Runs the rule covers that met a failed read and answered otherwise
+    /// than with a storage error: the kind and the reply's start.
+    otherwise: Vec<(usize, String)>,
+}
+
+/// docs/server-storage.md 5, "A read that fails": a transaction that met a
+/// read of the file that failed is never stored. `tree` is hosted twice;
+/// each kind of step ([`seeded_step`]) runs on the first with each of its
+/// reads failed in turn (`READ_FAULT`), the shadow on, so that the store
+/// engine's backing fails the same read: each leaves the file exactly as
+/// it was (deferred work serving it read-only besides), and an operation
+/// the failed-read rule covers answers its storage error 800. The run
+/// that meets no failed read is the one that stores, and its outcome is
+/// the outcome of the same step on the second copy, which never met one
+/// (but for the deferred work at opening, which after a failed read waits
+/// for the next load).
+/// `None` when the tree is not hosted.
+#[cfg(debug_assertions)]
+fn each_failed_read_is_not_stored(tag: &str, tree: &OwnedNode) -> Option<Unread> {
+    use crate::engine::transaction::READ_FAULT;
+    let host = |tag: &str| -> Option<(fixture::TempFile, Arc<Hosted>)> {
+        let disk = fixture::TempFile::from_tree(tag, tree);
+        let hosted = HostedFile {
+            name: fixture::FILE.into(),
+            path: disk.0.clone(),
+        };
+        let hosting = Hosting::load(&[hosted], false, &EventLog::default(), &engine()).ok()?;
+        let file = hosting.by_name(fixture::FILE)?;
+        Some((disk, file))
+    };
+    let (disk, file) = host(tag)?;
+    let (_twin_disk, twin) = host(&format!("{tag}-twin"))?;
+    let drawn = Arc::new(AtomicU64::new(0));
+    let engine = FileEngine::new(Box::new(Rewound(Arc::clone(&drawn))));
+    engine.shadow_writes();
+    let twin_drawn = Arc::new(AtomicU64::new(0));
+    let twin_engine = FileEngine::new(Box::new(Rewound(Arc::clone(&twin_drawn))));
+    let mut unread = Unread::default();
+    let mut reserved: Option<Vec<u8>> = None;
+    for kind in 0..SEEDED_STEPS {
+        let Some((step, given)) = seeded_step(kind, &file, reserved.as_deref()) else {
+            continue;
+        };
+        let (twin_step, _) =
+            seeded_step(kind, &twin, reserved.as_deref()).expect("the twin's step");
+        let what = format!("{tag}: step {kind}");
+        let submit = |engine: &FileEngine, file: &Hosted, step: &Step| match step {
+            Step::Operation(operation) => {
+                engine.submit_with(file, operation.clone(), given.credentials())
+            }
+            Step::Draft(draft) => engine.submit_draft(file, draft.clone()),
+        };
+        let rule = match &step {
+            Step::Operation(operation) => file::unread_rule(operation),
+            Step::Draft(_) => true,
+        };
+        let deferred = matches!(step, Step::Operation(Operation::FinishDeferredWork));
+        twin_drawn.store(drawn.load(Ordering::Relaxed), Ordering::Relaxed);
+        let unfaulted = submit(&twin_engine, &twin, &twin_step);
+        let draws = drawn.load(Ordering::Relaxed);
+        let mut n = 0;
+        let outcome = loop {
+            n += 1;
+            assert!(n < 100_000, "{what}: no end to its reads");
+            let before = untouched(&file, &disk);
+            drawn.store(draws, Ordering::Relaxed);
+            READ_FAULT.with(|fault| fault.set((0, n)));
+            let outcome = submit(&engine, &file, &step);
+            let (reads, _) = READ_FAULT.with(|fault| fault.replace((0, 0)));
+            if reads < n {
+                break outcome;
+            }
+            *unread.faults.entry(kind).or_default() += 1;
+            let read_only = match deferred {
+                true => untouched(&file, &disk).read_only,
+                false => before.read_only,
+            };
+            assert_eq!(
+                untouched(&file, &disk),
+                Untouched {
+                    read_only,
+                    ..before
+                },
+                "{what}: read {n} failing"
+            );
+            assert!(
+                outcome.notices.changes.is_empty(),
+                "{what}: read {n} failing: notices"
+            );
+            if rule && is_storage_error(&outcome.reply) {
+                unread.answered += 1;
+            } else if rule {
+                let reply: String = format!("{:?}", outcome.reply).chars().take(160).collect();
+                unread.otherwise.push((kind, reply));
+            }
+        };
+        // The deferred work at opening keeps its work and serves the file
+        // read-only after a read that failed; run again, it does its work at
+        // the next load (`field_work_faults`), not in this one.
+        if !(deferred && unread.faults.contains_key(&kind)) {
+            assert_eq!(outcome, unfaulted, "{what}: run again with no read failing");
+        }
+        if let Reply::ReserveRecordIds(reply) = &outcome.reply {
+            reserved = reply.record.first().cloned();
+        }
+    }
+    Some(unread)
+}
+
+/// [`each_failed_read_is_not_stored`] on the plain fixture and on the six
+/// trees that give each site each shape once: every kind of operation the
+/// engine runs, each of its reads failed in turn, on both engines'
+/// backings.
+#[cfg(debug_assertions)]
+#[test]
+fn every_operation_that_meets_a_failed_read_stores_nothing() {
+    let shapings = std::iter::once(Shaping::Plain).chain((0..SHAPES.len()).map(Shaping::Each));
+    for shaping in shapings {
+        let (tree, _) = shaped_tree(shaping);
+        let tag = format!("engine-unread-{shaping:?}");
+        let unread = each_failed_read_is_not_stored(&tag, &tree).expect("hosted");
+        eprintln!("{shaping:?}: {unread:?}");
+        assert!(unread.faults.len() >= 15, "{shaping:?}: {unread:?}");
+        assert!(
+            unread.otherwise.is_empty(),
+            "{shaping:?}: {:?}",
+            unread.otherwise
+        );
+    }
+}
+
+/// How [`each_failed_page_read_is_not_stored`] went on one tree: runs that
+/// met a failed page read (and stored nothing), by the step's kind, once
+/// and for good; runs whose fault the operation did not need, which ended
+/// as the run with no fault.
+#[cfg(debug_assertions)]
+#[derive(Debug, Default)]
+struct UnreadPages {
+    once: BTreeMap<usize, u64>,
+    for_good: BTreeMap<usize, u64>,
+    unneeded: u64,
+}
+
+/// docs/server-storage.md 5, "A read that fails", on the store engine's
+/// backing alone: each kind of operation ([`seeded_step`]; drafts, which
+/// the engine completes, left out) runs over a twin of `tree` in a page
+/// store in memory (`shadow::twin_backings`), first with no fault, then
+/// with each read of a page beneath the twin failed in turn, once
+/// (`MemStore::fail_call`), then with each page failing every read
+/// (`MemStore::fail_reads`). A run that met a failed read stores nothing
+/// (`StoreEnd::Unread`); one that did not ends exactly as the run with no
+/// fault, reply and net edits; the twin's pages never change; and the
+/// operation run again with no fault ends as the first time. Each step
+/// then runs on the file engine, for the next. `None` when the tree is not
+/// hosted or not held alike.
+#[cfg(debug_assertions)]
+fn each_failed_page_read_is_not_stored(tag: &str, tree: &OwnedNode) -> Option<UnreadPages> {
+    use om_store::page::MemStore;
+
+    use super::backing::Backing;
+    use super::shadow::{twin_backings, StoreEnd};
+    use super::transaction::Locks;
+    let disk = fixture::TempFile::from_tree(tag, tree);
+    let hosted = HostedFile {
+        name: fixture::FILE.into(),
+        path: disk.0.clone(),
+    };
+    let hosting = Hosting::load(&[hosted], false, &EventLog::default(), &engine()).ok()?;
+    let file = hosting.by_name(fixture::FILE)?;
+    let drawn = Arc::new(AtomicU64::new(0));
+    let engine = FileEngine::new(Box::new(Rewound(Arc::clone(&drawn))));
+    let mut swept = UnreadPages::default();
+    let mut reserved: Option<Vec<u8>> = None;
+    for kind in 0..SEEDED_STEPS {
+        let Some((Step::Operation(operation), given)) =
+            seeded_step(kind, &file, reserved.as_deref())
+        else {
+            continue;
+        };
+        let what = format!("{tag}: step {kind}");
+        let twin = twin_backings(&file.read_store());
+        let draws = drawn.load(Ordering::Relaxed);
+        if let Some((pages, backing)) = twin {
+            let numbers = pages.numbers();
+            // The operation on the store engine's backing, `fault` set on the
+            // page store beneath it: its reply and how its change ends. Its
+            // locks are taken back, as no run here is stored.
+            let once = |fault: &dyn Fn(&MemStore)| -> (Outcome, String, bool) {
+                drawn.store(draws, Ordering::Relaxed);
+                let environment = Rewound(Arc::clone(&drawn));
+                let mut locks = Locks::new(file.locks(&WRITER));
+                let mut tx = Transaction::over(Backing::store(backing()));
+                fault(&pages);
+                let outcome = run(
+                    operation.clone(),
+                    given.credentials(),
+                    fixture::FILE,
+                    Hold::Transaction(&mut tx),
+                    &mut locks,
+                    &environment,
+                );
+                tx.settle();
+                pages.fail_call(None);
+                numbers.iter().for_each(|&page| pages.fail_reads(page, 0));
+                locks.take_back();
+                let (end, unread) = match StoreEnd::of(tx) {
+                    StoreEnd::Stored(edits) => (format!("stored {edits:?}"), false),
+                    StoreEnd::Refused(refused) => (format!("refused {refused:?}"), false),
+                    StoreEnd::Unread(error) => (format!("unread {error}"), true),
+                };
+                (outcome, end, unread)
+            };
+            let first = once(&|_| {});
+            assert!(!first.2, "{what}: a read failed with no fault: {}", first.1);
+            let mut faulted = |fault: &dyn Fn(&MemStore), count: &mut u64| {
+                let (outcome, end, unread) = once(fault);
+                if unread {
+                    *count += 1;
+                    // Field work ends at the failed read, wherever it came,
+                    // a write's own read included (#1833): op73 answers it,
+                    // and the deferred work at opening is kept.
+                    match &operation {
+                        Operation::UpdateTable(_) => assert!(
+                            matches!(outcome.reply, Reply::UpdateTable(Err(_))),
+                            "{what}: {:?}",
+                            outcome.reply
+                        ),
+                        Operation::FinishDeferredWork => assert!(
+                            outcome.reply == Reply::FinishDeferredWork(Ok(false))
+                                && outcome.holds_read_only.is_some(),
+                            "{what}: {outcome:?}"
+                        ),
+                        _ => {}
+                    }
+                } else {
+                    assert_eq!(
+                        (&outcome, &end),
+                        (&first.0, &first.1),
+                        "{what}: no failed read"
+                    );
+                    swept.unneeded += 1;
+                }
+            };
+            for n in 0.. {
+                let before = pages.calls();
+                let mut count = 0;
+                faulted(&|pages| pages.fail_call(Some(n)), &mut count);
+                *swept.once.entry(kind).or_default() += count;
+                // The failing call was past the run's last.
+                if pages.calls() - before <= n {
+                    break;
+                }
+            }
+            for &page in &numbers {
+                let mut count = 0;
+                faulted(&|pages| pages.fail_reads(page, u32::MAX), &mut count);
+                *swept.for_good.entry(kind).or_default() += count;
+            }
+            assert_eq!(pages.numbers(), numbers, "{what}: the twin's pages");
+            let again = once(&|_| {});
+            assert_eq!(
+                (&again.0, &again.1),
+                (&first.0, &first.1),
+                "{what}: run again"
+            );
+        }
+        drawn.store(draws, Ordering::Relaxed);
+        let outcome = engine.submit_with(&file, operation, given.credentials());
+        if let Reply::ReserveRecordIds(reply) = &outcome.reply {
+            reserved = reply.record.first().cloned();
+        }
+    }
+    Some(swept)
+}
+
+/// [`each_failed_page_read_is_not_stored`] on the plain fixture and on the
+/// six trees that give each site each shape once.
+#[cfg(debug_assertions)]
+#[test]
+fn every_operation_that_meets_a_failed_page_read_on_the_store_engine_stores_nothing() {
+    let shapings = std::iter::once(Shaping::Plain).chain((0..SHAPES.len()).map(Shaping::Each));
+    for shaping in shapings {
+        let (tree, _) = shaped_tree(shaping);
+        let tag = format!("engine-unread-pages-{shaping:?}");
+        let Some(swept) = each_failed_page_read_is_not_stored(&tag, &tree) else {
+            eprintln!("{shaping:?}: not held alike");
+            continue;
+        };
+        eprintln!("{shaping:?}: {swept:?}");
+        assert!(
+            swept.once.values().sum::<u64>() > 0,
+            "{shaping:?}: {swept:?}"
+        );
+    }
+}
+
 /// Run [`each_change_is_taken_back_whole`] on the trees `shapings` give:
 /// every one must keep the invariant. Returns how many were hosted.
 fn sweep_shaped_trees(tag: &str, shapings: impl IntoIterator<Item = Shaping>) -> usize {

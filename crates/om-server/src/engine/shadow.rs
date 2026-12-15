@@ -97,7 +97,7 @@ use om_hbam::OwnedNode;
 use om_store::draft::Bounds;
 use om_store::page::{MemStore, Numbering, Root, TreeName};
 
-use super::backing::store::{put_tree, Beneath, State, Stats, StoreBacking};
+use super::backing::store::{put_tree, Beneath, State, Stats, StoreBacking, Unstorable};
 use super::backing::Backing;
 use super::paged::{apply_unit, PagedView};
 use super::transaction::{Hold, LockAnswer, LockAsk, Locks, LocksState, Transaction};
@@ -289,6 +289,77 @@ fn unlisted_parent(root: &OwnedNode) -> bool {
         stack.extend(node.children.iter());
     }
     false
+}
+
+/// What the store engine does with an operation's change once its run is
+/// over, before anything would be logged (docs/server-storage.md 5, "A
+/// read that fails" and "The refusal before logging"): the accounts follow
+/// the change, as on the file engine; then a transaction that met a read
+/// that failed is never stored; then the refusal before logging; else it
+/// is stored, the net edits its entry carries.
+#[derive(Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum StoreEnd {
+    Stored(Vec<om_store::tree::Edit>),
+    Unread(super::view::ReadError),
+    Refused(Unstorable),
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl StoreEnd {
+    /// The end of `tx`'s change, over the store engine's backing.
+    pub(crate) fn of(tx: Transaction<'_>) -> StoreEnd {
+        let unread = tx.failed_read();
+        let Transaction { backing, .. } = tx;
+        let Some(mut backing) = backing.into_store() else {
+            unreachable!("a transaction over the store engine's backing");
+        };
+        backing.follow_accounts();
+        if let Some(error) = unread.or_else(|| backing.read_failure()) {
+            return StoreEnd::Unread(error);
+        }
+        match backing.refusal() {
+            Ok(Some(refused)) => StoreEnd::Refused(refused),
+            Err(error) => StoreEnd::Unread(error),
+            Ok(None) => {
+                let unbounded = Bounds {
+                    edits: usize::MAX,
+                    bytes: usize::MAX,
+                    pages: None,
+                };
+                match backing.net(&unbounded) {
+                    Ok(net) => StoreEnd::Stored(net.edits),
+                    Err(error) => StoreEnd::Unread(super::view::ReadError::Unreadable {
+                        path: Vec::new(),
+                        why: error.to_string(),
+                    }),
+                }
+            }
+        }
+    }
+}
+
+/// The page store of a twin of `store`'s tree and a store engine's backing
+/// over it, made anew at each call: for a test that runs an operation on
+/// the store engine's backing alone. `None` when the store cannot hold the
+/// tree as the file engine holds it.
+#[cfg(test)]
+pub(crate) fn twin_backings(store: &Store) -> Option<(Arc<MemStore>, impl Fn() -> StoreBacking)> {
+    let twin = Twin::of(store).ok()?;
+    let (version, read_only) = (store.version(), store.is_read_only());
+    let pages = Arc::clone(&twin.pages);
+    let backing = move || {
+        StoreBacking::over(
+            Arc::clone(&twin.beneath),
+            twin.root,
+            twin.entry,
+            version,
+            twin.state.clone(),
+            read_only,
+        )
+        .expect("a draft of the twin")
+    };
+    Some((pages, backing))
 }
 
 impl Twin {

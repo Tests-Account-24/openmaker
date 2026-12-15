@@ -121,6 +121,7 @@ use om_store::tree::{self, Edit, Node};
 
 use super::super::paged::{apply_unit, PagedView};
 use super::super::store::StoreFolder;
+use super::super::transaction::WriteError;
 use super::super::view::{
     owned_path, Child, Direction, Head, ReadError, Step, Version, View, NO_LIMIT,
 };
@@ -1327,9 +1328,9 @@ impl StoreBacking {
         path: &[Vec<u8>],
         node: Option<OwnedNode>,
         how: Writing,
-    ) -> Result<Option<Written>, String> {
+    ) -> Result<Option<Written>, WriteError> {
         let Some(last) = path.last() else {
-            return Err("a write at the root".into());
+            return Err(WriteError::Refused("a write at the root".into()));
         };
         // Beneath a value over `MAX_VALUE` bytes held in pieces, which the
         // file engine holds whole: a delete finds nothing there, a checked
@@ -1392,11 +1393,10 @@ impl StoreBacking {
         let (edits, put, written, shaped) = match found {
             Ok(Some(found)) => found,
             Ok(None) => return Ok(None),
-            Err(Refused::Put(reason)) => return Err(reason),
+            Err(Refused::Put(reason)) => return Err(WriteError::Refused(reason)),
             Err(Refused::Read(error)) => {
-                let reason = format!("a read the write needed failed: {error}");
-                self.fail(reason.clone());
-                return Err(reason);
+                self.fail(format!("a read the write needed failed: {error}"));
+                return Err(WriteError::Unread(error));
             }
             Err(Refused::Beyond(error, verdict)) => {
                 let reason = format!(
@@ -1409,7 +1409,7 @@ impl StoreBacking {
                 self.beyond.get_or_insert(reason.clone());
                 self.held.forget(path);
                 self.held.unheld.insert(path.to_vec(), verdict);
-                return Err(reason);
+                return Err(WriteError::Refused(reason));
             }
         };
         self.held.forget(path);
@@ -1426,7 +1426,10 @@ impl StoreBacking {
         if work.waiting.edits.len() >= WAITING_EDITS || work.waiting.bytes >= WAITING_BYTES {
             // A batch that fails leaves the draft broken, which refuses the
             // change ([`Self::failed`]).
-            work.apply_waiting()?;
+            if let Err(why) = work.apply_waiting() {
+                let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+                return Err(WriteError::Unread(unreadable(&segments, why)));
+            }
         }
         self.record.wrote = true;
         if !how.upkeep {
@@ -1564,6 +1567,18 @@ impl StoreBacking {
 
     pub(crate) fn is_refused(&self) -> bool {
         self.record.refused.is_some() || self.read_failed()
+    }
+
+    /// A read the backing made for itself that failed, or a batch or a
+    /// take-back that broke the draft ([`Self::failed`]): the change's.
+    pub(crate) fn read_failure(&self) -> Option<ReadError> {
+        self.failed
+            .clone()
+            .or_else(|| self.work().broken.clone())
+            .map(|why| ReadError::Unreadable {
+                path: Vec::new(),
+                why,
+            })
     }
 
     /// A read beneath the draft failed for the change ([`Self::failed`]).

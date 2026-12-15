@@ -1052,7 +1052,7 @@ fn a_read_that_fails_in_a_savepoint_taken_back_still_refuses_the_change() {
         tx.replace(at(&[5, 3]), leaf(b"x"))?;
         let mut five = named(5, OwnedNode::list(Vec::new(), Vec::new()));
         five.put(&[&[1]], leaf(b"y"));
-        tx.replace(at(&[5]), five)
+        Ok(tx.replace(at(&[5]), five)?)
     };
     for case in ["taken back", "unwound", "begun over a batch"] {
         for n in 0.. {

@@ -886,6 +886,13 @@ impl StorageError {
             unknown: false,
         }
     }
+
+    /// The error of an operation whose transaction met a read of the file
+    /// that failed, `error`: nothing of it is stored (docs/server-storage.md
+    /// 5, "A read that fails"), 800.
+    pub(crate) fn unread(error: &view::ReadError) -> Self {
+        StorageError::refused(&format!("a read of the file failed: {error}"))
+    }
 }
 
 impl std::fmt::Display for StorageError {
@@ -971,6 +978,22 @@ impl Outcome {
     /// save's FileMaker error, the commit's message saying the file could
     /// not be saved; an account edit as unwritten with the save's message,
     /// or as of an unknown outcome; a found set as not kept.
+    /// [`Self::not_stored`] for an operation whose transaction met a read
+    /// of the file that failed ([`StorageError::unread`]): an account edit
+    /// answers that it was not written whatever its run answered, as what it
+    /// read of the accounts may be what the failed read left out (it reads
+    /// some of them through `.ok()`).
+    pub(crate) fn unread(self, error: &StorageError) -> Outcome {
+        let reply = match self.reply {
+            Reply::ChangePassword(_) => Reply::ChangePassword(Ok(())),
+            Reply::ResetPassword(_) => Reply::ResetPassword(Ok(())),
+            Reply::EnableAccount(_) => Reply::EnableAccount(Ok(false)),
+            Reply::DeleteAccount(_) => Reply::DeleteAccount(Ok(())),
+            other => other,
+        };
+        Outcome { reply, ..self }.not_stored(error)
+    }
+
     fn not_stored(self, error: &StorageError) -> Outcome {
         let unwritten = || format!("the file could not be saved: {error}");
         let account_error = || {
