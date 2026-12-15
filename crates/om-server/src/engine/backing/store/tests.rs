@@ -1139,13 +1139,19 @@ fn hostile_segment(rng: &mut Rng) -> Vec<u8> {
     }
 }
 
+/// The sizes around a value's pieces: the most the writer writes inline
+/// and one more, the most the store holds whole and one more, and one long.
+pub(crate) const BOUNDARIES: [usize; 5] = [1_000, 1_001, 65_535, 65_536, 131_073];
+
 /// A value: mostly short, now and then over 1,000 bytes, rarely over
-/// 65,535 (which the store holds in pieces), or empty.
+/// 65,535 (which the store holds in pieces), at a boundary of either, or
+/// empty.
 fn hostile_value(rng: &mut Rng) -> Vec<u8> {
     match rng.below(80) {
         0 => vec![b'w'; 65_530 + rng.below(4_700) as usize],
         1..=4 => vec![b'v'; 1_001 + rng.below(3_000) as usize],
         5..=8 => Vec::new(),
+        9..=10 => vec![b'b'; BOUNDARIES[rng.below(5) as usize]],
         _ => value(rng),
     }
 }
@@ -1503,6 +1509,86 @@ fn a_write_that_changes_nothing_in_the_store_settles_what_it_held_there() {
             );
         }
     }
+}
+
+/// Values at the piece boundaries (review of #1838): of 1,000, 1,001 and
+/// 65,535 bytes the store backing holds whole, as the file engine does,
+/// and every kind of read of them and around them answers alike; of
+/// 65,536 and 131,073 bytes it holds them in the writer's pieces (the
+/// stated difference: reads that reach such a value answer otherwise),
+/// and the reads of their parent's head and count answer alike. Each size
+/// is written by a replace, a write in the upkeep and a checked put, and
+/// the store's version writes the same bytes as the file engine's tree.
+#[test]
+fn values_at_the_piece_boundaries_are_held_as_the_file_engine_holds_them() {
+    let start = OwnedNode::list(Vec::new(), vec![named(9, leaf(b"x"))]);
+    let sizes = [1_000usize, 1_001, 65_535, 65_536, 131_073];
+    let write = |tx: &mut Transaction<'_>, out: &mut Vec<String>| {
+        for (n, size) in sizes.iter().enumerate() {
+            let parent = if *size > 65_535 { 2 } else { 1 };
+            let value = leaf(&vec![b'v' + n as u8; *size]);
+            for kind in 0..3u8 {
+                let path = vec![vec![parent], vec![n as u8 * 3 + kind]];
+                let done = match kind {
+                    0 => tx.replace(path, value.clone()),
+                    1 => tx.upkeep(|tx| tx.replace(path, value.clone())),
+                    _ => tx.put(path, value.clone()),
+                };
+                out.push(format!(
+                    "{size} {kind}: {:?}",
+                    done.map_err(|e| e.to_string())
+                ));
+            }
+        }
+    };
+    let kinds = [
+        Read::Node,
+        Read::Subtree,
+        Read::Children(Start::Unbounded, Direction::Forward, 4),
+        Read::Subtrees(Start::Included(vec![4]), Direction::Backward, 3),
+        Read::Walk(2, 6),
+        Read::Count,
+        Read::Changed,
+    ];
+    let read = |tx: &Transaction<'_>, out: &mut Vec<String>| {
+        let mut whole: Vec<Vec<Vec<u8>>> = vec![vec![vec![1]]];
+        whole.extend((0..9u8).map(|n| vec![vec![1], vec![n]]));
+        for path in &whole {
+            for kind in &kinds {
+                reads(tx, path, kind, out);
+            }
+        }
+        for kind in [Read::Node, Read::Count] {
+            reads(tx, &[vec![2]], &kind, out);
+        }
+    };
+    let mut file = store_of(start.clone());
+    let backing = store_backing(&start, &file, None);
+    let (mut theirs, mut ours) = (Vec::new(), Vec::new());
+    {
+        let mut tx = Transaction::new(&mut file);
+        write(&mut tx, &mut theirs);
+        read(&tx, &mut theirs);
+    }
+    let file_root = file.node(&[]).cloned().expect("a root");
+    let mut tx = Transaction::over(Backing::store(backing));
+    write(&mut tx, &mut ours);
+    read(&tx, &mut ours);
+    for (theirs, ours) in theirs.iter().zip(&ours) {
+        assert_eq!(theirs, ours);
+    }
+    assert_eq!(theirs.len(), ours.len());
+    let store_root = View::subtree(&tx, &[], NO_LIMIT)
+        .unwrap()
+        .map(|node| node.into_owned())
+        .expect("a root");
+    let Transaction { backing, .. } = tx;
+    let mut store = backing.into_store().expect("the store backing");
+    assert!(store.refusal().unwrap().is_none());
+    assert_eq!(
+        om_hbam::writer::rebuild(&file_root, &page_zero()).unwrap(),
+        om_hbam::writer::rebuild(&store_root, &page_zero()).unwrap()
+    );
 }
 
 /// A checked put beneath a table asks whether a parent holds a value in

@@ -72,13 +72,15 @@ fn key(draws: &mut Draws) -> Vec<u8> {
     }
 }
 
-/// A value: mostly short, now and then over 1,000 or over 65,535 bytes, or
+/// A value: mostly short, now and then over 1,000 or over 65,535 bytes, at
+/// a boundary of either (1,000, 1,001, 65,535, 65,536, and one long), or
 /// empty.
 fn value(draws: &mut Draws) -> Vec<u8> {
     match draws.below(40) {
         0 => vec![b'w'; 65_536 + draws.below(4_000) as usize],
         1..=3 => vec![b'v'; 1_001 + draws.below(2_000) as usize],
         4..=6 => Vec::new(),
+        7 => vec![b'b'; [1_000, 1_001, 65_535, 65_536, 131_073][draws.below(5) as usize]],
         _ => (0..draws.below(6)).map(|i| i as u8).collect(),
     }
 }
