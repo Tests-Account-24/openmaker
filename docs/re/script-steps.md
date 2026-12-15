@@ -269,7 +269,8 @@ key is `HBAbstractKey(0)` and field key `HBAbstractKey(0x20)`
 `ScriptStep::IsVariable` and `TargetHelper`) [O]. The name is text. The
 repetition slot depends on the step. `ScriptStep::GetVariableString` reads
 text, then calculation slot 2 when `kCalculation` is set [Med slots].
-Set Variable uses slot 2 (5.1). The five inserts in 11.8 read slot 10.
+Set Variable uses slot 2 (5.1). The inserts and file steps in 11.8 read
+slot 10.
 
 ### 4.2 The step data subtree
 
@@ -1213,9 +1214,10 @@ Snapshot Link: records in `mStepValue` (section 3.2).
 **Calculation slots from the XML.** [O] The XML gives each calculation a
 `position`, including 0 for Set Field's value, 10 for its repetition and
 `0x20 + n` for a variable target's repetition. The position can differ
-from the slot used at run time. For steps 13, 14, 60, 61 and 77, Pro
-reads the inline variable's repetition from calculation slot 10 and its
-name from text slot 32 ([script-runtime.md 13.6](script-runtime.md#136-variables-s03-u11-in-part)).
+from the slot used at run time. For steps 13, 14, 60, 61, 77, 188, 189
+and 191 through 194, Pro reads the inline variable's repetition from
+calculation slot 10 and its name from text slot 32
+([script-runtime.md 13.6](script-runtime.md#136-variables-s03-u11-in-part)).
 
 **Go to Related Record (74)** [O 117 steps, 63 compared with XML]:
 related occurrence at `[00 0, 11]`; `mStepValue` 1 original layout, 5
@@ -2608,8 +2610,9 @@ way (the XML oracle below) asks for these forms, and the reader writes
 them [O]:
 - Insert Text's text in slot 0;
 - a variable target's positive repetition in the spec, a calculated
-  repetition with spec repetition 0. For steps 13, 14, 60, 61 and 77
-  the step text reader and formatter use calculation slot 10 (11.8).
+  repetition with spec repetition 0. For the steps listed in 11.8
+  under "Calculation slots from the XML", the step text reader and
+  formatter use calculation slot 10.
   Other variable targets use `0x20 + n`;
 - "Specified: By name" of Perform Script and Perform Script on Server in
   their canonical form (section 10: `[00 1]` = 1, the name calculation in
@@ -3078,7 +3081,7 @@ forms listed at the end.
 | Account steps' `Boolean value` without `id` | OpenMaker stores step value 0 or 1. `True` means 1 for Expire password and 0 for Activate. The Boolean carries no original nonzero value. |
 | `Calculation position=n` | compiled into slot n against the open file's names, except for the variable repetitions below. `datatype` is the result type |
 | `FieldReference` + `TableOccurrenceReference` (Parameter `FieldReference` or `Target`) | target field spec (`mReserved`, slot n for Show Custom Dialog input n + 1) |
-| `repetition` of a field or variable target | positive integers in range go in the spec. Otherwise the spec holds 0 and the calculation uses its XML position. For inline variable targets of steps 13, 14, 60, 61 and 77 the reader maps position 32 to slot 10 (11.8) [I]. |
+| `repetition` of a field or variable target | positive integers in range go in the spec. Otherwise the spec holds 0 and the calculation uses its XML position. For inline variables in the inserts and file steps listed in 11.8 the reader maps position 32 to slot 10 [I]. |
 | `Variable value` (in `Target`) | variable target: variable field spec, name text at 0x20 + n |
 | `Comment value`, `Text value`, `Flow value`, `Name value` | text slot 0 (Insert Text's text is slot 0: the writer shows no other) |
 | `Restore value` | `kRestore` |

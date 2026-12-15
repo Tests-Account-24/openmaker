@@ -302,9 +302,23 @@ keeps those bytes as unclassified data. It returns error 5 and leaves
 the variable untouched. A calculated index that truncates to zero or
 below gives 102. Insert Text and Insert Calculated Result gave this
 error for zero and negative one in Pro. Other nonpositive cases, XML
-import in Pro, hosted files and mobile are unverified. Data file steps
-can still [use the first repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1827)
-when the index is calculated.
+import in Pro, hosted files and mobile are unverified.
+
+Get File Exists, Get File Size, Open Data File, Write to Data File,
+Read from Data File and Get Data File Position use the same slot 10
+for a [calculated variable repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1827).
+A missing or empty calculation or a result of `?` gives error 5.
+For zero and negative indices, Write to Data File gives 3 and the
+other five steps give 102. A failed source leaves the file unchanged.
+When a target index fails, the variable stays unchanged but a successful
+read has already advanced the file position. Open Data File leaves the
+file open. Its ID is available in `Get ( OpenDataFileInfo )`.
+
+The [comparison](re/script-runtime.md#136-variables-s03-u11-in-part)
+used local files and two-byte UTF-8 transfers. Other encodings, hosted
+execution, mobile and XML import in Pro are unverified. Other
+[result steps](https://github.com/OpenMaker-Dev/openmaker/issues/1829)
+can still use repetition 1 when the index is calculated.
 
 Go to Related Record's "Table by Calculation" (FileMaker Pro 26.1: step
 flag `0x400` with the occurrence's name in calculation slot 8,
