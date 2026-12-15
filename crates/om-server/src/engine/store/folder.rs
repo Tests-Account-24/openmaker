@@ -1,0 +1,1172 @@
+//! The store folder (docs/server-storage.md 11, "The store folder"): a
+//! store of `om-store`'s ([`Store`]: `state`, a log, a page file and an
+//! incident journal) with two files of the server's own, the marker
+//! ([`MARKER`]) and the source file ([`super::sources`]). The server writes
+//! nothing else in it: every file the store holds was put there by entries
+//! of its log, and is read through the store's views.
+//!
+//! **Opening** ([`StoreFolder::open_with`]): nothing is written in a folder
+//! before it is known to be this server's ([`claim`]); the store is then
+//! opened, which replays its log after the newest checkpoint it can use
+//! and discards the groups a stop left open, or created in a folder that
+//! holds none yet. An open that fails is [`StoreError::Open`], and the
+//! server does not start. A folder of the earlier mark is refused
+//! untouched ([`StoreError::EarlierFormat`]).
+//!
+//! **Holding a file** ([`StoreFolder::hold`]): by the name clients open it
+//! by, served from the store or imported into it, by the rules of
+//! docs/server-storage.md 11, "Moving to the store engine": a file the store
+//! does not hold, or holds as imported from other bytes with no change
+//! since, is imported; any other file the store holds is served as it holds
+//! it, never imported over ([`Notice`] says what the start should alert).
+//!
+//! **The import** is a group of the log that makes a new file
+//! (docs/server-storage.md 6.9, and 11, "The import"): a `group` entry *new
+//! file*, `paged::import_parts`'s batches as its parts, a `group` entry
+//! *publish*, flushed before the file is served. A stop before that flush
+//! leaves the group open, and the next open discards it.
+
+use std::collections::BTreeMap;
+use std::io::{self, Read as IoRead, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use log::{error, info, warn};
+use om_store::entry::{Change, FileEvent, Group, GroupEvent, Payload, Step};
+use om_store::log::LogError;
+use om_store::store::{Opened, Store, View, WriteError};
+use om_store::sys::{Fs, Random};
+use om_store::tree::Edit;
+
+use super::sources::{self, Source};
+use crate::engine::paged::{self, Batch, ImportError};
+use crate::eventlog::{Event, EventLog};
+
+/// The marker file a store folder this server made holds, written before
+/// anything else in the folder: its content is [`FORMAT_MARK`] and a line
+/// end. A folder without it is never written to.
+pub(crate) const MARKER: &str = "om-server-store";
+/// The mark of a folder this server writes: a later server that reads
+/// another mark, or none, refuses the folder.
+pub(crate) const FORMAT_MARK: &[u8] = b"om-server store folder 1: files in om-store's log and \
+    trees; not a format promise (docs/server-storage.md 6.10)";
+/// The mark of the earlier format: one page file holding files imported
+/// outside any log ([`StoreError::EarlierFormat`]).
+pub(crate) const EARLIER_MARK: &[u8] = b"om-server store folder 0: files imported outside the \
+    log, hosted read-only; not a format promise (docs/server-storage.md 6.10)";
+/// The most of a file named [`MARKER`] that is read.
+const MAX_MARKER: usize = 1024;
+
+/// The bytes of an import's parts appended and not yet flushed past which
+/// the parts are flushed: what the log's open batch holds in memory during
+/// an import. OpenMaker's choice.
+pub(crate) const FLUSH_PARTS: usize = 16 << 20;
+
+/// The store's settings for the store engine: the page cache's size from
+/// `--store-cache-mib`, the rest `om-store`'s defaults.
+pub fn config(cache_bytes: u64) -> om_store::store::Config {
+    om_store::store::Config {
+        log: om_store::log::Config::default(),
+        pages: om_store::pagefile::Config {
+            cache_bytes,
+            ..om_store::pagefile::Config::default()
+        },
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Fail the source file's write this many writes from now (1: the
+    /// next): for the tests of what a record not written, or not
+    /// completed, leaves.
+    pub(crate) static FAIL_SOURCES: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Why the store folder could not be opened, or a file not held.
+#[derive(Debug)]
+pub enum StoreError {
+    /// A source file could not be read.
+    Io(io::Error),
+    /// The store folder could not be made or read, or a file of the
+    /// server's own in it not written.
+    Folder(om_store::sys::Error),
+    /// The store does not open (`om_store::store::OpenError`, with what the
+    /// administrator can do): the server does not start.
+    Open(om_store::store::OpenError),
+    /// The folder holds what this server did not make, or another mark:
+    /// what it found.
+    Foreign(String),
+    /// The folder is of the earlier format, mark 0 ([`EARLIER_MARK`]),
+    /// which this server does not open: refused untouched. Its path, when
+    /// the folder was named by one.
+    EarlierFormat { folder: Option<PathBuf> },
+    /// The store refused an entry, or a read of its own state failed: why.
+    Store(String),
+    /// The store has stopped (a failure after a unit committed, or of a
+    /// flush or a checkpoint): every later hold fails until a restart.
+    Stopped(String),
+    /// The source file could not be written: why. Nothing of the file was
+    /// served.
+    Sources(String),
+    /// The import refused the file (`paged::ImportError`).
+    Import(ImportError),
+    /// The source changed while the server read it: nothing of it is
+    /// published, and the next start imports it again.
+    SourceChanged,
+    /// The store folder is not one only the server's own user can reach,
+    /// or it was replaced while it was opened: why, and what to do.
+    NotPrivate(String),
+    /// The store folder is not where the store may be: its parent is
+    /// missing, its name is not plain, it is not a folder, or it overlaps a
+    /// database folder (`config::check_store_folder`). Why, and what to do.
+    Misplaced(String),
+}
+
+impl StoreError {
+    /// The error, naming the store folder `dir` where it says which.
+    pub(crate) fn at(self, dir: &Path) -> StoreError {
+        match self {
+            StoreError::EarlierFormat { folder: None } => StoreError::EarlierFormat {
+                folder: Some(dir.to_path_buf()),
+            },
+            other => other,
+        }
+    }
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StoreError::Io(e) => write!(f, "reading the file: {e}"),
+            StoreError::Folder(e) => write!(f, "the store folder: {e}"),
+            StoreError::Open(e) => write!(f, "the store does not open: {e}"),
+            StoreError::Foreign(what) => write!(
+                f,
+                "the store folder holds {what}, which this server did not make: nothing in it \
+                 was changed; give --store-dir an empty or new folder (one this server made \
+                 has the file {MARKER})"
+            ),
+            StoreError::EarlierFormat { folder } => {
+                let folder = match folder {
+                    Some(folder) => format!("the store folder {}", folder.display()),
+                    None => "the store folder".into(),
+                };
+                write!(
+                    f,
+                    "{folder} is of an earlier format (mark 0), which this server does not \
+                     open; nothing in it was changed. It holds only imports of .fmp12 files, \
+                     which no client changed: the store engine took no changes then. Stop the \
+                     server, move that folder aside or remove it, and start the server again \
+                     with an empty or new store folder (--store-dir, or the default one, which \
+                     is made again when it is missing): it imports every hosted .fmp12 again."
+                )
+            }
+            StoreError::Store(why) => write!(f, "the store: {why}"),
+            StoreError::Stopped(why) => write!(
+                f,
+                "the store has stopped ({why}): no file is held until the server is started \
+                 again"
+            ),
+            StoreError::Sources(why) => {
+                write!(f, "the store's source file could not be written: {why}")
+            }
+            StoreError::Import(e) => write!(f, "the import refused the file: {e}"),
+            StoreError::SourceChanged => write!(
+                f,
+                "the file changed while the server read it (its bytes, or its length, times or \
+                 inode, which a chmod, a new link or a rename moves too): not hosted at this \
+                 start; start the server again once nothing changes the file"
+            ),
+            StoreError::NotPrivate(why) | StoreError::Misplaced(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<om_store::sys::Error> for StoreError {
+    fn from(e: om_store::sys::Error) -> Self {
+        StoreError::Folder(e)
+    }
+}
+
+impl From<io::Error> for StoreError {
+    fn from(e: io::Error) -> Self {
+        StoreError::Io(e)
+    }
+}
+
+/// The store folder, as the server opened it at its start: one for the
+/// whole server.
+pub struct StoreFolder {
+    folder: Mutex<Folder>,
+    /// What the open found and did, for the start's log and alerts
+    /// ([`StoreFolder::report`]).
+    opened: Box<Opened>,
+}
+
+/// What the store folder's lock guards: the store, and the source file as
+/// the server last read or wrote it.
+struct Folder {
+    store: Store,
+    fs: Arc<dyn Fs>,
+    sources: sources::Read,
+    config: om_store::store::Config,
+    /// The import's batches: `paged`'s, but in tests.
+    batch: Batch,
+}
+
+impl std::fmt::Debug for StoreFolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoreFolder").finish_non_exhaustive()
+    }
+}
+
+/// What the store holds of one file ([`StoreFolder::hold`]).
+pub struct Held {
+    /// The version the file is read from: the store's view when it was
+    /// held, kept for as long as the file is hosted.
+    pub view: View,
+    /// The file's id in the store.
+    pub id: u64,
+    /// The file's page 0, from its row in the store's tree.
+    pub page_zero: Vec<u8>,
+    /// Whether this call imported it (otherwise the store held it).
+    pub imported: bool,
+    /// The entry that last changed the file's tree (its root's stamp).
+    pub changed: u64,
+    /// What the start is to say of the file's `.fmp12`, when anything.
+    pub notice: Option<Notice>,
+}
+
+impl std::fmt::Debug for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Held")
+            .field("id", &self.id)
+            .field("imported", &self.imported)
+            .field("changed", &self.changed)
+            .field("notice", &self.notice)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the store engine says of a file it serves as its store holds it,
+/// whatever its `.fmp12` holds (docs/server-storage.md 11, "Moving to the
+/// store engine"): an error line and an alert at each start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// The `.fmp12` is not what the store's copy was imported from, and a
+    /// change reached the store's copy: the store's copy was served, and
+    /// nothing imported.
+    ChangedAfterImport,
+    /// The `.fmp12` moved while it was read, and a change reached the
+    /// store's copy: it was served, the `.fmp12` not compared.
+    NotCompared,
+    /// The store does not know what its copy was imported from (no record
+    /// counts in the source file): it was served, the `.fmp12` not
+    /// compared, and nothing imported.
+    SourceUnknown,
+}
+
+impl Notice {
+    /// The alert's words, after the file's name.
+    pub fn text(self) -> &'static str {
+        match self {
+            Notice::ChangedAfterImport => {
+                "its .fmp12 changed after it was imported into the store, and the store's copy \
+                 has taken changes since: the store's copy is served, and the .fmp12 was not \
+                 imported"
+            }
+            Notice::NotCompared => {
+                "its .fmp12 changed while it was read, and the store's copy has taken changes \
+                 since its import: the store's copy is served, and the .fmp12 was not compared"
+            }
+            Notice::SourceUnknown => {
+                "the store does not know which .fmp12 its copy was imported from (its source \
+                 file holds no record of it): the store's copy is served, and the .fmp12 was \
+                 neither compared nor imported"
+            }
+        }
+    }
+}
+
+impl StoreFolder {
+    /// Every check [`Self::open_dir`] makes of the store folder named `dir`,
+    /// made without writing or making anything: its placement
+    /// ([`crate::config::check_store_folder`]) and, when the folder exists,
+    /// its owner and mode (Unix) and that it is this server's or empty
+    /// ([`MARKER`]). A start runs it before it makes anything else (its TLS
+    /// identity, a default database folder), so that a refused start
+    /// leaves nothing behind. Returns the folder's path as it is used.
+    pub fn check_dir(
+        dir: &std::path::Path,
+        database_folders: &[std::path::PathBuf],
+    ) -> Result<std::path::PathBuf, StoreError> {
+        let dir = crate::config::check_store_folder(dir, database_folders)
+            .map_err(StoreError::Misplaced)?;
+        if std::fs::symlink_metadata(&dir).is_ok() {
+            #[cfg(unix)]
+            private_folder(&dir)?;
+            claimed(&om_store::os::OsFs::new(dir.clone())).map_err(|e| e.at(&dir))?;
+        }
+        Ok(dir)
+    }
+
+    /// The store folder named `dir` on this system's file system
+    /// ([`Self::open_with`]): placed as [`crate::config::check_store_folder`]
+    /// says (its parent exists, resolved, plus its own plain name, outside
+    /// every one of `database_folders`), made if missing (that one folder
+    /// only, mode 700, its parent flushed), and one only the server's own
+    /// user may reach (docs/server-storage.md 11). On Unix the folder is
+    /// looked at twice. First it is opened without following a link and
+    /// checked on that handle: owned by the server's user, no access for
+    /// its group or others. Then the store opens its files by path, and
+    /// afterwards the path is looked at again (`lstat`): the same device and
+    /// inode, owner and mode. That detects a folder replaced, or its mode
+    /// or owner changed, and left so, and refuses the start; it does not
+    /// prevent what the store wrote before the second look in whatever the
+    /// path then led to, a link to a folder outside the store folder
+    /// included, and it does not see a swap and a swap back between the two
+    /// looks by someone who can rename entries in the folder's parent, as
+    /// the store's own opens are by path
+    /// ([#814](https://github.com/OpenMaker-Dev/openmaker/issues/814)): the
+    /// parent must be a folder only the server's user, or root, can change.
+    /// Other systems take the folder as it is.
+    pub fn open_dir(
+        dir: &std::path::Path,
+        database_folders: &[std::path::PathBuf],
+        cache_bytes: u64,
+    ) -> Result<StoreFolder, StoreError> {
+        let dir = crate::config::check_store_folder(dir, database_folders)
+            .map_err(StoreError::Misplaced)?;
+        make_store_folder(&dir)?;
+        #[cfg(unix)]
+        let opened = private_folder(&dir)?;
+        let fs: Arc<dyn Fs> = Arc::new(om_store::os::OsFs::new(dir.clone()));
+        let folder = Self::open_with(fs, &om_store::os::OsRandom::new(), config(cache_bytes))
+            .map_err(|e| e.at(&dir))?;
+        #[cfg(unix)]
+        {
+            let now = rustix::fs::lstat(&dir).map_err(|e| {
+                StoreError::NotPrivate(format!("the store folder {}: {e}", dir.display()))
+            })?;
+            let look =
+                |stat: &rustix::fs::Stat| (stat.st_dev, stat.st_ino, stat.st_uid, stat.st_mode);
+            if look(&now) != look(&opened) {
+                return Err(StoreError::NotPrivate(format!(
+                    "the store folder {} was replaced, or its owner or mode changed, while the \
+                     server opened it: start again",
+                    dir.display()
+                )));
+            }
+        }
+        Ok(folder)
+    }
+
+    /// Open the store folder `fs` gives, making it when missing, its lock
+    /// held for as long as the value lives (a folder another process holds
+    /// is refused): claimed first ([`claim`]), then the store opened, which
+    /// replays the log and discards the groups a stop left open, or created
+    /// when the folder holds nothing of one yet, its server id drawn from
+    /// `random`. The source file is read last.
+    pub(crate) fn open_with(
+        fs: Arc<dyn Fs>,
+        random: &dyn Random,
+        config: om_store::store::Config,
+    ) -> Result<StoreFolder, StoreError> {
+        fs.create_root()?;
+        claim(&*fs)?;
+        let (store, opened) = match Store::open(Arc::clone(&fs), config) {
+            Ok(opened) => opened,
+            // The marker and nothing of a store, or a creation cut short.
+            Err(om_store::store::OpenError::Missing) => {
+                Store::create(Arc::clone(&fs), random, config).map_err(StoreError::Open)?
+            }
+            Err(e) => return Err(StoreError::Open(e)),
+        };
+        let sources = sources::read(&*fs)?;
+        Ok(StoreFolder {
+            folder: Mutex::new(Folder {
+                store,
+                fs,
+                sources,
+                config,
+                batch: Batch::default(),
+            }),
+            opened: Box::new(opened),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Folder> {
+        self.folder.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Say in the server's log, and in `events`, what the open found and
+    /// did (docs/server-storage.md 11, "What a start does"): where it
+    /// started from and what it replayed, the groups it discarded, and as
+    /// an error line each and one alert for the store, the incidents no
+    /// administrator acknowledged and a last batch that may be lost. What is
+    /// printed names the folder's files, log segments, entries and pages,
+    /// never a key of a file's tree.
+    pub fn report(&self, events: &EventLog) {
+        let opened = &self.opened;
+        info!(
+            "the store: opened at entry {}, from the checkpoint of entry {}: {} entries \
+             replayed, {} checkpoints taken during the replay",
+            opened.recovered.index,
+            opened.checkpoint.entry.index,
+            opened.replayed,
+            opened.replay_checkpoints
+        );
+        if let Some(discarded) = opened.discarded {
+            warn!(
+                "the store: the groups a stop left open (an import cut short) were discarded \
+                 by entry {}",
+                discarded.index
+            );
+        }
+        let mut told = Vec::new();
+        for incident in &opened.incidents {
+            error!("the store reports an incident not acknowledged: {incident}");
+            told.push(incident.to_string());
+        }
+        if opened.last_batch_may_be_lost {
+            error!(
+                "the store: the last batch it confirmed before a copy of its state was passed \
+                 over may be lost"
+            );
+            told.push("the last batch confirmed may be lost".into());
+        }
+        if !told.is_empty() {
+            events.alert(Event::store_incidents(&told));
+        }
+        let folder = self.lock();
+        if let sources::Read::Unknown(why) = &folder.sources {
+            let holds_files = folder.view().is_ok_and(|view| {
+                view.store_tree()
+                    .ok()
+                    .flatten()
+                    .is_some_and(|tree| tree.files().is_ok_and(|files| !files.is_empty()))
+            });
+            if holds_files {
+                error!(
+                    "the store: no record of its source file counts ({why}): no file it holds \
+                     is compared with its .fmp12, or imported again"
+                );
+            }
+        }
+    }
+
+    /// The file clients open as `name`, read from `source`, which is never
+    /// written, by the rules of docs/server-storage.md 11, "Moving to the
+    /// store engine": served as the store holds it, or imported first.
+    ///
+    /// The source is read whole for its digest ([`digest`]) between two
+    /// looks at its [`Stamp`]. The store's file is served when its source
+    /// is known and its digest is the one recorded, the stamp still; when a
+    /// change reached its tree since the import, or its source is unknown,
+    /// it is served whatever the source holds, with a [`Notice`]. A file the
+    /// store does not hold, or holds with a known source, no change since,
+    /// and other bytes, is imported ([`Folder::import`]), and then read whole
+    /// once more: the import is published only when that digest is the
+    /// first and the stamp is still the one taken first. So every byte the
+    /// import used was read between two whole readings that found the same
+    /// bytes; unless a byte was changed and changed back between them while
+    /// the stamp stayed the same, the tree is the tree of the bytes the file
+    /// held whole at one moment
+    /// ([#853](https://github.com/OpenMaker-Dev/openmaker/issues/853)). A
+    /// source that moved when what is
+    /// served depends on it is refused ([`StoreError::SourceChanged`]).
+    pub fn hold<R: IoRead + Seek + Stamped>(
+        &self,
+        name: &str,
+        mut source: R,
+    ) -> Result<Held, StoreError> {
+        let mut folder = self.lock();
+        folder.usable()?;
+        let changed = || {
+            warn!(
+                "the store: {name:?} changed while it was read (its bytes, or its stamp: a chmod \
+                 or a new link moves it too); not hosted at this start"
+            );
+            StoreError::SourceChanged
+        };
+        // The first whole reading, between two looks at the stamp.
+        let before = source.stamp()?;
+        let len = before.as_ref().map(|stamp| stamp.len);
+        let first = digest(&mut source, len)?;
+        // A source that does not end where its stamp says moved too.
+        let still = source.stamp()? == before && first.is_some();
+        let mut replacing = None;
+        if let Some((id, stamp)) = folder.file_named(name)? {
+            match folder.source(id, stamp)? {
+                Some(recorded) => {
+                    let untouched = recorded.entry == Some(stamp);
+                    let same = first == Some(recorded.digest);
+                    match (untouched, still, same) {
+                        (_, true, true) => return folder.held(id, false, None),
+                        (true, true, false) => replacing = Some(id),
+                        (true, false, _) => return Err(changed()),
+                        (false, true, false) => {
+                            return folder.held(id, false, Some(Notice::ChangedAfterImport))
+                        }
+                        (false, false, _) => {
+                            return folder.held(id, false, Some(Notice::NotCompared))
+                        }
+                    }
+                }
+                None => return folder.held(id, false, Some(Notice::SourceUnknown)),
+            }
+        }
+        let first = match first {
+            Some(first) if still => first,
+            _ => return Err(changed()),
+        };
+        // The second whole reading, after the import: the same bytes, the
+        // stamp as it was first.
+        let unchanged = |source: &mut R| -> Result<bool, StoreError> {
+            Ok(digest(source, len)? == Some(first) && source.stamp()? == before)
+        };
+        source.seek(SeekFrom::Start(0))?;
+        let id = folder.import(name, &mut source, first, replacing, unchanged)?;
+        let held = folder.held(id, true, None)?;
+        info!(
+            "the store: {name:?} imported as file {id}{}, {} bytes",
+            match replacing {
+                Some(old) => format!(", in place of file {old}"),
+                None => String::new(),
+            },
+            first.len
+        );
+        Ok(held)
+    }
+
+    /// At a clean stop: a checkpoint of what was published since the last
+    /// one, so that the next start replays nothing (docs/server-storage.md
+    /// 11, "Checkpoints"). A store that stopped takes none.
+    pub fn close(&self) {
+        let mut folder = self.lock();
+        if folder.store.stopped().is_some() {
+            return;
+        }
+        let checkpointed = folder
+            .store
+            .checkpoints()
+            .first()
+            .map_or(0, |checkpoint| checkpoint.entry.index);
+        if folder.store.published().index > checkpointed && folder.store.unpublished() == 0 {
+            match folder.store.checkpoint(None) {
+                Ok(done) => info!(
+                    "the store: a checkpoint at the stop, of entry {}",
+                    done.entry.index
+                ),
+                Err(e) => error!("the store: the checkpoint at the stop failed: {e}"),
+            }
+        }
+    }
+
+    /// The files the store holds, by name, each with its id: for tests.
+    #[cfg(test)]
+    pub(crate) fn files(&self) -> Vec<(String, u64)> {
+        let folder = self.lock();
+        let view = folder.store.view().unwrap();
+        let tree = view.store_tree().unwrap().unwrap();
+        tree.names()
+            .unwrap()
+            .into_iter()
+            .map(|(name, id)| (String::from_utf8(name).unwrap(), id))
+            .collect()
+    }
+
+    /// The store's view now, for tests.
+    #[cfg(test)]
+    pub(crate) fn view(&self) -> View {
+        self.lock().store.view().unwrap()
+    }
+
+    /// The source file's records as the folder holds them, for tests.
+    #[cfg(test)]
+    pub(crate) fn sources(&self) -> sources::Read {
+        self.lock().sources.clone()
+    }
+
+    /// The folder, its imports in batches of `batch`: for tests of imports
+    /// in several parts, and the test view's copies (`engine::copies`).
+    #[cfg(debug_assertions)]
+    pub(crate) fn with_batch(self, batch: Batch) -> StoreFolder {
+        self.lock().batch = batch;
+        self
+    }
+
+    /// Store `edits` to file `id` as one change, flushed: for tests of a
+    /// file a change reached, which nothing else makes until the store
+    /// engine takes writes.
+    #[cfg(test)]
+    pub(crate) fn change(&self, id: u64, edits: Vec<Edit>) {
+        let mut folder = self.lock();
+        let change = Payload::Change(Change {
+            edits,
+            ..Change::default()
+        });
+        folder.append(id, &change).unwrap();
+        folder.flush().unwrap();
+    }
+
+    /// The store's space, for tests.
+    #[cfg(test)]
+    pub(crate) fn space(&self) -> om_store::pagefile::Space {
+        self.lock().store.space()
+    }
+
+    /// A checkpoint and as much reclaiming as the page file can do, for
+    /// tests of the space a discard gives back.
+    #[cfg(test)]
+    pub(crate) fn checkpoint_and_reclaim(&self) {
+        let mut folder = self.lock();
+        folder.store.checkpoint(None).unwrap();
+        folder.store.reclaim(usize::MAX).unwrap();
+    }
+}
+
+impl Folder {
+    /// Refused once the store has stopped.
+    fn usable(&self) -> Result<(), StoreError> {
+        match self.store.stopped() {
+            Some(why) => Err(StoreError::Stopped(why.to_owned())),
+            None => Ok(()),
+        }
+    }
+
+    fn view(&self) -> Result<View, StoreError> {
+        self.store.view().map_err(|e| self.failed(e))
+    }
+
+    /// A write's error as the hold returns it: the store's stop, or its
+    /// refusal.
+    fn failed(&self, e: WriteError) -> StoreError {
+        match self.store.stopped() {
+            Some(why) => StoreError::Stopped(why.to_owned()),
+            None => StoreError::Store(e.to_string()),
+        }
+    }
+
+    /// The file the store holds under `name`: its id, and the entry that
+    /// last changed its tree.
+    fn file_named(&self, name: &str) -> Result<Option<(u64, u64)>, StoreError> {
+        let view = self.view()?;
+        let store_error = |e: &dyn std::fmt::Display| StoreError::Store(e.to_string());
+        let Some(tree) = view.store_tree().map_err(|e| store_error(&e))? else {
+            return Ok(None);
+        };
+        let Some(id) = tree
+            .file_named(name.as_bytes())
+            .map_err(|e| store_error(&e))?
+        else {
+            return Ok(None);
+        };
+        let file = view
+            .file_tree(id)
+            .map_err(|e| store_error(&e))?
+            .ok_or_else(|| StoreError::Store(format!("file {id} has no tree")))?;
+        Ok(Some((id, file.last_entry())))
+    }
+
+    /// The source file's record of file `id`, whose tree was last changed
+    /// by entry `stamp`: one written before its import's publication was
+    /// known to be durable is completed now, before the file is served,
+    /// with `stamp` (nothing reaches a file's tree before the server serves
+    /// it). `None` when no record counts.
+    fn source(&mut self, id: u64, stamp: u64) -> Result<Option<Source>, StoreError> {
+        let Some(mut source) = self.sources.get(id) else {
+            return Ok(None);
+        };
+        if source.entry.is_none() {
+            source.entry = Some(stamp);
+            self.record(id, source)?;
+            info!("the store: the record of file {id}'s source completed");
+        }
+        Ok(Some(source))
+    }
+
+    /// Write the source file with file `id`'s record `source`, and without
+    /// the records of files the store no longer holds.
+    fn record(&mut self, id: u64, source: Source) -> Result<(), StoreError> {
+        let view = self.view()?;
+        let mut records = match &self.sources {
+            sources::Read::Known(records) => records.clone(),
+            sources::Read::Unknown(_) => BTreeMap::new(),
+        };
+        records.insert(id, source);
+        let held = |file: u64| file == id || view.file_tree(file).is_ok_and(|tree| tree.is_some());
+        records.retain(|file, _| held(*file));
+        #[cfg(test)]
+        if FAIL_SOURCES.with(|fail| match fail.get() {
+            Some(1) => fail.replace(None).is_some(),
+            Some(n) => fail.replace(Some(n - 1)).is_none(),
+            None => false,
+        }) {
+            return Err(StoreError::Sources(
+                "a test's failure of the source file".into(),
+            ));
+        }
+        sources::write(&*self.fs, &records).map_err(|e| StoreError::Sources(e.to_string()))?;
+        self.sources = sources::Read::Known(records);
+        Ok(())
+    }
+
+    /// File `id` as the store's view now holds it.
+    fn held(&self, id: u64, imported: bool, notice: Option<Notice>) -> Result<Held, StoreError> {
+        let view = self.view()?;
+        let store_error = |e: &dyn std::fmt::Display| StoreError::Store(e.to_string());
+        let row = view
+            .store_tree()
+            .map_err(|e| store_error(&e))?
+            .and_then(|tree| tree.file(id).transpose())
+            .transpose()
+            .map_err(|e| store_error(&e))?
+            .ok_or_else(|| StoreError::Store(format!("file {id} has no row")))?;
+        let changed = view
+            .file_tree(id)
+            .map_err(|e| store_error(&e))?
+            .ok_or_else(|| StoreError::Store(format!("file {id} has no tree")))?
+            .last_entry();
+        Ok(Held {
+            view,
+            id,
+            page_zero: row.page0,
+            imported,
+            changed,
+            notice,
+        })
+    }
+
+    /// Append `payload` as an entry of file `file`: when the log calls its
+    /// open batch full, after a flush; when the pages waiting for a
+    /// checkpoint are past their budget, after a flush and a checkpoint.
+    fn append(&mut self, file: u64, payload: &Payload) -> Result<(), StoreError> {
+        let (mut flushed, mut checkpointed) = (false, false);
+        loop {
+            match self.store.append(file, payload) {
+                Ok(_) => return Ok(()),
+                Err(WriteError::Log(LogError::BatchFull)) if !flushed => {
+                    self.flush()?;
+                    flushed = true;
+                }
+                Err(WriteError::CheckpointNeeded(_)) if !checkpointed => {
+                    self.flush()?;
+                    self.checkpoint()?;
+                    checkpointed = true;
+                }
+                Err(e) => return Err(self.failed(e)),
+            }
+        }
+    }
+
+    /// Flush what was appended: durable, then published.
+    fn flush(&mut self) -> Result<(), StoreError> {
+        if self.store.unpublished() == 0 {
+            return Ok(());
+        }
+        match self.store.flush() {
+            Ok(_) => Ok(()),
+            Err(e) => Err(self.failed(e)),
+        }
+    }
+
+    fn checkpoint(&mut self) -> Result<(), StoreError> {
+        match self.store.checkpoint(None) {
+            Ok(_) => Ok(()),
+            Err(e) => Err(match self.store.stopped() {
+                Some(why) => StoreError::Stopped(why.to_owned()),
+                None => StoreError::Store(format!("a checkpoint was refused: {e}")),
+            }),
+        }
+    }
+
+    /// After a flush: a checkpoint when the pages waiting for one pass half
+    /// the budget (docs/server-storage.md 11, "Checkpoints").
+    fn settle(&mut self) -> Result<(), StoreError> {
+        if self.store.space().dirty > self.config.pages.dirty_budget / 2 {
+            self.checkpoint()?;
+        }
+        Ok(())
+    }
+
+    /// Import `source` as the file clients open as `name`, in place of file
+    /// `replacing` when given: a group that makes a new file, its parts the
+    /// walk's batches, then, when `unchanged` finds the source as it was
+    /// read first (`first`), the source file's record, and the publication
+    /// with the removal of the file it replaces, flushed. What fails before
+    /// that flush discards the group. Returns the new file's id.
+    fn import<R: IoRead + Seek>(
+        &mut self,
+        name: &str,
+        source: &mut R,
+        first: Digest,
+        replacing: Option<u64>,
+        unchanged: impl Fn(&mut R) -> Result<bool, StoreError>,
+    ) -> Result<u64, StoreError> {
+        // The group's id, and the file's, is its opening entry's index.
+        let id = self.store.next_index();
+        self.append(id, &Payload::Group(GroupEvent::NewFile))?;
+        let made = (|| {
+            let mut waiting = 0;
+            let walked = paged::import_parts(
+                io::BufReader::with_capacity(64 << 10, &mut *source),
+                self.batch,
+                |edits: Vec<Edit>| {
+                    waiting += edits.iter().map(edit_bytes).sum::<usize>();
+                    let part = Payload::Change(Change {
+                        group: Some(Group {
+                            id,
+                            step: Step::Part,
+                        }),
+                        edits,
+                        ..Change::default()
+                    });
+                    let appended = self.append(id, &part).and_then(|()| {
+                        if waiting >= FLUSH_PARTS {
+                            waiting = 0;
+                            self.flush()
+                        } else {
+                            Ok(())
+                        }
+                    });
+                    appended.map_err(|e| ImportError::Log(e.to_string()))
+                },
+            );
+            // A source that changed while it was read is reported as such,
+            // whatever the walk made of the bytes it got.
+            let walked = match walked {
+                Ok(walked) => walked,
+                Err(e) => {
+                    return Err(match unchanged(source) {
+                        Ok(true) => match e {
+                            ImportError::Log(_) => {
+                                self.usable().err().unwrap_or(StoreError::Import(e))
+                            }
+                            e => StoreError::Import(e),
+                        },
+                        Ok(false) => StoreError::SourceChanged,
+                        Err(read) => read,
+                    })
+                }
+            };
+            if !unchanged(source)? {
+                return Err(StoreError::SourceChanged);
+            }
+            // The record first: an id the store never publishes counts for
+            // nothing.
+            self.record(
+                id,
+                Source {
+                    digest: first,
+                    entry: None,
+                },
+            )?;
+            if let Some(old) = replacing {
+                self.append(old, &Payload::File(FileEvent::Removed))?;
+            }
+            self.append(
+                id,
+                &Payload::Group(GroupEvent::Publish {
+                    id,
+                    name: name.as_bytes().to_vec(),
+                    flags: 0,
+                    page0: walked.page_zero,
+                }),
+            )?;
+            self.flush()
+        })();
+        if let Err(error) = made {
+            if matches!(error, StoreError::SourceChanged) {
+                warn!(
+                    "the store: {name:?} changed while it was read (its bytes, or its stamp: a \
+                     chmod or a new link moves it too); not hosted at this start"
+                );
+            }
+            self.discard(id);
+            return Err(error);
+        }
+        // The record's entry, now that the publication is durable; when it
+        // cannot be written, the next hold writes it before the file is
+        // served, and this one fails.
+        let (_, stamp) = self
+            .file_named(name)?
+            .ok_or_else(|| StoreError::Store(format!("file {id} is not published")))?;
+        self.record(
+            id,
+            Source {
+                digest: first,
+                entry: Some(stamp),
+            },
+        )?;
+        self.settle()?;
+        Ok(id)
+    }
+
+    /// Discard group `id`, flushed: its tree's pages go back. A store that
+    /// stopped, or a discard that fails, leaves it to the next open's
+    /// `empty` entry.
+    fn discard(&mut self, id: u64) {
+        if self.store.stopped().is_some() {
+            return;
+        }
+        let discarded = self
+            .append(0, &Payload::Group(GroupEvent::Discard { id }))
+            .and_then(|()| self.flush());
+        if let Err(e) = discarded {
+            warn!("the store: the import's group {id} is left to the next start to discard: {e}");
+        }
+    }
+}
+
+/// The bytes of an edit's path and node.
+fn edit_bytes(edit: &Edit) -> usize {
+    match edit {
+        Edit::Put { path, node } => path.iter().map(Vec::len).sum::<usize>() + node.value().len(),
+        Edit::Delete { path } => path.iter().map(Vec::len).sum(),
+    }
+}
+
+/// A source file's length and SHA-256.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Digest {
+    pub(crate) len: u64,
+    pub(crate) sha256: [u8; 32],
+}
+
+/// The length and SHA-256 of what `source` holds, read whole from its
+/// start with one buffer: no further than `len` when its [`Stamp`] gave a
+/// length, and then the source must end there. `None` when it does not (it
+/// grew, or shrank, since the stamp): a source that changed. A source
+/// without a stamp is read to its end.
+fn digest<R: IoRead + Seek>(source: &mut R, len: Option<u64>) -> io::Result<Option<Digest>> {
+    source.seek(SeekFrom::Start(0))?;
+    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = vec![0; 1 << 16];
+    let mut read = 0u64;
+    loop {
+        let want = match len {
+            Some(len) => usize::try_from(len - read).map_or(buffer.len(), |n| n.min(buffer.len())),
+            None => buffer.len(),
+        };
+        if want == 0 {
+            break;
+        }
+        let n = match source.read(&mut buffer[..want]) {
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if n == 0 {
+            break;
+        }
+        context.update(&buffer[..n]);
+        read += n as u64;
+    }
+    if let Some(len) = len {
+        let mut past = [0; 1];
+        let more = loop {
+            match source.read(&mut past) {
+                Ok(n) => break n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        };
+        if read != len || more != 0 {
+            return Ok(None);
+        }
+    }
+    let mut sha256 = [0; 32];
+    sha256.copy_from_slice(context.finish().as_ref());
+    Ok(Some(Digest { len: read, sha256 }))
+}
+
+/// What tells a source's contents changed without reading them: its
+/// length, modification and change times and inode. The change time moves
+/// with a write through the file and cannot be set back by the writer, and
+/// moves too with a change of the file's metadata alone (a chmod, a new
+/// link, a rename), which refuses a file whose bytes did not change. It is
+/// not a complete witness: a write through a shared memory mapping of the
+/// file can change a byte with neither time moving (docs/server-storage.md
+/// 11, the limit of [`StoreFolder::hold`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub(crate) len: u64,
+    modified: Option<std::time::SystemTime>,
+    changed: (i64, i64),
+    inode: u64,
+}
+
+/// A source whose [`Stamp`] can be read: a file. One without (a test's
+/// bytes in memory) answers none, which never changes.
+pub trait Stamped {
+    fn stamp(&self) -> io::Result<Option<Stamp>>;
+}
+
+impl Stamped for std::fs::File {
+    fn stamp(&self) -> io::Result<Option<Stamp>> {
+        let metadata = self.metadata()?;
+        #[cfg(unix)]
+        let (changed, inode) = {
+            use std::os::unix::fs::MetadataExt;
+            ((metadata.ctime(), metadata.ctime_nsec()), metadata.ino())
+        };
+        #[cfg(not(unix))]
+        let (changed, inode) = ((0, 0), 0);
+        Ok(Some(Stamp {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            changed,
+            inode,
+        }))
+    }
+}
+
+impl<T> Stamped for io::Cursor<T> {
+    fn stamp(&self) -> io::Result<Option<Stamp>> {
+        Ok(None)
+    }
+}
+
+/// Make the store folder `dir` if it is missing: that one folder, its
+/// parent existing (`check_store_folder`), for the server's user only on
+/// Unix, and the parent flushed so that its new entry is durable.
+fn make_store_folder(dir: &std::path::Path) -> Result<(), StoreError> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let refused =
+        |e: io::Error| StoreError::Misplaced(format!("--store-dir {}: {e}", dir.display()));
+    match builder.create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(e) => return Err(refused(e)),
+    }
+    #[cfg(unix)]
+    if let Some(parent) = dir.parent() {
+        std::fs::File::open(parent)
+            .and_then(|parent| parent.sync_all())
+            .map_err(refused)?;
+    }
+    Ok(())
+}
+
+/// The status of the directory at `dir`, opened without following a link
+/// and checked to be one only the server's own user can reach
+/// ([`StoreFolder::open_dir`]).
+#[cfg(unix)]
+fn private_folder(dir: &std::path::Path) -> Result<rustix::fs::Stat, StoreError> {
+    use rustix::fs::{Mode, OFlags};
+    let refused =
+        |why: String| StoreError::NotPrivate(format!("--store-dir {}: {why}", dir.display()));
+    let fd = rustix::fs::open(
+        dir,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|e| match e {
+        rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP => {
+            refused("not a folder (a link, or a file): give it a new or empty folder".into())
+        }
+        e => refused(e.to_string()),
+    })?;
+    let stat = rustix::fs::fstat(&fd).map_err(|e| refused(e.to_string()))?;
+    let mode = stat.st_mode & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(StoreError::NotPrivate(format!(
+            "--store-dir {} can be reached by its group or others (mode {mode:03o}); the store \
+             holds whole databases: run `chmod 700 {}`, or give a new folder, which the server \
+             makes for its own user only",
+            dir.display(),
+            dir.display()
+        )));
+    }
+    let user = rustix::process::geteuid().as_raw();
+    if stat.st_uid != user {
+        return Err(StoreError::NotPrivate(format!(
+            "--store-dir {} belongs to another user (uid {}): give a folder of the server's own \
+             user (uid {user})",
+            dir.display(),
+            stat.st_uid
+        )));
+    }
+    Ok(stat)
+}
+
+/// Make sure the store folder `fs` gives is this server's before anything
+/// is written in it: an empty folder is given the [`MARKER`] file (and a
+/// marker a stop cut short, alone in the folder, is written again); a
+/// folder with the marker goes on; any other folder is refused, untouched,
+/// with what it holds. A marker of another content is refused too: of the
+/// earlier format as [`StoreError::EarlierFormat`].
+pub(crate) fn claim(fs: &dyn Fs) -> Result<(), StoreError> {
+    match claimed(fs)? {
+        true => Ok(()),
+        false => write_marker(fs, &[FORMAT_MARK, b"\n"].concat()),
+    }
+}
+
+/// Whether the store folder `fs` gives is this server's ([`claim`]),
+/// reading only: `true` when it holds the marker, `false` when it is to be
+/// given one (empty, or a marker a stop cut short alone in it), and a
+/// refusal for any other folder.
+fn claimed(fs: &dyn Fs) -> Result<bool, StoreError> {
+    let marker = [FORMAT_MARK, b"\n"].concat();
+    let names = fs.list("")?;
+    let found = match names.iter().any(|name| name == MARKER) {
+        true => {
+            let file = fs.open(MARKER, om_store::sys::FileOptions::PLAIN)?;
+            let mut bytes = vec![0; MAX_MARKER];
+            let n = file.read_at(0, &mut bytes)?;
+            bytes.truncate(n);
+            Some(bytes)
+        }
+        false => None,
+    };
+    match found {
+        Some(bytes) if bytes == marker => Ok(true),
+        Some(bytes) if names.len() == 1 && marker.starts_with(&bytes) => Ok(false),
+        None if names.is_empty() => Ok(false),
+        Some(bytes) if bytes == [EARLIER_MARK, b"\n"].concat() => {
+            Err(StoreError::EarlierFormat { folder: None })
+        }
+        Some(bytes) => Err(StoreError::Foreign(format!(
+            "a {MARKER} of another format ({:?})",
+            String::from_utf8_lossy(bytes.split(|b| *b == b'\n').next().unwrap_or_default())
+        ))),
+        None => {
+            let shown: Vec<&str> = names.iter().take(5).map(String::as_str).collect();
+            let more = match names.len().saturating_sub(shown.len()) {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            Err(StoreError::Foreign(format!(
+                "{}{more} and no {MARKER}",
+                shown.join(", ")
+            )))
+        }
+    }
+}
+
+/// Write the marker file, durable before anything else is written.
+fn write_marker(fs: &dyn Fs, marker: &[u8]) -> Result<(), StoreError> {
+    let file = match fs.create(MARKER, om_store::sys::FileOptions::SYNC) {
+        Ok(file) => file,
+        // Written meanwhile by another start, or cut short by a stop.
+        Err(e) if e.kind() == om_store::sys::ErrorKind::AlreadyExists => {
+            fs.open(MARKER, om_store::sys::FileOptions::SYNC)?
+        }
+        Err(e) => return Err(e.into()),
+    };
+    file.write_at(0, marker)?;
+    file.flush()?;
+    drop(file);
+    fs.flush_folder("")?;
+    info!("the store: a new store folder, marked with {MARKER}");
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

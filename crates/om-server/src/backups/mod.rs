@@ -326,12 +326,13 @@ struct Made {
 /// only when the file holds the same: on the file engine, the load of the
 /// file (`Derived::instance`, new each time it is opened, so a file
 /// replaced while closed is another) and the saves since
-/// ([`crate::store::Store::saves`]); on the store engine, which never
-/// writes the file, the length and SHA-256 of the `.fmp12` it imported.
+/// ([`crate::store::Store::saves`]); on the store engine, the file of its
+/// store (its id: a file imported again is a new file) and the entry that
+/// last changed its tree (its root's stamp).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Contents {
     Saved { load: u64, saves: u64 },
-    Imported { len: u64, sha256: [u8; 32] },
+    Stored { file: u64, changed: u64 },
 }
 
 impl Made {
@@ -1718,8 +1719,8 @@ fn write_backup(
                 saves: source.saves,
             },
             None => {
-                let (len, sha256) = hosted.store_file().source();
-                Contents::Imported { len, sha256 }
+                let (file, changed) = hosted.store_file().copy();
+                Contents::Stored { file, changed }
             }
         };
         let shown = shown_name(hosted);

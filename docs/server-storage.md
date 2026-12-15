@@ -708,8 +708,10 @@ not be read
 
 The same switch checks the store engine's reads (`engine::copies::StoreCopy`).
 A file's copy holds the version its first read reads: the file engine's
-tree written as an `.fmp12` and imported into a store in memory, as the
-store engine imports a file it hosts (`paged::import`), with its derived
+tree written as an `.fmp12` and imported into a store of `om-store`'s on
+a simulated disk in memory (`om_store::sim`), as the store engine imports a
+file it hosts (`StoreFolder::hold`: a group of the store's log, section
+11, "The import"), read through the store's view, with its derived
 state computed from that view as the store engine computes it
 (`store::derived_of`, with the page 0 the file engine loaded, which the
 store engine records from the source it imports; the rewrite the copy
@@ -726,7 +728,13 @@ when the copy was made; a copy made in advance while a first read made its
 own is dropped. A load's copies, read or not, go when its close completes.
 Every read at that version is then answered a
 third time, through a `PagedView` of the copy, and must give the same
-answer, byte for byte where the answer is a reply. The third read takes
+answer, byte for byte where the answer is a reply. In the middle of those
+reads the copy's store is stopped and opened again, so that its open
+replays its log, before every fourth compared read from the second, and
+every other time after a checkpoint, the file then held again by its name
+and never imported anew (`ServerHandle::store_comparisons` counts the
+reads after each, `replayed` and `checkpointed`): a restart, a checkpoint
+and a replay change no answer of any suite that runs through the switch. The third read takes
 the file engine's state of the file that is not a version's (read-only,
 the work reads leave waiting), not the store engine's.
 
@@ -1209,7 +1217,7 @@ Nothing of its write side is built.
   view is made; `changed_since` is the tree's own
   ([server-storage-format.md](server-storage-format.md) 2.8). The `View`
   trait needed no change.
-- **Import** (`paged::import`) reads an `.fmp12` with
+- **Import** (`paged::import_parts`) reads an `.fmp12` with
   `stream::NodeStream` and puts every node, with its kind and value,
   empty lists included, into a new tree, in batches of at most 4,096
   nodes and 4 MiB (checked before a node joins a batch; a node larger
@@ -1217,12 +1225,10 @@ Nothing of its write side is built.
   handed to its caller on its own, so that what it holds does not grow
   with the file. The store engine hands each batch to its store's log as
   a part of the group that makes the file (`paged::import_parts`;
-  sections 6.9, 6.10 and 11, "The import"). Copies in memory, the test
-  view's and the shadow's, take the batches as units of work of a page
-  store outside any log (`paged::import`, `paged::Units`): their caller
-  gives the entry indexes the batches take, and before anything is
-  written the walk works out from the file's length that they all fit
-  below the last index an entry can have. What it accepts, an export gives
+  sections 6.9, 6.10 and 11, "The import"). `paged`'s own tests keep a
+  form of it outside any log, its batches units of work of a page store in
+  memory (`paged::import`, built in tests only). What it accepts, an
+  export gives
   back: an export can be written, for a file whose export numbers fewer
   than 2^32 pages (the writer's page numbers are 32 bits, and an export
   can number more pages than its source, which matters only near the
@@ -5688,9 +5694,9 @@ commit's error, not 0.
      acknowledging the Admin Console's alert removes it until the next
      start.
   4. Each file the server hosts is held from the store by its name (the
-     next items), one after the other.
-  5. After the files, a checkpoint when the pages waiting for one pass
-     half the page file's budget ("Checkpoints", below).
+     next items), one after the other; after each import's publication, a
+     checkpoint when the pages waiting for one pass half the page file's
+     budget ("Checkpoints", below).
 - **Moving to the store engine; an `.fmp12` after its import.** Each file
   the server hosts (named on the command line or found in a
   `--database-folder`) is held by the name clients open it by
@@ -5823,7 +5829,7 @@ commit's error, not 0.
   shows and the next open discards; after it the file is the store's. So
   the store holds each file whole, as imported or as before, never part
   of an import, and serves only what is durable
-  (`engine::store::tests::an_import_stopped_at_any_step_leaves_the_file_whole_or_as_it_was`,
+  (`engine::store::folder::tests::an_import_stopped_at_any_step_leaves_the_file_whole_or_as_it_was`,
   which stops an import, and a start, at every call of `om_store::sim`'s
   disk). An import stopped part way and done again leaves no page of the
   first behind: the discard gives its tree's pages back. The store stops

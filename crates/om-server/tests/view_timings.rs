@@ -473,7 +473,12 @@ fn process_mb(pid: u32, name: &str) -> f64 {
 /// holds, each just below the key most records hold (median of 5), with the
 /// peak resident memory during it alone. `OM_TIMING_SERVER` names another
 /// `om-server` binary to measure; `OM_TIMING_READS=indexes` stops after the
-/// ExistsInIndex, for the reads of stored indexes alone.
+/// ExistsInIndex, for the reads of stored indexes alone, and
+/// `OM_TIMING_READS=none` once the file is hosted, for a start alone. The
+/// server is killed at the end, so that a store engine's next start
+/// replays what its log holds after its last checkpoint;
+/// `OM_TIMING_STOP=clean` stops it as an administrator does instead, and
+/// times the stop (docs/performance/store-folder.md).
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "a measurement for release builds; set OM_TIMING_FILE and OM_TIMING_STEP"]
@@ -558,6 +563,11 @@ fn engines() {
     }
     /// The server process, killed when dropped, a panic included.
     struct Running(std::process::Child);
+    impl AsMut<std::process::Child> for Running {
+        fn as_mut(&mut self) -> &mut std::process::Child {
+            &mut self.0
+        }
+    }
     impl Drop for Running {
         fn drop(&mut self) {
             let _ = self.0.kill();
@@ -583,6 +593,7 @@ fn engines() {
         if line.contains("imported into the store")
             || line.contains("held by the store")
             || line.contains("the store engine")
+            || line.contains("the store: ")
         {
             print!("server: {line}");
         }
@@ -628,6 +639,12 @@ fn engines() {
         process_mb(pid, "VmRSS:"),
         process_mb(pid, "VmHWM:")
     );
+    if std::env::var("OM_TIMING_READS").is_ok_and(|reads| reads == "none") {
+        session.disconnect().unwrap();
+        stop(server);
+        read_only(false);
+        return;
+    }
     let timed = |run: &mut dyn FnMut()| {
         let started = Instant::now();
         run();
@@ -759,8 +776,31 @@ fn engines() {
         process_mb(pid, "VmHWM:").max(peak)
     );
     session.disconnect().unwrap();
-    drop(server);
+    stop(server);
     read_only(false);
+}
+
+/// Stop the server `engines` started: with `OM_TIMING_STOP=clean`, as an
+/// administrator's stop does (SIGTERM), waited for and timed, so that the
+/// store engine takes its checkpoint at the stop; otherwise killed, so that
+/// its next start replays what its log holds after its last checkpoint.
+#[cfg(target_os = "linux")]
+fn stop(server: impl AsMut<std::process::Child>) {
+    let mut server = server;
+    let child = server.as_mut();
+    if std::env::var("OM_TIMING_STOP").is_ok_and(|stop| stop == "clean") {
+        let started = Instant::now();
+        let signalled = std::process::Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(signalled.success());
+        let status = child.wait().unwrap();
+        println!(
+            "stopped cleanly in {:.2} s ({status})",
+            started.elapsed().as_secs_f64()
+        );
+    }
 }
 
 /// What Creator (field 6) holds in nine records of ten of a file `engines`

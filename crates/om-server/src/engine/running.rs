@@ -21,7 +21,7 @@ use crate::store::ReadOnlyCause;
 pub enum Engine {
     /// Each file one `.fmp12`, loaded whole and saved whole.
     File(FileEngine),
-    /// Each file a tree in the store folder's page file, read-only.
+    /// Each file a file of the store folder's store, read-only.
     Store(StoreEngine),
 }
 
@@ -58,6 +58,15 @@ impl Engine {
         match self {
             Engine::File(engine) => EngineRef::File(engine),
             Engine::Store(engine) => EngineRef::Store(engine),
+        }
+    }
+
+    /// At a clean stop, once no connection is left: the store engine's
+    /// checkpoint of what was published since its last
+    /// (`StoreFolder::close`). The file engine has nothing to do.
+    pub fn close(&self) {
+        if let Engine::Store(engine) = self {
+            engine.folder().close();
         }
     }
 

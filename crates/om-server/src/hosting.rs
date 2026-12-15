@@ -2564,6 +2564,10 @@ fn load_stored(
         })?;
     let held_in = started.elapsed();
     let imported = held.imported;
+    if let Some(notice) = held.notice {
+        error!("{:?}: {}", hosted.name, notice.text());
+        events.alert(Event::store_copy_served(&hosted.name, notice.text()));
+    }
     let unreadable = |error| match error {
         ReadError::TooLarge { path, limit } => HostingError::TooLarge {
             name: name(),
@@ -2575,9 +2579,9 @@ fn load_stored(
             error,
         },
     };
-    let view = crate::engine::store::view_of(engine.folder(), held.root).map_err(unreadable)?;
+    let paged = crate::engine::store::view_of(&held.view, held.id).map_err(unreadable)?;
     // What hosting reads whole is read within the store engine's limit.
-    let view = crate::engine::store::Capped::new(&view, crate::engine::store::HOSTING_LIMIT);
+    let view = crate::engine::store::Capped::new(&paged, crate::engine::store::HOSTING_LIMIT);
     if !insecure_files {
         if let Some(why) = insecurity_in(&view).map_err(unreadable)? {
             return Err(HostingError::Insecure { name: name(), why });
@@ -2616,7 +2620,9 @@ fn load_stored(
         hosted.name,
         if imported { "imported into" } else { "held by" }
     );
-    let stored = crate::engine::StoreFile::new(engine.folder().clone(), held, derived, on_disk);
+    drop(view);
+    drop(paged);
+    let stored = crate::engine::StoreFile::new(held, derived, on_disk);
     Ok(Arc::new(Hosted::from_store(
         id,
         hosted,

@@ -159,6 +159,7 @@ impl Server {
                     crate::engine::StoreFolder::open_dir(dir, database_folders, *cache_bytes)
                         .map_err(StartError::Store)?;
                 info!("the store engine hosts the files, from {}", dir.display());
+                folder.report(&events);
                 Engine::Store(crate::engine::StoreEngine::new(Arc::new(folder)))
             }
         };
@@ -1115,7 +1116,8 @@ impl ServerHandle {
     /// ([`ServerHandle::shutdown`]) and whose connections have ended
     /// ([`ServerHandle::close_connections`]): wait up to `timeout` for the
     /// schedules' runs to record how they ended, record each hosted file
-    /// closed and the server stopped, and write what is queued, waiting up
+    /// closed, take the store engine's checkpoint (`StoreFolder::close`),
+    /// record the server stopped, and write what is queued, waiting up
     /// to `timeout` again. Later events are not written. Returns whether
     /// the log was written to its end in time.
     pub fn close_event_log(&self, timeout: Duration) -> bool {
@@ -1124,6 +1126,7 @@ impl ServerHandle {
         for file in self.shared.hosting.files() {
             events.record(Event::file_closed(&file.name));
         }
+        self.shared.engine.close();
         events.record(Event::server_stopped());
         events.close(timeout)
     }

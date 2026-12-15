@@ -299,6 +299,41 @@ impl Event {
         )
     }
 
+    /// The store engine's store reports incidents no administrator has
+    /// acknowledged, or a last batch that may be lost (`told`, each as the
+    /// store says it: files, segments, entries and pages, never a key of a
+    /// file's tree): one alert for the store at every start until they are
+    /// acknowledged (docs/server-storage.md 11, "What a start does").
+    /// OpenMaker's own message.
+    pub fn store_incidents(told: &[String]) -> Self {
+        Self::new(
+            Log::Event,
+            Level::Error,
+            0,
+            format!(
+                "The store reports {} incident(s) no administrator has acknowledged: {}.",
+                told.len(),
+                value(&told.join("; "))
+            ),
+        )
+    }
+
+    /// Hosted file `name` is served as the store engine's store holds it,
+    /// whatever its `.fmp12` holds, for the reason `why`
+    /// (`engine::store::Notice`). OpenMaker's own message.
+    pub fn store_copy_served(name: &str, why: &str) -> Self {
+        Self::new(
+            Log::Event,
+            Level::Error,
+            0,
+            format!(
+                "Database \"{}\" is served from the store: {}.",
+                database(name),
+                value(why)
+            ),
+        )
+    }
+
     /// Hosted file `name` was opened with something at `entry`, the name
     /// its saves write their new copy under (an earlier save's leftover, or
     /// anything else): its saves fail, each change taken back, until that is

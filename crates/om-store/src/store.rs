@@ -718,6 +718,18 @@ impl View {
         &self.pages
     }
 
+    /// Page `number` of the page file, checked against `hash`, the hash
+    /// the page's parent holds: what a draft another crate keeps over one
+    /// of the view's trees reads beneath its own pages. A checked read like
+    /// every other of the view's; it hands out nothing that writes.
+    pub fn read_page(
+        &self,
+        number: crate::page::PageNo,
+        hash: &Hash,
+    ) -> Result<Arc<crate::page::Page>, crate::page::Fault> {
+        crate::page::PageStore::read(&*self.pages, number, hash)
+    }
+
     /// The store's own tree as the view holds it (`None` before entry 1).
     pub fn store_tree(&self) -> Result<Option<StoreTree<'_, PageFile>>, apply::Error> {
         match self.root(TreeId::Store) {

@@ -1,0 +1,887 @@
+//! The store folder's tests: its claim, its open, the import as a group,
+//! the source file and what a start does with an `.fmp12`, and a stop at
+//! every call of `om_store::sim`'s disk.
+
+use std::io::Cursor;
+
+use om_store::sim::{Fault, Sim};
+use om_store::tree::Node;
+
+use super::*;
+use crate::scripts::fixture;
+
+const NAME: &str = "Tasks.fmp12";
+
+/// A store small in memory: a page budget of a few pages, so that an
+/// import checkpoints along the way, and log segments of 2 MiB.
+pub(crate) fn small() -> om_store::store::Config {
+    om_store::store::Config {
+        log: om_store::log::Config {
+            segment_size: 2 << 20,
+            max_payload: 1 << 20,
+        },
+        pages: om_store::pagefile::Config {
+            cache_bytes: 256 << 10,
+            dirty_budget: 8,
+            reserve: 16,
+            growth: 64,
+        },
+    }
+}
+
+/// Imports in parts of at most 200 nodes, so that a small file is several.
+const PARTS: Batch = Batch {
+    nodes: 200,
+    bytes: 4 << 20,
+};
+
+fn try_open(sim: &Sim) -> Result<StoreFolder, StoreError> {
+    StoreFolder::open_with(Arc::new(sim.fs()), &sim.random(), small())
+        .map(|folder| folder.with_batch(PARTS))
+}
+
+fn open(sim: &Sim) -> StoreFolder {
+    try_open(sim).unwrap()
+}
+
+/// The fixture's file with tasks 1 to `tasks`, as bytes.
+fn file(tag: &str, tasks: u64) -> Vec<u8> {
+    let mut tree = fixture::tree(&[], true);
+    fixture::add_tasks(&mut tree, 1..=tasks);
+    let file = fixture::TempFile::from_tree(tag, &tree);
+    std::fs::read(&file.0).unwrap()
+}
+
+/// What the store holds under `name`, as a digest of every item of its
+/// tree in key order (its nodes, kinds and values, whatever entries wrote
+/// them), and its id: none when it holds no file of that name.
+fn content(folder: &StoreFolder, name: &str) -> Option<(u64, [u8; 32])> {
+    let view = folder.view();
+    let id = view
+        .store_tree()
+        .unwrap()?
+        .file_named(name.as_bytes())
+        .unwrap()?;
+    Some((id, tree_digest(&view, id)))
+}
+
+fn tree_digest(view: &View, id: u64) -> [u8; 32] {
+    let tree = view.file_tree(id).unwrap().unwrap();
+    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    let empty: &[&[u8]] = &[];
+    for item in tree.walk(empty) {
+        let item = item.unwrap();
+        let key = item.key.as_bytes();
+        context.update(&(key.len() as u64).to_be_bytes());
+        context.update(key);
+        let (kind, value) = match &item.node {
+            Node::List => (0u8, &[][..]),
+            Node::Value(v) => (1, &v[..]),
+            Node::Both(v) => (2, &v[..]),
+        };
+        context.update(&[kind]);
+        context.update(&(value.len() as u64).to_be_bytes());
+        context.update(value);
+    }
+    context.finish().as_ref().try_into().unwrap()
+}
+
+/// The groups the store holds open.
+fn open_groups(folder: &StoreFolder) -> usize {
+    let view = folder.view();
+    view.store_tree()
+        .unwrap()
+        .map_or(0, |tree| tree.groups().unwrap().len())
+}
+
+/// The content of `bytes` imported into a store of their own.
+fn imported(bytes: &[u8]) -> [u8; 32] {
+    let sim = Sim::new(99);
+    let folder = open(&sim);
+    folder.hold(NAME, Cursor::new(bytes)).unwrap();
+    content(&folder, NAME).unwrap().1
+}
+
+/// The import of a file, and a start, stopped by a power cut at each call
+/// of the disk in turn (what was not flushed kept or lost as the seed
+/// draws), leave the store holding the file whole, as a run that was not
+/// stopped holds it, or as before: never part of it, and never a group
+/// left open once the store is opened again. Four phases: the first start,
+/// which creates the store; the first import; a start that replays it (the
+/// clean stop's checkpoint left out, so that the open replays the log); and
+/// a second import, of a changed `.fmp12` that no change of the store's
+/// reached, which replaces the first. After each stop the next hold serves
+/// the file as the source holds it.
+#[test]
+fn an_import_stopped_at_any_step_leaves_the_file_whole_or_as_it_was() {
+    let first = file("store-stop-first", 1000);
+    let second = file("store-stop-second", 1150);
+    let (whole, replaced) = (imported(&first), imported(&second));
+    assert_ne!(whole, replaced);
+    // A run that is not stopped: the steps of each phase.
+    let sim = Sim::new(7);
+    let at_start = sim.steps();
+    let folder = open(&sim);
+    let created = sim.steps() - at_start;
+    let at_import = sim.steps();
+    let entries = folder.view().position().index;
+    folder.hold(NAME, Cursor::new(&first)).unwrap();
+    let import = sim.steps() - at_import;
+    let entries = folder.view().position().index - entries;
+    let checkpoints = folder.lock().store.checkpoints().len();
+    eprintln!(
+        "the import: {entries} entries, {} bytes, checkpoints kept {checkpoints}",
+        first.len()
+    );
+    drop(folder);
+    let at_reopen = sim.steps();
+    let folder = open(&sim);
+    let reopen = sim.steps() - at_reopen;
+    let at_replace = sim.steps();
+    assert!(folder.hold(NAME, Cursor::new(&second)).unwrap().imported);
+    let replace = sim.steps() - at_replace;
+    drop(folder);
+
+    let mut seen = [0usize; 3];
+    let mut runs = 0;
+    for (phase, steps) in [
+        ("creation", created),
+        ("import", import),
+        ("open", reopen),
+        ("replacement", replace),
+    ] {
+        for k in 1..=steps {
+            let sim = Sim::new(k);
+            let mut before = None;
+            match phase {
+                "creation" => {
+                    sim.place(sim.steps() + k, Fault::Crash);
+                    let _ = try_open(&sim);
+                }
+                "import" => {
+                    let folder = open(&sim);
+                    sim.place(sim.steps() + k, Fault::Crash);
+                    let _ = folder.hold(NAME, Cursor::new(&first));
+                }
+                _ => {
+                    let folder = open(&sim);
+                    folder.hold(NAME, Cursor::new(&first)).unwrap();
+                    before = Some(whole);
+                    drop(folder);
+                    if phase == "open" {
+                        sim.place(sim.steps() + k, Fault::Crash);
+                        let _ = try_open(&sim);
+                    } else {
+                        let folder = open(&sim);
+                        sim.place(sim.steps() + k, Fault::Crash);
+                        let _ = folder.hold(NAME, Cursor::new(&second));
+                    }
+                }
+            }
+            sim.restart();
+            let folder = open(&sim);
+            assert_eq!(open_groups(&folder), 0, "{phase}, stopped at step {k}");
+            let at = content(&folder, NAME).map(|(_, digest)| digest);
+            let allowed = match phase {
+                "creation" => vec![None],
+                "import" => vec![None, Some(whole)],
+                "open" => vec![Some(whole)],
+                _ => vec![before, Some(replaced)],
+            };
+            assert!(
+                allowed.contains(&at),
+                "{phase}, stopped at step {k}: {at:?}"
+            );
+            seen[match at {
+                None => 0,
+                Some(digest) if digest == whole => 1,
+                Some(_) => 2,
+            }] += 1;
+            // The next hold serves the source as it is.
+            let source = if phase == "replacement" {
+                &second
+            } else {
+                &first
+            };
+            let held = folder.hold(NAME, Cursor::new(source)).unwrap();
+            // The store knows what its copy was imported from, whatever
+            // the stop: a record written before its publication.
+            assert_eq!(held.notice, None, "{phase}, stopped at step {k}");
+            let expected = if phase == "replacement" {
+                replaced
+            } else {
+                whole
+            };
+            assert_eq!(
+                content(&folder, NAME).map(|(_, digest)| digest),
+                Some(expected),
+                "{phase}, stopped at step {k}, held again"
+            );
+            runs += 1;
+        }
+    }
+    assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
+    eprintln!(
+        "stopped at each of {created} + {import} + {reopen} + {replace} steps ({runs} runs): \
+         nothing, the first, the second: {seen:?}"
+    );
+}
+
+/// An import stopped part way and done again leaves no page of the first
+/// behind: once the next open discarded its group and two checkpoints let
+/// its pages go, the page file holds as many pages in use as after an
+/// import that was not stopped and the same checkpoints.
+#[test]
+fn an_import_stopped_and_done_again_leaves_no_page_behind() {
+    let source = file("store-again", 600);
+    let in_use = |folder: &StoreFolder| {
+        folder.checkpoint_and_reclaim();
+        folder.checkpoint_and_reclaim();
+        let space = folder.space();
+        space.end - space.free
+    };
+    let sim = Sim::new(3);
+    let folder = open(&sim);
+    let at = sim.steps();
+    folder.hold(NAME, Cursor::new(&source)).unwrap();
+    let steps = sim.steps() - at;
+    let clean = in_use(&folder);
+    drop(folder);
+    for k in [steps / 4, steps / 2, steps * 3 / 4] {
+        let sim = Sim::new(3);
+        let folder = open(&sim);
+        sim.place(sim.steps() + k, Fault::Crash);
+        let _ = folder.hold(NAME, Cursor::new(&source));
+        drop(folder);
+        sim.restart();
+        let folder = open(&sim);
+        assert_eq!(open_groups(&folder), 0);
+        folder.hold(NAME, Cursor::new(&source)).unwrap();
+        assert_eq!(in_use(&folder), clean, "stopped at step {k} of {steps}");
+    }
+}
+
+/// A folder of the earlier mark, 0 (one page file of imports outside any
+/// log), is refused untouched with the message an operator acts on; so are
+/// a folder of another program's files and one with a marker of another
+/// mark. An empty folder is marked, opens, and opens again.
+#[test]
+fn a_folder_this_server_did_not_make_is_refused_untouched() {
+    let marked = |mark: &[u8]| {
+        let sim = Sim::new(11);
+        let fs = sim.fs();
+        fs.create_root().unwrap();
+        let file = fs
+            .create(MARKER, om_store::sys::FileOptions::PLAIN)
+            .unwrap();
+        file.write_at(0, &[mark, b"\n"].concat()).unwrap();
+        file.flush().unwrap();
+        let pages = fs
+            .create("pages", om_store::sys::FileOptions::PLAIN)
+            .unwrap();
+        pages.write_at(0, &[0x5a; 8192]).unwrap();
+        pages.flush().unwrap();
+        fs.flush_folder("").unwrap();
+        sim
+    };
+    let other_program = || {
+        let sim = Sim::new(12);
+        let fs = sim.fs();
+        fs.create_root().unwrap();
+        let file = fs
+            .create("pages.new", om_store::sys::FileOptions::PLAIN)
+            .unwrap();
+        file.write_at(0, b"someone else's").unwrap();
+        file.flush().unwrap();
+        fs.flush_folder("").unwrap();
+        sim
+    };
+    let cases: Vec<(&str, Sim)> = vec![
+        ("mark 0", marked(EARLIER_MARK)),
+        (
+            "mark 2",
+            marked(b"om-server store folder 2: from a later server"),
+        ),
+        ("another program's", other_program()),
+    ];
+    for (what, sim) in cases {
+        let before = sim.image();
+        let refused = try_open(&sim);
+        match (what, &refused) {
+            ("mark 0", Err(e @ StoreError::EarlierFormat { .. })) => {
+                let said = e.to_string();
+                assert!(said.contains("earlier format (mark 0)"), "{said}");
+                assert!(said.contains("nothing in it was changed"), "{said}");
+                assert!(said.contains("imports every hosted .fmp12 again"), "{said}");
+            }
+            ("mark 0", _) => panic!("{what}: {:?}", refused.err()),
+            (_, Err(StoreError::Foreign(_))) => {}
+            _ => panic!("{what}: {:?}", refused.err()),
+        }
+        assert_eq!(sim.image(), before, "{what}");
+    }
+    let sim = Sim::new(13);
+    drop(open(&sim));
+    assert_eq!(sim.visible(MARKER).unwrap(), [FORMAT_MARK, b"\n"].concat());
+    drop(open(&sim));
+}
+
+/// A folder whose store lost a part is refused, typed, with what the
+/// administrator can do, and never created or imported over: `state`
+/// without the log, the log without `state`, and both without the page
+/// file. No case panics.
+#[test]
+fn a_store_folder_missing_a_part_does_not_open() {
+    let source = file("store-parts", 20);
+    let made = || {
+        let sim = Sim::new(21);
+        let folder = open(&sim);
+        folder.hold(NAME, Cursor::new(&source)).unwrap();
+        folder.close();
+        drop(folder);
+        sim.restart();
+        sim
+    };
+    let remove = |sim: &Sim, path: &str| {
+        let fs = sim.fs();
+        match fs.list(path) {
+            Ok(names) => {
+                for name in names {
+                    fs.remove(&format!("{path}/{name}")).unwrap();
+                }
+                fs.remove(path).unwrap();
+            }
+            Err(_) => fs.remove(path).unwrap(),
+        }
+        fs.flush_folder("").unwrap();
+    };
+    for (what, gone) in [
+        ("state without the log", &["log"][..]),
+        ("the log without state", &["state"][..]),
+        ("no page file", &["pages"][..]),
+    ] {
+        let sim = made();
+        for path in gone {
+            remove(&sim, path);
+        }
+        let refused = try_open(&sim);
+        match &refused {
+            Err(StoreError::Open(e)) => {
+                assert!(!e.remedy().is_empty(), "{what}");
+                eprintln!("{what}: {e}");
+            }
+            other => panic!("{what}: {:?}", other.as_ref().err()),
+        }
+        assert!(sim.visible("state").is_some() || what.contains("without state"));
+    }
+}
+
+/// What a start does with an `.fmp12`, by what the store holds under its
+/// name and what the source file says (docs/server-storage.md 11, "Moving
+/// to the store engine"): the same bytes are served, not imported; other
+/// bytes, no change having reached the store's copy, are imported again
+/// as a new file in place of the old; once a change reached it, the store's
+/// copy is served whatever the `.fmp12` holds, with a notice when it
+/// differs; and with the source file missing or damaged, the store's copy
+/// is served, never imported over.
+#[test]
+fn the_source_file_decides_what_a_start_does() {
+    let first = file("store-source-first", 30);
+    let second = file("store-source-second", 40);
+    let sim = Sim::new(31);
+    let folder = open(&sim);
+    let held = folder.hold(NAME, Cursor::new(&first)).unwrap();
+    assert!(held.imported);
+    let id = held.id;
+    // The same bytes: served.
+    let again = folder.hold(NAME, Cursor::new(&first)).unwrap();
+    assert_eq!((again.id, again.imported, again.notice), (id, false, None));
+    // Other bytes, no change since the import: imported again, in place.
+    let replaced = folder.hold(NAME, Cursor::new(&second)).unwrap();
+    assert!(replaced.imported);
+    assert_ne!(replaced.id, id);
+    assert_eq!(folder.files(), vec![(NAME.to_owned(), replaced.id)]);
+    assert_eq!(content(&folder, NAME).unwrap().1, imported(&second));
+    match folder.sources() {
+        sources::Read::Known(records) => {
+            assert_eq!(records.keys().copied().collect::<Vec<_>>(), [replaced.id])
+        }
+        other => panic!("{other:?}"),
+    }
+    // A change reaches the store's copy: from now on it is served whatever
+    // the `.fmp12` holds.
+    let id = replaced.id;
+    folder.change(
+        id,
+        vec![Edit::Put {
+            path: vec![vec![0x7f], vec![1]],
+            node: Node::Value(b"changed".to_vec()),
+        }],
+    );
+    let changed = content(&folder, NAME).unwrap();
+    for (source, notice) in [(&second, None), (&first, Some(Notice::ChangedAfterImport))] {
+        let held = folder.hold(NAME, Cursor::new(source)).unwrap();
+        assert_eq!((held.id, held.imported, held.notice), (id, false, notice));
+        assert_eq!(content(&folder, NAME).unwrap(), changed);
+    }
+    // A source that moves while it is read is not compared.
+    let moving = Changes {
+        bytes: first.clone(),
+        at: 10,
+        change: Some(Box::new(|_: &mut Vec<u8>| {})),
+        stamp_moves: true,
+        moved: false,
+        read: 0,
+        pos: 0,
+    };
+    let held = folder.hold(NAME, moving).unwrap();
+    assert_eq!((held.id, held.notice), (id, Some(Notice::NotCompared)));
+    drop(folder);
+    // The source file missing, cut short or damaged: no record counts,
+    // and the store's copy is served, never imported over, even from
+    // other bytes on a copy no change reached.
+    let fresh = |tag: u64| {
+        let sim = Sim::new(tag);
+        let folder = open(&sim);
+        let id = folder.hold(NAME, Cursor::new(&first)).unwrap().id;
+        folder.close();
+        drop(folder);
+        (sim, id)
+    };
+    type Spoil = fn(&Sim);
+    let spoilers: [(&str, Spoil); 3] = [
+        ("missing", |sim| {
+            sim.fs().remove(sources::FILE).unwrap();
+        }),
+        ("cut short", |sim| {
+            let bytes = sim.visible(sources::FILE).unwrap();
+            let file = sim
+                .fs()
+                .create("short", om_store::sys::FileOptions::PLAIN)
+                .unwrap();
+            file.write_at(0, &bytes[..bytes.len() - 7]).unwrap();
+            file.flush().unwrap();
+            sim.fs().rename("short", sources::FILE).unwrap();
+        }),
+        ("damaged", |sim| {
+            let file = sim
+                .fs()
+                .open(sources::FILE, om_store::sys::FileOptions::PLAIN)
+                .unwrap();
+            let mut byte = [0];
+            file.read_at(30, &mut byte).unwrap();
+            file.write_at(30, &[byte[0] ^ 1]).unwrap();
+            file.flush().unwrap();
+        }),
+    ];
+    for (n, (what, spoil)) in spoilers.into_iter().enumerate() {
+        let (sim, id) = fresh(40 + n as u64);
+        spoil(&sim);
+        sim.fs().flush_folder("").unwrap();
+        let folder = open(&sim);
+        assert!(
+            matches!(folder.sources(), sources::Read::Unknown(_)),
+            "{what}"
+        );
+        for source in [&first, &second] {
+            let held = folder.hold(NAME, Cursor::new(source)).unwrap();
+            assert_eq!(
+                (held.id, held.imported, held.notice),
+                (id, false, Some(Notice::SourceUnknown)),
+                "{what}"
+            );
+        }
+        assert_eq!(
+            content(&folder, NAME).unwrap().1,
+            imported(&first),
+            "{what}"
+        );
+    }
+}
+
+/// The source file's record of an import is written before its
+/// publication and completed after it. A completion that fails fails the
+/// hold, and the next hold completes it before the file is served: it
+/// then counts as a copy no change reached, so other bytes are imported
+/// again. A record that fails to be written before the publication
+/// discards the import's group: nothing is published.
+#[test]
+fn a_record_not_completed_is_completed_before_the_file_is_served() {
+    let first = file("store-record-first", 30);
+    let second = file("store-record-second", 35);
+    let sim = Sim::new(51);
+    let folder = open(&sim);
+    // The record before the publication fails: nothing published.
+    FAIL_SOURCES.with(|fail| fail.set(Some(1)));
+    let refused = folder.hold(NAME, Cursor::new(&first));
+    assert!(
+        matches!(refused, Err(StoreError::Sources(_))),
+        "{refused:?}"
+    );
+    assert_eq!(content(&folder, NAME), None);
+    assert_eq!(open_groups(&folder), 0);
+    // The completion fails: published, and the hold fails.
+    FAIL_SOURCES.with(|fail| fail.set(Some(2)));
+    let refused = folder.hold(NAME, Cursor::new(&first));
+    FAIL_SOURCES.with(|fail| fail.set(None));
+    assert!(
+        matches!(refused, Err(StoreError::Sources(_))),
+        "{refused:?}"
+    );
+    let held = content(&folder, NAME).unwrap();
+    match folder.sources() {
+        sources::Read::Known(records) => {
+            assert_eq!(records.get(&held.0).map(|r| r.entry), Some(None))
+        }
+        other => panic!("{other:?}"),
+    }
+    drop(folder);
+    sim.restart();
+    let folder = open(&sim);
+    // The next hold completes it, and serves the file.
+    let served = folder.hold(NAME, Cursor::new(&first)).unwrap();
+    assert_eq!((served.id, served.imported), (held.0, false));
+    match folder.sources() {
+        sources::Read::Known(records) => {
+            assert_eq!(records[&held.0].entry, Some(served.changed))
+        }
+        other => panic!("{other:?}"),
+    }
+    // No change reached it: other bytes are imported again.
+    assert!(folder.hold(NAME, Cursor::new(&second)).unwrap().imported);
+}
+
+/// A source that changes as it is read, between two versions: once
+/// `switch` bytes were read in all, over every reading, it reads as the
+/// second, its stamp moved.
+struct Changing {
+    versions: [Vec<u8>; 2],
+    read: u64,
+    switch: u64,
+    pos: u64,
+}
+
+impl Changing {
+    fn now(&self) -> &[u8] {
+        &self.versions[usize::from(self.read >= self.switch)]
+    }
+}
+
+impl IoRead for Changing {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let bytes = self.now();
+        let at = (self.pos as usize).min(bytes.len());
+        let n = buf.len().min(bytes.len() - at);
+        buf[..n].copy_from_slice(&bytes[at..at + n]);
+        self.pos += n as u64;
+        self.read += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Changing {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let len = self.now().len() as u64;
+        self.pos = match to {
+            SeekFrom::Start(at) => at,
+            SeekFrom::Current(by) => self.pos.saturating_add_signed(by),
+            SeekFrom::End(by) => len.saturating_add_signed(by),
+        };
+        Ok(self.pos)
+    }
+}
+
+impl Stamped for Changing {
+    fn stamp(&self) -> io::Result<Option<Stamp>> {
+        let switched = self.read >= self.switch;
+        Ok(Some(Stamp {
+            len: self.now().len() as u64,
+            modified: None,
+            changed: (i64::from(switched), 0),
+            inode: 1,
+        }))
+    }
+}
+
+/// A change made to a source's bytes.
+type Change = Box<dyn FnOnce(&mut Vec<u8>)>;
+
+/// A source that changes as it is read: once `at` bytes were read in
+/// all, over every reading, `change` is made to its bytes; its stamp
+/// gives their length, and moves otherwise only when `stamp_moves`.
+struct Changes {
+    bytes: Vec<u8>,
+    at: u64,
+    change: Option<Change>,
+    stamp_moves: bool,
+    moved: bool,
+    read: u64,
+    pos: u64,
+}
+
+impl IoRead for Changes {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.read >= self.at {
+            if let Some(change) = self.change.take() {
+                change(&mut self.bytes);
+                self.moved |= self.stamp_moves;
+            }
+        }
+        let room = match self.change {
+            Some(_) => usize::try_from(self.at - self.read).unwrap_or(usize::MAX),
+            None => usize::MAX,
+        };
+        let at = (self.pos as usize).min(self.bytes.len());
+        let n = buf.len().min(self.bytes.len() - at).min(room);
+        buf[..n].copy_from_slice(&self.bytes[at..at + n]);
+        self.pos += n as u64;
+        self.read += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Changes {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.pos = match to {
+            SeekFrom::Start(at) => at,
+            SeekFrom::Current(by) => self.pos.saturating_add_signed(by),
+            SeekFrom::End(by) => (self.bytes.len() as u64).saturating_add_signed(by),
+        };
+        Ok(self.pos)
+    }
+}
+
+impl Stamped for Changes {
+    fn stamp(&self) -> io::Result<Option<Stamp>> {
+        Ok(Some(Stamp {
+            len: self.bytes.len() as u64,
+            modified: None,
+            changed: (i64::from(self.moved), 0),
+            inode: 1,
+        }))
+    }
+}
+
+/// A source is imported only when it held the same bytes, its stamp
+/// unmoved, through two whole readings around the import
+/// ([`StoreFolder::hold`]). Each case changes the source once, at a point
+/// of the reading, and is refused as a source that changed: nothing is
+/// published, and no group is left open. (a) A page changes after the
+/// first reading read it and before the import does. (b) After the import
+/// read the file's first 64 KiB, a page there and the last page change:
+/// the import holds the first page old and the last new, bytes the file
+/// never held together. (c) A page the import read changes and stays
+/// changed (what the import would have read again). (d) The store holds
+/// the file; its stamp moves during the reading that would serve it, its
+/// bytes as they were: refused, the file held as it was. (e) The file
+/// grows during the first reading. The same bytes standing still are
+/// imported.
+#[test]
+fn a_source_that_changes_around_its_import_is_refused() {
+    let source = file("store-changes", 10_000);
+    let len = source.len() as u64;
+    assert!(len > 3 * (64 << 10), "{len}");
+    let flip =
+        |offset: u64| Box::new(move |bytes: &mut Vec<u8>| bytes[offset as usize] ^= 0xff) as Change;
+    let last = len - 100;
+    type Case = (&'static str, u64, Change, bool, bool);
+    let cases: Vec<Case> = vec![
+        (
+            "a: after the first reading",
+            len,
+            flip(4096 + 100),
+            false,
+            false,
+        ),
+        (
+            "b: a page the import read and one it had not",
+            len + (64 << 10),
+            Box::new(move |bytes: &mut Vec<u8>| {
+                bytes[4096 + 100] ^= 0xff;
+                bytes[last as usize] ^= 0xff;
+            }),
+            false,
+            false,
+        ),
+        (
+            "c: a page the import read",
+            len + (64 << 10),
+            flip(4096 + 100),
+            false,
+            false,
+        ),
+        (
+            "d: the stamp, while the file held is checked",
+            len / 2,
+            Box::new(|_: &mut Vec<u8>| {}),
+            true,
+            true,
+        ),
+        (
+            "e: the file grows",
+            len / 2,
+            Box::new(|bytes: &mut Vec<u8>| bytes.extend([0; 4096])),
+            false,
+            false,
+        ),
+    ];
+    for (what, at, change, stamp_moves, held_first) in cases {
+        let sim = Sim::new(17);
+        let folder = open(&sim);
+        let before = held_first.then(|| {
+            folder.hold(NAME, Cursor::new(source.clone())).unwrap();
+            content(&folder, NAME).unwrap()
+        });
+        let changes = Changes {
+            bytes: source.clone(),
+            at,
+            change: Some(change),
+            stamp_moves,
+            moved: false,
+            read: 0,
+            pos: 0,
+        };
+        let refused = folder.hold(NAME, changes);
+        assert!(
+            matches!(refused, Err(StoreError::SourceChanged)),
+            "{what}: {:?}",
+            refused.err()
+        );
+        assert_eq!(content(&folder, NAME), before, "{what}");
+        assert_eq!(open_groups(&folder), 0, "{what}");
+    }
+    let sim = Sim::new(17);
+    let folder = open(&sim);
+    assert!(folder.hold(NAME, Cursor::new(source)).unwrap().imported);
+}
+
+/// The SHA-256 the store records is of the bytes it imported: a source
+/// replaced in place while the import reads it is not published, and is
+/// imported once it stands still; the bytes read first are then not taken
+/// for it either.
+#[test]
+fn a_source_that_changes_while_it_is_imported_is_not_published() {
+    let first = file("store-changing-first", 50);
+    let second = file("store-changing-second", 60);
+    let sim = Sim::new(5);
+    let folder = open(&sim);
+    let changing = Changing {
+        switch: first.len() as u64 / 2,
+        versions: [first.clone(), second.clone()],
+        read: 0,
+        pos: 0,
+    };
+    let refused = folder.hold(NAME, changing);
+    assert!(
+        matches!(refused, Err(StoreError::SourceChanged)),
+        "{:?}",
+        refused.err()
+    );
+    assert_eq!(content(&folder, NAME), None);
+    assert!(folder.hold(NAME, Cursor::new(&second)).unwrap().imported);
+    assert!(!folder.hold(NAME, Cursor::new(&second)).unwrap().imported);
+    assert!(folder.hold(NAME, Cursor::new(&first)).unwrap().imported);
+}
+
+/// A store that stopped (a flush the disk failed, at each flush of an
+/// import in turn) fails every later hold with its reason, and a restart
+/// opens it again from what is durable and imports the file whole.
+#[test]
+fn a_store_that_stopped_holds_nothing_until_a_restart() {
+    let source = file("store-stopped", 30);
+    let steps = {
+        let sim = Sim::new(61);
+        let folder = open(&sim);
+        let at = sim.steps();
+        folder.hold(NAME, Cursor::new(&source)).unwrap();
+        sim.steps() - at
+    };
+    let mut stopped = 0;
+    for k in 1..=steps {
+        let sim = Sim::new(61);
+        let folder = open(&sim);
+        sim.place(sim.steps() + k, Fault::FailFlush);
+        match folder.hold(NAME, Cursor::new(&source)) {
+            Err(StoreError::Stopped(_)) => {
+                stopped += 1;
+                let again = folder.hold(NAME, Cursor::new(&source));
+                assert!(matches!(again, Err(StoreError::Stopped(_))), "{again:?}");
+            }
+            // The source file's own flush, or none after step k.
+            Err(StoreError::Sources(_)) | Ok(_) => {}
+            Err(other) => panic!("step {k}: {other:?}"),
+        }
+        drop(folder);
+        sim.restart();
+        let folder = open(&sim);
+        folder.hold(NAME, Cursor::new(&source)).unwrap();
+        assert_eq!(
+            content(&folder, NAME).unwrap().1,
+            imported(&source),
+            "step {k}"
+        );
+    }
+    assert!(stopped > 0);
+}
+
+/// A clean stop's checkpoint leaves the next start nothing to replay, and
+/// an import leaves no more pages waiting for a checkpoint than half the
+/// budget (docs/server-storage.md 11, "Checkpoints").
+#[test]
+fn a_clean_stop_leaves_nothing_to_replay() {
+    let source = file("store-clean", 400);
+    let sim = Sim::new(81);
+    let folder = open(&sim);
+    folder.hold(NAME, Cursor::new(&source)).unwrap();
+    assert!(
+        folder.space().dirty <= small().pages.dirty_budget / 2,
+        "{:?}",
+        folder.space()
+    );
+    // A change after the import's checkpoint, stopped without one: the
+    // open replays it.
+    let id = folder.files()[0].1;
+    folder.change(
+        id,
+        vec![Edit::Put {
+            path: vec![vec![0x7f]],
+            node: Node::Value(b"after".to_vec()),
+        }],
+    );
+    drop(folder);
+    sim.restart();
+    let folder = open(&sim);
+    assert!(folder.opened.replayed > 0, "{:?}", folder.opened.replayed);
+    folder.close();
+    drop(folder);
+    sim.restart();
+    let folder = open(&sim);
+    assert_eq!(folder.opened.replayed, 0);
+    assert_eq!(content(&folder, NAME).unwrap().0, id);
+}
+
+/// An open that reports incidents no administrator acknowledged (here the
+/// incident journal lost, which the store records) writes them and raises
+/// one alert for the store, at every start until they are acknowledged.
+#[test]
+fn incidents_are_alerted_at_each_start() {
+    let sim = Sim::new(91);
+    drop(open(&sim));
+    sim.fs().remove("incidents").unwrap();
+    sim.fs().flush_folder("").unwrap();
+    for start in 0..2 {
+        sim.restart();
+        let folder = open(&sim);
+        assert!(!folder.opened.incidents.is_empty(), "start {start}");
+        let events = EventLog::new("test".into());
+        folder.report(&events);
+        let alerts = events.alerts();
+        assert_eq!(alerts.len(), 1, "start {start}: {alerts:?}");
+        assert!(
+            alerts[0]
+                .message
+                .contains("no administrator has acknowledged"),
+            "{alerts:?}"
+        );
+    }
+}

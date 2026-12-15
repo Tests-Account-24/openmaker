@@ -130,9 +130,12 @@ use std::sync::{Mutex, PoisonError};
 use om_hbam::stream::NodeStream;
 use om_hbam::writer::{index_entry_cost, MAX_INDEX_ENTRY, MAX_INLINE_VALUE};
 use om_hbam::OwnedNode;
-use om_store::page::{EntryPages, Fault, MemStore, PageFault, PageStore, Root, TreeName};
+#[cfg(test)]
+use om_store::page::MemStore;
+use om_store::page::{EntryPages, Fault, PageFault, PageStore, Root, TreeName};
 use om_store::tree::{self, key, Cursor, Edit, Node, Place, Tree};
 
+use super::backing::shown_path;
 use super::export::{self, ExportError, Exported, Progress, Target};
 use super::view::{owned_path, Child, Direction, Head, ReadError, Step, Version, View, NO_LIMIT};
 
@@ -160,11 +163,17 @@ impl<'s, S: PageStore + ?Sized> PagedView<'s, S> {
     /// is read and checked here, for its stamp, the view's version.
     pub fn open(store: &'s S, root: Root) -> Result<Self, ReadError> {
         let tree = Tree::open(store, root).map_err(|e| unreadable(&[], &e))?;
-        Ok(PagedView {
+        Ok(Self::over(tree))
+    }
+
+    /// The version of a tree opened already, its root page read and checked
+    /// (`om_store::store::View::file_tree`).
+    pub fn over(tree: Tree<'s, S>) -> Self {
+        PagedView {
             version: tree.last_entry(),
             tree,
             place: Mutex::new(None),
-        })
+        }
     }
 
     /// The place the last read left, taken for one read.
@@ -687,6 +696,7 @@ impl Default for Batch {
     }
 }
 
+#[cfg(test)]
 /// Where an import's batches go: each one entry's unit of work of a page
 /// store, committed on its own. The page store that holds the trees
 /// implements it once its write path takes imports (the module doc);
@@ -730,6 +740,7 @@ pub fn apply_unit<S: PageStore + ?Sized>(
     Ok(new)
 }
 
+#[cfg(test)]
 /// [`Units::drop_tree`] on a page store that opens units itself.
 pub fn drop_unit<S: PageStore + ?Sized>(store: &S, tree: &TreeName) -> Result<(), tree::Error> {
     let mut unit = store.begin()?;
@@ -738,6 +749,7 @@ pub fn drop_unit<S: PageStore + ?Sized>(store: &S, tree: &TreeName) -> Result<()
     Ok(())
 }
 
+#[cfg(test)]
 impl Units for MemStore {
     fn has_tree(&self, tree: &TreeName) -> bool {
         self.root(tree).is_some()
@@ -758,6 +770,7 @@ impl Units for MemStore {
     }
 }
 
+#[cfg(test)]
 /// A file imported ([`import`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Imported {
@@ -795,14 +808,20 @@ pub enum ImportError {
         path: Vec<Vec<u8>>,
         why: tree::Refusal,
     },
+    #[cfg(test)]
     /// The entries a file this large may take, `needed`, do not all fit
     /// between `first` and the last index an entry can have, or `first` is
     /// 0, which is no entry: nothing was written.
     Entries { first: u64, needed: u64 },
+    #[cfg(test)]
     /// A tree of that name exists: nothing was written.
     Exists,
     /// Writing a batch into the page store failed.
     Store(tree::Error),
+    /// The store's log refused a part of the group that makes the file, or
+    /// the store stopped ([`import_parts`]): why, as the store says it.
+    Log(String),
+    #[cfg(test)]
     /// The import failed with `error`, and dropping the tree it made failed
     /// with `drop`: what its batches wrote is under the tree's name.
     Left {
@@ -817,23 +836,33 @@ impl fmt::Display for ImportError {
             ImportError::File(e) => write!(f, "the file does not read as an .fmp12: {e}"),
             ImportError::Unwritable { path, reason } => write!(
                 f,
-                "the file holds what an export could not give back at {path:02x?}: {reason}"
+                "the file holds what an export could not give back at {}: {reason}",
+                shown_path(path)
             ),
             ImportError::NoKind { path } => {
-                write!(f, "a key at {path:02x?} is neither a list nor a value")
+                write!(
+                    f,
+                    "a key at {} is neither a list nor a value",
+                    shown_path(path)
+                )
             }
             ImportError::Bounds { path, why } => {
                 write!(
                     f,
-                    "an item at {path:02x?} is past the store's bounds: {why:?}"
+                    "an item at {} is past the store's bounds: {why:?}",
+                    shown_path(path)
                 )
             }
+            #[cfg(test)]
             ImportError::Entries { first, needed } => write!(
                 f,
                 "{needed} entries from entry {first} do not fit below the last entry index"
             ),
+            #[cfg(test)]
             ImportError::Exists => f.write_str("a tree of that name exists"),
             ImportError::Store(e) => write!(f, "the page store refused a batch: {e}"),
+            ImportError::Log(why) => write!(f, "the store's log refused a part: {why}"),
+            #[cfg(test)]
             ImportError::Left { error, drop } => write!(
                 f,
                 "{error}; the tree it made could not be dropped ({drop}) and is left"
@@ -844,6 +873,7 @@ impl fmt::Display for ImportError {
 
 impl std::error::Error for ImportError {}
 
+#[cfg(test)]
 /// Read the `.fmp12` `source` into a new tree named `tree` through `units`,
 /// its batches as entries `first_entry`, `first_entry + 1`, ... (the module
 /// doc). `first_entry` must be after every entry the page store has, and
@@ -919,6 +949,46 @@ pub fn import<R: IoRead + Seek, U: Units + ?Sized>(
     }
 }
 
+/// A file walked by [`import_parts`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Walked {
+    /// The file's page 0 as read (the module doc, "Page 0").
+    pub page_zero: Vec<u8>,
+    /// The nodes put, the root not counted.
+    pub nodes: u64,
+    /// The batches handed over.
+    pub parts: u64,
+}
+
+/// Read the `.fmp12` `source` as [`import`] does, with the same checks and
+/// refusals, handing each batch of puts, in key order, to `part`, which
+/// makes it a part of the group that makes the file in the store's log
+/// (docs/server-storage.md 6.9, 6.10 and 11, "The import"). A file of no
+/// nodes hands over none. Nothing is dropped on a refusal: the caller
+/// discards its group. `part`'s error ends the walk and is returned.
+pub fn import_parts<R: IoRead + Seek>(
+    source: R,
+    batch: Batch,
+    mut part: impl FnMut(Vec<Edit>) -> Result<(), ImportError>,
+) -> Result<Walked, ImportError> {
+    let mut parts = 0;
+    let (page_zero, nodes) = walk(
+        source,
+        batch,
+        |_| Ok(()),
+        |edits| {
+            parts += 1;
+            part(edits)
+        },
+    )?;
+    Ok(Walked {
+        page_zero,
+        nodes,
+        parts,
+    })
+}
+
+#[cfg(test)]
 /// What an import made so far: the tree's root once a batch made it, the
 /// next entry, and the last one a batch took.
 struct Made {
@@ -927,6 +997,7 @@ struct Made {
     last: u64,
 }
 
+#[cfg(test)]
 /// The import's work ([`import`]): page 0, the nodes put and the root.
 fn fill<R: IoRead + Seek, U: Units + ?Sized>(
     source: R,
@@ -935,35 +1006,64 @@ fn fill<R: IoRead + Seek, U: Units + ?Sized>(
     made: &mut Made,
     batch: Batch,
 ) -> Result<(Vec<u8>, u64, Root), ImportError> {
-    let mut stream = NodeStream::new(source).map_err(ImportError::File)?;
-    let page_zero = stream.superblock().raw.to_vec();
-    check_page_zero(&page_zero)?;
-    // Every node takes at least one byte of the file, so the file has
-    // fewer nodes than bytes, and an import fewer batches than nodes, and
-    // one more (a file of no nodes) and the entry that drops the tree.
-    let needed = u64::from(stream.page_count())
-        .saturating_mul(u64::from(stream.page_size()))
-        .saturating_add(2);
-    if made.next == 0 || made.next.checked_add(needed).is_none() {
-        return Err(ImportError::Entries {
-            first: made.next,
-            needed,
-        });
-    }
-    let entries = |first: u64| ImportError::Entries { first, needed };
-    let mut edits: Vec<Edit> = Vec::new();
-    let mut bytes = 0;
-    let mut nodes = 0u64;
-    let mut flush = |edits: &mut Vec<Edit>, made: &mut Made| -> Result<(), ImportError> {
+    let first = made.next;
+    let entries = |first: u64, needed: u64| ImportError::Entries { first, needed };
+    let needed = std::cell::Cell::new(0);
+    let room = |bound: u64| {
+        needed.set(bound);
+        if first == 0 || first.checked_add(bound).is_none() {
+            return Err(entries(first, bound));
+        }
+        Ok(())
+    };
+    let put = |edits: Vec<Edit>| -> Result<(), ImportError> {
         let root = units
-            .apply(tree, made.root, made.next, edits)
+            .apply(tree, made.root, made.next, &edits)
             .map_err(ImportError::Store)?;
         made.root = Some(root);
         made.last = made.next;
-        made.next = made.next.checked_add(1).ok_or_else(|| entries(made.next))?;
-        edits.clear();
+        made.next = made
+            .next
+            .checked_add(1)
+            .ok_or_else(|| entries(made.next, needed.get()))?;
         Ok(())
     };
+    let mut put = put;
+    let (page_zero, nodes) = walk(source, batch, room, &mut put)?;
+    // A file of no nodes is a batch of none, which makes the tree.
+    if nodes == 0 {
+        put(Vec::new())?;
+    }
+    let root = made.root.ok_or(ImportError::Store(tree::Error::Store(
+        om_store::page::StoreError::Failed("no batch made the tree".into()),
+    )))?;
+    Ok((page_zero, nodes, root))
+}
+
+/// The walk of an import: page 0 checked, then `room` given a bound on the
+/// batches the file may take, worked out from its length before anything
+/// is put (every node takes at least one byte of the file, so it has fewer
+/// nodes than bytes, and an import fewer batches than nodes, and two more:
+/// a file of no nodes, and the entry that drops a tree), then every node
+/// checked and put, in key order, in batches within `batch`, each handed to
+/// `put`. Returns page 0 and the nodes put.
+fn walk<R: IoRead + Seek>(
+    source: R,
+    batch: Batch,
+    room: impl FnOnce(u64) -> Result<(), ImportError>,
+    mut put: impl FnMut(Vec<Edit>) -> Result<(), ImportError>,
+) -> Result<(Vec<u8>, u64), ImportError> {
+    let mut stream = NodeStream::new(source).map_err(ImportError::File)?;
+    let page_zero = stream.superblock().raw.to_vec();
+    check_page_zero(&page_zero)?;
+    room(
+        u64::from(stream.page_count())
+            .saturating_mul(u64::from(stream.page_size()))
+            .saturating_add(2),
+    )?;
+    let mut edits: Vec<Edit> = Vec::new();
+    let mut bytes = 0;
+    let mut nodes = 0u64;
     while let Some(node) = stream.next_node().map_err(ImportError::File)? {
         let path = node.path.to_vec();
         let kind = match (node.push, node.value) {
@@ -979,20 +1079,17 @@ fn fill<R: IoRead + Seek, U: Units + ?Sized>(
         // hold a node to 64 KiB of path and 64 KiB of value).
         let size = key::encoded_len(&path) + kind.value().len();
         if !edits.is_empty() && (edits.len() >= batch.nodes.max(1) || bytes + size > batch.bytes) {
-            flush(&mut edits, made)?;
+            put(std::mem::take(&mut edits))?;
             bytes = 0;
         }
         edits.push(Edit::Put { path, node: kind });
         bytes += size;
         nodes += 1;
     }
-    if !edits.is_empty() || made.root.is_none() {
-        flush(&mut edits, made)?;
+    if !edits.is_empty() {
+        put(edits)?;
     }
-    let root = made.root.ok_or(ImportError::Store(tree::Error::Store(
-        om_store::page::StoreError::Failed("no batch made the tree".into()),
-    )))?;
-    Ok((page_zero, nodes, root))
+    Ok((page_zero, nodes))
 }
 
 /// Refuse a page 0 an export could not write the file with: one that is

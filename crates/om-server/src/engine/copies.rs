@@ -52,13 +52,14 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Bound;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use log::warn;
 use om_hbam::OwnedNode;
 
-use super::paged::{Batch, PagedView};
+use super::paged::Batch;
 use super::reading::{Read, Reading};
+use super::store::StoreFolder;
 use super::view::{owned_path, Child, Direction, Head, ReadError, Step, Version, View, NO_LIMIT};
 use crate::derived::{self, Derived};
 
@@ -420,6 +421,12 @@ pub struct Compared {
     pub failing: u64,
     /// A read that may run only once (`Reading::serve_once`).
     pub single_run: u64,
+    /// Of those compared, read after the copy's store was stopped and
+    /// opened again, replaying its log ([`StoreCopy`]).
+    pub replayed: u64,
+    /// Of those compared, read after a checkpoint and the store opened
+    /// again.
+    pub checkpointed: u64,
 }
 
 impl Default for Switch {
@@ -439,15 +446,110 @@ impl Default for Switch {
 /// imported.
 type Copied = Option<Arc<StoreCopy>>;
 
-/// A file's tree at one version, imported into a store in memory as the
-/// store engine imports a file it hosts, and the state derived from that
-/// view as the store engine derives it.
+/// A file's tree at one version, imported into a store of `om-store`'s on
+/// a simulated disk as the store engine imports a file it hosts (a group
+/// of its log's entries, `StoreFolder::hold`), read through the store's
+/// view, and the state derived from that view as the store engine derives
+/// it. Its compared reads stop the store and open it again, which replays
+/// its log, and take checkpoints, in the middle of a test ([`Held::next`]).
 pub(crate) struct StoreCopy {
-    store: om_store::page::MemStore,
-    root: om_store::page::Root,
+    held: RwLock<Held>,
     derived: Derived,
     /// The file engine's version the copy holds.
     version: Version,
+}
+
+/// The store a copy is held in, and its file there.
+struct Held {
+    sim: om_store::sim::Sim,
+    /// The store and the file it holds: `None` only while the store is
+    /// stopped and opened again ([`Held::next`]).
+    open: Option<(StoreFolder, super::store::Held)>,
+    /// The `.fmp12` the copy was imported from, held again by each open.
+    bytes: Vec<u8>,
+    /// The reads compared so far.
+    reads: u64,
+}
+
+/// The name a copy's file has in its store.
+const COPY: &str = "copy";
+
+impl Held {
+    /// The store of a copy: small, its pages and its log in memory.
+    fn config() -> om_store::store::Config {
+        om_store::store::Config {
+            log: om_store::log::Config {
+                segment_size: 1 << 20,
+                max_payload: 512 << 10,
+            },
+            pages: om_store::pagefile::Config {
+                cache_bytes: 1 << 20,
+                dirty_budget: 1024,
+                reserve: 64,
+                growth: 64,
+            },
+        }
+    }
+
+    /// `bytes` imported into a store of its own, through its log.
+    fn of(bytes: Vec<u8>) -> Option<Held> {
+        let sim = om_store::sim::Sim::new(bytes.len() as u64);
+        let folder = Self::open(&sim)?;
+        let file = folder.hold(COPY, std::io::Cursor::new(&bytes)).ok()?;
+        Some(Held {
+            sim,
+            open: Some((folder, file)),
+            bytes,
+            reads: 0,
+        })
+    }
+
+    fn open(sim: &om_store::sim::Sim) -> Option<StoreFolder> {
+        StoreFolder::open_with(Arc::new(sim.fs()), &sim.random(), Self::config())
+            .map(|folder| {
+                folder.with_batch(Batch {
+                    nodes: 4096,
+                    bytes: 256 << 10,
+                })
+            })
+            .ok()
+    }
+
+    /// The file the store holds.
+    fn file(&self) -> &super::store::Held {
+        &self.open.as_ref().expect("a copy's store is open").1
+    }
+
+    /// Before the next read compared, every fourth from the second: the
+    /// store stopped and opened again, which replays what its log holds
+    /// after its checkpoint, and every other time a checkpoint first, at
+    /// the stop. The file is then held again by its name, and must be the
+    /// same file, not imported again. Returns what it did, for the counts.
+    fn next(&mut self) -> Option<&'static str> {
+        self.reads += 1;
+        let what = match self.reads % 4 {
+            2 => "replayed",
+            0 => "checkpointed",
+            _ => return None,
+        };
+        let (folder, file) = self.open.take().expect("a copy's store is open");
+        if what == "checkpointed" {
+            folder.close();
+        }
+        let id = file.id;
+        drop((file, folder));
+        self.sim.restart();
+        let folder = Self::open(&self.sim).expect("a copy's store opens again");
+        let file = folder
+            .hold(COPY, std::io::Cursor::new(&self.bytes))
+            .expect("a copy's store holds its file again");
+        assert!(
+            !file.imported && file.id == id,
+            "a copy's store, opened again, imported its file anew"
+        );
+        self.open = Some((folder, file));
+        Some(what)
+    }
 }
 
 /// A store copy made when its file was hosted ([`Switch::prepare`]), and
@@ -472,25 +574,18 @@ impl StoreCopy {
         let current = reading.derived();
         let root = view.subtree(&[], NO_LIMIT).ok()??.into_owned();
         let bytes = om_hbam::writer::rebuild(&root, current.page_zero()).ok()?;
-        let mut store = om_store::page::MemStore::new(om_store::page::Numbering::Sequential);
-        let name = om_store::page::TreeName::new(b"copy".to_vec())?;
-        let imported = super::paged::import(
-            std::io::Cursor::new(bytes),
-            &mut store,
-            &name,
-            1,
-            Batch::default(),
-        )
-        .ok()?;
-        let paged = PagedView::open(&store, imported.root).ok()?;
+        let held = Held::of(bytes)?;
+        let paged = super::store::view_of(&held.file().view, held.file().id).ok()?;
+        // Page 0 as the file engine holds it: the copy's own is the one its
+        // rebuilt `.fmp12` was written with, the change number advanced.
         let mut derived =
             super::store::derived_of(&paged, current.name(), current.page_zero()).ok()?;
+        drop(paged);
         if current.desktop() {
             derived.serve_desktop();
         }
         Some(StoreCopy {
-            store,
-            root: imported.root,
+            held: RwLock::new(held),
             derived,
             version: view.version(),
         })
@@ -575,13 +670,27 @@ impl Switch {
             reading.file().name
         );
         if let Some(copy) = self.store_copy(reading) {
-            let paged = PagedView::open(&copy.store, copy.root)
-                .expect("a copy in memory opens as it opened when it was made");
+            let restarted = copy
+                .held
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .next();
+            if let Some(what) = restarted {
+                match what {
+                    "replayed" => self.count(|c| &mut c.replayed, what),
+                    _ => self.count(|c| &mut c.checkpointed, what),
+                }
+            }
+            let held = copy.held.read().unwrap_or_else(PoisonError::into_inner);
+            let paged = super::store::view_of(&held.file().view, held.file().id)
+                .expect("a copy's store opens its file as it opened when it was made");
             let stored = read(Read {
                 view: &paged,
                 derived: &copy.derived,
                 ..file_read
             });
+            drop(paged);
+            drop(held);
             assert_eq!(
                 stored,
                 expected,
