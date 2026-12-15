@@ -780,8 +780,10 @@ fn scripts_menu_and_workspace_run_actual_catalog_scripts_and_save_drafts() {
     let (mut app, state) = open();
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Create scripted contact");
-    common::wait_until(&mut app, "menu script committed", |_| {
+    common::wait_until(&mut app, "menu script committed", |app| {
         state.lock().unwrap().events.len() == 2
+            && !app.state().script_running()
+            && app.state().is_settled()
     });
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Script Workspace...");

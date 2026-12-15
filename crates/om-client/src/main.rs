@@ -6,6 +6,7 @@
 //!   open    - connect, then Open a hosted file (op78) and print its status/nonce
 //!   login   - connect, Open, then Login (op80) once and print the error code
 //!   files   - connect, list the hosted files (op77 GetFileList), Disconnect
+//!   pipeline - connect, pipeline Open/status/Login/op63+catalogs/Close across --files
 //!
 //! None of these modify anything. `login` sends account credentials read from
 //! the environment (`OM_ACCOUNT`, `OM_PASSWORD`); they are never printed. It
@@ -34,6 +35,7 @@ fn main() -> ExitCode {
         Some("open") => run(run_open(&args)),
         Some("login") => run(run_login(&args)),
         Some("files") => run(run_files(&args)),
+        Some("pipeline") => run(run_pipeline(&args)),
         _ => {
             eprintln!("usage:");
             eprintln!("  om-client isa     --host <h> [--port 5003] --client-cert <pem> --client-key <pem>");
@@ -45,6 +47,7 @@ fn main() -> ExitCode {
                 "                    credentials from env OM_ACCOUNT / OM_PASSWORD (never printed)"
             );
             eprintln!("  om-client files   --host <h> [--port 5003] --client-cert <pem> --client-key <pem> [--callback-host <ip>] [--save <reply.bin>]");
+            eprintln!("  om-client pipeline --host <h> [--port 5003] --client-cert <pem> --client-key <pem> --files <a.fmp12,b.fmp12,...> [--callback-host <ip>]");
             ExitCode::from(64)
         }
     }
@@ -271,6 +274,189 @@ fn run_files(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     println!("GetFileList reply: {} bytes", reply.result.len());
+    Ok(())
+}
+
+/// Probe GIOP request pipelining across one or more hosted files on a single
+/// connection: Wave 1 op78 Open, Wave 2 op90 `[2]`, Wave 3 op80 Login, Wave 4
+/// op63 RequestNotification + op92 root catalogs + op90 `[4]`/`[17]`/`[25]`
+/// (exercising >1 MiB paged continuations when present), Wave 5 op62 Close.
+fn run_pipeline(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use session::{BatchLogin, BatchOp, BatchReply};
+    let c = conn_args(args)?;
+    let files_arg = arg(args, "--files").ok_or("missing --files (comma-separated)")?;
+    let files: Vec<String> = files_arg
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if files.is_empty() {
+        return Err("--files must name at least one file".into());
+    }
+    let account = std::env::var("OM_ACCOUNT").map_err(|_| "set OM_ACCOUNT")?;
+    let password = std::env::var("OM_PASSWORD").map_err(|_| "set OM_PASSWORD")?;
+
+    eprintln!("[om-client] connecting to {}:{}", c.host, c.port);
+    let mut root = Session::connect(
+        &c.host,
+        c.port,
+        &c.cert,
+        &c.key,
+        &c.callback_host,
+        &machine_info(),
+    )?;
+    root.set_keepalive(None);
+    let mut handles: Vec<(String, Session)> =
+        files.into_iter().map(|name| (name, root.share())).collect();
+
+    // Wave 1: pipelined op78 OpenFile.
+    let open_replies = {
+        let mut reqs: Vec<(&mut Session, &str, &str)> = handles
+            .iter_mut()
+            .map(|(name, s)| (s, c.host.as_str(), name.as_str()))
+            .collect();
+        Session::open_files_batch(&mut reqs)?
+    };
+    let mut opened: Vec<(String, Session)> = Vec::new();
+    for ((name, session), res) in handles.into_iter().zip(open_replies) {
+        match res {
+            Ok(reply) => {
+                println!(
+                    "wave1 open  {name:?}: ok file_id={} status=0x{:04x}",
+                    reply.file_id, reply.status
+                );
+                opened.push((name, session));
+            }
+            Err(e) => println!("wave1 open  {name:?}: err {e}"),
+        }
+    }
+
+    // Wave 2: pipelined op90 `[2]` (mInternalCreation).
+    let mut challenged: Vec<(String, Session, u32)> = Vec::new();
+    if !opened.is_empty() {
+        let ops: Vec<BatchOp<'_>> = (0..opened.len())
+            .map(|handle| BatchOp::Download {
+                handle,
+                key_path: &[&[2]],
+            })
+            .collect();
+        let replies = {
+            let mut sessions: Vec<&mut Session> = opened.iter_mut().map(|(_, s)| s).collect();
+            Session::execute_batch(&mut sessions, &ops)?
+        };
+        for ((name, session), res) in opened.into_iter().zip(replies) {
+            match res.and_then(|r| match r {
+                BatchReply::Download(d) => Session::decode_status(&d).map(|id| (id, d.slots.len())),
+                _ => Err(session::SessionError::Protocol(
+                    "unexpected [2] reply".into(),
+                )),
+            }) {
+                Ok((creation, bytes)) => {
+                    println!("wave2 [2]   {name:?}: ok creation=0x{creation:08x} slots={bytes}B");
+                    challenged.push((name, session, creation));
+                }
+                Err(e) => println!("wave2 [2]   {name:?}: err {e}"),
+            }
+        }
+    }
+
+    // Wave 3: pipelined op80 Login (once per file; never retried).
+    let mut logged_in: Vec<(String, Session)> = Vec::new();
+    if !challenged.is_empty() {
+        let envs: Vec<LoginEnvironment> = challenged
+            .iter()
+            .map(|(name, _, _)| LoginEnvironment::for_remote_file(&c.host, name))
+            .collect();
+        let replies = {
+            let mut reqs: Vec<BatchLogin<'_>> = challenged
+                .iter_mut()
+                .zip(envs.iter())
+                .map(|((_, session, creation), env)| BatchLogin {
+                    session,
+                    account: &account,
+                    password: &password,
+                    internal_creation: *creation,
+                    environment: env,
+                })
+                .collect();
+            Session::logins_batch(&mut reqs)?
+        };
+        for ((name, session, _), res) in challenged.into_iter().zip(replies) {
+            match res {
+                Ok(reply) if reply.is_success() => {
+                    println!("wave3 login {name:?}: ok version={:?}", reply.version);
+                    logged_in.push((name, session));
+                }
+                Ok(reply) => {
+                    println!(
+                        "wave3 login {name:?}: refused error_code=0x{:04x}",
+                        reply.error_code
+                    );
+                }
+                Err(e) => println!("wave3 login {name:?}: err {e}"),
+            }
+        }
+    }
+
+    // Wave 4: pipelined op63 + op92 root catalogs + op90 `[4]`, `[17]`, `[25]`.
+    if !logged_in.is_empty() {
+        const CAT_KEYS: [&[u8]; 4] = [&[3], &[16], &[32], &[33]];
+        const PATH_4: &[&[u8]] = &[&[4]];
+        const PATH_17: &[&[u8]] = &[&[17]];
+        const PATH_25: &[&[u8]] = &[&[25]];
+        let mut ops = Vec::new();
+        let mut labels = Vec::new();
+        for (handle, (name, _)) in logged_in.iter().enumerate() {
+            ops.push(BatchOp::RequestNotifications { handle });
+            labels.push(format!("{name}:op63"));
+            ops.push(BatchOp::DownloadList {
+                handle,
+                key_path: &[],
+                keys: &CAT_KEYS,
+                flag: 0,
+            });
+            labels.push(format!("{name}:op92[3,16,32,33]"));
+            for (tag, path) in [("[4]", PATH_4), ("[17]", PATH_17), ("[25]", PATH_25)] {
+                ops.push(BatchOp::Download {
+                    handle,
+                    key_path: path,
+                });
+                labels.push(format!("{name}:op90{tag}"));
+            }
+        }
+        let replies = {
+            let mut sessions: Vec<&mut Session> = logged_in.iter_mut().map(|(_, s)| s).collect();
+            Session::execute_batch(&mut sessions, &ops)?
+        };
+        for (label, res) in labels.into_iter().zip(replies) {
+            match res {
+                Ok(BatchReply::RequestNotifications) => println!("wave4 {label}: ok"),
+                Ok(BatchReply::Download(d)) => println!(
+                    "wave4 {label}: ok lock=0x{:04x} slots={}B val={}B",
+                    d.lock_error,
+                    d.slots.len(),
+                    d.value.len()
+                ),
+                Ok(BatchReply::DownloadList(d)) => println!(
+                    "wave4 {label}: ok status=0x{:04x} slots={}B",
+                    d.status,
+                    d.slots.len()
+                ),
+                Err(e) => println!("wave4 {label}: err {e}"),
+            }
+        }
+    }
+
+    // Wave 5: pipelined op62 close_files_batch + Disconnect.
+    if !logged_in.is_empty() {
+        let mut sessions: Vec<&mut Session> = logged_in.iter_mut().map(|(_, s)| s).collect();
+        Session::close_files_batch(&mut sessions)?;
+        println!("wave5 close: ok ({} files)", sessions.len());
+    }
+    drop(logged_in);
+    root.disconnect()?;
+    eprintln!("[om-client] disconnected");
     Ok(())
 }
 

@@ -1897,6 +1897,22 @@ in the probe), the run has no result, and `$$` variables set earlier stay.
 
 ### 13.10 Transactions (U9; s05, s07)
 
+- [O] In a two-record local file in FileMaker Pro 26.1.1 on macOS,
+  OnRecordCommit counted calls and returned false. With no active
+  portal, Set Field changed a stored Number on record 1. Go to Record
+  [Last] returned 20 and stayed on record 1 with one call. After
+  Revert Record, the script opened a transaction and repeated the edit.
+  [Go to Record](https://github.com/OpenMaker-Dev/openmaker/issues/1883)
+  [Last] returned 0 on record 2 with the transaction still open.
+  Commit Transaction returned 0. Back on record 1 the new value was
+  present. A second transaction restored the old value with Set Field,
+  Commit Records and Commit Transaction. Both commits returned 0. A
+  [direct field reference](https://github.com/OpenMaker-Dev/openmaker/issues/1889)
+  differed from the new value after each of those three steps.
+  The counter stayed at one throughout both transactions. See also
+  [the runs with a portal active](#1324-portal-rows-s35-portals).
+- [U] Whether changing layouts or modes, creating a record or selecting
+  another found-set portal row fires OnRecordCommit in a transaction.
 - `Get(TransactionOpenState)` is 1 from Open Transaction to Commit
   Transaction, in sub-scripts too, else 0. `Get(RevertTransactionOnErrorState)`
   is 1 by default, 0 after Set Revert Transaction on Error [Off], and 1
@@ -2380,10 +2396,36 @@ creating Attachments; its option word is 257.
   | Tab control | Empty | 11, 7 |
 
   Revert left five stored record sets unchanged in each copy.
-- [O] On another copy with the found-set portal first, selecting rows
-  1 and 2 moved to records 1 and 2 and named that portal each time.
+- [O] On another copy with the [found-set portal](https://github.com/OpenMaker-Dev/openmaker/issues/1873)
+  first, selecting rows 1 and 2 moved to records 1 and 2 and named
+  that portal each time.
   Selecting row 4 returned 101 and kept record and row 2. Choosing
   row 2 without Select then activated a field.
+- [O] On a fresh local copy starting on record 2 of 2, Go to Portal Row
+  by number 1 without Select made record and row 1 active.
+  [Go to Record](https://github.com/OpenMaker-Dev/openmaker/issues/1881)
+  with Last made record and row 2 active. Choosing portal row 1 again
+  returned to record and row 1. Last again made record and row 2
+  active. Go to Portal Row with Previous returned to record and row 1.
+  All five steps returned 0 with a nonempty ActiveFieldName. The records
+  in five tables were unchanged.
+- [O] In two more local copies on the same layout, Go to Portal Row
+  selected the whole first row. Go to Record with Last, Previous, Next
+  and First returned 0 and gave record and row numbers 2, 1, 2 and 1
+  respectively. The portal stayed named and ActiveFieldName stayed
+  empty. With a field active in row 1, Last and First moved both numbers
+  to 2 and back to 1. ActiveFieldName stayed nonempty.
+- [O] In those copies, [Open Transaction](https://github.com/OpenMaker-Dev/openmaker/issues/1884)
+  cleared the row and active field. The script selected row 1, used
+  Set Field on a stored Number and went to Last. It entered a field
+  in row 1 without Select, set the Number again and went to Last again.
+  Both moves gave 0, record 2 and row 2. The first kept the whole row
+  selected and the second kept a field active. On returning to record 1
+  before the second assignment, [RecordOpenState](https://github.com/OpenMaker-Dev/openmaker/issues/1885)
+  was 2. One copy had a refusing [OnRecordCommit](https://github.com/OpenMaker-Dev/openmaker/issues/1883)
+  that counted calls. It recorded none. The other had no trigger.
+  Revert Transaction left record 2 current with no row active. The
+  records in five tables were unchanged in both copies.
 - [I] Scan the layout in stacking order, visiting children before the
   next sibling. The empty name is consistent with the unnamed portal.
 - [U] The effect of changing the visible tab, hiding a portal by
@@ -2418,6 +2460,33 @@ creating Attachments; its option word is 257.
   [commits that draft](https://github.com/OpenMaker-Dev/openmaker/issues/1785)
   or reverts it. Whether Go to Portal Row with or without Select follows
   the draft or the new blank row is also unmeasured.
+- [O] On a local invoice layout in FileMaker Pro 26.1.1 on macOS, a
+  [found-set portal](https://github.com/OpenMaker-Dev/openmaker/issues/1873)
+  showed two records. Set Field on a stored Number opened record 2 for
+  editing. Go to Portal Row by number with Select on gave these results
+  with an OnRecordCommit script that counted calls and returned false.
+
+  | Requested row | LastError | RecordNumber | ActivePortalRowNumber | RecordOpenState | Calls so far |
+  |---|---|---|---|---|---|
+  | 2 | 0 | 2 | 2 | 2 | 0 |
+  | 4 | 101 | 2 | 2 | 2 | 0 |
+  | 1 | 20 | 2 | 0 | 2 | 1 |
+
+  Revert Record left record 2 current with no row active. Next then
+  returned 101 with no active row. Previous returned 0 and selected
+  record and row 1. Five stored record sets matched their initial values.
+- [I] Relative moves in this portal start from the current record.
+  Selecting the current record or asking for a nonexistent row does
+  not try to commit the edit.
+- [O] On another local copy, Open Transaction on record 2 followed by
+  Go to Portal Row with Select for row 1 made record and row 1 active.
+  [Delete Portal Row](https://github.com/OpenMaker-Dev/openmaker/issues/1877)
+  without a dialog returned 0. RecordNumber, ActivePortalRowNumber
+  and FoundCount were all 1. Revert Transaction restored record 2,
+  row 0 and both records. The records in five tables were unchanged.
+- [U] A found set changed by the trigger or a [second client](https://github.com/OpenMaker-Dev/openmaker/issues/1882),
+  new records, deleting the last or only record, and found-set portals with a
+  [sort, filter or initial row above 1](https://github.com/OpenMaker-Dev/openmaker/issues/1880).
 - [O] In [four local invoice copies](https://github.com/OpenMaker-Dev/openmaker/issues/1795)
   in Browse in FileMaker Pro 26.1.1 on macOS, two saved lines had
   prices 33 and 7. A script with error capture on assigned price 11
@@ -2701,9 +2770,9 @@ creating Attachments; its option word is 257.
   commit are unmeasured in FileMaker Pro.
 - Go to Related Record from the active row: that row's record is current
   in the related layout (Show only related records on or off).
-- Go to Record keeps the active row number on the next record (101 after
-  moving when that record lacks the row); Go to Layout away and back
-  clears it, Go to Layout to the current layout keeps it.
+- In a related portal, Go to Record keeps the active row number on the
+  next record (101 after moving when that record lacks the row). Go to
+  Layout away and back clears it. Going to the current layout keeps it.
 
 #### Aggregates before the first related commit
 
@@ -6303,17 +6372,20 @@ Portals (2026-10-29; 13.24; `scripting/host/portals.rs`)
   creating through it, and the creation row when the relationship allows
   creating records and the portal scrolls (`PortalLayoutObject.flags` bit
   `0x1`; a portal that does not scroll reaches its `numRows` visible rows).
-  A portal of the layout's own occurrence is the found set: its steps are
-  Go to Record's and Delete Record's.
+  A portal of the layout's own occurrence shows the found set.
+  Go to Portal Row selects a row and changes the current record when
+  needed. Delete Portal Row deletes the current record.
 - The worker window keeps the active row (`PortalRow`: portal, occurrence,
   row from 1 or 0 for the portal itself, the field in it and its
   repetition: Go to Object's or Go to Field's, else 1; Go to Portal Row
   keeps it with the field). Go to Portal
   Row (First, Last, Previous, Next, by calculation; Select; Exit after
   last), Go to Object (by the object's stored name) and Go to Field set it
-  with 13.24's errors (101, 116, 5, 102); Go to Record keeps its number on
-  the next record (101 when it lacks the row); Commit Records, a layout or
-  mode change and Revert Record clear it. A move to another row or object
+  with 13.24's errors (101, 116, 5, 102). Go to Record keeps a related
+  portal's row number on the next record (101 when it lacks the row).
+  In a found-set portal the active row follows the record instead.
+  Commit Records, a layout or mode change and Revert Record clear it.
+  A move to another row or object
   first leaves the field the focus is in, a portal row's field too: its
   OnObjectExit runs before the move and returning False keeps the focus
   and the row. Go to Field [ ] leaves a portal row's field as it leaves
@@ -6401,10 +6473,12 @@ Transactions (8; write-path.md; docs/record-writes.md)
   its committed records only, and calculations other than on the window's
   current record read committed values (deviation: FileMaker Pro keeps the
   transaction's records in its own cache).
-- Triggers: committing a record into the transaction fires OnRecordCommit
-  as outside one; Commit Transaction and Revert Transaction fire neither
-  OnRecordCommit nor OnRecordRevert (8.2, 8.3); OnWindowTransaction fires
-  once for the transaction's records after Commit Transaction (13.26).
+- Go to Record and Commit Records stage the edit without firing
+  OnRecordCommit (13.10). Other ways of leaving a modified record,
+  including a layout or mode change, still run it by inference.
+  Commit Transaction and Revert Transaction fire neither OnRecordCommit
+  nor OnRecordRevert (8.2, 8.3). OnWindowTransaction fires once for
+  the transaction's records after Commit Transaction (13.26).
 - Commit Transaction commits the window's record into the transaction,
   then applies the record rules (`om_data::rules`,
   `RecordPlan::prepare_entry`) to every held record with the transaction's

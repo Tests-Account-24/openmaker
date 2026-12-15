@@ -447,10 +447,55 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   price portal first. Both matched FileMaker Pro. OpenMaker includes
   hidden objects and inactive panels in this search. That choice is
   inferred. See the [layout tests](re/script-runtime.md#1324-portal-rows-s35-portals).
-  In a [found-set portal](https://github.com/OpenMaker-Dev/openmaker/issues/1873),
-  OpenMaker moves the current record but can leave the active row at
-  zero. A request past the end goes to the last record. FileMaker Pro
-  kept the selected row and returned 101 for an out-of-range number.
+
+  In a [found-set portal](https://github.com/OpenMaker-Dev/openmaker/issues/1873)
+  on a saved record in Browse, Go to Portal Row makes the requested
+  record current. With Select on, the script selects the whole row.
+  With Select off, the script reports an active field, but during a pause
+  the desktop can leave it [without an editor](https://github.com/OpenMaker-Dev/openmaker/issues/1879).
+  Next and Previous count from the current record. Selecting it leaves an
+  edit open. A number outside the found set returns 101 and keeps the
+  selection. Moving to another record commits pending edits. In the
+  local comparison, a refusing OnRecordCommit returned 20 and cleared
+  the whole-row selection, leaving the edit open.
+
+  [Go to Record](https://github.com/OpenMaker-Dev/openmaker/issues/1881)
+  moves an active found-set row to the new current record. A whole-row
+  selection stays a whole-row selection. With a field active, the script
+  keeps that field and its repetition. In the local comparison both clients
+  kept a field active. The exact field and repetition are inferred.
+  In a related portal the row number stays the same.
+
+  Go to Record and Commit Records skip
+  [OnRecordCommit](https://github.com/OpenMaker-Dev/openmaker/issues/1883)
+  when they stage changes in a script transaction. Field exit triggers
+  still run. Outside a transaction a refusing OnRecordCommit can block
+  the move with error 20. See the [local comparison](re/script-runtime.md#1310-transactions-u9-s05-s07).
+  OpenMaker still runs OnRecordCommit on a modified record when Go to
+  Portal Row changes records or a separate record session commits.
+  Those cases, field exit triggers, hosted files and mobile are inferred.
+  A [field reference](https://github.com/OpenMaker-Dev/openmaker/issues/1889)
+  can show the previous value between Commit Records and Commit Transaction.
+
+  Two differences remain in the portal trial. OpenMaker kept the field
+  active on [Open Transaction](https://github.com/OpenMaker-Dev/openmaker/issues/1884),
+  where FileMaker Pro cleared it. On returning to an edited record,
+  [RecordOpenState](https://github.com/OpenMaker-Dev/openmaker/issues/1885)
+  gave 0 in OpenMaker and 2 in FileMaker Pro.
+
+  OpenMaker checks the record at the requested position again after
+  triggers run. A replacement returns 101. Calculations reuse the
+  current record when its position matches the selected row. Otherwise
+  they look up the position without rechecking the selected record's ID
+  [after a peer moves rows](https://github.com/OpenMaker-Dev/openmaker/issues/1882).
+  The step uses found-set order and starts at row 1 even if the portal
+  specifies a [sort, filter or later initial row](https://github.com/OpenMaker-Dev/openmaker/issues/1880).
+  Those choices, retaining a field across moves, hosted files and
+  mobile are inferred. On a new record or outside Browse the step
+  still uses Go to Record. In a transaction,
+  [deleting row 1 of 2](https://github.com/OpenMaker-Dev/openmaker/issues/1877)
+  left row 1 active in FileMaker Pro and cleared the row in OpenMaker.
+  Rollback restored both records and made record 2 current in both clients.
 
   In a related portal with a known order, Set Field and Delete Portal
   Row check a numbered position before acting. Both keep the
@@ -1701,9 +1746,15 @@ gives 44. Reading Sum at 44 and then replacing 11 with 17 keeps Sum
 at 44 while a first Min gives 17. Changing the other price from 33
 to 17 instead also keeps Sum at 44. Direct references and List see
 the edit immediately. Reverting the edit starts the readings over.
-These comparisons enter the price portal explicitly. On a layout
-with multiple portals, [omitting Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1867)
-changed the first price in FileMaker Pro and the second in OpenMaker.
+
+Use Go to Field to enter the price portal before selecting row 2.
+With no portal active, Go to Portal Row uses the
+[first portal in stacking order](https://github.com/OpenMaker-Dev/openmaker/issues/1867).
+In the [invoice comparison](re/script-runtime.md#aggregates-while-editing-a-saved-portal-row),
+the found-set portal came first. When the script skipped Go to Field,
+Set Field changed 33 to 11 in both clients, so the first Sum was 18.
+When the script entered the price portal, the same assignment
+changed 7 to 11 and gave 44.
 
 [Delete Portal Row](https://github.com/OpenMaker-Dev/openmaker/issues/1808)
 starts those readings over for Number inputs in the same related

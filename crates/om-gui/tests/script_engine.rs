@@ -812,15 +812,19 @@ fn more_scripts() -> Vec<Script> {
             "Commit inside",
             vec![
                 capture_errors(),
-                transaction_step(205, 5),
+                transaction_step(205, 9),
                 set_field("Note", "\"x\""),
                 step(75),
+                set_variable("$commit", "Get ( LastError )"),
                 set_field("Note", "\"y\""),
-                transaction_step(206, 5),
-                set_field("Name", "$$commits"),
+                with_value(step(16), 4),
+                set_variable("$move", "Get ( LastError )"),
+                set_field("Note", "\"z\""),
+                transaction_step(206, 9),
+                set_field("Name", r#"$commit & "/" & $move & "/" & Get ( RecordNumber ) & "/" & ( $$commits + 0 )"#),
             ],
         ),
-        script(33, "Count commits", vec![set_variable("$$commits", "$$commits + 1")]),
+        script(33, "Count commits", vec![set_variable("$$commits", "$$commits + 1"), exit_script("0")]),
         script(
             34,
             "Summaries",
@@ -1694,7 +1698,7 @@ fn a_sub_scripts_revert_reverts_the_callers_transaction_with_its_code() {
 }
 
 #[test]
-fn on_record_commit_fires_when_a_record_is_left_not_at_commit_transaction() {
+fn commit_records_and_go_to_record_skip_the_commit_veto_inside_a_transaction() {
     let count = om_layout::ScriptTrigger {
         event: TriggerEvent::RecordCommit.id(),
         script: Some(33),
@@ -1708,14 +1712,14 @@ fn on_record_commit_fires_when_a_record_is_left_not_at_commit_transaction() {
     let (mut app, state) = open(vec![count]);
     run(&mut app, "Commit inside");
     wait_idle(&mut app);
-    // Commit Records inside the transaction fired it once; Commit
-    // Transaction committed the second change without it (8.2).
-    let row = state.lock().unwrap().rows[0].clone();
-    assert_eq!(row.values[2].as_deref(), Some("y"));
+    // Both steps stage the edit without calling OnRecordCommit (13.10).
     assert_eq!(
         common::text_field(&app, "Name").value().as_deref(),
-        Some("1")
+        Some("0/0/2/0")
     );
+    let state = state.lock().unwrap();
+    assert_eq!(state.rows[0].values[2].as_deref(), Some("y"));
+    assert_eq!(state.rows[1].values[2].as_deref(), Some("z"));
 }
 
 #[test]
