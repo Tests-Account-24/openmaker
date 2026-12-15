@@ -6255,7 +6255,13 @@ recorded alone to both (planted, one). The relations test plays each
 relation of `Fenced`'s finding and of `EndReply` broken alone. The schedule
 across two leaders (above) holds, in all 40 of its orders with nothing
 planted, that a member in repair leaves holding the current leader's log
-through its lowered end. Of five bare cores, two fenced, a leader cut off from one
+through its lowered end. And the simulator's own placement of a fault
+right after the marker's entry follows the batches as the log's walk
+finds them: on a segment a cut wrote into, the place after an entry is
+where the next batch the walk reads begins (the first review found the
+helper stepping over a batch a cut had written inside an earlier one,
+on `main`, so that a fault could land inside the live batch and fail a
+member's open). Of five bare cores, two fenced, a leader cut off from one
 unfenced follower, on a link cut both ways, steps down, and the follower
 that still heard it is elected and commits (the review by experiment's
 cut link; with the fenced members' answers counted as hearing, the old
