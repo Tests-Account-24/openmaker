@@ -4920,10 +4920,15 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
         Plant::UncomparedAnswerCounts => (&[Check::Progress, Check::Settle], &[]),
         // The copies of section 7.5, "State, as built".
         Plant::StateOfEarlierTerm | Plant::InstallOlderThanPublished => (&[Check::StateTaken], &[]),
-        Plant::InstalledPartWay
-        | Plant::PageHashUnchecked
-        | Plant::LogKeptAcrossInstall
-        | Plant::MarkerNotMoved => (&[Check::Installed], &[]),
+        Plant::PageHashUnchecked | Plant::LogKeptAcrossInstall | Plant::MarkerNotMoved => {
+            (&[Check::Installed], &[])
+        }
+        // A page missing under the installed trees, or a tree's root not
+        // received, which the page file's install refuses.
+        Plant::InstalledPartWay => (
+            &[Check::Installed, Check::Refused],
+            &["is neither a page of the copy nor its root now"],
+        ),
         Plant::PinReleasedEarly | Plant::PinNeverReleased => {
             (&[Check::Pinned, Check::Progress], &[])
         }

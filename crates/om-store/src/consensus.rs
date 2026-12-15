@@ -43,18 +43,27 @@
 //! The leader reports it ([`Core::fenced`]), sends it entries once it
 //! says it stores them, and counts none of its answers.
 //!
+//! **State** (section 7.5, "State, as built"). A leader offers a member it
+//! reports behind ([`Core::behind`]) a copy of its newest checkpoint,
+//! pinned ([`Body::StateOffer`], [`Action::OfferState`]), at each
+//! heartbeat, and ends the pin when the member is no longer behind, starts
+//! again, or has not asked within the bounds, or when it leaves office. The
+//! member takes an offer only from the leader it follows in its term,
+//! naming its start, of a state past its published entry, and in repair
+//! once its required end is recorded; it asks for what it lacks
+//! ([`Body::StateWant`], [`Body::StateGive`]) and installs the copy
+//! ([`Action::Install`]); a member in repair leaves on the install when
+//! the state reaches its required end. The walk and the install are the
+//! store's ([`crate::copy`]).
+//!
 //! Not built here, and where it will act:
-//! - state transfer to a member in repair whose log no longer reaches the
-//!   leader's base: it stays in repair (section 7.5). A member whose log
-//!   does not hold every entry through its marker, or that has no usable
-//!   checkpoint, does not open at all;
+//! - a member whose log does not hold every entry through its marker, or
+//!   that has no usable checkpoint, does not open at all
+//!   ([#1227](https://github.com/OpenMaker-Dev/openmaker/issues/1227));
 //! - the members of section 7.6: [`Config::members`] is the fixed set
 //!   given when the cluster is made. The latest `members` entry in the log
 //!   would replace it in [`Core::members`], which elections, votes and
 //!   counting ask;
-//! - state transfer to a follower that the leader's log no longer reaches
-//!   back for: such a follower is reported in [`Core::behind`] and stays
-//!   behind;
 //! - sessions and locks in the log (section 7.3), clients (section 7.4)
 //!   and checking an operation against the leader's working state before
 //!   it is proposed (section 7.2). Until that check exists, proposing is
@@ -1011,9 +1020,9 @@ impl Core {
     }
 
     /// The followers the leader's log no longer reaches back for: a probe
-    /// at its base was refused. They need a state transfer, which is not
-    /// built, and stay behind. A follower that refused an entry for its
-    /// size is [`Core::blocked`] instead.
+    /// at its base was refused. Each is offered a copy of the leader's
+    /// state at every heartbeat (section 7.5). A follower that refused an
+    /// entry for its size is [`Core::blocked`] instead.
     pub fn behind(&self) -> &BTreeSet<ServerId> {
         &self.behind
     }
