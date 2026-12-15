@@ -14,8 +14,9 @@
 //!   rows;
 //! - the window keeps the active row ([`PortalRow`]; row 0 when the portal
 //!   itself is active): Go to Portal Row, Go to Object and Go to Field set
-//!   it, Go to Record keeps its number on the next record, Commit Records
-//!   and leaving the layout clear it;
+//!   it, Go to Record keeps a related row's number or follows the current
+//!   record in a found-set portal, Commit Records and leaving the layout
+//!   clear it;
 //! - a field step into the portal's occurrence writes the active row's
 //!   record, the creation row a new record; Delete Portal Row deletes the
 //!   row's record; both belong to the current record and are committed
@@ -1083,7 +1084,7 @@ impl WorkerHost<'_> {
         };
         // Without Select the active field and repetition stay put (13.24).
         // A peer may have replaced the record at this number during a pause.
-        // Go to Record can also leave the field in a different found-set row.
+        // A field can also be active on a different found-set record.
         if !select
             && (!found || row == current)
             && identity.is_some()
@@ -1201,9 +1202,8 @@ impl WorkerHost<'_> {
         self.s.file.window.touch();
     }
 
-    /// Go to Record keeps the active row's number on the record it goes
-    /// to (s35 A7); a record without that row has no active row and the
-    /// move is 101.
+    /// Go to Record keeps the row number in a related portal (s35 A7).
+    /// A found-set row follows the current record instead (13.24).
     pub(super) fn keep_row(&mut self, kept: Option<PortalRow>) -> HostResult {
         let Some(mut row) = kept else {
             return Ok(());
@@ -1211,18 +1211,31 @@ impl WorkerHost<'_> {
         let Some(portal) = self.portal_by_id(row.object) else {
             return Ok(());
         };
-        if row.row == 0 || self.row_of(&portal, row.row)?.is_some() {
-            row.identity = if portal.ordered {
-                None
-            } else {
+        let found = Some(portal.occurrence) == self.s.file.occurrence;
+        let target = if row.row == 0 {
+            None
+        } else if found {
+            // Reading the destination can adjust the index when the found
+            // set shrank. Take both the ID and the position from the window.
+            let (window, provider) = self.wp();
+            let id = window
+                .record_id(provider)
+                .map_err(data_error)?
+                .and_then(|id| u64::try_from(id).ok())
+                .ok_or(ErrorCode::RECORD_MISSING)?;
+            row.row = window.state.index.saturating_add(1);
+            Some(Row::Record(id))
+        } else {
+            Some(
                 self.row_of(&portal, row.row)?
-            };
-            row.bind_after_move(portal.own_order);
-            self.s.file.window.state.portal = Some(row);
-            self.s.file.window.touch();
-            return Ok(());
-        }
-        Err(ErrorCode::RECORD_MISSING.into())
+                    .ok_or(ErrorCode::RECORD_MISSING)?,
+            )
+        };
+        row.identity = if portal.ordered { None } else { target };
+        row.bind_after_move(!found && portal.own_order);
+        self.s.file.window.state.portal = Some(row);
+        self.s.file.window.touch();
+        Ok(())
     }
 
     /// Go to Object: the layout object named `name` (layout-model.md 5.5),

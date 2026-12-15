@@ -2393,6 +2393,23 @@ creating Attachments; its option word is 257.
   active. Go to Portal Row with Previous returned to record and row 1.
   All five steps returned 0 with a nonempty ActiveFieldName. The records
   in five tables were unchanged.
+- [O] In two more local copies on the same layout, Go to Portal Row
+  selected the whole first row. Go to Record with Last, Previous, Next
+  and First returned 0 and gave record and row numbers 2, 1, 2 and 1
+  respectively. The portal stayed named and ActiveFieldName stayed
+  empty. With a field active in row 1, Last and First moved both numbers
+  to 2 and back to 1. ActiveFieldName stayed nonempty.
+- [O] In those copies, [Open Transaction](https://github.com/OpenMaker-Dev/openmaker/issues/1884)
+  cleared the row and active field. The script selected row 1, used
+  Set Field on a stored Number and went to Last. It entered a field
+  in row 1 without Select, set the Number again and went to Last again.
+  Both moves gave 0, record 2 and row 2. The first kept the whole row
+  selected and the second kept a field active. On returning to record 1
+  before the second assignment, [RecordOpenState](https://github.com/OpenMaker-Dev/openmaker/issues/1885)
+  was 2. One copy had a refusing [OnRecordCommit](https://github.com/OpenMaker-Dev/openmaker/issues/1883)
+  that counted calls. It recorded none. The other had no trigger.
+  Revert Transaction left record 2 current with no row active. The
+  records in five tables were unchanged in both copies.
 - [I] Scan the layout in stacking order, visiting children before the
   next sibling. The empty name is consistent with the unnamed portal.
 - [U] The effect of changing the visible tab, hiding a portal by
@@ -6348,9 +6365,11 @@ Portals (2026-10-29; 13.24; `scripting/host/portals.rs`)
   keeps it with the field). Go to Portal
   Row (First, Last, Previous, Next, by calculation; Select; Exit after
   last), Go to Object (by the object's stored name) and Go to Field set it
-  with 13.24's errors (101, 116, 5, 102); Go to Record keeps its number on
-  the next record (101 when it lacks the row); Commit Records, a layout or
-  mode change and Revert Record clear it. A move to another row or object
+  with 13.24's errors (101, 116, 5, 102). Go to Record keeps a related
+  portal's row number on the next record (101 when it lacks the row).
+  In a found-set portal the active row follows the record instead.
+  Commit Records, a layout or mode change and Revert Record clear it.
+  A move to another row or object
   first leaves the field the focus is in, a portal row's field too: its
   OnObjectExit runs before the move and returning False keeps the focus
   and the row. Go to Field [ ] leaves a portal row's field as it leaves

@@ -459,10 +459,21 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   local comparison, a refusing OnRecordCommit returned 20 and cleared
   the whole-row selection, leaving the edit open.
 
-  With a field active in row 1 of 2, [Go to Record](https://github.com/OpenMaker-Dev/openmaker/issues/1881)
-  with Last moved to record 2 in both clients. FileMaker Pro made row 2
-  active. OpenMaker kept row 1 active. Go to Portal Row without Select,
-  by number 1 or with Previous, returned to record and row 1 in both.
+  [Go to Record](https://github.com/OpenMaker-Dev/openmaker/issues/1881)
+  moves an active found-set row to the new current record. A whole-row
+  selection stays a whole-row selection. With a field active, the script
+  keeps that field and its repetition. In the local comparison both clients
+  kept a field active. The exact field and repetition are inferred.
+  In a related portal the row number stays the same.
+
+  The transaction comparison showed three differences. OpenMaker kept
+  the field active on [Open Transaction](https://github.com/OpenMaker-Dev/openmaker/issues/1884),
+  where FileMaker Pro cleared it. In OpenMaker a refusing
+  [OnRecordCommit](https://github.com/OpenMaker-Dev/openmaker/issues/1883)
+  blocked both moves with error 20. FileMaker Pro skipped the trigger.
+  Without the trigger both clients moved, but on returning to an edited
+  record [RecordOpenState](https://github.com/OpenMaker-Dev/openmaker/issues/1885)
+  gave 0 in OpenMaker and 2 in FileMaker Pro.
 
   OpenMaker checks the record at the requested position again after
   triggers run. A replacement returns 101. Calculations reuse the
