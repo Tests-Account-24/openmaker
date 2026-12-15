@@ -446,6 +446,7 @@ impl StoreFolder {
             events.alert(Event::store_incidents(&told));
         }
         let folder = self.lock();
+        info!("the store: {}", folder.space_line());
         if let sources::Read::Unknown(why) = &folder.sources {
             let holds_files = folder.view().is_ok_and(|view| {
                 view.store_tree()
@@ -562,8 +563,9 @@ impl StoreFolder {
         if folder.store.published().index > checkpointed && folder.store.unpublished() == 0 {
             match folder.store.checkpoint(None) {
                 Ok(done) => info!(
-                    "the store: a checkpoint at the stop, of entry {}",
-                    done.entry.index
+                    "the store: a checkpoint at the stop, of entry {}; {}",
+                    done.entry.index,
+                    folder.space_line()
                 ),
                 Err(e) => error!("the store: the checkpoint at the stop failed: {e}"),
             }
@@ -634,6 +636,21 @@ impl StoreFolder {
 }
 
 impl Folder {
+    /// What the store's files hold, for the log: the page file's pages, how
+    /// many are free and how many wait for a checkpoint to be, and the log's
+    /// segments.
+    fn space_line(&self) -> String {
+        let space = self.store.space();
+        format!(
+            "the page file holds {} pages, {} of them free and {} to be freed; the log {} \
+             segment(s)",
+            space.end.saturating_sub(1),
+            space.free,
+            space.dying,
+            self.store.log_segments().count
+        )
+    }
+
     /// Refused once the store has stopped.
     fn usable(&self) -> Result<(), StoreError> {
         match self.store.stopped() {

@@ -5676,7 +5676,15 @@ commit's error, not 0.
   new folder. The folder is not a format promise (section 6.10): a later
   server that finds another mark refuses it. It is input like a file:
   what it holds is read with bounds and checked by hash (sections 6.11
-  and 6.12), and a read that fails is an error, never a panic.
+  and 6.12), and a read that fails is an error, never a panic. Its reads
+  go through cursors, which hold each page to the pages around it
+  (server-storage-format.md 2.6); the store's open replays the log's
+  entries with `om_store::tree::apply`, which does not
+  ([#1656](https://github.com/OpenMaker-Dev/openmaker/issues/1656)): on a
+  folder whose pages disagree with each other, one made outside this
+  server, a replay can make a version other than the one the log says,
+  which those reads then refuse as malformed where they meet it. An import
+  writes new trees only.
 - **A store folder of mark 0**, the earlier format (one page file holding
   the files imported outside any log, its marker's line "om-server store
   folder 0: files imported outside the log, hosted read-only; not a
