@@ -280,7 +280,7 @@ fn update_in_upkeep(
     // work took it out of the tree as it was.
     let list = deferred_path(table);
     let mut changed = tx.node(&segments(&list))?.is_some();
-    removed_in_upkeep(tx, list);
+    removed_in_upkeep(tx, list)?;
     // Every field the work names keeps its own cells: a field deleted in
     // the same edit is no longer in the catalog, and its key may read as
     // another's repetition (`Derived::repetition_cells`).
@@ -319,7 +319,7 @@ fn update_in_upkeep(
         if bits & (deferred::DELETE | deferred::DROP_INDEX) != 0 {
             let index = vec![table.to_vec(), vec![keys::INDEXES], field.clone()];
             changed |= tx.node(&segments(&index))?.is_some();
-            removed_in_upkeep(tx, index);
+            removed_in_upkeep(tx, index)?;
         }
     }
     // A basis is only ever of a table the version holds: a table the catalog
@@ -417,10 +417,25 @@ fn update_in_upkeep(
 }
 
 /// Remove the node at `path` within the upkeep, where a removal is refused
-/// only at the root, and nothing here removes the root.
-fn removed_in_upkeep(tx: &mut Transaction<'_>, path: Vec<Vec<u8>>) {
-    if let Err(reason) = tx.remove(path) {
-        unreachable!("a removal in the upkeep was refused: {reason}");
+/// only at the root, and nothing here removes the root. On the store
+/// engine's backing the removal's own read of the node can fail: that is a
+/// read that failed, which ends the work ([`unread_in_upkeep`]).
+fn removed_in_upkeep(tx: &mut Transaction<'_>, path: Vec<Vec<u8>>) -> Read<()> {
+    tx.remove(path)
+        .map_err(|reason| unread_in_upkeep(tx, "a removal", reason))
+}
+
+/// The read that failed behind a write of the upkeep that answered
+/// `reason`: the store engine's backing reads the node a write replaces,
+/// and says so when that read failed (`Transaction::read_failed`). Nothing
+/// else refuses a write of the upkeep, on either backing.
+fn unread_in_upkeep(tx: &Transaction<'_>, what: &str, reason: String) -> ReadError {
+    if !tx.read_failed() {
+        unreachable!("{what} in the upkeep was refused: {reason}");
+    }
+    ReadError::Unreadable {
+        path: Vec::new(),
+        why: reason,
     }
 }
 
@@ -457,10 +472,9 @@ fn after_bump(at: usize, inserted: Option<usize>) -> usize {
 /// Put `node` at `path` within the upkeep, where a put is not asked what
 /// the file can hold (its question was asked before, where the store's work
 /// asked it).
-fn put_in_upkeep(tx: &mut Transaction<'_>, path: Vec<Vec<u8>>, node: OwnedNode) {
-    if let Err(reason) = tx.replace(path, node) {
-        unreachable!("a put in the upkeep was refused: {reason}");
-    }
+fn put_in_upkeep(tx: &mut Transaction<'_>, path: Vec<Vec<u8>>, node: OwnedNode) -> Read<()> {
+    tx.replace(path, node)
+        .map_err(|reason| unread_in_upkeep(tx, "a put", reason))
 }
 
 /// Each record of `table`, read in pages of its records' listing, each
@@ -496,7 +510,7 @@ fn each_record(
         drop(page);
         for record in writes {
             let path = vec![table.to_vec(), vec![keys::RECORDS], record.segment.clone()];
-            put_in_upkeep(tx, path, record);
+            put_in_upkeep(tx, path, record)?;
         }
         if !more || after.is_none() {
             return Ok(());
@@ -556,7 +570,7 @@ fn drop_global_value(
         .into_iter()
         .partition(|c| cells.contains(&c.segment));
     kept.children = others;
-    put_in_upkeep(tx, vec![table.to_vec(), vec![keys::GLOBALS]], kept);
+    put_in_upkeep(tx, vec![table.to_vec(), vec![keys::GLOBALS]], kept)?;
     if container {
         collect_removed_references(&gone, removed);
     }
@@ -820,14 +834,19 @@ fn guarded_container_release(
 /// store's work always made them, in place: the library's own rules decided
 /// them and refused what they refuse (`library::refusal`); nothing else is
 /// asked of them (the upkeep).
-fn write_library(tx: &mut Transaction<'_>, path: &[&[u8]], changes: Vec<library::Change>) {
+fn write_library(
+    tx: &mut Transaction<'_>,
+    path: &[&[u8]],
+    changes: Vec<library::Change>,
+) -> Read<()> {
     for (rest, node) in changes {
         let at: Vec<Vec<u8>> = path.iter().map(|s| s.to_vec()).chain(rest).collect();
         match node {
-            Some(node) => put_in_upkeep(tx, at, node),
-            None => removed_in_upkeep(tx, at),
+            Some(node) => put_in_upkeep(tx, at, node)?,
+            None => removed_in_upkeep(tx, at)?,
         }
     }
+    Ok(())
 }
 
 /// Release the names removed by deferred work, after protecting the names
@@ -865,7 +884,7 @@ fn release_containers(
                 "{}: container data {member:02x?} of table {table:02x?} not released: {reason}",
                 derived.name()
             ),
-            Ok(Some((_, changes))) => write_library(tx, &path, changes),
+            Ok(Some((_, changes))) => write_library(tx, &path, changes)?,
             Ok(None) => {}
         }
     }
@@ -1227,7 +1246,7 @@ fn store_recomputed_containers(
     for (member, (added, removed, _)) in references {
         *naming.entry(member).or_default() += i64::from(added - removed);
     }
-    put_in_upkeep(tx, path.iter().map(|s| s.to_vec()).collect(), new);
+    put_in_upkeep(tx, path.iter().map(|s| s.to_vec()).collect(), new)?;
     Ok(())
 }
 
@@ -1297,7 +1316,7 @@ fn store_container(
     let Some((stored, changes)) = decided else {
         return Ok(Err("a library counter cannot advance".into()));
     };
-    write_library(tx, &path, changes);
+    write_library(tx, &path, changes)?;
     Ok(Ok(match stored {
         library::Stored::New(member) | library::Stored::Existing(member) => (member, true),
     }))
@@ -1331,7 +1350,7 @@ fn adjust_container_counts(
             Err(reason) => {
                 refused.get_or_insert(reason);
             }
-            Ok(Some((_, changes))) => write_library(tx, &path, changes),
+            Ok(Some((_, changes))) => write_library(tx, &path, changes)?,
             Ok(None) => {}
         }
     }
@@ -1353,7 +1372,7 @@ fn build_index(
     removed_in_upkeep(
         tx,
         vec![table.to_vec(), vec![keys::INDEXES], field.to_vec()],
-    );
+    )?;
     // An index language whose keys this server does not build leaves the
     // field without an index rather than with English keys (#159): the one
     // it had no longer matches what changed.
@@ -1477,11 +1496,11 @@ fn put_index(
             cannot(reason);
             return Ok(false);
         }
-        put_in_upkeep(tx, path(index), node);
+        put_in_upkeep(tx, path(index), node)?;
     }
     let mut value = (entries as u64).to_be_bytes().to_vec();
     value.extend((distinct as u64).to_be_bytes());
-    put_in_upkeep(tx, path(counts), OwnedNode::leaf(Vec::new(), value));
+    put_in_upkeep(tx, path(counts), OwnedNode::leaf(Vec::new(), value))?;
     Ok(true)
 }
 

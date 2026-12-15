@@ -959,8 +959,10 @@ fn a_read_that_fails_while_the_derived_state_is_read_again_refuses_the_change() 
 
 /// While a loan lasts, a listing, a count, a walk or a subtree at a proper
 /// ancestor of the lent path, which would answer otherwise on each backing
-/// (the file engine's tree lacks the lent node), panics in a debug build on
-/// either; the head of an ancestor answers the same on both.
+/// (the file engine's tree lacks the lent node), and a replacement or a
+/// removal of one, which would take the lent node with it on the store
+/// backing alone, panic in a debug build on either; the head of an ancestor
+/// answers the same on both.
 #[test]
 fn a_read_above_a_lent_path_panics_and_its_head_answers_alike() {
     let mut start = OwnedNode::list(Vec::new(), Vec::new());
@@ -1012,10 +1014,33 @@ fn a_read_above_a_lent_path_panics_and_its_head_answers_alike() {
                 let said = read_above.err().and_then(|panic| {
                     panic
                         .downcast_ref::<String>()
-                        .map(|said| said.starts_with("a read above"))
+                        .map(|said| said.starts_with("a write or a whole read above"))
                 });
                 assert_eq!(said, Some(true), "{read:?} at {above:?}, store {store}");
             }
+        }
+        for (replaces, store) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut file_store = None;
+            let mut tx = over(store, &start, &file, &mut file_store);
+            let written_above = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                tx.lend(&lent, |tx, _| {
+                    let _ = match replaces {
+                        true => tx.replace(above.clone(), leaf(b"z")),
+                        false => tx.remove(above.clone()),
+                    };
+                    Ok(())
+                })
+            }));
+            let said = written_above.err().and_then(|panic| {
+                panic
+                    .downcast_ref::<String>()
+                    .map(|said| said.starts_with("a write or a whole read above"))
+            });
+            assert_eq!(
+                said,
+                Some(true),
+                "replaces {replaces} at {above:?}, store {store}"
+            );
         }
     }
     let heads: Vec<_> = [false, true]

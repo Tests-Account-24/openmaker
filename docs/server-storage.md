@@ -2187,10 +2187,11 @@ answers every call as the file engine's does:
   change's, not a savepoint's: no savepoint taken back or unwound forgets
   it, and the change is refused from then on and never stored, while a
   refusal of what the file cannot hold stays with its savepoint, as in the
-  file engine's journal. Not built: a write's error does not tell a failed
-  read from such a refusal, so op73's per-record container store takes one
-  for a library refusal and goes on to the end of its work before the
-  change fails
+  file engine's journal. A write of op73's upkeep whose own read failed
+  ends the work as a read that failed. Not built: elsewhere a write's
+  error does not tell a failed read from such a refusal, so op73's
+  per-record container store can take one for a library refusal and go on
+  to the end of its work before the change fails
   ([#1833](https://github.com/OpenMaker-Dev/openmaker/issues/1833)).
 - **Its loan** is a frozen version taken once the waiting writes are
   applied, read at the lent path. A read that fails as the backing looks
@@ -2200,9 +2201,11 @@ answers every call as the file engine's does:
   derived state or the accounts are read again refuses the change. While a
   loan lasts the file engine's tree lacks the lent node, which it moved
   out, and the store engine's holds it: a listing, a count, a walk or a
-  subtree at a proper ancestor of the lent path would differ, and a debug
-  build panics on one (`Transaction::lend`); a head read of an ancestor
-  answers the same on both.
+  subtree at a proper ancestor of the lent path would differ, and a
+  replacement or a removal of an ancestor would take the lent node with it
+  on the store engine alone; a debug build panics on any of them
+  (`Transaction::lend`). A head read of an ancestor answers the same on
+  both.
 - **The state beside the tree** (the derived state with its marks and
   kept counts, the bases, and the count of changes against which the
   accounts were last decoded) is kept by each savepoint level as the
@@ -2290,9 +2293,15 @@ tree holds a value or a path past what the store holds, or a node with
 children and no list flag, each counted apart. Counted differences: a
 write past what the store holds, which the file engine accepts (above).
 Counted too: net edits past one entry's bounds, which this store does
-not log yet. The oracles print what was compared, taken back, not run
-and counted at their end when the shadow is on. The write check
-(`Server::checking_reads`) and the oracles switch the shadow on when
+not log yet; and an operation whose failed save took an index the file
+cannot hold out of the file engine's tree, whose outcome is compared and
+whose tree and state are not. The oracles print what was compared, taken
+back, not run and counted at their end when the shadow is on. A
+difference panics with where it is and no content of the file: kinds,
+counts, short digests, and paths whose segments that can hold content
+(anything beneath a field's index, whose keys are the text indexed, and
+any segment longer than an id) are printed as their length. The write
+check (`Server::checking_reads`) and the oracles switch the shadow on when
 `OM_STORE_SHADOW` is set to anything but `0`; it is off otherwise, as it
 made om-server's suite take 1.9 times as long
 (docs/performance/transaction-backings.md). `OM_STORE_SHADOW_LOG` notes

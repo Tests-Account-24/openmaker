@@ -374,7 +374,7 @@ impl<'a> Transaction<'a> {
         node: OwnedNode,
         how: Writing,
     ) -> Result<(), String> {
-        self.assert_not_lent(&path, false);
+        self.assert_not_lent(&path, true);
         #[cfg(debug_assertions)]
         let recorded = self.check.as_ref().map(|_| node.clone());
         let Some(written) = self.backing.write(&path, Some(node), how)? else {
@@ -401,7 +401,7 @@ impl<'a> Transaction<'a> {
     /// Remove the node at `path` and everything under it
     /// (`om_store::tree::Edit::Delete`).
     pub fn remove(&mut self, path: Vec<Vec<u8>>) -> Result<(), String> {
-        self.assert_not_lent(&path, false);
+        self.assert_not_lent(&path, true);
         let how = Writing {
             upkeep: self.upkeep,
             counted: false,
@@ -472,9 +472,10 @@ impl<'a> Transaction<'a> {
     /// and nothing writes beneath `path` (a debug build panics if it does);
     /// nothing reads `path` or beneath it through the transaction either,
     /// so that every read of the lent subtree is one of the loan's, nor
-    /// lists, counts, walks or reads whole a node above it, which would
-    /// answer otherwise on each backing (a debug build panics on either; a
-    /// head read above it answers the same). A read of the loan that failed
+    /// lists, counts, walks or reads whole a node above it, nor replaces or
+    /// removes one, each of which would answer or leave the tree otherwise
+    /// on each backing (a debug build panics on either; a head read above
+    /// it answers the same). A read of the loan that failed
     /// (the store engine's) fails the loan: `work`'s answer is replaced by
     /// that read's error.
     ///
@@ -532,12 +533,15 @@ impl<'a> Transaction<'a> {
     }
 
     /// A debug build's guard of a loan ([`Self::lend`]): nothing writes or
-    /// reads at or beneath the lent path while it lasts, and, for a read
-    /// that is `above` (a listing, a count, a walk or a subtree), nothing
-    /// reads at a proper ancestor of it either. The file engine's tree
-    /// lacks the lent node while the loan lasts, as it moved it out, and
-    /// the store engine's holds it: such a read would answer otherwise on
-    /// each backing. A head read of an ancestor answers the same on both.
+    /// reads at or beneath the lent path while it lasts, and, when `above`
+    /// (a write, a listing, a count, a walk or a subtree), nothing does at
+    /// a proper ancestor of it either. The file engine's tree lacks the
+    /// lent node while the loan lasts, as it moved it out, and the store
+    /// engine's holds it: such a read would answer otherwise on each
+    /// backing, and a node above replaced or removed would take the lent
+    /// one with it on the store engine alone (the file engine puts its
+    /// loan back, parents and all). A head read of an ancestor answers the
+    /// same on both.
     fn assert_not_lent<S: AsRef<[u8]>>(&self, path: &[S], above: bool) {
         if let Some(lent) = &self.lent {
             let shared = lent
@@ -551,7 +555,7 @@ impl<'a> Transaction<'a> {
             );
             debug_assert!(
                 !(above && shared == path.len()),
-                "a read above the subtree lent out at {lent:02x?}"
+                "a write or a whole read above the subtree lent out at {lent:02x?}"
             );
         }
     }
@@ -747,6 +751,15 @@ impl<'a> Transaction<'a> {
     /// Whether the file may not be written.
     pub fn is_read_only(&self) -> bool {
         self.backing.is_read_only()
+    }
+
+    /// Whether a write's error is a read that failed beneath the backing
+    /// (the store engine's: a write reads the node it replaces), not a
+    /// refusal of what the write asks: the operation then ends as on any
+    /// read that failed (docs/server-storage.md 5, "A read that fails").
+    /// Never on the file engine, whose reads do not fail.
+    pub(super) fn read_failed(&self) -> bool {
+        self.backing.read_failed()
     }
 
     /// A write the operation needed was refused ([`Self::replace`]): the
@@ -1650,19 +1663,21 @@ pub(super) enum LockAsk {
 
 #[cfg(debug_assertions)]
 impl LockAsk {
-    /// The call's kind and the paths it names, without the holder's name
-    /// (a session's and an account's), for the shadow's message.
+    /// The call's kind and the paths it names, as a message may print them
+    /// (`backing::shown_path`), without the holder's name (a session's and
+    /// an account's), for the shadow's message.
     fn described(&self) -> String {
+        use super::backing::shown_path;
         match self {
-            LockAsk::Holds(path, _, kind) => format!("holds {path:02x?} type {kind}"),
-            LockAsk::HeldByOther(path, _) => format!("held by another {path:02x?}"),
-            LockAsk::Lock(path, _, kind, _) => format!("lock {path:02x?} type {kind}"),
+            LockAsk::Holds(path, _, kind) => format!("holds {} type {kind}", shown_path(path)),
+            LockAsk::HeldByOther(path, _) => format!("held by another {}", shown_path(path)),
+            LockAsk::Lock(path, _, kind, _) => format!("lock {} type {kind}", shown_path(path)),
             LockAsk::Upgrade(path, _, from, to, _) => {
-                format!("upgrade {path:02x?} from {from} to {to}")
+                format!("upgrade {} from {from} to {to}", shown_path(path))
             }
-            LockAsk::Unlock(path, _, kind) => format!("unlock {path:02x?} type {kind}"),
+            LockAsk::Unlock(path, _, kind) => format!("unlock {} type {kind}", shown_path(path)),
             LockAsk::Hold => "hold".into(),
-            LockAsk::ReleasePath(path, _) => format!("release {path:02x?}"),
+            LockAsk::ReleasePath(path, _) => format!("release {}", shown_path(path)),
             LockAsk::ReleaseTxn(_) => "release a transaction's".into(),
             LockAsk::ReleaseConnection(_) => "release a connection's".into(),
             LockAsk::LockWhileStored(_, _, locks) => {

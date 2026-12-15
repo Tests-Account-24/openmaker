@@ -42,6 +42,54 @@ use crate::store::{Bases, IndexId, Journal, Store, Writing, Written};
 #[cfg(any(test, debug_assertions))]
 pub(crate) use store::{StoreBacking, StoreSavepoint};
 
+/// A path as a debug build's message prints it, without what the file
+/// holds: a segment of one or two bytes in hex (the keys and ids that name
+/// structure: a table, a section, a field, a kind, a low record id), a
+/// longer one as its length alone, and every segment beneath a field's
+/// index (`[T, 01, F, kind]` of a table) as its length whatever its size,
+/// since an index's key is the text or the value indexed. A debug server
+/// run on a real file writes such messages to its log (the shadow's
+/// differences, `super::shadow`; the store backing's warnings): they name
+/// where to look, never a record's content.
+#[cfg(debug_assertions)]
+pub(crate) fn shown_path<S: AsRef<[u8]>>(path: &[S]) -> String {
+    let beneath_index = path.len() > 4
+        && om_hbam::slot::be_uint(path[0].as_ref()).is_some_and(|table| table >= 0x8000)
+        && path[1].as_ref() == [crate::store::keys::INDEXES];
+    let shown: Vec<String> = path
+        .iter()
+        .enumerate()
+        .map(|(at, segment)| {
+            let segment = segment.as_ref();
+            match segment.len() {
+                1 | 2 if !(beneath_index && at >= 4) => segment
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                0 => String::new(),
+                1 => "<1 byte>".into(),
+                n => format!("<{n} bytes>"),
+            }
+        })
+        .collect();
+    format!("[{}]", shown.join(", "))
+}
+
+/// A read error as such a message prints it: what failed and where
+/// ([`shown_path`]), without the storage's own text, which can name a path
+/// in full.
+#[cfg(debug_assertions)]
+pub(crate) fn shown_read_error(error: &ReadError) -> String {
+    match error {
+        ReadError::Unreadable { path, .. } => format!("{} could not be read", shown_path(path)),
+        ReadError::TooLarge { path, limit } => format!(
+            "{} holds more than {limit} bytes asked for",
+            shown_path(path)
+        ),
+    }
+}
+
 /// What a transaction reads and writes through (the module doc).
 pub(crate) enum Backing<'a> {
     /// The file engine's store and the change's journal.
@@ -268,6 +316,18 @@ impl<'a> Backing<'a> {
             Backing::File(file) => file.journal.is_refused(),
             #[cfg(any(test, debug_assertions))]
             Backing::Store(store) => store.is_refused(),
+        }
+    }
+
+    /// Whether a read beneath the backing failed for the change: the store
+    /// engine's, whose write reads the node it replaces through pages that
+    /// can fail (`StoreBacking::read_failed`). The file engine's reads
+    /// never fail.
+    pub(crate) fn read_failed(&self) -> bool {
+        match self {
+            Backing::File(_) => false,
+            #[cfg(any(test, debug_assertions))]
+            Backing::Store(store) => store.read_failed(),
         }
     }
 
