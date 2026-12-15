@@ -1184,6 +1184,49 @@ fn data_files_round_trip_through_variables() {
 }
 
 #[test]
+fn data_file_steps_use_the_indexed_variable_and_keep_the_read_position_on_error() {
+    let mut h = host();
+    let path = "file:values.txt";
+    h.data_files.insert(path.into(), Vec::new());
+    let mut open = ScriptStep::new(191);
+    set_path(&mut open, path);
+    open.set_variable_target(0, "$id");
+    let indexed = |id, name, index| {
+        let mut step = with_calc(&h, id, "$id");
+        step.set_variable_target(0, name);
+        step.set_field_spec(0, Some(FieldSpec::variable(0)));
+        step.set_calculation(10, Some(&calc(&h, index)));
+        step
+    };
+    let mut bad_read = indexed(193, "$$dst", "0");
+    bad_read.set_calculation(1, Some(&calc(&h, "2")));
+    let steps = vec![
+        on(86, true),
+        set_var(&h, "$i", "2"),
+        set_var(&h, "$src", "11"),
+        set_var_rep(&h, "$src", "2", "2233"),
+        set_var(&h, "$$dst", "44"),
+        open.clone(),
+        indexed(192, "$src", "0"),
+        set_var(&h, "$$writeError", "Get ( LastError )"),
+        indexed(192, "$src", "$i"),
+        with_calc(&h, 196, "$id"),
+        open,
+        bad_read,
+        set_var(&h, "$$readError", "Get ( LastError )"),
+        indexed(193, "$$dst", "$i"),
+    ];
+    h.add_script(0, script(1, "Repetitions", steps));
+    let mut rt = Runtime::default();
+    run(&mut h, &mut rt, 1);
+    assert_eq!(h.data_files[path], b"2233");
+    assert_eq!(g(&mut rt, "$$writeError"), "3");
+    assert_eq!(g(&mut rt, "$$readError"), "102");
+    assert_eq!(g(&mut rt, "$$dst"), "44");
+    assert_eq!(var_text(rt.globals(0), "$$dst", 2).as_deref(), Some("33"));
+}
+
+#[test]
 fn path_lists_expand_variables_anywhere_and_by_lines() {
     // Claris "Creating file paths": `file:testing/$fileName`,
     // `$chosenType:/$driveLetter/...`, a variable of several paths.

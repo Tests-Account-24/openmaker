@@ -352,10 +352,10 @@ impl Runtime {
         }
     }
 
-    /// Resolve the variable before the value calculation can change its
-    /// index (script-runtime.md 13.6). Unlike Set Variable, these inserts
-    /// require a positive index and reject a missing calculation.
-    fn insert_repetition(
+    /// Inserts resolve the index before the value calculation. Data file
+    /// steps resolve a source before writing, but a target after reading
+    /// or opening the file, even if the index fails (script-runtime.md 13.6).
+    fn variable_repetition(
         &mut self,
         host: &mut dyn ScriptHost,
         step: &ScriptStep,
@@ -363,7 +363,7 @@ impl Runtime {
         let Some(spec) = step.field_spec().filter(FieldSpec::is_variable) else {
             return Ok(Repetition::from(1));
         };
-        if spec.repetition() != 0 {
+        if spec.repetition() != 0 || !crate::step::uses_inline_variable_repetition(step.id()) {
             return Ok(Repetition::from(i64::from(spec.repetition().max(1))));
         }
         let index = self
@@ -375,7 +375,12 @@ impl Runtime {
             .to_number(&Ctx::new(host.locale(), host.today()));
         let rep = Repetition::from_number(&n).ok_or(ErrorCode::INVALID)?;
         if n.is_negative() || rep.as_i64() == Some(0) {
-            return Err(ErrorCode::FIELD_MISSING);
+            // Write to Data File reads a source instead of assigning a target.
+            return Err(if step.id() == 192 {
+                ErrorCode::UNAVAILABLE
+            } else {
+                ErrorCode::FIELD_MISSING
+            });
         }
         Ok(rep)
     }
@@ -403,9 +408,10 @@ impl Runtime {
                         (repetition, text)
                     }
                     Write::Insert { repetition, .. } => (repetition, value),
-                    Write::Result { .. } => {
-                        (Repetition::from(i64::from(spec.repetition().max(1))), value)
-                    }
+                    Write::Result { .. } => match self.variable_repetition(host, step) {
+                        Ok(rep) => (rep, value),
+                        Err(code) => return Exec::error(code),
+                    },
                 };
                 self.variables(host, &name).set(&name, repetition, value);
                 Exec::ok()
@@ -467,7 +473,7 @@ impl Runtime {
                 let name = step
                     .variable_name(0)
                     .ok_or(HostError::Error(ErrorCode::INVALID))?;
-                let repetition = i64::from(spec.repetition().max(1));
+                let repetition = self.variable_repetition(host, step)?;
                 Ok(self
                     .variables(host, &name)
                     .get(&name, repetition)
@@ -1360,7 +1366,7 @@ impl Runtime {
                 host.set_field_by_name(&name, value)
             }
             _ if crate::step::is_text_insert(id) => {
-                let repetition = match self.insert_repetition(host, step) {
+                let repetition = match self.variable_repetition(host, step) {
                     Ok(rep) => rep,
                     Err(code) => return Exec::error(code),
                 };

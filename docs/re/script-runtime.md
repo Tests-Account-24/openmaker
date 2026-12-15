@@ -1696,6 +1696,30 @@ set `$i` to 1 and returned 2 wrote the value expression `$i` as 1 at
 repetition 2. When the value expression then set `$i` to 2, the target
 `$v[$i]` still wrote to repetition 1.
 
+**Data file steps with a variable.** [O] Local scripts in FileMaker Pro
+26.1.1 on macOS used a 12-byte file containing six pairs of 8s. Each
+trial started with `$v` = 11, `$v[2]` = 22 and `$i` = 2. Get File Exists,
+Get File Size, Get Data File Position and Read from Data File (188, 189,
+194, 193) replaced repetition 2 with the result when the spec held 2
+or when it held 0 with `$i` or 2.7 in calculation slot 10. A calculation
+of 1 in slot 32 beside a 2 in slot 10 did not change that choice.
+With spec repetition 0, a missing calculation, one only at 32, an empty
+string or `1 / 0` at 10 gave error 5. Zero and -1 at 10 gave 102.
+In all these error cases both variable values stayed intact.
+
+[O] A two-byte UTF-8 read advanced the position by two even when the
+variable target gave 5 or 102. Write to Data File (192) took its source
+from the same repetition as the read target, but zero and -1 gave 3.
+On errors 3 and 5 it left the bytes and position unchanged. Seeking to
+offsets 0, 2, 4, 6, 8 and 10 and writing from repetitions 1, 2, missing
+calculation, slot 32 only, `$i` at 10 and 2 at 10 with 1 at 32 left
+`112288882222`.
+
+[O] Open Data File (191) assigned its file ID by the same rule as the
+read target. Even on errors 5 and 102 the scratch file appeared in
+`Get ( OpenDataFileInfo )`. The script took the ID from that list and
+closed the file between trials.
+
 ### 13.7 Steps on the server (U7; s04, s09)
 
 | Result | Steps |
@@ -3778,9 +3802,11 @@ returned the four. It ran in FileMaker Pro and by Perform Script on Server
   and the moment: queued below the running script, run when it ends.
 - U11. Steps 61 and 77 append without Select (13.6). Other steps'
   append behavior remains open. Set Variable accepts 0 and -1 where the
-  two inserts give 102. Other variable targets, hosted execution of
-  these inserts and the editor's treatment of an old slot 32 calculation
-  remain unmeasured.
+  two inserts give 102. Hosted execution of these inserts and data file
+  steps is unmeasured. For data file variables (13.6), other encodings,
+  competing file and index errors and side effects in the index
+  expression are unmeasured. Other variable targets and the editor's
+  treatment of an old slot 32 calculation remain open.
 - U12. WebDirect and Data API runtimes were only scanned for their dispatch
   tables; their pause, error and abort overrides were not analyzed.
 - U13. Not reachable with the script oracle: fmsased's own step handlers
