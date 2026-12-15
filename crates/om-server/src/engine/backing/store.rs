@@ -286,7 +286,31 @@ impl Record {
 /// What the change holds otherwise than the file engine holds it, for the
 /// refusal before logging ([`StoreBacking::refusal`]; the module doc's
 /// "The refusal before logging"). Kept by each savepoint level as the
-/// record is, and forgotten at and beneath a path a write replaces.
+/// record is. A later write settles what is held at and beneath its path,
+/// whose node in the file engine's tree is then the write's
+/// ([`StoreBacking::write`]):
+///
+/// - a write at the path or above it, whether or not it changes the store
+///   (the same list given in order after out of order changes nothing
+///   there, nor does a removal of a node the store could not hold):
+///   forgotten, and what the write's own node holds otherwise held;
+/// - a removal at the path or above it: forgotten;
+/// - a write beneath a list held as given out of order: made in that copy
+///   as the file engine makes it (`OwnedNode::put`, `remove`), and the copy
+///   forgotten once in key order;
+/// - a write beneath a value held in pieces: a removal changes nothing on
+///   either engine, and a put in the upkeep holds the writer's verdict on
+///   the value's node, which the file engine makes a list holding it;
+/// - a write past the store's bounds: forgotten at and beneath it; the
+///   ancestors the store can hold made as the file engine's put makes them
+///   (lists, a value among them a list holding it), and the writer's
+///   verdict held at the first of the path's prefixes the store cannot
+///   hold, where the part past its bounds begins: a removal of the node
+///   alone leaves the rest of that part and keeps it, and a removal at or
+///   above that prefix forgets it;
+/// - a checked put refused, or a write whose read failed: nothing changes
+///   on either engine, nor here;
+/// - a savepoint taken back: what its level held before it.
 #[derive(Clone, Debug, Default)]
 struct Held {
     /// Lists an operation gave whole with children out of key order or a
@@ -301,7 +325,9 @@ struct Held {
     /// parent of a write in the upkeep beneath a value held in pieces,
     /// which the file engine makes a list holding a value. Its refusal, or
     /// `None` where the writer would write it.
-    unheld: BTreeMap<Vec<Vec<u8>>, Option<String>>,
+    /// Keyed by where the file engine's change begins, with the path where
+    /// its writer meets the refusal, for the order of the walk.
+    unheld: BTreeMap<Vec<Vec<u8>>, (Vec<Vec<u8>>, Option<String>)>,
 }
 
 impl Held {
@@ -1122,9 +1148,9 @@ impl StoreBacking {
             }
         };
         let mut unheld = false;
-        for (path, verdict) in &held.unheld {
+        for (at, verdict) in held.unheld.values() {
             match verdict {
-                Some(why) => meet(path, why.clone()),
+                Some(why) => meet(at, why.clone()),
                 None => unheld = true,
             }
         }
@@ -1350,7 +1376,9 @@ impl StoreBacking {
                 return Ok(None);
             }
             let refusal = om_hbam::Error::Write("a list key cannot carry a value").to_string();
-            self.held.unheld.insert(value, Some(refusal));
+            self.held
+                .unheld
+                .insert(value.clone(), (value, Some(refusal)));
             self.record.wrote = true;
             return Ok(Some(Written {
                 feeds: feeds_derived(path),
@@ -1393,14 +1421,32 @@ impl StoreBacking {
             }
         }
         let (edits, put, written, shaped) = match found {
-            Ok(Some(found)) => found,
-            Ok(None) => return Ok(None),
+            Ok(Edited::Changed(found)) => found,
+            // The file engine's tree holds the write's node at `path`, or
+            // nothing for a removal, whatever the store held: what was held
+            // otherwise at and beneath it goes, and the write's own is held
+            // (a write that changes nothing here changes the file engine's
+            // tree: a list given out of order then in order, a removal of
+            // a node the store could not hold).
+            Ok(Edited::Unchanged(shaped)) => {
+                self.held.forget(path);
+                self.held.split.extend(shaped.split);
+                if let Some(node) = shaped.given {
+                    self.held.unordered.insert(path.to_vec(), node);
+                }
+                return Ok(None);
+            }
             Err(Refused::Put(reason)) => return Err(WriteError::Refused(reason)),
             Err(Refused::Read(error)) => {
                 self.fail("a read the write needed failed".into());
                 return Err(WriteError::Unread(error));
             }
-            Err(Refused::Beyond(error, verdict)) => {
+            Err(Refused::Beyond(Beyond {
+                error,
+                verdict,
+                unheld,
+                ancestors,
+            })) => {
                 let reason = format!(
                     "{} ({error})",
                     describe(&[Unwritable {
@@ -1410,7 +1456,24 @@ impl StoreBacking {
                 );
                 self.beyond.get_or_insert(reason.clone());
                 self.held.forget(path);
-                self.held.unheld.insert(path.to_vec(), verdict);
+                // What the file engine holds past the store's bounds, from
+                // the first of the path's prefixes the store cannot hold: a
+                // removal of the node alone leaves the rest of that part,
+                // and keeps the verdict; one at or above it forgets it.
+                let part = path[..unheld].to_vec();
+                let kept = self
+                    .held
+                    .unheld
+                    .entry(part.clone())
+                    .or_insert_with(|| (part.clone(), verdict.clone()));
+                if kept.1.is_none() {
+                    *kept = (part, verdict);
+                }
+                if !ancestors.is_empty() {
+                    let work = self.work.get_mut().unwrap_or_else(PoisonError::into_inner);
+                    work.waiting.add(&path[..unheld - 1], true, ancestors);
+                    self.record.wrote = true;
+                }
                 return Err(WriteError::Refused(reason));
             }
         };
@@ -1452,7 +1515,7 @@ impl StoreBacking {
         last: &[u8],
         node: Option<OwnedNode>,
         how: Writing,
-    ) -> Result<Option<Found>, Refused> {
+    ) -> Result<Edited, Refused> {
         let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
         let mut feeds = feeds_derived(path);
         let mut from = path.len();
@@ -1501,7 +1564,7 @@ impl StoreBacking {
                     && given.is_none()
                     && old.as_ref() == Some(&placed)
                 {
-                    return Ok(None);
+                    return Ok(Edited::Unchanged(Shaped { given, split }));
                 }
                 if let Some(depth) = ancestor {
                     if !how.upkeep {
@@ -1517,27 +1580,44 @@ impl StoreBacking {
                 };
                 let edits = diff(path, old.as_ref(), &placed);
                 if let Err(error) = tree::check_edits(&edits) {
-                    // What the writer meets first on the way: an ancestor
-                    // holding a value, which the file engine's put makes a
-                    // list holding it (`OwnedNode::ensure`), or one past its
-                    // bounds; then the node.
-                    let view = work.view(version)?;
-                    let mut verdict = None;
-                    for depth in 1..path.len() {
-                        let value = view
-                            .node(&segments[..depth])?
-                            .and_then(|head| head.value)
-                            .unwrap_or_default();
-                        if let Some(refused) = unwritable_key(&path[..depth], true, &value) {
-                            verdict = Some(om_hbam::Error::Write(refused.reason).to_string());
-                            break;
+                    // The file engine's put makes every ancestor a list, and
+                    // one holding a value a list holding it
+                    // (`OwnedNode::ensure`): the store does the same as far
+                    // as it can hold them, so that only the part past its
+                    // bounds differs, and the writer's verdict is of that
+                    // part, which the file engine holds as the chain of lists
+                    // down to the node.
+                    let held_to = (1..path.len())
+                        .take_while(|&depth| tree::check_put(&path[..depth], &Node::List).is_ok())
+                        .last()
+                        .unwrap_or(0);
+                    let mut ancestors = Vec::new();
+                    if held_to > 0 {
+                        let view = work.view(version)?;
+                        let at = path[..held_to].to_vec();
+                        match view.node(&segments[..held_to])? {
+                            None => ancestors.push(Edit::Put {
+                                path: at,
+                                node: Node::List,
+                            }),
+                            Some(head) if !head.list => ancestors.push(Edit::Put {
+                                path: at,
+                                node: Node::Both(
+                                    head.value.map(Cow::into_owned).unwrap_or_default(),
+                                ),
+                            }),
+                            Some(_) => {}
                         }
                     }
-                    let verdict =
-                        verdict.or_else(|| writer_verdict(path, given.as_ref().unwrap_or(&placed)));
-                    return Err(Refused::Beyond(error.to_string(), verdict));
+                    let verdict = writer_verdict(path, given.as_ref().unwrap_or(&placed));
+                    return Err(Refused::Beyond(Beyond {
+                        error: error.to_string(),
+                        verdict,
+                        unheld: held_to + 1,
+                        ancestors,
+                    }));
                 }
-                Ok(Some((
+                Ok(Edited::Changed((
                     edits,
                     true,
                     Written { feeds, from },
@@ -1546,12 +1626,12 @@ impl StoreBacking {
             }
             None => {
                 if work.view(version)?.node(&segments)?.is_none() {
-                    return Ok(None);
+                    return Ok(Edited::Unchanged(Shaped::default()));
                 }
                 let edits = vec![Edit::Delete {
                     path: path.to_vec(),
                 }];
-                Ok(Some((
+                Ok(Edited::Changed((
                     edits,
                     false,
                     Written { feeds, from },
@@ -1950,17 +2030,40 @@ pub(crate) fn put_tree<S: PageStore + ?Sized>(
 }
 
 /// Why a write found no edits: a put the file cannot hold, a read it
-/// needed failed, or edits past what the store holds (`tree::check_edits`'s
-/// refusal, and what the file writer says of the node, [`writer_verdict`]).
+/// needed failed, or edits past what the store holds ([`Beyond`]).
 enum Refused {
     Put(String),
     Read(ReadError),
-    Beyond(String, Option<String>),
+    Beyond(Beyond),
+}
+
+/// A write past what the store holds ([`Refused::Beyond`]).
+struct Beyond {
+    /// `tree::check_edits`'s refusal.
+    error: String,
+    /// What the file writer says of the node on its path
+    /// ([`writer_verdict`]): `None` where it would write it.
+    verdict: Option<String>,
+    /// The length of the first of the path's prefixes the store cannot
+    /// hold: the part of the write past its bounds begins there.
+    unheld: usize,
+    /// The edits that make the ancestors the store can hold as the file
+    /// engine's put makes them: lists, a value among them a list holding it.
+    ancestors: Vec<Edit>,
 }
 
 /// A write's edits, whether it is a put, what it changed, and what of its
 /// node the store holds otherwise ([`StoreBacking::edits_of`]).
 type Found = (Vec<Edit>, bool, Written, Shaped);
+
+/// What a write does to the store's draft ([`StoreBacking::edits_of`]).
+enum Edited {
+    /// Nothing there changes in the store. The file engine's tree holds
+    /// what the write gave at its path (or, for a removal, nothing), which
+    /// the store holds otherwise as the write's node says.
+    Unchanged(Shaped),
+    Changed(Found),
+}
 
 /// What a write's node was that the store holds otherwise than the file
 /// engine ([`Held`]): the node as given, when it holds a list out of key

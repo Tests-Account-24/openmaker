@@ -1208,9 +1208,19 @@ enum Hostile {
     Savepoint(Vec<Hostile>, bool),
 }
 
+/// `node` with every list's children in key order, each key once.
+fn in_order(node: &OwnedNode) -> OwnedNode {
+    let mut node = node.clone();
+    node.children.sort_by(|a, b| a.segment.cmp(&b.segment));
+    node.children.dedup_by(|a, b| a.segment == b.segment);
+    node.children = node.children.iter().map(in_order).collect();
+    node
+}
+
 fn hostile_steps(rng: &mut Rng, count: u64, depth: u64) -> Vec<Hostile> {
     let mut out = Vec::new();
     let mut last: Option<Vec<Vec<u8>>> = None;
+    let mut last_node: Option<OwnedNode> = None;
     for _ in 0..count {
         let at = hostile_path(rng);
         let step = match rng.below(20) {
@@ -1236,10 +1246,23 @@ fn hostile_steps(rng: &mut Rng, count: u64, depth: u64) -> Vec<Hostile> {
                 let count = 1 + rng.below(5);
                 Hostile::Savepoint(hostile_steps(rng, count, depth + 1), rng.percent(50))
             }
+            // The path just written, again: its node in key order (what the
+            // store holds of a list given out of order), or removed (a node
+            // the store could not hold among them).
+            19 if last.is_some() && rng.percent(60) => {
+                let at = last.clone().unwrap_or_default();
+                match &last_node {
+                    Some(node) if rng.percent(50) => Hostile::Replace(at, in_order(node)),
+                    _ => Hostile::Remove(at),
+                }
+            }
             _ => Hostile::Upkeep(at, hostile_node(rng, 1)),
         };
-        if let Hostile::Replace(at, _) | Hostile::Upkeep(at, _) | Hostile::Put(at, _) = &step {
+        if let Hostile::Replace(at, node) | Hostile::Upkeep(at, node) | Hostile::Put(at, node) =
+            &step
+        {
             last = Some(at.clone());
+            last_node = Some(node.clone());
         }
         out.push(step);
     }
@@ -1270,12 +1293,21 @@ fn run_hostile(tx: &mut Transaction<'_>, steps: &[Hostile], out: &mut Vec<String
             Hostile::Refuse(reason) => tx.refuse(reason.clone()),
             Hostile::Head(at) => {
                 let p: Vec<&[u8]> = at.iter().map(Vec::as_slice).collect();
+                let long = |head: &Result<
+                    Option<Head<'_>>,
+                    super::super::super::view::ReadError,
+                >| {
+                    matches!(head, Ok(Some(Head { value: Some(v), .. })) if v.len() > 65_535)
+                };
+                // Beneath a value the file engine holds whole and the store
+                // in pieces, which the store reads as a list: a stated
+                // difference, as the shadow counts it.
+                let beneath_long = (1..p.len()).any(|depth| long(&View::node(&*tx, &p[..depth])));
                 let head = View::node(&*tx, &p).map(|h| h.map(Head::into_owned));
-                let long =
-                    matches!(&head, Ok(Some(Head { value: Some(v), .. })) if v.len() > 65_535);
-                out.push(match long {
-                    true => "head long value".to_owned(),
-                    false => format!("head {head:?}"),
+                out.push(match (long(&head), beneath_long) {
+                    (true, _) => "head long value".to_owned(),
+                    (_, true) => "head beneath a long value".to_owned(),
+                    _ => format!("head {head:?}"),
                 });
             }
             Hostile::Savepoint(inner, keep) => {
@@ -1323,12 +1355,22 @@ fn compare_refusal(seed: u64) -> Result<Option<&'static str>, String> {
     writable(&mut start);
     let count = 4 + rng.below(20);
     let steps = hostile_steps(&mut rng, count, 0);
+    compare_steps(&format!("seed {seed}"), start, &steps)
+}
+
+/// [`compare_refusal`] of `steps` from the tree `start`, the run named
+/// `run` in what it says.
+fn compare_steps(
+    run: &str,
+    start: OwnedNode,
+    steps: &[Hostile],
+) -> Result<Option<&'static str>, String> {
     let mut file = store_of(start.clone());
     let backing = store_backing(&start, &file, None);
     let (mut theirs, mut ours) = (Vec::new(), Vec::new());
     let refused = {
         let mut tx = Transaction::new(&mut file);
-        run_hostile(&mut tx, &steps, &mut theirs);
+        run_hostile(&mut tx, steps, &mut theirs);
         let Transaction { backing, .. } = tx;
         backing.into_journal().refusal().map(str::to_owned)
     };
@@ -1338,7 +1380,7 @@ fn compare_refusal(seed: u64) -> Result<Option<&'static str>, String> {
         None => om_hbam::writer::rebuild(&file_root, &page_zero()).map_err(|e| e.to_string()),
     };
     let mut tx = Transaction::over(Backing::store(backing));
-    run_hostile(&mut tx, &steps, &mut ours);
+    run_hostile(&mut tx, steps, &mut ours);
     let store_root = View::subtree(&tx, &[], NO_LIMIT)
         .map_err(|e| e.to_string())?
         .map(|node| node.into_owned())
@@ -1357,24 +1399,24 @@ fn compare_refusal(seed: u64) -> Result<Option<&'static str>, String> {
             _ => false,
         })
     }
-    let unordered = writes_unordered(&steps);
+    let unordered = writes_unordered(steps);
     for (a, b) in theirs.iter().zip(&ours).filter(|_| !unordered) {
         if b.contains("the store engine holds no such node") {
             break;
         }
-        if a != b && a != "head long value" {
+        if a != b && a != "head long value" && a != "head beneath a long value" {
             return Err(format!(
-                "seed {seed}: an answer differs:\n file:  {a}\n store: {b}"
+                "{run}: an answer differs:\n file:  {a}\n store: {b}"
             ));
         }
     }
     match (saved, refusal) {
         (Ok(bytes), None) => {
             let ours = om_hbam::writer::rebuild(&store_root, &page_zero())
-                .map_err(|e| format!("seed {seed}: the store's tree does not write: {e}"))?;
+                .map_err(|e| format!("{run}: the store's tree does not write: {e}"))?;
             match bytes == ours {
                 true => Ok(None),
-                false => Err(format!("seed {seed}: the trees write other bytes")),
+                false => Err(format!("{run}: the trees write other bytes")),
             }
         }
         (Err(theirs), Some(ours)) if ours.stated.is_none() && theirs == ours.error.to_string() => {
@@ -1383,7 +1425,7 @@ fn compare_refusal(seed: u64) -> Result<Option<&'static str>, String> {
         (Ok(_), Some(ours)) if ours.stated.is_some() => Ok(ours.stated),
         (Err(_), Some(ours)) if unordered && ours.stated.is_none() => Ok(Some("UNORDERED-MESSAGE")),
         (saved, refusal) => Err(format!(
-            "seed {seed}: the file engine's save {:?}, the store backing's refusal {refusal:?}",
+            "{run}: the file engine's save {:?}, the store backing's refusal {refusal:?}",
             saved.map(|_| "stored")
         )),
     }
@@ -1401,7 +1443,7 @@ fn compare_refusal(seed: u64) -> Result<Option<&'static str>, String> {
 /// could pass 1,019 bytes, is met and is the only one.
 #[test]
 fn the_store_backing_refuses_what_the_file_engines_save_fails_on() {
-    let seeds = std::env::var("OM_MODEL_SEEDS").map_or(400, |n| n.parse().unwrap());
+    let seeds = std::env::var("OM_MODEL_SEEDS").map_or(2_000, |n| n.parse().unwrap());
     let mut stated = std::collections::BTreeMap::new();
     for seed in 0..seeds {
         match compare_refusal(seed) {
@@ -1414,6 +1456,53 @@ fn the_store_backing_refuses_what_the_file_engines_save_fails_on() {
     // pieces): the one stated difference is the index bound's.
     assert!(stated.contains_key(INDEX_BOUND), "{stated:?}");
     assert!(stated.keys().all(|why| *why == INDEX_BOUND), "{stated:?}");
+}
+
+/// A write that changes nothing in the store still changes the file
+/// engine's tree there, and settles what the store held otherwise at its
+/// path (review of #1838): a list given out of key order and then the same
+/// list in order is stored by both engines; a list holding a value past
+/// the store's bounds, in the upkeep, then removed, is stored by both.
+/// Each is also run inside a savepoint kept and one taken back.
+#[test]
+fn a_write_that_changes_nothing_in_the_store_settles_what_it_held_there() {
+    let start = OwnedNode::list(Vec::new(), vec![named(9, leaf(b"x"))]);
+    let out_of_order =
+        OwnedNode::list(Vec::new(), vec![named(3, leaf(b"c")), named(2, leaf(b"b"))]);
+    let mut holding = OwnedNode::list(Vec::new(), vec![named(2, leaf(b"b"))]);
+    holding.value = Some(vec![b'w'; 70_000]);
+    let cases = [
+        (
+            "out of order, then in order",
+            vec![
+                Hostile::Replace(at(&[1]), out_of_order.clone()),
+                Hostile::Replace(at(&[1]), in_order(&out_of_order)),
+            ],
+        ),
+        (
+            "past the store's bounds, then removed",
+            vec![
+                Hostile::Upkeep(at(&[1]), holding),
+                Hostile::Remove(at(&[1])),
+            ],
+        ),
+    ];
+    for (what, steps) in cases {
+        for wrapped in [
+            steps.clone(),
+            vec![Hostile::Savepoint(steps.clone(), true)],
+            vec![
+                Hostile::Replace(at(&[4]), leaf(b"kept")),
+                Hostile::Savepoint(steps.clone(), false),
+            ],
+        ] {
+            assert_eq!(
+                compare_steps(what, start.clone(), &wrapped),
+                Ok(None),
+                "{what}: {wrapped:?}"
+            );
+        }
+    }
 }
 
 /// A checked put beneath a table asks whether a parent holds a value in

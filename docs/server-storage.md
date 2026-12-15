@@ -2286,6 +2286,18 @@ It checks, over the change's net edits (`StoreBacking::net`):
 5. the export index's bound for every new path (`index_entry_cost` at most
    `MAX_INDEX_ENTRY`, 1,019 bytes), as the import checks it.
 
+What the change holds otherwise than the file engine (a list given out of
+key order, as given; a value held in pieces; what lies past the store's
+bounds, with the writer's verdict on it) is kept by each savepoint level,
+and settled by every later write at, above or beneath its path as the
+file engine's tree there then is: also by a write that changes nothing in
+the store, so that a list given out of order and then in order is stored
+on both, and a node the store could not hold, then removed, is forgotten.
+A write past the store's bounds makes in the store the ancestors the file
+engine's put makes (lists, a value among them a list holding it), so that
+only the part past the bounds differs, and its verdict is kept where that
+part begins (`engine::backing::store::Held`).
+
 A refused change is not stored: nothing of it is kept, and the reply is
 the failed save's, from the same code (`Outcome::not_stored` with
 storage error 800, the locks taken back, staged uploads as a failed save

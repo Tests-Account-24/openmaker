@@ -6838,6 +6838,49 @@ fn a_value_past_what_the_store_holds_is_counted_until_the_file_is_hosted_again()
     );
 }
 
+/// An op86 program's two writes at one path, a list out of key order and
+/// then the same list in order, are stored by the file engine, which holds
+/// the list in order; the store engine's backing, run as the shadow, stores
+/// the change alike (review of #1838: it refused it as out of order, and
+/// the shadow panicked).
+#[test]
+fn a_list_written_out_of_order_then_in_order_is_stored_alike() {
+    let engine = engine();
+    engine.shadow_writes();
+    let disk = fixture::TempFile::from_tree("reordered-alike", &seeded_base());
+    let file = load_with(&disk, &engine);
+    let list = |order: &[u8]| {
+        OwnedNode::list(
+            vec![1],
+            order
+                .iter()
+                .map(|key| OwnedNode::leaf(vec![*key], vec![*key]))
+                .collect(),
+        )
+    };
+    let at = vec![vec![0x31], vec![1]];
+    let writes = vec![
+        om_query::Write::Put {
+            path: at.clone(),
+            node: list(&[3, 2]),
+        },
+        om_query::Write::Put {
+            path: at.clone(),
+            node: list(&[2, 3]),
+        },
+    ];
+    let outcome = engine.submit_draft(&file, Draft::ChangeSchema { writes });
+    assert!(!is_storage_error(&outcome.reply), "{:?}", outcome.reply);
+    let read = file.read_store();
+    let held = read.node(&[&[0x31], &[1]]).unwrap();
+    let keys: Vec<Vec<u8>> = held.children.iter().map(|c| c.segment.clone()).collect();
+    assert_eq!(keys, [vec![2], vec![3]]);
+    drop(read);
+    let counts = engine.shadow_counts().unwrap();
+    assert_eq!(counts.taken_back, 0, "{counts:?}");
+    assert!(counts.compared.values().sum::<u64>() > 0, "{counts:?}");
+}
+
 /// The shadow compares a save that fails on content with the store
 /// engine's refusal before logging: an op13 upload of a field catalog with
 /// two fields' definitions out of key order fails the file engine's save
