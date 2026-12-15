@@ -2620,7 +2620,6 @@ fn load_stored(
         hosted.name,
         if imported { "imported into" } else { "held by" }
     );
-    drop(view);
     drop(paged);
     let stored = crate::engine::StoreFile::new(held, derived, on_disk);
     Ok(Arc::new(Hosted::from_store(
