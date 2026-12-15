@@ -174,10 +174,9 @@ impl WorkerHost<'_> {
     }
 
     /// The card open on window `id`.
-    fn card_of(&self, id: u32) -> Option<u32> {
+    fn card_of(&self, id: u32) -> Option<&Window> {
         self.all_windows()
             .find(|w| w.state.style.card().is_some_and(|c| c.parent == id))
-            .map(Window::id)
     }
 
     pub(super) fn dialog_open(&self) -> bool {
@@ -312,20 +311,22 @@ impl WorkerHost<'_> {
     /// attempts to close the card"); the step fails if it cannot. The
     /// last window closes the file.
     pub(super) fn close(&mut self, target: &WindowTarget) -> HostResult {
-        let closing = match self.target(target)? {
-            None => self.s.file.window.id(),
-            Some(index) => self.s.file.others[index].id(),
+        let target = match self.target(target)? {
+            None => &self.s.file.window,
+            Some(index) => &self.s.file.others[index],
         };
-        let current = self.s.file.window.id();
-        // The innermost card first (a card may have a card of its own).
-        let mut cards = Vec::new();
-        let mut parent = closing;
-        while let Some(card) = self.card_of(parent) {
-            cards.push(card);
-            parent = card;
+        // Only the desktop has an omitted edit. Check the parent and
+        // every card before committing or removing any of them.
+        let mut closing = Vec::new();
+        for window in std::iter::successors(Some(target), |w| self.card_of(w.id())) {
+            if window.state.omitted_edit.is_some() {
+                return Err(ErrorCode::UNAVAILABLE.into());
+            }
+            closing.push(window.id());
         }
-        for card in cards.into_iter().rev().chain([closing]) {
-            self.close_one(card, current)?;
+        let current = self.s.file.window.id();
+        for id in closing.into_iter().rev() {
+            self.close_one(id, current)?;
         }
         Ok(())
     }

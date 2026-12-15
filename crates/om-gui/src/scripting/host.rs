@@ -123,6 +123,14 @@ pub(crate) fn options() -> Options {
 pub(crate) enum Act {
     Layout(u32),
     Record(u64),
+    /// Go to Portal Row in a found-set portal. A different record
+    /// needs a commit, but selecting the current row leaves it open.
+    FoundRow {
+        layout: u32,
+        from: i64,
+        row: PortalRow,
+        select: bool,
+    },
     /// Commit Records, with its "Skip data entry validation".
     Commit(bool),
     Print(print::Request),
@@ -1431,9 +1439,21 @@ impl<'a> WorkerHost<'a> {
                 }
                 stages.push((TriggerEvent::LayoutExit, None));
             }
+            Act::FoundRow { from, row, .. } => {
+                leaving_object(&mut stages, true);
+                if modified && row.identity != Some(PortalIdentity::Record(*from as u64)) {
+                    stages.push((TriggerEvent::RecordCommit, None));
+                }
+            }
             Act::Record(_) | Act::NewRecord | Act::Duplicate | Act::Commit(_) | Act::Print(_) => {
                 leaving_object(&mut stages, true);
-                if modified {
+                // Go to Record and Commit Records stage the edit without
+                // OnRecordCommit (13.10). A window's own record session
+                // commits separately from the transaction (8.5).
+                let stages_edit = matches!(act, Act::Record(_) | Act::Commit(_))
+                    && self.s.file.transaction.is_some()
+                    && !self.s.file.window.state.uncommitted.session;
+                if modified && !stages_edit {
                     stages.push((TriggerEvent::RecordCommit, None));
                 }
             }
@@ -1577,7 +1597,7 @@ impl<'a> WorkerHost<'a> {
             }
             Act::Record(index) => {
                 self.commit_window()?;
-                // The active portal row's number carries over (s35 A7).
+                // Save the portal selection before go_to clears focus.
                 let row = self.s.file.window.state.portal;
                 self.s.file.window.go_to(index);
                 if self.s.file.window.state.mode == Mode::Browse {
@@ -1637,6 +1657,16 @@ impl<'a> WorkerHost<'a> {
                 let editor = self.insert_editor(field).ok_or(HostError::Unsupported)?;
                 return self.insert_portal_value(field, editor, &value);
             }
+            Act::FoundRow {
+                layout,
+                from,
+                row,
+                select,
+            } => {
+                self.move_in_found_set(layout, from, row)?;
+                self.reveal_field(row.field);
+                self.focus_portal_row(Some(row), select);
+            }
             Act::Portal {
                 row,
                 select,
@@ -1692,17 +1722,7 @@ impl<'a> WorkerHost<'a> {
                     }
                     None => None,
                 };
-                let state = &mut self.s.file.window.state;
-                state.focus = None;
-                state.object = None;
-                state.typing = None;
-                state.selection = None;
-                state.select = select;
-                // A field of the row has the focus now: the window gives
-                // its editor the keyboard.
-                state.field_focus = row.is_some_and(|row| row.field.is_some());
-                state.portal = row;
-                self.s.file.window.touch();
+                self.focus_portal_row(row, select);
             }
             Act::ClosePopover {
                 layout,
@@ -5120,6 +5140,26 @@ impl ScriptHost for WorkerHost<'_> {
         };
         self.s.firing.remove(&action.action);
         if !action.proceed {
+            // A refused record change leaves the edit open but ends a
+            // whole-row selection in the found-set portal (13.24).
+            if let Act::FoundRow {
+                layout, from, row, ..
+            } = held.act
+            {
+                let window = &mut self.s.file.window;
+                if held.fired == TriggerEvent::RecordCommit
+                    && held.window == window.id()
+                    && window.state.layout.zip(window.state.record) == Some((layout, from))
+                    && window.state.portal.is_some_and(|p| {
+                        p.object == row.object
+                            && p.field.is_none()
+                            && p.identity == Some(PortalIdentity::Record(from as u64))
+                    })
+                {
+                    window.state.portal = None;
+                    window.touch();
+                }
+            }
             self.refused_move = held.save_move;
             return Ok(());
         }

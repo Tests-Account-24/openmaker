@@ -2373,6 +2373,46 @@ fn install_menu_set_resolves_the_file_default_without_accepting_custom_menus() {
     }
 }
 
+/// Close Window must check both the named parent and its card before it
+/// commits or closes either. The desktop alone still has record 17's edit.
+#[test]
+fn close_window_keeps_the_parent_and_card_when_either_has_an_omitted_edit() {
+    let mut close = ScriptStep::new(121);
+    close.value = 1;
+    close.flags |= flag::MENU_SELECTION;
+    close.set_calculation(0, Some(&calc("\"Parent\"")));
+    for held in [1, 2] {
+        let mut client = Client::new(vec![close.clone(), exit("Get ( LastError )")], vec![]);
+        let parent = WindowState {
+            id: 2,
+            title: Some("Parent".into()),
+            omitted_edit: (held == 2).then_some((1, 17, 0)),
+            ..entry_window()
+        };
+        let card = WindowState {
+            style: crate::scripting::WindowStyle::Card(crate::scripting::Card {
+                parent: 2,
+                dim: false,
+                close: true,
+                left: None,
+                top: None,
+                width: None,
+                height: None,
+            }),
+            omitted_edit: (held == 1).then_some((1, 17, 0)),
+            ..entry_window()
+        };
+        client.start_with(card, vec![parent], Start::Script { id: 1 });
+        assert_eq!(client.result(), "3", "edit in window {held}");
+        assert_eq!(client.session.s.file.window.id(), 1);
+        assert_eq!(client.session.s.file.others[0].id(), 2);
+        assert!(!client
+            .events()
+            .iter()
+            .any(|event| matches!(event, ScriptEvent::CloseWindow(_) | ScriptEvent::CloseFile)));
+    }
+}
+
 #[test]
 fn set_zoom_level_sets_and_clears_the_windows_zoom_lock() {
     for locked in [true, false] {

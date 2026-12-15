@@ -5101,6 +5101,15 @@ impl OpenMakerApp {
         // On a lost connection the edits cannot be saved; the banner says
         // closing discards them.
         if navigate && modified && self.w.connection_lost.is_none() {
+            // A move without its own triggers (such as Refresh) must not
+            // attach itself to another command's pending save or revert.
+            if self.w.after_layout.is_some() {
+                // A trigger can take over a close and bypass its triggers.
+                if action.is_close_window() {
+                    self.cancel_close(self.scoped_close_action(action).close_id());
+                }
+                return;
+            }
             // A navigation's OnRecordCommit ran with its other pre-event
             // triggers: the save it leads to does not run it again.
             self.script.bypass = approved && Self::commits_first(&action);
@@ -5154,7 +5163,7 @@ impl OpenMakerApp {
                     return;
                 }
                 self.sync_related_edits();
-                if self.uncommitted().is_some() {
+                if self.script_edits().is_some() {
                     // Scripts left changes on the record, or the user
                     // edited its related records: they are committed with
                     // the user's own changes, together.
@@ -5214,7 +5223,7 @@ impl OpenMakerApp {
                 self.release_current_record(ctx);
                 self.w.deferred_action = None;
                 self.w.document.cancel_pending_focus();
-                if self.uncommitted().is_some() {
+                if self.script_edits().is_some() {
                     // What scripts left on the record goes too.
                     self.save_on_worker(ctx, Start::Revert);
                     return;
@@ -6173,6 +6182,11 @@ impl OpenMakerApp {
         key: Option<PageKey>,
         scripted: bool,
     ) {
+        // Even a reread of this layout can change its triggers. Replies
+        // carry only the layout id, so the earlier reply could arrive first.
+        if key.is_some() {
+            self.resume_after_layout(ctx, None);
+        }
         // A layout the account may not see draws `<No Access>` (or the
         // blank opening page) and offers no record commands; it reads its
         // found set's ids and count only, which the toolbar shows, as
@@ -7396,6 +7410,7 @@ impl OpenMakerApp {
                 doc.reconnected = false;
                 doc.document.pending = false;
                 doc.deferred_action = None;
+                doc.after_layout = None;
                 doc.delete_record = None;
                 doc.delete_portal_row = None;
             });
@@ -7726,6 +7741,7 @@ impl OpenMakerApp {
                 }
             }
             Reply::RenderLayout { layout_id, result } => {
+                let loaded = result.is_ok();
                 self.w.document.clear_layout_cache();
                 if let Some(session) = self.w.session.as_mut() {
                     // The view the window last showed the layout in, also
@@ -7753,8 +7769,18 @@ impl OpenMakerApp {
                     }
                 }
                 self.layout_entered(ctx, layout_id);
-                // The layout this window added is shown: Layout mode.
-                if self.w.layout_mode_for == Some(layout_id)
+                let window = self.w.id;
+                if self
+                    .w
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.layout == Some(layout_id))
+                {
+                    self.resume_after_layout(ctx, loaded.then_some(layout_id));
+                }
+                // The resumed command may have closed this window.
+                if self.w.id == window
+                    && self.w.layout_mode_for == Some(layout_id)
                     && self
                         .w
                         .session
@@ -7865,9 +7891,21 @@ impl OpenMakerApp {
                         // it was before the save: the saved values of the
                         // edited fields go into it now, so an edited field
                         // does not show its earlier value meanwhile (#783).
-                        if !globals_only {
+                        if let Some(session) = self.w.session.as_mut() {
                             let edited = self.w.document.edited_fields(layout_id, record_id);
-                            if let Some(session) = self.w.session.as_mut() {
+                            let globals = &self.w.record_capabilities.globals;
+                            if edited.iter().any(|name| globals.contains(name))
+                                && session.layout == Some(layout_id)
+                                && session
+                                    .current_record()
+                                    .is_some_and(|(_, r)| r.id == record_id)
+                            {
+                                let changes = self.w.document.changes(session);
+                                self.w
+                                    .calcs
+                                    .show_saved_globals(session, record_id, &changes, &[]);
+                            }
+                            if !globals_only {
                                 session.show_saved(layout_id, &record, &edited);
                             }
                         }

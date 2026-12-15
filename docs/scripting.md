@@ -447,10 +447,55 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   price portal first. Both matched FileMaker Pro. OpenMaker includes
   hidden objects and inactive panels in this search. That choice is
   inferred. See the [layout tests](re/script-runtime.md#1324-portal-rows-s35-portals).
-  In a [found-set portal](https://github.com/OpenMaker-Dev/openmaker/issues/1873),
-  OpenMaker moves the current record but can leave the active row at
-  zero. A request past the end goes to the last record. FileMaker Pro
-  kept the selected row and returned 101 for an out-of-range number.
+
+  In a [found-set portal](https://github.com/OpenMaker-Dev/openmaker/issues/1873)
+  on a saved record in Browse, Go to Portal Row makes the requested
+  record current. With Select on, the script selects the whole row.
+  With Select off, the script reports an active field, but during a pause
+  the desktop can leave it [without an editor](https://github.com/OpenMaker-Dev/openmaker/issues/1879).
+  Next and Previous count from the current record. Selecting it leaves an
+  edit open. A number outside the found set returns 101 and keeps the
+  selection. Moving to another record commits pending edits. In the
+  local comparison, a refusing OnRecordCommit returned 20 and cleared
+  the whole-row selection, leaving the edit open.
+
+  [Go to Record](https://github.com/OpenMaker-Dev/openmaker/issues/1881)
+  moves an active found-set row to the new current record. A whole-row
+  selection stays a whole-row selection. With a field active, the script
+  keeps that field and its repetition. In the local comparison both clients
+  kept a field active. The exact field and repetition are inferred.
+  In a related portal the row number stays the same.
+
+  Go to Record and Commit Records skip
+  [OnRecordCommit](https://github.com/OpenMaker-Dev/openmaker/issues/1883)
+  when they stage changes in a script transaction. Field exit triggers
+  still run. Outside a transaction a refusing OnRecordCommit can block
+  the move with error 20. See the [local comparison](re/script-runtime.md#1310-transactions-u9-s05-s07).
+  OpenMaker still runs OnRecordCommit on a modified record when Go to
+  Portal Row changes records or a separate record session commits.
+  Those cases, field exit triggers, hosted files and mobile are inferred.
+  A [field reference](https://github.com/OpenMaker-Dev/openmaker/issues/1889)
+  can show the previous value between Commit Records and Commit Transaction.
+
+  Two differences remain in the portal trial. OpenMaker kept the field
+  active on [Open Transaction](https://github.com/OpenMaker-Dev/openmaker/issues/1884),
+  where FileMaker Pro cleared it. On returning to an edited record,
+  [RecordOpenState](https://github.com/OpenMaker-Dev/openmaker/issues/1885)
+  gave 0 in OpenMaker and 2 in FileMaker Pro.
+
+  OpenMaker checks the record at the requested position again after
+  triggers run. A replacement returns 101. Calculations reuse the
+  current record when its position matches the selected row. Otherwise
+  they look up the position without rechecking the selected record's ID
+  [after a peer moves rows](https://github.com/OpenMaker-Dev/openmaker/issues/1882).
+  The step uses found-set order and starts at row 1 even if the portal
+  specifies a [sort, filter or later initial row](https://github.com/OpenMaker-Dev/openmaker/issues/1880).
+  Those choices, retaining a field across moves, hosted files and
+  mobile are inferred. On a new record or outside Browse the step
+  still uses Go to Record. In a transaction,
+  [deleting row 1 of 2](https://github.com/OpenMaker-Dev/openmaker/issues/1877)
+  left row 1 active in FileMaker Pro and cleared the row in OpenMaker.
+  Rollback restored both records and made record 2 current in both clients.
 
   In a related portal with a known order, Set Field and Delete Portal
   Row check a numbered position before acting. Both keep the
@@ -560,6 +605,57 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   formula sets or clears the flag. Editing only the value leaves it alone.
 - New Window opens an OS window with its own layout, found set, mode and
   record; Select Window and Close Window work by name.
+- If a script leaves an edit before the desktop loads the record's page,
+  Close Window, File > Close and Quit (including the root window's close
+  box) still save that window's edit by record ID. If the layout is still
+  loading, the command waits for its triggers. The same check applies to
+  a move that saves first, Commit and Revert. While a command waits,
+  OpenMaker ignores later moves, Refresh and Commit. A user close can
+  replace a waiting move or Commit. A close taken over by a trigger
+  stops instead. Repeating the same close keeps its pending commit.
+  Revert cancels a close in either order, even if Quit has started saving
+  another window. If that job prevents Revert, both commands stop and
+  the edit stays pending. The job that interrupted Revert cannot then
+  close that file with Close File or quit with Exit Application, even
+  when the trigger started in another file. It can still close an
+  unrelated file.
+  A veto or a refused save stops the close. A failed layout read, a
+  new layout request (even a reload), a different current record or
+  a script busy when the layout arrives cancels the waiting command.
+  The wait is an OpenMaker safeguard, unmeasured in FileMaker Pro
+  ([#207](https://github.com/OpenMaker-Dev/openmaker/issues/207)).
+- While a connected window still holds a script edit for a different
+  record, the user's Close Window, File > Close and Quit commands stop.
+  This includes a close waiting for the layout or for a close or commit
+  trigger. The alert names the window, layout and record ID. Return to
+  that record on the original layout to save or revert the edit
+  ([#1900](https://github.com/OpenMaker-Dev/openmaker/issues/1900)).
+  If the record is unreachable (for example, a script deleted it), the
+  user cannot close the window or quit while the edit remains. There is
+  no separate discard command
+  ([#1907](https://github.com/OpenMaker-Dev/openmaker/issues/1907)).
+- The Close Window script step returns error 3 if the desktop left a
+  hidden edit out of the script's copy of the target window or any of
+  its cards. The step checks all of them before switching windows,
+  committing or closing anything. This applies to the current window,
+  a named window and the last window of a file. The check uses the
+  window state the script received, so it can still refuse a close
+  after another edit has replaced the hidden one. This is an OpenMaker
+  safeguard, unmeasured in FileMaker Pro
+  ([#1912](https://github.com/OpenMaker-Dev/openmaker/issues/1912)).
+- A script on the visible record starts without the hidden edit. Even
+  if it goes back to the original record, the script cannot commit
+  or revert an edit it never received. Until the script sends back an
+  edit of its own, the window keeps the hidden edit and the related
+  field buffers for both records
+  ([#1905](https://github.com/OpenMaker-Dev/openmaker/issues/1905)).
+  If the script sends back a new edit, even on the same record, that
+  edit can replace the first one
+  ([#1910](https://github.com/OpenMaker-Dev/openmaker/issues/1910)).
+  Commit and Revert then clear the new edit. A successful reply preparing
+  typed input on the visible record can also replace the hidden edit
+  ([#1906](https://github.com/OpenMaker-Dev/openmaker/issues/1906)).
+  These are OpenMaker behaviors, unmeasured in FileMaker Pro.
 - [Allow Formatting Bar](https://github.com/OpenMaker-Dev/openmaker/issues/93)
   controls whether the current window can show the bar. Off hides it
   and disables the View menu item and layout bar toggle. On restores
@@ -1701,9 +1797,15 @@ gives 44. Reading Sum at 44 and then replacing 11 with 17 keeps Sum
 at 44 while a first Min gives 17. Changing the other price from 33
 to 17 instead also keeps Sum at 44. Direct references and List see
 the edit immediately. Reverting the edit starts the readings over.
-These comparisons enter the price portal explicitly. On a layout
-with multiple portals, [omitting Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1867)
-changed the first price in FileMaker Pro and the second in OpenMaker.
+
+Use Go to Field to enter the price portal before selecting row 2.
+With no portal active, Go to Portal Row uses the
+[first portal in stacking order](https://github.com/OpenMaker-Dev/openmaker/issues/1867).
+In the [invoice comparison](re/script-runtime.md#aggregates-while-editing-a-saved-portal-row),
+the found-set portal came first. When the script skipped Go to Field,
+Set Field changed 33 to 11 in both clients, so the first Sum was 18.
+When the script entered the price portal, the same assignment
+changed 7 to 11 and gave 44.
 
 [Delete Portal Row](https://github.com/OpenMaker-Dev/openmaker/issues/1808)
 starts those readings over for Number inputs in the same related

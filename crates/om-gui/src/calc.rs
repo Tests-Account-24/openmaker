@@ -765,6 +765,81 @@ impl Calculations {
         self.forget_data();
     }
 
+    /// A global's editor reads the session, even while the old record page
+    /// is visible. Keep the accepted text in the display fallback only.
+    /// A fresh read still supplies the typed value and enables editing.
+    pub fn show_saved_globals(
+        &mut self,
+        session: &Session,
+        record: i64,
+        changes: &om_data::FieldChanges,
+        related: &[crate::scripting::RelatedDraft],
+    ) {
+        let (RenderState::Loaded(render), Some(occurrence), Ok(record)) = (
+            &session.render,
+            layout_occurrence(session),
+            u64::try_from(record),
+        ) else {
+            return;
+        };
+        let Some(table) = self.schema.as_ref().and_then(|s| s.table_of(occurrence)) else {
+            return;
+        };
+        // Later repetitions share the related editors' draft store.
+        // Take only typed cells belonging to the record that was saved.
+        let mut later = HashMap::new();
+        for draft in related {
+            if draft.deleted || draft.table != table.id || draft.record != Some(record) {
+                continue;
+            }
+            for cell in &draft.typed {
+                if let Some(text) = draft.cells.get(cell) {
+                    later.insert(*cell, text);
+                }
+            }
+        }
+        if changes.is_empty() && later.is_empty() {
+            return;
+        }
+        let globals: HashMap<_, _> = render
+            .layout
+            .objects
+            .objects
+            .iter()
+            .filter_map(|object| {
+                let spec = object.field_spec()?;
+                if om_layout::occurrence_id(spec.table_key)? != occurrence {
+                    return None;
+                }
+                let field = table.fields.get(&spec.field_id()?)?;
+                field.global.then_some((object.id, field))
+            })
+            .collect();
+        // A single field object can draw several repetitions. Each cached
+        // cell knows its own repetition, and every List row shares the
+        // session value. Leave portal rows and other layouts alone.
+        for (&((layout, object, _, portal), rep), (value, _)) in &mut self.last.get_mut().values {
+            if layout != render.layout.id || portal.is_some() {
+                continue;
+            }
+            let Some(field) = globals.get(&object) else {
+                continue;
+            };
+            if rep as u32 > field.repetitions.max(1) {
+                continue;
+            }
+            let text = if rep == 1 {
+                changes.get(&field.name)
+            } else {
+                om_data::rules::cell_of(field.id, rep as u32)
+                    .and_then(|cell| later.get(&cell).copied())
+            };
+            if let Some(text) = text {
+                *value = Value::text(text.as_deref().unwrap_or_default());
+            }
+        }
+    }
+
     /// The file reconnected: its provider's data generations start again
     /// (a new session), so the newest one the window saw is no baseline
     /// any more, and all its data is read again.
@@ -4610,6 +4685,81 @@ mod tests {
             field_bindings: Default::default(),
         }));
         session
+    }
+
+    #[test]
+    fn saved_globals_replace_each_drawn_repetition_before_the_session_replies() {
+        let mut schema = portal_schema();
+        let mut field = FieldDef::data(2, "Setting", ValueType::Text).with_global(true);
+        field.repetitions = 2;
+        schema.add_field(TABLE, field);
+        let mut session = refresh_session(vec![LayoutObject {
+            id: 5,
+            field_obj: Some(om_layout::FieldObject {
+                num_of_reps: 2,
+                field_spec: Some(FieldSpec {
+                    table_key: LAYOUT_OCCURRENCE,
+                    field_key: 2,
+                    repetition: 1,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }]);
+        let RenderState::Loaded(render) = &mut session.render else {
+            unreachable!()
+        };
+        render.layout.def = Some(om_layout::LayoutDef {
+            table_alias_key: LAYOUT_OCCURRENCE,
+            ..Default::default()
+        });
+        let mut calcs = Calculations::default();
+        calcs.set_schema(Some(Arc::new(schema)));
+        // Both List rows drew the same global. A portal has its own cell.
+        let first = ((1, 5, 1, None), 1);
+        let second = ((1, 5, 1, None), 2);
+        let other = ((1, 5, 2, None), 2);
+        let portal = ((1, 5, 1, row(10)), 2);
+        for key in [first, second, other, portal] {
+            calcs
+                .last
+                .get_mut()
+                .values
+                .insert(key, (Value::text("old"), false));
+        }
+        let cell = om_data::rules::cell_of(2, 2).unwrap();
+        let draft = crate::scripting::RelatedDraft {
+            key: crate::scripting::DraftKey::fresh(),
+            occurrence: OCCURRENCE,
+            table: TABLE,
+            record: Some(1),
+            cells: [(cell, Some("37".into()))].into(),
+            typed: [cell].into(),
+            first_totals: Default::default(),
+            inserted_original: None,
+            assigned_inputs: Default::default(),
+            line_display: Default::default(),
+            reserved: None,
+            matched_cells: Default::default(),
+            version: None,
+            begun: None,
+            matched: false,
+            initial_number: None,
+            creation_parent: None,
+            first_related_key: None,
+            related_self: None,
+            deleted: false,
+            saved: Default::default(),
+            prepared: None,
+        };
+        calcs.show_saved_globals(&session, 1, &[("Setting".into(), None)].into(), &[draft]);
+        let eval = evaluator(&calcs, calcs.schema.as_deref().unwrap());
+        let shown = |key| eval.display(&calcs.last.borrow().values[&key].0);
+        assert_eq!(shown(first), "");
+        assert_eq!(shown(second), "37");
+        assert_eq!(shown(other), "37");
+        assert_eq!(shown(portal), "old");
     }
 
     #[test]

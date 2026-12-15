@@ -6,8 +6,9 @@ pub mod session;
 pub mod tls;
 
 pub use session::{
-    add_record_requests_sent, record_requests_sent, Admission, Claim, ConnectionRef, OpenedFile,
-    Session, SessionError, HOST_DISCONNECTED_FILE, KEEPALIVE_INTERVAL, TICKLE_TIMEOUT,
+    add_record_requests_sent, record_requests_sent, Admission, BatchLogin, BatchOp, BatchReply,
+    Claim, ConnectionRef, OpenedFile, Session, SessionError, HOST_DISCONNECTED_FILE,
+    KEEPALIVE_INTERVAL, TICKLE_TIMEOUT,
 };
 pub use tls::{
     CertificateProblem, ServerTrust, Transport, TransportError, UnverifiedCertificate,

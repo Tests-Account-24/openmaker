@@ -6,7 +6,9 @@
 //! refused and successful replies, including unexpected slot streams.
 
 use om_data::host::{security, Privileges};
-use om_data::{CloseRequests, DataError};
+use om_data::CloseRequests;
+#[cfg(test)]
+use om_data::DataError;
 use om_hbam::KeyTree;
 use om_protocol::{DownloadReply, NodeState};
 use om_session::Session;
@@ -36,21 +38,195 @@ impl Principal {
     }
 }
 
+pub(crate) fn account_key(result_key: &[u8]) -> Option<&[u8]> {
+    security::account_key(result_key)
+}
+
+/// First stage of a pipelined security metadata read: the account's assigned
+/// privilege-set key (if readable) and the extended-privileges node.
+pub(crate) struct Stage1 {
+    account: Vec<u8>,
+    reference: Option<Vec<u8>>,
+    extended: Option<PrivateDownload>,
+}
+
+impl Stage1 {
+    /// Privilege-set keys (`[23, 2, 5, key]`) needed to finish decoding.
+    pub(crate) fn set_keys(&self) -> Vec<Vec<u8>> {
+        let mut keys = Vec::with_capacity(2);
+        if let Some(reference) = &self.reference {
+            keys.push(reference.clone());
+        }
+        if self.reference.as_deref() != Some(&[1]) {
+            keys.push(vec![1]);
+        }
+        keys
+    }
+}
+
+/// Decode and immediately zeroize stage-1 replies (`[23, 1, 5, account, 0x0b]`
+/// and `[23, 3, 5]`).
+pub(crate) fn decode_stage1(
+    account: &[u8],
+    reference_reply: Option<DownloadReply>,
+    extended_reply: Option<DownloadReply>,
+) -> Stage1 {
+    let reference = reference_reply.and_then(|mut reply| account_reference(&mut reply));
+    let extended =
+        extended_reply.and_then(|reply| private_node_from_reply(&[&[23], &[3], &[5]], reply));
+    Stage1 {
+        account: account.to_vec(),
+        reference,
+        extended,
+    }
+}
+
+/// Decode and immediately zeroize stage-2 privilege-set replies
+/// (`[23, 2, 5, key]`). Every reply is guarded before any early exit.
+pub(crate) fn finish_stage2(
+    stage1: Stage1,
+    set_replies: Vec<(Vec<u8>, Option<DownloadReply>)>,
+) -> CatalogPrivileges {
+    let guarded: Vec<(Vec<u8>, Option<PrivateDownload>)> = set_replies
+        .into_iter()
+        .map(|(key, reply)| {
+            let data = reply.and_then(|reply| {
+                let path = [&[23][..], &[2], &[5], key.as_slice()];
+                private_node_from_reply(&path, reply)
+            });
+            (key, data)
+        })
+        .collect();
+    let extended_path = [&[23][..], &[3], &[5]];
+    let tree: Option<KeyTree<'_>> = stage1
+        .extended
+        .as_ref()
+        .and_then(|data| download_tree(std::slice::from_ref(&data.0)).ok());
+    let members = tree.as_ref().and_then(|t| t.node(&extended_path));
+    let decode_set = |key: &[u8]| -> Option<(Privileges, Option<security::SetAccess>)> {
+        let data = guarded
+            .iter()
+            .find(|(k, _)| k.as_slice() == key)?
+            .1
+            .as_ref()?;
+        let path = [&[23][..], &[2], &[5], key];
+        let tree = download_tree(std::slice::from_ref(&data.0)).ok()?;
+        let set = tree.node(&path)?;
+        Some((
+            security::privilege_set(set, members)?,
+            security::set_access(set).ok(),
+        ))
+    };
+    let principal = stage1.reference.as_ref().map(|set| Principal {
+        account: stage1.account.clone(),
+        set: set.clone(),
+    });
+    let (account, access) = stage1
+        .reference
+        .as_deref()
+        .and_then(decode_set)
+        .map(|(account, access)| (Some(account), access))
+        .unwrap_or_default();
+    // Built-in set key 1 is [Full Access] (session-identity.md 2).
+    // A missing or differently named member does not become that set.
+    let full_access = if stage1.reference.as_deref() == Some(&[1]) {
+        account.clone()
+    } else {
+        decode_set(&[1]).map(|(set, _)| set)
+    }
+    .filter(|set| set.account_set_name == "[Full Access]");
+    CatalogPrivileges {
+        principal,
+        access,
+        account,
+        full_access,
+    }
+}
+
 pub(crate) fn read_current_account(
     session: &mut Session,
     result_key: &[u8],
     cancel: &CloseRequests,
 ) -> CatalogPrivileges {
-    read_with(result_key, &mut |path| {
-        // Related-file hydration must stop before its next network operation
-        // when Close is waiting, including optional metadata reads.
-        if cancel.pending() {
-            return Err(DataError::new("Security metadata unavailable."));
+    use om_session::{BatchOp, BatchReply};
+    let Some(account) = account_key(result_key) else {
+        return CatalogPrivileges::default();
+    };
+    if cancel.pending() {
+        return CatalogPrivileges::default();
+    }
+    let ref_path = [&[23][..], &[1], &[5], account, &[0x0b]];
+    let ext_path = [&[23][..], &[3], &[5]];
+    let unwrap_download = |item: Result<BatchReply, _>| match item.ok()? {
+        BatchReply::Download(reply) => Some(reply),
+        _ => None,
+    };
+    let stage1 = if session.supports_pipelining() {
+        let stage1_ops = [
+            BatchOp::Download {
+                handle: 0,
+                key_path: &ref_path,
+            },
+            BatchOp::Download {
+                handle: 0,
+                key_path: &ext_path,
+            },
+        ];
+        match Session::execute_batch(&mut [session], &stage1_ops) {
+            Ok(replies) => {
+                let mut iter = replies.into_iter().map(unwrap_download);
+                let reference = iter.next().flatten();
+                let ext = iter.next().flatten();
+                decode_stage1(account, reference, ext)
+            }
+            Err(_) => return CatalogPrivileges::default(),
         }
-        session
-            .download(path)
-            .map_err(|_| DataError::new("Security metadata unavailable."))
-    })
+    } else {
+        let reference = session.download(&ref_path).ok();
+        if cancel.pending() {
+            return CatalogPrivileges::default();
+        }
+        let ext = session.download(&ext_path).ok();
+        decode_stage1(account, reference, ext)
+    };
+    if cancel.pending() {
+        return CatalogPrivileges::default();
+    }
+    let set_keys = stage1.set_keys();
+    let replies = if session.supports_pipelining() {
+        let paths: Vec<[&[u8]; 4]> = set_keys
+            .iter()
+            .map(|key| [&[23][..], &[2], &[5], key.as_slice()])
+            .collect();
+        let ops: Vec<BatchOp<'_>> = paths
+            .iter()
+            .map(|p| BatchOp::Download {
+                handle: 0,
+                key_path: p.as_slice(),
+            })
+            .collect();
+        match Session::execute_batch(&mut [session], &ops) {
+            Ok(replies) => set_keys
+                .into_iter()
+                .zip(replies.into_iter().map(unwrap_download))
+                .collect(),
+            Err(_) => set_keys.into_iter().map(|key| (key, None)).collect(),
+        }
+    } else {
+        let mut out = Vec::with_capacity(set_keys.len());
+        for key in set_keys {
+            if cancel.pending() {
+                out.push((key, None));
+                continue;
+            }
+            let reply = session
+                .download(&[&[23][..], &[2], &[5], key.as_slice()])
+                .ok();
+            out.push((key, reply));
+        }
+        out
+    };
+    finish_stage2(stage1, replies)
 }
 
 /// Keep a node's borrowed decode inside the zeroizing download's lifetime.
@@ -62,10 +238,10 @@ impl Drop for PrivateDownload {
     }
 }
 
+#[cfg(test)]
 type Fetch<'a> = dyn FnMut(&[&[u8]]) -> Result<DownloadReply, DataError> + 'a;
 
-fn private_node(fetch: &mut Fetch<'_>, path: &[&[u8]]) -> Option<PrivateDownload> {
-    let mut reply = fetch(path).ok()?;
+fn private_node_from_reply(path: &[&[u8]], mut reply: DownloadReply) -> Option<PrivateDownload> {
     let value = Zeroizing::new(std::mem::take(&mut reply.value));
     let data = PrivateDownload(Download {
         path: path.iter().map(|s| s.to_vec()).collect(),
@@ -76,21 +252,6 @@ fn private_node(fetch: &mut Fetch<'_>, path: &[&[u8]]) -> Option<PrivateDownload
     }
     validate_download(&data.0).ok()?;
     Some(data)
-}
-
-fn read_set(
-    fetch: &mut Fetch<'_>,
-    key: &[u8],
-    extended: Option<&om_hbam::Node<'_>>,
-) -> Option<(Privileges, Option<security::SetAccess>)> {
-    let path = [&[23][..], &[2], &[5], key];
-    let data = private_node(fetch, &path)?;
-    let tree = download_tree(std::slice::from_ref(&data.0)).ok()?;
-    let set = tree.node(&path)?;
-    Some((
-        security::privilege_set(set, extended)?,
-        security::set_access(set).ok(),
-    ))
 }
 
 /// Erase a reply in place, so even unexpected node data has a guarded
@@ -115,42 +276,23 @@ fn account_reference(reply: &mut DownloadReply) -> Option<Vec<u8>> {
     .flatten()
 }
 
+#[cfg(test)]
 fn read_with(result_key: &[u8], fetch: &mut Fetch<'_>) -> CatalogPrivileges {
-    let Some(account) = security::account_key(result_key) else {
+    let Some(account) = account_key(result_key) else {
         return CatalogPrivileges::default();
     };
-    let reference = fetch(&[&[23], &[1], &[5], account, &[0x0b]])
-        .ok()
-        .and_then(|mut reply| account_reference(&mut reply));
-    let extended_path = [&[23][..], &[3], &[5]];
-    let extended = private_node(fetch, &extended_path);
-    let tree: Option<KeyTree<'_>> = extended
-        .as_ref()
-        .and_then(|data| download_tree(std::slice::from_ref(&data.0)).ok());
-    let members = tree.as_ref().and_then(|t| t.node(&extended_path));
-    let principal = reference.as_ref().map(|set| Principal {
-        account: account.to_vec(),
-        set: set.clone(),
-    });
-    let (account, access) = reference
-        .as_ref()
-        .and_then(|key| read_set(fetch, key, members))
-        .map(|(account, access)| (Some(account), access))
-        .unwrap_or_default();
-    // Built-in set key 1 is [Full Access] (session-identity.md 2).
-    // A missing or differently named member does not become that set.
-    let full_access = if reference.as_deref() == Some(&[1]) {
-        account.clone()
-    } else {
-        read_set(fetch, &[1], members).map(|(set, _)| set)
-    }
-    .filter(|set| set.account_set_name == "[Full Access]");
-    CatalogPrivileges {
-        principal,
-        access,
-        account,
-        full_access,
-    }
+    let ref_reply = fetch(&[&[23], &[1], &[5], account, &[0x0b]]).ok();
+    let ext_reply = fetch(&[&[23], &[3], &[5]]).ok();
+    let stage1 = decode_stage1(account, ref_reply, ext_reply);
+    let set_replies = stage1
+        .set_keys()
+        .into_iter()
+        .map(|key| {
+            let reply = fetch(&[&[23], &[2], &[5], key.as_slice()]).ok();
+            (key, reply)
+        })
+        .collect();
+    finish_stage2(stage1, set_replies)
 }
 
 #[cfg(test)]

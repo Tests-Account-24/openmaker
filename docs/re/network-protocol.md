@@ -214,6 +214,22 @@ Observations (High):
   service context appears in captures. Unknown whether the server ever enables
   it. Low priority.
 
+- Request pipelining on one connection (Inferred for FileMaker Server):
+  `oneCallPerConnection = 0` and `maxServerThreadPerConnection = 10` above are
+  FileMaker Pro's client ORB settings, and the second sizes the client's own
+  back-channel. That FileMaker Server's ORB also accepts several requests in
+  flight on one connection is inferred, not measured. OpenMaker Server accepts
+  pipelined GIOP waves on a shared connection and keeps at most 8 paged
+  transfers (`MAX_TRANSFERS`) per connection, matching replies by GIOP
+  `request_id` in any arrival order. FileMaker Server 26.0.3's behavior under
+  pipelined `op78` Open, `op80` Login, `op63` RequestNotification alongside
+  `op92`/`op90` downloads, concurrent >1 MiB paged transfers, and held replies
+  on paused files is unmeasured
+  ([#1860](https://github.com/OpenMaker-Dev/openmaker/issues/1860));
+  `om-provider` therefore pipelines only on hosts that claim OpenMaker's
+  extension (`_is_a(IDL:OpenMaker/Authoring:1.0)`) and keeps every other host
+  (including FileMaker Server) on the serial request path.
+
 ## 3. Connection handshake sequence
 
 Order on every new connection (capture `conn-001`/`conn-002`, client side
@@ -1619,8 +1635,9 @@ What is observed:
   their order and uses the first file it finds.
 
 What is inferred: which answers Pro treats as "not found" for that search,
-and that a refused account stops it there. Pro's handling of either was
-not measured. A related file that cannot be opened is tried once per open
+and that a refused account stops it there. Pro's handling of either, and
+whether FileMaker Pro pipelines its own related-file opens, were not
+measured. A related file that cannot be opened is tried once per open
 and reported. A file whose Login was refused is not sent that account and
 password again in the session, by any path: the related files of the
 first file, a file a script opens (Open File, Perform Script in another
@@ -1633,15 +1650,22 @@ back the client's address (214) judged no credentials and is tried again
 refused, the window asks for another account for it, as FileMaker Pro does
 for a local file (local-files.md 4, *Accounts*): each answer is one Login,
 and a new pair is remembered as the first was. At most 128 Opens are made
-(failed ones and each path tried included): one at a time on the opened
-file's connection, which carries one request at a time ([#237](https://github.com/OpenMaker-Dev/openmaker/issues/237)), and 4 at a
-time on connections of their own. A data source naming a file already open needs no Open and counts
+(failed ones and each path tried included): on hosts advertising OpenMaker's
+extension via `_is_a`, pipelined in wave batches ramping from 4 to 32 files on
+a shared connection (Open, status `[2]`, Login, op63 plus root catalogs and
+privilege stage 1, then field catalogs and privilege stage 2, with at most 8
+downloads in flight per connection and replies matched by GIOP `request_id` in
+any arrival order; [#237](https://github.com/OpenMaker-Dev/openmaker/issues/237));
+one at a time on non-OpenMaker hosts (including FileMaker Server, whose
+pipelining behavior is unmeasured) and when establishing a new hosted
+connection; and 4 at a time for local files. A data source naming a file already open needs no Open and counts
 toward no limit; discovery queues at most 4096 data sources. The alert
 retains at most 20 lines, including a count of omitted problems.
 Closing the file's last window signals cancellation as Close is queued,
 stopping further batches and stopping a file's next operation after the
-current network operation returns. Credentials and related sessions are
-then dropped. Closing another window keeps the file's hydration and
+current network wave returns (so no Login is sent once Close is queued).
+Credentials and related sessions are then dropped, with shared-connection
+op62 closes pipelined per connection. Closing another window keeps the file's hydration and
 sessions alive; its surviving windows share warning history until reopen.
 A connection has one keepalive (6.1), whatever files it carries. Losing it
 loses every file on it and is shown as losing the host (6.3); on this

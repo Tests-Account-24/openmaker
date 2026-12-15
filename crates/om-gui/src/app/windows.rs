@@ -76,6 +76,8 @@ pub(crate) struct Doc {
     /// The shown layout's capabilities while another layout loads, put
     /// back with it if the connection is lost meanwhile.
     pub shown_capabilities: Option<RecordCapabilities>,
+    /// Layout, record and command waiting for the layout's pre-event triggers.
+    pub after_layout: Option<(u32, i64, Action)>,
     pub deferred_action: Option<Action>,
     /// The menus' New Record or Duplicate Record runs as its step: once
     /// that job ends with the focus still on the step's first field, the
@@ -152,6 +154,9 @@ pub(crate) struct Doc {
     /// the user's save commits it and the user's revert drops it (on the
     /// worker, `Start::Commit` and `Start::Revert`).
     pub uncommitted: Option<(u32, i64, Uncommitted)>,
+    /// Advances when the desktop accepts a worker's edits. A script
+    /// can publish a different edit on the very same layout and record.
+    pub script_edit_revision: u64,
     /// Structured refusal of a user-invoked worker commit, processed only
     /// after that job's final window state has been applied.
     pub worker_save_failure: Option<(u32, i64, om_data::DataError)>,
@@ -254,6 +259,7 @@ impl Doc {
             record_capabilities: RecordCapabilities::default(),
             shown_capabilities: None,
             deferred_action: None,
+            after_layout: None,
             new_record_focus: false,
             in_flight: None,
             unanswered: None,
@@ -279,6 +285,7 @@ impl Doc {
             layout_mode_for: None,
             portal: None,
             uncommitted: None,
+            script_edit_revision: 0,
             worker_save_failure: None,
             calcs: crate::calc::Calculations::default(),
             requests: 0,
@@ -931,6 +938,7 @@ impl OpenMakerApp {
                 self.on_script_event(ctx, ScriptEvent::Failed(message));
             }
             Reply::Script(ScriptEvent::CloseFile) if !self.has_window(window) => {
+                self.script.discard_pending_close();
                 self.script.running = false;
                 self.script.owner_file = None;
                 self.script.paused = None;
