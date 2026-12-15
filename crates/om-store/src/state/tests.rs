@@ -201,7 +201,10 @@ impl File for RecordedFile {
             .enumerate()
             .map(|(i, bytes)| {
                 let copy = match decode(bytes) {
-                    Ok(Decoded::Valid(number, values, _)) => Some(Written { number, values }),
+                    Ok(Decoded::Valid(number, values, _)) => Some(Written {
+                        number,
+                        values: *values,
+                    }),
                     _ => None,
                 };
                 (offset as usize / SLOT + i, copy)

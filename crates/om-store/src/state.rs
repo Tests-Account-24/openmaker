@@ -674,7 +674,7 @@ fn read_slot(file: &dyn File, slot: usize) -> Result<SlotRead, StateError> {
         }
     };
     Ok(match decode(&bytes[..n]) {
-        Ok(Decoded::Valid(number, values, len)) => Ok((number, values, bytes[..len].to_vec())),
+        Ok(Decoded::Valid(number, values, len)) => Ok((number, *values, bytes[..len].to_vec())),
         Ok(Decoded::Newer(version)) => Err(Err(version)),
         Err(invalid) => Err(Ok(SlotFault::Invalid(invalid))),
     })
@@ -728,8 +728,9 @@ fn check(before: &Values, after: &Values) -> Result<(), StateError> {
 #[derive(Debug)]
 enum Decoded {
     /// The copy's number, its values, and how many bytes it takes with its
-    /// hash.
-    Valid(u64, Values, usize),
+    /// hash. The values are boxed: with the install record they are far
+    /// larger than the other variant.
+    Valid(u64, Box<Values>, usize),
     Newer(u16),
 }
 
@@ -891,7 +892,7 @@ fn decode(slot: &[u8]) -> Result<Decoded, Invalid> {
     {
         return Err(Invalid::Malformed);
     }
-    Ok(Decoded::Valid(number, values, end + HASH))
+    Ok(Decoded::Valid(number, Box::new(values), end + HASH))
 }
 
 /// What each slot of a `state` file's bytes holds: its copy's number and
@@ -903,7 +904,7 @@ pub(crate) fn copies_in(bytes: &[u8]) -> [Option<(u64, Values)>; 2] {
         let from = (i * SLOT).min(bytes.len());
         let to = ((i + 1) * SLOT).min(bytes.len());
         match decode(&bytes[from..to]) {
-            Ok(Decoded::Valid(number, values, _)) => Some((number, values)),
+            Ok(Decoded::Valid(number, values, _)) => Some((number, *values)),
             _ => None,
         }
     };
