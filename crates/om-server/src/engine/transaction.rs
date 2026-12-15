@@ -987,11 +987,13 @@ enum Loan {
     /// The file engine's: the node moved out of its tree.
     File(Arc<OwnedNode>),
     /// The store engine's: a frozen version of the tree as written, read
-    /// at the lent path, and the first read of it that failed.
+    /// at the lent path, the values held in pieces at or beneath it (read
+    /// whole), and the first read of it that failed.
     #[cfg(any(test, debug_assertions))]
     Store {
         frozen: Frozen<Beneath>,
         path: Vec<Vec<u8>>,
+        split: Vec<Vec<Vec<u8>>>,
         failed: Arc<Mutex<Option<ReadError>>>,
     },
 }
@@ -1002,12 +1004,19 @@ impl Lent {
         Lent(Loan::File(Arc::new(node)))
     }
 
-    /// The store engine's loan of the subtree at `path` of `frozen`.
+    /// The store engine's loan of the subtree at `path` of `frozen`, the
+    /// values the store holds in pieces at or beneath it (`split`) read
+    /// whole, as the file engine's tree holds them.
     #[cfg(any(test, debug_assertions))]
-    pub(crate) fn store(frozen: Frozen<Beneath>, path: Vec<Vec<u8>>) -> Lent {
+    pub(crate) fn store(
+        frozen: Frozen<Beneath>,
+        path: Vec<Vec<u8>>,
+        split: Vec<Vec<Vec<u8>>>,
+    ) -> Lent {
         Lent(Loan::Store {
             frozen,
             path,
+            split,
             failed: Arc::default(),
         })
     }
@@ -1033,13 +1042,26 @@ impl Lent {
             Loan::Store {
                 frozen,
                 path: lent,
+                split,
                 failed,
             } => {
                 let mut full: Vec<&[u8]> = lent.iter().map(Vec::as_slice).collect();
                 full.extend_from_slice(path);
+                // Beneath a value held in pieces: nothing there.
+                let pieces = |at: &Vec<Vec<u8>>| {
+                    at.len() < full.len() && at.iter().zip(&full).all(|(a, f)| a.as_slice() == *f)
+                };
+                if split.iter().any(pieces) {
+                    return None;
+                }
                 let read = PagedView::open(frozen.reader(), frozen.root()).and_then(|view| {
-                    view.subtree(&full, super::NO_LIMIT)
-                        .map(|node| node.map(Cow::into_owned))
+                    match view.subtree(&full, super::NO_LIMIT)? {
+                        Some(node) => {
+                            super::backing::store::made_whole(&full, node.into_owned(), split)
+                                .map(Some)
+                        }
+                        None => Ok(None),
+                    }
                 });
                 match read {
                     Ok(node) => node.map(Cow::Owned),

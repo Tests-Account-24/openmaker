@@ -2230,8 +2230,18 @@ answers every call as the file engine's does:
   at most 496 bytes (`om_hbam::RidList`). One is not: Set Next Serial
   Value stores a field's next serial value whole
   (`writes::set_next_serial`), and a server script can give it any text.
-  Only in memory do the engines then differ, until the file engine loads
-  the file again: a download of that node gives an empty stream there
+  Within the change that writes it, the backing reads such a value as the
+  file engine's tree holds it, a leaf of the whole value with nothing
+  beneath it (`engine::backing::store::AsFileEngine`): the change's reads,
+  a checked put's look for a value on its path, the catalog and accounts
+  it reads again and a loan, so that a value in pieces whose piece is
+  itself over 65,535 bytes is a value to both (review of #1838, round 3).
+  A write in the upkeep beneath such a value, which the file engine makes
+  a list holding it and its save refuses, is not made in the store: what
+  is read there differs until the change is refused on both. After the
+  change, the engines differ only in memory, until the file engine loads
+  the file again: a later change reads the pieces on the store engine,
+  and a download of that node gives an empty stream on the file engine
   (`to_wire` cannot write the value) and the pieces on the store engine,
   which is what the file engine sends once it has loaded its save. The
   shadow counts it as a stated difference
