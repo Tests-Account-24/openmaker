@@ -157,50 +157,74 @@ pub(crate) fn read_current_account(
     }
     let ref_path = [&[23][..], &[1], &[5], account, &[0x0b]];
     let ext_path = [&[23][..], &[3], &[5]];
-    let stage1_ops = [
-        BatchOp::Download {
-            handle: 0,
-            key_path: &ref_path,
-        },
-        BatchOp::Download {
-            handle: 0,
-            key_path: &ext_path,
-        },
-    ];
     let unwrap_download = |item: Result<BatchReply, _>| match item.ok()? {
         BatchReply::Download(reply) => Some(reply),
         _ => None,
     };
-    let stage1 = match Session::execute_batch(&mut [session], &stage1_ops) {
-        Ok(replies) => {
-            let mut iter = replies.into_iter().map(unwrap_download);
-            let reference = iter.next().flatten();
-            let ext = iter.next().flatten();
-            decode_stage1(account, reference, ext)
+    let stage1 = if session.supports_pipelining() {
+        let stage1_ops = [
+            BatchOp::Download {
+                handle: 0,
+                key_path: &ref_path,
+            },
+            BatchOp::Download {
+                handle: 0,
+                key_path: &ext_path,
+            },
+        ];
+        match Session::execute_batch(&mut [session], &stage1_ops) {
+            Ok(replies) => {
+                let mut iter = replies.into_iter().map(unwrap_download);
+                let reference = iter.next().flatten();
+                let ext = iter.next().flatten();
+                decode_stage1(account, reference, ext)
+            }
+            Err(_) => return CatalogPrivileges::default(),
         }
-        Err(_) => return CatalogPrivileges::default(),
+    } else {
+        let reference = session.download(&ref_path).ok();
+        if cancel.pending() {
+            return CatalogPrivileges::default();
+        }
+        let ext = session.download(&ext_path).ok();
+        decode_stage1(account, reference, ext)
     };
     if cancel.pending() {
         return CatalogPrivileges::default();
     }
     let set_keys = stage1.set_keys();
-    let paths: Vec<[&[u8]; 4]> = set_keys
-        .iter()
-        .map(|key| [&[23][..], &[2], &[5], key.as_slice()])
-        .collect();
-    let ops: Vec<BatchOp<'_>> = paths
-        .iter()
-        .map(|p| BatchOp::Download {
-            handle: 0,
-            key_path: p.as_slice(),
-        })
-        .collect();
-    let replies = match Session::execute_batch(&mut [session], &ops) {
-        Ok(replies) => set_keys
-            .into_iter()
-            .zip(replies.into_iter().map(unwrap_download))
-            .collect(),
-        Err(_) => set_keys.into_iter().map(|key| (key, None)).collect(),
+    let replies = if session.supports_pipelining() {
+        let paths: Vec<[&[u8]; 4]> = set_keys
+            .iter()
+            .map(|key| [&[23][..], &[2], &[5], key.as_slice()])
+            .collect();
+        let ops: Vec<BatchOp<'_>> = paths
+            .iter()
+            .map(|p| BatchOp::Download {
+                handle: 0,
+                key_path: p.as_slice(),
+            })
+            .collect();
+        match Session::execute_batch(&mut [session], &ops) {
+            Ok(replies) => set_keys
+                .into_iter()
+                .zip(replies.into_iter().map(unwrap_download))
+                .collect(),
+            Err(_) => set_keys.into_iter().map(|key| (key, None)).collect(),
+        }
+    } else {
+        let mut out = Vec::with_capacity(set_keys.len());
+        for key in set_keys {
+            if cancel.pending() {
+                out.push((key, None));
+                continue;
+            }
+            let reply = session
+                .download(&[&[23][..], &[2], &[5], key.as_slice()])
+                .ok();
+            out.push((key, reply));
+        }
+        out
     };
     finish_stage2(stage1, replies)
 }

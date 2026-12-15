@@ -2228,3 +2228,44 @@ fn place_related(
     );
     member
 }
+
+/// Hosts that do not advertise OpenMaker's extension (`without_authoring`)
+/// stay on the serial request path (#237): related files still share the
+/// connection and load completely, but each file finishes Login before the
+/// next file's Open is sent.
+#[test]
+fn host_without_openmaker_extension_opens_related_files_serially() {
+    let host = Host::configured(
+        "no_authoring",
+        graph(),
+        om_server::Server::without_authoring,
+    );
+    let mut provider = host.provider();
+    provider.open(&host.connection("Root.fmp12")).unwrap();
+    let schema = provider.calc_schema().unwrap().unwrap();
+    assert_eq!(schema.tables().count(), 12);
+    assert_eq!(host.captures.connections(), 1);
+
+    let mut open_without_login: Option<String> = None;
+    for (file, tx) in host.captures.transactions() {
+        let Some(&opcode) = tx.first() else {
+            continue;
+        };
+        if opcode == om_protocol::Opcode::OpenFile as u8 {
+            if file == "Missing.fmp12" {
+                continue;
+            }
+            assert!(
+                open_without_login.is_none(),
+                "expected serial opens without OpenMaker extension, but {file} opened while {open_without_login:?} had not logged in yet"
+            );
+            open_without_login = Some(file);
+        } else if opcode == om_protocol::Opcode::Login as u8
+            && open_without_login.as_deref() == Some(file.as_str())
+        {
+            open_without_login = None;
+        }
+    }
+    assert!(open_without_login.is_none());
+    provider.close();
+}

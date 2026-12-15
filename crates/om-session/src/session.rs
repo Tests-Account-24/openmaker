@@ -236,6 +236,16 @@ impl PartialEq for ConnectionRef {
 
 impl Eq for ConnectionRef {}
 
+impl ConnectionRef {
+    /// Whether this connection negotiated OpenMaker's extension
+    /// (`IDL:OpenMaker/Authoring:1.0`), enabling GIOP request pipelining.
+    pub fn supports_pipelining(&self) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|link| link.lock().pipelining.unwrap_or(false))
+    }
+}
+
 impl std::fmt::Debug for ConnectionRef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ConnectionRef(..)")
@@ -331,6 +341,10 @@ struct Wire {
     lost: Arc<OnceLock<String>>,
     /// The session is ending: the keepalive thread stops.
     closing: bool,
+    /// Whether the host claimed OpenMaker's extension
+    /// (`IDL:OpenMaker/Authoring:1.0`), cached after the first `_is_a` probe
+    /// ([`Session::negotiate_pipelining`]). `None` until probed.
+    pipelining: Option<bool>,
 }
 
 /// Messages the server sent on its own, kept until the caller takes them,
@@ -932,6 +946,7 @@ impl Session {
             pending_release: Vec::new(),
             lost: Arc::default(),
             closing: false,
+            pipelining: None,
         };
         // Advertise a BiDirIIOP listen point so the server runs its back-channel
         // over this connection; without it, Open fails (the server cannot set up
@@ -1121,6 +1136,26 @@ impl Session {
                 "_is_a reply is not a boolean".into(),
             )),
         }
+    }
+
+    /// Probe once per connection whether the host advertises OpenMaker's
+    /// extension (`IDL:OpenMaker/Authoring:1.0`), caching the result across
+    /// shared handles on this connection. Only hosts claiming the extension
+    /// use GIOP request pipelining; other hosts (including FileMaker Server)
+    /// stay on the serial path until pipelining is measured against them.
+    pub fn negotiate_pipelining(&mut self) -> bool {
+        if let Some(supported) = self.link.lock().pipelining {
+            return supported;
+        }
+        let supported = self.is_a(om_protocol::authoring::REPO_ID).unwrap_or(false);
+        self.link.lock().pipelining = Some(supported);
+        supported
+    }
+
+    /// Cached result of [`Self::negotiate_pipelining`] without sending a
+    /// request.
+    pub fn supports_pipelining(&self) -> bool {
+        self.link.lock().pipelining.unwrap_or(false)
     }
 
     /// The names of the files the host publishes in OpenMaker's file list
@@ -2675,10 +2710,8 @@ impl Session {
             sessions[*index].revoked = None;
             sessions[*index].client_file = None;
         }
-        for raw in replies? {
-            if let Ok(msg) = raw {
-                let _ = unpack_perform(&mut wire, &msg, "close reply");
-            }
+        for msg in replies?.into_iter().flatten() {
+            let _ = unpack_perform(&mut wire, &msg, "close reply");
         }
         Ok(())
     }
@@ -4290,5 +4323,41 @@ mod pipeline_tests {
         }
         root.disconnect().unwrap();
         server.join().unwrap();
+    }
+
+    /// Blocking 3 gating: `negotiate_pipelining` probes `_is_a(IDL:OpenMaker/Authoring:1.0)`
+    /// once per connection and caches the result across shared handles and `ConnectionRef`.
+    #[test]
+    fn negotiate_pipelining_caches_openmaker_is_a_probe() {
+        use std::io::Write;
+
+        for expected in [false, true] {
+            let (mut root, server) = spawn_mock_tls(move |tls, reader| {
+                // Exactly one _is_a(IDL:OpenMaker/Authoring:1.0) arrives, then Disconnect.
+                let raw = reader.read_logical(tls).unwrap();
+                let req = Request::parse(&raw).unwrap();
+                assert_eq!(req.operation, op::IS_A);
+                assert_eq!(
+                    om_protocol::parse_is_a_request(req.body),
+                    Some(om_protocol::authoring::REPO_ID)
+                );
+                tls.write_all(&om_protocol::build_is_a_reply(req.request_id, expected))
+                    .unwrap();
+                tls.flush().unwrap();
+                let _disconnect = reader.read_logical(tls);
+            });
+            let conn = root.connection();
+            assert!(!root.supports_pipelining());
+            assert!(!conn.supports_pipelining());
+            assert_eq!(root.negotiate_pipelining(), expected);
+            // Second call and shared handle read the cached value without another _is_a.
+            let mut shared = root.share();
+            assert_eq!(shared.negotiate_pipelining(), expected);
+            assert_eq!(shared.supports_pipelining(), expected);
+            assert_eq!(conn.supports_pipelining(), expected);
+            drop(shared);
+            root.disconnect().unwrap();
+            server.join().unwrap();
+        }
     }
 }

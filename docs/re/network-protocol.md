@@ -214,16 +214,18 @@ Observations (High):
   service context appears in captures. Unknown whether the server ever enables
   it. Low priority.
 
-- Request pipelining on one connection (Inferred / pending live FileMaker
-  Server capture): omniORB's `oneCallPerConnection = 0` and
-  `maxServerThreadPerConnection = 10` above permit multiple GIOP requests in
-  flight on one connection, with replies matched by GIOP `request_id` in any
+- Request pipelining on one connection: omniORB's `oneCallPerConnection = 0`
+  and `maxServerThreadPerConnection = 10` above permit multiple GIOP requests
+  in flight on one connection, with replies matched by GIOP `request_id` in any
   arrival order. OpenMaker Server accepts pipelined GIOP waves on a shared
   connection and keeps at most 8 paged transfers (`MAX_TRANSFERS`) per
-  connection. FileMaker Server 26.0.3's behavior under pipelined `op78`
-  Open, `op80` Login, `op63` RequestNotification alongside `op92`/`op90`
-  downloads, concurrent >1 MiB paged transfers, and held replies on paused
-  files has not yet been captured through the relay (pending capture).
+  connection. FileMaker Server 26.0.3's behavior under pipelined `op78` Open,
+  `op80` Login, `op63` RequestNotification alongside `op92`/`op90` downloads,
+  concurrent >1 MiB paged transfers, and held replies on paused files is
+  unmeasured ([#1860](https://github.com/OpenMaker-Dev/openmaker/issues/1860));
+  `om-provider` therefore pipelines only on hosts that claim
+  OpenMaker's extension (`_is_a(IDL:OpenMaker/Authoring:1.0)`) and keeps every
+  other host (including FileMaker Server) on the serial request path.
 
 ## 3. Connection handshake sequence
 
@@ -1645,14 +1647,15 @@ back the client's address (214) judged no credentials and is tried again
 refused, the window asks for another account for it, as FileMaker Pro does
 for a local file (local-files.md 4, *Accounts*): each answer is one Login,
 and a new pair is remembered as the first was. At most 128 Opens are made
-(failed ones and each path tried included): pipelined in wave batches
-ramping from 4 to 32 files on a shared connection (Open, status `[2]`,
-Login, op63 plus root catalogs and privilege stage 1, then field catalogs
-and privilege stage 2, with at most 8 downloads in flight per connection
-and replies matched by GIOP `request_id` in any arrival order;
-[#237](https://github.com/OpenMaker-Dev/openmaker/issues/237)),
-one at a time when establishing a new hosted connection (so later files on
-that host share it), and 4 at a time for local files. A data source naming a file already open needs no Open and counts
+(failed ones and each path tried included): on hosts advertising OpenMaker's
+extension via `_is_a`, pipelined in wave batches ramping from 4 to 32 files on
+a shared connection (Open, status `[2]`, Login, op63 plus root catalogs and
+privilege stage 1, then field catalogs and privilege stage 2, with at most 8
+downloads in flight per connection and replies matched by GIOP `request_id` in
+any arrival order; [#237](https://github.com/OpenMaker-Dev/openmaker/issues/237));
+one at a time on non-OpenMaker hosts (including FileMaker Server, whose
+pipelining behavior is unmeasured) and when establishing a new hosted
+connection; and 4 at a time for local files. A data source naming a file already open needs no Open and counts
 toward no limit; discovery queues at most 4096 data sources. The alert
 retains at most 20 lines, including a count of omitted problems.
 Closing the file's last window signals cancellation as Close is queued,

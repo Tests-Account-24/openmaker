@@ -333,6 +333,19 @@ opening layout:
   This use of op92's sibling selection is inferred from its supported
   semantics; native root-catalog selection has not been compared with
   FileMaker (network-protocol.md 5.6.6b).
+- On hosts that advertise OpenMaker's extension via
+  `_is_a(IDL:OpenMaker/Authoring:1.0)`, the provider pipelines independent
+  GIOP requests on a shared connection: initial catalog and privilege
+  downloads on open, wave-batched Open/status/Login/catalog waves for
+  related files sharing a connection (ramping 4 to 32 files, at most 8
+  downloads in flight per connection), and batched `op62` closes on
+  disconnect ([#237](https://github.com/OpenMaker-Dev/openmaker/issues/237),
+  [startup and load](performance/startup-load.md)). FileMaker Server's
+  handling of pipelined Opens, Logins, concurrent paged transfers and held
+  replies is unmeasured
+  ([#1860](https://github.com/OpenMaker-Dev/openmaker/issues/1860)), so hosts
+  that do not advertise OpenMaker's extension (including FileMaker Server) stay
+  on the serial request path.
 - A related file's open, whoever opens it, reads no font catalog `[25]`:
   only styled text of its records names its fonts (#1098). The first of
   its records or globals whose styled text names a font reads them, once

@@ -114,7 +114,14 @@ At 10 ms each way (20 ms RTT), pipelining cuts eager 60-file startup from
 to 0.27 s (6.4x). On-demand startup drops from 2.77 s to 1.17 s (2.4x); its
 remaining latency is dominated by serial per-file record reads (`[129, 13]`
 and op92 `[129, 5]`) for the 8 shown related fields after the files open.
-Paired FileMaker Pro timings are unmeasured.
+
+Limits: GIOP pipelining is gated on hosts that advertise OpenMaker's
+extension via `_is_a(IDL:OpenMaker/Authoring:1.0)` (one cached probe per
+connection). FileMaker Server's handling of pipelined `op78` Opens, `op80`
+Logins, concurrent paged transfers and held replies is unmeasured
+([#1860](https://github.com/OpenMaker-Dev/openmaker/issues/1860)), so
+FileMaker Server hosts remain on the serial open path; paired FileMaker Pro
+timings are also unmeasured.
 
 ## Measurements
 

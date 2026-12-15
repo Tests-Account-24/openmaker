@@ -2920,6 +2920,7 @@ impl NativeProvider {
                     login
                 }
             };
+            let pipeline = session.negotiate_pipelining();
             let take_download = |res: Result<om_session::BatchReply, _>| match res.ok()? {
                 om_session::BatchReply::Download(d) => Some(d),
                 _ => None,
@@ -2936,19 +2937,33 @@ impl NativeProvider {
                 node_from_reply(path, reply)
             };
             let run_downloads = |session: &mut Session, paths: &[Vec<Vec<u8>>]| {
-                let slices: Vec<Vec<&[u8]>> = paths
-                    .iter()
-                    .map(|p| p.iter().map(Vec::as_slice).collect())
-                    .collect();
-                let ops: Vec<om_session::BatchOp<'_>> = slices
-                    .iter()
-                    .map(|p| om_session::BatchOp::Download {
-                        handle: 0,
-                        key_path: p.as_slice(),
-                    })
-                    .collect();
-                Session::execute_batch(&mut [session], &ops)
-                    .map_err(|e| failure("download server catalogs", e))
+                if pipeline {
+                    let slices: Vec<Vec<&[u8]>> = paths
+                        .iter()
+                        .map(|p| p.iter().map(Vec::as_slice).collect())
+                        .collect();
+                    let ops: Vec<om_session::BatchOp<'_>> = slices
+                        .iter()
+                        .map(|p| om_session::BatchOp::Download {
+                            handle: 0,
+                            key_path: p.as_slice(),
+                        })
+                        .collect();
+                    Session::execute_batch(&mut [session], &ops)
+                        .map_err(|e| failure("download server catalogs", e))
+                } else {
+                    let mut out = Vec::with_capacity(paths.len());
+                    for p in paths {
+                        canceled()?;
+                        let refs: Vec<&[u8]> = p.iter().map(Vec::as_slice).collect();
+                        out.push(
+                            session
+                                .download(&refs)
+                                .map(om_session::BatchReply::Download),
+                        );
+                    }
+                    Ok(out)
+                }
             };
             canceled()?;
             // Wave 1: [3], UI catalogs/indexes [4, THEMES, 25, 31], and stage 1
@@ -6606,14 +6621,21 @@ fn download_node(session: &mut Session, path: Vec<Vec<u8>>) -> Result<Option<Dow
     node_from_reply(path, reply)
 }
 
-/// Download several nodes (op90) in one pipelined round trip, returning `None`
-/// for any path the server reports as missing.
+/// Download several nodes (op90), pipelined on OpenMaker hosts and serially on
+/// other hosts, returning `None` for any path the server reports as missing.
 fn download_nodes(
     session: &mut Session,
     paths: Vec<Vec<Vec<u8>>>,
 ) -> Result<Vec<Option<Download>>, DataError> {
     if paths.is_empty() {
         return Ok(Vec::new());
+    }
+    if !session.supports_pipelining() {
+        let mut out = Vec::with_capacity(paths.len());
+        for path in paths {
+            out.push(download_node(session, path)?);
+        }
+        return Ok(out);
     }
     let slice_paths: Vec<Vec<&[u8]>> = paths
         .iter()

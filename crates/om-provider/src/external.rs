@@ -1172,8 +1172,9 @@ impl ExternalFiles {
         self.refused.clear();
         self.occurrences.clear();
         self.warnings.clear();
-        // Pipeline op62 closes for related handles sharing a connection before
-        // dropping the owners, avoiding one round trip per file (#237).
+        // Pipeline op62 closes for related handles sharing an OpenMaker
+        // connection before dropping the owners, avoiding one round trip per
+        // file (#237). Non-OpenMaker hosts stay serial on drop.
         for file in &mut self.files {
             file.owner.get_mut().prepare_close_session();
         }
@@ -1181,6 +1182,9 @@ impl ExternalFiles {
         for file in &mut self.files {
             if let Some(session) = file.owner.get_mut().session.as_mut() {
                 let conn = session.connection();
+                if !conn.supports_pipelining() {
+                    continue;
+                }
                 if let Some((_, group)) = groups.iter_mut().find(|(c, _)| *c == conn) {
                     group.push(session);
                 } else {
@@ -1923,7 +1927,10 @@ impl ExternalFiles {
                             limited = true;
                             continue;
                         }
-                        let is_shared = file_auth.connection.is_some();
+                        let is_shared = file_auth
+                            .connection
+                            .as_ref()
+                            .is_some_and(om_session::Session::supports_pipelining);
                         if !batch.is_empty() {
                             let compatible = match (shared_batch, is_shared) {
                                 (Some(batch_acct), true) => batch_acct == account,
@@ -3641,6 +3648,10 @@ fn load(
                 session
                     .admit_file(admission.clone())
                     .map_err(|e| failure("share the file", e))?;
+                // Probe once on a newly opened connection whether this host
+                // advertises OpenMaker's extension so later files sharing it
+                // know whether GIOP pipelining is permitted.
+                let _ = session.negotiate_pipelining();
                 login
             }
         };
