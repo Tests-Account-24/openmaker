@@ -144,6 +144,13 @@ Done, verified against FileMaker:
   finds for indexed `field = constant`); all 1,244 runnable sample-file
   vectors match on the hosted path.
 
+For Insert File (131), the Target parameter includes the inline field's
+[repetition calculation](re/script-steps.md#10-corpus-answers-implementation)
+in slot 10. Design analysis reads its references and button placement
+checks its calculation streams. OpenMaker still refuses a button step
+with unreadable calculations or unexplained data. Editing and running
+an Insert File step with a calculated repetition remain unverified in Pro.
+
 Perform Script on Server with Callback reads the slots FileMaker Pro
 writes (script-steps.md 12.2): the callback by name (`[00 6]` = 1, slot 7)
 or from the list (the key literal in slot 3), and its parameter in slot 4;
