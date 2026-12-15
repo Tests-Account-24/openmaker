@@ -2203,6 +2203,25 @@ creating Attachments; its option word is 257.
   [commits that draft](https://github.com/OpenMaker-Dev/openmaker/issues/1785)
   or reverts it. Whether Go to Portal Row with or without Select follows
   the draft or the new blank row is also unmeasured.
+- [O] In [four local invoice copies](https://github.com/OpenMaker-Dev/openmaker/issues/1795)
+  in Browse in FileMaker Pro 26.1.1 on macOS, two saved lines had
+  prices 33 and 7. A script with error capture on assigned price 11
+  on blank row 3, entered cost there and ran Go to Portal Row [3].
+  Cost's OnObjectExit was set to revert the record or delete the
+  portal row without a dialog and return True.
+  - With Select, the trigger ran on row 3. Both discard steps gave 0
+    and left row 0. Go to Portal Row returned 101 with no active field.
+    RecordOpenState was 0 after Revert and 2 after Delete Portal Row.
+    Price read 33. Set Field on price returned 0 and changed the first
+    price to 13. Count was 2 and Sum was 20.
+  - [Without Select](https://github.com/OpenMaker-Dev/openmaker/issues/1798),
+    neither exit ran. The step returned 0 in cost on row 3 with
+    price 11. Set Field returned 0 and changed the draft price to 13.
+    Count was 3 and Sum was 53.
+  - A final Revert Record returned 0 in all four copies. The first
+    price was 33, Count was 2 and Sum was 40.
+- [U] The same move when the trigger commits the chosen draft or
+  deletes a saved destination, other fields and hosted files.
 - [O] In [four local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1731)
   in Browse in FileMaker Pro 26.1.1 on macOS, a click on a View Only
   field made one of two saved rows active. A script read the active row

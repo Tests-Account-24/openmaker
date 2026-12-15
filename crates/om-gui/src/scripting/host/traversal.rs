@@ -225,7 +225,7 @@ impl WorkerHost<'_> {
                 return Err(HostError::Unsupported);
             }
             return self.perform(Act::Portal {
-                returning: None,
+                row_owner: None,
                 row: target.row,
                 select,
             });
