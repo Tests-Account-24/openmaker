@@ -4823,6 +4823,10 @@ Not built yet, and what stands in for it:
   `Member::open` opens it as one, and `Store::open` on a member's folder
   would apply entries that are not committed
   ([#850](https://github.com/OpenMaker-Dev/openmaker/issues/850)).
+- Blobs in a copy of the leader's state (section 7.5, "State, as
+  built"): `om-store` holds no blobs yet (section 8's container data is
+  not in the store engine), so a state names none and a copy fetches
+  none.
 - Resuming a copy of the leader's state across a restart of the member
   (section 7.5, "State, as built"): the copy starts over
   ([#1901](https://github.com/OpenMaker-Dev/openmaker/issues/1901)).
@@ -4972,7 +4976,8 @@ of the current term.
 - That superblock retires the receiver's older checkpoints, because the
   receiver's log no longer leads from them to the installed entry. The
   receiver keeps its own later entries only when its log holds the
-  installed entry with the same term; otherwise it discards its log.
+  installed entry with the same term and hash; otherwise it discards its
+  log.
   Entries after the installed one follow from the leader.
 - A server that is not in repair never installs a state older than the
   one it has published. After an install its marker is the installed
@@ -4995,7 +5000,8 @@ is marked as OpenMaker's decision, with its reason.
   - a member in repair that stores the leader's entries. Its `Fenced`
     finding says the same thing. A member in repair whose required end
     is not yet recorded stores nothing, so it copies nothing either: it
-    asks for its end first.
+    asks for its end first (OpenMaker's decision: an install counts
+    toward leaving repair only against a recorded end).
 
   A new member is section 7.6's, not this.
 - **Who asks.** The member cannot see for itself that the leader's log no
@@ -5029,9 +5035,11 @@ is marked as OpenMaker's decision, with its reason.
 
   As for `End`, any other offer changes nothing. So does a page answer
   that does not name the member's copy, its term, the leader's start and
-  the copy number. A new offer that the member takes replaces its copy.
+  the copy number (OpenMaker's decision: a copy is named by all four, so
+  that an answer of an earlier or a crossed copy changes nothing). A new offer that the member takes replaces its copy.
 - **The pin.** For an offer, the leader pins its newest checkpoint
-  (section 6.7). While the pin holds:
+  (section 6.7; OpenMaker's decision: its log holds the entries after
+  it, so the member catches up by entries once it has installed). While the pin holds:
   - the checkpoint's pages are neither reused nor retired, wherever the
     leader's own checkpoints go meanwhile; those go on as before;
   - the leader's log is retired no further than the pinned entry, so the
@@ -5085,10 +5093,14 @@ is marked as OpenMaker's decision, with its reason.
   version does not have is not answered.
 
   The member compares each page the state names with its own page at the
-  same place in its published state, which it pins for the copy:
+  same place in its published state, which it pins for the copy
+  (OpenMaker's decision: by place, it needs no index of its pages by
+  hash; a page that moved is sent again, below):
   - **Same hash:** it keeps its page and the whole subtree under it. It
-    reads every page of that subtree and checks each against the hash its
-    parent holds. A page that fails is asked for instead, and the pages
+    reads every page of that subtree from the device and checks each
+    against the hash its parent holds (OpenMaker's decision: a page on
+    its disk may have been damaged since it was written; each is read
+    once, before it is kept). A page that fails is asked for instead, and the pages
     under it are compared again.
   - **Another hash, or no page of its own there:** it asks for the page.
 
@@ -5156,7 +5168,8 @@ is marked as OpenMaker's decision, with its reason.
   3. A checkpoint of that version, at the entry, writes its meta stream
      and its superblock into the pair the newest checkpoint does not hold.
   4. The other pair is cleared. This retires the older checkpoint, from
-     which the log no longer leads to the installed entry. The groups the
+     which the log no longer leads to the installed entry (OpenMaker's
+     decision: an open must never come up on it). The groups the
      installed state has open then hold the room for their later
      application, as at an open (section 6.9), and what the old state's
      groups held goes back.
@@ -5171,6 +5184,12 @@ is marked as OpenMaker's decision, with its reason.
 
   Until the superblock of step 3, the old checkpoints stand and the
   copy's pages are free pages.
+
+  The install is refused, before anything is written, while a batch of
+  the log is open; while pages of the published version wait in memory
+  unwritten, the store checkpoints the published state first
+  (OpenMaker's decision: the log discards no batch it has not flushed,
+  and the install's checkpoint writes only what its new trees reach).
 
   The open acts on the record, never on the shape of the disk
   (server-storage-format.md 6.8). With the newest checkpoint at the
@@ -6417,8 +6436,8 @@ The store's own tests cover six more things:
 - **Places the pin does not hold.** The leader answers no place its
   pinned state does not have.
 
-A core-level test holds the rule for taking an offer, the bound by what
-the leader has sent among it. Another holds the
+A core-level test holds the rule for taking an offer, its bound by the
+committed position the leader has sent included. Another holds the
 messages' bounds.
 
 What is committed is the simulator's own record, taken from the disks
