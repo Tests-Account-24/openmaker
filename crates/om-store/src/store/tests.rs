@@ -6079,3 +6079,176 @@ fn copy_cost() {
         pinned.dying, pinned.free, pinned.end, unpinned.dying, unpinned.free, unpinned.end
     );
 }
+
+/// What a leader sends a member that copies its state is input from the
+/// network (section 7.5, "State, as built"; AGENTS.md rule 6): the member
+/// takes no row out of order and no page it did not ask for, none whose
+/// bytes do not hash to what its parent names, of an unknown format, of a
+/// level the store does not allow or other than one below its parent's, or
+/// of the wrong kind for its place, and an empty or short region; none of
+/// it panics, and the copy then completes from honest answers and installs
+/// the leader's state. The leader answers no place its pinned state does
+/// not have: a tree past the table, a step past a page's references, a
+/// path longer than any tree.
+#[test]
+fn a_copy_takes_nothing_hostile_and_answers_no_place_the_pin_does_not_hold() {
+    use crate::copy::{Give, Place, Row, Want, MAX_PATH};
+    let payloads = copy_payloads(40);
+    let (_, _, mut leader) = copy_member(91, &payloads);
+    let (_, _, mut member) = copy_member(92, &payloads[..5]);
+    let to = member.server();
+    let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+    // More trees than a page file holds: no copy.
+    assert!(!member
+        .begin_state_copy(offered.at, crate::pagefile::MAX_TREES as u32 + 1)
+        .unwrap());
+    assert!(member.begin_state_copy(offered.at, offered.trees).unwrap());
+    let honest = |leader: &Store, member: &Store| {
+        leader
+            .give_state(to, 1, &member.state_want().unwrap(), 16 << 10)
+            .unwrap()
+    };
+    // The rows: one ahead of its turn and one past the table are refused;
+    // the first row, after the one ahead of it, is taken.
+    let rows = honest(&leader, &member).rows;
+    assert!(rows.len() >= 2);
+    let mut swapped = rows.clone();
+    swapped.swap(0, 1);
+    let mut taken = member
+        .take_state(&Give {
+            rows: swapped,
+            pages: vec![],
+        })
+        .unwrap()
+        .unwrap()
+        .0;
+    assert_eq!((taken.new, taken.refused), (1, 1));
+    let past = Row {
+        index: offered.trees + 3,
+        ..rows[0].clone()
+    };
+    taken = member
+        .take_state(&Give {
+            rows: vec![past],
+            pages: vec![],
+        })
+        .unwrap()
+        .unwrap()
+        .0;
+    assert_eq!((taken.new, taken.refused), (0, 1));
+    member
+        .take_state(&Give {
+            rows,
+            pages: vec![],
+        })
+        .unwrap();
+    // The roots, then the pages under one, each altered.
+    let give = honest(&leader, &member);
+    let (place, region) = give.pages[0].clone();
+    let altered = |at: usize, xor: u8| {
+        let mut r = region.clone();
+        r[at] ^= xor;
+        r
+    };
+    let not_asked = Place {
+        tree: place.tree,
+        path: vec![0, 0, 0],
+    };
+    let mut hostile: Vec<(Place, Vec<u8>)> = vec![
+        (place.clone(), altered(region.len() - 1, 1)), // another hash
+        (place.clone(), altered(0, 2)),                // format version 3
+        (place.clone(), altered(2, 41)),               // another level
+        (place.clone(), altered(1, 1)),                // another kind
+        (place.clone(), Vec::new()),
+        (place.clone(), region[..20].to_vec()),
+        (not_asked, region.clone()),
+    ];
+    // A page deeper than the store allows: level 41.
+    let mut deep = region.clone();
+    deep[2] = 41;
+    hostile.push((place.clone(), deep));
+    taken = member
+        .take_state(&Give {
+            rows: vec![],
+            pages: hostile.clone(),
+        })
+        .unwrap()
+        .unwrap()
+        .0;
+    assert_eq!((taken.new, taken.refused), (0, hostile.len() as u64));
+    // A page given for a child place whose region is its parent's: the
+    // parent's level, not one below it.
+    member.take_state(&give).unwrap().unwrap();
+    let want = member.state_want().unwrap();
+    {
+        let child = want
+            .places
+            .iter()
+            .find(|p| !p.path.is_empty())
+            .expect("a place below a root to ask");
+        let parent = Place {
+            tree: child.tree,
+            path: child.path[..child.path.len() - 1].to_vec(),
+        };
+        let parent_region = leader
+            .give_state(
+                to,
+                1,
+                &Want {
+                    rows: None,
+                    places: vec![parent],
+                },
+                16 << 10,
+            )
+            .unwrap()
+            .pages
+            .remove(0)
+            .1;
+        let r = member
+            .take_state(&Give {
+                rows: vec![],
+                pages: vec![(child.clone(), parent_region)],
+            })
+            .unwrap()
+            .unwrap()
+            .0;
+        assert_eq!((r.new, r.refused), (0, 1));
+    }
+    // The leader answers no place its pinned state does not have.
+    let none = Want {
+        rows: None,
+        places: vec![
+            Place {
+                tree: offered.trees + 1,
+                path: vec![],
+            },
+            Place {
+                tree: 0,
+                path: vec![u16::MAX],
+            },
+            Place {
+                tree: 0,
+                path: vec![0; MAX_PATH + 1],
+            },
+        ],
+    };
+    assert!(leader
+        .give_state(to, 1, &none, 16 << 10)
+        .unwrap()
+        .pages
+        .is_empty());
+    assert!(
+        leader.give_state(to, 2, &none, 16 << 10).is_none(),
+        "another copy"
+    );
+    // Honest answers complete the copy.
+    for _ in 0..1_000 {
+        let give = honest(&leader, &member);
+        if member.take_state(&give).unwrap().unwrap().1 {
+            break;
+        }
+    }
+    member.install_state().unwrap().unwrap();
+    assert_eq!(member.root_hashes(), leader.root_hashes());
+    trees_whole(&member).unwrap();
+}

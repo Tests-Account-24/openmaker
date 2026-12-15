@@ -8909,3 +8909,209 @@ fn a_member_behind_the_leader_s_base_copies_its_state_and_catches_up() {
         assert_eq!(left, u64::from(case == 1), "case {case}: {:?}", w.cov);
     }
 }
+
+/// The messages of a copy keep their bounds (section 7.5, "State, as
+/// built"), so that nothing is allocated by a number a message gives: an
+/// offer of more trees than a page file holds, a request of more places
+/// than a request names or a path longer than any tree, an answer of more
+/// pages or rows than an answer carries or a region longer than a page,
+/// each is malformed and changes nothing.
+#[test]
+fn a_copy_s_messages_past_their_bounds_are_malformed() {
+    use crate::copy::{Give, Place, Row, Want, MAX_PAGES, MAX_PATH, MAX_PLACES, MAX_ROWS};
+    let place = |n: usize| Place {
+        tree: 0,
+        path: vec![0; n],
+    };
+    let row = |i: u32| Row {
+        index: i,
+        name: crate::page::TreeName::new(vec![b'a', i as u8]).unwrap(),
+        hash: Hash::default(),
+    };
+    let offer = |trees: u32| Body::StateOffer {
+        start: 1,
+        copy: 1,
+        at: Pos { index: 3, term: 1 },
+        hash: [0; 32],
+        format: crate::page::FORMAT_VERSION,
+        trees,
+    };
+    let want = |places: Vec<Place>| Body::StateWant {
+        copy: 1,
+        want: Want { rows: None, places },
+    };
+    let give = |pages: Vec<(Place, Vec<u8>)>, rows: Vec<Row>| Body::StateGive {
+        copy: 1,
+        give: Give { rows, pages },
+    };
+    let max = crate::pagefile::MAX_TREES as u32;
+    assert!(offer(max).bounded() && !offer(max + 1).bounded());
+    assert!(want(vec![place(MAX_PATH)]).bounded());
+    assert!(!want(vec![place(MAX_PATH + 1)]).bounded());
+    assert!(!want(vec![place(0); MAX_PLACES + 1]).bounded());
+    assert!(give(vec![(place(0), vec![0; crate::page::PAGE_SIZE])], vec![]).bounded());
+    assert!(!give(
+        vec![(place(0), vec![0; crate::page::PAGE_SIZE + 1])],
+        vec![]
+    )
+    .bounded());
+    assert!(!give(vec![(place(0), vec![1]); MAX_PAGES + 1], vec![]).bounded());
+    assert!(!give(vec![], (0..=MAX_ROWS as u32).map(row).collect()).bounded());
+    // Rows out of order in one answer, and an offer of a state at entry 0
+    // or of a later term than its sender's, are malformed too.
+    let net = Net::new(1, None);
+    let core = &net.cores[1];
+    let message = |term: u64, body: Body| Message {
+        from: id(0),
+        to: id(1),
+        term,
+        start: 1,
+        body,
+    };
+    assert!(core.well_formed(&message(1, give(vec![], vec![row(0), row(1)]))));
+    assert!(!core.well_formed(&message(1, give(vec![], vec![row(1), row(0)]))));
+    assert!(core.well_formed(&message(1, offer(2))));
+    let at = |index, term| Body::StateOffer {
+        start: 1,
+        copy: 1,
+        at: Pos { index, term },
+        hash: [0; 32],
+        format: crate::page::FORMAT_VERSION,
+        trees: 2,
+    };
+    assert!(!core.well_formed(&message(1, at(0, 0))));
+    assert!(!core.well_formed(&message(1, at(3, 2))));
+}
+
+/// A member takes an offer of its leader's state only as section 7.5 says
+/// ("State, as built"): from the leader it follows in its term, naming its
+/// start, in its tree format, of a state past its published entry, and, in
+/// repair, once its required end is known. Any other offer, a repeat of
+/// the copy it takes, and an answer of another copy change nothing; a
+/// higher term drops the copy.
+#[test]
+fn a_member_takes_an_offer_only_from_its_leader_of_its_term_and_start() {
+    let core = |repair: Option<Repair>| {
+        let cfg = Config {
+            me: id(2),
+            members: vec![id(1), id(2), id(3)],
+            election: 4,
+            heartbeat: 1,
+            batch: 8,
+            batch_bytes: 1 << 10,
+            max_entry: 1 << 10,
+            seed: 9,
+            plant: None,
+        };
+        let rec = Recovered {
+            server: id(2),
+            start_count: 3,
+            term: 2,
+            vote: None,
+            base: Pos { index: 5, term: 1 },
+            terms: Vec::new(),
+            committed: 5,
+            published: 5,
+            largest: None,
+            repair,
+            unreadable: false,
+        };
+        let mut c = Core::new(cfg, &rec).unwrap();
+        // It hears its leader of term 2, A.
+        c.receive(Message {
+            from: id(1),
+            to: id(2),
+            term: 2,
+            start: 1,
+            body: Body::Append {
+                prev: Pos { index: 5, term: 1 },
+                entries: Vec::new(),
+                committed: 5,
+            },
+        });
+        assert_eq!(c.leader(), Some(id(1)));
+        c
+    };
+    let offer = |from: u8, term: u64, start: u64, format: u8, index: u64| Message {
+        from: id(from),
+        to: id(2),
+        term,
+        start: 1,
+        body: Body::StateOffer {
+            start,
+            copy: 7,
+            at: Pos { index, term: 1 },
+            hash: [4; 32],
+            format,
+            trees: 2,
+        },
+    };
+    let begins = |actions: &[Action]| {
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::BeginCopy { .. }))
+    };
+    let format = crate::page::FORMAT_VERSION;
+    let mut c = core(None);
+    assert!(
+        !begins(&c.receive(offer(3, 2, 3, format, 9))),
+        "not its leader"
+    );
+    assert!(
+        !begins(&c.receive(offer(1, 2, 2, format, 9))),
+        "an earlier start"
+    );
+    assert!(
+        !begins(&c.receive(offer(1, 2, 3, format + 1, 9))),
+        "another format"
+    );
+    assert!(
+        !begins(&c.receive(offer(1, 2, 3, format, 5))),
+        "not past published"
+    );
+    assert!(begins(&c.receive(offer(1, 2, 3, format, 9))));
+    assert!(
+        !begins(&c.receive(offer(1, 2, 3, format, 9))),
+        "the copy it takes"
+    );
+    let r = c.receiving().unwrap();
+    assert_eq!((r.leader, r.term, r.copy, r.at.index), (id(1), 2, 7, 9));
+    // An answer of another copy is not taken; one of its own is.
+    let give = |copy: u64| Message {
+        from: id(1),
+        to: id(2),
+        term: 2,
+        start: 1,
+        body: Body::StateGive {
+            copy,
+            give: crate::copy::Give::default(),
+        },
+    };
+    let takes = |actions: &[Action]| actions.iter().any(|a| matches!(a, Action::TakeState(_)));
+    assert!(!takes(&c.receive(give(8))));
+    assert!(takes(&c.receive(give(7))));
+    // A higher term drops the copy.
+    let higher = c.receive(Message {
+        from: id(3),
+        to: id(2),
+        term: 3,
+        start: 1,
+        body: Body::Vote {
+            last: Pos { index: 5, term: 1 },
+        },
+    });
+    assert!(higher.contains(&Action::DropCopy));
+    assert!(c.receiving().is_none());
+    // An earlier term's offer: not taken.
+    assert!(!begins(&c.receive(offer(1, 2, 3, format, 9))));
+    // In repair: only once the required end is known.
+    let mut c = core(Some(Repair { required_end: None }));
+    assert!(
+        !begins(&c.receive(offer(1, 2, 3, format, 9))),
+        "its end not known"
+    );
+    let mut c = core(Some(Repair {
+        required_end: Some(7),
+    }));
+    assert!(begins(&c.receive(offer(1, 2, 3, format, 9))));
+}
