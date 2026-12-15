@@ -314,11 +314,37 @@ When a target index fails, the variable stays unchanged but a successful
 read has already advanced the file position. Open Data File leaves the
 file open. Its ID is available in `Get ( OpenDataFileInfo )`.
 
+Write to Data File evaluates a [field repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1835)
+after the file ID. Fixed 2 and a calculation of 2 in slot 10 both
+export the second value. If a calculated index is missing, empty or
+`?`, or the repetition is past the last one, the step writes empty
+data. Append line feed still writes LF. Zero and negative indices
+give 3 and write nothing.
+
+Get File Exists, Get File Size, Open Data File, Get Data File Position
+and Read from Data File [replace the selected field repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1840).
+For example, a 12-byte file gives 12 even if the field already holds 11.
+An absent, empty or invalid index calculation or an index past the last
+repetition gives 111. Zero and negative indices in the [signed 64-bit
+range](https://github.com/OpenMaker-Dev/openmaker/issues/1842) give 102. An index
+error leaves the field unchanged. The file stays open after Open Data
+File and a successful read still advances the position. The desktop
+refuses non-global related targets.
+
+Without a [calculation schema](https://github.com/OpenMaker-Dev/openmaker/issues/1841),
+the desktop knows a field's name but cannot tell how many repetitions
+it has. For a later repetition in the field reference's 32-bit range,
+Write to Data File returns 3 before writing any bytes, including LF.
+The five result steps return 3 after the operation and leave the field
+unchanged. This is an OpenMaker safeguard. [Larger indices](https://github.com/OpenMaker-Dev/openmaker/issues/1844)
+can still be treated as absent.
+
 The [comparison](re/script-runtime.md#136-variables-s03-u11-in-part)
-used local files and two-byte UTF-8 transfers. Other encodings, hosted
-execution, mobile and XML import in Pro are unverified. Write to Data
-File can still [read repetition 1](https://github.com/OpenMaker-Dev/openmaker/issues/1835)
-when its source is a field with a calculated repetition.
+used local files, UTF-8 and global Text fields. The runtime evaluates
+the target index after the operation succeeds. The order of expression
+evaluation is inferred, as are empty and negative index results on the
+four steps that return file information. Other field types, other
+encodings, hosted execution, mobile and XML import in Pro are unverified.
 
 Insert File, Insert from URL and Execute FileMaker Data API use
 calculation slot 10 for a [variable result](https://github.com/OpenMaker-Dev/openmaker/issues/1829).
@@ -338,8 +364,8 @@ the [Data API](https://github.com/OpenMaker-Dev/openmaker/issues/94),
 is separate. The comparison used Select and local files. Remote
 requests, XML import in Pro and mobile are unverified.
 
-When the Target parameter lists calculation slot 10, the runtime also
-resolves a calculated field repetition once before calling the host.
+For these other results, when the Target parameter lists calculation
+slot 10, the runtime resolves a field repetition before calling the host.
 An unindexed field with no slot uses repetition 1. A stored calculation
 that fails or gives a value outside 1 through 4,294,967,295 after
 truncation gives 102. When the desktop can address a field only by
