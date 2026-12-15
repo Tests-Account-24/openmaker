@@ -150,6 +150,16 @@ impl Engine {
         }
     }
 
+    /// What the shadow of the store engine's backing compared
+    /// (`ServerHandle::shadow_counts`): the file engine's alone.
+    #[cfg(debug_assertions)]
+    pub(crate) fn shadow_counts(&self) -> Option<super::ShadowCounts> {
+        match self {
+            Engine::File(engine) => engine.shadow_counts(),
+            Engine::Store(_) => None,
+        }
+    }
+
     /// Fail every read of `path` in the file named `file`
     /// (`ServerHandle::failing_reads`); on the store engine, the empty path
     /// makes the file's root fail to open.
@@ -296,6 +306,7 @@ impl<'e> EngineRef<'e> {
     pub(crate) fn release_store_copies(self, file: &Hosted) {
         if let EngineRef::File(engine) = self {
             engine.release_store_copies(file);
+            engine.release_twin(file);
         }
     }
 

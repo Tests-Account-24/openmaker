@@ -222,7 +222,7 @@ fn ran(
         &Seeded(Default::default()),
     );
     tx.settle();
-    let Transaction { mut journal, .. } = tx;
+    let mut journal = tx.backing.into_journal();
     store.follow_accounts(Some(&mut journal));
     let elapsed = started.elapsed();
     lock_table.keep();

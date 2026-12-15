@@ -1,0 +1,1130 @@
+//! The store engine's backing against the file engine's: the same writes,
+//! reads, savepoints, loans and verified-index marks and kept counts, drawn
+//! from a seed, run on a transaction over each from the same tree, every
+//! answer, and the marks and kept counts after every step, compared
+//! ([`the_store_backing_answers_as_the_file_backing`]), with a defect
+//! planted in the store backing for each thing it must get right that the
+//! comparison finds ([`the_comparison_finds_each_planted_defect`]); and
+//! what the comparison cannot see, which reads apply the waiting writes
+//! and what a write puts, shown directly.
+
+use std::ops::Bound;
+use std::sync::Arc;
+
+use om_hbam::OwnedNode;
+use om_store::page::{MemStore, Numbering, TreeName};
+use om_store::tree::{Edit, Node};
+
+use super::{diff, put_tree, Beneath, Plant, State, StoreBacking};
+use crate::engine::backing::Backing;
+use crate::engine::transaction::Transaction;
+use crate::engine::view::{Direction, Head, View, NO_LIMIT};
+use crate::store::tests::store_of;
+use crate::store::{IndexId, Store};
+
+/// A small random source (splitmix64), so that a seed draws the same on
+/// every machine.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    fn percent(&mut self, p: u64) -> bool {
+        self.below(100) < p
+    }
+}
+
+/// A segment of a small alphabet, so that paths meet.
+fn segment(rng: &mut Rng) -> Vec<u8> {
+    vec![rng.below(4) as u8]
+}
+
+fn path(rng: &mut Rng, deepest: u64) -> Vec<Vec<u8>> {
+    (0..1 + rng.below(deepest)).map(|_| segment(rng)).collect()
+}
+
+/// One of two tables, `80 01` and `80 02`.
+fn table(rng: &mut Rng) -> Vec<u8> {
+    vec![0x80, 1 + rng.below(2) as u8]
+}
+
+/// One of two fields of a table, `1` and `2`.
+fn field(rng: &mut Rng) -> Vec<u8> {
+    vec![1 + rng.below(2) as u8]
+}
+
+/// A path in a table that `crate::store::verified_at` tells apart from the
+/// others: the table's own node, a record or the record list, its indexes,
+/// a field's, one index's postings, a field's counts (`10`, `11`), a serial
+/// value, or the rest of the table.
+fn table_path(rng: &mut Rng) -> Vec<Vec<u8>> {
+    let mut at = vec![table(rng)];
+    match rng.below(9) {
+        0 => {}
+        1 => at.extend([vec![0x05], segment(rng)]),
+        2 => at.extend([vec![0x0d], segment(rng)]),
+        3 => at.push(vec![0x01]),
+        4 => at.extend([vec![0x01], field(rng)]),
+        5 => at.extend([
+            vec![0x01],
+            field(rng),
+            vec![rng.below(2) as u8],
+            segment(rng),
+        ]),
+        6 => at.extend([vec![0x01], field(rng), vec![0x10 + rng.below(2) as u8]]),
+        7 => at.extend([vec![0x03], vec![0x05], field(rng), vec![0x0c]]),
+        _ => at.extend([vec![0x07], segment(rng)]),
+    }
+    at
+}
+
+/// An index of one of the tables: its table, field and kind (value or
+/// word).
+fn index_id(rng: &mut Rng) -> IndexId {
+    (table(rng), field(rng), rng.below(2) as u8)
+}
+
+fn value(rng: &mut Rng) -> Vec<u8> {
+    (0..rng.below(5))
+        .map(|_| [0, 1, 0x41][rng.below(3) as usize])
+        .collect()
+}
+
+/// A node with up to three children, `depth` levels deep at most: a leaf,
+/// a list, or a list with a value of its own.
+fn node(rng: &mut Rng, depth: u64) -> OwnedNode {
+    if depth == 0 || rng.percent(45) {
+        return OwnedNode::leaf(Vec::new(), value(rng));
+    }
+    let mut node = OwnedNode::list(Vec::new(), Vec::new());
+    if rng.percent(15) {
+        node.value = Some(value(rng)).filter(|v| !v.is_empty());
+    }
+    for _ in 0..rng.below(4) {
+        let mut child = self::node(rng, depth - 1);
+        child.segment = segment(rng);
+        node.put(&[&child.segment.clone()], child);
+    }
+    node
+}
+
+fn tree(rng: &mut Rng) -> OwnedNode {
+    let mut root = OwnedNode::list(Vec::new(), Vec::new());
+    for _ in 0..rng.below(14) {
+        let at = path(rng, 3);
+        let segments: Vec<&[u8]> = at.iter().map(Vec::as_slice).collect();
+        root.put(&segments, node(rng, 2));
+    }
+    root
+}
+
+/// One step of a run.
+#[derive(Clone, Debug)]
+enum Step {
+    /// `Transaction::put` (the node without its children), checked.
+    Put(Vec<Vec<u8>>, OwnedNode),
+    /// `Transaction::replace`, checked.
+    Replace(Vec<Vec<u8>>, OwnedNode),
+    /// A replace in the upkeep scope, unchecked.
+    Upkeep(Vec<Vec<u8>>, OwnedNode),
+    /// `Transaction::replace_counted`.
+    Counted(Vec<Vec<u8>>, OwnedNode),
+    Remove(Vec<Vec<u8>>),
+    /// The children of the node at the path from the segment on removed,
+    /// a write each, as a commit deletes a run of records.
+    Prune(Vec<Vec<u8>>, u8),
+    /// One read at the path.
+    Read(Vec<Vec<u8>>, Read),
+    /// A read of the page store beneath the store backing's draft fails:
+    /// the read that many from now, once, or (with `true`) every read of a
+    /// page drawn by that number, for good. Nothing on the file backing,
+    /// whose reads never fail.
+    Fault(u64, bool),
+    /// `Transaction::mark_index`: the index's mark kept, agreeing or not.
+    Mark(IndexId, bool),
+    /// `Transaction::keep_counts`: the index's counts kept.
+    Counts(IndexId, (u64, u64)),
+    /// A savepoint around the steps, kept or taken back.
+    Savepoint(Vec<Step>, bool),
+    /// A loan of the path around the steps, which stay clear of it.
+    Lend(Vec<Vec<u8>>, Vec<Step>),
+}
+
+/// One read of a node, with its bounds.
+#[derive(Clone, Debug)]
+enum Read {
+    Node,
+    Subtree,
+    /// A page of children: where it starts, which way, and how many at
+    /// most.
+    Children(Start, Direction, usize),
+    /// A page of children, each with its subtree.
+    Subtrees(Start, Direction, usize),
+    /// A walk of up to the second number of pages, each of up to the first
+    /// number of nodes, each page after where the one before ended.
+    Walk(usize, usize),
+    Count,
+    Changed,
+}
+
+/// Where a page of children starts.
+#[derive(Clone, Debug)]
+enum Start {
+    Unbounded,
+    Included(Vec<u8>),
+    Excluded(Vec<u8>),
+}
+
+impl Start {
+    fn bound(&self) -> Bound<&[u8]> {
+        match self {
+            Start::Unbounded => Bound::Unbounded,
+            Start::Included(segment) => Bound::Included(segment),
+            Start::Excluded(segment) => Bound::Excluded(segment),
+        }
+    }
+}
+
+/// A read drawn at random: its kind, and for a page its start (unbounded,
+/// or at a child that may exist, or at one that never does), direction and
+/// size (1 up to more than a node of this alphabet has).
+fn read(rng: &mut Rng) -> Read {
+    let start = |rng: &mut Rng| {
+        let segment = if rng.percent(15) {
+            vec![7]
+        } else {
+            segment(rng)
+        };
+        match rng.below(3) {
+            0 => Start::Unbounded,
+            1 => Start::Included(segment),
+            _ => Start::Excluded(segment),
+        }
+    };
+    let direction = |rng: &mut Rng| {
+        if rng.percent(50) {
+            Direction::Forward
+        } else {
+            Direction::Backward
+        }
+    };
+    match rng.below(9) {
+        0 => Read::Node,
+        1 => Read::Subtree,
+        2 | 3 => Read::Children(start(rng), direction(rng), 1 + rng.below(6) as usize),
+        4 | 5 => Read::Subtrees(start(rng), direction(rng), 1 + rng.below(6) as usize),
+        6 => Read::Walk(1 + rng.below(4) as usize, 1 + rng.below(3) as usize),
+        7 => Read::Count,
+        _ => Read::Changed,
+    }
+}
+
+fn clear_of(path: &[Vec<u8>], lent: &[Vec<u8>]) -> bool {
+    !path.starts_with(lent) && !lent.starts_with(path)
+}
+
+fn steps(rng: &mut Rng, count: u64, depth: u64, lent: Option<&[Vec<u8>]>) -> Vec<Step> {
+    let mut out = Vec::new();
+    // The path last written: half the reads are of it or one of its
+    // ancestors, so that they meet the writes waiting there.
+    let mut last: Option<Vec<Vec<u8>>> = None;
+    while (out.len() as u64) < count {
+        let at = if rng.percent(35) {
+            table_path(rng)
+        } else {
+            path(rng, 4)
+        };
+        if lent.is_some_and(|lent| !clear_of(&at, lent)) {
+            continue;
+        }
+        let step = match rng.below(22) {
+            0..=1 => Step::Put(at, node(rng, 1)),
+            2..=4 => Step::Replace(at, node(rng, 2)),
+            5..=6 => Step::Upkeep(at, node(rng, 2)),
+            7 => Step::Counted(at, node(rng, 2)),
+            8..=9 => Step::Remove(at),
+            10 => Step::Prune(at, rng.below(4) as u8),
+            11..=16 => {
+                let kind = read(rng);
+                // The last write's path or one of its ancestors, but the root.
+                let at = match &last {
+                    Some(written) if rng.percent(50) => {
+                        let near = written[..1 + rng.below(written.len() as u64) as usize].to_vec();
+                        if lent.is_some_and(|lent| !clear_of(&near, lent)) {
+                            at
+                        } else {
+                            near
+                        }
+                    }
+                    _ => at,
+                };
+                // The root's own kind is no content: a listing or a count of
+                // it is read, not the node, its subtree or a walk from it.
+                // Not while a loan lasts: the root is above the lent path.
+                let root = lent.is_none()
+                    && rng.percent(10)
+                    && matches!(kind, Read::Children(..) | Read::Subtrees(..) | Read::Count);
+                match lent {
+                    // While a loan lasts, now and then the head of a node
+                    // above the lent path, but the root: the one read
+                    // above it that answers the same on both backings.
+                    Some(lent) if lent.len() > 1 && rng.percent(15) => {
+                        let above = 1 + rng.below(lent.len() as u64 - 1) as usize;
+                        Step::Read(lent[..above].to_vec(), Read::Node)
+                    }
+                    _ => Step::Read(if root { Vec::new() } else { at }, kind),
+                }
+            }
+            17 if depth < 2 => {
+                let count = 1 + rng.below(6);
+                let inner = steps(rng, count, depth + 1, lent);
+                Step::Savepoint(inner, rng.percent(50))
+            }
+            18 if depth < 2 && lent.is_none() => {
+                let lent = path(rng, 2);
+                let count = 1 + rng.below(5);
+                let inner = steps(rng, count, depth + 1, Some(&lent));
+                Step::Lend(lent, inner)
+            }
+            19 if rng.percent(40) => Step::Fault(rng.below(24), rng.percent(30)),
+            20 => Step::Mark(index_id(rng), rng.percent(70)),
+            21 => Step::Counts(index_id(rng), (rng.below(9), rng.below(9))),
+            _ => Step::Read(at, read(rng)),
+        };
+        if let Step::Put(at, _)
+        | Step::Replace(at, _)
+        | Step::Upkeep(at, _)
+        | Step::Counted(at, _)
+        | Step::Remove(at) = &step
+        {
+            last = Some(at.clone());
+        }
+        // After a run of children removed, half the time the read a check
+        // makes of that node: its first page, as many as the children
+        // before the run may be.
+        // Before a loan, a third of the time a read beneath the store
+        // backing's draft that fails soon: one of those the loan makes as
+        // it looks for its node, or one of the batch before.
+        if matches!(step, Step::Lend(..)) && rng.percent(33) {
+            out.push(Step::Fault(rng.below(8), false));
+        }
+        let aimed = match &step {
+            Step::Prune(at, from) if rng.percent(50) => Some(Step::Read(
+                at.clone(),
+                Read::Children(
+                    Start::Unbounded,
+                    Direction::Forward,
+                    usize::from(*from).max(1),
+                ),
+            )),
+            _ => None,
+        };
+        if let Step::Prune(at, from) = &step {
+            let mut child = at.clone();
+            child.push(vec![*from]);
+            last = Some(child);
+        }
+        out.push(step);
+        out.extend(aimed);
+    }
+    out
+}
+
+/// The read `kind` at `path` through the transaction, its answer as text.
+fn reads(tx: &Transaction<'_>, path: &[Vec<u8>], kind: &Read, out: &mut Vec<String>) {
+    let p: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+    let view: &dyn View = tx;
+    let answer = match kind {
+        Read::Node => format!("{:?}", view.node(&p).map(|h| h.map(Head::into_owned))),
+        Read::Subtree => format!(
+            "{:?}",
+            view.subtree(&p, NO_LIMIT)
+                .map(|n| n.map(|n| n.into_owned()))
+        ),
+        Read::Children(start, direction, max) => {
+            let mut page = Vec::new();
+            let more = view.children_page(&p, start.bound(), *direction, *max, &mut page);
+            let page: Vec<_> = page
+                .into_iter()
+                .map(|c| (c.segment.into_owned(), c.head.into_owned()))
+                .collect();
+            format!("{more:?} {page:?}")
+        }
+        Read::Subtrees(start, direction, max) => {
+            let mut page = Vec::new();
+            let more = view.subtrees_page(&p, start.bound(), *direction, *max, NO_LIMIT, &mut page);
+            let page: Vec<_> = page.into_iter().map(|n| n.into_owned()).collect();
+            format!("{more:?} {page:?}")
+        }
+        Read::Walk(max, pages) => {
+            let mut after: Option<Vec<Vec<u8>>> = None;
+            let mut walked = Vec::new();
+            for _ in 0..*pages {
+                let mut page = Vec::new();
+                let resume = view.walk_page(&p, after.as_deref(), *max, &mut page);
+                let page: Vec<_> = page
+                    .into_iter()
+                    .map(|s| (s.depth, s.segment.into_owned(), s.head.into_owned()))
+                    .collect();
+                walked.push(format!("{resume:?} {page:?}"));
+                match resume {
+                    Ok(Some(resume)) => after = Some(resume),
+                    _ => break,
+                }
+            }
+            walked.join("; ")
+        }
+        Read::Count => format!("{:?}", view.count_children(&p)),
+        Read::Changed => format!("{:?}", view.changed_since(&p, tx.version())),
+    };
+    out.push(format!("{kind:?} {path:?}: {answer}"));
+}
+
+/// Run `steps` on `tx`, each answer as text into `out`; `pages`, the page
+/// store beneath a store backing's draft, for the faults.
+fn run(tx: &mut Transaction<'_>, steps: &[Step], out: &mut Vec<String>, pages: Option<&MemStore>) {
+    for step in steps {
+        match step {
+            Step::Put(at, node) => out.push(format!(
+                "put {at:?}: {:?}",
+                tx.put(at.clone(), node.clone())
+            )),
+            Step::Replace(at, node) => out.push(format!(
+                "replace {at:?}: {:?}",
+                tx.replace(at.clone(), node.clone())
+            )),
+            Step::Upkeep(at, node) => out.push(format!(
+                "upkeep {at:?}: {:?}",
+                tx.upkeep(|tx| tx.replace(at.clone(), node.clone()))
+            )),
+            Step::Counted(at, node) => out.push(format!(
+                "counted {at:?}: {:?}",
+                tx.replace_counted(at.clone(), node.clone())
+            )),
+            Step::Remove(at) => out.push(format!("remove {at:?}: {:?}", tx.remove(at.clone()))),
+            Step::Prune(at, from) => {
+                for segment in *from..4 {
+                    let mut child = at.clone();
+                    child.push(vec![segment]);
+                    out.push(format!("remove {child:?}: {:?}", tx.remove(child.clone())));
+                }
+            }
+            Step::Read(at, kind) => reads(tx, at, kind, out),
+            Step::Fault(n, for_good) => {
+                if let Some(pages) = pages {
+                    if *for_good {
+                        let numbers = pages.numbers();
+                        pages.fail_reads(numbers[*n as usize % numbers.len()], u32::MAX);
+                    } else {
+                        pages.fail_call(Some(*n));
+                    }
+                }
+                out.push(format!("fault {n} {for_good}"));
+            }
+            Step::Mark(id, agrees) => tx.mark_index(id.clone(), *agrees),
+            Step::Counts(id, counts) => tx.keep_counts(id.clone(), *counts),
+            Step::Savepoint(inner, keep) => {
+                let done: Result<(), ()> = tx.savepoint(|tx| {
+                    run(tx, inner, out, pages);
+                    if *keep {
+                        Ok(())
+                    } else {
+                        Err(())
+                    }
+                });
+                out.push(format!("savepoint: {done:?}"));
+            }
+            Step::Lend(at, inner) => {
+                let lent = tx.lend(at, |tx, lent| {
+                    run(tx, inner, out, pages);
+                    Ok(lent.map(|lent| {
+                        let whole = lent.at(&[]).map(|n| n.into_owned());
+                        let child = lent.at(&[&[1]]).map(|n| n.into_owned());
+                        (whole, child)
+                    }))
+                });
+                out.push(format!("lent {at:?}: {lent:?}"));
+            }
+        }
+        out.push(format!(
+            "past first write {}, refused {}",
+            tx.past_first_write(),
+            tx.backing.is_refused()
+        ));
+        let derived = tx.backing.derived();
+        out.push(format!(
+            "marks {:?}, counts {:?}",
+            derived.marks(),
+            derived.counts()
+        ));
+    }
+}
+
+/// The whole tree, its root's children (the root's own flags are no
+/// content), read once a run is over: a read above a lent path while the
+/// loan lasts differs, as the file engine moves the lent node out of its
+/// tree (`Transaction::lend`), and a debug build panics on one.
+fn whole(tx: &Transaction<'_>, out: &mut Vec<String>) {
+    let root = View::subtree(tx, &[], NO_LIMIT).map(|n| n.map(|n| n.into_owned().children));
+    out.push(format!("tree: {root:?}"));
+}
+
+/// A store backing over `root` in a page store in memory, read as the
+/// file engine's store `file` is (its version, derived state and bases).
+fn store_backing(root: &OwnedNode, file: &Store, plant: Option<Plant>) -> StoreBacking {
+    store_backing_over(root, file, plant).0
+}
+
+/// [`store_backing`], with the page store beneath its draft.
+fn store_backing_over(
+    root: &OwnedNode,
+    file: &Store,
+    plant: Option<Plant>,
+) -> (StoreBacking, Arc<MemStore>) {
+    let pages = Arc::new(MemStore::new(Numbering::Sequential));
+    let name = TreeName::new(b"t".to_vec()).unwrap();
+    // Small units, so that the tree spans several entries' pages.
+    let (made, entry) = put_tree(&*pages, &name, root, 7).unwrap();
+    let state = State {
+        derived: file.derived().clone(),
+        bases: file.bases().clone(),
+        generation: 0,
+        accounts_at: 0,
+    };
+    let mut backing = StoreBacking::over(
+        Arc::new(Beneath::new(pages.clone())),
+        made,
+        entry,
+        file.version(),
+        state,
+        false,
+    )
+    .unwrap();
+    backing.plant(plant);
+    (backing, pages)
+}
+
+/// An answer of the store backing that says a read beneath its draft
+/// failed: a read's, a write's, a loan's, or the transaction's refusal.
+fn failed(answer: &str) -> bool {
+    answer.contains("Unreadable")
+        || answer.contains("a read the write needed failed")
+        || answer.contains("refused true")
+}
+
+/// Seed `seed`'s run on both backings: the first answer that differs.
+/// After a read beneath the store backing's draft was made to fail, the
+/// first answer that differs may say that a read failed, and nothing after
+/// it is compared: the operation fails there, and its change is taken back.
+/// Once the store backing refused the change for a failed read (or a write
+/// said its read failed), it stays refused to the end of the run, through
+/// savepoints kept and taken back.
+fn compare(seed: u64, plant: Option<Plant>) -> Result<(), String> {
+    let mut rng = Rng(seed);
+    let start = tree(&mut rng);
+    let count = 16 + rng.below(48);
+    let steps = steps(&mut rng, count, 0, None);
+    let mut file = store_of(start.clone());
+    let (backing, pages) = store_backing_over(&start, &file, plant);
+    let (mut theirs, mut ours) = (Vec::new(), Vec::new());
+    {
+        let mut tx = Transaction::new(&mut file);
+        run(&mut tx, &steps, &mut theirs, None);
+        whole(&tx, &mut theirs);
+    }
+    let mut tx = Transaction::over(Backing::store(backing));
+    run(&mut tx, &steps, &mut ours, Some(&pages));
+    whole(&tx, &mut ours);
+    let failed_read =
+        |a: &String| a.ends_with("refused true") || a.contains("a read the write needed failed");
+    if let Some(first) = ours.iter().position(failed_read) {
+        if let Some(after) = ours[first..]
+            .iter()
+            .position(|a| a.ends_with("refused false"))
+        {
+            return Err(format!(
+                "seed {seed}, answer {}: refused for a failed read at answer {first}, then not: {}",
+                first + after,
+                ours[first + after]
+            ));
+        }
+    }
+    match theirs.iter().zip(&ours).position(|(a, b)| a != b) {
+        Some(at) if failed(&ours[at]) && ours[..at].iter().any(|a| a.starts_with("fault ")) => {
+            Ok(())
+        }
+        Some(at) => Err(format!(
+            "seed {seed}, answer {at}:\n file:  {}\n store: {}",
+            theirs[at], ours[at]
+        )),
+        None if theirs.len() != ours.len() => Err(format!("seed {seed}: answers differ in number")),
+        None => Ok(()),
+    }
+}
+
+/// Every write, read, savepoint and loan of a seeded run answers on the
+/// store backing as on the file backing, leaves the same verified-index
+/// marks and kept counts after each step (writes in the tables at each kind
+/// of path the marks' rule tells apart), and leaves the same tree. Each
+/// read is a step of its own, made against whatever waits then, so that the
+/// reads the store backing answers without applying the waiting writes
+/// meet them. A read of the page store beneath the store backing's draft
+/// that fails, once or for good, is answered as a read that failed and
+/// never as anything else. `OM_MODEL_SEEDS` runs that many seeds instead.
+#[test]
+fn the_store_backing_answers_as_the_file_backing() {
+    let seeds = std::env::var("OM_MODEL_SEEDS").map_or(1_000, |n| n.parse().unwrap());
+    for seed in 0..seeds {
+        if let Err(difference) = compare(seed, None) {
+            panic!("{difference}");
+        }
+    }
+}
+
+/// A defect planted for each thing the store backing must get right is
+/// found by the comparison: a read that does not apply the waiting writes
+/// it reaches, a savepoint taken back that leaves the draft as it is, a
+/// write that keeps the verified-index marks or the kept counts it should
+/// forget. A
+/// write that puts a subtree whole answers the same (only its cost
+/// differs): the next test finds that one.
+#[test]
+fn the_comparison_finds_each_planted_defect() {
+    for plant in [
+        Plant::ReadsBeforeApplying,
+        Plant::KeepsTakenBack,
+        Plant::MarksKept,
+        Plant::CountsKept,
+    ] {
+        assert!(
+            (0..1_000).any(|seed| compare(seed, Some(plant)).is_err()),
+            "{plant:?} went unseen"
+        );
+    }
+    assert!((0..1_000).all(|seed| compare(seed, Some(Plant::PutsWhole)).is_ok()));
+}
+
+fn leaf(value: &[u8]) -> OwnedNode {
+    OwnedNode::leaf(Vec::new(), value.to_vec())
+}
+
+fn named(segment: u8, mut node: OwnedNode) -> OwnedNode {
+    node.segment = vec![segment];
+    node
+}
+
+fn at(segments: &[u8]) -> Vec<Vec<u8>> {
+    segments.iter().map(|s| vec![*s]).collect()
+}
+
+fn batches(tx: &Transaction<'_>) -> u64 {
+    match &tx.backing {
+        Backing::Store(store) => store.stats().batches,
+        Backing::File(_) => unreachable!(),
+    }
+}
+
+/// The waiting writes are applied when a read reaches one (at, above or
+/// beneath its path), and not before: a read elsewhere reads the draft as
+/// it is, and puts beneath one node (a commit's records) wait together,
+/// their ancestors known to be lists without a read, and that node's own
+/// read without them. The read that must see a waiting write does.
+#[test]
+fn a_read_that_reaches_a_waiting_write_applies_it_and_no_other_does() {
+    let mut start = OwnedNode::list(Vec::new(), Vec::new());
+    start.put(&[&[1], &[1]], leaf(b"a"));
+    start.put(&[&[2], &[1]], leaf(b"b"));
+    start.put(&[&[3], &[1]], leaf(b"c"));
+    let file = store_of(start.clone());
+    let mut tx = Transaction::over(Backing::store(store_backing(&start, &file, None)));
+    tx.replace(at(&[1, 1]), leaf(b"x")).unwrap();
+    assert_eq!(batches(&tx), 0, "a write waits");
+    let head = |tx: &Transaction<'_>, p: &[u8]| {
+        let p: Vec<&[u8]> = p.iter().map(std::slice::from_ref).collect();
+        View::node(tx, &p)
+            .unwrap()
+            .and_then(|h| h.value.map(|v| v.into_owned()))
+    };
+    assert_eq!(head(&tx, &[2, 1]).as_deref(), Some(&b"b"[..]));
+    assert_eq!(batches(&tx), 0, "a read elsewhere does not apply it");
+    // Above the waiting write: its listing gives the new value.
+    let view: &dyn View = &tx;
+    let children: Vec<_> = view
+        .children(&[&[1]], Bound::Unbounded, Direction::Forward)
+        .map(|c| c.unwrap().head.value.map(|v| v.into_owned()))
+        .collect();
+    assert_eq!(
+        children,
+        [Some(b"x".to_vec())],
+        "the read sees the waiting write"
+    );
+    assert_eq!(batches(&tx), 1, "a read above it applies it");
+    // Beneath a waiting write.
+    tx.replace(
+        at(&[2]),
+        named(2, OwnedNode::list(Vec::new(), vec![named(5, leaf(b"y"))])),
+    )
+    .unwrap();
+    assert_eq!(head(&tx, &[2, 5]).as_deref(), Some(&b"y"[..]));
+    assert_eq!(batches(&tx), 2, "a read beneath it applies it");
+    // Records written beneath one node, upkeep as a commit writes them.
+    for record in 10..20 {
+        tx.upkeep(|tx| tx.replace_counted(at(&[3, record]), leaf(b"r")))
+            .unwrap();
+    }
+    assert_eq!(batches(&tx), 2, "puts beneath one node wait together");
+    // The table's own node, above them alone, is read without them.
+    let three = View::node(&tx, &[&[3][..]]).unwrap().unwrap();
+    assert!(three.list && three.value.is_none());
+    assert_eq!(
+        batches(&tx),
+        2,
+        "a node above waiting writes alone applies none"
+    );
+    assert_eq!(head(&tx, &[3, 15]).as_deref(), Some(&b"r"[..]));
+    assert_eq!(batches(&tx), 3);
+    // A record a commit writes as it is, while another waits: a change,
+    // with no edit to wait, so a read of it applies nothing.
+    tx.upkeep(|tx| tx.replace_counted(at(&[3, 30]), leaf(b"new")))
+        .unwrap();
+    tx.upkeep(|tx| tx.replace_counted(at(&[3, 15]), leaf(b"r")))
+        .unwrap();
+    assert_eq!(head(&tx, &[3, 15]).as_deref(), Some(&b"r"[..]));
+    let Backing::Store(store) = &tx.backing else {
+        unreachable!()
+    };
+    assert_eq!(
+        (store.stats().batches, store.stats().forced_by_reads),
+        (3, 3),
+        "a write with no edit holds no read up"
+    );
+}
+
+/// A write puts only the nodes that differ and deletes those that go; a
+/// write that leaves the tree as it was is no edit, and no change.
+#[test]
+fn a_write_puts_only_what_differs() {
+    let old = OwnedNode::list(
+        Vec::new(),
+        vec![
+            named(1, leaf(b"same")),
+            named(2, leaf(b"old")),
+            named(
+                3,
+                OwnedNode::list(Vec::new(), vec![named(1, leaf(b"deep"))]),
+            ),
+            named(4, leaf(b"gone")),
+        ],
+    );
+    let mut new = old.clone();
+    new.children[1] = named(2, leaf(b"new"));
+    new.children.remove(3);
+    new.children.push(named(5, leaf(b"added")));
+    let edits = diff(&at(&[7]), Some(&old), &new);
+    assert_eq!(
+        edits,
+        [
+            Edit::Put {
+                path: at(&[7, 2]),
+                node: Node::Value(b"new".to_vec())
+            },
+            Edit::Delete { path: at(&[7, 4]) },
+            Edit::Put {
+                path: at(&[7, 5]),
+                node: Node::Value(b"added".to_vec())
+            },
+        ]
+    );
+    assert!(diff(&at(&[7]), Some(&old), &old).is_empty());
+    // A node whose own value changed is put again with all under it: the
+    // put replaces what is beneath.
+    let mut list_valued = old.clone();
+    list_valued.value = Some(b"v".to_vec());
+    let edits = diff(&at(&[7]), Some(&old), &list_valued);
+    assert_eq!(edits.len(), 1 + 5, "the node and each node under it");
+    // Through a transaction: the same subtree written again is no change.
+    let mut start = OwnedNode::list(Vec::new(), Vec::new());
+    start.put(&[&[7]], old.clone());
+    let file = store_of(start.clone());
+    let mut tx = Transaction::over(Backing::store(store_backing(&start, &file, None)));
+    tx.replace(at(&[7]), old.clone()).unwrap();
+    assert!(!tx.past_first_write(), "the same subtree is no change");
+    tx.replace(at(&[7]), new).unwrap();
+    assert!(tx.past_first_write());
+    let Backing::Store(store) = &mut tx.backing else {
+        unreachable!()
+    };
+    let unbounded = om_store::draft::Bounds {
+        edits: usize::MAX,
+        bytes: usize::MAX,
+        pages: None,
+    };
+    assert_eq!(
+        store.net(&unbounded).unwrap().edits.len(),
+        3,
+        "the net change is the three"
+    );
+}
+
+/// A full page of a node's children read while deletes of every child after
+/// it wait: the store backing must answer, as the file backing does, that
+/// no more follow, though the draft beneath still holds the children the
+/// deletes take out.
+#[test]
+fn a_full_page_with_deletes_waiting_after_it_says_no_more_follow() {
+    let mut start = OwnedNode::list(Vec::new(), Vec::new());
+    for child in [&[2u8][..], &[3], &[5], &[0x80, 0x01], &[0x90], &[0x91]] {
+        start.put(&[&[9], child], leaf(b"v"));
+    }
+    let mut file = store_of(start.clone());
+    let backing = store_backing(&start, &file, None);
+    let page = |tx: &mut Transaction<'_>| {
+        for gone in [0x90, 0x91] {
+            tx.remove(vec![vec![9], vec![gone]]).unwrap();
+        }
+        let mut page = Vec::new();
+        let more = View::children_page(
+            &*tx,
+            &[&[9]],
+            Bound::Unbounded,
+            Direction::Forward,
+            4,
+            &mut page,
+        );
+        let segments: Vec<Vec<u8>> = page.into_iter().map(|c| c.segment.into_owned()).collect();
+        (more, segments)
+    };
+    let theirs = page(&mut Transaction::new(&mut file));
+    let ours = page(&mut Transaction::over(Backing::store(backing)));
+    assert_eq!(
+        theirs,
+        (
+            Ok(false),
+            at(&[2, 3, 5])
+                .into_iter()
+                .chain([vec![0x80, 0x01]])
+                .collect()
+        )
+    );
+    assert_eq!(ours, theirs);
+}
+
+/// A node with children and no list flag, which a file can hold (the file
+/// engine's reader keeps a key that slots beneath it made a parent without
+/// a push of its own as it found it, from the shapes the store engine's
+/// import refuses, #792), answers otherwise on each backing today, and the
+/// shadow makes no twin of such a file. Pinned as it is, for the store
+/// engine's step that decides what it holds of such a file:
+/// - a put beneath it of the node there is a change on the file engine
+///   (its parent is not a list, so the put makes it one) and none on the
+///   store backing, which holds the parent as a list already;
+/// - the delete of its last child leaves the file engine's node neither a
+///   list nor a value, and the store's a list.
+#[test]
+fn a_node_with_children_and_no_list_flag_answers_otherwise_on_each_backing() {
+    let mut start = OwnedNode::list(Vec::new(), Vec::new());
+    start.children.push(OwnedNode {
+        segment: vec![1],
+        value: None,
+        push: false,
+        children: vec![named(1, leaf(b"x"))],
+    });
+    let backings = || {
+        let file = store_of(start.clone());
+        let store = store_backing(&start, &file, None);
+        (file, store)
+    };
+    let put = |tx: &mut Transaction<'_>| {
+        tx.replace(at(&[1, 1]), leaf(b"x")).unwrap();
+        tx.past_first_write()
+    };
+    let (mut file, store) = backings();
+    let file_put = put(&mut Transaction::new(&mut file));
+    let store_put = put(&mut Transaction::over(Backing::store(store)));
+    assert_eq!((file_put, store_put), (true, false), "past the first write");
+    let removed = |tx: &mut Transaction<'_>| {
+        tx.remove(at(&[1, 1])).unwrap();
+        View::node(&*tx, &[&[1][..]]).unwrap().map(Head::into_owned)
+    };
+    let (mut file, store) = backings();
+    let file_head = removed(&mut Transaction::new(&mut file));
+    let store_head = removed(&mut Transaction::over(Backing::store(store)));
+    let head = |list| Some(Head { list, value: None });
+    assert_eq!((file_head, store_head), (head(false), head(true)));
+}
+
+/// A read beneath the store backing's draft that fails as a loan begins
+/// fails the loan. Whichever of the loan's reads fails, once, with the lent
+/// node there or not, the loan answers as on the file backing or with the
+/// read's error: never with a node the tree does not hold, or without one
+/// it does. A read that fails before the loan's work would run keeps it
+/// from running.
+#[test]
+fn a_read_that_fails_as_a_loan_begins_fails_the_loan() {
+    let mut start = OwnedNode::list(Vec::new(), Vec::new());
+    for top in (1..=12).filter(|top| *top != 8) {
+        for child in 1..=3 {
+            start.put(&[&[top], &[child]], leaf(&[top, child]));
+        }
+    }
+    let file = store_of(start.clone());
+    for path in [at(&[9]), at(&[8]), at(&[9, 2]), at(&[9, 7])] {
+        // The loan's answer, whether it failed, and how many calls the page
+        // store had taken when its work began.
+        let loan = |tx: &mut Transaction<'_>, pages: Option<&MemStore>| {
+            let mut began = None;
+            let answer = tx.lend(&path, |_, lent| {
+                began = pages.map(MemStore::calls);
+                Ok(lent.map(|lent| {
+                    let whole = lent.at(&[]).map(|n| n.into_owned());
+                    let child = lent.at(&[&[1]]).map(|n| n.into_owned());
+                    (whole, child)
+                }))
+            });
+            (format!("{answer:?}"), answer.is_err(), began)
+        };
+        let theirs = loan(&mut Transaction::new(&mut store_of(start.clone())), None).0;
+        for n in 0.. {
+            let (backing, pages) = store_backing_over(&start, &file, None);
+            let mut tx = Transaction::over(Backing::store(backing));
+            let before = pages.calls();
+            pages.fail_call(Some(n));
+            let (ours, failed, began) = loan(&mut tx, Some(&pages));
+            if pages.calls() - before <= n {
+                // Every read the loan makes was made, and none failed.
+                assert!(n > 0, "the loan of {path:?} read nothing");
+                assert_eq!(ours, theirs, "the loan of {path:?}");
+                break;
+            }
+            assert!(
+                ours == theirs || failed,
+                "the loan of {path:?}, its read {n} failing: {ours}; the file backing's {theirs}"
+            );
+            assert!(
+                began.is_none_or(|began| began - before <= n),
+                "the loan of {path:?} ran its work after its read {n} failed"
+            );
+        }
+    }
+}
+
+/// A read beneath the store backing's draft that fails while the derived
+/// state and the accounts are read again after a write that reaches them
+/// refuses the change: whichever of those reads fails, once, the schema and
+/// the accounts are never taken from part of the tree.
+#[test]
+fn a_read_that_fails_while_the_derived_state_is_read_again_refuses_the_change() {
+    // The schema catalogs `[3]` and layouts `[4]`, and the accounts and
+    // privilege sets of the security catalog `[23]`, each over pages of
+    // their own (none of them decodes): large values, so that they span
+    // pages the write's batch does not read.
+    let mut start = OwnedNode::list(Vec::new(), Vec::new());
+    for top in [&[3][..], &[4], &[23, 1, 5], &[23, 2, 5]] {
+        for child in 1..=8 {
+            for grandchild in 1..=3 {
+                let mut path: Vec<Vec<u8>> = top.iter().map(|s| vec![*s]).collect();
+                path.extend([vec![child], vec![grandchild]]);
+                let path: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+                start.put(&path, leaf(&[child; 400]));
+            }
+        }
+    }
+    let file = store_of(start.clone());
+    for n in 0.. {
+        let (backing, pages) = store_backing_over(&start, &file, None);
+        let mut tx = Transaction::over(Backing::store(backing));
+        // A write in the schema catalogs: the derived state is read again.
+        tx.replace(at(&[3, 1, 1]), leaf(b"x")).unwrap();
+        let before = pages.calls();
+        pages.fail_call(Some(n));
+        tx.derived();
+        if pages.calls() - before <= n {
+            assert!(n > 0, "the derived state was not read again");
+            assert!(!tx.backing.is_refused());
+            break;
+        }
+        assert!(tx.backing.is_refused(), "read {n} failing");
+    }
+}
+
+/// While a loan lasts, a listing, a count, a walk or a subtree at a proper
+/// ancestor of the lent path, which would answer otherwise on each backing
+/// (the file engine's tree lacks the lent node), and a replacement or a
+/// removal of one, which would take the lent node with it on the store
+/// backing alone, panic in a debug build on either; the head of an ancestor
+/// answers the same on both.
+#[test]
+fn a_read_above_a_lent_path_panics_and_its_head_answers_alike() {
+    let mut start = OwnedNode::list(Vec::new(), Vec::new());
+    start.put(&[&[1], &[2], &[3]], leaf(b"x"));
+    start.put(&[&[1], &[4]], leaf(b"y"));
+    let file = store_of(start.clone());
+    let lent = at(&[1, 2]);
+    // A transaction over the store backing, or over the file backing of
+    // a store of the tree put in `file_store`.
+    fn over<'s>(
+        store: bool,
+        start: &OwnedNode,
+        file: &Store,
+        file_store: &'s mut Option<Store>,
+    ) -> Transaction<'s> {
+        match store {
+            true => Transaction::over(Backing::store(store_backing(start, file, None))),
+            false => Transaction::new(file_store.insert(store_of(start.clone()))),
+        }
+    }
+    let pages = |start| [Read::Children(start, Direction::Forward, 6)];
+    // The guard is a debug build's assertion: a release build of the tests
+    // has none to trip.
+    let aboves = if cfg!(debug_assertions) {
+        vec![Vec::new(), at(&[1])]
+    } else {
+        Vec::new()
+    };
+    for above in aboves {
+        for read in [
+            Read::Subtree,
+            Read::Subtrees(Start::Unbounded, Direction::Backward, 6),
+            Read::Walk(4, 2),
+            Read::Count,
+        ]
+        .into_iter()
+        .chain(pages(Start::Unbounded))
+        .chain(pages(Start::Excluded(vec![2])))
+        {
+            for store in [false, true] {
+                let mut file_store = None;
+                let mut tx = over(store, &start, &file, &mut file_store);
+                let read_above = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    tx.lend(&lent, |tx, _| {
+                        reads(tx, &above, &read, &mut Vec::new());
+                        Ok(())
+                    })
+                }));
+                let said = read_above.err().and_then(|panic| {
+                    panic
+                        .downcast_ref::<String>()
+                        .map(|said| said.starts_with("a write or a whole read above"))
+                });
+                assert_eq!(said, Some(true), "{read:?} at {above:?}, store {store}");
+            }
+        }
+        for (replaces, store) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut file_store = None;
+            let mut tx = over(store, &start, &file, &mut file_store);
+            let written_above = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                tx.lend(&lent, |tx, _| {
+                    let _ = match replaces {
+                        true => tx.replace(above.clone(), leaf(b"z")),
+                        false => tx.remove(above.clone()),
+                    };
+                    Ok(())
+                })
+            }));
+            let said = written_above.err().and_then(|panic| {
+                panic
+                    .downcast_ref::<String>()
+                    .map(|said| said.starts_with("a write or a whole read above"))
+            });
+            assert_eq!(
+                said,
+                Some(true),
+                "replaces {replaces} at {above:?}, store {store}"
+            );
+        }
+    }
+    let heads: Vec<_> = [false, true]
+        .map(|store| {
+            let mut file_store = None;
+            let mut tx = over(store, &start, &file, &mut file_store);
+            tx.lend(&lent, |tx, _| {
+                Ok(View::node(&*tx, &[&[1][..]])?.map(Head::into_owned))
+            })
+        })
+        .into();
+    assert_eq!(heads[0], heads[1]);
+    assert_eq!(
+        heads[0],
+        Ok(Some(Head {
+            list: true,
+            value: None
+        }))
+    );
+}
+
+/// A read beneath the store backing's draft that fails while a savepoint
+/// lasts is the change's, not the savepoint's. Whichever read fails, once,
+/// the change is refused once the savepoint is taken back or unwound, and
+/// stays refused after a later write: a read of the savepoint's two writes
+/// (the first write's own read, the batch the second write's read applies,
+/// the second write's own read), or one of the batch of a write before the
+/// savepoint that the savepoint's beginning applies, which leaves the draft
+/// broken.
+#[test]
+fn a_read_that_fails_in_a_savepoint_taken_back_still_refuses_the_change() {
+    let mut start = OwnedNode::list(Vec::new(), Vec::new());
+    for top in 1..=6 {
+        for child in 1..=8 {
+            start.put(&[&[top], &[child]], leaf(&[child; 400]));
+        }
+    }
+    let file = store_of(start.clone());
+    // A write that waits, then one above it, whose read applies it.
+    let writes = |tx: &mut Transaction<'_>| -> Result<(), String> {
+        tx.replace(at(&[5, 3]), leaf(b"x"))?;
+        let mut five = named(5, OwnedNode::list(Vec::new(), Vec::new()));
+        five.put(&[&[1]], leaf(b"y"));
+        tx.replace(at(&[5]), five)
+    };
+    for case in ["taken back", "unwound", "begun over a batch"] {
+        for n in 0.. {
+            let (backing, pages) = store_backing_over(&start, &file, None);
+            let mut tx = Transaction::over(Backing::store(backing));
+            if case == "begun over a batch" {
+                tx.replace(at(&[5, 3]), leaf(b"x")).unwrap();
+            }
+            let before = pages.calls();
+            pages.fail_call(Some(n));
+            let ended: Result<(), String> = match case {
+                "taken back" => tx.savepoint(|tx| {
+                    writes(tx)?;
+                    Err("taken back".to_owned())
+                }),
+                "unwound" => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    tx.savepoint(|tx| -> Result<(), String> {
+                        let _ = writes(tx);
+                        panic!("the savepoint's work unwinds");
+                    })
+                }))
+                .unwrap_or(Err("unwound".to_owned())),
+                _ => tx.savepoint(|_| Err("taken back".to_owned())),
+            };
+            assert!(ended.is_err());
+            if pages.calls() - before <= n {
+                // Every read made, and none failed.
+                assert!(n > 0, "{case}: nothing read");
+                assert!(!tx.backing.is_refused());
+                break;
+            }
+            assert!(
+                tx.backing.is_refused() && tx.past_first_write(),
+                "{case}, read {n} failing: the change is not refused"
+            );
+            let _ = tx.replace(at(&[2, 1]), leaf(b"z"));
+            assert!(
+                tx.backing.is_refused(),
+                "{case}, read {n} failing: a later write"
+            );
+        }
+    }
+}

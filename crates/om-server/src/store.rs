@@ -170,6 +170,12 @@ pub struct Store {
     /// (`engine::checking`). Only in debug builds.
     #[cfg(debug_assertions)]
     dropped_indexes: Vec<(Vec<u8>, Vec<u8>)>,
+    /// How many times the tree was changed (a write, a roll-back, a save
+    /// that took out an index, a serial value issued): the shadow's twin
+    /// is made again only when the tree changed outside its operations
+    /// (`engine::shadow`). Only in debug builds.
+    #[cfg(debug_assertions)]
+    tree_changes: u64,
     /// Why the file takes no more changes: a save renamed its new copy over
     /// the file and could not flush the folder, so whether the file on disk
     /// keeps the change is unknown ([`SaveError::Unknown`]). Every later
@@ -708,7 +714,7 @@ fn count_siblings_moved(root: &OwnedNode, path: &[&[u8]]) {
 /// field work `[T, 03, 01, fd]`, which change without the schema; a table
 /// occurrence's saved found set `[TO, 07]` is under a key of a table's
 /// range and counts as data the same way.
-fn feeds_derived(path: &[Vec<u8>]) -> bool {
+pub(crate) fn feeds_derived(path: &[Vec<u8>]) -> bool {
     let Some((first, rest)) = path.split_first() else {
         return true;
     };
@@ -732,6 +738,83 @@ fn feeds_derived(path: &[Vec<u8>]) -> bool {
         Some(library) if library == u64::from(LIBRARY) => false,
         _ => true,
     }
+}
+
+/// The verified-index marks and kept counts (`derived::Marks`,
+/// `derived::Counts`) a write at a path that is not a commit's own upkeep
+/// can make wrong ([`verified_at`]).
+pub(crate) enum VerifiedAt<'p> {
+    /// Every one: a write at the root.
+    All,
+    /// Those of one table that [`Affected`] names.
+    Table(Affected<'p>),
+    /// None.
+    None,
+}
+
+/// The marks and counts of one table a write can make wrong: the table's
+/// all, a field's, or one index's.
+pub(crate) struct Affected<'p> {
+    table: &'p [u8],
+    scope: Scope<'p>,
+}
+
+enum Scope<'p> {
+    Table,
+    Field(&'p [u8]),
+    Index(&'p [u8], u8),
+}
+
+impl Affected<'_> {
+    /// Whether the mark or the counts of index `id` are among them.
+    pub(crate) fn affects(&self, (t, f, kind): &IndexId) -> bool {
+        t.as_slice() == self.table
+            && match self.scope {
+                Scope::Table => true,
+                Scope::Field(field) => f.as_slice() == field,
+                Scope::Index(field, index) => f.as_slice() == field && *kind == index,
+            }
+    }
+}
+
+/// What a write at `path` that is not a commit's own upkeep
+/// (`engine::records`) can make wrong of the verified-index marks and the
+/// kept counts, the counts by the marks' rules: at, above or below a
+/// table's records `[T, 05]` or its record list `[T, 0d]`, or at or above
+/// its indexes `[T, 01]` and a field's `[T, 01, F]`, a mark of that table
+/// or field; at or below a field's postings, value `[T, 01, F, 00]` or word
+/// `[T, 01, F, 01]`, a mark of that index. The agreement check reads the
+/// postings and the records alone, so a field's counts `[T, 01, F, 10]` and
+/// `[T, 01, F, 11]`, a serial value, a library member and the rest of a
+/// table touch no mark. Only a table (a key from `80 00`) has marks; a
+/// write at the root can make any wrong. A commit keeps its marks itself,
+/// and a change of the schema forgets them all through the generation
+/// ([`Store::forget_verified`]; the store engine's backing keeps the same
+/// rule).
+pub(crate) fn verified_at(path: &[Vec<u8>]) -> VerifiedAt<'_> {
+    let Some((table, rest)) = path.split_first() else {
+        return VerifiedAt::All;
+    };
+    let is = |segment: &[u8], key: u8| segment == [key];
+    let scope = match rest {
+        [] => Scope::Table,
+        [list, ..] if is(list, keys::RECORDS) || is(list, keys::RECORD_IDS) => Scope::Table,
+        [indexes] if is(indexes, keys::INDEXES) => Scope::Table,
+        [indexes, field] if is(indexes, keys::INDEXES) => Scope::Field(field),
+        [indexes, field, index, ..] if is(indexes, keys::INDEXES) => match index.as_slice() {
+            [kind @ (keys::VALUE_INDEX | keys::WORD_INDEX)] => Scope::Index(field, *kind),
+            // The counts, `10` and `11`, and anything else under the
+            // field's index node.
+            _ => return VerifiedAt::None,
+        },
+        // A serial value, a library member, the field catalog (the
+        // generation forgets all for that) and the rest of a table.
+        _ => return VerifiedAt::None,
+    };
+    if !be_uint(table).is_some_and(|t| t >= 0x8000) {
+        return VerifiedAt::None;
+    }
+    VerifiedAt::Table(Affected { table, scope })
 }
 
 /// What a write of an operation's transaction changed
@@ -949,6 +1032,8 @@ impl Store {
             save_fault: None,
             #[cfg(debug_assertions)]
             dropped_indexes: Vec::new(),
+            #[cfg(debug_assertions)]
+            tree_changes: 0,
             unknown: None,
             generation: 0,
             accounts_at: 0,
@@ -984,6 +1069,8 @@ impl Store {
             save_fault: None,
             #[cfg(debug_assertions)]
             dropped_indexes: Vec::new(),
+            #[cfg(debug_assertions)]
+            tree_changes: 0,
             unknown: None,
             generation: 0,
             accounts_at: 0,
@@ -1552,6 +1639,7 @@ impl Store {
                 node.path.truncate(3);
                 let segments: Vec<&[u8]> = node.path.iter().map(Vec::as_slice).collect();
                 if self.root.remove(&segments).is_some() {
+                    self.changed_tree();
                     removed = true;
                     self.forget_verified(None, &node.path);
                     #[cfg(debug_assertions)]
@@ -1634,6 +1722,9 @@ impl Store {
     /// `put_record`, which makes a record a list and refuses one that
     /// holds a value), which could refuse it or put back something else.
     pub(crate) fn roll_back(&mut self, journal: Journal) {
+        if !journal.undo.is_empty() {
+            self.changed_tree();
+        }
         // The record lists, the index entries a record moved between and
         // the counts are nodes the journal kept before the record's own
         // undo, so they are put back after it, as they were.
@@ -1685,6 +1776,21 @@ impl Store {
     #[cfg(debug_assertions)]
     pub(crate) fn tree(&self) -> &OwnedNode {
         &self.root
+    }
+
+    /// How many times the tree was changed, for the shadow
+    /// (`engine::shadow`).
+    #[cfg(debug_assertions)]
+    pub(crate) fn tree_changes(&self) -> u64 {
+        self.tree_changes
+    }
+
+    /// The tree was changed: counted in a debug build, for the shadow.
+    fn changed_tree(&mut self) {
+        #[cfg(debug_assertions)]
+        {
+            self.tree_changes += 1;
+        }
     }
 
     /// The store's version, which views of it read at.
@@ -1801,6 +1907,7 @@ impl Store {
                     &path,
                     OwnedNode::leaf(Vec::new(), om_scsu::encode_scsu(&next)),
                 );
+                self.changed_tree();
                 self.dirty = true;
             }
         }
@@ -1966,12 +2073,14 @@ impl Store {
                     from = depth;
                 }
                 journal.replace(&mut self.root, path.to_vec(), placed);
+                self.changed_tree();
             }
             None => {
                 if self.root.at(&segments).is_none() {
                     return Ok(None);
                 }
                 journal.take(&mut self.root, path.to_vec());
+                self.changed_tree();
             }
         }
         self.dirty = true;
@@ -2005,59 +2114,22 @@ impl Store {
 
     /// Forget the verified-index marks and the kept counts
     /// (`derived::Marks`, `derived::Counts`) a write at `path` that is not
-    /// a commit's own upkeep (`engine::records`) can make wrong, the counts
-    /// by the marks' rules: at, above or below a table's records `[T, 05]`
-    /// or its record list `[T, 0d]`, or
-    /// at or above its indexes `[T, 01]` and a field's `[T, 01, F]`, a mark
-    /// of that table or field; at or below a field's postings, value
-    /// `[T, 01, F, 00]` or word `[T, 01, F, 01]`, a mark of that index. The
-    /// agreement check reads the postings and the records alone, so a
-    /// field's counts `[T, 01, F, 10]` and `[T, 01, F, 11]`, a serial value,
-    /// a library member and the rest of a table touch no mark. A commit
-    /// keeps its marks itself, and a change of the schema forgets them all
-    /// through the generation.
+    /// a commit's own upkeep (`engine::records`) can make wrong
+    /// ([`verified_at`] says which).
     fn forget_verified(&mut self, journal: Option<&mut Journal>, path: &[Vec<u8>]) {
-        let Some((table, rest)) = path.split_first() else {
-            self.forget_marks(journal);
-            return;
-        };
-        /// What a write can make wrong: a table's marks, a field's, one
-        /// index's.
-        enum Scope<'p> {
-            Table,
-            Field(&'p [u8]),
-            Index(&'p [u8], u8),
-        }
-        let is = |segment: &[u8], key: u8| segment == [key];
-        let scope = match rest {
-            [] => Scope::Table,
-            [list, ..] if is(list, keys::RECORDS) || is(list, keys::RECORD_IDS) => Scope::Table,
-            [indexes] if is(indexes, keys::INDEXES) => Scope::Table,
-            [indexes, field] if is(indexes, keys::INDEXES) => Scope::Field(field),
-            [indexes, field, index, ..] if is(indexes, keys::INDEXES) => match index.as_slice() {
-                [kind @ (keys::VALUE_INDEX | keys::WORD_INDEX)] => Scope::Index(field, *kind),
-                // The counts, `10` and `11`, and anything else under the
-                // field's index node.
-                _ => return,
-            },
-            // A serial value, a library member, the field catalog (the
-            // generation forgets all for that) and the rest of a table.
-            _ => return,
+        let affected = match verified_at(path) {
+            VerifiedAt::All => {
+                self.forget_marks(journal);
+                return;
+            }
+            VerifiedAt::None => return,
+            VerifiedAt::Table(affected) => affected,
         };
         // Only a table has marks and counts.
-        if (self.derived.marks().is_empty() && self.derived.counts().is_empty())
-            || !be_uint(table).is_some_and(|t| t >= 0x8000)
-        {
+        if self.derived.marks().is_empty() && self.derived.counts().is_empty() {
             return;
         }
-        let affected = |(t, f, kind): &IndexId| {
-            t == table
-                && match scope {
-                    Scope::Table => true,
-                    Scope::Field(field) => f.as_slice() == field,
-                    Scope::Index(field, index) => f.as_slice() == field && *kind == index,
-                }
-        };
+        let affected = |id: &IndexId| affected.affects(id);
         let counted = self.derived.counts().keys().any(affected);
         if !self.derived.marks().keys().any(affected) && !counted {
             return;
@@ -2339,6 +2411,8 @@ impl Store {
             save_fault: None,
             #[cfg(debug_assertions)]
             dropped_indexes: Vec::new(),
+            #[cfg(debug_assertions)]
+            tree_changes: 0,
             unknown: None,
             generation: 0,
             accounts_at: 0,
@@ -2666,6 +2740,8 @@ pub(crate) mod tests {
             save_fault: None,
             #[cfg(debug_assertions)]
             dropped_indexes: Vec::new(),
+            #[cfg(debug_assertions)]
+            tree_changes: 0,
             unknown: None,
             generation: 0,
             accounts_at: 0,

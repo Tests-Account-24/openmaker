@@ -12,11 +12,19 @@ use om_hbam::slot::be_uint;
 use om_hbam::OwnedNode;
 use om_protocol::write::{Conflict, KeyPath};
 
+#[cfg(any(test, debug_assertions))]
+use om_store::draft::Frozen;
+
+#[cfg(any(test, debug_assertions))]
+use super::backing::store::Beneath;
+use super::backing::{Backing, SavepointEnd};
+#[cfg(any(test, debug_assertions))]
+use super::paged::PagedView;
 use super::view::{Child, Direction, Head, ReadError, Step, Version, View};
 use crate::derived::Derived;
 use crate::locks::{LockTable, LockUser};
 use crate::recalc::TableBasis;
-use crate::store::{IndexId, Journal, Store, Writing, Written};
+use crate::store::{IndexId, Store, Writing, Written};
 
 /// How many paths a transaction keeps for [`View::changed_since`] before it
 /// keeps an ancestor of some in their stead ([`Changed`]).
@@ -164,10 +172,9 @@ pub enum Hold<'h, 'a> {
 /// values, indexes, library entries and basis, which the deferred field
 /// work finished at opening keeps the same way.
 pub struct Transaction<'a> {
-    pub(super) store: &'a mut Store,
-    /// Every change the operation made to the tree, which the engine
-    /// stores or takes back.
-    pub(super) journal: Journal,
+    /// What it reads and writes through: the file engine's store and the
+    /// journal of the change ([`Backing`]).
+    pub(super) backing: Backing<'a>,
     /// Whether the operation began a commit ([`Self::begin_commit`]), which
     /// is saved even if it writes nothing.
     pub(super) committing: bool,
@@ -227,7 +234,7 @@ pub(crate) fn written<T>(store: &mut Store, write: impl FnOnce(&mut Transaction<
     // Read by the debug-only check alone; held to the end in either build,
     // so the journal is dropped where it always was.
     #[cfg_attr(not(debug_assertions), allow(unused_variables))]
-    let journal = std::mem::replace(&mut tx.journal, tx.store.begin_commit());
+    let journal = tx.backing.take_journal();
     drop(tx);
     #[cfg(debug_assertions)]
     if let Some(check) = check {
@@ -248,7 +255,7 @@ pub(crate) fn taken_back<T>(store: &mut Store, write: impl FnOnce(&mut Transacti
     tx.settle();
     #[cfg(debug_assertions)]
     let check = tx.check.take();
-    let journal = std::mem::replace(&mut tx.journal, tx.store.begin_commit());
+    let journal = tx.backing.take_journal();
     drop(tx);
     #[cfg(debug_assertions)]
     let settled = check.map(|check| check.finish(store, &journal));
@@ -262,10 +269,14 @@ pub(crate) fn taken_back<T>(store: &mut Store, write: impl FnOnce(&mut Transacti
 
 impl<'a> Transaction<'a> {
     pub(super) fn new(store: &'a mut Store) -> Self {
-        let journal = store.begin_commit();
+        Self::over(Backing::file(store))
+    }
+
+    /// A transaction over `backing`: the file engine's ([`Self::new`]) or
+    /// the store engine's.
+    pub(crate) fn over(backing: Backing<'a>) -> Self {
         Transaction {
-            store,
-            journal,
+            backing,
             committing: false,
             reserved: false,
             stored_lines: Vec::new(),
@@ -287,7 +298,9 @@ impl<'a> Transaction<'a> {
     /// Check the operation's reads and writes (`super::checking`).
     #[cfg(debug_assertions)]
     pub(super) fn checked(&mut self) {
-        self.check = Some(Box::new(super::checking::Check::new(self.store)));
+        if let Some(store) = self.backing.file_store() {
+            self.check = Some(Box::new(super::checking::Check::new(store)));
+        }
     }
 
     /// Put `node` (with its children) at `path`, replacing whatever is
@@ -361,13 +374,10 @@ impl<'a> Transaction<'a> {
         node: OwnedNode,
         how: Writing,
     ) -> Result<(), String> {
-        self.assert_not_lent(&path);
+        self.assert_not_lent(&path, true);
         #[cfg(debug_assertions)]
         let recorded = self.check.as_ref().map(|_| node.clone());
-        let Some(written) = self
-            .store
-            .write_in(&mut self.journal, &path, Some(node), how)?
-        else {
+        let Some(written) = self.backing.write(&path, Some(node), how)? else {
             return Ok(());
         };
         #[cfg(debug_assertions)]
@@ -391,13 +401,13 @@ impl<'a> Transaction<'a> {
     /// Remove the node at `path` and everything under it
     /// (`om_store::tree::Edit::Delete`).
     pub fn remove(&mut self, path: Vec<Vec<u8>>) -> Result<(), String> {
-        self.assert_not_lent(&path);
+        self.assert_not_lent(&path, true);
         let how = Writing {
             upkeep: self.upkeep,
             counted: false,
             unchecked: false,
         };
-        let Some(written) = self.store.write_in(&mut self.journal, &path, None, how)? else {
+        let Some(written) = self.backing.write(&path, None, how)? else {
             return Ok(());
         };
         #[cfg(debug_assertions)]
@@ -460,9 +470,14 @@ impl<'a> Transaction<'a> {
     /// table's library this way while it rewrites the table's records
     /// (`engine::field_work`). While the loan lasts `work` writes elsewhere
     /// and nothing writes beneath `path` (a debug build panics if it does);
-    /// nothing reads `path` or beneath it through the transaction either
-    /// (a debug build panics), so that every read of the lent subtree is
-    /// one of the loan's.
+    /// nothing reads `path` or beneath it through the transaction either,
+    /// so that every read of the lent subtree is one of the loan's, nor
+    /// lists, counts, walks or reads whole a node above it, nor replaces or
+    /// removes one, each of which would answer or leave the tree otherwise
+    /// on each backing (a debug build panics on either; a head read above
+    /// it answers the same). A read of the loan that failed
+    /// (the store engine's) fails the loan: `work`'s answer is replaced by
+    /// that read's error.
     ///
     /// The file engine moves the node out of its tree, uncopied, into the
     /// loan, and puts it back where it was at the end, as the store's work
@@ -476,51 +491,73 @@ impl<'a> Transaction<'a> {
     /// earlier writes beneath it laid over (op73 releases container data
     /// before its recalculation lends the library), frozen for the loan,
     /// which is the same thing, since nothing beneath `path` is written
-    /// while it lasts. A read of it that fails there (the store engine's;
-    /// the file engine's never fail) is noted by the loan and answered as a
-    /// member the library does not hold; the operation then counts it as a
-    /// read that failed (docs/server-storage.md 5, "A read that fails"),
-    /// which takes its change back. A loan cannot outlive the operation: it
+    /// while it lasts. A read that fails as the store engine looks for the
+    /// node fails the loan before `work` runs; a read of the lent subtree
+    /// that fails there (the store engine's; the file engine's never fail)
+    /// is noted by the loan and answered as a member the library does not
+    /// hold, and the loan then fails. Either is a read that failed for the
+    /// operation (docs/server-storage.md 5, "A read that fails"), which
+    /// takes its change back. A loan cannot outlive the operation: it
     /// ends when `work` returns, and loans do not nest.
     pub(super) fn lend<T>(
         &mut self,
         path: &[Vec<u8>],
-        work: impl FnOnce(&mut Self, Option<Lent>) -> T,
-    ) -> T {
+        work: impl FnOnce(&mut Self, Option<Lent>) -> Result<T, ReadError>,
+    ) -> Result<T, ReadError> {
         assert!(self.lent.is_none(), "a loan while another lasts");
         let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
-        let taken = self.store.lend(&segments).map(|node| Lent(Arc::new(node)));
+        // A read that fails as the store engine looks for the node fails
+        // the loan before `work` runs.
+        let taken = self.backing.lend(&segments)?;
         #[cfg(debug_assertions)]
         if let Some(check) = &mut self.check {
             check.lend(path);
         }
         self.lent = Some(path.to_vec());
-        let back = taken.as_ref().map(|lent| Arc::clone(&lent.0));
+        let back = taken.clone();
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(self, taken)));
         self.lent = None;
-        if let Some(node) = back {
-            let node = Arc::try_unwrap(node).unwrap_or_else(|node| (*node).clone());
-            self.store.give_back(&segments, node);
+        let failed = back.as_ref().and_then(Lent::failed);
+        if let Some(lent) = back {
+            self.backing.give_back(&segments, lent);
         }
         #[cfg(debug_assertions)]
         if let Some(check) = &mut self.check {
             check.returned(path);
         }
-        done.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        let done = done.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        match failed {
+            Some(error) => Err(error),
+            None => done,
+        }
     }
 
     /// A debug build's guard of a loan ([`Self::lend`]): nothing writes or
-    /// reads at or beneath the lent path while it lasts.
-    fn assert_not_lent<S: AsRef<[u8]>>(&self, path: &[S]) {
+    /// reads at or beneath the lent path while it lasts, and, when `above`
+    /// (a write, a listing, a count, a walk or a subtree), nothing does at
+    /// a proper ancestor of it either. The file engine's tree lacks the
+    /// lent node while the loan lasts, as it moved it out, and the store
+    /// engine's holds it: such a read would answer otherwise on each
+    /// backing, and a node above replaced or removed would take the lent
+    /// one with it on the store engine alone (the file engine puts its
+    /// loan back, parents and all). A head read of an ancestor answers the
+    /// same on both.
+    fn assert_not_lent<S: AsRef<[u8]>>(&self, path: &[S], above: bool) {
         if let Some(lent) = &self.lent {
-            let beneath = path.len() >= lent.len()
-                && lent
-                    .iter()
-                    .zip(path)
-                    .all(|(l, p)| l.as_slice() == p.as_ref());
+            let shared = lent
+                .iter()
+                .zip(path)
+                .take_while(|(l, p)| l.as_slice() == p.as_ref())
+                .count();
             debug_assert!(
-                !beneath,
-                "a write or read beneath the subtree lent out at {lent:02x?}"
+                shared < lent.len(),
+                "a write or read beneath the subtree lent out at {}",
+                super::backing::shown_path(lent)
+            );
+            debug_assert!(
+                !(above && shared == path.len()),
+                "a write or a whole read above the subtree lent out at {}",
+                super::backing::shown_path(lent)
             );
         }
     }
@@ -573,14 +610,12 @@ impl<'a> Transaction<'a> {
             self.schema_pending,
             self.wrote_member_keys,
         );
-        let inner = self.store.begin_commit();
-        let outer = std::mem::replace(&mut self.journal, inner);
+        let begun = self.backing.begin_savepoint();
         #[cfg(debug_assertions)]
-        if let Some(check) = &mut self.check {
-            check.savepoint(self.store);
+        if let (Some(check), Some(store)) = (&mut self.check, self.backing.file_store()) {
+            check.savepoint(store);
         }
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(self)));
-        let inner = std::mem::replace(&mut self.journal, outer);
         self.written_before_savepoint = before;
         #[cfg(test)]
         {
@@ -588,7 +623,7 @@ impl<'a> Transaction<'a> {
         }
         match done {
             Ok(Ok(value)) => {
-                self.journal.absorb(inner);
+                self.backing.end_savepoint(begun, SavepointEnd::Kept);
                 #[cfg(debug_assertions)]
                 if let Some(check) = &mut self.check {
                     check.kept();
@@ -596,7 +631,7 @@ impl<'a> Transaction<'a> {
                 Ok(value)
             }
             Ok(Err(error)) => {
-                self.store.roll_back(inner);
+                self.backing.end_savepoint(begun, SavepointEnd::TakenBack);
                 let (lines, released, emptied, pending, member_keys) = at;
                 self.stored_lines.truncate(lines);
                 self.released_libraries.truncate(released);
@@ -604,13 +639,13 @@ impl<'a> Transaction<'a> {
                 self.schema_pending = pending;
                 self.wrote_member_keys = member_keys;
                 #[cfg(debug_assertions)]
-                if let Some(check) = &mut self.check {
-                    check.taken_back(self.store);
+                if let (Some(check), Some(store)) = (&mut self.check, self.backing.file_store()) {
+                    check.taken_back(store);
                 }
                 Err(error)
             }
             Err(panic) => {
-                self.store.roll_back_unwound(inner);
+                self.backing.end_savepoint(begun, SavepointEnd::Unwound);
                 std::panic::resume_unwind(panic)
             }
         }
@@ -625,7 +660,7 @@ impl<'a> Transaction<'a> {
     /// puts back what the file counted before. The store engine keeps no
     /// such count: its change is the entry, empty or not.
     pub(super) fn count_as_changed(&mut self) {
-        self.store.count_as_changed(&mut self.journal);
+        self.backing.count_as_changed();
     }
 
     /// op73's field work changed the file: every verified-index mark and
@@ -636,7 +671,7 @@ impl<'a> Transaction<'a> {
     /// journal keeps to take back; the store engine keeps the marks and
     /// counts as each server's cache, never logged, and has no generation.
     pub(super) fn forget_marks(&mut self) {
-        self.store.forget_every_mark(&mut self.journal);
+        self.backing.forget_every_mark();
     }
 
     /// Keep the verified-index mark of index `id`, that it agrees with its
@@ -646,7 +681,7 @@ impl<'a> Transaction<'a> {
     /// with a version and never logged (docs/server-storage.md 5, "The
     /// verified-index marks").
     pub(super) fn mark_index(&mut self, id: IndexId, agrees: bool) {
-        self.store.keep_mark(&mut self.journal, id, agrees);
+        self.backing.keep_mark(id, agrees);
     }
 
     /// Keep `counts` as index `id`'s counts (its entries' records together
@@ -656,7 +691,7 @@ impl<'a> Transaction<'a> {
     /// an index it counted whole or whose entries it changed itself from
     /// counts it knew (`engine::records`).
     pub(super) fn keep_counts(&mut self, id: IndexId, counts: (u64, u64)) {
-        self.store.keep_counts(&mut self.journal, id, counts);
+        self.backing.keep_counts(id, counts);
     }
 
     /// A write of a table's own node `[T]`, its delete or its subtree
@@ -682,6 +717,14 @@ impl<'a> Transaction<'a> {
         self.written.add(path);
     }
 
+    /// The paths the transaction's writes changed, each standing for itself
+    /// and everything beneath it ([`Changed`]): where the shadow compares
+    /// its twin's tree (`super::shadow`).
+    #[cfg(debug_assertions)]
+    pub(super) fn written_paths(&self) -> Vec<Vec<Vec<u8>>> {
+        self.written.kept.iter().cloned().collect()
+    }
+
     /// How many paths the transaction keeps for [`View::changed_since`] (a
     /// test's, `checking::tests`).
     #[cfg(all(test, debug_assertions))]
@@ -694,7 +737,7 @@ impl<'a> Transaction<'a> {
     /// reach it: an account the operation wrote reads as written.
     pub fn derived(&mut self) -> Arc<Derived> {
         self.settle();
-        self.store.derived().clone()
+        self.backing.derived().clone()
     }
 
     /// Read the derived state again after writes that reached it, the
@@ -703,21 +746,29 @@ impl<'a> Transaction<'a> {
     /// (`FileEngine::submit`).
     pub(super) fn settle(&mut self) {
         if std::mem::take(&mut self.schema_pending) {
-            self.store.schema_changed_in(&mut self.journal);
-            self.store.follow_accounts(Some(&mut self.journal));
+            self.backing.settle_schema();
         }
     }
 
     /// Whether the file may not be written.
     pub fn is_read_only(&self) -> bool {
-        self.store.is_read_only()
+        self.backing.is_read_only()
+    }
+
+    /// Whether a write's error is a read that failed beneath the backing
+    /// (the store engine's: a write reads the node it replaces), not a
+    /// refusal of what the write asks: the operation then ends as on any
+    /// read that failed (docs/server-storage.md 5, "A read that fails").
+    /// Never on the file engine, whose reads do not fail.
+    pub(super) fn read_failed(&self) -> bool {
+        self.backing.read_failed()
     }
 
     /// A write the operation needed was refused ([`Self::replace`]): the
     /// engine takes back the rest of its commit and fails its save, as
     /// content the file cannot hold.
     pub fn refuse(&mut self, reason: String) {
-        self.journal.refuse(reason);
+        self.backing.refuse(reason);
     }
 
     /// GenerateMemberKey's issued keys are being written (op86).
@@ -756,7 +807,7 @@ impl<'a> Transaction<'a> {
     /// field work and the deferred work at opening do not ask: a read that
     /// fails takes them back whole wherever it came (`schema::update_table`).
     pub fn past_first_write(&self) -> bool {
-        self.written_before_savepoint || self.journal.wrote_tree() || self.journal.is_refused()
+        self.written_before_savepoint || self.backing.wrote_tree() || self.backing.is_refused()
     }
 
     /// The commit begun ([`Self::begin_commit`]) is refused before its
@@ -778,11 +829,11 @@ impl<'a> Transaction<'a> {
         );
         #[cfg(debug_assertions)]
         assert!(
-            !self.journal.changed()
+            !self.backing.changed()
                 && self
-                    .journal
+                    .backing
                     .kept_schema()
-                    .is_none_or(|kept| kept.counts() == self.store.derived().counts()),
+                    .is_none_or(|kept| kept.counts() == self.backing.derived().counts()),
             "a commit withdrawn with a change beside the tree to put back"
         );
         self.committing = false;
@@ -798,11 +849,7 @@ impl<'a> Transaction<'a> {
         match done {
             Ok(value) => value,
             Err(panic) => {
-                let journal = std::mem::replace(&mut self.journal, self.store.begin_commit());
-                self.store.roll_back_unwound(journal);
-                // Begun again from the store as it was put back, so that the
-                // engine, rolling this one back, leaves it so.
-                self.journal = self.store.begin_commit();
+                self.backing.unwind();
                 std::panic::resume_unwind(panic)
             }
         }
@@ -817,7 +864,7 @@ impl<'a> Transaction<'a> {
     /// version (`Store::set_basis_in`; docs/server-storage.md 5, "The
     /// basis of stored calculations").
     pub fn basis(&self, table: &[u8]) -> Option<&TableBasis> {
-        self.store.bases().get(table)
+        self.backing.bases().get(table)
     }
 
     /// Set `table`'s basis (`None`: it has none), a write of the version's
@@ -825,10 +872,7 @@ impl<'a> Transaction<'a> {
     pub fn set_basis(&mut self, table: &[u8], basis: Option<TableBasis>) {
         #[cfg(debug_assertions)]
         let recorded = self.check.as_ref().map(|_| basis.clone());
-        if self
-            .store
-            .set_basis_in(Some(&mut self.journal), table, basis)
-        {
+        if self.backing.set_basis(table, basis) {
             #[cfg(debug_assertions)]
             if let (Some(check), Some(basis)) = (&mut self.check, recorded) {
                 check.wrote_basis(table, basis);
@@ -864,12 +908,91 @@ impl<'a> Transaction<'a> {
 /// ([`Transaction::lend`]), whole and read-only, owned so that what cannot
 /// borrow the transaction may hold it.
 #[derive(Clone)]
-pub(crate) struct Lent(Arc<OwnedNode>);
+pub(crate) struct Lent(Loan);
+
+#[derive(Clone)]
+enum Loan {
+    /// The file engine's: the node moved out of its tree.
+    File(Arc<OwnedNode>),
+    /// The store engine's: a frozen version of the tree as written, read
+    /// at the lent path, and the first read of it that failed.
+    #[cfg(any(test, debug_assertions))]
+    Store {
+        frozen: Frozen<Beneath>,
+        path: Vec<Vec<u8>>,
+        failed: Arc<Mutex<Option<ReadError>>>,
+    },
+}
 
 impl Lent {
-    /// The node at `path` below the lent one, if it is there.
+    /// The file engine's loan: the node moved out of its tree.
+    pub(crate) fn file(node: OwnedNode) -> Lent {
+        Lent(Loan::File(Arc::new(node)))
+    }
+
+    /// The store engine's loan of the subtree at `path` of `frozen`.
+    #[cfg(any(test, debug_assertions))]
+    pub(crate) fn store(frozen: Frozen<Beneath>, path: Vec<Vec<u8>>) -> Lent {
+        Lent(Loan::Store {
+            frozen,
+            path,
+            failed: Arc::default(),
+        })
+    }
+
+    /// The lent node, to put back where it was: uncopied when the loan is
+    /// its last holder; nothing for the store engine's, which took nothing
+    /// out.
+    pub(crate) fn into_node(self) -> Option<OwnedNode> {
+        match self.0 {
+            Loan::File(node) => Some(Arc::try_unwrap(node).unwrap_or_else(|node| (*node).clone())),
+            #[cfg(any(test, debug_assertions))]
+            Loan::Store { .. } => None,
+        }
+    }
+
+    /// The node at `path` below the lent one, if it is there. On the store
+    /// engine a read that fails is noted ([`Self::failed`]) and answered as
+    /// nothing there.
     pub(crate) fn at(&self, path: &[&[u8]]) -> Option<Cow<'_, OwnedNode>> {
-        self.0.at(path).map(Cow::Borrowed)
+        match &self.0 {
+            Loan::File(node) => node.at(path).map(Cow::Borrowed),
+            #[cfg(any(test, debug_assertions))]
+            Loan::Store {
+                frozen,
+                path: lent,
+                failed,
+            } => {
+                let mut full: Vec<&[u8]> = lent.iter().map(Vec::as_slice).collect();
+                full.extend_from_slice(path);
+                let read = PagedView::open(frozen.reader(), frozen.root()).and_then(|view| {
+                    view.subtree(&full, super::NO_LIMIT)
+                        .map(|node| node.map(Cow::into_owned))
+                });
+                match read {
+                    Ok(node) => node.map(Cow::Owned),
+                    Err(error) => {
+                        failed
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .get_or_insert(error);
+                        None
+                    }
+                }
+            }
+        }
+    }
+
+    /// The first read of the loan that failed: the store engine's.
+    fn failed(&self) -> Option<ReadError> {
+        match &self.0 {
+            Loan::File(_) => None,
+            #[cfg(any(test, debug_assertions))]
+            Loan::Store { failed, .. } => failed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        }
     }
 }
 
@@ -878,14 +1001,14 @@ impl Lent {
 /// the starting tree with the writes applied in order (`super::checking`).
 impl View for Transaction<'_> {
     fn version(&self) -> Version {
-        self.store.version()
+        self.backing.version()
     }
 
     fn node(&self, path: &[&[u8]]) -> Result<Option<Head<'_>>, ReadError> {
-        self.assert_not_lent(path);
+        self.assert_not_lent(path, false);
         #[cfg(test)]
         self.read_fault(path)?;
-        let ours = self.store.tree_view().head(path);
+        let ours = self.backing.head(path)?;
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
             let owned = ours.clone().map(Head::into_owned);
@@ -901,19 +1024,19 @@ impl View for Transaction<'_> {
         path: &[&[u8]],
         limit: usize,
     ) -> Result<Option<Cow<'_, OwnedNode>>, ReadError> {
-        self.assert_not_lent(path);
+        self.assert_not_lent(path, true);
         #[cfg(test)]
         self.read_fault(path)?;
-        let ours = self.store.tree_view().lend(path, limit);
+        let ours = self.backing.subtree(path, limit);
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
-            let owned = ours.clone().map(|node| node.cloned());
+            let owned = ours.clone().map(|node| node.map(Cow::into_owned));
             check.read("subtree", path, &owned, |view| {
                 view.subtree(path, limit)
                     .map(|node| node.map(Cow::into_owned))
             });
         }
-        Ok(ours?.map(Cow::Borrowed))
+        ours
     }
 
     fn children_page<'v>(
@@ -924,14 +1047,13 @@ impl View for Transaction<'_> {
         max: usize,
         out: &mut Vec<Child<'v>>,
     ) -> Result<bool, ReadError> {
-        self.assert_not_lent(path);
+        self.assert_not_lent(path, true);
         #[cfg(test)]
         self.read_fault(path)?;
         let given = out.len();
         let more = self
-            .store
-            .tree_view()
-            .children_into(path, from, direction, max, out)?;
+            .backing
+            .children_page(path, from, direction, max, out)?;
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
             let owned = (owned_children(&out[given..]), more);
@@ -957,14 +1079,13 @@ impl View for Transaction<'_> {
         limit: usize,
         out: &mut Vec<Cow<'v, OwnedNode>>,
     ) -> Result<bool, ReadError> {
-        self.assert_not_lent(path);
+        self.assert_not_lent(path, true);
         #[cfg(test)]
         self.read_fault(path)?;
         let given = out.len();
         let more = self
-            .store
-            .tree_view()
-            .subtrees_into(path, from, direction, max, limit, out);
+            .backing
+            .subtrees_page(path, from, direction, max, limit, out);
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
             let owned = more.clone().map(|more| {
@@ -992,11 +1113,11 @@ impl View for Transaction<'_> {
         max: usize,
         out: &mut Vec<Step<'v>>,
     ) -> Result<Option<Vec<Vec<u8>>>, ReadError> {
-        self.assert_not_lent(path);
+        self.assert_not_lent(path, true);
         #[cfg(test)]
         self.read_fault(path)?;
         let given = out.len();
-        let resume = self.store.tree_view().walk_into(path, after, max, out);
+        let resume = self.backing.walk_page(path, after, max, out)?;
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
             let owned = (owned_steps(&out[given..]), resume.clone());
@@ -1016,14 +1137,14 @@ impl View for Transaction<'_> {
     /// besides what changed between versions.
     fn changed_since(&self, path: &[&[u8]], since: Version) -> Result<bool, ReadError> {
         let owned: Vec<Vec<u8>> = path.iter().map(|segment| segment.to_vec()).collect();
-        Ok(self.written.touches(&owned) || self.store.tree_view().changed_since(path, since)?)
+        Ok(self.written.touches(&owned) || self.backing.changed_since(path, since)?)
     }
 
     fn count_children(&self, path: &[&[u8]]) -> Result<usize, ReadError> {
-        self.assert_not_lent(path);
+        self.assert_not_lent(path, true);
         #[cfg(test)]
         self.read_fault(path)?;
-        let ours = self.store.tree_view().count_children(path)?;
+        let ours = self.backing.count_children(path)?;
         #[cfg(debug_assertions)]
         if let Some(check) = &self.check {
             check.read("count", path, &ours, |view| {
@@ -1118,7 +1239,7 @@ impl Transaction<'_> {
     /// released or emptied; in the journal in use or in those it nests in.
     fn changed_beside_tree(&self) -> bool {
         self.beside_before_savepoint
-            || self.journal.kept_beside_tree()
+            || self.backing.kept_beside_tree()
             || !self.stored_lines.is_empty()
             || !self.released_libraries.is_empty()
             || !self.emptied_libraries.is_empty()
@@ -1148,6 +1269,10 @@ pub struct Locks<'a> {
     /// Locks held while the operation's changes are stored, released
     /// after ([`Self::lock_while_stored`]).
     while_stored: Vec<(KeyPath, LockUser, u16)>,
+    /// The calls the operation makes of the table, recorded or replayed
+    /// for the shadow (`super::shadow`); none otherwise.
+    #[cfg(debug_assertions)]
+    calls: Option<Calls>,
 }
 
 impl<'a> Locks<'a> {
@@ -1158,6 +1283,8 @@ impl<'a> Locks<'a> {
             taken: Vec::new(),
             releases: Vec::new(),
             while_stored: Vec::new(),
+            #[cfg(debug_assertions)]
+            calls: None,
         }
     }
 
@@ -1171,11 +1298,29 @@ impl<'a> Locks<'a> {
 
     /// `LockTable::holds`.
     pub fn holds(&mut self, path: &[Vec<u8>], user: LockUser, lock_type: u16) -> bool {
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            let ask = LockAsk::Holds(path.to_vec(), user, lock_type);
+            return self
+                .asked(ask, |locks| {
+                    LockAnswer::Bool(locks.table().holds(path, user, lock_type))
+                })
+                .bool();
+        }
         self.table().holds(path, user, lock_type)
     }
 
     /// `LockTable::held_by_other`.
     pub fn held_by_other(&mut self, path: &[Vec<u8>], user: LockUser) -> bool {
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            let ask = LockAsk::HeldByOther(path.to_vec(), user);
+            return self
+                .asked(ask, |locks| {
+                    LockAnswer::Bool(locks.table().held_by_other(path, user))
+                })
+                .bool();
+        }
         self.table().held_by_other(path, user)
     }
 
@@ -1187,7 +1332,19 @@ impl<'a> Locks<'a> {
         lock_type: u16,
         holder: &str,
     ) -> Result<(), Conflict> {
-        self.table().lock(path, user, lock_type, holder)?;
+        #[cfg(debug_assertions)]
+        let locked = if self.calls.is_some() {
+            let ask = LockAsk::Lock(path.to_vec(), user, lock_type, holder.to_owned());
+            self.asked(ask, |locks| {
+                LockAnswer::Locked(locks.table().lock(path, user, lock_type, holder))
+            })
+            .locked()
+        } else {
+            self.table().lock(path, user, lock_type, holder)
+        };
+        #[cfg(not(debug_assertions))]
+        let locked = self.table().lock(path, user, lock_type, holder);
+        locked?;
         self.taken.push((path.to_vec(), user, lock_type));
         Ok(())
     }
@@ -1201,11 +1358,29 @@ impl<'a> Locks<'a> {
         to: u16,
         holder: &str,
     ) -> Result<(), Conflict> {
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            let ask = LockAsk::Upgrade(path.to_vec(), user, from, to, holder.to_owned());
+            return self
+                .asked(ask, |locks| {
+                    LockAnswer::Locked(locks.table().upgrade(path, user, from, to, holder))
+                })
+                .locked();
+        }
         self.table().upgrade(path, user, from, to, holder)
     }
 
     /// `LockTable::unlock`, kept.
     pub fn unlock(&mut self, path: &[Vec<u8>], user: LockUser, lock_type: u16) -> bool {
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            let ask = LockAsk::Unlock(path.to_vec(), user, lock_type);
+            return self
+                .asked(ask, |locks| {
+                    LockAnswer::Bool(locks.table().unlock(path, user, lock_type))
+                })
+                .bool();
+        }
         self.table().unlock(path, user, lock_type)
     }
 
@@ -1213,21 +1388,53 @@ impl<'a> Locks<'a> {
     /// server script's commit held it from its start before the engine
     /// interface, so no lock request ran between its checks and its store.
     pub fn hold(&mut self) {
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            self.asked(LockAsk::Hold, |locks| {
+                locks.table();
+                LockAnswer::Done
+            });
+            return;
+        }
         self.table();
     }
 
     /// `LockTable::release_path`, kept.
     pub fn release_path(&mut self, path: &[Vec<u8>], user: LockUser) {
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            self.asked(LockAsk::ReleasePath(path.to_vec(), user), |locks| {
+                locks.table().release_path(path, user);
+                LockAnswer::Done
+            });
+            return;
+        }
         self.table().release_path(path, user);
     }
 
     /// `LockTable::release_txn`, kept.
     pub fn release_txn(&mut self, user: LockUser) {
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            self.asked(LockAsk::ReleaseTxn(user), |locks| {
+                locks.table().release_txn(user);
+                LockAnswer::Done
+            });
+            return;
+        }
         self.table().release_txn(user);
     }
 
     /// `LockTable::release_connection`, kept.
     pub fn release_connection(&mut self, connection: u32) {
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            self.asked(LockAsk::ReleaseConnection(connection), |locks| {
+                locks.table().release_connection(connection);
+                LockAnswer::Done
+            });
+            return;
+        }
         self.table().release_connection(connection);
     }
 
@@ -1240,6 +1447,30 @@ impl<'a> Locks<'a> {
     /// mutex taken only while it takes and releases them. An operation that
     /// takes these uses the table for nothing else.
     pub fn lock_while_stored(
+        &mut self,
+        user: LockUser,
+        holder: &str,
+        locks: &[(KeyPath, u16)],
+    ) -> Result<(), String> {
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            let ask = LockAsk::LockWhileStored(user, holder.to_owned(), locks.to_vec());
+            let replaying = matches!(self.calls, Some(Calls::Replaying(..)));
+            let stored = self
+                .asked(ask, |this| {
+                    LockAnswer::Stored(this.lock_while_stored_in_table(user, holder, locks))
+                })
+                .stored();
+            if replaying && stored.is_ok() {
+                let held = locks.iter().map(|(path, t)| (path.clone(), user, *t));
+                self.while_stored.extend(held);
+            }
+            return stored;
+        }
+        self.lock_while_stored_in_table(user, holder, locks)
+    }
+
+    fn lock_while_stored_in_table(
         &mut self,
         user: LockUser,
         holder: &str,
@@ -1267,6 +1498,24 @@ impl<'a> Locks<'a> {
     /// Release the locks [`Self::lock_while_stored`] took, now: the
     /// operation was refused after it took them.
     pub fn release_while_stored(&mut self) {
+        #[cfg(debug_assertions)]
+        if matches!(self.calls, Some(Calls::Replaying(..))) {
+            self.while_stored.clear();
+            self.asked(LockAsk::ReleaseWhileStored, |_| LockAnswer::Done);
+            return;
+        }
+        #[cfg(debug_assertions)]
+        if self.calls.is_some() {
+            self.asked(LockAsk::ReleaseWhileStored, |locks| {
+                locks.release_while_stored_in_table();
+                LockAnswer::Done
+            });
+            return;
+        }
+        self.release_while_stored_in_table();
+    }
+
+    fn release_while_stored_in_table(&mut self) {
         let held = std::mem::take(&mut self.while_stored);
         let table = self.table();
         for (path, user, lock_type) in &held {
@@ -1286,6 +1535,76 @@ impl<'a> Locks<'a> {
     /// fails.
     pub fn release_once_stored(&mut self, path: KeyPath, user: LockUser) {
         self.releases.push((path, user));
+    }
+
+    /// Record each call the operation makes of the table, with its answer
+    /// (the shadow's, of the file engine's run, `super::shadow`).
+    #[cfg(debug_assertions)]
+    pub(super) fn record_calls(&mut self) {
+        self.calls = Some(Calls::Recording(Vec::new()));
+    }
+
+    /// Answer each call the operation makes from `calls`, the file engine's
+    /// run's, in order, without a table (the shadow's twin's run): a call
+    /// other than the one recorded there is a difference
+    /// ([`Self::calls_and_lists`]).
+    #[cfg(debug_assertions)]
+    pub(super) fn replay_calls(&mut self, calls: Vec<(LockAsk, LockAnswer)>) {
+        self.calls = Some(Calls::Replaying(calls.into(), None));
+    }
+
+    /// `ask` of the table, answered as [`Self::record_calls`] or
+    /// [`Self::replay_calls`] says: on the file engine's run by `perform`,
+    /// recorded; on the twin's by the file engine's answer.
+    #[cfg(debug_assertions)]
+    fn asked(&mut self, ask: LockAsk, perform: impl FnOnce(&mut Self) -> LockAnswer) -> LockAnswer {
+        if let Some(Calls::Replaying(calls, differs)) = &mut self.calls {
+            return match calls.pop_front() {
+                Some((asked, answer)) if asked == ask => answer,
+                other => {
+                    differs.get_or_insert_with(|| {
+                        format!(
+                            "the store backing's run asked the lock table {} where the file \
+                             engine's asked {}",
+                            ask.described(),
+                            other.map_or("nothing more".into(), |(asked, _)| asked.described())
+                        )
+                    });
+                    LockAnswer::Done
+                }
+            };
+        }
+        let answer = perform(self);
+        if let Some(Calls::Recording(calls)) = &mut self.calls {
+            calls.push((ask, answer.clone()));
+        }
+        answer
+    }
+
+    /// The calls recorded, or the first difference of a replay with those
+    /// left unasked, and what the operation keeps to do once stored or to
+    /// take back (the shadow's comparison, `super::shadow`).
+    #[cfg(debug_assertions)]
+    pub(super) fn calls_and_lists(
+        &mut self,
+    ) -> (Result<Vec<(LockAsk, LockAnswer)>, String>, LocksState) {
+        let calls = match self.calls.take() {
+            Some(Calls::Recording(calls)) => Ok(calls),
+            Some(Calls::Replaying(_, Some(differs))) => Err(differs),
+            Some(Calls::Replaying(left, None)) if !left.is_empty() => Err(format!(
+                "the store backing's run left {} calls of the lock table unasked, the first {}",
+                left.len(),
+                left.front()
+                    .map_or(String::new(), |(asked, _)| asked.described())
+            )),
+            Some(Calls::Replaying(..)) | None => Ok(Vec::new()),
+        };
+        let lists = LocksState {
+            taken: self.taken.clone(),
+            releases: self.releases.clone(),
+            while_stored: self.while_stored.clone(),
+        };
+        (calls, lists)
     }
 
     /// The operation was stored: make the releases that waited for it.
@@ -1314,6 +1633,140 @@ impl<'a> Locks<'a> {
             table.unlock(&path, user, lock_type);
         }
     }
+}
+
+/// What an operation keeps of its lock table to do once stored or to take
+/// back ([`Locks::calls_and_lists`]).
+#[cfg(debug_assertions)]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct LocksState {
+    taken: Vec<(KeyPath, LockUser, u16)>,
+    releases: Vec<(KeyPath, LockUser)>,
+    while_stored: Vec<(KeyPath, LockUser, u16)>,
+}
+
+/// A call an operation made of its lock table, without its answer
+/// ([`Locks::record_calls`]).
+#[cfg(debug_assertions)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum LockAsk {
+    Holds(KeyPath, LockUser, u16),
+    HeldByOther(KeyPath, LockUser),
+    Lock(KeyPath, LockUser, u16, String),
+    Upgrade(KeyPath, LockUser, u16, u16, String),
+    Unlock(KeyPath, LockUser, u16),
+    Hold,
+    ReleasePath(KeyPath, LockUser),
+    ReleaseTxn(LockUser),
+    ReleaseConnection(u32),
+    LockWhileStored(LockUser, String, Vec<(KeyPath, u16)>),
+    ReleaseWhileStored,
+}
+
+#[cfg(debug_assertions)]
+impl LockAsk {
+    /// The call's kind and the paths it names, as a message may print them
+    /// (`backing::shown_path`), without the holder's name (a session's and
+    /// an account's), for the shadow's message.
+    fn described(&self) -> String {
+        use super::backing::shown_path;
+        match self {
+            LockAsk::Holds(path, _, kind) => format!("holds {} type {kind}", shown_path(path)),
+            LockAsk::HeldByOther(path, _) => format!("held by another {}", shown_path(path)),
+            LockAsk::Lock(path, _, kind, _) => format!("lock {} type {kind}", shown_path(path)),
+            LockAsk::Upgrade(path, _, from, to, _) => {
+                format!("upgrade {} from {from} to {to}", shown_path(path))
+            }
+            LockAsk::Unlock(path, _, kind) => format!("unlock {} type {kind}", shown_path(path)),
+            LockAsk::Hold => "hold".into(),
+            LockAsk::ReleasePath(path, _) => format!("release {}", shown_path(path)),
+            LockAsk::ReleaseTxn(_) => "release a transaction's".into(),
+            LockAsk::ReleaseConnection(_) => "release a connection's".into(),
+            LockAsk::LockWhileStored(_, _, locks) => {
+                format!("lock while stored {} paths", locks.len())
+            }
+            LockAsk::ReleaseWhileStored => "release what was held while stored".into(),
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+impl LocksState {
+    /// Which of the lists differ from `theirs`, by their lengths, for the
+    /// shadow's message.
+    pub(super) fn difference(&self, theirs: &LocksState) -> String {
+        let mut parts = Vec::new();
+        if self.taken != theirs.taken {
+            parts.push(format!(
+                "locks taken ({} against {})",
+                self.taken.len(),
+                theirs.taken.len()
+            ));
+        }
+        if self.releases != theirs.releases {
+            parts.push(format!(
+                "releases once stored ({} against {})",
+                self.releases.len(),
+                theirs.releases.len()
+            ));
+        }
+        if self.while_stored != theirs.while_stored {
+            parts.push(format!(
+                "locks held while stored ({} against {})",
+                self.while_stored.len(),
+                theirs.while_stored.len()
+            ));
+        }
+        format!(
+            "{} (the store backing's, then the file engine's)",
+            parts.join(", ")
+        )
+    }
+}
+
+/// The answer a call of the lock table got.
+#[cfg(debug_assertions)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum LockAnswer {
+    Bool(bool),
+    Locked(Result<(), Conflict>),
+    Stored(Result<(), String>),
+    Done,
+}
+
+#[cfg(debug_assertions)]
+impl LockAnswer {
+    fn bool(self) -> bool {
+        matches!(self, LockAnswer::Bool(true))
+    }
+
+    fn locked(self) -> Result<(), Conflict> {
+        match self {
+            LockAnswer::Locked(locked) => locked,
+            _ => Ok(()),
+        }
+    }
+
+    fn stored(self) -> Result<(), String> {
+        match self {
+            LockAnswer::Stored(stored) => stored,
+            _ => Ok(()),
+        }
+    }
+}
+
+/// How [`Locks`] keeps the calls an operation makes of its table, for the
+/// shadow.
+#[cfg(debug_assertions)]
+enum Calls {
+    /// The file engine's run: each call made of the table, with its answer.
+    Recording(Vec<(LockAsk, LockAnswer)>),
+    /// The twin's run: the file engine's calls, given again in order, and
+    /// the first that differed.
+    Replaying(
+        std::collections::VecDeque<(LockAsk, LockAnswer)>,
+        Option<String>,
+    ),
 }
 
 /// Release `locks` of `table` ([`Locks::after_stored`]), taking the table's
