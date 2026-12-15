@@ -571,6 +571,21 @@ fn text_y(shape: &Shape, text: &str) -> Option<f32> {
         _ => None,
     }
 }
+fn painted_texts(shape: &Shape, texts: &mut Vec<String>) {
+    match shape {
+        Shape::Text(t) => texts.push(t.galley.job.text.clone()),
+        Shape::Vec(items) => items.iter().for_each(|s| painted_texts(s, texts)),
+        _ => {}
+    }
+}
+/// Every text the last frame painted.
+fn texts(app: &common::App) -> Vec<String> {
+    let mut texts = Vec::new();
+    for shape in &app.output().shapes {
+        painted_texts(&shape.shape, &mut texts);
+    }
+    texts
+}
 #[test]
 fn related_rows_sort_filter_merge_and_follow_parent_navigation() {
     let (mut app, reads) = open();
@@ -623,6 +638,87 @@ fn portal_fields_cannot_target_the_parent_editor_and_buttons_belong_to_rows() {
     assert_eq!(common::record_number(&app), "1");
     assert!(app.state().error().is_none());
     common::wait_for_label(&mut app, "Line Baker / Clara");
+}
+#[test]
+fn list_view_rows_show_each_parents_set_and_a_row_click_selects_its_record() {
+    let (mut app, _) = open();
+    common::wait_for_label(&mut app, "Line Aster / Clara");
+    common::open_menu(&mut app, "View");
+    common::click(&mut app, "View as List");
+    assert_eq!(app.state().view(), om_gui::ViewMode::List);
+    // Both parents' portals are on screen in one frame, each with its rows.
+    common::wait_until(&mut app, "both parents' rows", |app| {
+        [
+            "Line Aster / Clara",
+            "Line Baker / Clara",
+            "Line Other / Emery",
+        ]
+        .iter()
+        .all(|label| app.query_by_label(label).is_some())
+    });
+    assert!(app.query_by_label("Line Other / Clara").is_none());
+    assert!(app.query_by_label("Line Aster / Emery").is_none());
+    assert_eq!(common::record_number(&app), "1");
+    // The row lies over record 2's own click sensor; clicking it must
+    // still make record 2 current.
+    app.get_by_label("Other").click();
+    common::wait_until(&mut app, "the clicked row's record", |app| {
+        common::record_number(app) == "2"
+    });
+    assert!(app.state().error().is_none());
+}
+#[test]
+fn rows_waiting_for_their_records_never_show_parent_values() {
+    for sort in [false, true] {
+        let gate = Gate::default();
+        let _release = Release(gate.clone());
+        let (mut app, reads) = open_with(
+            Calcs {
+                sort,
+                filter: false,
+                ..SORTED_AND_FILTERED
+            },
+            Some(gate.clone()),
+        );
+        common::wait_until(&mut app, "the related records' request", |_| {
+            reads
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|need| matches!(need, CalcNeed::Record { table: C, .. }))
+        });
+        for _ in 0..10 {
+            app.step();
+            let texts = texts(&app);
+            let rows = texts.iter().filter(|t| t.starts_with("Line ")).count();
+            if sort {
+                // A sorted set is not known before its sort keys are...
+                assert_eq!(rows, 0, "{texts:?}");
+            } else {
+                // ...while other rows are drawn without their records' values...
+                assert!(rows > 0, "{texts:?}");
+                assert!(texts.iter().all(|t| !t.starts_with("Line A")), "{texts:?}");
+            }
+            // ...and only the parent's own field shows the parent's value.
+            assert!(
+                texts.iter().filter(|t| *t == "Clara").count() <= 1,
+                "{texts:?}"
+            );
+            assert!(texts.iter().all(|t| !t.contains("Page line")), "{texts:?}");
+        }
+        gate.open();
+        common::wait_for_label(&mut app, "Line Aster / Clara");
+        common::wait_for_label(&mut app, "Line Hidden / Clara");
+        let y = |text| {
+            app.output()
+                .shapes
+                .iter()
+                .find_map(|s| text_y(&s.shape, text))
+                .unwrap()
+        };
+        assert_eq!(y("Aster") < y("Baker"), sort);
+        assert!(app.state().error().is_none());
+    }
 }
 /// A click on a row's button while the portal's records are read again
 /// (here for the parent's draft, as the user types) is the user's click on

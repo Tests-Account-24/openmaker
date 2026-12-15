@@ -522,6 +522,11 @@ fn open(scripts: Vec<Script>) -> (common::App, Arc<Mutex<State>>) {
     open_with_account(scripts, Default::default())
 }
 
+/// [`open`] with no scripts, drawing `layout`.
+fn open_layout(layout: RenderLayout) -> common::App {
+    open_with(Vec::new(), Default::default(), Some(layout)).0
+}
+
 fn open_with_account(
     scripts: Vec<Script>,
     account_info: om_data::host::AccountInfo,
@@ -1112,6 +1117,64 @@ fn new_record(app: &mut common::App) -> (String, f32) {
     focused(app).unwrap()
 }
 
+/// New Record from the toolbar focuses the first field of the stored tab
+/// order, as a script's New Record does (s33: Title on the Contacts
+/// starter's Contact Details), not the first field drawn: Age, not Name.
+/// A first field hidden by its condition is passed over (Name, the next);
+/// of a field placed twice, the object in the tab order takes the focus,
+/// not a copy drawn first outside it.
+#[test]
+fn new_record_from_the_toolbar_focuses_the_first_field_of_the_tab_order() {
+    let (mut app, _state) = open(Vec::new());
+    assert_eq!(new_record(&mut app).0, "Age");
+
+    let mut hidden = render();
+    let age = hidden
+        .layout
+        .objects
+        .objects
+        .iter_mut()
+        .find(|o| o.id == 11)
+        .unwrap();
+    age.calcs.hide = Some(formula("1"));
+    let mut app = open_layout(hidden);
+    assert_eq!(new_record(&mut app).0, "Name");
+
+    // A second Age object above Name, outside the tab order.
+    let mut twice = render();
+    let mut copy = twice
+        .layout
+        .objects
+        .objects
+        .iter()
+        .find(|o| o.id == 11)
+        .unwrap()
+        .clone();
+    copy.id = 20;
+    copy.tab_order = 0;
+    if let Some(bounds) = copy.bounds.as_mut() {
+        bounds.top = 20.0;
+        bounds.bottom = 50.0;
+    }
+    twice.layout.objects.root.insert(0, 20);
+    twice.layout.objects.objects.insert(0, copy);
+    twice.field_bindings.insert(20, "Age".into());
+    let mut app = open_layout(twice);
+    let (name, top) = new_record(&mut app);
+    assert_eq!(name, "Age");
+    use egui_kittest::kittest::Queryable as _;
+    let tops: Vec<f32> = app
+        .query_all_by_role_and_label(egui::Role::TextInput, "Age")
+        .map(|field| field.rect().min.y)
+        .collect();
+    assert_eq!(tops.len(), 2, "both Age objects are drawn");
+    assert_eq!(
+        top,
+        tops.iter().copied().fold(f32::MIN, f32::max),
+        "the lower one, in the tab order"
+    );
+}
+
 /// Tab and Shift-Tab move the focus through the layout's stored tab order
 /// (#848), not egui's widget order: from Age (place 1), where New Record
 /// puts it, to Name (2), on to Note (3), and round to Age past Created,
@@ -1403,6 +1466,38 @@ fn sorting_preview_printing_and_layout_object_functions() {
     // A script is no layout object's calculation; owner information
     // finds nothing; the privilege set is not known to the desktop.
     assert_eq!(all[4], ["10", "4294967295", "1", "", "32"]);
+}
+
+#[test]
+fn layout_object_uuid_inside_an_objects_calculation() {
+    let (mut app, _state) = open(Vec::new());
+    common::wait_for_label(&mut app, "OTHER UUID");
+    assert!(
+        egui_kittest::kittest::Queryable::query_by_label(&app, "OWN UUID").is_none(),
+        "the object's own UUID hid it"
+    );
+}
+
+/// `Get ( HostApplicationVersion )` names the host in a script and in the
+/// window's layout calculations.
+#[test]
+fn the_host_application_version_reaches_scripts_and_layouts() {
+    let scripts = vec![script(
+        206,
+        "Host probe",
+        with_report(vec![
+            set_variable("$$r", "\"\""),
+            probe(&["Get ( HostApplicationVersion )"]),
+        ]),
+    )];
+    let (mut app, state) = open(scripts);
+    common::wait_for_label(&mut app, "OTHER UUID");
+    assert!(
+        egui_kittest::kittest::Queryable::query_by_label(&app, "HOST VERSION").is_none(),
+        "the layout calculation read the host's version"
+    );
+    let all = answers(&mut app, &state, "Host probe");
+    assert_eq!(all[0], ["Server 26.0.3"]);
 }
 
 /// The built-in [Data Entry Only] and [Read-Only Access] sets may not

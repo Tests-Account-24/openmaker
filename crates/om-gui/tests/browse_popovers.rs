@@ -229,6 +229,46 @@ fn open_fixture() -> common::App {
 }
 
 #[test]
+fn an_open_popover_takes_clicks_from_the_controls_it_covers() {
+    let mut app = open_fixture();
+    let covered = app
+        .get_by_role_and_label(Role::Button, "Shipping")
+        .rect()
+        .center();
+    app.event(egui::Event::PointerMoved(covered));
+    app.run_steps(3);
+    assert_eq!(
+        app.output().platform_output.cursor_icon,
+        egui::CursorIcon::PointingHand
+    );
+    toggle(&mut app);
+    common::wait_for_label(&mut app, INSIDE);
+    app.event(egui::Event::PointerMoved(covered));
+    app.run_steps(3);
+    assert_ne!(
+        app.output().platform_output.cursor_icon,
+        egui::CursorIcon::PointingHand
+    );
+    // The Shipping button lies under the open popover: clicking where it is
+    // reaches the popover, not the button.
+    press(&mut app, "Shipping");
+    assert!(app.query_by_label(INSIDE_SHIPPING).is_none());
+    assert!(app.query_by_label(INSIDE).is_some());
+    assert!(button_open(&app));
+    // The popover's own controls take clicks above its surface.
+    press(&mut app, "Close details");
+    assert!(app.query_by_label(INSIDE).is_none());
+    assert!(!button_open(&app));
+    assert!(app
+        .get_by_role_and_label(Role::Button, "Details")
+        .is_focused());
+    // Uncovered, the Shipping button opens its popover.
+    press(&mut app, "Shipping");
+    common::wait_for_label(&mut app, INSIDE_SHIPPING);
+    assert!(app.state().error().is_none());
+}
+
+#[test]
 fn closing_a_popover_releases_its_selected_container() {
     let mut app = open_fixture();
     toggle(&mut app);

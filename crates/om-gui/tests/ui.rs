@@ -368,3 +368,83 @@ fn layout_selection_inspects_real_geometry_and_objects_search() {
         ""
     );
 }
+
+#[test]
+fn manage_layouts_search_opens_a_layout_and_blocks_document_shortcuts() {
+    let mut app = mock();
+    connect_to_mock(&mut app);
+    open_menu(&mut app, "File");
+    click(&mut app, "Manage");
+    click(&mut app, "Layouts...");
+    wait_for_label(&mut app, "Manage Layouts");
+    app.get_by_label("Associated Table");
+    // Delete acts on the selected layout, the window's.
+    assert!(!is_disabled(&app, "Delete"));
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    app.run_steps(2);
+    assert_eq!(app.state().mode(), Mode::Browse);
+    fill(&mut app, "Search Layouts", "missing");
+    app.get_by_label("No layouts match the search.");
+    assert!(is_disabled(&app, "Open"));
+    app.key_press(egui::Key::Enter);
+    app.run_steps(2);
+    app.get_by_label("Manage Layouts");
+    text_field(&app, "Search Layouts").focus();
+    app.step();
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    text_field(&app, "Search Layouts").type_text("LIST");
+    app.run_steps(2);
+    // The sample has three layouts; one name contains "list".
+    app.get_by_label("1 of 3 layouts");
+    click(&mut app, "Open");
+    wait_for_value(&mut app, "First0");
+    assert!(app.query_by_label("Manage Layouts").is_none());
+    let layout = app.get_by_role_and_label(egui::Role::ComboBox, "Layout");
+    assert_eq!(layout.value().as_deref(), Some("Contacts List"));
+    click(&mut app, "Edit Layout");
+    open_menu(&mut app, "Layouts");
+    click(&mut app, "Manage Layouts...");
+    wait_for_label(&mut app, "Manage Layouts");
+    app.key_press(egui::Key::Escape);
+    app.run_steps(2);
+    assert!(app.query_by_label("Manage Layouts").is_none());
+    assert_eq!(app.state().mode(), Mode::Layout);
+}
+
+/// Records > Omit Multiple asks how many records to omit, from the current
+/// one: three of the 42 leave the found set; Cancel omits none.
+#[test]
+fn omit_multiple_asks_how_many_records_to_omit() {
+    let mut app = mock();
+    connect_to_mock(&mut app);
+    open_menu(&mut app, "Records");
+    click(&mut app, "Omit Multiple...");
+    wait_for_label(
+        &mut app,
+        "Omit how many records, starting with the current one?",
+    );
+    click(&mut app, "Cancel");
+    wait_until(&mut app, "the command to end", |app| {
+        !app.state().script_running()
+    });
+    app.get_by_label("Total (Unsorted)");
+    open_menu(&mut app, "Records");
+    click(&mut app, "Omit Multiple...");
+    wait_for_label(
+        &mut app,
+        "Omit how many records, starting with the current one?",
+    );
+    let field = text_field(&app, "Records to omit");
+    assert_eq!(field.value().as_deref(), Some("1"));
+    field.focus();
+    app.step();
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    app.event(egui::Event::Text("3".into()));
+    app.run_steps(2);
+    click(&mut app, "Omit");
+    wait_until(&mut app, "39 found", |app| {
+        !app.state().script_running() && app.query_by_label("39").is_some()
+    });
+    app.get_by_label("Found (Unsorted)");
+    assert!(app.state().error().is_none(), "{:?}", app.state().error());
+}

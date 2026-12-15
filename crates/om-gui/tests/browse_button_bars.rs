@@ -30,11 +30,20 @@ const UNDETERMINED: &str = "OpenMaker cannot tell which segment of this button b
                             it stores an active segment calculation it is not set to use.";
 
 #[derive(Default)]
+enum EntrySegment {
+    #[default]
+    Scripted,
+    Actionless,
+    Popover,
+}
+
+#[derive(Default)]
 struct State {
     rows: Vec<Record>,
     events: Vec<String>,
     /// The Given field vetoes its exit (OnObjectExit returns False).
     veto: bool,
+    entry_segment: EntrySegment,
 }
 struct Provider(Arc<Mutex<State>>);
 
@@ -159,7 +168,43 @@ impl DataProvider for Provider {
     }
     fn render_layout(&mut self, id: u32) -> Result<Option<RenderLayout>, DataError> {
         let state = self.0.lock().unwrap();
-        Ok(Some(render(id, state.veto)))
+        let mut layout = render(id, state.veto);
+        let objects = &mut layout.layout.objects.objects;
+        match state.entry_segment {
+            EntrySegment::Scripted => {}
+            EntrySegment::Actionless => {
+                objects
+                    .iter_mut()
+                    .find(|object| object.id == 31)
+                    .unwrap()
+                    .button
+                    .as_mut()
+                    .unwrap()
+                    .script_step = None;
+            }
+            EntrySegment::Popover => {
+                let segment = objects.iter_mut().find(|object| object.id == 31).unwrap();
+                segment.object_type = 14;
+                segment.button = None;
+                segment.popover_button = Some(om_layout::PopoverButtonObject {
+                    popover_key: 90,
+                    ..Default::default()
+                });
+                segment.children.push(90);
+                objects.push(LayoutObject {
+                    id: 90,
+                    object_type: 15,
+                    parent: Some(31),
+                    bounds: rect(0.0, 30.0, 240.0, 120.0),
+                    popover: Some(om_layout::PopoverObject {
+                        button_key: 31,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                });
+            }
+        }
+        Ok(Some(layout))
     }
 }
 
@@ -370,12 +415,17 @@ fn render(id: u32, veto: bool) -> RenderLayout {
 }
 
 fn open(veto: bool) -> (common::App, Arc<Mutex<State>>) {
+    open_with_segment(veto, EntrySegment::Scripted)
+}
+
+fn open_with_segment(veto: bool, entry_segment: EntrySegment) -> (common::App, Arc<Mutex<State>>) {
     let state = Arc::new(Mutex::new(State {
         rows: vec![Record {
             id: 1,
             values: vec![Some("Original".into())],
         }],
         veto,
+        entry_segment,
         ..Default::default()
     }));
     let mut app = common::harness(Box::new(Provider(state.clone())));
@@ -396,6 +446,12 @@ fn active(app: &common::App, label: &str) -> Option<bool> {
 fn press(app: &mut common::App, label: &str) {
     app.get_by_role_and_label(Role::Button, label).click();
     app.run_steps(2);
+}
+
+fn hover_cursor(app: &mut common::App, at: egui::Pos2) -> egui::CursorIcon {
+    app.event(egui::Event::PointerMoved(at));
+    app.run_steps(3);
+    app.output().platform_output.cursor_icon
 }
 
 #[test]
@@ -454,4 +510,58 @@ fn segments_run_their_actions_and_show_the_active_segment_of_each_layout() {
         active(app, "ENTRY TAB") == Some(true) && active(app, "DETAILS TAB") == Some(false)
     });
     assert!(app.state().error().is_none(), "{:?}", app.state().error());
+}
+
+#[test]
+fn an_actionless_segment_exposes_selection_without_a_click_action() {
+    let (mut app, state) = open_with_segment(false, EntrySegment::Actionless);
+    common::wait_until(&mut app, "the actionless selected segment", |app| {
+        active(app, "ENTRY TAB") == Some(true)
+    });
+    let at = app
+        .get_by_role_and_label(Role::Button, "ENTRY TAB")
+        .rect()
+        .center();
+    assert_eq!(hover_cursor(&mut app, at), egui::CursorIcon::Default);
+    let segment = app.get_by_role_and_label(Role::Button, "ENTRY TAB");
+    assert!(!segment
+        .accesskit_node()
+        .data()
+        .supports_action(egui::accesskit::Action::Click));
+    assert!(!segment
+        .accesskit_node()
+        .data()
+        .supports_action(egui::accesskit::Action::Focus));
+    assert_eq!(active(&app, "DETAILS TAB"), Some(false));
+    assert!(state.lock().unwrap().events.is_empty());
+}
+
+#[test]
+fn a_popover_segment_keeps_selection_separate_from_expansion() {
+    let (mut app, _) = open_with_segment(false, EntrySegment::Popover);
+    let at = app
+        .get_by_role_and_label(Role::Button, "ENTRY TAB")
+        .rect()
+        .center();
+    assert_eq!(hover_cursor(&mut app, at), egui::CursorIcon::PointingHand);
+    common::wait_until(&mut app, "the closed selected popover segment", |app| {
+        active(app, "ENTRY TAB") == Some(true)
+    });
+    let expanded = |app: &common::App| {
+        app.get_by_role_and_label(Role::Button, "ENTRY TAB")
+            .accesskit_node()
+            .data()
+            .is_expanded()
+    };
+    assert_eq!(expanded(&app), Some(false));
+    press(&mut app, "ENTRY TAB");
+    common::wait_until(&mut app, "the expanded popover", |app| {
+        expanded(app) == Some(true)
+    });
+    assert_eq!(active(&app, "ENTRY TAB"), Some(true));
+    press(&mut app, "ENTRY TAB");
+    common::wait_until(&mut app, "the collapsed popover", |app| {
+        expanded(app) == Some(false)
+    });
+    assert_eq!(active(&app, "ENTRY TAB"), Some(true));
 }

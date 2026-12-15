@@ -1136,6 +1136,56 @@ fn mouse_choices_become_the_draft_save_and_read_back_from_the_provider() {
 }
 
 #[test]
+fn the_keyboard_picks_items_with_arrows_and_letters_and_enters_them_with_space() {
+    let state = state(Exit::None);
+    let mut app = open(&state);
+    app.get_by_role_and_label(Role::RadioGroup, "Size").focus();
+    app.run_steps(3);
+    assert!(app
+        .get_by_role_and_label(Role::RadioGroup, "Size")
+        .is_focused());
+    // From the checked item, Medium: Down picks Large, Space enters it.
+    app.key_press(Key::ArrowDown);
+    app.key_press(Key::Space);
+    app.run_steps(3);
+    common::wait_until(&mut app, "Large by keyboard", |app| {
+        checked(app, Role::RadioButton, "Large")
+    });
+    // A first letter picks its item.
+    app.event(egui::Event::Text("s".into()));
+    app.key_press(Key::Space);
+    app.run_steps(3);
+    common::wait_until(&mut app, "Small by keyboard", |app| {
+        checked(app, Role::RadioButton, "Small") && !checked(app, Role::RadioButton, "Large")
+    });
+    // The arrows stayed in the set: the focus did not move.
+    assert!(app
+        .get_by_role_and_label(Role::RadioGroup, "Size")
+        .is_focused());
+
+    // Into the checkbox set: Up from Red wraps to Blue and turns it off.
+    let colors = app
+        .query_all_by_role_and_label(Role::Group, "Colors")
+        .next()
+        .unwrap();
+    colors.focus();
+    app.run_steps(3);
+    idle(&mut app);
+    app.key_press(Key::ArrowUp);
+    app.key_press(Key::Space);
+    app.run_steps(3);
+    common::wait_until(&mut app, "Blue off by keyboard", |app| {
+        !checked(app, Role::CheckBox, "Blue") && checked(app, Role::CheckBox, "Red")
+    });
+    idle(&mut app);
+    save(&mut app, &state);
+    assert_eq!(
+        state.lock().unwrap().updates,
+        ["19 Colors=Red\rMauve Note=original Size=Small"]
+    );
+}
+
+#[test]
 fn a_field_exit_veto_drops_the_click_that_began_it() {
     let state = state(Exit::Refuse);
     let mut app = open(&state);
@@ -1509,6 +1559,44 @@ fn a_drop_down_list_asks_the_host_for_its_list_at_each_opening() {
     reopen(&mut app);
     assert_eq!(asked(&state), 3);
     assert!(tints(&state) > 0);
+}
+
+#[test]
+fn a_drop_down_list_without_its_arrow_opens_its_list_when_entered() {
+    let state = state(Exit::None);
+    state.lock().unwrap().shade_without_arrow = true;
+    let mut app = open(&state);
+    assert_eq!(shade(&app), Some((String::new(), false)));
+    assert!(!shade_list(&app));
+
+    common::text_field(&app, "Shade").click();
+    common::wait_until(&mut app, "the list", shade_list);
+    assert_eq!(shade(&app), Some((String::new(), true)));
+    app.key_press(Key::Escape);
+    app.run_steps(2);
+    assert!(!shade_list(&app));
+    assert_eq!(shade(&app), Some((String::new(), true)));
+
+    // Out of the field and back in: the list opens again, and choosing an
+    // item replaces the value (through Shade's OnObjectModify, which sets
+    // Note); the field keeps the focus.
+    common::text_field(&app, "Note").click();
+    app.run_steps(2);
+    assert_eq!(shade(&app), Some((String::new(), false)));
+    common::text_field(&app, "Shade").click();
+    common::wait_until(&mut app, "the list again", shade_list);
+    app.get_by_role_and_label(Role::Button, "Stone").click();
+    app.run_steps(2);
+    idle(&mut app);
+    common::wait_until(&mut app, "Stone chosen", |app| {
+        shade(app) == Some(("Stone".into(), true)) && !shade_list(app)
+    });
+    save(&mut app, &state);
+    assert_eq!(
+        state.lock().unwrap().updates,
+        ["19 Note=dropdown Shade=Stone"]
+    );
+    assert!(app.state().error().is_none(), "{:?}", app.state().error());
 }
 
 /// A drop-down list with "Auto-complete using value list" completes what
