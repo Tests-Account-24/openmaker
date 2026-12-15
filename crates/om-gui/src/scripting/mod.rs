@@ -754,10 +754,12 @@ pub(crate) enum ScriptEvent {
     },
     FileOpened(Box<OpenedFile>),
     FileClosed(u64),
-    /// Check the owning file's layout drafts before the worker commits or closes it.
+    /// Check the desktop's drafts before committing any window of another file.
     CheckCloseFile {
         id: u64,
         file: u64,
+        /// Window, layout and record for each edit the worker can commit.
+        edits: std::collections::BTreeSet<(u32, u32, i64)>,
     },
     /// Release the UI's preflight hold if the approved close could not finish.
     FileCloseRefused(u64),

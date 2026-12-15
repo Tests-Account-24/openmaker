@@ -764,13 +764,22 @@ impl WorkerHost<'_> {
             self.send(ScriptEvent::CloseFile);
             return Ok(());
         }
-        // The UI owns layout drafts, including in background windows.
-        // Check them before switching to the target or committing any of
-        // its records. The UI holds layout editing until the answer to
-        // this close attempt, so a draft cannot appear during commit.
+        // Starting a script refreshes only the caller's windows. Let the
+        // desktop check the peer's pending records against ours before
+        // switching files or committing any of its windows.
+        let peer = &self.files.peers[&target].state;
+        let edits = std::iter::once(&peer.window)
+            .chain(&peer.others)
+            .filter(|w| !w.state.uncommitted.is_empty())
+            .filter_map(|w| Some((w.id(), w.state.layout?, w.state.record?)))
+            .collect();
         self.s.next_prompt += 1;
         let id = self.s.next_prompt;
-        self.send(ScriptEvent::CheckCloseFile { id, file: target });
+        self.send(ScriptEvent::CheckCloseFile {
+            id,
+            file: target,
+            edits,
+        });
         match self.pump(Some(id)) {
             Some(crate::scripting::Answer::CloseFile(Ok(()))) => {}
             Some(crate::scripting::Answer::CloseFile(Err(reason))) => {

@@ -708,8 +708,12 @@ impl OpenMakerApp {
     /// page. A close or move must still save it. Send the worker the same
     /// record id it checks on a read, even while the page is loading.
     pub(super) fn script_edits(&self) -> Option<(i64, &Uncommitted)> {
-        let (layout, record, open) = self.w.uncommitted.as_ref()?;
-        let session = self.w.session.as_ref()?;
+        Self::script_edits_in(&self.w)
+    }
+
+    fn script_edits_in(doc: &super::windows::Doc) -> Option<(i64, &Uncommitted)> {
+        let (layout, record, open) = doc.uncommitted.as_ref()?;
+        let session = doc.session.as_ref()?;
         (session.layout == Some(*layout)
             && session
                 .current_record()
@@ -1641,6 +1645,46 @@ impl OpenMakerApp {
         Some(Start::WindowTransaction { script, parameter })
     }
 
+    fn unsaved_record_message(
+        &self,
+        doc: &super::windows::Doc,
+        layout: u32,
+        record: i64,
+    ) -> String {
+        let window = self.doc_title(doc);
+        let layout = doc
+            .session
+            .as_ref()
+            .and_then(|s| s.layouts.iter().find(|l| l.id == layout))
+            .filter(|l| !l.name.is_empty())
+            .map_or_else(
+                || format!("layout ID {layout}"),
+                |l| format!("layout “{}”", l.name),
+            );
+        format!(
+            "Window “{window}” has unsaved changes on {layout} (record ID {record}). \
+             Return to that record on the same layout and save or revert the changes before closing."
+        )
+    }
+
+    fn check_peer_close(&self, file: u64, edits: &BTreeSet<(u32, u32, i64)>) -> Result<(), String> {
+        if self.has_unsaved_layouts(Some(file)) {
+            return Err(super::LAYOUT_UNSAVED.into());
+        }
+        for doc in self.docs().filter(|d| d.file_id == file) {
+            let Some((layout, record, _)) = &doc.uncommitted else {
+                continue;
+            };
+            // Even after the user returns to the edited record, the
+            // worker may still have the page that left out its edit.
+            if Self::script_edits_in(doc).is_none() || !edits.contains(&(doc.id, *layout, *record))
+            {
+                return Err(self.unsaved_record_message(doc, *layout, *record));
+            }
+        }
+        Ok(())
+    }
+
     /// A page can replace the current record while a close waits. The
     /// original edit is then absent from the next trigger's window state
     /// and from the save. Stop before either can discard it.
@@ -1664,21 +1708,7 @@ impl OpenMakerApp {
         if self.script_edits().is_some() {
             return false;
         }
-        let window = self.window_title();
-        let layout = self
-            .w
-            .session
-            .as_ref()
-            .and_then(|s| s.layouts.iter().find(|l| l.id == *layout))
-            .filter(|l| !l.name.is_empty())
-            .map_or_else(
-                || format!("layout ID {layout}"),
-                |l| format!("layout “{}”", l.name),
-            );
-        self.error = Some(format!(
-            "Window “{window}” has unsaved changes on {layout} (record ID {record}). \
-             Return to that record on the same layout and save or revert the changes before closing."
-        ));
+        self.error = Some(self.unsaved_record_message(&self.w, *layout, *record));
         // A standalone Close Window has no close id to invalidate. Don't
         // let a later layout reply revive it after the user returns.
         if self
@@ -2318,13 +2348,11 @@ impl OpenMakerApp {
             | ScriptEvent::Globals { .. }
             | ScriptEvent::RequestPauseWindow { .. }
             | ScriptEvent::Unsettled { .. } => {}
-            ScriptEvent::CheckCloseFile { id, file } => {
-                let result = if self.has_unsaved_layouts(Some(file)) {
-                    Err(super::LAYOUT_UNSAVED.into())
-                } else {
+            ScriptEvent::CheckCloseFile { id, file, edits } => {
+                let result = self.check_peer_close(file, &edits);
+                if result.is_ok() {
                     self.script.closing_peer = Some(file);
-                    Ok(())
-                };
+                }
                 self.answer(ctx, id, Answer::CloseFile(result));
             }
             ScriptEvent::Started => {
@@ -4978,6 +5006,55 @@ mod queued_window_tests {
             loaded(&mut app);
             assert_eq!(app.script.started, ["Commit"], "quiet: {quiet}");
         }
+    }
+
+    #[test]
+    fn closing_a_peer_checks_the_record_edit_in_its_hidden_window() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::two_record_windows();
+        let (worker, jobs) = crate::worker::Worker::capture_jobs();
+        app.worker = worker;
+        let peer = &mut app.windows[0];
+        peer.file_id = 22;
+        peer.hidden = true;
+        peer.title = Some("Invoices".into());
+        let mut open = Uncommitted::default();
+        open.cells.insert(1, Some("original".into()));
+        peer.uncommitted = Some((1, 2, open));
+        let check = |app: &mut OpenMakerApp, edits| {
+            app.on_script_event(
+                &ctx,
+                ScriptEvent::CheckCloseFile {
+                    id: 5,
+                    file: 22,
+                    edits,
+                },
+            );
+            let Request::Answer {
+                prompt: 5,
+                answer: Answer::CloseFile(result),
+            } = jobs.try_recv().unwrap().request
+            else {
+                panic!("expected the Close File answer");
+            };
+            result
+        };
+        let reason = check(&mut app, BTreeSet::new()).unwrap_err();
+        assert!(reason.contains("Invoices") && reason.contains("record ID 2"));
+        assert_eq!(app.script.closing_peer, None);
+        assert_eq!(app.w.id, FIRST);
+        let edit = app.windows[0].uncommitted.as_ref().unwrap();
+        assert_eq!(edit.2.cells[&1].as_deref(), Some("original"));
+
+        let matching = BTreeSet::from([(2, 1, 2)]);
+        assert!(check(&mut app, matching.clone()).is_err());
+        // The user returns to record 2 before the worker picks up its edit.
+        let session = app.windows[0].session.as_mut().unwrap();
+        session.current = 1;
+        assert!(check(&mut app, BTreeSet::new()).is_err());
+        assert!(check(&mut app, BTreeSet::from([(FIRST, 1, 2)])).is_err());
+        check(&mut app, matching).unwrap();
+        assert_eq!(app.script.closing_peer, Some(22));
     }
 
     /// A script's Close File closes the file once the script has ended,
