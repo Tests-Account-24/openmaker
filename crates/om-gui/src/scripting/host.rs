@@ -6033,6 +6033,24 @@ impl Fields for WorkerHost<'_> {
         })
     }
 
+    fn set_data_file_field(&mut self, field: FieldRef, value: Value) -> HostResult {
+        // A named insert cannot distinguish repetitions. Use the same
+        // checked cell assignment as a dialog result in Browse mode.
+        if self.related_insert(field) {
+            return Err(HostError::Unsupported);
+        }
+        if self.s.file.window.state.mode != Mode::Browse || self.schema().is_none() {
+            return self.insert(
+                InsertTarget {
+                    field: Some(field),
+                    select_all: true,
+                },
+                value,
+            );
+        }
+        self.assign_script_field(field, &value, writes::Assignment::Other)
+    }
+
     fn field_value_of(&mut self, field: FieldRef) -> HostResult<Value> {
         let context = self.calc_context();
         if let Some(record) = context.record {
@@ -6041,6 +6059,10 @@ impl Fields for WorkerHost<'_> {
             {
                 return value.map_err(|_| HostError::Error(ErrorCode::FIELD_MISSING));
             }
+        }
+        // A name-based read would silently return the first repetition.
+        if field.repetition > 1 {
+            return Err(HostError::Unsupported);
         }
         let name = self.field_name(field)?;
         self.value_of(&name)
