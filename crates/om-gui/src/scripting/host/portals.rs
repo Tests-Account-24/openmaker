@@ -1079,24 +1079,28 @@ impl WorkerHost<'_> {
         self.front_panels(u64::from(layout), &render.layout.objects, id);
         let field = render.field_bindings.get(&id).cloned();
         if kind == ObjectKind::Portal {
-            let row = self
-                .s
-                .file
-                .window
-                .state
-                .portal
-                .filter(|r| r.object == id)
-                .map_or(0, |r| r.row);
             let portal = self
                 .portal_by_id(id)
                 .ok_or(HostError::Error(OBJECT_MISSING))?;
+            let active = self.s.file.window.state.portal.filter(|r| r.object == id);
+            // Naming the portal does not select a replacement record.
+            // Resolve a saved record again after exit triggers. If Refresh
+            // Portal already lost it, the old number alone is unsafe.
+            let related = Some(portal.occurrence) != self.s.file.occurrence;
+            let identity = match active.filter(|r| related && !portal.ordered && r.row > 0) {
+                Some(row) if row.uses_identity() && row.identity.is_none() => {
+                    return Err(ErrorCode::RECORD_MISSING.into());
+                }
+                Some(row) => row.identity.filter(|id| matches!(id, Row::Record(_))),
+                None => None,
+            };
             return self.run_act(
                 Act::Portal {
                     row: Some(PortalRow {
                         object: portal.object,
                         occurrence: portal.occurrence,
-                        row,
-                        identity: None,
+                        row: active.map_or(0, |r| r.row),
+                        identity,
                         binding: crate::scripting::PortalBinding::Position,
                         field: None,
                         repetition: 1,
@@ -3063,7 +3067,14 @@ impl WorkerHost<'_> {
                         _ => {}
                     }
                     self.check_order(&portal)?;
-                    match self.row_of(&portal, active.row)? {
+                    let target = self.row_of(&portal, active.row)?;
+                    // During a pause a different record or the creation
+                    // row can take the number a script chose.
+                    let was_saved = matches!(active.identity, Some(Row::Record(_)));
+                    if was_saved && target != active.identity {
+                        return Err(ErrorCode::RECORD_MISSING.into());
+                    }
+                    match target {
                         Some(Row::Record(id)) => return Ok(Target::Record(id)),
                         Some(Row::New(key)) => return self.draft_target(key),
                         Some(Row::Creation) => return Ok(Target::Create),

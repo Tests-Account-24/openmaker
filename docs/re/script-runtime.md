@@ -2164,9 +2164,6 @@ creating Attachments; its option word is 257.
   repetition 1), Previous 101 (nothing active). With Select On the row is
   active without a field (`ActiveLayoutObjectName` the portal, repetition
   0).
-  [U] Set Field after a second client removes the record at a script's
-  [active portal position](https://github.com/OpenMaker-Dev/openmaker/issues/1749)
-  during a pause and the script returns to the portal by name.
 - Rows: the related records, then one empty **creation row** when the
   relationship allows creating records and the portal scrolls (option bit
   `0x1`); a portal that does not scroll reaches only its visible rows.
@@ -2174,6 +2171,13 @@ creating Attachments; its option word is 257.
   are 101 and keep the row; By calculation truncates (1.5 is 1, `"2"` is
   2), and 0, -1, past the last row, `abc` and empty are 101 and change
   nothing. Exit after last leaves the loop with 101 as LastError.
+- [U] Which record Set Field changes after a second client deletes a
+  record during a pause. A script's numbered row may
+  [disappear](https://github.com/OpenMaker-Dev/openmaker/issues/1749)
+  or [show another record or the creation row](https://github.com/OpenMaker-Dev/openmaker/issues/1752).
+  The original record might also move if an earlier record is deleted.
+  Returning to the portal by name and choosing the number again with
+  Go to Portal Row are both unmeasured in these cases.
 - [O] In [four local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1731)
   in Browse in FileMaker Pro 26.1.1 on macOS, a click on a View Only
   field made one of two saved rows active. A script read the active row

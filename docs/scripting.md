@@ -298,12 +298,14 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
 - Go to Portal Row, Go to Object, Delete Portal Row, Set Field into the
   active row (or a new related record), and `Get` of the active row; a
   parent's related edits commit and revert with it.
-  If the active row number is positive but the portal [no longer has
-  that row](https://github.com/OpenMaker-Dev/openmaker/issues/1749),
-  Set Field on the portal occurrence returns 101. This prevents an
-  unintended edit of the first related record. A creation row at that
-  position is still a valid target. This is OpenMaker's safety choice,
-  unmeasured in FileMaker Pro.
+  When a script targets a saved related record by position, a direct
+  Set Field returns 101 if [that position is gone](https://github.com/OpenMaker-Dev/openmaker/issues/1749)
+  or [another record or the creation row has taken it](https://github.com/OpenMaker-Dev/openmaker/issues/1752).
+  With a known portal order, Go to Object on the same portal looks up
+  the original saved record again. It follows the record if it moved
+  and returns 101 if it disappeared. Go to Portal Row can explicitly
+  select the replacement, including a blank creation row. These are
+  OpenMaker safety choices, unmeasured in FileMaker Pro.
 - If OnObjectExit [refuses a move into a portal](https://github.com/OpenMaker-Dev/openmaker/issues/1710),
   Go to Field returns 20. The original field keeps its caret or
   selection even when the destination requests Select/perform.
@@ -1336,7 +1338,7 @@ OpenMaker keeps the last number with no target. This covers a
 and a [scripted position that no longer resolves](https://github.com/OpenMaker-Dev/openmaker/issues/1755).
 A direct related Set Field then returns 101 when the order is known,
 even after another refresh.
-A scripted move can choose a new target by position. A portal showing
+Go to Portal Row can choose a new target by position. A portal showing
 the layout's own occurrence still drops a missing position. These are
 OpenMaker safety choices, unmeasured in FileMaker Pro.
 
