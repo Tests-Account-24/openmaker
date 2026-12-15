@@ -1936,12 +1936,17 @@ may see it once the outside field loses focus. Behavior with intervening
 clicks, triggers, other windows and hosted files is inferred.
 
 In the [local comparison](re/script-runtime.md#1324-portal-rows-s35-portals)
-with unchanged positions, deleting a blank creation row succeeded
-and deleted nothing in both clients. Deleting a saved row changed
-the totals in both. Before Revert, OpenMaker reported
+with unchanged positions, Delete Portal Row on a saved line changed
+the totals and set the parent's
 [RecordOpenState](https://github.com/OpenMaker-Dev/openmaker/issues/1774)
-0 where FileMaker Pro reported 2. The same difference occurred after
-deleting a draft started with Set Field on the blank row.
+to 2. Revert restored the totals and returned the state to 0.
+OpenMaker also reports RecordOpenCount 1 while the deletion is
+pending. That count is unmeasured in FileMaker Pro.
+
+Deleting the blank creation row left the state at 0 in both clients. After
+[discarding a draft](https://github.com/OpenMaker-Dev/openmaker/issues/1803)
+started with Set Field, OpenMaker still reports 0 where FileMaker Pro
+reports 2. Hosted files and deletion from the menu are inferred.
 
 After Go to Field enters a portal field, Go to Portal Row with Select
 releases that editor. [Continuing a paused script](https://github.com/OpenMaker-Dev/openmaker/issues/1780)
