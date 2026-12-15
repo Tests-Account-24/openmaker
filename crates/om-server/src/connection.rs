@@ -1732,8 +1732,11 @@ impl Connection {
             }
         };
         // What the request changed of the session's files and logins is
-        // what its other transports read from now on.
-        session.publish();
+        // what its other transports read from now on, where the server
+        // serves them any.
+        if shared.joins.enabled() {
+            session.publish();
+        }
         // Changes other clients made go out in the backchannel (write-path.md
         // 6.4), as many as the reply leaves room for in `maxreturn`; an
         // exception carries none, so they wait for the next reply.
@@ -1770,6 +1773,12 @@ impl Connection {
         if self.session.is_some() {
             debug!("{}: Perform for an unknown connection", self.peer);
             return Some(exception(id, "BAD_PARAM"));
+        }
+        // Off (the default), no session is looked up: the answer is the
+        // one a Perform naming an unknown connection always had, and costs
+        // its client nothing.
+        if !self.shared.joins.enabled() {
+            return Some(self.refuse(id, session_id, header.opcode, Refusal::Off, false));
         }
         let file = match self.join(session_id, header) {
             Ok(file) => file,

@@ -2421,6 +2421,19 @@ fn container_uploads_need_the_tables_create_or_edit_privilege() {
     admin.disconnect().unwrap();
 }
 
+/// The limits of a server that answers a session's reads on its client's
+/// other connections, which a server does only where its operator turned
+/// that on (`--second-connection-reads`).
+const JOINED_READS: om_server::ConnectionLimits = om_server::ConnectionLimits {
+    second_connection_reads: true,
+    ..om_server::ConnectionLimits::DEFAULT
+};
+
+/// `server`, answering such reads.
+fn joined_reads(server: Server) -> Server {
+    server.with_connection_limits(JOINED_READS)
+}
+
 /// A client's certificate and key: the one its session's transport
 /// presents, and its other transports again (#968).
 struct Client {
@@ -2655,7 +2668,7 @@ fn a_second_transport_of_the_client_reads_from_its_session() {
                 per_connection: u32::MAX,
                 ..om_server::JoinRefusals::DEFAULT
             },
-            ..om_server::ConnectionLimits::DEFAULT
+            ..JOINED_READS
         })
     });
     let client = Client::new();
@@ -2744,7 +2757,7 @@ fn a_second_transport_of_the_client_reads_from_its_session() {
 fn refuses_a_transport_that_cannot_prove_it_is_the_sessions_client() {
     use om_protocol::{Resume, DEFAULT_MAX_RETURN};
     let file = fixture::TempFile::new("joined-proof", &[], true);
-    let port = server::start(&file);
+    let port = server::start_configured(&file, joined_reads);
     let (alice, bob) = (Client::new(), Client::new());
     let (mut alices, file_id) = alice.logged_in(port);
     let (bobs, _) = bob.logged_in(port);
@@ -2796,7 +2809,7 @@ fn a_joined_transport_cannot_change_the_session() {
     use om_protocol::write::{self, LockReply};
     use om_protocol::{Resume, DEFAULT_MAX_RETURN};
     let file = fixture::TempFile::new("joined-writes", &[], true);
-    let port = server::start(&file);
+    let port = server::start_configured(&file, joined_reads);
     let client = Client::new();
     let (mut owner, file_id) = client.logged_in(port);
     let id = owner.identity().connection_id;
@@ -2877,7 +2890,7 @@ fn a_joined_transport_cannot_change_the_session() {
 fn a_joined_transport_reads_only_while_the_session_is_logged_in() {
     use om_protocol::{Resume, DEFAULT_MAX_RETURN};
     let file = with_large_subtree("joined-logins");
-    let (port, handle) = server::start_with_handle(&file, om_server::ScriptLimits::DEFAULT);
+    let (port, handle) = server::start_configured_with_handle(&file, joined_reads);
     let client = Client::new();
     let (mut owner, file_id) = client.opened(port);
     let id = owner.identity().connection_id;
@@ -2955,7 +2968,7 @@ fn a_joined_read_during_commits_sees_each_commit_whole() {
     use std::time::Duration;
 
     let file = fixture::TempFile::new("joined-commits", &[], true);
-    let port = server::start(&file);
+    let port = server::start_configured(&file, joined_reads);
     let client = Client::new();
     let (mut owner, file_id) = client.logged_in(port);
     let id = owner.identity().connection_id;
@@ -3055,7 +3068,7 @@ fn a_joined_read_during_commits_sees_each_commit_whole() {
 fn a_second_transport_must_come_from_the_sessions_address() {
     use om_protocol::{Resume, DEFAULT_MAX_RETURN};
     let file = fixture::TempFile::new("joined-address", &[], true);
-    let port = server::start(&file);
+    let port = server::start_configured(&file, joined_reads);
     let client = Client::new();
     let (owner, file_id) = client.logged_in(port);
     let id = owner.identity().connection_id;
@@ -3070,6 +3083,32 @@ fn a_second_transport_must_come_from_the_sessions_address() {
     assert!(here.perform(id, &read, DEFAULT_MAX_RETURN).is_ok());
 }
 
+/// A server whose operator did not turn these reads on answers the
+/// session's own client, on another connection, as it answers a Perform
+/// naming an unknown connection, however often: nothing is counted, so the
+/// connection stays open past the limit a server that serves them has. The
+/// session's own connection reads as ever.
+#[test]
+fn a_second_transport_reads_nothing_unless_the_server_turned_that_on() {
+    use om_protocol::{Resume, DEFAULT_MAX_RETURN};
+    let file = fixture::TempFile::new("joined-off", &[], true);
+    let port = server::start(&file);
+    let client = Client::new();
+    let (mut owner, file_id) = client.logged_in(port);
+    let id = owner.identity().connection_id;
+    let read = download_records(file_id, Resume::start());
+
+    let mut second = client.transport(port);
+    for _ in 0..om_server::JoinRefusals::DEFAULT.per_connection + 4 {
+        assert_eq!(
+            second.raw(2, id, &read, DEFAULT_MAX_RETURN),
+            unknown_connection()
+        );
+    }
+    assert!(!second.closed());
+    assert!(owner.perform_with_max(&read, DEFAULT_MAX_RETURN).is_ok());
+}
+
 /// Joining needs the certificate's key, not the certificate alone: the
 /// session's certificate presented with another key fails its handshake,
 /// and is answered nothing.
@@ -3077,7 +3116,7 @@ fn a_second_transport_must_come_from_the_sessions_address() {
 fn the_handshake_proves_the_key_of_the_sessions_certificate() {
     use om_protocol::{Resume, DEFAULT_MAX_RETURN};
     let file = fixture::TempFile::new("joined-key", &[], true);
-    let port = server::start(&file);
+    let port = server::start_configured(&file, joined_reads);
     let (alice, mallory) = (Client::new(), Client::new());
     let (owner, file_id) = alice.logged_in(port);
     let id = owner.identity().connection_id;
@@ -3123,7 +3162,8 @@ fn a_joined_read_withholds_records_from_the_sessions_edits() {
     let limit = [&set[..], &[&[7], &[6]]].concat();
     root.put(&limit, om_hbam::OwnedNode::leaf(Vec::new(), polish));
     let file = fixture::TempFile::from_tree("joined-withheld", &root);
-    let port = server::start_configured(&file, |server| server.admitting_custom_sets());
+    let port =
+        server::start_configured(&file, |server| joined_reads(server.admitting_custom_sets()));
 
     let temp = Client::new();
     let (mut own, file_id) = temp.logged_in_as(port, fixture::TEMP, fixture::TEMP_PASSWORD);
@@ -3165,7 +3205,7 @@ fn refused_reads_cost_their_address_its_allowance() {
                 refill,
                 per_connection: 16,
             },
-            ..om_server::ConnectionLimits::DEFAULT
+            ..JOINED_READS
         })
     });
     let alice = Client::new();
@@ -3232,7 +3272,7 @@ fn a_connection_is_closed_at_its_limit_of_refused_reads() {
                 per_connection: 3,
                 ..om_server::JoinRefusals::DEFAULT
             },
-            ..om_server::ConnectionLimits::DEFAULT
+            ..JOINED_READS
         })
     });
     let client = Client::new();
@@ -3264,7 +3304,7 @@ fn an_administrators_disconnect_ends_joined_reads_at_once() {
     let file = fixture::TempFile::new("joined-disconnect", &[fixture::slow(0.1)], true);
     let mut gate = None;
     let (port, handle) = server::start_configured_with_handle(&file, |server| {
-        let (server, held) = server.holding_scripts();
+        let (server, held) = joined_reads(server).holding_scripts();
         gate = Some(held);
         server
     });
@@ -3309,7 +3349,7 @@ fn the_last_attempt_of_an_address_is_looked_at_once() {
                     refill: std::time::Duration::from_secs(3600),
                     per_connection: u32::MAX,
                 },
-                ..om_server::ConnectionLimits::DEFAULT
+                ..JOINED_READS
             })
             .delaying_join_lookups(std::time::Duration::from_millis(300))
     });

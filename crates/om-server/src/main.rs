@@ -36,7 +36,7 @@ const USAGE: &str = "usage: om-server [--bind <addr:port>] [--name <server name>
                  [--calc-text-mib <n>]
                  [--connections <n>] [--connections-per-address <n>]
                  [--upload-memory-mib <n>] [--download-memory-mib <n>]
-                 [--idle-seconds <n>|off]
+                 [--idle-seconds <n>|off] [--second-connection-reads]
                  [--schedules <file>] [--backup-folder <dir>]
                  [--database-folder <dir>]...
                  [--list <file name>]... [--list-all]
@@ -131,6 +131,17 @@ const USAGE: &str = "usage: om-server [--bind <addr:port>] [--name <server name>
                     this long (default 3600; off: never). A client with a file
                     open sends a keepalive every 60 s. A connection without a
                     session is closed after 145 s, or this if shorter
+  --second-connection-reads
+                    answer the reads a client sends on another connection
+                    than its session's own, when it presents the same client
+                    certificate from the same address. FileMaker Pro was seen
+                    opening such connections only when it reached the server
+                    as its own machine (the server on the same computer, or
+                    behind a relay or port forward there); without this it
+                    then starts a new session every few seconds. Off by
+                    default: where clients share a certificate and an
+                    address, what keeps one from another's reads is the
+                    session's 32-bit id and a limit on wrong guesses
   --schedules       schedules to run, one [name] section each: type (script,
                     the default, or backup); repeat (once, daily, every <n>
                     days, weekly <days>), at <time> or every <n>
@@ -338,6 +349,7 @@ fn parse_args() -> Result<Args, String> {
                     seconds => Some(Duration::from_secs(positive(&arg, seconds.into())?)),
                 }
             }
+            "--second-connection-reads" => args.connections.second_connection_reads = true,
             "-h" | "--help" => return Err(String::new()),
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
             file => args.files.push(file.into()),
@@ -415,6 +427,12 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         log::warn!(
             "--allow-insecure-files: a file whose [Full Access] needs no password opens with \
              full access to anyone who can reach the server"
+        );
+    }
+    if args.connections.second_connection_reads {
+        log::info!(
+            "--second-connection-reads: a session's reads are answered on another connection \
+             of its client's certificate and address"
         );
     }
     // Read before the server starts any thread (it may change the

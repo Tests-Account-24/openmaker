@@ -7,15 +7,24 @@
 //! session. The calls seen there were Download (op90) and Download List
 //! (op92) (docs/re/network-protocol.md 3).
 //!
-//! OpenMaker Server serves such a transport those two reads and nothing
-//! else, and only when it passes [`decide`]: the same client certificate as
-//! the session's own transport (whose private key its handshake proved it
-//! holds), the same address, a live session logged in to the file. The
-//! transport that sent Connect owns the session and keeps it as before; it
-//! publishes a [`Grant`] of what its files are and who is logged in to them,
-//! which a joined transport reads at each request and never changes. A
-//! request the rule refuses is answered `BAD_PARAM`, as a Perform naming an
-//! unknown connection always was.
+//! In every run so far, a FileMaker Pro that offered bidirectional GIOP sent
+//! the call down its one connection instead, and the runs without the offer
+//! were those in which it reached the server through a relay on its own
+//! machine (network-protocol.md 3, "When FileMaker Pro opens them").
+//!
+//! OpenMaker Server answers such a read only where its operator turned that
+//! on (`ConnectionLimits::second_connection_reads`, off by default).
+//! Otherwise it is refused before any session is looked up
+//! ([`Refusal::Off`]), as a Perform naming an unknown connection always
+//! was, and sessions publish nothing. Turned on, it serves such a transport
+//! those two reads and nothing else, and only when it passes [`decide`]:
+//! the same client certificate as the session's own transport (whose
+//! private key its handshake proved it holds), the same address, a live
+//! session logged in to the file. The transport that sent Connect owns the
+//! session and keeps it as before; it publishes a [`Grant`] of what its
+//! files are and who is logged in to them, which a joined transport reads
+//! at each request and never changes. A request the rule refuses is
+//! answered `BAD_PARAM` too.
 //!
 //! What the rule rests on depends on the certificate. If each copy of a
 //! client has a certificate of its own, joining another session needs that
@@ -25,8 +34,9 @@
 //! the address, and the cost of guessing: each refusal counts against the
 //! transport and its address ([`crate::config::JoinRefusals`]), so a
 //! neighbour at the same address gets a few dozen guesses and then about one
-//! every 10 s. Which kind of certificate FileMaker Pro presents is not
-//! measured yet.
+//! every 10 s. A copy of FileMaker Pro presents the same certificate from
+//! one launch to the next; whether two copies present the same one is not
+//! measured, which is why these reads wait for the operator to turn them on.
 //!
 //! How a session's authority goes, in order. The step that begins taking
 //! it away first sets a flag the rule reads, an atomic set before anything
@@ -462,6 +472,9 @@ impl Drop for Seat {
 /// what refused joins have cost each client address.
 #[derive(Default)]
 pub(crate) struct Joins {
+    /// Whether transports are admitted at all
+    /// (`ConnectionLimits::second_connection_reads`).
+    enabled: AtomicBool,
     grants: Mutex<HashMap<(CertificateHash, u32), Arc<Grant>>>,
     /// How many times the server has closed every connection
     /// ([`Joins::cut`]).
@@ -566,6 +579,19 @@ impl LogAllowance {
 impl Joins {
     fn grants(&self) -> MutexGuard<'_, HashMap<(CertificateHash, u32), Arc<Grant>>> {
         lock(Section::Grants, &self.grants)
+    }
+
+    /// Whether a session's other transports may read from it at all
+    /// (`ConnectionLimits::second_connection_reads`); set before the server
+    /// serves.
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled.store(enabled, Ordering::Release);
+    }
+
+    /// Whether they may: off, no transport is looked up or admitted
+    /// ([`Refusal::Off`]) and no session publishes its files.
+    pub fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::Acquire)
     }
 
     /// What refused joins cost ([`JoinRefusals`]).
@@ -864,6 +890,10 @@ pub(crate) struct Inputs {
 /// says which.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
+    /// The server serves no session's reads on another transport
+    /// (`ConnectionLimits::second_connection_reads` is off): the request was
+    /// not looked at, and costs its client nothing.
+    Off,
     /// No session has the id, for the transport's certificate.
     NoSession,
     /// The session ended.
@@ -893,6 +923,7 @@ pub(crate) enum Refusal {
 impl Refusal {
     fn kind(self) -> &'static str {
         match self {
+            Refusal::Off => "off",
             Refusal::NoSession => "no session",
             Refusal::Ended => "ended",
             Refusal::NoCertificate => "no certificate",
@@ -911,6 +942,10 @@ impl Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Refusal::Off => {
+                "this server serves no reads on a session's other connections \
+                 (--second-connection-reads turns them on)"
+            }
             Refusal::NoSession => "no live session has that id for this client certificate",
             Refusal::Ended => "the session ended",
             Refusal::NoCertificate => "no client certificate to compare",

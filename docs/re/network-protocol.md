@@ -377,6 +377,20 @@ Unknowns:
 OpenMaker Server does with them, its own choices throughout (`om-server`'s
 `joins`):
 
+- It answers them only where its operator turned that on
+  (`--second-connection-reads`; `ConnectionLimits::second_connection_reads`).
+  By default every `Perform` on a connection with no session of its own is
+  answered `BAD_PARAM`, as one naming an unknown connection always is,
+  without a session being looked up and at no cost to the client, and
+  sessions publish nothing for other connections to read. A FileMaker Pro
+  on another machine keeps to one connection and never meets this ("When
+  FileMaker Pro opens them", above); one that reaches the server as its
+  own machine starts a new session at each refusal, as described above,
+  until the operator turns the reads on. The log names each such refusal
+  and the option. The default is off because what the rule below proves
+  depends on FileMaker Pro's client certificate, which is not measured
+  between two copies. The rest of this list is the server with the reads
+  turned on.
 - A connection with no session of its own has op90 and op92 answered from
   the session they name, when the rule below holds. Everything else it
   sends naming that session, and those two when the rule fails, is
@@ -458,11 +472,13 @@ OpenMaker Server does with them, its own choices throughout (`om-server`'s
   connection ends, how many reads of each kind it served. The client's
   answer is the same for each condition.
 
-Limits. Only the two operations FileMaker Pro was seen sending there are
-served; the same client certificate on both connections is OpenMaker's
-requirement, not yet measured of FileMaker Pro, and with a shared
-certificate the rule rests on the id, the address and the cost of guessing
-(above). How long a refusal takes differs, for a connection with the
+Limits. The reads are off by default, so a FileMaker Pro that reaches the
+server as its own machine starts new sessions, as described above, until
+the operator turns them on. Only the two operations FileMaker Pro was seen
+sending there are served; the same client certificate on both connections
+is OpenMaker's requirement, not yet measured of FileMaker Pro, and with a
+shared certificate the rule rests on the id, the address and the cost of
+guessing (above). How long a refusal takes differs, for a connection with the
 session owner's certificate, by the tens of nanoseconds a live id's grant
 takes to read; the allowance limits such a connection to a few dozen
 samples. If, as section 2 suggests, any of its calls can travel on any of

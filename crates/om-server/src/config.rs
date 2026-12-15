@@ -165,8 +165,16 @@ pub struct ConnectionLimits {
     /// ends, to log out and disconnect before the server ends its session
     /// (`ServerHandle::disconnect_client_with_notice`).
     pub logout_wait: Duration,
-    /// What a refused read on a connection without a session of its own
-    /// costs its client ([`JoinRefusals`]).
+    /// Whether a session's client may read from it on another connection
+    /// (`crate::joins`, network-protocol.md 3). Off, such a read is
+    /// answered as a `Perform` naming an unknown connection, the session's
+    /// own client included, and costs nothing. FileMaker Pro was seen
+    /// opening other connections only when it reached the server as its own
+    /// machine, and which kind of client certificate it presents is not
+    /// measured, so the operator turns this on (`--second-connection-reads`).
+    pub second_connection_reads: bool,
+    /// With `second_connection_reads`, what a refused read on a connection
+    /// without a session of its own costs its client ([`JoinRefusals`]).
     pub join_refusals: JoinRefusals,
 }
 
@@ -256,6 +264,7 @@ impl ConnectionLimits {
         upload_memory: 4 << 30,
         download_memory: 2 << 30,
         logout_wait: Duration::from_secs(30),
+        second_connection_reads: false,
         join_refusals: JoinRefusals::DEFAULT,
     };
 }

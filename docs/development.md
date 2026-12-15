@@ -106,7 +106,10 @@ limit to match. Logging follows `RUST_LOG` (default `info`); the log names
 each connection's TLS version, whether its handshake was full or resumed,
 and its client certificate's SHA-256, and each read it serves or refuses
 on a connection that sent no Connect of its own
-([network-protocol](re/network-protocol.md) 3). Beside it,
+([network-protocol](re/network-protocol.md) 3). It serves such reads only
+when started with `--second-connection-reads`, which a FileMaker Pro on
+the server's own machine, or behind a relay or port forward there, needs.
+Beside it,
 the server writes an event log in FileMaker Server's format, `Event.log`
 and `Access.log` in `--log-folder` (default `Logs` in its state folder,
 [The server's certificate](#the-servers-certificate)); on Unix, SIGTERM or
