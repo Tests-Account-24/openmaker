@@ -329,6 +329,20 @@ impl Uncommitted {
         self.single_field_step && typed.is_empty() && cells.len() == 1 && self.related.is_empty()
     }
 
+    /// Close File must distinguish input the worker can commit (including
+    /// Insert Calculated Result) from later typing on the same row.
+    pub fn related_input(&self) -> HashMap<(DraftKey, u64), String> {
+        let mut input = HashMap::new();
+        for row in self.related.iter().filter(|d| !d.deleted) {
+            for &cell in &row.typed {
+                if let Some(value) = row.cells.get(&cell) {
+                    input.insert((row.key, cell), value.clone().unwrap_or_default());
+                }
+            }
+        }
+        input
+    }
+
     /// The place in [`Self::related`] of the draft `key` names, while it
     /// is there.
     pub fn draft_index(&self, key: DraftKey) -> Option<usize> {

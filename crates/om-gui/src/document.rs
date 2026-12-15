@@ -2790,17 +2790,35 @@ impl DocumentState {
         edit.buffer.ui_edited = true;
     }
 
+    pub(crate) fn edited_related_fields(&self) -> impl Iterator<Item = (&RelatedField, &str)> {
+        self.related.iter().filter_map(|(key, edit)| {
+            let edited = match key.row {
+                RelatedRow::Record(_) => edit.changed(),
+                RelatedRow::New { .. } => edit.buffer.ui_edited,
+            };
+            edited.then_some((key, edit.buffer.value.as_str()))
+        })
+    }
+
     /// Whether a record of `layout` has unsaved edits of related records
     /// made through it.
     pub fn related_edited_on(&self, layout: u32) -> bool {
-        let layout = u64::from(layout);
-        self.related.iter().any(|(key, edit)| {
-            key.layout == layout
-                && match key.row {
-                    RelatedRow::Record(_) => edit.changed(),
-                    RelatedRow::New { .. } => edit.buffer.ui_edited,
-                }
-        })
+        self.edited_related_fields()
+            .any(|(key, _)| key.layout == u64::from(layout))
+    }
+
+    /// A record with editor input that another file's script may not
+    /// have received. Include candidates still waiting for preparation.
+    pub(crate) fn unsaved_input_record(&self, pending: Option<(u32, i64)>) -> Option<(u32, i64)> {
+        self.buffers
+            .iter()
+            .find_map(|((layout, record, _), buffer)| {
+                let key = (u32::try_from(*layout).ok()?, *record);
+                // Typing back to the stored text can still override
+                // a value a script has waiting on this record.
+                (buffer.ui_edited && (buffer.value != buffer.original || Some(key) == pending))
+                    .then_some(key)
+            })
     }
 
     /// Whether the current record has unsaved edits of related records.
