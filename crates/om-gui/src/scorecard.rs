@@ -696,7 +696,9 @@ fn field_card(
             && spec.repetition <= 1
             && (!portal || portal_occurrence == Some(o))
     });
-    let related_edits = related_target.is_some_and(|(o, f)| capabilities.can_edit_related(o, f));
+    let enters = field_obj.field_entry(false) == FieldEntry::Edit;
+    let related_edits =
+        enters && related_target.is_some_and(|(o, f)| capabilities.can_edit_related(o, f));
     // Whether the user may choose here: `related_refusal` for a related
     // record's field, `option_set_refusal` otherwise. An option set takes
     // input only so; a drop-down calendar's field takes typing either way,
@@ -726,8 +728,10 @@ fn field_card(
             .is_some_and(|(o, f)| capabilities.can_edit_related(o, f));
     let gate = if option_set {
         choice()
-    } else if row_container {
+    } else if row_container && enters {
         Ok(())
+    } else if !portal && !related_spec && field_obj.field_entry(false) != FieldEntry::Edit {
+        Err("field entry off in Browse".to_owned())
     } else if container && !portal && !related_spec {
         // A container takes no typing: Browse selects a bound one outside
         // a portal (`select_container`) and the Insert menu fills it when
@@ -760,6 +764,7 @@ fn field_card(
                     })
             });
         let editable = allowed
+            && enters
             && spec.repetition <= 1
             && occurrence.is_some_and(|o| Some(o) == portal_occurrence && def.is_some())
             && occurrence
@@ -769,6 +774,8 @@ fn field_card(
         let why = (allowed && !editable).then(|| {
             if occurrence != portal_occurrence {
                 "field of another occurrence than the portal's"
+            } else if !enters {
+                "field entry off in Browse"
             } else if spec.repetition > 1 {
                 "repetition"
             } else if table.is_some_and(|t| read_only.contains(t.name.as_str())) {
@@ -790,7 +797,7 @@ fn field_card(
     });
     let editable = gate.is_ok();
     // What FileMaker itself does not let the user change.
-    let filemaker = if field_obj.field_entry(false) != FieldEntry::Edit {
+    let filemaker = if !enters {
         Some("field entry off in Browse")
     } else {
         match def.map(|d| d.class) {
@@ -1342,7 +1349,7 @@ impl Uses {
 /// The script host capabilities the desktop host (`WorkerHost`) leaves to
 /// the runtime's default, error 3 "Command is unavailable". [`Desktop::read`]
 /// checks this list against the sources it was built from.
-const PROBED: [&str; 14] = [
+const PROBED: [&str; 13] = [
     "undo_redo",
     "set_multi_user",
     "set_use_system_formats",
@@ -1355,7 +1362,6 @@ const PROBED: [&str; 14] = [
     "change_password",
     "re_login",
     "dial_phone",
-    "allow_formatting_bar",
     "install_plugin_file",
 ];
 
@@ -1725,9 +1731,6 @@ impl Accounts for Probe {
 impl Platform for Probe {
     fn dial_phone(&mut self, _number: &str, _with_dialog: bool) -> HostResult {
         self.reach("dial_phone")
-    }
-    fn allow_formatting_bar(&mut self, _on: bool) -> HostResult {
-        self.reach("allow_formatting_bar")
     }
     fn install_plugin_file(&mut self, _field: Option<FieldRef>) -> HostResult {
         self.reach("install_plugin_file")

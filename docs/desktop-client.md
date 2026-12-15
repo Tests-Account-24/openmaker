@@ -467,6 +467,28 @@ connections. Try again later.", with OK, its error 1638
 (network-protocol.md 5.6.4; `om_provider::HOST_BLOCKS_NEW_USERS`). Other
 refused opens keep OpenMaker's wording.
 
+A hosted file whose host says at Open that it holds it read only (the
+reply's read-only bool, network-protocol.md 5.6.4, which FileMaker Server
+sets for a file it hosts read only and OpenMaker Server for every file it
+holds read only) is treated as a local file that cannot be written: no
+record can be created, edited or deleted, the schema and scripts are not
+saved, and a change a command or script asks for is refused before
+anything is sent, with error 6 and OpenMaker's text "This file is
+read-only: changes to it cannot be saved." FileMaker Pro disables the same
+commands and answers a key in a field with "This action cannot be
+performed because this file is not modifiable." (write-path.md 1.6); that
+alert is not shown, and a field cannot be entered
+([#922](https://github.com/OpenMaker-Dev/openmaker/issues/922)). FileMaker
+Pro's own scripts get 6 from Set Field, New Record and Delete Record there,
+and 0 from the Commit Records after them (a relay capture of 2026-11-26,
+[#918](https://github.com/OpenMaker-Dev/openmaker/issues/918)). This
+client's scripts get 6 from New Record and Delete Record, but its Set
+Field locks the record and answers 0, and its Commit Records then answers
+6 ([#921](https://github.com/OpenMaker-Dev/openmaker/issues/921)). The
+host's word counts at Open only: a file that becomes read only later is
+refused by its host change by change ([server-storage.md](server-storage.md)
+5).
+
 ### Messages from the host
 
 A hosted file's administrator can send its sessions a message (FileMaker
@@ -705,20 +727,34 @@ Browse shows no authoring part tabs or object kind captions.
   Applying this to the full set, other returned fields, edits to the
   global, hosted reads and OpenMaker Go is inferred.
 - Related sets (related fields, portal rows, calculations over related
-  records) of a hosted file come from the host's value index when every
-  hop of the relationship path can use it: `×` alone, or a hop with an `=`
-  predicate on a stored target field with a value index, of the same
-  type, and for text an English index. That predicate's index gives the
-  candidates, and every applied predicate (the inequalities of a date
-  range too) decides on them with the scan's comparison, so only the
-  candidates are downloaded. They are put in creation order, the record
-  ids' order (file-metadata.md 4.3), by sorting them: the related table's
-  record list is not read for it (#1100). A list the provider already
-  holds still filters them, so a record the open transaction deleted,
-  which the page read leaves out of the window's table and the host's
-  index still lists, is not related. Otherwise the window scans: it downloads every
-  record of the related table and matches in memory. A hop of `×` beside
-  other predicates, or of no usable `=`, scans. When one read asks for the
+  records) of a hosted file are resolved hop by hop over each hop's
+  applied predicates. Each hop uses the host's value index when it can:
+  `×` alone lists the destination's record ids without reading rows; a
+  hop with at least one value-indexed predicate on a stored target field
+  of the same type (`=`, `≠`, `<`, `≤`, `>`, `≥` on number, date, time or
+  timestamp, or `=` on English text, including mixed `×` predicates
+  alongside them) runs a checked op86 query program that returns
+  definitely matching records without downloading their rows and
+  downloads only borderline candidates (rounding/sub-microsecond strips,
+  invalid keys `fe ff`, text `=`, or rows that also need an unindexed
+  predicate) for verification with the scan's comparison. Matched records
+  are put in creation order, the record ids' order (file-metadata.md
+  4.3), by sorting them without reading the target table's record list
+  (#1100); a list the provider already holds still filters them, so a
+  record the open transaction deleted, which the page read leaves out of
+  the window's table and the host's index still lists, is not related.
+  When one hop of a multi-hop path cannot use the value index (a missing
+  index, a text inequality or range, a non-English text index, a
+  multi-line text source key, or an unindexed target field), only that
+  hop falls back to scanning while earlier indexed hops stay narrowed.
+  Reads that need only the first related record (`Rel::field`, `Lookup`,
+  `GetNthRecord(Rel::field; 1)`) on an unsorted final hop request
+  `CalcNeed::RelatedFirst`, stopping at the first creation-order match
+  and fetching scan rows in progressive chunks (16, 64, 256, then 500)
+  rather than downloading the whole target table upfront. Full related
+  sets (`RelatedIds` / portals / aggregates) over unindexed target fields
+  or text inequalities/ranges, and sorted relationships over unsorted
+  scan hops, still scan the hop's target table. When one read asks for the
   related sets of many records through one relationship of one hop (a
   footer summary over the found set reads one per record, #982), their
   candidates come together: one JoinProjection per 256 records on that
@@ -833,11 +869,19 @@ Browse shows no authoring part tabs or object kind captions.
     portals and calculations as the script moves through layouts and
     records. Only a related set whose read would download a table in bulk
     and hold the script up waits
-    ([#1245](https://github.com/OpenMaker-Dev/openmaker/issues/1245)):
-    one the host's value index cannot answer and no kept scan holds
-    (above), or one whose hop past the first would read more than one
-    record of the table before it that was not read yet, every record of
-    it after `×`. The rest of the request is answered. Meanwhile the
+    ([#1245](https://github.com/OpenMaker-Dev/openmaker/issues/1245),
+    [#1299](https://github.com/OpenMaker-Dev/openmaker/issues/1299)):
+    one whose hop the host's value index cannot answer and no kept scan holds
+    (above), or a bulk read over a set not narrowed by a usable
+    value-indexed `=` predicate (borderline candidate verification on such
+    a hop, a later hop after `×` or a range/inequality-only hop, its sort,
+    or an eager `Related` body fetch on such a set) that would download
+    more than 8 uncached records (up to 8 sequential queries when a later
+    hop's keys are distinct). Sets narrowed by a usable value-indexed `=`
+    predicate (Text, Number, Date, Time or Timestamp) continue to answer
+    between script steps, including sorted portals and subsequent indexed
+    hops. The rest of the request is
+    answered. Meanwhile the
     window draws the results it drew before the set was needed (nothing
     on a layout or record it had not shown). It does not ask for the set
     again on frames that change nothing. It asks once the script pauses,
@@ -1534,6 +1578,20 @@ input, into text, number, date, time and timestamp fields: the number as
 typed, a date or time as data entry reads it in the file's locale, text
 that is not one refused when the record is saved. Merge text, and
 protected or calculated fields are display only.
+
+On the layout's own record in Form and List view, a click opens a text
+editor only on a field object set to Edit in Browse. Other placements
+of the same field keep their own settings. This was checked on text
+boxes in a local form
+([#1721](https://github.com/OpenMaker-Dev/openmaker/issues/1721)).
+In List view, clicking a View Only box on another record makes that
+record current without entering the box. List view and editors with
+a drop-down list or calendar are inferred. A click while another
+field has an unsaved edit is unmeasured.
+Select Only does not yet allow copying here. Set by Calculation prevents
+pointer entry without evaluating the calculation. A script may still
+focus a field directly.
+
 In Form and List view, New Record focuses the first object of the
 layout's stored tab order among the field objects the window draws for
 the new record that the user may enter, as FileMaker does
@@ -1549,7 +1607,14 @@ the current record's field objects and the active panels of tab controls
 in the layout's stored tab order, by place and then paint order. Fields
 include edit boxes, drop-down lists, pop-up menus, and checkbox and radio
 button sets. A field's pending draft stays open when Tab focuses a panel.
-In Find mode they move through the request's criteria and wrap, as
+
+If a field has no tab position attribute, OpenMaker reads the
+[layout's tab index](re/layout-model.md#105-a-layout-members-indexes-and-a-new-objects-records).
+This covers a single repetition. An explicit attribute, including zero,
+takes precedence. OpenMaker skips ambiguous index positions and positions
+already taken by an attribute. These conflict rules are inferred.
+
+In Find mode Tab and Shift-Tab move through the request's criteria and wrap, as
 FileMaker Pro does on the Tasks starter (client-ui.md, "Tab in Browse");
 a criterion entered has its insertion point after its text. In Table view
 they move across the current record's cells in column order and wrap
@@ -1606,8 +1671,8 @@ Inferred, unmeasured in Pro:
   meanwhile wait for it. If it does not come back within 120 frames
   (its record left the portal), or an alert comes up, those keys go to
   the field that still has the focus. That is OpenMaker's choice.
-- **Rapid Shift-Tab.** When a portal editor's OnObjectEnter script runs,
-  subsequent Shift-Tabs and typed characters wait in order until the
+- **Rapid Tab and Shift-Tab.** When a portal editor's OnObjectEnter script runs,
+  subsequent moves and typed characters wait in order until the
   script finishes and the editor has its row back. Three quick moves
   back through a new invoice line reach the description field
   ([#1677](https://github.com/OpenMaker-Dev/openmaker/issues/1677)).
@@ -1617,13 +1682,38 @@ Inferred, unmeasured in Pro:
   events wait behind it. The macOS Edit menu targets a particular
   editor, so its field commands are unavailable during the move.
 
-  When a portal trigger holds the destination editor, queued input
-  belongs to that editor. If a script redirects focus or an exit is
-  refused, input for an editor that lost focus is dropped. Without
-  that hold, input can follow the focus after the script, including
-  back to a field that refused exit. An exit script on a different
-  object can interrupt the hold. These choices, forward Tab and
-  OnObjectModify are unverified in FileMaker.
+  Between editors in the same portal, OnObjectEnter waits until the
+  previous field's exit triggers approve the move. In the
+  [invoice comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1680),
+  pressing Tab in cost and typing 4 appended it to the price in both
+  Pro and OpenMaker, even when both triggers refreshed the window.
+
+  When [OnObjectExit refused](https://github.com/OpenMaker-Dev/openmaker/issues/1679),
+  the price trigger never ran. Typing 4 replaced the selected cost
+  in both applications. OpenMaker returns queued typing to the
+  original editor only if the window, record and editor still match.
+  A script reads the [selection in the portal editor](https://github.com/OpenMaker-Dev/openmaker/issues/1734)
+  before typing (start 1, size 2) and the caret afterwards (2, 0).
+  This was measured on a local Number field. Other field types and
+  partial selections are inferred.
+
+  If the destination has an OnObjectEnter script, an exit script
+  that requests the original field keeps it active without running
+  the destination's triggers. A request for the destination puts
+  focus there, but only an approved exit runs its enter trigger.
+  Without [an enter script](https://github.com/OpenMaker-Dev/openmaker/issues/1739),
+  an approved move back to the original field can still run the
+  destination's exit. These requests identify the row by position.
+  A refresh that reorders rows can change which request matches.
+  Input held for an editor that lost focus is dropped. Without a
+  hold, input can follow the new focus. If the script
+  [redirects Tab to a third field](https://github.com/OpenMaker-Dev/openmaker/issues/1736),
+  the intermediate field may run its exit without its enter whether
+  the script approves or refuses the move.
+  An exit can interrupt the hold on a move to
+  [another portal](https://github.com/OpenMaker-Dev/openmaker/issues/1733).
+  Redirects, moves between rows or portals, refusal during validation
+  or save and OnObjectModify are unverified in Pro.
 - **Not handled:** a field whose "Go to next object using" has Tab turned
   off; that is unmeasured in Pro too.
 
@@ -1835,6 +1925,86 @@ Records can leave stale until it is read again (#1073). When the worker
 can't say (the trigger ended in another window, or the read failed), the
 page decides. Otherwise the order of these triggers against the commit
 of the related record is unmeasured on FileMaker Pro.
+
+A click enters a related text editor only when the object allows Edit
+in Browse, as for Tab. This was checked for View Only and Edit text
+boxes on a saved portal row and the blank creation row
+([#1719](https://github.com/OpenMaker-Dev/openmaker/issues/1719)).
+The same restriction on a row already begun, outside portals and on
+editors with a list or calendar is inferred. OpenMaker does not offer
+selection for copying in Select Only or evaluate Set by Calculation
+here. A script can still enter a field directly.
+
+Clicking a View Only text box in a portal makes its row active without
+entering the field. The active row style follows the click and scripts
+read that row number, including on the blank creation row
+([#1720](https://github.com/OpenMaker-Dev/openmaker/issues/1720)).
+OpenMaker clears any earlier row selection for Delete Record, so the
+command asks about the entire parent record. A protected click waits
+for exit triggers and pending saves, then finds the row again by
+identity. A portal button keeps its own row across a script pause
+if another row was selected for deletion before the button ran. These
+cases are unmeasured in FileMaker Pro
+([#1664](https://github.com/OpenMaker-Dev/openmaker/issues/1664)).
+For fields of the layout's own record see
+[#1721](https://github.com/OpenMaker-Dev/openmaker/issues/1721).
+
+Clicking the background of a saved row [before starting a script](https://github.com/OpenMaker-Dev/openmaker/issues/1744)
+or [during a script pause](https://github.com/OpenMaker-Dev/openmaker/issues/1731)
+selects the record for a related Set Field. The row must still be
+selected in that window on the same layout and parent record. In a
+[local comparison](re/script-runtime.md#1324-portal-rows-s35-portals),
+the script changed only the price in row 2 when the user clicked
+a View Only field in row 1 and then the background of row 2.
+Clicking row 2 during a timed pause gave the same result.
+
+OpenMaker also passes the selection to a script run during the pause.
+A commit, row button or scripted move can change the script's target
+while the old row remains highlighted. Clicking a saved row's
+background again selects that record for the next script. These
+cases, sorted rows, manual Continue, other windows and hosted files
+are inferred.
+
+[Activating a saved row through AccessKit](https://github.com/OpenMaker-Dev/openmaker/issues/1761)
+leaves the focused editor as a background click does. A portal field's
+exit trigger sees the row being left. If it approves the exit and leaves
+the focus alone, the next script uses the selected record. A refusal
+without a redirect gives the editor its focus back and keeps the edit
+uncommitted. OpenMaker ignores background clicks on unsaved rows.
+These cases are unmeasured in FileMaker Pro.
+
+When a fresh portal read moves the selected record, OpenMaker updates
+the [row number](https://github.com/OpenMaker-Dev/openmaker/issues/1741)
+that the paused script reads on Continue. This includes rows scrolled
+out of view. While the read is pending the previous number can still
+be reported. If a record moves while the Delete Record prompt is open,
+confirming still targets that record only if it remains selected.
+
+A click on a [protected field](https://github.com/OpenMaker-Dev/openmaker/issues/1751)
+also follows a saved record to its new number after Refresh Window.
+If row 2 moves to row 1, Continue reports row 1 and Go to Portal Row
+[Next] reaches the new row 2. The click still leaves Delete Record
+targeting the parent. This numbering is inferred. It requires a fresh
+read showing the record. A draft, a blank creation row or a record
+that disappears can still have its old number.
+
+OpenMaker clears the selection when the record is pending deletion,
+before the initial row or beyond the slots of a portal that cannot
+scroll. Shrinking the window can remove slots. A portal with no usable
+display area or occurrence also loses its selection. During a pause
+these cases give the same missing target as a removed record. These
+rules are inferred.
+
+If the [selected record disappears](https://github.com/OpenMaker-Dev/openmaker/issues/1742)
+on refresh during the pause, OpenMaker clears the visible selection
+and keeps the old row number with no record. A direct Set Field on
+that row returns 101 (record missing) when the order is known, even
+if the script first runs
+[Refresh Portal](https://github.com/OpenMaker-Dev/openmaker/issues/1745).
+An [unreadable order](https://github.com/OpenMaker-Dev/openmaker/issues/1757)
+can give error 3 instead. Both errors leave the other rows unchanged.
+Selecting another saved row during the pause gives
+the script a new target. This is OpenMaker's choice, unmeasured in Pro.
 
 Typing into a portal's creation row (shown when the relationship allows
 creating records from the layout's side, file-metadata.md 4.1), or
@@ -2221,16 +2391,25 @@ drop-down lists (layout-model.md 5.4) read their items through
   a calendar the way a drop-down list offers its list. With its icon
   (`HasIcon`, "Include icon to show and hide calendar"), a click on the
   icon enters the field and opens the calendar, and a second click closes
-  it; without the icon, the calendar opens when the field is entered.
-  Escape closes it and keeps the field entered. The calendar opens on the
+  it. Without the icon, a click that enters the field opens the calendar.
+  In Browse, [Tab and Shift-Tab](https://github.com/OpenMaker-Dev/openmaker/issues/1701)
+  into a date field of the layout's own table select the date and
+  leave its calendar closed. [Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1702)
+  does the same. The next Tab moves on. The local form trials used
+  populated dates for Tab. Go to Field used calendars without icons
+  and Select/perform off. Tab into an empty date and Go to Field with
+  an icon or Select/perform on are inferred. List view, a click inside
+  an already active field and returning to the same field are unverified.
+  Escape closes an open calendar and keeps the field entered.
+  The calendar opens on the
   month of the field's date, or of today; its arrows go back and forward
   a month, and Today picks today. A picked day replaces the value with
   that date in the file's date format (`Date::format`: `11/20/2026` in
   en-US) and then goes the way a typed date goes. The icon is an
   OpenMaker glyph; the theme's `-fm-icon` is not read. A calendar of a
-  field that is not a date stays an edit box. Not measured on FileMaker Pro: the calendar's look,
-  its first day of the week (OpenMaker's is Sunday), its keyboard, where
-  it opens, and what it does in a timestamp field.
+  field that is not a date stays an edit box. The calendar's appearance,
+  Sunday start, pointer behavior, keys within the calendar, placement
+  and behavior in a timestamp field are unverified in FileMaker Pro.
 - **In a portal row, or of a related field outside portals** (#537), a
   pop-up menu, checkbox or radio button set, drop-down list or calendar
   edits the related record as the related field's edit box does (above):

@@ -1014,7 +1014,7 @@ s33)", says otherwise. Answers that only a hosted file gives are marked
 | 80 | ScriptResult | runtime | empty [runtime] | empty | runtime; server s31 |
 | 81 | SystemDrive | `/Macintosh HD/` (the boot volume) | empty [=] | empty | FileMaker Pro 6.3 (O1); server s31 |
 | 82 | TextRulerVisible | `0` | `0` [=] | empty | FileMaker Pro 6.3 (O1); server s31 |
-| 83 | AllowFormattingBarState | `1` | `0` [=] | empty | FileMaker Pro 6.3 (O1); server s31 |
+| 83 | AllowFormattingBarState | `1` allowed, `0` after Allow Formatting Bar [Off] in that window | `0` [=] | empty | FileMaker Pro 6.3 (O1), [26.1.1 window comparison](script-runtime.md#1325-windows-s35-windows), server s31 |
 | 84 | UseSystemFormatsState | `1` in the Contacts probe [U: the setting behind it] | `0` [=] | empty | Claris reference / spec, FileMaker Pro 6.3 (O1); server s31 |
 | 85 | WindowZoomLevel | `100`, `150` | `100` [=] | `100` | FileMaker Pro 6.3 (O1, O5); server s31 |
 | 86 | CustomMenuSetName | empty | empty [=] | empty | FileMaker Pro 6.3 (O1); server s31 |
@@ -1699,6 +1699,15 @@ typed text counts for `ActiveFieldContents` and the object's `content`,
 and the record is open (`RecordOpenState` `2`). `ModifiedFields`,
 however, does not list the field. The trigger panels outside a trigger
 are `0¶`, as on FileMaker Server (`Code` gives `1300048`: CR then `0`).
+
+[O] FileMaker Pro 26.1.1 on macOS, three local invoice copies
+([#1734](https://github.com/OpenMaker-Dev/openmaker/issues/1734)).
+After OnObjectExit refused Tab, a script read
+`Get ( ActiveSelectionStart )` and `Get ( ActiveSelectionSize )` as
+1 and 2 in the first portal row's cost field, with both digits of
+23 selected. After typing 4 over the selection the answers were 2
+and 0. See [the refused move](script-runtime.md#1324-portal-rows-s35-portals).
+Partial selections and a move to another row were unmeasured here.
 
 #### O3 Found sets and records
 

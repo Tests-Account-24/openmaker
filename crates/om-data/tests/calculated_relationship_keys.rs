@@ -377,7 +377,7 @@ fn pending_and_failed_data_never_become_match_values() {
     data.records
         .insert((P, 1), Some(Arc::new(row(&[(1, 1, Value::text("A"))]))));
     let cache = RefCell::new(data);
-    let need = CalcNeed::RelatedIds {
+    let need = CalcNeed::RelatedFirst {
         from: FROM,
         record: 1,
         to: FALLBACK,

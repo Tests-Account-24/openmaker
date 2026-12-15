@@ -37,7 +37,8 @@ pub(crate) struct MenuContext<'a> {
     pub find: &'a FindState,
     pub toolbar: bool,
     pub toolbar_toggle_available: bool,
-    pub formatting: bool,
+    /// Visible, or None when Allow Formatting Bar is off.
+    pub formatting: Option<bool>,
     pub inspector: bool,
     pub objects: bool,
     pub window_title: &'a str,
@@ -719,7 +720,12 @@ fn view_menu(rows: &mut dyn MenuRows, context: &MenuContext<'_>, actions: &mut V
         actions.push(Action::ToggleToolbar);
     }
     pending(rows, "Customize Status Toolbar...", None);
-    if rows.item("Formatting Bar", None, open && context.formatting, open) {
+    if rows.item(
+        "Formatting Bar",
+        None,
+        open && context.formatting == Some(true),
+        open && context.formatting.is_some(),
+    ) {
         actions.push(Action::ToggleFormattingBar);
     }
     rows.separator();

@@ -298,15 +298,65 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
 - Go to Portal Row, Go to Object, Delete Portal Row, Set Field into the
   active row (or a new related record), and `Get` of the active row; a
   parent's related edits commit and revert with it.
+  When a script targets a saved related record by position, a direct
+  Set Field returns 101 if [that position is gone](https://github.com/OpenMaker-Dev/openmaker/issues/1749)
+  or [another record or the creation row has taken it](https://github.com/OpenMaker-Dev/openmaker/issues/1752).
+  With a known portal order, Go to Object on the same portal looks up
+  the original saved record again. It follows the record if it moved
+  and returns 101 if it disappeared. Go to Portal Row can explicitly
+  select the replacement, including a blank creation row. These are
+  OpenMaker safety choices, unmeasured in FileMaker Pro.
+- If OnObjectExit [refuses a move into a portal](https://github.com/OpenMaker-Dev/openmaker/issues/1710),
+  Go to Field returns 20. The original field keeps its caret or
+  selection even when the destination requests Select/perform.
+  Insert Text without Select inserts at the caret or replaces the
+  selected text. This was measured on a local Number field in
+  FileMaker Pro 26.1.1. Other field types are inferred.
 - A step into a field of a portal row gives that row's control the
   keyboard: its edit box, or its pop-up menu with the list closed (also
   after Go to Field [Select/perform]), as FileMaker Pro 26 leaves the
   Assets starter's Used By menu (#866). What Pro does with keys typed
   into the closed pop-up menu then was not measured. Go to Object brings
   the tab panel holding its object to the front, and a tab panel it names,
-  as Pro does (#903); a panel inside another one fronts both (not
-  compared). Slide panels and Go to Field into a field on a back panel are
-  left as they are (unmeasured in Pro). Go to Object on a portal leaves no
+  as Pro does (#903). [Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1685)
+  brings the editor's tab panel forward when it enters a portal field
+  or a [field of the layout's own table](https://github.com/OpenMaker-Dev/openmaker/issues/1687),
+  with or without Select/perform (inferred without it for a portal).
+  In Browse, Go to Field selects a [calendar date](https://github.com/OpenMaker-Dev/openmaker/issues/1702)
+  of the layout's own table when it enters the field. The script sees
+  the selection before the editor is drawn. The trials used calendars
+  without icons and Select/perform off. The same result with an icon
+  or Select/perform on is inferred. The selection belongs to that field.
+  A later move to an edit box does not carry it over (inferred).
+  [Set Selection](https://github.com/OpenMaker-Dev/openmaker/issues/1691)
+  also reveals a field of the layout's own table and selects the
+  requested text when the editor gets focus. For an empty field or
+  a range past the end, the step can report success and a larger
+  selection than the editor shows. With start 0 and end 2 it selects
+  the first two characters where Pro placed the caret at 3
+  ([#1695](https://github.com/OpenMaker-Dev/openmaker/issues/1695)).
+  In Browse, Go to Next Field and Go to Previous Field follow the
+  layout's stored field order on the front tabs. A parent field can
+  sit between two columns of a portal. Moving past the portal's last
+  column goes to its first column on the next row, including the
+  creation row. Previous reverses the route. At the end of the rows,
+  the step resumes the layout's order. These moves leave the selected
+  tab in front ([script-runtime.md 13.24](re/script-runtime.md#1324-portal-rows-s35-portals)).
+  A scripted move to a checkbox, radio button or pop-up menu waits
+  for the portal to finish refreshing. The earlier editor can keep
+  focus during that wait. This timing is inferred.
+  Without stored positions OpenMaker uses field positions on the
+  visible panels, top to bottom and left to right (inferred). Other
+  modes still use field positions across panels. The steps do not
+  evaluate Hide Object When or visit buttons. Duplicate editors, a
+  field that cannot be entered, and exits that change panels are
+  unverified. Traversal through a portal of the layout's own occurrence
+  or with an unreadable sort or filter returns error 3.
+  OpenMaker waits for exit triggers to allow a move by Go to Field
+  or Set Selection. It also reveals the panel when Go to Portal Row enters
+  a field and brings nested tabs forward together. The trigger timing,
+  nested tabs and Go to Portal Row are inferred. Slide panels stay as
+  they are (unmeasured). Go to Object on a portal leaves no
   visible focus, where Pro focuses the portal as a whole ([#259](https://github.com/OpenMaker-Dev/openmaker/issues/259)).
 - Set Field fails on the rules checked at entry, only for fields validated
   Always. Typing into a global and Set Field By Name into one work.
@@ -318,6 +368,15 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   formula sets or clears the flag. Editing only the value leaves it alone.
 - New Window opens an OS window with its own layout, found set, mode and
   record; Select Window and Close Window work by name.
+- [Allow Formatting Bar](https://github.com/OpenMaker-Dev/openmaker/issues/93)
+  controls whether the current window can show the bar. Off hides it
+  and disables the View menu item and layout bar toggle. On restores
+  the user's choice. A new window inherits the permission and can then
+  change it independently. `Get ( AllowFormattingBarState )` reads the
+  permission. This was measured in local Browse mode on macOS
+  ([13.25](re/script-runtime.md#1325-windows-s35-windows)). Other
+  modes and hosted files are inferred. The formatting controls on
+  the bar itself still do not style text.
 - New Window's Card style opens a card over its parent window's layout
   area (dimmed, and taking no input until the card closes; other windows
   stay usable), and Dialog a window in front that blocks every other one;
@@ -1074,6 +1133,16 @@ Open items:
   notes). The memory budget makes a huge unfiltered product fail with
   error 2 where FileMaker would finish it.
 
+## Show/Hide Menubar on the desktop
+
+On macOS a script that runs [Show/Hide Menubar](https://github.com/OpenMaker-Dev/openmaker/issues/1715)
+(166) continues without an alert. Show, Hide and Toggle leave the menu
+bar unchanged and return 3 in `Get ( LastError )`, even with error capture
+off. Linux follows the Mac behavior. Only a local script in Browse was
+[compared with FileMaker Pro](re/script-runtime.md#44-error-capture-and-dialogs).
+The silent error rule does not apply to a button's standalone step or to
+Windows, where the step can change the menu bar.
+
 ## Install Menu Set on the desktop
 
 Install Menu Set (142) can select standard menus. They are already
@@ -1261,11 +1330,25 @@ in place; an independent provider change notification can still invalidate data.
 
 Targeted updates retain the record page. Refreshed stored field objects read
 fresh calculation data until the next page/data replacement. Pending replies
-from an older provider generation cannot reinstate pre-refresh inputs. A portal
-row carries the record/draft identity established on entry: refresh remaps that
-identity to its new position, or clears the selection when it disappears. The
-existing refusal of script actions on sorted/filtered portal rows remains;
-refresh clears their unknown row position instead of using an obsolete index.
+from an older provider generation cannot reinstate pre-refresh inputs.
+Refresh Portal looks up the active record or draft again. If it moved,
+the script sees its new row number. If a related record disappeared,
+OpenMaker keeps the last number with no target. This covers a
+[row selected during a pause](https://github.com/OpenMaker-Dev/openmaker/issues/1745)
+and a [scripted position that no longer resolves](https://github.com/OpenMaker-Dev/openmaker/issues/1755).
+A direct related Set Field then returns 101 when the order is known,
+even after another refresh.
+Go to Portal Row can choose a new target by position. A portal showing
+the layout's own occurrence still drops a missing position. These are
+OpenMaker safety choices, unmeasured in FileMaker Pro.
+
+If OpenMaker cannot decode the [portal sort](https://github.com/OpenMaker-Dev/openmaker/issues/1748),
+Refresh Portal keeps the last active row number but clears its target.
+The number may be stale. A field on that row reads empty. Set Field and
+Go to Related Record return error 3 for the line and for an item reached
+through it. A portal with no active row still has row number zero.
+An undecodable filter prevents the refresh itself. These are OpenMaker
+safety choices, unmeasured in FileMaker Pro.
 
 Limits are explicit: targeted refresh uses Browse Form/List layout painting.
 Table view and non-Browse screens report unsupported because their column,
@@ -1696,10 +1779,8 @@ The rule covers the Number that started the line and fields with
 the named Number default. Other inputs and lines started by Set
 Field By Name stay out of these totals (unverified).
 
-A [total read before starting the line](https://github.com/OpenMaker-Dev/openmaker/issues/1632)
-omits it until commit or revert. This applies to the amount and
-both inputs, whether the user starts the line by typing or a script
-assigns the price. For example, if an earlier script reads Sum of
+A [total read before Set Field starts the line](https://github.com/OpenMaker-Dev/openmaker/issues/1632)
+omits it until commit or revert. If an earlier script reads Sum of
 the amount as 33, assigning price 41.25 leaves Sum at 33. A first
 Count then gives 2 and Average gives 16.5. Reading only Count
 before the assignment instead gives Count 1, Sum 74.25 and Average
@@ -1714,6 +1795,35 @@ Number editor checks. The quantity uses the nonreplacing Number
 default described above. Other qualifying inputs are inferred.
 Several new lines, other defaults and totals without saved lines
 remain unverified.
+
+On a [new payment begun by typing](https://github.com/OpenMaker-Dev/openmaker/issues/1686),
+OpenMaker ignores Sum and Count readings taken before typing starts.
+Each function keeps its first reading during entry or at field save.
+This rule covers script reads of typed Number inputs without
+auto-entry under the same local desktop and relationship checks.
+
+In OpenMaker's local desktop test, an invoice for 33 had a payment
+of 10. Typing 7 in the next row and pressing Tab left 17 paid and
+16 due. If a script read Sum while the user was typing, OnObjectSave
+still saw 10 and copied it into two stored fields. Both payments
+were saved. After reopening, Count was 2 and Sum was 17, but both
+fields still held 10 and the invoice showed 23 due.
+
+OpenMaker follows the earlier FileMaker result of 17 paid and 16
+due when a script reads Sum alone before typing and nothing during
+entry. In a [later FileMaker Pro comparison](https://github.com/OpenMaker-Dev/openmaker/issues/1693),
+all four copies with those reads stored 10 paid and 23 due. Three
+more copies read Count and Sum before typing, then nothing, Count
+alone or the amount directly during entry. FileMaker stored 10 paid
+and 23 due in all three. OpenMaker stored 17 paid and 16 due in
+each case.
+
+OpenMaker keeps earlier totals for calculations and auto-entered
+fields, including lookup prices. This distinction is inferred.
+A prior Average still holds both Sum and Count. Earlier Min and
+Max also stay in effect. If Set Field replaces the typed input,
+a total first requested after the replacement can again use the
+reading from before entry. That case is unverified.
 
 The [new portal line](https://github.com/OpenMaker-Dev/openmaker/issues/1631)
 shows the default quantity and the calculated amounts. With price
@@ -1796,6 +1906,21 @@ Entering a field outside the portal supersedes the row. An
 can put the old row back in the window's state, where a later script
 may see it once the outside field loses focus. Behavior with intervening
 clicks, triggers, other windows and hosted files is inferred.
+
+If a script selects a saved related record by number and pauses,
+resuming directly with Delete Portal Row returns 101 when the
+[position has disappeared](https://github.com/OpenMaker-Dev/openmaker/issues/1754)
+or [another record or the creation row has taken its place](https://github.com/OpenMaker-Dev/openmaker/issues/1769).
+The step keeps the old number and schedules no deletion. Go to Portal
+Row can select the new occupant explicitly. This is a safety choice,
+unmeasured in FileMaker Pro.
+
+In the [local comparison](re/script-runtime.md#1324-portal-rows-s35-portals)
+with unchanged positions, deleting a blank creation row succeeded
+and deleted nothing in both clients. Deleting a saved row changed
+the totals in both. Before Revert, OpenMaker reported
+[RecordOpenState](https://github.com/OpenMaker-Dev/openmaker/issues/1774)
+0 where FileMaker Pro reported 2.
 
 ## Last in a desktop portal
 

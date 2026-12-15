@@ -234,8 +234,8 @@ impl FieldObject {
     /// typing replaces it, rather than putting the insertion point after
     /// it. FileMaker Pro 26.0.3 selects a drop-down calendar's date (#964,
     /// Meetings' Date) and not an edit box's text (#848, Contacts' Website).
-    /// That the control, not the date or its auto-entry, decides is
-    /// inferred (client-ui.md, "Tab in Browse").
+    /// Go to Field also selects stored calendar dates. Whether the field
+    /// type or control decides is unknown (client-ui.md, "Tab in Browse").
     pub fn tab_selects_content(&self) -> bool {
         self.display_type == 6
     }
@@ -676,7 +676,8 @@ pub struct LayoutObject {
     /// `GetLayoutObjectAttribute ( ... ; "UUID" )` shows.
     pub uuid: Option<[u8; 16]>,
     /// Its place in the layout's tab order (`4/5/<layout>/5/<object>/07`, a
-    /// big-endian number, 1 first; 0 when it is not in the tab order). New
+    /// big-endian number, or the layout's `15` index for a field without
+    /// that attribute, 1 first; 0 when it is not in the tab order). New
     /// Record and Find mode put the focus in the first field of it
     /// (calc-functions.md 6.1, s33).
     pub tab_order: u32,

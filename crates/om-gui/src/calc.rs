@@ -1187,7 +1187,9 @@ impl Calculations {
             | CalcNeed::FoundSet { table, .. }
             | CalcNeed::Globals { table }
             | CalcNeed::Lookup { table, .. } => Some(*table),
-            CalcNeed::Related { to, .. } | CalcNeed::RelatedIds { to, .. } => of(*to),
+            CalcNeed::Related { to, .. }
+            | CalcNeed::RelatedIds { to, .. }
+            | CalcNeed::RelatedFirst { to, .. } => of(*to),
             CalcNeed::Member { .. } | CalcNeed::MemberData { .. } => None,
             // A related file to open or a layout's member to read: a schema
             // answers it.
@@ -3252,10 +3254,10 @@ impl<'a> Evaluator<'a> {
                 Some(row) => (row.occurrence == occurrence
                     && !om_data::host::unsaved_record(row.record))
                 .then_some(row.record)?,
-                None => *self
+                None => self
                     .with_host(|host| {
                         let cx = host.file.cx();
-                        host.file.source.related_ids(
+                        host.file.source.related_first(
                             self.schema,
                             self.occurrence,
                             parent,
@@ -3263,8 +3265,7 @@ impl<'a> Evaluator<'a> {
                             &cx,
                         )
                     })?
-                    .ok()?
-                    .first()?,
+                    .ok()??,
             }
         };
         let own = self.schema.table_of(self.occurrence).map(|t| t.id);
@@ -7622,13 +7623,13 @@ mod tests {
 
     #[test]
     fn pending_related_sets_wait_before_skipping_unstored_targets_or_running_fallbacks() {
-        for call in [
-            "Items::Inner",
-            "Lookup ( Items::Inner ; Let ( $n = 1 ; 0 ) )",
-            "LookupNext ( Items::Inner ; Higher )",
-            "Sum ( Items::Inner )",
-            "Last ( Items::Inner )",
-            "GetNthRecord ( Items::Inner ; 1 )",
+        for (call, first_only) in [
+            ("Items::Inner", true),
+            ("Lookup ( Items::Inner ; Let ( $n = 1 ; 0 ) )", true),
+            ("LookupNext ( Items::Inner ; Higher )", true),
+            ("Sum ( Items::Inner )", false),
+            ("Last ( Items::Inner )", false),
+            ("GetNthRecord ( Items::Inner ; 1 )", true),
         ] {
             let (mut schema, mut calcs) = pending_container_fixture();
             schema.add_relationship(om_data::host::RelationshipDef::new(
@@ -7647,15 +7648,20 @@ mod tests {
                 .named_field_value("Outer", 1)
                 .is_none());
             let needs = calcs.take_wanted();
-            assert_eq!(
-                needs,
-                [CalcNeed::RelatedIds {
+            let expected = if first_only {
+                CalcNeed::RelatedFirst {
                     from: OCCURRENCE,
                     record: 1,
-                    to: ROW_OCCURRENCE
-                }],
-                "{call}"
-            );
+                    to: ROW_OCCURRENCE,
+                }
+            } else {
+                CalcNeed::RelatedIds {
+                    from: OCCURRENCE,
+                    record: 1,
+                    to: ROW_OCCURRENCE,
+                }
+            };
+            assert_eq!(needs, [expected], "{call}");
             let mut data = CalcData::default();
             data.related
                 .insert((OCCURRENCE, 1, ROW_OCCURRENCE), Arc::from([10]));
@@ -7706,7 +7712,7 @@ mod tests {
             let needs = calcs.take_wanted();
             assert_eq!(
                 needs,
-                [CalcNeed::RelatedIds {
+                [CalcNeed::RelatedFirst {
                     from: OCCURRENCE,
                     record: 1,
                     to: ROW_OCCURRENCE

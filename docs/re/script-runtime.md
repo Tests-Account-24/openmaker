@@ -642,6 +642,20 @@ transaction-skipped steps leave it; a new top-level script starts with 0
 - Server, WebDirect and Data API runtimes never show dialogs and behave as
   if capture were on ((doc) `set-error-capture.html`, `running-scripts-on-server.html`).
 
+#### Show/Hide Menubar on macOS
+
+[O] FileMaker Pro 26.1.1 on macOS, Browse, a disposable local copy.
+From the Scripts menu, a script set error capture Off and ran
+[Show/Hide Menubar](https://github.com/OpenMaker-Dev/openmaker/issues/1715)
+(166) with Show, Hide and Toggle in that order. After each step,
+`Get ( LastError )` was 3 and both `Get ( MenubarState )` and
+`Get ( StatusAreaState )` stayed 1. No alert needed an answer.
+Show/Hide Toolbars [Hide] then returned 0 and the status area state
+became 0. A separate run through AppleScript with error capture On
+also gave 3 for Show and 0 for the next toolbar step.
+
+[U] A single button step, other modes, hosted files and other platforms.
+
 #### Refresh Object on the desktop
 
 [O] FileMaker Pro 26.1.1 on macOS, four batches of four scripts on
@@ -673,9 +687,10 @@ that of the focused field.
 [I] Refresh Object leaves a missing target for the script to handle
 through error 116, even when a field has focus. Matching ASCII letters
 without regard to case on other objects is inferred.
-[U] Non-ASCII case differences, duplicate names,
-other modes, buttons and Refresh Portal. These trials did not measure
-which cached values a successful refresh invalidates.
+[U] Non-ASCII case differences, duplicate names, other modes, buttons
+and Refresh Portal, including writes after a [scripted position disappears](https://github.com/OpenMaker-Dev/openmaker/issues/1755)
+or through a [portal with a malformed stored sort](https://github.com/OpenMaker-Dev/openmaker/issues/1758).
+These trials did not measure which cached values a successful refresh invalidates.
 
 ### 4.5 MapError (0xa6ec20)
 
@@ -1377,7 +1392,7 @@ end, network-protocol.md 4.2) (obs, `Call`):
 | 1 | `Call` argument 8: in PSOS with callback the client callback id (the key of the client's callback map) (only if the connection's protocol version is 9 or more) | u32 BE |
 | 2 | `Call` argument 7 (same condition; inf: the callback file-user id) | u32 BE |
 | 3 | script parameter | `Push(Text, max 1,000,000)` (styled text) or an empty unistring when there is no parameter |
-| 4 | script key | its bytes, then a 1-byte length of them (Pascal string pushed bytes-first). The bytes FileMaker Pro sends are a counted key, one byte of length and then the script's serial key (`HBSerialKey<7>`, file-metadata.md 1) (inf; observed for scripts 10 and 11 only, `01 0a` and `01 0b`, in OpenMaker Server's log, not in a packet capture: see the notes) |
+| 4 | script key | its bytes, then a 1-byte length of them (Pascal string pushed bytes-first). The bytes FileMaker Pro sends are a counted key, one byte of length and then the script's serial key (`HBSerialKey<7>`, file-metadata.md 1) (observed for scripts 10 and 11 only, `01 0a` and `01 0b`, in OpenMaker Server's log and in packet captures to FileMaker Server; inferred for other ids: see the notes) |
 | 5 | flags | u16 BE; bit 0 = asynchronous (do not wait) (DWARF `kAsyncFlag` = 1) |
 
 A parameter longer than 1,000,000 characters fails before sending with 513
@@ -1396,6 +1411,17 @@ Reply (header-less result stack, network-protocol.md 5.6.3), in push order
 
 The client treats a reply body of length 0-1 or over 1 MiB as error 3
 (obs).
+
+Captured (2026-11-25, FileMaker Pro 26.0.3 to FileMaker Server 26.0.3,
+the sessions of network-protocol.md 5.6.4): Perform Script on Server of
+scripts 10 and 11, once on a file hosted read only and once on the
+writable control. Each request is 17 bytes after its header: both ids 0,
+an empty parameter, the key `01 0a` or `01 0b` and its length `02`, flags
+0 (the client waits). FileMaker Server answered each with the 10-byte
+result of an empty extended error, an empty result and error 0, on both
+files alike (obs). Three of the four replies' back channels carried one
+notification with attention `0x2000` (write-path.md 6.3 and 4.3), on both
+files; what it tells the client is not established.
 
 ### 11.3 Server side
 
@@ -2156,6 +2182,43 @@ creating Attachments; its option word is 257.
   are 101 and keep the row; By calculation truncates (1.5 is 1, `"2"` is
   2), and 0, -1, past the last row, `abc` and empty are 101 and change
   nothing. Exit after last leaves the loop with 101 as LastError.
+- [U] Which record Set Field changes after a second client deletes a
+  record during a pause. A script's numbered row may
+  [disappear](https://github.com/OpenMaker-Dev/openmaker/issues/1749)
+  or [show another record or the creation row](https://github.com/OpenMaker-Dev/openmaker/issues/1752).
+  The original record might also move if an earlier record is deleted.
+  Returning to the portal by name and choosing the number again with
+  Go to Portal Row are both unmeasured in these cases.
+- [O] In [four local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1731)
+  in Browse in FileMaker Pro 26.1.1 on macOS, a click on a View Only
+  field made one of two saved rows active. A script read the active row
+  and its price, paused for 12 seconds, read both again, set the price
+  to 77, read both prices with GetNthRecord and reverted. With row 2
+  active, leaving it alone or clicking its background during the pause
+  kept row 2 and price 7. Clicking row 1's background instead gave row 1
+  and price 33. Starting on row 1 and clicking row 2 gave row 2 and
+  price 7. RecordOpenState was 0 before and after the pause. Set Field
+  returned 0 and changed only the active row's price. In row order the
+  prices were 33 and 77 with row 2 active, or 77 and 7 with row 1 active.
+  Revert returned 0 and left the record closed in all four copies.
+  [U] Manual Continue, a row button, running another script during the
+  pause, selecting another row after the script ends, the active row
+  number and Go to Portal Row [Next] after a reorder during a pause
+  (both View Only field and background clicks), a
+  [selected record removed by another client](https://github.com/OpenMaker-Dev/openmaker/issues/1742),
+  [Refresh Portal before a related write](https://github.com/OpenMaker-Dev/openmaker/issues/1745)
+  after that removal, unsaved rows, other windows and hosted files.
+- [O] In four local Browse copies in FileMaker Pro 26.1.1 on macOS,
+  clicking a saved row's [background before starting a script](https://github.com/OpenMaker-Dev/openmaker/issues/1744)
+  also made that row active. Clicking row 2 first, or after a View Only
+  field in row 1 or 2, gave active row 2 and price 7. Set Field changed
+  the prices from 33 and 7 to 33 and 77. Clicking a View Only field in
+  row 2 and then the background of row 1 gave active row 1 and price 33.
+  Set Field left 77 and 7. Both steps (Set Field and Revert) returned 0
+  in all four copies. RecordOpenState was 0 at script start and after
+  Revert. [U] A preceding commit or scripted move, a different display
+  order, a click while an edited field is leaving and activation by
+  assistive technology with an editor focused.
 - [O] In [two local copies](https://github.com/OpenMaker-Dev/openmaker/issues/1537)
   in FileMaker Pro 26.1.1 on macOS, four scripts per copy read
   `Last ( Related::Value )` through an unsorted Text equality allowing
@@ -2211,9 +2274,82 @@ creating Attachments; its option word is 257.
   focuses the portal as a whole (`AXGroup` "Portal View"), no row or field.
   A pop-up menu in a portal row that a script enters (Go to Object on its
   name: row 1; Go to Portal Row [Last] then Go to Field [Select/perform]:
-  the creation row) takes the focus with its list closed. Slide panels,
-  panels inside panels, and Go to Field into a field on a back panel were
-  not measured.
+  the creation row) takes the focus with its list closed.
+- [O] FileMaker Pro 26.1.1 on macOS, local copies with one saved
+  payment of 10. [Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1685)
+  with Select/perform on the amount in a portal on a back tab panel
+  brought that panel forward. The step returned 0, the active row was
+  1 and the editor had 10 selected. In separate copies a script entered
+  another column of the portal, selected row 2 and entered the amount.
+  The creation row took the typed 7. Tab and closing the file left two
+  payments, 10 and 7.
+  [O] On the same version, a local Number field held 123. When
+  OnObjectExit [refused Go to Field into a portal](https://github.com/OpenMaker-Dev/openmaker/issues/1710)
+  with Select/perform, the step returned 20, the active row stayed 0
+  and the caret stayed at 4. Insert Text without a target or Select
+  inserted a digit, leaving four digits and the caret at 5. In a second
+  copy the three digits were selected before the move and Select/perform
+  was off on the destination. The refusal kept the selection at start 1,
+  size 3. Inserting a digit left one digit and the caret at 2. Both
+  edits were reverted. With Select/perform off on both fields the
+  refusal again kept the caret at 4. When the exit was allowed and
+  the destination requested Select/perform, the step returned 0 and
+  selected both digits in row 1. [U] Partial selections and hosted files.
+  [O] In two more local copies, Go to Field entered a
+  [field of the layout's own table](https://github.com/OpenMaker-Dev/openmaker/issues/1687)
+  outside a portal, with Select/perform in one copy and without it in
+  the other. The fields were on different back tabs. Each step brought
+  its tab forward and returned 0. Get ( ActiveFieldName ) matched the
+  target, ActivePortalRowNumber was 0 and RecordOpenState was 0.
+  [O] In two further copies, [Set Selection](https://github.com/OpenMaker-Dev/openmaker/issues/1691)
+  requested characters 1 through 2 of those fields. Both times the
+  target's tab came forward, the field became active and the portal
+  row and record open state stayed at 0. In a 28-character Text
+  field the step returned 0 and the selection started at 1 with
+  size 2. In an empty Text field on the other tab the step returned
+  5 with start 1 and size 0.
+  [O] Two more copies tested [selection bounds](https://github.com/OpenMaker-Dev/openmaker/issues/1695)
+  in those fields. All eleven ranges in the populated field returned
+  0, including the following cases. Selecting 27 through 30
+  selected the last two characters. Both 29 through 29 and 30 through
+  35 put the caret at 29. Selecting 2 through 1 put it at 2, and
+  0 through 2 put it at 3. The empty field gave error 5, start 1
+  and size 0 for all eleven, including 1 through 0.
+  [O] In two separate copies, Go to Field entered the populated
+  field on the payments tab. Go to Next Field then selected the
+  ten characters of the date in portal row 1. Go to Previous Field
+  from the same starting field entered the empty amount in the
+  creation row (row 2, selection start 1, size 0). Both steps
+  returned 0 and left the payments tab visible and the record closed.
+  [U] Slide panels, nested controls, duplicate field objects, a related
+  field outside a portal, Find mode and a refused exit during the move.
+  Whether the empty field's options affected error 5.
+- [O] Go to Next Field and Go to Previous Field (steps 4 and 5,
+  [#1691](https://github.com/OpenMaker-Dev/openmaker/issues/1691)),
+  FileMaker Pro 26.1.1 on macOS, six local invoice copies. The selected
+  tab stayed in front. The numbers below are positions in the
+  [layout's tab index](layout-model.md#105-a-layout-members-indexes-and-a-new-objects-records).
+  On the payment panel the portal held one saved payment and an empty
+  creation row. One field of the parent (76) fell between the portal's
+  amount (75) and date (77).
+  - From 76, five Next steps reached the date in row 1 (selection size
+    10), then 73, 74 and 75 in row 2, then 76 with no active row.
+    Five Previous steps from 76 visited the same stops in reverse.
+    Every move returned 0 and RecordOpenState stayed 0.
+  - Next from 77 on row 2 reached the date at 78 outside the portal.
+    Previous from 73 on row 1 reached row 2 of the preceding portal
+    (26). With the first panel in front instead, three Next steps from
+    64 reached two dates (selection sizes 10 and 9) and ended at 80.
+    Three Previous steps from 55 gave active rows 2, 0 and 2, ending
+    at 20. The closed copies matched the controls in five tables.
+  [I] Follow the positions on visible panels. From the last field of
+  a portal row go to its first field on the next row if there is one,
+  and conversely for Previous. Enter from outside at the first row
+  going forward and the last going back. The intermediate row 0 on
+  the last route fits position 25, a view-only field shown more than
+  once on the layout. The trace did not identify that object.
+  [U] Other control types, duplicate fields, a change of layout or
+  panel by an exit trigger, Find mode and layouts without a tab order.
 - Set Field into a related field writes the active row's record, else the
   first related record, else (the creation row, or no related record)
   creates one when the relationship allows it, its match field set to the
@@ -2241,6 +2377,21 @@ creating Attachments; its option word is 257.
   None of the option words tried (0, 1, 256, 257, 273) stopped it; none
   has `0x4`, "Allow deletion of portal records" (layout-model.md 5.3.2),
   so the step does not need that option.
+  [O] On two local copies in FileMaker Pro 26.1.1 on macOS a script
+  entered a related price field, chose a row by number, paused for
+  five seconds, ran Delete Portal Row without a dialog and reverted.
+  Deleting saved row 2 (price 7) cleared the active row. Count and Sum of
+  the prices went from 2 and 40 to 1 and 33. The parent's
+  [RecordOpenState](https://github.com/OpenMaker-Dev/openmaker/issues/1774)
+  went from 0 to 2. Revert restored 2 and 40 and closed the record.
+  Deleting the blank creation row 3 cleared the active row and left
+  Count, Sum and RecordOpenState at 2, 40 and 0. Delete Portal Row
+  and Revert both returned 0 in both copies.
+  [U] Delete Portal Row after another client removes a record during
+  a pause. The active position may [no longer exist](https://github.com/OpenMaker-Dev/openmaker/issues/1754)
+  or [show a different record](https://github.com/OpenMaker-Dev/openmaker/issues/1769)
+  or the creation row. The error, active row and records left after
+  commit are unmeasured in FileMaker Pro.
 - Go to Related Record from the active row: that row's record is current
   in the related layout (Show only related records on or off).
 - Go to Record keeps the active row number on the next record (101 after
@@ -2838,6 +2989,76 @@ totals of the amount and both inputs beforehand kept all fifteen
 at their saved-line readings. Revert left all earlier records
 unchanged in each copy.
 
+[O] A [second payment](https://github.com/OpenMaker-Dev/openmaker/issues/1686)
+in FileMaker Pro 26.1.1 on macOS gave a different result. A local
+invoice for 33 had one payment of 10. A script read Sum and Count
+of the payment amount (a Number without auto-entry) before the user
+typed 7 in row 2. In four copies, two leaving by Tab and two by Go
+to Field, OnObjectSave read 17 and 2. The active row and record open
+state were both 2. Revert left the earlier records unchanged.
+
+[O] In another copy the script read both totals again while 7 was
+being entered, before Go to Field. The amount read 7 directly but
+Sum and Count stayed at 10 and 1 through OnObjectSave. Reading just
+the amount during entry in a separate copy gave 17 and 2 at save.
+Both copies reverted.
+
+[O] Four more copies repeated the read before typing and read just
+one total during entry. Reading Count during entry gave 1 and kept
+it at 1 in OnObjectSave, where Sum was 17 in both copies. Reading
+Sum during entry gave 10 and kept it at 10 in OnObjectSave, where
+Count was 2 in one copy and 1 in the other. All four reverted.
+
+[O] With the invoice's own save script, reading Sum alone before
+typing left both stored payment totals on the invoice at 17 and
+the balance at 16 in two closed copies. With Sum and Count read
+beforehand, eight copies of the same input all saved both payments.
+Five stored 17 paid and 16 due. Three stored 10 paid and 23 due.
+
+[O] A [second series](https://github.com/OpenMaker-Dev/openmaker/issues/1693)
+used 13 local copies in FileMaker Pro 26.1.1 on macOS with the
+invoice's OnObjectSave script in place. After typing 7
+and pressing Tab, both payment records were present in each closed
+copy. Two copies ran no script during entry. One read no payment
+aggregate before typing and one read only Count. Both stored 17
+paid and 16 due. In a third copy the first aggregate read came
+during entry. Sum gave 10. The invoice stored 10 in both paid
+fields and 23 due.
+
+[O] Four copies of the same prepared input read Sum alone before
+typing and ran no script during entry. The interval between sending
+7 and Tab was about 0.7 seconds in one copy, 1.5 seconds in two
+and 6.5 seconds in one. All four stored 10 paid and 23 due,
+unlike the two earlier copies that read Sum alone before typing.
+
+[O] Six more copies read Count and Sum before typing. During entry
+the script read Sum alone in two copies, both totals in one,
+Count alone in one and the amount directly in one. The sixth copy
+ran no script during entry. The amount read 7, Count read 1 and
+Sum read 10 when requested. All six stored 10 paid and 23 due.
+In the earlier trials that reverted, reading Count alone or the
+amount directly during entry gave Sum 17 in OnObjectSave. No
+invoice was saved in those trials.
+
+[O] On invoice lines, typing 7 into the price field with a lookup
+after reading Sum and Count of price and calculated amount gave
+40 and 2 for both fields in three copies and 33 and 1 in a fourth.
+
+[O] On those invoice lines, a direct price read alone during entry
+gave 7, then both totals included the line in OnObjectSave. Reading
+both totals of both fields during entry kept all four unchanged at
+save. In two copies reading only price Sum during entry, price Sum
+stayed at 33 and Count was 2 at save. The calculated amount gave
+40 and 2. Reading only price Count during entry held Count at 1 in
+two more copies. One gave price Sum 40 and amount Sum 40, Count 2.
+The other kept all four earlier totals. All six copies reverted.
+
+[U] What makes the earlier totals persist in some runs, including
+whether the price lookup matters. Varying the delay from 0.7 to
+6.5 seconds did not explain the different balances after an early
+Sum alone. The payment trials did not test
+Average, Min or Max, or Set Field replacing the typed amount.
+
 [O] Two local copies in FileMaker Pro 26.1.1 on macOS tested a
 [click on the layout background](https://github.com/OpenMaker-Dev/openmaker/issues/1649)
 straight from the price input. With one saved line at quantity 1
@@ -3162,7 +3383,7 @@ save or revert of just the parent, reading a total after editing a different
 relationship, other edit sequences, a refused field save on a saved line, hosted
 files and mobile.
 
-#### Rapid Shift-Tab in a portal row
+#### Rapid Tab and Shift-Tab in a portal row
 
 [O] FileMaker Pro 26.1.1 on macOS, local invoice copies
 ([#1677](https://github.com/OpenMaker-Dev/openmaker/issues/1677)).
@@ -3175,8 +3396,33 @@ stops were price, cost and description. Typing 4 changed the description.
 Price remained 7 and the price save trigger had run twice in all.
 Both copies reverted and kept the earlier records.
 
-[U] Whether the later keys arrived during an OnObjectEnter script in
-FileMaker, other key intervals and scripts that move the focus.
+[O] FileMaker Pro 26.1.1 on macOS, four local invoice copies
+([#1680](https://github.com/OpenMaker-Dev/openmaker/issues/1680)).
+On a saved line, Tab from cost ran OnObjectExit in cost and then
+OnObjectEnter in price, both on row 1. The exit allowed the move.
+Posting 4 to the application 50 ms or one second after Tab appended
+it to the price, changing 33 to 334. Cost stayed unchanged. The same
+two trials with Refresh Window in both triggers gave the same result.
+In all four, the record was open for editing (state 2). Revert returned
+0 and left the record closed. The earlier records were unchanged.
+
+[O] FileMaker Pro 26.1.1 on macOS, three more local invoice copies
+([#1679](https://github.com/OpenMaker-Dev/openmaker/issues/1679)).
+On row 1, cost held 23, selected, and price held 33. Tab ran
+OnObjectExit in cost. It returned False. OnObjectEnter in price
+did not run. Cost kept the focus on row 1 and the selection
+(start 1, size 2). The record remained closed.
+
+[O] Posting 4 to the application 50 ms or one second after Tab replaced
+the selected cost with 4. The caret was at 2 with no selection. In
+both trials only the exit ran, price stayed 33 and the record state
+was 2. In all three trials Revert returned 0 and the earlier records
+were unchanged.
+
+[U] Whether the later keys arrived during a trigger in FileMaker,
+other key intervals and selection ranges, refusal during validation
+or field save, clicks, moves between rows or portals and scripts that
+move the focus.
 
 #### A related item beyond the portal row
 
@@ -3290,6 +3536,17 @@ edits through the line, container assignments and scripts running on the server.
   Closing the file's last window is 13 on the server and stops the script.
 - The server's windows are 640 x 480 at 0, 0; New Window's bounds are taken
   as given; `Get ( WindowUUID )` is 32 hex digits, one per window.
+- [O] FileMaker Pro 26.1.1 on macOS, two local copies in Browse.
+  Allow Formatting Bar (115) Off, Off, On, Off returned 0 each time.
+  `Get ( AllowFormattingBarState )` went from 1 to 0, 0, 1, 0.
+  `Get ( StatusAreaState )` stayed 1. The next script still read 0.
+  New Window inherited 0. Turning permission on in the new window
+  gave 1. After closing that window the original still read 0 until
+  Allow Formatting Bar [On] changed it to 1.
+  With permission off, the View menu item was disabled and unchecked
+  and the layout bar toggle was grey. Restoring permission brought back
+  the formatting bar in the copy where it was originally shown and
+  left it hidden in the other. [U] Other modes, cards and hosted files.
 
 ### 13.26 OnWindowTransaction (s35-wintx)
 
@@ -3819,10 +4076,10 @@ step):
 (op30, op105), `om-server` (`scripts`: the engine and its `ServerHost`),
 `om-session` (`perform_script_on_server`, `poll`) and `om-provider`
 (`DataProvider::perform_script_on_server` and friends); the record rules
-are the desktop client's, shared in `om-data` (`rules`). Nothing here was
-captured from FileMaker on the wire; every point below marked (inf) needs
-the capture listed at the end. The script key FileMaker Pro sends for two
-scripts was seen once, as OpenMaker Server logged the request it decoded
+are the desktop client's, shared in `om-data` (`rules`). Every point
+below marked (inf) needs the capture listed at the end. The script key
+FileMaker Pro sends for two scripts was seen as OpenMaker Server logged the
+request it decoded, and then in packet captures against FileMaker Server
 (below).
 
 Wire (11.2, 11.4)
@@ -3834,8 +4091,10 @@ Wire (11.2, 11.4)
   starter file with Perform Script on Server, sent the key bytes `01 0a` and
   `01 0b` to OpenMaker Server, as the server's log showed the request it
   decoded (the run of #673,
-  [#828](https://github.com/OpenMaker-Dev/openmaker/issues/828)); no packet
-  capture of the request exists. Inferred from those two: the key is a
+  [#828](https://github.com/OpenMaker-Dev/openmaker/issues/828)). Packet
+  captures of FileMaker Pro 26.0.3 calling scripts 10 and 11 on FileMaker
+  Server 26.0.3 show the same bytes, which FileMaker Server ran and
+  answered with error 0 (11.2). Inferred from those two: the key is a
   counted key, one byte of length and then the serial key the script
   catalog stores the script under (file-metadata.md 1), for every id; for
   ids of 128 and up, whose serial key is two bytes or more, that is
@@ -4704,8 +4963,9 @@ Errors and dialogs (4.4, U1)
 - Error alerts: the message is `script: step line (step name): error
   text`; a confirm code (4.4's list) has Cancel (only while Allow User
   Abort is On) and Continue, others OK, which continues. Esc cancels when
-  Cancel is offered. Go to Record past the last record (101) and
-  Refresh Object with no matching object (116) are silent.
+  Cancel is offered. Go to Record past the last record (101),
+  Refresh Object with no matching object (116) and Show/Hide Menubar
+  in a Mac script (3) are silent.
   FileMaker Pro's alert for a step the user cancelled (error 1) is "<step
   name> has been canceled.  Do you wish to continue with this script?"
   with Cancel and Continue (obs, below); its other alert texts are not

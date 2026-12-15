@@ -15,7 +15,7 @@
 //! of the user's typing, the OnRecordLoad of the row's record in List
 //! view, or a row shown while its portal's records are read again, whose
 //! record may have left the portal) finds its row again by that record
-//! when its button paints next (`DocumentState::wait_portal_click`). Rows reordered, filtered or
+//! when its object paints next (`DocumentState::wait_portal_click`). Rows reordered, filtered or
 //! removed meanwhile, another record, layout, mode or window, or a portal
 //! that replaced the clicked one never give the click to another row: the
 //! click goes. The script worker checks the row's record once more before
@@ -103,13 +103,51 @@ impl OpenMakerApp {
         record_index: u64,
         click: PortalClick,
     ) {
+        if let Some(row) = self.portal_click_row(ctx, object_id, record_index, click) {
+            self.run_button(ctx, object_id, record_index, Some(row));
+        }
+    }
+
+    /// A protected box gives scripts its row, without selecting a record
+    /// for Delete Record or starting an edit in the creation row.
+    pub(super) fn activate_portal_row(
+        &mut self,
+        ctx: &egui::Context,
+        object_id: u64,
+        record_index: u64,
+        click: PortalClick,
+    ) {
+        let Some(mut row) = self.portal_click_row(ctx, object_id, record_index, click) else {
+            return;
+        };
+        if row.identity.is_none() {
+            return;
+        }
+        row.binding = crate::scripting::PortalBinding::ProtectedClick;
+        self.w.document.portal_focus = None;
+        self.w.document.selected_row = None;
+        self.w.portal = self
+            .w
+            .session
+            .as_ref()
+            .and_then(|session| Some((session.layout?, session.current_record()?.1.id, row)));
+        ctx.request_repaint();
+    }
+
+    fn portal_click_row(
+        &mut self,
+        ctx: &egui::Context,
+        object_id: u64,
+        record_index: u64,
+        click: PortalClick,
+    ) -> Option<PortalRow> {
         if !click.current {
             self.w.document.wait_portal_click(object_id, click, false);
-            return;
+            return None;
         }
         if !self.portal_click_is_current(object_id, record_index, &click) {
             self.w.document.cancel_pending_focus();
-            return;
+            return None;
         }
         if self
             .w
@@ -122,18 +160,17 @@ impl OpenMakerApp {
             // goes if the record did not become current.
             self.apply(ctx, Action::GoToRecord(record_index));
             self.w.document.wait_portal_click(object_id, click, true);
-            return;
+            return None;
         }
-        let row = PortalRow {
+        Some(PortalRow {
             object: click.portal,
             occurrence: click.occurrence,
             row: click.row,
             identity: self.clicked_identity(&click),
-            clicked: false,
+            binding: crate::scripting::PortalBinding::Position,
             field: None,
             repetition: 1,
-        };
-        self.run_button(ctx, object_id, record_index, Some(row));
+        })
     }
 
     /// The worker's identity of the clicked row: its related record, the
@@ -163,7 +200,7 @@ impl OpenMakerApp {
         }
     }
 
-    /// Whether `click` is a click on button `object_id`, still inside the
+    /// Whether `click` is a click on object `object_id`, still inside the
     /// clicked portal, in Browse mode on the window's record `record_index`
     /// and layout.
     fn portal_click_is_current(

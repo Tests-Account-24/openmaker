@@ -1331,6 +1331,14 @@ I and U where marked]:
   - The order of script triggers when an item is chosen (OpenMaker: a
     typed edit's order, as for pop-up menus).
 
+Field entry on the layout's own record [O: FileMaker Pro 26.1.1,
+macOS, local Browse, [#1721](https://github.com/OpenMaker-Dev/openmaker/issues/1721)].
+On two copies of a form, starting outside any field, clicking a populated
+View Only text box left the active field name and contents empty. Clicking
+an empty Edit text box gave its field name. Both clicks left the record
+closed. [U] Select Only, Set by Calculation, List view and clicking while
+another field has an unsaved edit.
+
 Field entry behavior [O: FMEngine 26.0.3 arm64, static disassembly only;
 Claris: FileMaker Pro Help, "Allowing or preventing entry into fields"].
 `FieldLayoutObject::GetFieldEntryMode(bool)` reads one of two bit pairs of
@@ -1351,6 +1359,20 @@ clients before 26.0 take Select Only as Edit and a calculation as View
 Only matches the low bit being the old "prevent entry" bit [I]. The shipped
 templates' fields set none of these bits. OpenMaker changes a checkbox or
 radio button set only in Edit; it does not evaluate the calculation.
+
+[O: FileMaker Pro 26.1.1, macOS, local Browse,
+[#1719](https://github.com/OpenMaker-Dev/openmaker/issues/1719)] On four
+copies, a click in a portal's View Only text box left no active field
+and did not fire its OnObjectEnter trigger. A click in the adjacent Edit
+text box entered it and fired its trigger once. Both boxes gave active
+portal row 1 on the saved row and 2 on the blank creation row. The
+record stayed closed in all four cases. In the two View Only copies
+the portal highlighted the clicked row across its width, including
+the blank creation row when clicked
+([#1720](https://github.com/OpenMaker-Dev/openmaker/issues/1720)).
+[U] The target of Delete Record, a click that leaves a modified field
+or meets a refused exit, a row already begun by typing, Select Only,
+Set by Calculation and entry by script.
 
 Repetitions [O: `FieldRepetitions`, 2026-10-29]: `numOfReps` is the number
 of repetitions shown, stored negative when they run across (`-9` is `9
@@ -3467,6 +3489,20 @@ field object in the tab order adds `07` (its position) and usually `0d`
 (data formatting). A plain label's text is `01` as a plain SCSU value
 without formatting `ff` ("First Name", object 5 of Contacts layout 2),
 with `0d` = `00 00`.
+
+[O, FileMaker Pro 26.1.1 on macOS, two local copies,
+[#1697](https://github.com/OpenMaker-Dev/openmaker/issues/1697)]
+On an invoice layout, 41 field objects at positions 78 through 118
+had entries in `15` but no `07` attribute. Each entry had a two-byte
+serial key and ended in `00 00 00 01`. With the panels containing
+the intervening fields hidden, Tab from position 64 entered the date
+at 78, Tab again entered 79 and Shift-Tab returned to 78. In the
+second copy, Shift-Tab from 78 reached 64, then two Tabs reached
+78 and 79. No record changed.
+
+[I] The index can supply a field's tab position when its attribute
+is absent. [U] Which takes precedence when the two disagree, including
+an explicit zero in `07`, and how repetitions without `07` are ordered.
 
 The templates' edit boxes are `LayoutObject` fields 1, 2, 3, 4, 5, 8 in
 that order. The style is `ObjectStyle {localStyles: {self, normal:

@@ -339,6 +339,13 @@ pub(in crate::app) struct KeyTarget {
     editor: Option<egui::Id>,
 }
 
+/// The two editors of a keyboard move the exit can still cancel.
+#[derive(Clone, Debug)]
+pub(super) struct PortalNavigation {
+    from: KeyTarget,
+    to: KeyTarget,
+}
+
 /// A key its triggers decide.
 #[derive(Clone, Debug)]
 pub(in crate::app) struct HeldKey {
@@ -392,6 +399,32 @@ impl OpenMakerApp {
             }),
             field,
             editor: ctx.memory(|m| m.focused()),
+        }
+    }
+
+    pub(super) fn portal_navigation(
+        &self,
+        ctx: &egui::Context,
+        object: u64,
+    ) -> Option<PortalNavigation> {
+        let (owner, from) = self.w.keys.navigation.as_ref()?;
+        (owner == &self.key_owner() && from.object == Some(object)).then(|| PortalNavigation {
+            from: from.clone(),
+            to: self.key_target(ctx),
+        })
+    }
+
+    /// Only keys of this particular move can return to the original
+    /// editor. Dispatch still checks the window, record and editor id.
+    pub(super) fn undo_portal_navigation(&mut self, navigation: PortalNavigation) {
+        self.transfer_keys(&self.key_owner(), &navigation.to, &navigation.from);
+    }
+
+    fn transfer_keys(&mut self, owner: &KeyOwner, from: &KeyTarget, to: &KeyTarget) {
+        for (queued_owner, queued_target, _) in &mut self.w.keys.ahead {
+            if queued_owner == owner && queued_target == from {
+                *queued_target = to.clone();
+            }
         }
     }
 
@@ -568,11 +601,7 @@ impl OpenMakerApp {
                 if let Some((owner, from)) = self.w.keys.navigation.take() {
                     if owner == self.key_owner() && !self.keyboard_elsewhere(ctx) {
                         let target = self.key_target(ctx);
-                        for (queued_owner, queued_target, _) in &mut self.w.keys.ahead {
-                            if *queued_owner == owner && *queued_target == from {
-                                *queued_target = target.clone();
-                            }
-                        }
+                        self.transfer_keys(&owner, &from, &target);
                     }
                 }
             }

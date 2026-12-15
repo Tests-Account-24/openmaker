@@ -215,7 +215,7 @@ fn only_the_branches_that_run_count() {
     )]);
     assert_eq!(
         missing,
-        [CalcNeed::RelatedIds {
+        [CalcNeed::RelatedFirst {
             from: ROWS,
             record: 1,
             to: UNFETCHED

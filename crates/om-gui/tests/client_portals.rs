@@ -435,10 +435,14 @@ fn allow_creation(root: &mut OwnedNode) {
 
 /// Relationship `id` allows creating its right occurrence's records.
 fn allow_creation_through(root: &mut OwnedNode, id: u8) {
+    relationship_options(root, id, 0x10);
+}
+
+fn relationship_options(root: &mut OwnedNode, id: u8, options: u32) {
     let path: [&[u8]; 5] = [&[3], &[0xfb], &[5], &[id], &[2]];
     let mut definition = root.at(&path).and_then(|n| n.value.clone()).unwrap();
     let at = definition.len() - 4;
-    definition[at..].copy_from_slice(&0x10u32.to_be_bytes());
+    definition[at..].copy_from_slice(&options.to_be_bytes());
     root.put(&path, OwnedNode::leaf(Vec::new(), definition));
 }
 
@@ -2316,6 +2320,77 @@ fn delete_portal_row_deletes_the_active_rows_record() {
     assert_eq!(ids, [1, 3]);
 }
 
+/// A different note, the creation row or nothing can take the place
+/// of the saved note the script selected before it paused.
+#[test]
+fn delete_portal_row_refuses_a_stale_position() {
+    for (tag, replacement) in [
+        ("delete-replaced", Some("third")),
+        ("delete-blank", Some("")),
+        ("delete-missing", None),
+    ] {
+        let hosted = host_with(tag, |root| {
+            match replacement {
+                Some("") => {}
+                Some(body) => append_notes(root, &[(4, body)]),
+                None => relationship_options(root, 1, 0),
+            }
+            add_script(
+                root,
+                &fixture::script(
+                    90,
+                    "Pause before delete",
+                    vec![
+                        fixture::on(86, true),
+                        go_to_object(r#""Notes portal""#),
+                        go_to_portal_row_number("2"),
+                        ScriptStep::new(62),
+                        without_dialog(104),
+                        note(
+                            "$result",
+                            r#"Get ( LastError ) & "/" & Get ( ActivePortalRowNumber )"#,
+                        ),
+                        without_dialog(75),
+                        show(r#""delete result " & $result & "/" & Get ( LastError )"#),
+                    ],
+                ),
+            );
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        common::wait_for_label(&mut app, "Portal Row 2");
+        run_to_pause(&mut app, "Pause before delete");
+        let mut other = hosted.opened();
+        other.records(fixture::NOTES_LAYOUT as u32, 0, 10).unwrap();
+        other
+            .delete_record(fixture::NOTES_LAYOUT as u32, 3)
+            .unwrap();
+        other.close();
+        let before = stored(&hosted, NOTES, &[(BODY, 1)]);
+        common::open_menu(&mut app, "Records");
+        common::click(&mut app, "Refresh Window");
+        common::wait_until(&mut app, "the second note to disappear", |app| {
+            let mut bodies = app
+                .query_all(
+                    By::new()
+                        .role(egui::accesskit::Role::TextInput)
+                        .label("Notes::Body"),
+                )
+                .map(|n| n.accesskit_node().value().unwrap_or_default());
+            app.state().script_paused()
+                && bodies.next().as_deref() == Some("first")
+                && bodies.next().as_deref() == replacement
+        });
+        common::click(&mut app, "Continue");
+        common::wait_until(&mut app, "the deletion result", |app| {
+            app.query(By::new().label_contains("delete result "))
+                .is_some()
+        });
+        assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), before, "{tag}");
+        expect_shown(&mut app, "delete result 101/2/0");
+    }
+}
+
 #[test]
 fn a_related_records_validation_fails_the_commit() {
     let hosted = host("invalid");
@@ -2494,6 +2569,92 @@ fn follow_the_active_portal_row_to_its_related_item() {
         stored(&hosted, TABLE, &[(fixture::COUNT, 1)]),
         [(1, vec!["3".to_owned()]), (2, vec!["202".to_owned()])]
     );
+}
+
+/// The row button targets the second note. A sort that cannot be read
+/// must not turn its related item into the first note's item on refresh.
+#[test]
+fn refreshing_a_portal_never_redirects_a_write_to_the_first_item() {
+    let mut refresh = ScriptStep::new(180);
+    refresh.set_calculation(0, Some(&calc(r#""Notes portal""#)));
+    for (tag, readable, by_position) in [
+        ("item-sort", true, false),
+        ("item-broken-sort", false, false),
+        ("item-broken-position", false, true),
+    ] {
+        let mut steps = vec![fixture::on(86, true)];
+        if by_position {
+            // Go to Object keeps the number but releases the clicked record.
+            steps.push(go_to_object(r#""Notes portal""#));
+        }
+        steps.extend([
+            note("$before", "Get ( ActivePortalRowNumber )"),
+            refresh.clone(),
+            note("$refresh", "Get ( LastError )"),
+            note(
+                "$after",
+                r#"Get ( ActivePortalRowNumber ) & "/" & Notes::Body"#,
+            ),
+            set_field(BARE_NOTE_TASKS, fixture::COUNT, 0, "202"),
+            note("$write", "Get ( LastError )"),
+        ]);
+        if !readable {
+            steps.extend([
+                set_field(NOTES_OCCURRENCE, BODY, 0, r#""changed""#),
+                note("$write", r#"$write & "/" & Get ( LastError )"#),
+                go_to_related(BARE_NOTE_TASKS, fixture::LAYOUT, true),
+                note("$write", r#"$write & "/" & Get ( LastError )"#),
+            ]);
+        }
+        steps.extend([
+            without_dialog(75),
+            show(r#""refreshed " & $before & "/" & $refresh & "/" & $after & "/" & $write & "/" & Get ( LastError )"#),
+        ]);
+        let scripts = [
+            fixture::script(
+                1,
+                "Show portals",
+                vec![
+                    fixture::go_to_layout(PORTALS),
+                    fixture::go_to_record(1),
+                    show(r#""on Portals""#),
+                ],
+            ),
+            fixture::script(ROW_BUTTON_SCRIPT, "Refresh and write", steps),
+        ];
+        let hosted = host_note_tasks(tag, &scripts, |root| {
+            add_portal_layout(root);
+            append_notes(root, &[(2, "Write tests"), (3, "Ship")]);
+            display_sorted(root);
+            if !readable {
+                root.put(
+                    &[
+                        &[4],
+                        &[5],
+                        &uint_segment(PORTALS),
+                        &[5],
+                        &serial::encode(PORTAL),
+                        &[10],
+                    ],
+                    OwnedNode::leaf(Vec::new(), vec![0]),
+                );
+            }
+        });
+        let fields = &[(fixture::COUNT, 1)];
+        let mut expected = stored(&hosted, TABLE, fields);
+        let notes = stored(&hosted, NOTES, &[(BODY, 1)]);
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        click_row_button(&mut app, 2);
+        if readable {
+            expected[1].1[0] = "202".into();
+            expect_shown(&mut app, "refreshed 2/0/2/Ship/0/0");
+        } else {
+            expect_shown(&mut app, "refreshed 2/0/2//3/3/3/0");
+            assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), notes, "{tag}");
+        }
+        assert_eq!(stored(&hosted, TABLE, fields), expected, "{tag}");
+    }
 }
 
 /// Wait until the window's record has nothing unsaved and no save runs.
@@ -2726,6 +2887,41 @@ fn a_menu_command_waits_for_the_fields_validation_trigger() {
     });
     assert!(!common::text_field(&app, "Name").is_focused());
     assert_eq!(stored(&hosted, TABLE, &[(NAME, 1)]), before);
+}
+
+/// The range belongs to the focused editor, even when the same field
+/// appears in every row. A script moving to another row leaves it behind.
+#[test]
+fn a_script_reads_the_selection_in_the_active_portal_row() {
+    let hosted = host_with("portal-range", |root| {
+        add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectKeystroke, 90)]);
+        let range = r#"Get ( ActivePortalRowNumber ) & "/" &
+            Get ( ActiveSelectionStart ) & "/" & Get ( ActiveSelectionSize )"#;
+        add_script(
+            root,
+            &hidden(fixture::script(
+                90,
+                "Read range",
+                vec![
+                    note("$before", range),
+                    go_to_portal_row(1),
+                    show(&format!(r#""range " & $before & " " & {range}"#)),
+                    fixture::exit_with("0"),
+                ],
+            )),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    let body = By::new()
+        .role(egui::accesskit::Role::TextInput)
+        .label("Notes::Body");
+    app.query_all(body).nth(1).unwrap().focus();
+    app.run_steps(2);
+    app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    app.run_steps(2);
+    app.input_mut().events.push(egui::Event::Text("X".into()));
+    expect_shown(&mut app, "range 2/1/6 1/6/0");
 }
 
 /// The user's focus and typing in a portal row's field run the field
@@ -2968,12 +3164,14 @@ fn a_step_leaving_a_changed_field_runs_its_save_trigger() {
 /// that row's field the focus back, as one of the record's own fields gets
 /// it back (#1050): the click into Code is cancelled, and the row keeps
 /// what was typed. A keyboard commit refused by OnObjectExit does the
-/// same, keeping the row uncommitted (#1070).
+/// same, keeping the row uncommitted (#1070), as does a refused
+/// activation of another row through AccessKit.
 #[test]
 fn a_refused_exit_gives_a_portal_rows_field_the_focus_back() {
-    for (keyboard, event) in [
-        (false, TriggerEvent::ObjectSave),
-        (true, TriggerEvent::ObjectExit),
+    for (event, row_click) in [
+        (TriggerEvent::ObjectSave, false),
+        (TriggerEvent::ObjectExit, false),
+        (TriggerEvent::ObjectExit, true),
     ] {
         let hosted = host_with("refused-exit-focus", |root| {
             add_object_triggers(root, PORTAL_BODY, &[(event, COMMIT_VETO)]);
@@ -2993,13 +3191,17 @@ fn a_refused_exit_gives_a_portal_rows_field_the_focus_back() {
         common::wait_until(&mut app, "row 1's editor", idle);
         app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         app.query_all(row()).next().unwrap().type_text("x");
-        if keyboard {
+        let started = app.state().scripts_started().len();
+        if row_click {
+            app.get_by_label("Portal Row 2").click_accesskit();
+        } else if event == TriggerEvent::ObjectExit {
             common::save_record(&mut app);
         } else {
             common::text_field(&app, "Code").focus();
         }
         common::wait_until(&mut app, "row 1's editor focused again", |app| {
-            idle(app)
+            app.state().scripts_started().len() > started
+                && idle(app)
                 && app
                     .query_all(row())
                     .next()
@@ -3023,6 +3225,101 @@ fn a_refused_exit_gives_a_portal_rows_field_the_focus_back() {
             ["first"],
             "a refused exit must not commit the typed row"
         );
+    }
+}
+
+/// Tab must not start another exit when a script asks for one of the
+/// two fields. Only an approved move into the next column runs its enter.
+#[test]
+fn a_portal_tab_runs_only_the_triggers_for_the_move() {
+    for (request, approve) in [
+        (None, false),
+        (Some(PORTAL_EXTRA), false),
+        (Some(PORTAL_BODY), false),
+        (Some(PORTAL_EXTRA), true),
+        (Some(PORTAL_BODY), true),
+    ] {
+        let redirect = request == Some(PORTAL_EXTRA);
+        let hosted = host_with("tab-refused", |root| {
+            let mut steps = Vec::new();
+            if redirect {
+                steps.push(go_to_object("\"Note extra\""));
+            } else if request == Some(PORTAL_BODY) {
+                let mut select = go_to_field(NOTES_OCCURRENCE, BODY);
+                select.set_flag(flag::SELECT_ALL, true);
+                steps.push(select);
+            }
+            steps.push(fixture::exit_with(if approve { "1" } else { "0" }));
+            add_script(root, &hidden(fixture::script(90, "Check Tab", steps)));
+            add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectExit, 90)]);
+            add_object_triggers(
+                root,
+                PORTAL_EXTRA,
+                &[
+                    (TriggerEvent::ObjectEnter, BODY_ENTER),
+                    (TriggerEvent::ObjectExit, BODY_ENTER),
+                ],
+            );
+            tab_places(root, &[(PORTAL_BODY, 1), (PORTAL_EXTRA, 2)]);
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        let column =
+            |name: &'static str| By::new().role(egui::accesskit::Role::TextInput).label(name);
+        let body = "Notes::Body";
+        let extra = "Notes::Extra";
+        app.query_all(column(body)).next().unwrap().focus();
+        app.run_steps(2);
+        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        app.run_steps(2);
+        let started = app.state().scripts_started().len();
+        app.input_mut().events.extend([
+            egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("X".into()),
+        ]);
+        let target = if redirect { extra } else { body };
+        let expected: &[&str] = if approve && redirect {
+            &["ObjectExit 90", "ObjectEnter 71"]
+        } else {
+            &["ObjectExit 90"]
+        };
+        common::wait_until(&mut app, "the portal move", |app| {
+            let scripts = &app.state().scripts_started()[started..];
+            assert!(
+                scripts.len() <= expected.len(),
+                "{request:?} {approve} {scripts:?}"
+            );
+            !scripts.is_empty()
+                && !app.state().script_running()
+                && app.state().is_settled()
+                && app
+                    .query_all(column(target))
+                    .next()
+                    .is_some_and(|node| node.is_focused())
+        });
+        app.run_steps(4);
+        assert_eq!(
+            &app.state().scripts_started()[started..],
+            expected,
+            "{request:?} {approve}"
+        );
+        let value = |name| {
+            app.query_all(column(name))
+                .next()
+                .unwrap()
+                .value()
+                .unwrap_or_default()
+        };
+        if !approve {
+            assert_eq!(value(body), if redirect { "first" } else { "X" });
+            assert_eq!(value(extra), "");
+        }
     }
 }
 
@@ -3180,6 +3477,32 @@ fn deleting_a_scripts_new_record_leaves_the_next_records_portal_edit_to_save() {
     assert_eq!(note.as_deref(), Some("edited"));
 }
 
+fn protect_extra_in_browse(root: &mut OwnedNode) {
+    // Extra is writable in the table but View Only here in Browse.
+    let mut extra = field_object(
+        PORTAL_EXTRA,
+        NOTES_OCCURRENCE,
+        EXTRA,
+        rect(0.0, 310.0, 20.0, 390.0),
+    );
+    let mut behavior = Vec::new();
+    uint(1, 0x4, &mut behavior);
+    bytes(8, &behavior, &mut extra);
+    let setting = field_object(
+        TASK_SETTING,
+        OCCURRENCE,
+        SETTING,
+        rect(140.0, 120.0, 160.0, 320.0),
+    );
+    root.put(
+        &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+        OwnedNode::leaf(
+            Vec::new(),
+            portal_store_with(PORTAL_FLAGS | 0x4, 0, extra, setting),
+        ),
+    );
+}
+
 /// Typing into the portal's creation row begins a related record, kept
 /// with the record; the save creates it with its match field from the
 /// record (#189). Its `Get ( RecordNumber )` auto-entered is its place
@@ -3188,6 +3511,22 @@ fn deleting_a_scripts_new_record_leaves_the_next_records_portal_edit_to_save() {
 fn typing_into_the_creation_row_creates_a_related_record() {
     const NUMBER: u64 = 3;
     let hosted = host_with("browse-create", |root| {
+        add_script(
+            root,
+            &fixture::script(
+                68,
+                "Clicked row",
+                vec![show(
+                    r#""row " & Get ( ActivePortalRowNumber ) & "|" & Get ( ActiveFieldName ) & "|" & Notes::Body"#,
+                )],
+            ),
+        );
+        protect_extra_in_browse(root);
+        add_object_triggers(
+            root,
+            PORTAL_BODY,
+            &[(TriggerEvent::ObjectSave, SAVE_REFUSED_ONCE)],
+        );
         fixture::add_field(root, NOTES, NUMBER, "Number", 1, 2, 0, 0x8, 0);
         let mut names = fixture::names();
         names.add_field(NOTES, NUMBER, "Number");
@@ -3203,7 +3542,36 @@ fn typing_into_the_creation_row_creates_a_related_record() {
     };
     // "first", "second", then the creation row.
     assert_eq!(app.query_all(body()).count(), 3);
-    app.query_all(body()).nth(2).unwrap().focus();
+    // Clicking the adjacent field must not let typing edit a saved row
+    // or start a draft in the creation row.
+    let try_extra = |app: &mut common::App, row| {
+        app.query_all(By::new().label("Notes::Extra"))
+            .nth(row)
+            .unwrap()
+            .click();
+        app.run_steps(3);
+        app.event(egui::Event::Text("x".into()));
+        app.run_steps(3);
+        assert!(app
+            .query_all(By::new().label("Notes::Extra"))
+            .all(|node| !node.is_focused()));
+    };
+    // Selecting a row background can target its record for deletion.
+    // A later protected click must not leave that target in place.
+    app.get_by_label("Portal Row 1").click_accesskit();
+    app.run_steps(2);
+    common::click(&mut app, "Delete Record");
+    common::wait_for_label(&mut app, "Delete this related record?");
+    common::click(&mut app, "Cancel");
+    for (row, reading) in [(1, "row 2||second"), (2, "row 3||")] {
+        try_extra(&mut app, row);
+        assert!(!common::editing(&app));
+        common::click(&mut app, "Delete Record");
+        common::wait_for_label(&mut app, "Permanently delete this ENTIRE record?");
+        common::click(&mut app, "Cancel");
+        expect(&mut app, "Clicked row", reading);
+    }
+    app.query_all(body()).nth(2).unwrap().click();
     app.run_steps(2);
     // One key a frame, as a person types: the row the first key begins
     // appears between them, and keeps every key (#536).
@@ -3217,15 +3585,45 @@ fn typing_into_the_creation_row_creates_a_related_record() {
         .filter_map(|n| n.accesskit_node().value())
         .collect();
     assert!(typed.iter().any(|v| v == "third"), "{typed:?}");
+    // The first click tries to leave the new line for a different row.
+    // A refused save keeps the editor. The second click is allowed.
+    app.query_all(By::new().label("Notes::Extra"))
+        .next()
+        .unwrap()
+        .click();
+    common::wait_until(&mut app, "refused exit from the new line", |app| {
+        !app.state().script_running()
+            && app.state().is_settled()
+            && app.query_all(body()).nth(2).is_some_and(|f| f.is_focused())
+    });
+    app.query_all(By::new().label("Notes::Extra"))
+        .nth(2)
+        .unwrap()
+        .click();
+    common::wait_until(&mut app, "allowed exit from the new line", |app| {
+        !app.state().script_running()
+            && app.state().is_settled()
+            && app.query_all(body()).all(|f| !f.is_focused())
+    });
+    app.run_steps(3);
+    assert!(common::unsaved(&app));
+    expect(&mut app, "Clicked row", "row 3||third");
+    // The third row now has an unsaved record. Extra is still View Only.
+    try_extra(&mut app, 2);
     common::save_record(&mut app);
     wait_saved(&mut app);
-    let notes = stored(&hosted, NOTES, &[(BODY, 1), (TASK, 1), (NUMBER, 1)]);
+    let notes = stored(
+        &hosted,
+        NOTES,
+        &[(BODY, 1), (TASK, 1), (NUMBER, 1), (extra_raw(), 1)],
+    );
     assert_eq!(
         notes.last().map(|(_, v)| v.clone()),
         Some(vec![
             "third".to_owned(),
             "Write tests".to_owned(),
-            "3".to_owned()
+            "3".to_owned(),
+            String::new()
         ])
     );
     common::wait_until(&mut app, "the created row", |app| {
@@ -3752,28 +4150,80 @@ fn portals_with_tab_order(tag: &str, triggers: &[(TriggerEvent, u64)]) -> common
         if !triggers.is_empty() {
             add_object_triggers(root, PORTAL_BODY, triggers);
         }
-        for (object, place) in [
-            (TASK_NAME, 1u16),
-            (PORTAL_BODY, 2),
-            (TASK_CODE, 3),
-            (TASK_SETTING, 4),
-        ] {
-            root.put(
-                &[
-                    &[4],
-                    &[5],
-                    &uint_segment(PORTALS),
-                    &[5],
-                    &serial::encode(object),
-                    &[7],
-                ],
-                OwnedNode::leaf(Vec::new(), place.to_be_bytes().to_vec()),
-            );
-        }
+        set_portal_tab_order(root);
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
     app
+}
+
+fn set_portal_tab_order(root: &mut OwnedNode) {
+    tab_places(
+        root,
+        &[
+            (TASK_NAME, 1),
+            (PORTAL_BODY, 2),
+            (TASK_CODE, 3),
+            (TASK_SETTING, 4),
+        ],
+    );
+}
+
+fn tab_places(root: &mut OwnedNode, places: &[(u64, u16)]) {
+    for &(object, place) in places {
+        root.put(
+            &[
+                &[4],
+                &[5],
+                &uint_segment(PORTALS),
+                &[5],
+                &serial::encode(object),
+                &[7],
+            ],
+            OwnedNode::leaf(Vec::new(), place.to_be_bytes().to_vec()),
+        );
+    }
+}
+
+/// Next and Previous follow the selected panel and visit the saved rows
+/// and the creation row before leaving the portal (script-runtime.md 13.24).
+#[test]
+fn scripted_field_moves_skip_back_tabs_and_follow_the_portal_rows() {
+    let hosted = host_with("script-tabs", |root| {
+        tab_the_portal(root);
+        set_portal_tab_order(root);
+        let mut steps = vec![
+            go_to_field(OCCURRENCE, NAME),
+            ScriptStep::new(4),
+            note("$path", "Get ( ActiveFieldName )"),
+            go_to_field(NOTES_OCCURRENCE, BODY),
+        ];
+        for step in [5, 4, 4, 4, 4, 5] {
+            steps.push(ScriptStep::new(step));
+            steps.push(note(
+                "$path",
+                r#"$path & "/" & Get ( ActiveFieldName ) & Get ( ActivePortalRowNumber )"#,
+            ));
+        }
+        steps.push(show(r#""path " & $path"#));
+        add_script(root, &fixture::script(64, "Follow fields", steps));
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    expect(
+        &mut app,
+        "Follow fields",
+        "path Code/Name0/Body1/Body2/Body3/Setting0/Body3",
+    );
+    common::wait_until(&mut app, "the creation row editor", |app| {
+        app.query_all(
+            By::new()
+                .role(egui::accesskit::Role::TextInput)
+                .label("Notes::Body"),
+        )
+        .nth(2)
+        .is_some_and(|node| node.is_focused())
+    });
 }
 
 /// A Tab pressed in the very frame after a portal row's field took the
@@ -3829,6 +4279,50 @@ fn a_tab_right_after_entering_a_row_starts_from_that_row() {
         .collect();
     assert_eq!(typed[..2], ["first", "second"], "{typed:?}");
     assert!(typed[2..].iter().any(|v| v == "X"), "{typed:?}");
+}
+
+/// An exit can read the portal again before the next column's enter
+/// script starts. The key sent with Tab belongs to that column.
+#[test]
+fn typing_through_a_portal_exit_reaches_the_next_column() {
+    let hosted = host_with("tab-columns", |root| {
+        add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectExit, BODY_ENTER)]);
+        add_object_triggers(
+            root,
+            PORTAL_EXTRA,
+            &[(TriggerEvent::ObjectEnter, BODY_ENTER)],
+        );
+        tab_places(root, &[(PORTAL_BODY, 1), (PORTAL_EXTRA, 2)]);
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    let column = |label: &'static str| {
+        By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .label(label)
+    };
+    app.query_all(column("Notes::Body")).next().unwrap().focus();
+    app.run_steps(2);
+    app.input_mut().events.extend([
+        egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::Text("X".into()),
+    ]);
+    common::wait_until(&mut app, "typing in Extra", |app| {
+        app.query_all(column("Notes::Extra"))
+            .next()
+            .is_some_and(|node| node.is_focused() && node.value().as_deref() == Some("X"))
+    });
+    expect(
+        &mut app,
+        "Object triggers",
+        "objects [Body:1:first][Extra:1:]||",
+    );
 }
 
 /// Type through two more rows while the first one's OnObjectEnter runs.
@@ -4199,12 +4693,13 @@ const TABS: u64 = 20;
 const FIRST_TAB: u64 = 21;
 const NOTES_TAB: u64 = 22;
 
-/// The Notes portal on the back panel of a tab control, not at the
-/// layout's top level. Bounds are relative to the object's container.
+/// Code on the first tab and the Notes portal on the second.
+/// Bounds are relative to the object's container.
 fn tab_the_portal(root: &mut OwnedNode) {
     let layout = uint_segment(PORTALS);
-    let store = om_layout::encode::without_objects(&portal_store(PORTAL_FLAGS), &[PORTAL])
-        .expect("the portal at the top level");
+    let store =
+        om_layout::encode::without_objects(&portal_store(PORTAL_FLAGS), &[PORTAL, TASK_CODE])
+            .expect("the portal and Code at the top level");
     let mut tab = Vec::new();
     uint(3, 18, &mut tab);
     uint(5, FIRST_TAB, &mut tab);
@@ -4231,7 +4726,8 @@ fn tab_the_portal(root: &mut OwnedNode) {
     };
     let objects = [
         control,
-        panel(FIRST_TAB, 0, &[]),
+        panel(FIRST_TAB, 0, &[TASK_CODE]),
+        field_object(TASK_CODE, OCCURRENCE, CODE, rect(1.0, 5.0, 21.0, 105.0)),
         panel(NOTES_TAB, 100, &[PORTAL]),
         portal_object(NOTES_OCCURRENCE, PORTAL_FLAGS, rect(1.0, 5.0, 71.0, 405.0)),
     ];
@@ -4250,7 +4746,9 @@ fn tab_the_portal(root: &mut OwnedNode) {
 
 /// Go to Object brings the tab panel holding its object to the front, and
 /// a tab panel it names, as FileMaker Pro 26 does for Meetings' Topics
-/// portal and Inventory's Units on Hand panel (#866).
+/// portal and Inventory's Units on Hand panel (#866). Go to Field
+/// reveals its editor both in a portal and on the layout itself.
+/// Set Selection reveals the field and selects the requested text.
 #[test]
 fn go_to_object_brings_its_tab_panel_to_the_front() {
     let hosted = host_with("tab-panels", |root| {
@@ -4259,23 +4757,57 @@ fn go_to_object_brings_its_tab_panel_to_the_front() {
         add_script(root, &fixture::script(64, "Front notes", notes));
         let first = vec![go_to_object("\"First tab\"")];
         add_script(root, &fixture::script(65, "Front first", first));
+        let body = vec![go_to_field(NOTES_OCCURRENCE, BODY)];
+        add_script(root, &fixture::script(66, "Enter note", body));
+        let code = vec![go_to_field(OCCURRENCE, CODE)];
+        add_script(root, &fixture::script(67, "Enter code", code));
+        let mut select = ScriptStep::new(130);
+        select.set_field_spec(0, Some(field_spec(OCCURRENCE, CODE, 0)));
+        select.set_calculation(0, Some(&calc("1")));
+        select.set_calculation(1, Some(&calc("2")));
+        let steps = vec![set_field(OCCURRENCE, CODE, 0, "\"abc\""), select];
+        add_script(root, &fixture::script(68, "Select code", steps));
     });
     let mut app = open(&hosted);
     expect(&mut app, "Show portals", "on Portals");
-    let bodies = |app: &common::App| {
-        app.query_all(
-            By::new()
-                .role(egui::accesskit::Role::TextInput)
-                .label("Notes::Body"),
-        )
-        .count()
+    let body = || {
+        By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .label("Notes::Body")
     };
+    let bodies = |app: &common::App| app.query_all(body()).count();
     assert_eq!(bodies(&app), 0);
     run_without_dialog(&mut app, "Front notes");
     // "first", "second" and the creation row.
     common::wait_until(&mut app, "the notes panel", |app| bodies(app) == 3);
     run_without_dialog(&mut app, "Front first");
     common::wait_until(&mut app, "the first panel", |app| bodies(app) == 0);
+    run_without_dialog(&mut app, "Enter note");
+    common::wait_until(&mut app, "the first note's editor", |app| {
+        app.query_all(body()).next().is_some_and(|n| n.is_focused())
+    });
+    run_without_dialog(&mut app, "Enter code");
+    let code = || {
+        By::new()
+            .role(egui::accesskit::Role::TextInput)
+            .label("Code")
+    };
+    common::wait_until(&mut app, "the Code editor on the first panel", |app| {
+        bodies(app) == 0 && app.query_all(code()).any(|n| n.is_focused())
+    });
+    run_without_dialog(&mut app, "Front notes");
+    common::wait_until(&mut app, "the notes panel again", |app| bodies(app) == 3);
+    run_without_dialog(&mut app, "Select code");
+    common::wait_until(&mut app, "Code focus after selecting", |app| {
+        bodies(app) == 0 && app.query_all(code()).any(|n| n.is_focused())
+    });
+    // Re-entering a previously focused editor used to collapse the
+    // range to a caret after "ab", so typing produced "abxc".
+    app.event(egui::Event::Text("x".into()));
+    common::wait_until(&mut app, "the selected text replaced", |app| {
+        app.query_all(code())
+            .any(|n| n.is_focused() && n.accesskit_node().value().as_deref() == Some("xc"))
+    });
 }
 
 /// A click in a portal row outside its fields selects the row; Delete
@@ -4999,6 +5531,391 @@ fn a_portal_row_button_runs_in_its_row_after_the_users_save() {
     }
 }
 
+fn add_row_reader(root: &mut OwnedNode) {
+    add_script(
+        root,
+        &fixture::script(
+            91,
+            "Read selected row",
+            vec![show(
+                r#""reading " & Get ( ActivePortalRowNumber ) & "/" & Notes::Body"#,
+            )],
+        ),
+    );
+}
+
+/// Selecting the background before starting a script must target the
+/// clicked record, even when the portal displays a different order
+/// and the previous row's editor runs an exit script.
+#[test]
+fn a_script_writes_the_record_selected_on_the_portal_background() {
+    let hosted = host_with("row-before-script", |root| {
+        display_sorted(root);
+        add_object_triggers(root, PORTAL_BODY, &[(TriggerEvent::ObjectExit, BODY_ENTER)]);
+        add_script(
+            root,
+            &fixture::script(
+                90,
+                "Write selected row",
+                vec![
+                    note("$row", "Get ( ActivePortalRowNumber )"),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                    note("$error", "Get ( LastError )"),
+                    without_dialog(75),
+                    show(r#""wrote " & $row & "/" & $error"#),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    common::wait_for_label(&mut app, "Portal Row 2");
+    for (row, source, first, second) in [
+        (1, None, "first", "second!"),
+        (2, Some(0), "first!", "second!"),
+        (1, Some(1), "first!", "second!!"),
+    ] {
+        if let Some(index) = source {
+            let editor = || By::new().label("Notes::Body");
+            app.query_all(editor()).nth(index).unwrap().focus();
+            common::wait_until(&mut app, "the previous row's editor", |app| {
+                app.query_all(editor())
+                    .nth(index)
+                    .is_some_and(|n| n.is_focused())
+            });
+        }
+        let started = app.state().scripts_started().len();
+        app.get_by_label(&format!("Portal Row {row}"))
+            .click_accesskit();
+        common::wait_until(&mut app, "row activation", |app| {
+            !app.state().script_running() && app.state().is_settled()
+        });
+        assert_eq!(
+            app.state().scripts_started().len() - started,
+            usize::from(source.is_some())
+        );
+        expect(&mut app, "Write selected row", &format!("wrote {row}/0"));
+        let rows = stored(&hosted, NOTES, &[(BODY, 1)]);
+        assert_eq!(rows[1].1, [first]);
+        assert_eq!(rows[2].1, [second]);
+    }
+}
+
+/// Continue must not redirect a write to the first related record
+/// when the user selects the second row during a pause.
+#[test]
+fn a_paused_script_uses_the_selected_portal_record() {
+    let hosted = host_with("paused-protected-row", |root| {
+        add_script(
+            root,
+            &fixture::script(
+                90,
+                "Pause on row",
+                vec![
+                    note("$before", "Get ( ActivePortalRowNumber )"),
+                    ScriptStep::new(62),
+                    note("$after", "Get ( ActivePortalRowNumber )"),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                    without_dialog(75),
+                    show(r#""wrote " & $before & "/" & $after & "/" & Get ( LastError )"#),
+                ],
+            ),
+        );
+        add_row_reader(root);
+        protect_extra_in_browse(root);
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    app.query_all(By::new().label("Notes::Extra"))
+        .nth(1)
+        .unwrap()
+        .click();
+    app.run_steps(3);
+    run_to_pause(&mut app, "Pause on row");
+    app.get_by_label("Portal Row 2").click_accesskit();
+    app.run_steps(3);
+    expect_paused(&mut app, "Read selected row", "reading 2/second");
+    common::click(&mut app, "Continue");
+    common::wait_until(&mut app, "related write", |app| {
+        app.query(By::new().label_contains("wrote ")).is_some()
+    });
+    let rows = stored(&hosted, NOTES, &[(BODY, 1)]);
+    assert_eq!(rows[1].1, ["first"]);
+    assert_eq!(rows[2].1, ["second!"]);
+    expect_shown(&mut app, "wrote 2/2/0");
+}
+
+#[test]
+fn a_selection_after_a_pause_replaces_the_resumed_row() {
+    let hosted = host_with("paused-row-replaced", |root| {
+        add_row_reader(root);
+        add_script(
+            root,
+            &fixture::script(92, "Pause without writing", vec![ScriptStep::new(62)]),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    run_to_pause(&mut app, "Pause without writing");
+    app.get_by_label("Portal Row 2").click_accesskit();
+    app.run_steps(3);
+    common::click(&mut app, "Continue");
+    common::wait_until(&mut app, "resume", |app| !app.state().script_running());
+    app.get_by_label("Portal Row 1").click_accesskit();
+    app.run_steps(3);
+    expect(&mut app, "Read selected row", "reading 1/first");
+}
+
+/// A protected field click keeps its record when a peer removes the
+/// preceding row. Next must start from the record's new position.
+#[test]
+fn a_protected_click_follows_the_record_before_next() {
+    let hosted = host_with("protected-next", |root| {
+        append_notes(root, &[(4, "third")]);
+        protect_extra_in_browse(root);
+        add_script(
+            root,
+            &fixture::script(
+                90,
+                "Pause before Next",
+                vec![
+                    fixture::on(86, true),
+                    note("$before", "Get ( ActivePortalRowNumber )"),
+                    ScriptStep::new(62),
+                    note(
+                        "$after",
+                        r#"Get ( ActivePortalRowNumber ) & "/" & Notes::Body"#,
+                    ),
+                    go_to_portal_row(4),
+                    note(
+                        "$next",
+                        r#"Get ( ActivePortalRowNumber ) & "/" & Notes::Body"#,
+                    ),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                    without_dialog(75),
+                    show(r#""rows " & $before & "/" & $after & "/" & $next"#),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    app.query_all(By::new().label("Notes::Extra"))
+        .nth(1)
+        .unwrap()
+        .click();
+    app.run_steps(3);
+    run_to_pause(&mut app, "Pause before Next");
+    let mut other = hosted.opened();
+    other.records(fixture::NOTES_LAYOUT as u32, 0, 10).unwrap();
+    other
+        .delete_record(fixture::NOTES_LAYOUT as u32, 2)
+        .unwrap();
+    other.close();
+    common::open_menu(&mut app, "Records");
+    common::click(&mut app, "Refresh Window");
+    common::wait_until(&mut app, "second record in row 1", |app| {
+        app.query_all(By::new().label("Notes::Body"))
+            .next()
+            .is_some_and(|node| node.value().as_deref() == Some("second"))
+    });
+    common::click(&mut app, "Continue");
+    expect_shown(&mut app, "rows 2/1/second/2/third");
+    let rows = stored(&hosted, NOTES, &[(BODY, 1)]);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1], (3, vec!["second".to_owned()]));
+    assert_eq!(rows[2], (4, vec!["third!".to_owned()]));
+}
+
+/// If another client deletes a selected record during a pause, the
+/// script must not update the first remaining record when it resumes.
+#[test]
+fn a_missing_paused_row_does_not_redirect_a_write() {
+    // Records 2 and 3 are the first and second related rows.
+    for (tag, removed, refresh, reselect) in [
+        ("pause-missing-row", 3, false, false),
+        ("pause-refresh-missing", 3, true, false),
+        ("pause-reselect", 3, true, true),
+        ("pause-refresh-moved", 2, true, false),
+        ("pause-window-moved", 2, false, false),
+    ] {
+        let hosted = host_with(tag, |root| {
+            let mut capture = ScriptStep::new(86);
+            capture.flags |= flag::TURN_ON;
+            let mut steps = vec![capture, ScriptStep::new(62)];
+            if refresh {
+                let mut portal = ScriptStep::new(180);
+                portal.set_calculation(0, Some(&calc(r#""Notes portal""#)));
+                steps.push(portal);
+            }
+            steps.extend([
+                note("$refresh", "Get ( LastError )"),
+                note("$row", "Get ( ActivePortalRowNumber )"),
+                set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                note("$error", "Get ( LastError )"),
+                without_dialog(75),
+                show(r#""result " & $row & "/" & $error & "/" & $refresh"#),
+            ]);
+            add_script(root, &fixture::script(90, "Pause before write", steps));
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        common::wait_for_label(&mut app, "Portal Row 3");
+        run_to_pause(&mut app, "Pause before write");
+        app.get_by_label("Portal Row 2").click_accesskit();
+        app.run_steps(3);
+        let mut other = hosted.opened();
+        other.records(fixture::NOTES_LAYOUT as u32, 0, 10).unwrap();
+        other
+            .delete_record(fixture::NOTES_LAYOUT as u32, removed)
+            .unwrap();
+        other.close();
+        assert_eq!(stored(&hosted, NOTES, &[]).len(), 2);
+        common::open_menu(&mut app, "Records");
+        common::click(&mut app, "Refresh Window");
+        let remaining = if removed == 2 { "second" } else { "first" };
+        common::wait_until(&mut app, "deleted row to disappear", |app| {
+            app.state().script_paused()
+                && app
+                    .query_all(
+                        By::new()
+                            .role(egui::accesskit::Role::TextInput)
+                            .label("Notes::Body"),
+                    )
+                    .filter_map(|n| n.accesskit_node().value())
+                    .collect::<Vec<_>>()
+                    == [remaining, ""]
+        });
+        app.run_steps(3);
+        if reselect {
+            app.get_by_label("Portal Row 1").click_accesskit();
+            app.run_steps(3);
+        }
+        common::click(&mut app, "Continue");
+        common::wait_until(&mut app, "result of the write", |app| {
+            app.query(By::new().label_contains("result ")).is_some()
+        });
+        let rows = stored(&hosted, NOTES, &[(BODY, 1)]);
+        assert_eq!(rows.len(), 2);
+        if reselect || removed == 2 {
+            assert_eq!(rows[1].1, [format!("{remaining}!")]);
+            expect_shown(&mut app, "result 1/0/0");
+        } else {
+            assert_eq!(rows[1].1, ["first"]);
+            expect_shown(&mut app, "result 2/101/0");
+        }
+    }
+}
+
+/// Continue sends the window's row back to the worker. An earlier row
+/// selection for Delete Record must not reset the button's write target.
+#[test]
+fn a_paused_row_button_keeps_its_record_after_another_row_was_selected() {
+    let hosted = host_with("paused-row-button", |root| {
+        add_script(
+            root,
+            &fixture::script(
+                ROW_BUTTON_SCRIPT,
+                "Paused row button",
+                vec![
+                    ScriptStep::new(62),
+                    note("$row", "Get ( ActivePortalRowNumber )"),
+                    set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                    without_dialog(75),
+                    show(r#""wrote " & $row & "|" & Get ( LastError )"#),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(&mut app, "Show portals", "on Portals");
+    common::wait_for_label(&mut app, "Portal Row 1");
+    app.get_by_label("Portal Row 1").click_accesskit();
+    app.run_steps(2);
+    click_row_button(&mut app, 2);
+    common::wait_until(&mut app, "paused row button", |app| {
+        app.state().script_paused()
+    });
+    common::click(&mut app, "Continue");
+    common::wait_until(&mut app, "button commit", |app| {
+        app.query(By::new().label_contains("wrote ")).is_some()
+    });
+    let rows = stored(&hosted, NOTES, &[(BODY, 1)]);
+    assert_eq!(rows[1].1, ["first"]);
+    assert_eq!(rows[2].1, ["second!"]);
+    expect_shown(&mut app, "wrote 2|0");
+}
+
+/// A pause can leave the script on a number whose record is gone.
+/// Neither returning to the same portal by name nor writing directly
+/// should edit the first match, the next record or a new creation row.
+#[test]
+fn a_missing_portal_position_refuses_a_related_write() {
+    for (tag, replacement, by_name) in [
+        ("missing-position", None, true),
+        ("blank-position", Some(""), false),
+        ("replaced-position", Some("third"), true),
+    ] {
+        let hosted = host_with(tag, |root| {
+            match replacement {
+                None => relationship_options(root, 1, 0),
+                Some("") => {}
+                Some(body) => append_notes(root, &[(4, body)]),
+            }
+            let mut steps = vec![
+                fixture::on(86, true),
+                go_to_object(r#""Notes portal""#),
+                go_to_portal_row_number("2"),
+                note("$before", "Get ( ActivePortalRowNumber )"),
+                ScriptStep::new(62),
+            ];
+            if by_name {
+                steps.push(go_to_object(r#""Notes portal""#));
+            }
+            steps.extend([
+                note("$row", "Get ( ActivePortalRowNumber )"),
+                set_field(NOTES_OCCURRENCE, BODY, 0, r#"Notes::Body & "!""#),
+                note("$error", "Get ( LastError )"),
+                without_dialog(75),
+                show(r#""position " & $before & "/" & $row & "/" & $error"#),
+            ]);
+            add_script(root, &fixture::script(90, "Pause on second", steps));
+        });
+        let mut app = open(&hosted);
+        expect(&mut app, "Show portals", "on Portals");
+        common::wait_for_label(&mut app, "Portal Row 2");
+        run_to_pause(&mut app, "Pause on second");
+        let mut other = hosted.opened();
+        other.records(fixture::NOTES_LAYOUT as u32, 0, 10).unwrap();
+        other
+            .delete_record(fixture::NOTES_LAYOUT as u32, 3)
+            .unwrap();
+        other.close();
+        let before = stored(&hosted, NOTES, &[(BODY, 1)]);
+        assert_eq!(before[1].1, ["first"]);
+        common::open_menu(&mut app, "Records");
+        common::click(&mut app, "Refresh Window");
+        common::wait_until(&mut app, "deleted row to disappear", |app| {
+            let mut bodies = app
+                .query_all(
+                    By::new()
+                        .role(egui::accesskit::Role::TextInput)
+                        .label("Notes::Body"),
+                )
+                .map(|n| n.accesskit_node().value().unwrap_or_default());
+            app.state().script_paused()
+                && bodies.next().as_deref() == Some("first")
+                && bodies.next().as_deref() == replacement
+        });
+        common::click(&mut app, "Continue");
+        common::wait_until(&mut app, "position result", |app| {
+            app.query(By::new().label_contains("position ")).is_some()
+        });
+        assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), before, "{tag}");
+        expect_shown(&mut app, "position 2/2/101");
+    }
+}
+
 /// A row button's click that the focused field's OnObjectExit holds goes
 /// on only when the trigger lets it, in the row of the record it was
 /// clicked on even when the trigger moved that record to another row,
@@ -5280,6 +6197,55 @@ fn an_object_exit_trigger_keeps_the_portal_row() {
     let hosted = host_with("veto", add_exit_trigger);
     let mut app = open(&hosted);
     expect(&mut app, "Veto", "veto 1, allowed 2");
+}
+
+/// A portal move may request Select/perform, but an Insert after a
+/// refused exit still acts on the original field's selection.
+#[test]
+fn a_refused_move_into_a_portal_preserves_the_original_selection() {
+    let hosted = host_with("portal-selection", |root| {
+        add_object_exit_trigger(root, TASK_NAME, KEEP);
+        let mut name = go_to_field(OCCURRENCE, NAME);
+        name.set_flag(flag::SELECT_ALL, true);
+        let mut enter = go_to_field(NOTES_OCCURRENCE, BODY);
+        enter.set_flag(flag::SELECT_ALL, true);
+        let mut insert = ScriptStep::new(61);
+        insert.set_text(0, Some("!"));
+        let reading = r#"Get ( LastError ) & "/" & Get ( ActiveSelectionSize )"#;
+        add_script(
+            root,
+            &fixture::script(
+                90,
+                "Portal selection",
+                vec![
+                    fixture::on(86, true),
+                    fixture::go_to_layout(PORTALS),
+                    fixture::go_to_record(1),
+                    name,
+                    note("$$allow", "0"),
+                    go_to_field(NOTES_OCCURRENCE, BODY),
+                    note("$kept", reading),
+                    note("$$allow", "1"),
+                    enter.clone(),
+                    note("$allowed", reading),
+                    go_to_field(OCCURRENCE, NAME),
+                    note("$$allow", "0"),
+                    enter,
+                    note("$refused", reading),
+                    insert,
+                    show(
+                        r#""selection " & $kept & " " & $allowed & " " & $refused & " " & Tasks::Name"#,
+                    ),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    expect(
+        &mut app,
+        "Portal selection",
+        "selection 20/11 0/5 20/0 Write tests!",
+    );
 }
 
 /// A single save can clear the first repetition and fill another.

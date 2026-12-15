@@ -128,7 +128,18 @@ pub(crate) enum Act {
     Print(print::Request),
     Revert,
     Mode(Mode),
-    Focus(Option<String>),
+    Focus {
+        field: Option<String>,
+        /// Select/perform belongs to this move, even across an exit trigger.
+        select: bool,
+        /// Reveal the editor only on the layout that requested it.
+        /// An exit trigger can change layouts while the move is held.
+        reveal_on: Option<u32>,
+        /// Keep Set Selection's range with the move so a held exit
+        /// cannot apply it to the field being left.
+        selection: Option<(u64, u64)>,
+    },
+    Traverse(traversal::Destination),
     ClosePopover {
         window: u32,
         layout: u32,
@@ -168,6 +179,7 @@ mod refresh;
 mod related;
 pub(crate) mod transaction;
 mod transfer;
+mod traversal;
 mod web_viewers;
 mod windows;
 mod writes;
@@ -888,6 +900,29 @@ impl<'a> WorkerHost<'a> {
         super::field_object(&render, field)
     }
 
+    /// Go to Field selects a calendar date even without Select/perform
+    /// (client-ui.md, Tab in Browse). A calendar on a non-date field
+    /// behaves as an ordinary edit box.
+    fn calendar_date(&mut self, layout: u32, object: u64) -> bool {
+        let Some(render) = self.render(layout) else {
+            return false;
+        };
+        let Some(editor) = render.layout.objects.get(object) else {
+            return false;
+        };
+        editor
+            .field_obj
+            .as_ref()
+            .is_some_and(om_layout::FieldObject::tab_selects_content)
+            && editor
+                .field_spec()
+                .and_then(|spec| {
+                    self.schema()?
+                        .field(om_layout::occurrence_id(spec.table_key)?, spec.field_id()?)
+                })
+                .is_some_and(|field| field.value_type == ValueType::Date)
+    }
+
     /// New Record and Enter Find Mode put the focus in the first field of
     /// the layout's stored tab order (FileMaker Server's script engine,
     /// s33; calc-functions.md 6.1), a field of the window's table.
@@ -955,14 +990,18 @@ impl<'a> WorkerHost<'a> {
             .ok_or(ErrorCode::INVALID.into())
     }
 
-    fn tab_order(&mut self) -> Vec<String> {
+    fn tab_order(&mut self, visible_only: bool) -> Vec<String> {
         let Some(layout) = self.s.file.window.state.layout else {
             return Vec::new();
         };
         let Some(render) = self.render(layout) else {
             return Vec::new();
         };
-        super::tab_order(&render)
+        let shown =
+            visible_only.then(|| traversal::visible(&render.layout, &self.s.file.window.state));
+        super::tab_order(&render, |id| {
+            shown.as_ref().is_none_or(|visible| visible(id))
+        })
     }
 
     /// Perform Find, Constrain or Extend: a script's, or one run from the
@@ -1080,7 +1119,16 @@ impl<'a> WorkerHost<'a> {
     /// focus in.
     fn focused_object(&mut self) -> Option<u64> {
         match self.s.file.window.state.focus.clone() {
-            Some(field) => self.field_object(&field),
+            Some(field) => {
+                let render = self.render(self.s.file.window.state.layout?)?;
+                self.s
+                    .file
+                    .window
+                    .state
+                    .object
+                    .filter(|id| render.field_bindings.get(id) == Some(&field))
+                    .or_else(|| super::field_object(&render, &field))
+            }
             None => match self.s.file.window.state.portal.and_then(|r| r.field) {
                 Some(object) => Some(object),
                 // A later repetition of the record's own field (#185).
@@ -1305,6 +1353,38 @@ impl<'a> WorkerHost<'a> {
         }
     }
 
+    /// Traversal already knows the exact layout object. Looking up the
+    /// field by name again could reach a different instance without a tab stop.
+    fn focus_field_object(
+        &mut self,
+        field: Option<String>,
+        object: Option<u64>,
+        selection: Option<(u64, u64)>,
+    ) {
+        let state = &mut self.s.file.window.state;
+        if state.focus != field {
+            state.typing = None;
+            state.selection = None;
+        }
+        state.field_focus = field.is_some();
+        state.focus = field;
+        state.object = object;
+        if selection.is_some() {
+            state.select = false;
+            state.selection = selection;
+        }
+        if object.is_some() {
+            // A field of the layout's table is the active object
+            // now, as entering a portal row ends the field's focus:
+            // no portal row is active [I].
+            state.portal = None;
+        }
+        self.s.file.window.touch();
+        if let Some(object) = object {
+            self.after(TriggerEvent::ObjectEnter, Some(object));
+        }
+    }
+
     /// The pre-event triggers an action passes, in order.
     fn stages(&mut self, act: &Act) -> Vec<(TriggerEvent, Option<u64>)> {
         let focus = self.focused_object();
@@ -1353,7 +1433,9 @@ impl<'a> WorkerHost<'a> {
                 }
                 stages.push((TriggerEvent::ModeExit, None));
             }
-            Act::Portal { .. } | Act::InsertAssigned { .. } => leaving_object(&mut stages, true),
+            Act::Portal { .. } | Act::InsertAssigned { .. } | Act::Traverse(_) => {
+                leaving_object(&mut stages, true)
+            }
             Act::ClosePopover {
                 popover,
                 field,
@@ -1369,7 +1451,7 @@ impl<'a> WorkerHost<'a> {
                 }
                 stages.push((TriggerEvent::ObjectExit, Some(*popover)));
             }
-            Act::Focus(field) => {
+            Act::Focus { field, .. } => {
                 leaving_object(&mut stages, true);
                 // Go to Field [ ] leaves the field and commits (6.3 O2).
                 if field.is_none() && focus.is_some() && modified {
@@ -1518,6 +1600,7 @@ impl<'a> WorkerHost<'a> {
                     self.after(TriggerEvent::RecordLoad, None);
                 }
             }
+            Act::Traverse(target) => return self.enter_destination(target),
             Act::InsertAssigned {
                 window,
                 layout,
@@ -1558,8 +1641,12 @@ impl<'a> WorkerHost<'a> {
                         };
                         // In a portal with an order of its own the row keeps
                         // its record (#192, `Portal::own_order`).
-                        row.clicked =
-                            portal.is_some_and(|portal| portal.own_order) && row.identity.is_some();
+                        row.bind_after_move(portal.is_some_and(|portal| portal.own_order));
+                        // Reveal the editor only after the exit triggers
+                        // and the row check above (13.24).
+                        if portal.is_some() {
+                            self.reveal_field(row.field);
+                        }
                         Some(row)
                     }
                     None => None,
@@ -1600,7 +1687,12 @@ impl<'a> WorkerHost<'a> {
                     self.after(TriggerEvent::ObjectEnter, Some(button));
                 }
             }
-            Act::Focus(field) => {
+            Act::Focus {
+                field,
+                select,
+                reveal_on,
+                selection,
+            } => {
                 // Leaving the field (a portal row's too) for none commits
                 // the record (calc-functions.md 6.3 O2, s33), which leaves
                 // the portal (13.24).
@@ -1608,25 +1700,26 @@ impl<'a> WorkerHost<'a> {
                     self.commit_window()?;
                     self.s.file.window.state.portal = None;
                 }
+                // A later Insert must never inherit the previous editor's
+                // select-all flag. Only change it once the move is allowed.
+                self.s.file.window.state.select = select;
                 let object = field.as_deref().and_then(|f| self.field_object(f));
-                let state = &mut self.s.file.window.state;
-                if state.focus != field {
-                    state.typing = None;
-                    state.selection = None;
+                if let Some(layout) =
+                    reveal_on.filter(|id| Some(*id) == self.s.file.window.state.layout)
+                {
+                    self.reveal_field(object);
+                    // Wait for the exit triggers to accept the move. Set
+                    // Selection supplies its own range instead.
+                    if selection.is_none()
+                        && self.s.file.window.state.mode == Mode::Browse
+                        && self.s.file.window.state.focus != field
+                        && object.is_some_and(|id| self.calendar_date(layout, id))
+                    {
+                        self.s.file.window.state.select = true;
+                    }
                 }
-                state.focus = field.clone();
-                state.object = object;
-                state.field_focus = field.is_some();
-                if object.is_some() {
-                    // A field of the layout's table is the active object
-                    // now, as entering a portal row ends the field's focus:
-                    // no portal row is active [I].
-                    state.portal = None;
-                }
-                self.s.file.window.touch();
-                if let Some(object) = object {
-                    self.after(TriggerEvent::ObjectEnter, Some(object));
-                }
+                let range = selection.filter(|_| reveal_on == self.s.file.window.state.layout);
+                self.focus_field_object(field, object, range);
             }
             Act::NewRecord | Act::Duplicate => {
                 self.commit_window()?;
@@ -3124,6 +3217,7 @@ impl<'a> WorkerHost<'a> {
             window: state.placement.as_ref().map(|p| {
                 let mut info = p.window_info(state.toolbar, state.menubar, state.zoom, &state.uuid);
                 info.toolbar_locked = state.toolbar_locked;
+                info.formatting_allowed = state.formatting_allowed;
                 info.style = state.style.number();
                 info
             }),
@@ -4161,10 +4255,26 @@ impl CalcHost for WorkerHost<'_> {
             let draft = &mut window.state.uncommitted.related[index];
             let readings = draft.first_totals.entry(field.field).or_default();
             readings.keep_on_entry = draft.initial_number.is_some();
-            // The new line contributed nothing to totals read before
-            // it existed. Other functions can still see it (13.24).
             if let Some(prior) = window.early_line_totals.get(&key) {
+                // For a plain typed Number, start tracking Sum and
+                // Count when entry begins. Earlier totals can persist
+                // for auto-entered fields and rows begun by a script.
+                // The distinction is inferred (13.24, issue 1693).
+                let typed_input = !draft.matched
+                    && draft.typed.contains(&field.field)
+                    && !draft.assigned_inputs.contains_key(&field.field)
+                    && schema
+                        .field(field.occurrence, field.field)
+                        .is_some_and(|f| {
+                            f.class == FieldClass::Data
+                                && f.options & om_data::field_options::AUTO_SOURCES == 0
+                        });
                 for &early in prior {
+                    if typed_input
+                        && matches!(early, NumericAggregate::Sum | NumericAggregate::Count)
+                    {
+                        continue;
+                    }
                     readings.read(early, "");
                 }
             }
@@ -4432,6 +4542,12 @@ impl CalcHost for WorkerHost<'_> {
     }
 
     fn get(&mut self, selector: u8, context: &Context) -> Result<Value, CalcError> {
+        // A newly opened window can be queried before its first paint.
+        if selector == om_data::host::session::selector::ALLOW_FORMATTING_BAR_STATE {
+            return Ok(Value::number(i64::from(
+                self.s.file.window.state.formatting_allowed,
+            )));
+        }
         if selector == om_data::host::session::selector::STATUS_AREA_STATE {
             let window = &self.s.file.window.state;
             return Ok(om_data::host::window::status_area_state(
@@ -4953,6 +5069,16 @@ impl ScriptHost for WorkerHost<'_> {
             return AlertChoice::Continue;
         }
         let detail = take_failure();
+        if cfg!(any(target_os = "macos", target_os = "linux"))
+            && alert.step == 166
+            && alert.code == ErrorCode::UNAVAILABLE
+            && alert.line != 0
+        {
+            // Mac scripts can check Show/Hide Menubar's error 3 without
+            // answering an alert (script-runtime.md 4.4). Linux follows Mac.
+            // A standalone step has no script line.
+            return AlertChoice::Continue;
+        }
         if alert.step == 167 && alert.code == ErrorCode(116) && detail.is_none() {
             // Refresh Object leaves a missing target in Get ( LastError )
             // without interrupting the script (script-runtime.md 4.4).
@@ -5205,7 +5331,7 @@ impl Navigation for WorkerHost<'_> {
         let name = match field {
             Some(field) => {
                 let name = self.field_name(field)?;
-                if self.field_object(&name).is_none() && !self.tab_order().is_empty() {
+                if self.field_object(&name).is_none() && !self.tab_order(false).is_empty() {
                     // Not on the layout.
                     return Err(ErrorCode::FIELD_MISSING.into());
                 }
@@ -5213,12 +5339,23 @@ impl Navigation for WorkerHost<'_> {
             }
             None => None,
         };
-        self.s.file.window.state.select = select && name.is_some();
-        self.run_act(Act::Focus(name), 0)
+        let reveal_on = self.s.file.window.state.layout;
+        self.run_act(
+            Act::Focus {
+                select: select && name.is_some(),
+                field: name,
+                reveal_on,
+                selection: None,
+            },
+            0,
+        )
     }
 
     fn go_to_next_field(&mut self, forward: bool) -> HostResult {
-        let order = self.tab_order();
+        if self.s.file.window.state.mode == Mode::Browse && self.follow_tab_order(forward)? {
+            return Ok(());
+        }
+        let order = self.tab_order(self.s.file.window.state.mode == Mode::Browse);
         if order.is_empty() {
             return Ok(());
         }
@@ -5236,7 +5373,15 @@ impl Navigation for WorkerHost<'_> {
             (Some(i), true) => (i + 1) % order.len(),
             (Some(i), false) => (i + order.len() - 1) % order.len(),
         };
-        self.run_act(Act::Focus(Some(order[next].clone())), 0)
+        self.run_act(
+            Act::Focus {
+                field: Some(order[next].clone()),
+                select: false,
+                reveal_on: None,
+                selection: None,
+            },
+            0,
+        )
     }
 
     fn go_to_portal_row(
@@ -6031,15 +6176,25 @@ impl Fields for WorkerHost<'_> {
     /// the field, which gets the focus; an end before the start puts the
     /// insertion point at the start.
     fn set_selection(&mut self, field: Option<FieldRef>, start: i64, end: i64) -> HostResult {
+        let start = start.max(1);
+        let size = end.saturating_sub(start - 1).max(0);
+        let selection = Some((start as u64, size as u64));
         if let Some(field) = field {
             let name = self.field_name(field)?;
-            self.run_act(Act::Focus(Some(name)), 0)?;
+            return self.run_act(
+                Act::Focus {
+                    field: Some(name),
+                    select: false,
+                    reveal_on: self.s.file.window.state.layout,
+                    selection,
+                },
+                0,
+            );
         }
         let state = &mut self.s.file.window.state;
         if state.focus.is_some() {
-            let start = start.max(1);
             state.select = false;
-            state.selection = Some((start as u64, (end - start + 1).max(0) as u64));
+            state.selection = selection;
             self.s.file.window.touch();
         }
         Ok(())
@@ -7083,6 +7238,12 @@ impl Network for WorkerHost<'_> {
 impl Accounts for WorkerHost<'_> {}
 
 impl Platform for WorkerHost<'_> {
+    fn allow_formatting_bar(&mut self, on: bool) -> HostResult {
+        self.s.file.window.state.formatting_allowed = on;
+        self.s.file.window.touch();
+        Ok(())
+    }
+
     fn install_menu_set(&mut self, menu_set: Option<u64>, file_default: bool) -> HostResult {
         if standard_menu_install(menu_set.unwrap_or(1), file_default, || {
             self.p().standard_menu_default().unwrap_or(false)

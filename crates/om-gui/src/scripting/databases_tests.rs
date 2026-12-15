@@ -507,8 +507,13 @@ impl DataProvider for Provider {
         let unindexed = self.server.lock().unwrap().unindexed.clone();
         let (deferred, read): (Vec<CalcNeed>, Vec<CalcNeed>) =
             needs.iter().cloned().partition(|need| {
-                matches!(need, CalcNeed::Related { to, .. } | CalcNeed::RelatedIds { to, .. }
-                    if unindexed.contains(to))
+                matches!(
+                    need,
+                    CalcNeed::Related { to, .. }
+                        | CalcNeed::RelatedIds { to, .. }
+                        | CalcNeed::RelatedFirst { to, .. }
+                    if unindexed.contains(to)
+                )
             });
         let mut data = self.calc_data(&read)?;
         data.deferred = deferred;
@@ -3229,8 +3234,17 @@ fn targeted_refresh_dispatch_resolves_names_active_fallback_and_repetition_defau
 }
 
 #[test]
-fn targeted_portal_refresh_remaps_record_identity_and_drops_disappeared_rows() {
-    for (records, expected_row) in [(vec![2, 1], 2), (vec![2], 0)] {
+fn targeted_portal_refresh_distinguishes_missing_related_rows_from_no_active_row() {
+    use crate::scripting::PortalBinding::{Identity, Position};
+    let first = Some(PortalIdentity::Record(1));
+    for (occurrence, records, number, identity, expected) in [
+        // A portal of the layout's occurrence follows the found set.
+        (5, vec![2, 1], 1, first, (2, first, Position)),
+        (5, vec![2], 1, first, (0, None, Position)),
+        // Go to Object can leave a related row number without a record.
+        (6, vec![2], 2, None, (2, None, Identity)),
+        (6, vec![2], 0, None, (0, None, Position)),
+    ] {
         let mut refresh = ScriptStep::new(180);
         refresh.set_calculation(0, Some(&calc("\"Rows\"")));
         let mut c = Client::new(vec![refresh], vec![]);
@@ -3250,7 +3264,7 @@ fn targeted_portal_refresh_remaps_record_identity_and_drops_disappeared_rows() {
                             object_type: 9,
                             name: Some("Rows".into()),
                             portal: Some(om_layout::PortalObject {
-                                table_alias_key: 5,
+                                table_alias_key: occurrence,
                                 num_rows: 3.0,
                                 ..Default::default()
                             }),
@@ -3268,25 +3282,17 @@ fn targeted_portal_refresh_remaps_record_identity_and_drops_disappeared_rows() {
             record: Some(2),
             portal: Some(PortalRow {
                 object: 30,
-                occurrence: 5,
-                row: 1,
-                identity: Some(PortalIdentity::Record(1)),
-                clicked: false,
+                occurrence,
+                row: number,
+                identity,
+                binding: Position,
                 field: None,
                 repetition: 1,
             }),
             ..Default::default()
         });
         let row = c.session.s.file.window.state.portal.unwrap();
-        assert_eq!(row.row, expected_row);
-        assert_eq!(
-            row.identity,
-            if expected_row == 0 {
-                None
-            } else {
-                Some(PortalIdentity::Record(1))
-            }
-        );
+        assert_eq!((row.row, row.identity, row.binding), expected);
         let server = c.server.lock().unwrap();
         assert_eq!(
             server

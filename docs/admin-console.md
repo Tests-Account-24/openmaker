@@ -556,7 +556,9 @@ The connection keeps its entry current:
 - `Connect` adds it. A `Connect` on a connection that has a session ends that
   session first, so its entry is replaced.
 - Open (op78) adds the file without an account; opening it again clears the
-  account, as the connection does.
+  account, as the connection does, except FileMaker Pro's second Open of a
+  file hosted read only, before its Login and with the first reply's
+  session value, which changes nothing (re/network-protocol.md 5.6.4).
 - An accepted Login (op80) sets the file's account and the session name. A
   refused one changes nothing.
 - Logout (op81) clears the file's account and leaves it open, as the
@@ -579,7 +581,16 @@ The connection keeps its entry current:
   client's address and the panic's message (inf).
 
 Perform Script on Server sessions are not clients (inf); the running scripts
-list shows them.
+list shows them. Nor are the connections that joined a session for its
+reads without a Connect of their own, where the server answers such reads
+(`--second-connection-reads`, off by default; re/network-protocol.md 3): a client
+is one entry however many connections it has. That holds while each
+client's certificate is its own; where clients share one certificate and
+one address, a joined connection may be another of them, which no list
+shows: the server's log line "joined session ... for its reads" is its
+only trace. Disconnecting a client ends its joined connections' reads at
+once, before its own connection has ended the session. What FileMaker Server's Admin Console shows for a client with
+a second connection is not measured.
 
 **Snapshots.** `ServerHandle::overview`, `files` and `clients`:
 
