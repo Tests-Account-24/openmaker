@@ -1755,10 +1755,6 @@ value with 88. Opening and closing each file gave 0.
 | 4, 32000, 32001, 65536, 2147483647, 2147483648, 4294967295, 4294967296, 9223372036854775808, 10²⁰ | 0, LF only | 111, none |
 | -1, -4294967295, -9223372036854775809, -10²⁰ | 3, no bytes | 102, none |
 
-[I] The positive indices in these trials behaved as if only the low
-16 bits selected the field repetition. The negative indices failed
-even when those bits would have selected a value.
-
 [O] Four more local copies on FileMaker Pro 26.1.1 for macOS used the
 same three-repetition global Text field. Each trial began with 11 and
 22 in the first two repetitions. Get File Exists (188), Get File Size
@@ -1772,6 +1768,27 @@ gave 111. A calculated zero gave 102. Both values stayed unchanged
 on each error. Open Data File still listed the file in
 `Get ( OpenDataFileInfo )` in all six trials. The script used the
 listed ID to close the file each time.
+
+[O] Six further copies on FileMaker Pro 26.1.1 for macOS ran 18
+calculated indices each on the same three-repetition global Text
+field. The first two values started at 11 and 22. Write used Append
+line feed and Read consumed two bytes per trial, including on errors.
+The four other results were 1, 72, the open file ID and 5. Each open
+file remained listed until the script closed it.
+
+| Calculated index | Write to Data File | Read and the four file information steps |
+| --- | --- | --- |
+| 1, 65537, 131073, 2147483649, 2⁶³ + 1, 10²⁰ + 1 | 11 and LF | Replaced the first value |
+| 2, 65538.7, 131074, 4294967298, 2⁶⁴ + 2, 10³⁰ + 2 | 22 and LF | Replaced the second value |
+| 65539 | LF only | Returned 0 and left the first two values intact |
+| 32769, 65535, 65536, 65540 | LF only | Returned 111 and left both values intact |
+| -65535 | Error 3 and no bytes | Returned 102 and left both values intact |
+
+[I] The six steps appear to truncate positive indices toward zero
+and use the low 16 bits as the field repetition. A zero remainder
+behaves like a repetition past the end. The 65539 result fits
+repetition 3, which was empty and was not read back. Negative indices
+failed even when the low bits would have selected a value.
 
 **Other result steps.** [O] In FileMaker Pro 26.1.1 on macOS, Insert
 File (131), Insert from URL (160, a local file URL) and Execute FileMaker
@@ -3930,7 +3947,7 @@ returned the four. It ran in FileMaker Pro and by Perform Script on Server
   and hosted execution remain unmeasured. The field trials establish
   which effects survive a bad index. The order of the argument and
   index expressions on Read and the four file information steps remains
-  open. Large indices on those four steps are also unmeasured.
+  open. Large indices on fields other than global Text are unmeasured.
   The order of result assignment and host operations for steps 131,
   160 and 203, other variable targets and the editor's treatment of
   an old slot 32 calculation remain open.

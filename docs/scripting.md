@@ -314,6 +314,18 @@ When a target index fails, the variable stays unchanged but a successful
 read has already advanced the file position. Open Data File leaves the
 file open. Its ID is available in `Get ( OpenDataFileInfo )`.
 
+For global Text fields, all six data file steps truncate the calculated
+index toward zero. If the result is positive, they use its low 16 bits.
+For example,
+[65537 selects repetition 1](https://github.com/OpenMaker-Dev/openmaker/issues/1846)
+and 65538.7 selects repetition 2. **A read can replace the first
+value and a write can export it.** A positive multiple of 65536
+selects no repetition. This rule is inferred from local FileMaker Pro
+trials. If wrapping would select an existing repetition of
+[another field type or a stored field](https://github.com/OpenMaker-Dev/openmaker/issues/1851),
+OpenMaker returns 3 to avoid redirecting the operation. Variable
+indices keep their full range.
+
 Write to Data File evaluates a [field repetition](https://github.com/OpenMaker-Dev/openmaker/issues/1835)
 after the file ID. Fixed 2 and a calculation of 2 in slot 10 both
 export the second value. If a calculated index is missing, empty or
@@ -332,24 +344,20 @@ position. The desktop refuses non-global related targets.
 
 Without a [calculation schema](https://github.com/OpenMaker-Dev/openmaker/issues/1841),
 the desktop knows a field's name but cannot tell how many repetitions
-it has. For any later repetition, [including 2³² and above](https://github.com/OpenMaker-Dev/openmaker/issues/1844),
+it has. The desktop checks the index before wrapping. For any later
+repetition, [including 2³² and above](https://github.com/OpenMaker-Dev/openmaker/issues/1844),
 Write to Data File returns 3 before writing any bytes, including LF.
 The five result steps return 3 after the operation and leave the field
 unchanged. This is an OpenMaker safeguard.
 
-With a schema, OpenMaker checks the full index against the field's
-repetition count. FileMaker Pro used [repetition 1 for index 65537](https://github.com/OpenMaker-Dev/openmaker/issues/1846)
-on both Read and Write. OpenMaker treats that index as absent to avoid
-replacing or exporting another value.
-
 The [comparison](re/script-runtime.md#136-variables-s03-u11-in-part)
-used local files, UTF-8 and global Text fields. OpenMaker looks up the
-target field and evaluates its index after the operation succeeds.
-A missing field then gives 102. This order for missing fields and
-competing errors is inferred, as is the order of the argument and
-index expressions on the five result steps. On the four file
-information steps, empty, invalid (`?`), slot-32-only, negative and
-oversized index cases are inferred. Other field types, other
+used local files, UTF-8 and global Text fields. On the five result
+steps, OpenMaker looks up the target field and evaluates its index
+after the operation succeeds. A missing field then gives 102.
+This order for missing fields and competing errors is inferred, as
+is the order of the argument and index expressions on the five result
+steps. On the four file information steps, empty, invalid (`?`) and
+slot-32-only index cases are inferred. Other field types, other
 encodings, hosted execution, mobile and XML import in Pro are unverified.
 
 Insert File, Insert from URL and Execute FileMaker Data API use
