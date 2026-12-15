@@ -5897,6 +5897,43 @@ fn each_change_is_taken_back_whole(tag: &str, tree: &OwnedNode) -> Option<Swept>
     Some(swept)
 }
 
+/// A reply's kind, without what it holds, for a message.
+#[cfg(debug_assertions)]
+fn reply_kind(reply: &Reply) -> String {
+    let shown = format!("{reply:?}");
+    shown
+        .split(['(', ' ', '{'])
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Which parts of two snapshots of a file differ, by name, without what
+/// they hold, for a message.
+#[cfg(debug_assertions)]
+fn untouched_differences(a: &Untouched, b: &Untouched) -> String {
+    let differs = [
+        ("tree", a.tree != b.tree),
+        ("catalog", a.catalog != b.catalog),
+        ("basis", a.basis != b.basis),
+        ("accounts", a.accounts != b.accounts),
+        ("waiting", a.waiting != b.waiting),
+        ("locks", a.locks != b.locks),
+        ("unsaved", a.unsaved != b.unsaved),
+        ("read-only", a.read_only != b.read_only),
+        ("refused", a.refused != b.refused),
+        ("saves", a.saves != b.saves),
+        ("disk", a.disk != b.disk),
+        ("copy left", a.copy_left != b.copy_left),
+    ];
+    let names: Vec<&str> = differs
+        .iter()
+        .filter(|(_, d)| *d)
+        .map(|(n, _)| *n)
+        .collect();
+    names.join(", ")
+}
+
 /// What [`each_failed_read_is_not_stored`] did on one tree: how many runs
 /// met a failed read, by the step's kind, and how many of those the
 /// failed-read rule answered (`file::unread_rule`).
@@ -5982,13 +6019,15 @@ fn each_failed_read_is_not_stored(tag: &str, tree: &OwnedNode) -> Option<Unread>
                 true => untouched(&file, &disk).read_only,
                 false => before.read_only,
             };
-            assert_eq!(
-                untouched(&file, &disk),
-                Untouched {
-                    read_only,
-                    ..before
-                },
-                "{what}: read {n} failing"
+            let after = untouched(&file, &disk);
+            let expected = Untouched {
+                read_only,
+                ..before
+            };
+            assert!(
+                after == expected,
+                "{what}: read {n} failing: the file is not as it was ({})",
+                untouched_differences(&after, &expected)
             );
             assert!(
                 outcome.notices.changes.is_empty(),
@@ -5997,15 +6036,19 @@ fn each_failed_read_is_not_stored(tag: &str, tree: &OwnedNode) -> Option<Unread>
             if rule && is_storage_error(&outcome.reply) {
                 unread.answered += 1;
             } else if rule {
-                let reply: String = format!("{:?}", outcome.reply).chars().take(160).collect();
-                unread.otherwise.push((kind, reply));
+                unread.otherwise.push((kind, reply_kind(&outcome.reply)));
             }
         };
         // The deferred work at opening keeps its work and serves the file
         // read-only after a read that failed; run again, it does its work at
         // the next load (`field_work_faults`), not in this one.
         if !(deferred && unread.faults.contains_key(&kind)) {
-            assert_eq!(outcome, unfaulted, "{what}: run again with no read failing");
+            assert!(
+                outcome == unfaulted,
+                "{what}: run again with no read failing: {} against {}",
+                reply_kind(&outcome.reply),
+                reply_kind(&unfaulted.reply)
+            );
         }
         if let Reply::ReserveRecordIds(reply) = &outcome.reply {
             reserved = reply.record.first().cloned();
@@ -6110,15 +6153,16 @@ fn each_failed_page_read_is_not_stored(tag: &str, tree: &OwnedNode) -> Option<Un
                 pages.fail_call(None);
                 numbers.iter().for_each(|&page| pages.fail_reads(page, 0));
                 locks.take_back();
+                // Compared, never printed: the edits hold values.
                 let (end, unread) = match StoreEnd::of(tx) {
                     StoreEnd::Stored(edits) => (format!("stored {edits:?}"), false),
                     StoreEnd::Refused(refused) => (format!("refused {refused:?}"), false),
-                    StoreEnd::Unread(error) => (format!("unread {error}"), true),
+                    StoreEnd::Unread => ("unread".to_owned(), true),
                 };
                 (outcome, end, unread)
             };
             let first = once(&|_| {});
-            assert!(!first.2, "{what}: a read failed with no fault: {}", first.1);
+            assert!(!first.2, "{what}: a read failed with no fault");
             let mut faulted = |fault: &dyn Fn(&MemStore), count: &mut u64| {
                 let (outcome, end, unread) = once(fault);
                 if unread {
@@ -6131,21 +6175,21 @@ fn each_failed_page_read_is_not_stored(tag: &str, tree: &OwnedNode) -> Option<Un
                     match &operation {
                         Operation::UpdateTable(_) => assert!(
                             matches!(outcome.reply, Reply::UpdateTable(Err(_))),
-                            "{what}: {:?}",
-                            outcome.reply
+                            "{what}: op73 answered {}",
+                            reply_kind(&outcome.reply)
                         ),
                         Operation::FinishDeferredWork => assert!(
                             outcome.reply == Reply::FinishDeferredWork(Ok(false))
                                 && outcome.holds_read_only.is_some(),
-                            "{what}: {outcome:?}"
+                            "{what}: the deferred work was not kept"
                         ),
                         _ => {}
                     }
                 } else {
-                    assert_eq!(
-                        (&outcome, &end),
-                        (&first.0, &first.1),
-                        "{what}: no failed read"
+                    assert!(
+                        (&outcome, &end) == (&first.0, &first.1),
+                        "{what}: no failed read, and the reply or the change differs from the \
+                         run with no fault"
                     );
                     swept.unneeded += 1;
                 }
@@ -6167,10 +6211,9 @@ fn each_failed_page_read_is_not_stored(tag: &str, tree: &OwnedNode) -> Option<Un
             }
             assert_eq!(pages.numbers(), numbers, "{what}: the twin's pages");
             let again = once(&|_| {});
-            assert_eq!(
-                (&again.0, &again.1),
-                (&first.0, &first.1),
-                "{what}: run again"
+            assert!(
+                (&again.0, &again.1) == (&first.0, &first.1),
+                "{what}: run again, the reply or the change differs"
             );
         }
         drawn.store(draws, Ordering::Relaxed);

@@ -888,10 +888,11 @@ impl StorageError {
     }
 
     /// The error of an operation whose transaction met a read of the file
-    /// that failed, `error`: nothing of it is stored (docs/server-storage.md
-    /// 5, "A read that fails"), 800.
-    pub(crate) fn unread(error: &view::ReadError) -> Self {
-        StorageError::refused(&format!("a read of the file failed: {error}"))
+    /// that failed: nothing of it is stored (docs/server-storage.md 5, "A
+    /// read that fails"), 800. Neither where the read failed nor the
+    /// storage's own text goes into it: a path can hold what a record holds.
+    pub(crate) fn unread() -> Self {
+        StorageError::refused("a read of the file failed")
     }
 }
 

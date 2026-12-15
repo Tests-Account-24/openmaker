@@ -255,7 +255,7 @@ fn run_seed(seed: u64) -> (String, BTreeMap<String, u64>) {
                 .open(&export)
                 .unwrap();
             let written = engine.shadow_export(&file, &mut target).expect("a twin");
-            written.unwrap_or_else(|e| panic!("seed {seed}: the twin's export failed: {e}"));
+            assert!(written.is_ok(), "seed {seed}: the twin's export failed");
             let ours = std::fs::read(&export).unwrap();
             let theirs = std::fs::read(&path).unwrap();
             if ours != theirs {

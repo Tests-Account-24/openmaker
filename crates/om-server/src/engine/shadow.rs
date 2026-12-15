@@ -394,7 +394,7 @@ impl FileEnd {
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum StoreEnd {
     Stored(Vec<om_store::tree::Edit>),
-    Unread(super::view::ReadError),
+    Unread,
     Refused(Unstorable),
 }
 
@@ -408,12 +408,12 @@ impl StoreEnd {
             unreachable!("a transaction over the store engine's backing");
         };
         backing.follow_accounts();
-        if let Some(error) = unread.or_else(|| backing.read_failure()) {
-            return StoreEnd::Unread(error);
+        if unread.or_else(|| backing.read_failure()).is_some() {
+            return StoreEnd::Unread;
         }
         match backing.refusal() {
             Ok(Some(refused)) => StoreEnd::Refused(refused),
-            Err(error) => StoreEnd::Unread(error),
+            Err(_) => StoreEnd::Unread,
             Ok(None) => {
                 let unbounded = Bounds {
                     edits: usize::MAX,
@@ -422,10 +422,7 @@ impl StoreEnd {
                 };
                 match backing.net(&unbounded) {
                     Ok(net) => StoreEnd::Stored(net.edits),
-                    Err(error) => StoreEnd::Unread(super::view::ReadError::Unreadable {
-                        path: Vec::new(),
-                        why: error.to_string(),
-                    }),
+                    Err(_) => StoreEnd::Unread,
                 }
             }
         }

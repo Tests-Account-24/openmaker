@@ -1935,7 +1935,12 @@ mod tests {
                 }
                 assert!(
                     matches!(written, Err(ReadError::Unreadable { .. })),
-                    "removal {remove}, read {n} failing: {written:?}"
+                    "removal {remove}, read {n} failing: answered {}",
+                    if written.is_ok() {
+                        "done"
+                    } else {
+                        "another error"
+                    }
                 );
                 assert!(
                     tx.failed_read().is_some(),

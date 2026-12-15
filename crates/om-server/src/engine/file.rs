@@ -647,7 +647,7 @@ impl FileEngine {
                 }
                 locks.take_back();
                 taken.put_back(&mut store);
-                let error = StorageError::unread(unread.as_ref().expect("a read failed"));
+                let error = StorageError::unread();
                 warn!("{:?}: not stored: {error}", file.name);
                 outcome.unread(&error)
             }
