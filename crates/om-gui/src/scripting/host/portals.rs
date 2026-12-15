@@ -43,6 +43,7 @@
 //! that identity, as before.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use om_data::calc::eval::{CalcHost, Context, FieldId, NumericAggregate};
 use om_data::calc::Value;
@@ -82,10 +83,32 @@ enum LineRead<'a> {
 }
 
 /// Match a pending related row against the same key as the saved rows.
+#[derive(PartialEq, Eq)]
 struct AggregateKey {
     table: u64,
     field: u64,
     value: om_data::calc::Text,
+}
+
+/// A script flushes after each step. Keep only the last window's
+/// displayed calculations, separate from script reads and totals.
+pub(crate) struct LinePreviews {
+    schema: Arc<CalcSchema>,
+    render: Arc<om_data::RenderLayout>,
+    window: u32,
+    record: u64,
+    generation: u64,
+    privileges: Option<String>,
+    keys: BTreeMap<u64, AggregateKey>,
+    lines: Vec<Option<Box<SavedLine>>>,
+}
+
+struct SavedLine {
+    /// Includes the draft key and the saved and typed inputs. The
+    /// display itself is output, so it is empty in both operands.
+    input: RelatedDraft,
+    saving: bool,
+    display: BTreeMap<u64, String>,
 }
 
 impl AggregateKey {
@@ -219,6 +242,21 @@ fn portal(object: &om_layout::LayoutObject) -> Option<Portal> {
 /// any more.
 const ROW_GONE: &str = "The portal row whose button was clicked is no longer in the portal; \
                         the button did not run.";
+
+impl super::Held {
+    /// An exit trigger can start or commit a draft while the move waits.
+    /// Only rebind a target belonging to this window and parent.
+    fn held_row(&mut self, window: u32, owner: Option<(u32, i64)>) -> Option<&mut PortalRow> {
+        match &mut self.act {
+            Act::Portal {
+                row_owner: Some(parent),
+                row: Some(row),
+                ..
+            } if self.window == window && Some(*parent) == owner => Some(row),
+            _ => None,
+        }
+    }
+}
 
 impl WorkerHost<'_> {
     /// The portals of the window's layout in stacking order, back-most
@@ -958,9 +996,9 @@ impl WorkerHost<'_> {
         }
         // The rows are numbered from the initial row, the first a step
         // reaches; `rows` is the last one's number.
-        let (offset, rows) = self.numbered_rows(&portal)?;
+        let (offset, targets) = self.numbered_rows(&portal)?;
         let (rows, first) = (
-            offset.saturating_add(rows.len() as u64),
+            offset.saturating_add(targets.len() as u64),
             offset.saturating_add(1),
         );
         let current = active
@@ -992,29 +1030,51 @@ impl WorkerHost<'_> {
                 None => (self.portal_fields(portal.object).first().copied(), 1),
             }
         };
-        // The field the focus is in is left first: its OnObjectExit may
-        // keep the focus there, or begin a row that moves the destination,
-        // which the move then finds by what it shows.
+        // Choose from the same rows we numbered. A trigger may remove
+        // this record or draft before the step can enter it.
         let identity = if portal.ordered {
             None
         } else {
-            self.row_of(&portal, row)?
+            Some(
+                row.checked_sub(first)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .and_then(|index| targets.get(index).copied())
+                    .ok_or(ErrorCode::RECORD_MISSING)?,
+            )
         };
-        self.run_act(
-            Act::Portal {
-                row: Some(PortalRow {
-                    object: portal.object,
-                    occurrence: portal.occurrence,
-                    row,
-                    identity,
-                    binding: crate::scripting::PortalBinding::Position,
-                    field,
-                    repetition,
-                }),
-                select,
-            },
-            0,
-        )?;
+        // Without Select the active field and repetition stay put (13.24).
+        // A peer may have replaced the record at this number during a pause.
+        if !select
+            && identity.is_some()
+            && kept.is_some_and(|r| {
+                r.occurrence == portal.occurrence && r.row == row && r.identity == identity
+            })
+        {
+            return Ok(true);
+        }
+        let target = PortalRow {
+            object: portal.object,
+            occurrence: portal.occurrence,
+            row,
+            identity,
+            binding: crate::scripting::PortalBinding::Position,
+            field,
+            repetition,
+        };
+        if matches!(identity, Some(Row::Record(_) | Row::New(_))) {
+            self.enter_bound_row(target, select)?;
+        } else {
+            // An explicit move to the blank row still wants the blank
+            // row if the trigger starts a draft there.
+            self.run_act(
+                Act::Portal {
+                    row_owner: None,
+                    row: Some(target),
+                    select,
+                },
+                0,
+            )?;
+        }
         Ok(true)
     }
 
@@ -1092,20 +1152,19 @@ impl WorkerHost<'_> {
                 .portal_by_id(id)
                 .ok_or(HostError::Error(OBJECT_MISSING))?;
             let active = self.s.file.window.state.portal.filter(|r| r.object == id);
-            // Resolve the same record, draft or creation row after exit
-            // triggers. The old number alone can name a different record.
-            let related = Some(portal.occurrence) != self.s.file.occurrence;
-            let identity = match active.filter(|r| related && !portal.ordered && r.row > 0) {
-                Some(row) => Some(row.identity.ok_or(ErrorCode::RECORD_MISSING)?),
-                None => None,
-            };
+            if let Some(mut row) = self.active_related_row(&portal) {
+                row.field = None;
+                row.repetition = 1;
+                return self.enter_bound_row(row, false);
+            }
             return self.run_act(
                 Act::Portal {
+                    row_owner: None,
                     row: Some(PortalRow {
                         object: portal.object,
                         occurrence: portal.occurrence,
                         row: active.map_or(0, |r| r.row),
-                        identity,
+                        identity: None,
                         binding: crate::scripting::PortalBinding::Position,
                         field: None,
                         repetition: 1,
@@ -1177,8 +1236,40 @@ impl WorkerHost<'_> {
     pub(super) fn leave_objects(&mut self) -> HostResult {
         self.run_act(
             Act::Portal {
+                row_owner: None,
                 row: None,
                 select: false,
+            },
+            0,
+        )
+    }
+
+    /// Returning to the same related portal or one of its fields keeps
+    /// what the script chose. The old number can now name another record.
+    fn active_related_row(&self, portal: &Portal) -> Option<PortalRow> {
+        self.s.file.window.state.portal.filter(|row| {
+            row.object == portal.object
+                && row.row > 0
+                && Some(portal.occurrence) != self.s.file.occurrence
+                && !portal.ordered
+        })
+    }
+
+    fn enter_bound_row(&mut self, row: PortalRow, select: bool) -> HostResult {
+        // Refresh Portal may already have lost the record.
+        if row.identity.is_none() {
+            return Err(ErrorCode::RECORD_MISSING.into());
+        }
+        let state = &self.s.file.window.state;
+        let owner = state
+            .layout
+            .zip(state.record)
+            .ok_or(ErrorCode::RECORD_MISSING)?;
+        self.run_act(
+            Act::Portal {
+                row_owner: Some(owner),
+                row: Some(row),
+                select,
             },
             0,
         )
@@ -1193,6 +1284,11 @@ impl WorkerHost<'_> {
         object: u64,
         (repetition, select): (u32, bool),
     ) -> HostResult {
+        if let Some(mut row) = self.active_related_row(&portal) {
+            row.field = Some(object);
+            row.repetition = repetition;
+            return self.enter_bound_row(row, select);
+        }
         // Its first drawn row: the initial row.
         let (offset, rows) = self.numbered_rows(&portal)?;
         let (rows, first) = (
@@ -1210,6 +1306,7 @@ impl WorkerHost<'_> {
         let some = rows >= first;
         self.run_act(
             Act::Portal {
+                row_owner: None,
                 row: Some(PortalRow {
                     object: portal.object,
                     occurrence: portal.occurrence,
@@ -1300,8 +1397,8 @@ impl WorkerHost<'_> {
     /// field of a portal of that occurrence, entered in the active row,
     /// else the first row (a portal without rows: 101); a related field
     /// outside a portal gets no row. A field not on the layout, or a
-    /// repetition it does not have, is 102. A failed step leaves nothing
-    /// active.
+    /// repetition it does not have, is 102. A missing active row stays
+    /// the target so a later write also fails.
     pub(super) fn go_to_portal_field(&mut self, field: FieldRef, select: bool) -> HostResult {
         let object = self.s.file.window.state.layout.and_then(|layout| {
             let render = self.render(layout)?;
@@ -1331,7 +1428,9 @@ impl WorkerHost<'_> {
             Some(portal) => {
                 let entered =
                     self.enter_portal_field(portal, object, (field.repetition.max(1), select));
-                if entered.is_err() {
+                // Clearing a missing active target would send the next
+                // Set Field to the first related record.
+                if entered.is_err() && self.active_related_row(&portal).is_none() {
                     self.s.file.window.state.portal = None;
                 }
                 entered
@@ -1733,11 +1832,9 @@ impl WorkerHost<'_> {
     /// for a numbered row, so later steps can distinguish two drafts.
     fn bind_created_row(&mut self, occurrence: u64, key: crate::scripting::DraftKey) {
         let window = self.s.file.window.id();
-        let Some(active) = self
-            .s
-            .file
-            .window
-            .state
+        let state = &mut self.s.file.window.state;
+        let owner = state.layout.zip(state.record);
+        let Some(active) = state
             .portal
             .as_mut()
             .filter(|row| row.occurrence == occurrence && row.identity == Some(Row::Creation))
@@ -1746,23 +1843,40 @@ impl WorkerHost<'_> {
         };
         active.identity = Some(Row::New(key));
 
-        // Go to Object can be waiting for this field's exit trigger.
-        // Return to the draft the trigger started on this row.
-        for held in self.s.held.values_mut().filter(|h| h.window == window) {
-            let Act::Portal {
-                row: Some(to),
-                select: false,
-            } = &mut held.act
-            else {
-                continue;
-            };
-            if to.field.is_none()
-                && to.object == active.object
+        // A move back to this portal or into another column can be
+        // waiting for the exit trigger that started this draft.
+        for to in self
+            .s
+            .held
+            .values_mut()
+            .filter_map(|h| h.held_row(window, owner))
+        {
+            if to.object == active.object
                 && to.occurrence == occurrence
                 && to.row == active.row
                 && to.identity == Some(Row::Creation)
             {
                 to.identity = active.identity;
+            }
+        }
+    }
+
+    /// Commit Records in an exit trigger replaces a draft with a saved
+    /// record. A held move follows the assigned id, never the old position.
+    pub(super) fn bind_committed_rows(&mut self, pending: &super::super::window::Pending) {
+        let window = &self.s.file.window;
+        let owner = window.state.layout.zip(window.state.record);
+        for to in self
+            .s
+            .held
+            .values_mut()
+            .filter_map(|h| h.held_row(window.id(), owner))
+        {
+            let Some(Row::New(key)) = to.identity else {
+                continue;
+            };
+            if let Some(id) = window.committed_related_id(pending, key) {
+                to.identity = Some(Row::Record(id));
             }
         }
     }
@@ -2280,12 +2394,14 @@ impl WorkerHost<'_> {
     /// taking a first aggregate reading or running rules on the UI thread.
     pub(crate) fn preview_portal_lines(&self, update: &mut crate::scripting::WindowUpdate) {
         let state = &mut update.state;
-        self.preview_lines(
+        if !self.preview_lines(
             state.layout,
             state.record,
             &mut state.uncommitted.related,
             None,
-        );
+        ) {
+            self.s.file.line_previews.take();
+        }
     }
 
     pub(crate) fn refresh_line_display(&mut self, preview: &mut LinePreview) -> bool {
@@ -2357,20 +2473,128 @@ impl WorkerHost<'_> {
                 fields.entry(related).or_default().insert(field);
             }
         }
-        for draft in drafts.iter_mut().filter(|d| d.can_preview_line()) {
+        // The single editor preview supplies its own parent values. Only
+        // script updates of saved records share the worker's context.
+        let mut previews = if ui.is_none() {
+            self.saved_line_previews(parent, record, render, drafts, &fields)
+        } else {
+            None
+        };
+        let saving = self.saving_line(parent, record);
+        for (index, draft) in drafts.iter_mut().enumerate() {
+            let mut slot = previews.as_mut().map(|cache| &mut cache.lines[index]);
+            let previous = slot.as_deref_mut().and_then(Option::take);
+            if !draft.can_preview_line() {
+                continue;
+            }
             draft.line_display.clear();
             let Some(shown) = fields.get(&draft.occurrence) else {
                 continue;
             };
+            let saving = saving == Some((draft.occurrence, draft.record));
+            if let Some(cached) = previous.filter(|p| p.saving == saving && p.input == *draft) {
+                draft.line_display.clone_from(&cached.display);
+                if let Some(slot) = slot {
+                    *slot = Some(cached);
+                }
+                continue;
+            }
+            let mut display = BTreeMap::new();
             for &field in shown {
                 if let Some(text) =
                     self.line_result(parent, record, draft, field, LineRead::Display(ui))
                 {
-                    draft.line_display.insert(field, text);
+                    display.insert(field, text);
                 }
             }
+            // Retry unavailable or incomplete results on the next flush.
+            if let Some(slot) =
+                slot.filter(|_| draft.record.is_some() && display.len() == shown.len())
+            {
+                *slot = Some(Box::new(SavedLine {
+                    input: draft.clone(),
+                    saving,
+                    display: display.clone(),
+                }));
+            }
+            draft.line_display = display;
+        }
+        if ui.is_none() {
+            // A provider read can itself advance the generation.
+            file.line_previews.replace(previews.filter(|cache| {
+                self.provider.borrow().calc_generation() == Some(cache.generation)
+            }));
         }
         true
+    }
+
+    fn saved_line_previews(
+        &self,
+        parent: u64,
+        record: u64,
+        render: &Arc<om_data::RenderLayout>,
+        drafts: &[RelatedDraft],
+        fields: &BTreeMap<u64, BTreeSet<u64>>,
+    ) -> Option<LinePreviews> {
+        let file = &self.s.file;
+        if fields.is_empty() || file.window.state.uncommitted.session {
+            return None;
+        }
+        let generation = self.provider.borrow().calc_generation()?;
+        let schema = self.schema()?;
+        let window = file.window.id();
+        let privileges = self.privilege_set_name();
+        // A parent edit can break the join without changing the child
+        // or the provider generation. Check it once per occurrence.
+        let mut keys = BTreeMap::new();
+        for draft in drafts.iter().filter(|d| {
+            d.record.is_some() && d.can_preview_line() && fields.contains_key(&d.occurrence)
+        }) {
+            if let std::collections::btree_map::Entry::Vacant(entry) = keys.entry(draft.occurrence)
+            {
+                entry.insert(self.line_key(parent, record, draft.occurrence, None)?);
+            }
+        }
+        if keys.is_empty() {
+            return None;
+        }
+        let mut cache = file
+            .line_previews
+            .take()
+            .filter(|old| {
+                old.window == window
+                    && old.record == record
+                    && old.generation == generation
+                    && Arc::ptr_eq(&old.schema, schema)
+                    && Arc::ptr_eq(&old.render, render)
+                    && old.privileges == privileges
+                    && old.keys == keys
+            })
+            .unwrap_or_else(|| LinePreviews {
+                schema: schema.clone(),
+                render: render.clone(),
+                window,
+                record,
+                generation,
+                privileges,
+                keys,
+                lines: Vec::new(),
+            });
+        cache.lines.resize_with(drafts.len(), || None);
+        Some(cache)
+    }
+
+    fn saving_line(&self, parent: u64, current: u64) -> Option<(u64, Option<u64>)> {
+        let saving = (
+            self.s.file.window.id(),
+            om_data::runtime::TriggerEvent::ObjectSave.id(),
+        );
+        self.s
+            .firing
+            .values()
+            .any(|f| *f == saving)
+            .then(|| self.calculation_row(parent, current))
+            .flatten()
     }
 
     /// A total can be read in a different script before there is any
@@ -2686,8 +2910,6 @@ impl WorkerHost<'_> {
         read: LineRead<'_>,
     ) -> Option<String> {
         use om_data::calc::ValueType;
-        use om_data::runtime::TriggerEvent;
-
         let related = draft.occurrence;
         let schema = self.schema()?;
         let result = schema.field(related, field)?;
@@ -2766,11 +2988,9 @@ impl WorkerHost<'_> {
         if schema.table_of(origin)?.id != draft.table {
             return None;
         }
-        let saving = (self.s.file.window.id(), TriggerEvent::ObjectSave.id());
         let saving_row = ui.is_none()
             && draft.record.is_some()
-            && self.s.firing.values().any(|f| *f == saving)
-            && self.calculation_row(parent, current) == Some((related, draft.record));
+            && self.saving_line(parent, current) == Some((related, draft.record));
         let inputs = formula.polish.field_references();
         // A second input can make the calculation available before
         // OnObjectSave. Only typing up to the assignment counts (13.24).
