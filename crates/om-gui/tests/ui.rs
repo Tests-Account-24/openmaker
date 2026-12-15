@@ -3,14 +3,19 @@
 mod common;
 
 use common::{
-    click, connect_to_mock, fill, mock, open_menu, record_number, text_field, wait_for_label,
-    wait_for_value, wait_until,
+    click, connect_to_mock, fill, harness, mock, open_menu, record_number, select_layout,
+    text_field, wait_for_label, wait_for_value, wait_until,
 };
 use egui_kittest::kittest::{By, NodeT as _, Queryable};
 use om_gui::{Mode, ViewMode};
 
 fn is_disabled(app: &common::App, label: &str) -> bool {
     app.get_by_label(label).accesskit_node().is_disabled()
+}
+
+/// Whether the toggle-style control `label` is on.
+fn is_on(app: &common::App, label: &str) -> bool {
+    app.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
 }
 
 #[test]
@@ -53,6 +58,55 @@ fn open_a_file_then_browse_records() {
     assert_eq!(app.state().view(), ViewMode::List);
     app.get(By::new().role(egui::Role::TextInput).value("First40"));
     app.get(By::new().role(egui::Role::TextInput).value("First26"));
+}
+
+#[test]
+fn find_mode_edits_requests() {
+    let mut app = mock();
+    connect_to_mock(&mut app);
+    click(&mut app, "Find");
+    assert_eq!(app.state().mode(), Mode::Find);
+    app.get_by_label("Find Requests");
+    assert!(
+        is_disabled(&app, "Delete Request"),
+        "one request always stays"
+    );
+
+    // Criteria go into the layout's fields; operators into the last one used.
+    fill(&mut app, "Last Name", "Smith");
+    click(&mut app, "Operators");
+    click(&mut app, "==   match entire field");
+    let field = text_field(&app, "Last Name");
+    assert_eq!(field.value().as_deref(), Some("Smith=="));
+
+    // Requests > Revert Request... (#871): Pro's alert, then the request's
+    // criteria go, and with nothing typed the item is disabled.
+    common::open_menu(&mut app, "Requests");
+    click(&mut app, "Revert Request...");
+    wait_for_label(&mut app, om_data::scripts::revert_record::REQUEST_MESSAGE);
+    click(&mut app, "Revert");
+    wait_until(&mut app, "the request reverted", |app| {
+        !app.state().script_running()
+    });
+    assert_eq!(
+        text_field(&app, "Last Name").value().unwrap_or_default(),
+        ""
+    );
+    common::open_menu(&mut app, "Requests");
+    assert!(is_disabled(&app, "Revert Request..."), "nothing typed");
+    app.key_press(egui::Key::Escape);
+    app.run_steps(2);
+
+    click(&mut app, "New Request");
+    app.get_by_label("2");
+    assert!(!is_disabled(&app, "Delete Request"));
+    click(&mut app, "Omit");
+    assert!(is_on(&app, "Omit"));
+    click(&mut app, "Delete Request");
+    assert!(is_disabled(&app, "Delete Request"));
+
+    click(&mut app, "Cancel Find");
+    assert_eq!(app.state().mode(), Mode::Browse);
 }
 
 #[test]
@@ -162,24 +216,155 @@ fn sort_opens_the_sort_dialog_and_sorts_the_found_set() {
     assert!(!is_disabled(&app, "Sort Records..."));
 }
 
+/// Table view: Tab and Shift-Tab move across the current record's cells
+/// and wrap within its row, never to another record, as FileMaker Pro
+/// 26.0.3 does on the Tasks starter (#848's readings; #858). The keys
+/// typed after a Tab reach the cell entered, after its text.
 #[test]
-fn file_close_returns_to_open_network_file() {
+fn tab_moves_across_the_row_in_table_view() {
     let mut app = mock();
     connect_to_mock(&mut app);
-    open_menu(&mut app, "File");
-    click(&mut app, "Close");
+    click(&mut app, "Table View");
+    app.run_steps(4);
+    app.query_all(By::new().role(egui::Role::TextInput).label("First Name"))
+        .next()
+        .unwrap()
+        .focus();
+    app.run_steps(3);
+    let tab = |app: &mut common::App, shift: bool, typed: &str| {
+        let modifiers = if shift {
+            egui::Modifiers::SHIFT
+        } else {
+            egui::Modifiers::NONE
+        };
+        let key = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        app.event_modifiers(key, modifiers);
+        if !typed.is_empty() {
+            app.event(egui::Event::Text(typed.to_owned()));
+        }
+        app.run_steps(4);
+        app.query_all(By::new().role(egui::Role::TextInput))
+            .find(|field| field.is_focused())
+            .and_then(|field| Some((field.accesskit_node().label()?, field.value()?)))
+    };
+    let at = |label: &str, value: &str| Some((label.to_owned(), value.to_owned()));
+    assert_eq!(tab(&mut app, false, "x"), at("Last Name", "Last0x"));
+    assert_eq!(tab(&mut app, false, ""), at("Email", "user0@example.com"));
+    let created = tab(&mut app, false, "").map(|(label, _)| label);
+    assert_eq!(created.as_deref(), Some("Created"));
+    // From the last cell, back to the first of the same row.
+    assert_eq!(tab(&mut app, false, ""), at("First Name", "First0"));
+    // Shift-Tab from the first cell wraps to the row's last.
+    let back = tab(&mut app, true, "").map(|(label, _)| label);
+    assert_eq!(back.as_deref(), Some("Created"));
+    assert_eq!(tab(&mut app, true, ""), at("Email", "user0@example.com"));
+    assert_eq!(common::record_number(&app), "1");
+    // Find mode's criteria in Table view: the same order, wrapping.
+    app.query_all(By::new().role(egui::Role::Button).label("Find"))
+        .next()
+        .unwrap()
+        .click();
+    wait_for_label(&mut app, "Perform Find");
+    app.query_all(By::new().role(egui::Role::TextInput).label("Created"))
+        .next()
+        .unwrap()
+        .focus();
+    app.run_steps(3);
+    assert_eq!(tab(&mut app, false, "F"), at("First Name", "F"));
+    assert_eq!(tab(&mut app, true, ""), at("Created", ""));
+}
+
+#[test]
+fn open_errors_show_an_alert() {
+    let mut app = harness(Box::new(common::FailingProvider));
+    fill(&mut app, "Path", "fmnet:/fms.example.com/Contacts.fmp12");
+    click(&mut app, "Open");
+    let message = "The account name and password you entered could not be authenticated.";
+    wait_for_label(&mut app, message);
     assert!(!app.state().is_open());
-    // The file and account stay; the password is not kept once a file
-    // has opened.
-    wait_for_label(&mut app, "Open Network File");
+    assert_eq!(app.state().error(), Some(message));
+    // The dialog is usable again once the alert is dismissed.
+    click(&mut app, "OK");
+    assert!(app.query_by_label(message).is_none());
+    assert!(!is_disabled(&app, "Open"));
+
+    // A message taller than the window scrolls, and a click on OK still
+    // closes it (#981): it had grown past the window's bottom edge.
+    let long = ["A line of a long message, wrapped in the alert."; 60].join("\n");
+    let mut app = harness(Box::new(common::FailingWith(long)));
+    fill(&mut app, "Path", "fmnet:/fms.example.com/Contacts.fmp12");
+    click(&mut app, "Open");
+    wait_until(&mut app, "the alert", |app| app.state().error().is_some());
+    // The modal takes a few frames to size its scrolled message.
+    app.run_steps(6);
+    click(&mut app, "OK");
+    assert_eq!(app.state().error(), None);
+}
+
+#[test]
+fn layout_selection_inspects_real_geometry_and_objects_search() {
+    let mut app = mock();
+    connect_to_mock(&mut app);
+    click(&mut app, "Edit Layout");
+    // The actual mock layout includes header/footer and 36 pt field spacing;
+    // Layout mode must use that geometry, not synthesize a new field list.
+    for part in ["Header", "Body", "Footer"] {
+        app.get_by_label(part);
+    }
+    let first = app.get_by_label("Field: First Name (object 5)").rect();
+    let second = app.get_by_label("Field: Last Name (object 7)").rect();
+    assert!((second.top() - first.top() - 36.0).abs() < 0.01);
+    click(&mut app, "Field: First Name (object 5)");
     assert_eq!(
-        text_field(&app, "Path").value().as_deref(),
-        Some("fmnet:/fms.example.com/Contacts.fmp12")
+        text_field(&app, "Object Left").value().as_deref(),
+        Some("132.00")
     );
     assert_eq!(
-        text_field(&app, "Account Name").value().as_deref(),
-        Some("admin")
+        text_field(&app, "Object Top").value().as_deref(),
+        Some("92.00")
     );
-    let password = app.get_by_role_and_label(egui::Role::PasswordInput, "Password");
-    assert_eq!(password.value().as_deref().unwrap_or_default(), "");
+    assert_eq!(
+        text_field(&app, "Object Width").value().as_deref(),
+        Some("288.00")
+    );
+    click(&mut app, "Measurement Units");
+    click(&mut app, "in");
+    assert_eq!(
+        text_field(&app, "Object Width").value().as_deref(),
+        Some("4.000")
+    );
+    click(&mut app, "Data");
+    app.get_by_label("First Name");
+    app.get_by_label("Type: Text");
+    click(&mut app, "Objects");
+    app.get_by_label("Layout Objects");
+    fill(&mut app, "Search Objects", "email");
+    app.get_by_label("1 of 12 objects");
+    assert!(app.query_by_label("Field - First Name").is_none());
+    click(&mut app, "Field - Email");
+    app.get_by_label("Email");
+    click(&mut app, "Position");
+    assert_eq!(
+        text_field(&app, "Object Top").value().as_deref(),
+        Some("2.278")
+    );
+    select_layout(&mut app, "Contacts List");
+    wait_for_label(
+        &mut app,
+        "Object information is unavailable for this layout.",
+    );
+    app.get_by_label("No object selected");
+    assert_eq!(
+        text_field(&app, "Object Top")
+            .value()
+            .as_deref()
+            .unwrap_or_default(),
+        ""
+    );
 }

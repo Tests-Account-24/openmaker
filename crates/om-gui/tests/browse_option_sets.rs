@@ -56,6 +56,10 @@ const AUTO_COMPLETE: u32 = 0x800;
 enum Exit {
     #[default]
     None,
+    /// Returns False: the focus stays in Note.
+    Refuse,
+    /// Goes to the next record and lets the focus go.
+    Move,
     /// The second Colors object refuses exit.
     DuplicateVeto,
     /// Colors commits while its provider is deliberately held by the test.
@@ -67,6 +71,15 @@ struct UpdateGate {
     entered: AtomicBool,
     released: Mutex<bool>,
     changed: Condvar,
+}
+
+struct ReleaseUpdate(Arc<UpdateGate>);
+
+impl Drop for ReleaseUpdate {
+    fn drop(&mut self) {
+        *self.0.released.lock().unwrap() = true;
+        self.0.changed.notify_all();
+    }
 }
 
 #[derive(Default)]
@@ -616,7 +629,12 @@ fn document(
     if keys && single {
         colors.triggers.push(trigger(5, 46));
     }
-    let note = field(5, 4, 0, 0, 0, (20.0, 220.0));
+    let mut note = field(5, 4, 0, 0, 0, (20.0, 220.0));
+    match exit {
+        Exit::None | Exit::DuplicateVeto | Exit::CommitModify => {}
+        Exit::Refuse => note.triggers.push(trigger(2, 43)),
+        Exit::Move => note.triggers.push(trigger(2, 44)),
+    }
     // A second object of Colors, with its own items and trigger.
     let mut duplicate = field(9, 1, 3, 4, 0, (300.0, 220.0));
     duplicate.triggers.push(trigger(3, 42));
@@ -796,8 +814,8 @@ fn idle(app: &mut common::App) {
 
 fn save(app: &mut common::App, state: &Arc<Mutex<State>>) {
     common::save_record(app);
-    common::wait_until(app, "the save", |_| {
-        !state.lock().unwrap().updates.is_empty()
+    common::wait_until(app, "the save", |app| {
+        !state.lock().unwrap().updates.is_empty() && app.state().is_settled()
     });
     idle(app);
 }
@@ -919,6 +937,108 @@ fn other_enters_a_value_and_edit_saves_the_list_values() {
     assert!(updates[0].contains("Code=Dr "), "{updates:?}");
 }
 
+/// Other… on a pop-up menu in a header Table view includes (#306) opens
+/// its dialog there too, and enters the value.
+#[test]
+fn other_works_in_a_header_table_view_includes() {
+    let state = state(Exit::None);
+    state.lock().unwrap().table_header = true;
+    let mut app = open(&state);
+    common::click(&mut app, "Table View");
+    common::wait_until(&mut app, "the table", |app| {
+        app.query_by_role_and_label(Role::Label, "Shade").is_some()
+    });
+    open_code_menu(&mut app);
+    app.get_by_role_and_label(Role::Button, "Other…").click();
+    app.run_steps(2);
+    common::wait_until(&mut app, "the Other… dialog", |app| {
+        app.query_by_role_and_label(Role::MultilineTextInput, "Other…")
+            .is_some_and(|node| node.is_focused())
+    });
+    app.event(egui::Event::Text("Dr".into()));
+    app.run_steps(2);
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "Dr entered", |app| {
+        menu_shows(app).as_deref() == Some("Dr")
+    });
+}
+
+/// A checkbox set shown as one checkbox without value (FileMaker Pro 26.1's
+/// "Display single checkbox without value", field flag `0x400000`): one
+/// box and no labels, checked by the list's first value. Clearing it
+/// stores the list's second value, checking it the first.
+#[test]
+fn a_single_checkbox_toggles_between_the_lists_first_and_second_values() {
+    // Colors holds Red, Blue and Mauve: Red, the first of Red, Green and
+    // Blue, checks the box, and a click is refused rather than write over
+    // the other values.
+    let mixed = state(Exit::None);
+    mixed.lock().unwrap().single = true;
+    let mut app = open(&mixed);
+    assert!(checked(&app, Role::CheckBox, "Colors"));
+    for item in ["Red", "Green", "Blue"] {
+        assert!(app.query_by_label(item).is_none(), "{item}");
+    }
+    pick(&mut app, Role::CheckBox, "Colors");
+    common::wait_until(&mut app, "the refusal", |app| app.state().error().is_some());
+    assert!(
+        app.state()
+            .error()
+            .is_some_and(|error| error.contains("other than its checkbox's two")),
+        "{:?}",
+        app.state().error()
+    );
+    assert!(checked(&app, Role::CheckBox, "Colors"));
+    assert!(mixed.lock().unwrap().updates.is_empty());
+
+    // Colors holds Red alone: a click stores Green, the next Red.
+    let state = state(Exit::None);
+    {
+        let mut state = state.lock().unwrap();
+        state.single = true;
+        state.keys = true;
+        state.rows[0].values[0] = Some("Red".into());
+    }
+    let mut app = open(&state);
+    assert!(checked(&app, Role::CheckBox, "Colors"));
+    pick(&mut app, Role::CheckBox, "Colors");
+    common::wait_until(&mut app, "the box cleared", |app| {
+        !checked(app, Role::CheckBox, "Colors")
+    });
+    idle(&mut app);
+    save(&mut app, &state);
+    let updates = state.lock().unwrap().updates.clone();
+    assert!(
+        updates.last().is_some_and(|u| u.contains("Colors=Green")),
+        "{updates:?}"
+    );
+    pick(&mut app, Role::CheckBox, "Colors");
+    common::wait_until(&mut app, "the box checked", |app| {
+        checked(app, Role::CheckBox, "Colors")
+    });
+    idle(&mut app);
+    // A letter its keystroke trigger lets through changes nothing; Space
+    // toggles.
+    // The first of the two sets of Colors: the single checkbox.
+    app.query_all_by_role_and_label(Role::Group, "Colors")
+        .next()
+        .unwrap()
+        .focus();
+    app.run_steps(3);
+    idle(&mut app);
+    app.event(egui::Event::Text("a".into()));
+    app.run_steps(2);
+    idle(&mut app);
+    app.run_steps(5);
+    assert!(checked(&app, Role::CheckBox, "Colors"));
+    app.key_press(Key::Space);
+    app.run_steps(2);
+    common::wait_until(&mut app, "Space through the trigger", |app| {
+        !app.state().script_running() && !checked(app, Role::CheckBox, "Colors")
+    });
+    assert!(app.state().error().is_none(), "{:?}", app.state().error());
+}
+
 #[test]
 fn mouse_choices_become_the_draft_save_and_read_back_from_the_provider() {
     let state = state(Exit::None);
@@ -1016,52 +1136,246 @@ fn mouse_choices_become_the_draft_save_and_read_back_from_the_provider() {
 }
 
 #[test]
-fn the_keyboard_picks_items_with_arrows_and_letters_and_enters_them_with_space() {
+fn a_field_exit_veto_drops_the_click_that_began_it() {
+    let state = state(Exit::Refuse);
+    let mut app = open(&state);
+    common::text_field(&app, "Note").click();
+    app.run_steps(3);
+    common::wait_until(&mut app, "Note focused", |app| {
+        common::text_field(app, "Note").is_focused()
+    });
+    pick(&mut app, Role::CheckBox, "Green");
+    common::wait_until(&mut app, "the refusal", |app| {
+        !app.state().script_running() && common::text_field(app, "Note").is_focused()
+    });
+    // A click on the pop-up menu is refused the same way: no menu opens.
+    app.get_by_role_and_label(Role::ComboBox, "Code").click();
+    app.run_steps(2);
+    common::wait_until(&mut app, "the second refusal", |app| {
+        !app.state().script_running() && common::text_field(app, "Note").is_focused()
+    });
+    app.run_steps(10);
+    assert!(app.query_by_role_and_label(Role::Button, "Gamma").is_none());
+    // The clicks entered nothing and changed nothing, then or later.
+    assert!(!checked(&app, Role::CheckBox, "Green"));
+    assert!(common::text_field(&app, "Note").is_focused());
+    assert!(!common::unsaved(&app));
+    assert!(state.lock().unwrap().updates.is_empty());
+    assert!(app.state().error().is_none(), "{:?}", app.state().error());
+}
+
+#[test]
+fn a_click_that_waited_for_an_exit_trigger_goes_when_the_record_changed() {
+    let state = state(Exit::Move);
+    let mut app = open(&state);
+    common::text_field(&app, "Note").click();
+    app.run_steps(3);
+    pick(&mut app, Role::CheckBox, "Green");
+    // The exit trigger let the focus go, but went to record 2 first: the
+    // click, made on record 1, changes neither record.
+    common::wait_until(&mut app, "the next record", |app| {
+        !app.state().script_running() && common::record_number(app) == "2"
+    });
+    common::wait_until(&mut app, "record 2's sets", |app| {
+        checked(app, Role::RadioButton, "Gamma")
+    });
+    app.run_steps(10);
+    assert!(!checked(&app, Role::CheckBox, "Green"));
+    assert!(!checked(&app, Role::CheckBox, "Red"));
+    assert!(!common::unsaved(&app));
+    assert!(state.lock().unwrap().updates.is_empty());
+}
+
+#[test]
+fn each_object_of_a_field_runs_its_own_triggers() {
     let state = state(Exit::None);
     let mut app = open(&state);
-    app.get_by_role_and_label(Role::RadioGroup, "Size").focus();
-    app.run_steps(3);
-    assert!(app
-        .get_by_role_and_label(Role::RadioGroup, "Size")
-        .is_focused());
-    // From the checked item, Medium: Down picks Large, Space enters it.
-    app.key_press(Key::ArrowDown);
-    app.key_press(Key::Space);
-    app.run_steps(3);
-    common::wait_until(&mut app, "Large by keyboard", |app| {
-        checked(app, Role::RadioButton, "Large")
+    // The second Colors object shows its own list and runs its own
+    // OnObjectModify, not the first object's.
+    pick(&mut app, Role::CheckBox, "Teal");
+    common::wait_until(&mut app, "Teal checked", |app| {
+        checked(app, Role::CheckBox, "Teal")
     });
-    // A first letter picks its item.
-    app.event(egui::Event::Text("s".into()));
-    app.key_press(Key::Space);
-    app.run_steps(3);
-    common::wait_until(&mut app, "Small by keyboard", |app| {
-        checked(app, Role::RadioButton, "Small") && !checked(app, Role::RadioButton, "Large")
-    });
-    // The arrows stayed in the set: the focus did not move.
-    assert!(app
-        .get_by_role_and_label(Role::RadioGroup, "Size")
-        .is_focused());
-
-    // Into the checkbox set: Up from Red wraps to Blue and turns it off.
-    let colors = app
-        .query_all_by_role_and_label(Role::Group, "Colors")
-        .next()
-        .unwrap();
-    colors.focus();
-    app.run_steps(3);
+    common::wait_for_value(&mut app, "duplicate");
     idle(&mut app);
-    app.key_press(Key::ArrowUp);
-    app.key_press(Key::Space);
-    app.run_steps(3);
-    common::wait_until(&mut app, "Blue off by keyboard", |app| {
-        !checked(app, Role::CheckBox, "Blue") && checked(app, Role::CheckBox, "Red")
+    // Moving to the first object is a focus change too: its trigger runs.
+    pick(&mut app, Role::CheckBox, "Green");
+    common::wait_until(&mut app, "Green checked", |app| {
+        checked(app, Role::CheckBox, "Green")
     });
+    common::wait_for_value(&mut app, "original");
     idle(&mut app);
     save(&mut app, &state);
     assert_eq!(
         state.lock().unwrap().updates,
-        ["19 Colors=Red\rMauve Note=original Size=Small"]
+        ["19 Colors=Red\rBlue\rMauve\rTeal\rGreen Note=original"]
+    );
+}
+
+#[test]
+fn sets_the_user_may_not_change_refuse_before_changing() {
+    let state = state(Exit::None);
+    let mut app = open(&state);
+    // View Only and Select Only field entry, and a field the account may
+    // only view: shown, but not enabled.
+    for (role, label, on) in [
+        (Role::CheckBox, "Sun", true),
+        (Role::CheckBox, "Rain", false),
+        (Role::RadioButton, "Hot", true),
+        (Role::RadioButton, "Cold", false),
+        (Role::CheckBox, "Up", true),
+        (Role::CheckBox, "Down", false),
+    ] {
+        assert_eq!(item(&app, role, label), (on, false), "{label}");
+    }
+    for label in ["Locked", "Kept", "Guarded"] {
+        assert!(
+            app.query_by_label(label).is_none(),
+            "{label} is no focus stop"
+        );
+    }
+    for (role, label) in [
+        (Role::CheckBox, "Rain"),
+        (Role::CheckBox, "Sun"),
+        (Role::RadioButton, "Cold"),
+        (Role::CheckBox, "Down"),
+    ] {
+        pick(&mut app, role, label);
+    }
+    app.run_steps(10);
+    assert!(!checked(&app, Role::CheckBox, "Rain"));
+    assert!(checked(&app, Role::CheckBox, "Sun"));
+    assert!(checked(&app, Role::RadioButton, "Hot"));
+    assert!(!checked(&app, Role::CheckBox, "Down"));
+    assert!(!common::unsaved(&app));
+    assert!(state.lock().unwrap().updates.is_empty());
+    assert!(app.state().error().is_none(), "{:?}", app.state().error());
+}
+
+#[test]
+fn a_list_row_click_changes_that_rows_record_once_it_is_current() {
+    let state = state(Exit::None);
+    let mut app = open(&state);
+    common::open_menu(&mut app, "View");
+    common::click(&mut app, "View as List");
+    assert_eq!(app.state().view(), om_gui::ViewMode::List);
+    common::wait_until(&mut app, "both rows", |app| {
+        app.query_all_by_role_and_label(Role::CheckBox, "Green")
+            .count()
+            == 2
+    });
+    // Record 2's row (not current): its Green.
+    app.query_all_by_role_and_label(Role::CheckBox, "Green")
+        .nth(1)
+        .unwrap()
+        .click();
+    app.run_steps(2);
+    common::wait_until(&mut app, "record 2's Green", |app| {
+        let greens: Vec<_> = app
+            .query_all_by_role_and_label(Role::CheckBox, "Green")
+            .map(|node| node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+            .collect();
+        greens == [false, true]
+    });
+    idle(&mut app);
+    assert_eq!(common::record_number(&app), "2");
+    save(&mut app, &state);
+    assert_eq!(
+        state.lock().unwrap().updates,
+        ["20 Colors=Green Note=original"]
+    );
+}
+
+#[test]
+fn a_keystroke_trigger_decides_on_each_key_of_a_set() {
+    let state = state(Exit::None);
+    state.lock().unwrap().keys = true;
+    let mut app = open(&state);
+    app.get_by_role_and_label(Role::RadioGroup, "Size").focus();
+    app.run_steps(3);
+    idle(&mut app);
+    // Down picks Large; the trigger refuses "s", so Small is not picked,
+    // and lets Space through, which enters Large once.
+    app.key_press(Key::ArrowDown);
+    app.run_steps(2);
+    app.event(egui::Event::Text("s".into()));
+    app.run_steps(2);
+    idle(&mut app);
+    app.key_press(Key::Space);
+    app.run_steps(2);
+    common::wait_until(&mut app, "Large through the trigger", |app| {
+        !app.state().script_running() && checked(app, Role::RadioButton, "Large")
+    });
+    app.run_steps(5);
+    assert!(!checked(&app, Role::RadioButton, "Small"));
+    assert!(!checked(&app, Role::RadioButton, "Medium"));
+    save(&mut app, &state);
+    assert_eq!(state.lock().unwrap().updates, ["19 Size=Large"]);
+
+    // A drop-down list's open list keeps the keyboard with its editor:
+    // the trigger still refuses "z" and lets Space in.
+    click_shade_arrow(&mut app);
+    common::wait_until(&mut app, "Shade's list", shade_list);
+    app.event(egui::Event::Text("z".into()));
+    app.run_steps(2);
+    idle(&mut app);
+    app.event(egui::Event::Text(" ".into()));
+    app.run_steps(2);
+    common::wait_until(&mut app, "Space through Shade's trigger", |app| {
+        !app.state().script_running() && shade(app) == Some((" ".into(), true))
+    });
+    assert!(shade_list(&app));
+}
+
+#[test]
+fn a_duplicate_exit_veto_returns_to_the_exact_control() {
+    let state = state(Exit::DuplicateVeto);
+    let mut app = open(&state);
+    app.query_all_by_role_and_label(Role::Group, "Colors")
+        .nth(1)
+        .unwrap()
+        .focus();
+    app.run_steps(3);
+    pick(&mut app, Role::RadioButton, "Large");
+    idle(&mut app);
+    common::wait_until(&mut app, "the vetoing duplicate focused", |app| {
+        app.query_all_by_role_and_label(Role::Group, "Colors")
+            .nth(1)
+            .unwrap()
+            .is_focused()
+    });
+    assert!(!app
+        .query_all_by_role_and_label(Role::Group, "Colors")
+        .next()
+        .unwrap()
+        .is_focused());
+    assert!(!checked(&app, Role::RadioButton, "Large"));
+}
+
+#[test]
+fn a_click_while_the_modify_script_owns_the_window_is_not_replayed() {
+    let state = state(Exit::CommitModify);
+    let mut app = open(&state);
+    let gate = Arc::new(UpdateGate::default());
+    // Drop after app is created, so even a failed assertion releases its
+    // blocked worker before the harness shuts down.
+    let release = ReleaseUpdate(gate.clone());
+    state.lock().unwrap().update_gate = Some(gate.clone());
+    pick(&mut app, Role::CheckBox, "Green");
+    common::wait_until(&mut app, "the modify script's commit", |app| {
+        gate.entered.load(Ordering::Acquire) && app.state().script_running()
+    });
+    pick(&mut app, Role::CheckBox, "Blue");
+    assert!(checked(&app, Role::CheckBox, "Blue"));
+    drop(release);
+    idle(&mut app);
+    app.run_steps(8);
+    idle(&mut app);
+    assert!(checked(&app, Role::CheckBox, "Blue"));
+    assert!(checked(&app, Role::CheckBox, "Green"));
+    assert_eq!(
+        state.lock().unwrap().updates,
+        ["19 Colors=Red\rBlue\rMauve\rGreen"]
     );
 }
 
@@ -1148,6 +1462,164 @@ fn a_drop_down_list_types_like_an_edit_box_and_offers_its_items_from_its_arrow()
     // A new window reads it back from the provider.
     let app = open(&state);
     assert_eq!(shade(&app), Some(("Stone".into(), false)));
+}
+
+/// A drop-down list without its arrow ("Include arrow" off) is an edit
+/// box whose list opens as the field is entered (#178; Claris's help,
+/// unmeasured on FileMaker Pro). Escape closes it and leaves the field
+/// entered; entering the field again opens it again.
+/// Painting a closed drop-down list asks for nothing (a production
+/// solution with a 75,000-record table froze while a closed list was built
+/// in paint). Opened, its field's list comes from the host in one request,
+/// as FileMaker Pro asks for it (#464), and no record of the list's table
+/// is read; entered again, it asks again. When the host cannot give the
+/// whole list, the list's table's records give it.
+#[test]
+fn a_drop_down_list_asks_the_host_for_its_list_at_each_opening() {
+    let state = state(Exit::None);
+    let mut app = open(&state);
+    let tints = |state: &Arc<Mutex<State>>| {
+        state
+            .lock()
+            .unwrap()
+            .needs
+            .iter()
+            .filter(|need| {
+                matches!(need, CalcNeed::Records { table } | CalcNeed::Record { table, .. }
+                    if *table == TINTS_TABLE)
+            })
+            .count()
+    };
+    let asked = |state: &Arc<Mutex<State>>| state.lock().unwrap().host_lists;
+    app.run_steps(10);
+    assert_eq!((asked(&state), tints(&state)), (0, 0));
+    click_shade_arrow(&mut app);
+    common::wait_until(&mut app, "Shade's list", shade_list);
+    assert_eq!((asked(&state), tints(&state)), (1, 0));
+    // Leaving the field and opening the list again asks again.
+    let reopen = |app: &mut common::App| {
+        common::text_field(app, "Note").click();
+        common::wait_until(app, "Shade's list closed", |app| !shade_list(app));
+        click_shade_arrow(app);
+        common::wait_until(app, "Shade's list", shade_list);
+    };
+    reopen(&mut app);
+    assert_eq!((asked(&state), tints(&state)), (2, 0));
+    state.lock().unwrap().no_host_list = true;
+    reopen(&mut app);
+    assert_eq!(asked(&state), 3);
+    assert!(tints(&state) > 0);
+}
+
+/// A drop-down list with "Auto-complete using value list" completes what
+/// is typed from its items, as FileMaker Pro 26.0.3 does on the Contacts
+/// starter's Company (#870's readings): the typed letters keep their case
+/// and the rest of the first matching item follows them, selected, with
+/// the list closed; Backspace removes it; leaving the field keeps the
+/// item's own text. Entering the field asks the host for the list once,
+/// as opening it does, and typing asks no more. Find mode's criterion
+/// completes the same way.
+#[test]
+fn a_drop_down_list_completes_typing_from_its_items() {
+    let state = state(Exit::None);
+    state.lock().unwrap().shade_completes = true;
+    let mut app = open(&state);
+    let asked = |state: &Arc<Mutex<State>>| state.lock().unwrap().host_lists;
+    // Each key, then Shade's OnObjectModify script, which writes Note.
+    let typed = |app: &mut common::App, text: &str| {
+        app.event(egui::Event::Text(text.into()));
+        app.run_steps(3);
+        idle(app);
+        app.run_steps(2);
+    };
+    common::text_field(&app, "Shade").focus();
+    common::wait_until(&mut app, "the list read", |_| asked(&state) == 1);
+    app.run_steps(4);
+    // The host lists Ash, Slate, Stone: "s" is Slate's beginning.
+    typed(&mut app, "s");
+    assert_eq!(shade(&app), Some(("slate".into(), true)));
+    assert!(!shade_list(&app), "no list while completing");
+    // "late" is selected: the next letter replaces it, Backspace removes it.
+    typed(&mut app, "t");
+    assert_eq!(shade(&app).map(|(text, _)| text).as_deref(), Some("stone"));
+    app.key_press(Key::Backspace);
+    app.run_steps(3);
+    idle(&mut app);
+    app.run_steps(2);
+    assert_eq!(shade(&app).map(|(text, _)| text).as_deref(), Some("st"));
+    typed(&mut app, "o");
+    assert_eq!(shade(&app).map(|(text, _)| text).as_deref(), Some("stone"));
+    assert_eq!(asked(&state), 1, "typing asks the host no more");
+    // Leaving the field keeps the item's own text.
+    common::text_field(&app, "Note").click();
+    app.run_steps(4);
+    assert_eq!(shade(&app).map(|(text, _)| text).as_deref(), Some("Stone"));
+    save(&mut app, &state);
+    // Shade's OnObjectModify wrote Note.
+    assert_eq!(
+        state.lock().unwrap().updates,
+        ["19 Note=dropdown Shade=Stone"]
+    );
+
+    // Find mode's criterion.
+    common::open_menu(&mut app, "View");
+    common::click(&mut app, "Find Mode");
+    common::wait_for_label(&mut app, "Perform Find");
+    common::text_field(&app, "Shade").focus();
+    app.run_steps(4);
+    common::wait_until(&mut app, "the criterion's list read", |_| {
+        asked(&state) >= 2
+    });
+    app.run_steps(4);
+    typed(&mut app, "A");
+    assert_eq!(shade(&app).map(|(text, _)| text).as_deref(), Some("Ash"));
+    assert!(app.state().error().is_none(), "{:?}", app.state().error());
+}
+
+/// Table view: a cell whose field the layout shows as a drop-down list with
+/// "Auto-complete using value list" completes typing as that list does,
+/// as FileMaker Pro 26.0.3 does in Table view on Contacts' Company (#870's
+/// readings); leaving the cell keeps the item's own text.
+#[test]
+fn a_table_view_cell_completes_from_its_drop_down_list() {
+    let state = state(Exit::None);
+    state.lock().unwrap().shade_completes = true;
+    let mut app = open(&state);
+    common::click(&mut app, "Table View");
+    app.run_steps(4);
+    let cell = |app: &common::App, field: &str| {
+        app.query_all(By::new().role(Role::TextInput).label(field))
+            .next()
+            .and_then(|node| node.value())
+    };
+    app.query_all(By::new().role(Role::TextInput).label("Shade"))
+        .next()
+        .unwrap()
+        .focus();
+    common::wait_until(&mut app, "Shade's list read", |_| {
+        state.lock().unwrap().host_lists == 1
+    });
+    app.run_steps(4);
+    app.event(egui::Event::Text("s".into()));
+    app.run_steps(3);
+    idle(&mut app);
+    app.run_steps(2);
+    assert_eq!(cell(&app, "Shade").as_deref(), Some("slate"));
+    // Leaving the cell keeps the item's own text.
+    app.query_all(By::new().role(Role::TextInput).label("Note"))
+        .next()
+        .unwrap()
+        .click();
+    app.run_steps(4);
+    common::wait_until(&mut app, "the item's text", |app| {
+        cell(app, "Shade").as_deref() == Some("Slate")
+    });
+    assert_eq!(
+        state.lock().unwrap().host_lists,
+        1,
+        "typing asks the host no more"
+    );
+    assert!(app.state().error().is_none(), "{:?}", app.state().error());
 }
 
 /// Find mode draws the sets, pop-up menus and drop-down lists as Browse

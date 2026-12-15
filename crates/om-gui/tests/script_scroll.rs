@@ -484,3 +484,107 @@ fn scroll_window_selection_returns_to_the_current_field_in_virtualized_views() {
         assert_eq!(common::record_number(&app), "1");
     }
 }
+
+#[test]
+fn scroll_window_background_and_frozen_background_effects_reach_only_their_owner() {
+    for name in ["Background Scroll", "Frozen Background Scroll"] {
+        let (mut app, _) = open();
+        run(&mut app, name);
+        assert_eq!(app.state().window_name(), "Scroll (scroll.invalid)");
+        common::wait_until(&mut app, "peer end row", |a| {
+            a.query(By::new().role(egui::Role::Window).label("Scroll peer"))
+                .is_some_and(|w| w.query_by_label("Row 0200").is_some())
+        });
+        assert!(visible(&app, "Row 0001"));
+        assert!(app
+            .query_all(By::new().role(egui::Role::TextInput).label("Record Number"))
+            .all(|n| n.value().as_deref() == Some("1")));
+    }
+}
+
+fn open_header_duplicates(columns: usize) -> common::App {
+    let mut app = common::harness(Box::new(Provider {
+        requests: Requests::default(),
+        columns,
+        rich: true,
+        editable: true,
+        header: true,
+        duplicate: true,
+    }));
+    common::fill(&mut app, "Path", "fmnet:/scroll.invalid/Scroll.fmp12");
+    common::click(&mut app, "Open");
+    assert_eq!(common::loaded_record_number(&mut app), "1");
+    common::click(&mut app, "List View");
+    common::wait_until(&mut app, "Header Code", |a| {
+        a.query_all(By::new().role(egui::Role::TextInput).label("Code"))
+            .any(|n| n.rect().top() > 100.0 && n.rect().bottom() < 220.0)
+    });
+    common::open_menu(&mut app, "Scripts");
+    common::wait_for_label(&mut app, "Header Selection");
+    app.key_press(egui::Key::Escape);
+    app.run_steps(2);
+    app
+}
+
+#[test]
+fn scroll_window_programmatic_selection_keeps_the_field_of_its_own_step() {
+    let mut app = open_header_duplicates(3);
+    let last = |a: &common::App| {
+        a.query_all(By::new().role(egui::Role::ListItem).label("Record 200"))
+            .any(|n| n.rect().intersects(a.ctx.viewport_rect()))
+    };
+    run(&mut app, "Scroll End");
+    common::wait_until(&mut app, "last page cached", last);
+    run(&mut app, "Scroll Home");
+    run(&mut app, "Header Selection Then Other Field");
+    app.run_steps(3);
+    assert!(
+        last(&app),
+        "a later Go to Field replaced the queued Header selection target"
+    );
+    assert_eq!(common::record_number(&app), "1");
+}
+
+#[test]
+fn scroll_window_captured_selection_survives_a_later_programmatic_focus() {
+    let mut app = open_header_duplicates(2);
+    let last = |a: &common::App| {
+        a.query_all(By::new().role(egui::Role::ListItem).label("Record 200"))
+            .any(|n| n.rect().intersects(a.ctx.viewport_rect()))
+    };
+    run(&mut app, "Scroll End");
+    common::wait_until(&mut app, "last page cached", last);
+    run(&mut app, "Scroll Home");
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Captured Selection Then Field");
+    common::wait_for_label(&mut app, "Continue");
+    let body = app
+        .query_all(
+            By::new()
+                .role(egui::Role::TextInput)
+                .label("Code")
+                .value("Row 0001"),
+        )
+        .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .expect("current Body duplicate is painted alongside Header");
+    assert!(
+        body.rect().intersects(app.ctx.viewport_rect()),
+        "current Body must be visible before clicking"
+    );
+    body.click();
+    app.run_steps(3);
+    assert!(app
+        .query_all(By::new().role(egui::Role::TextInput).label("Code"))
+        .any(|n| n.is_focused() && n.value().as_deref() == Some("Row 0001")));
+    common::click(&mut app, "Continue");
+    common::wait_for_label(&mut app, "Scroll result");
+    common::click(&mut app, "OK");
+    common::wait_until(&mut app, "script done", |a| !a.state().script_running());
+    let first = app
+        .query_all(By::new().role(egui::Role::ListItem).label("Record 1"))
+        .any(|n| n.rect().intersects(app.ctx.viewport_rect()));
+    assert!(
+        first && !last(&app),
+        "the final Header focus replaced an earlier captured Body selection"
+    );
+}

@@ -17,6 +17,7 @@ use om_data::host::{
     stored_value, CalcData, CalcNeed, CalcSchema, FieldDef, LayoutEntry, MemorySource,
     RecordValues, Recorder,
 };
+use om_data::specs::{SortEntry, SortSpec, SpecField};
 use om_data::{
     flag, Calculation, Connection, DataError, DataProvider, Field, FieldChanges, FieldKind,
     FieldSpec, HostedFile, LayoutInfo, Record, RecordPage, RenderLayout, Script, ScriptCatalog,
@@ -377,6 +378,14 @@ fn field(name: &str) -> FieldSpec {
     )
 }
 
+fn global() -> FieldSpec {
+    FieldSpec::new(
+        StoredKey::new(&[1, OCCURRENCE as u8]).unwrap(),
+        StoredKey::new(&[1, GLOBAL as u8]).unwrap(),
+        1,
+    )
+}
+
 fn step(id: u16) -> ScriptStep {
     ScriptStep::new(id)
 }
@@ -446,8 +455,42 @@ fn set_selection(name: &str, start: i64, end: i64) -> ScriptStep {
     s
 }
 
+fn move_resize(height: f64, width: f64, top: f64, left: f64) -> ScriptStep {
+    let mut s = step(119);
+    for (slot, value) in [(1, height), (2, width), (3, top), (4, left)] {
+        s.set_calculation(slot, Some(&calc(&value.to_string())));
+    }
+    s
+}
+
 fn no_dialog(mut s: ScriptStep) -> ScriptStep {
     s.flags |= flag::NO_INTERACT;
+    s
+}
+
+/// Sort Records by Name, ascending, without the dialog.
+fn sort_by_name() -> ScriptStep {
+    let spec = SortSpec {
+        keep_sorted: true,
+        blanks_last: false,
+        fields: vec![SortEntry {
+            field: SpecField {
+                occurrence: Some(OCCURRENCE),
+                field: 1,
+                repetition: 1,
+            },
+            summary: None,
+            value_list: None,
+            descending: false,
+            locale: 0,
+        }],
+    };
+    let mut s = step(39);
+    s.flags |= flag::RESTORE | flag::EXTENDED_DATA | flag::NO_INTERACT;
+    s.set_data_leaf(
+        0x0a,
+        Some(om_data::runtime::OwnedNode::leaf([0x0a], spec.encode())),
+    );
     s
 }
 
@@ -562,6 +605,319 @@ fn with_report(mut steps: Vec<ScriptStep>) -> Vec<ScriptStep> {
 }
 
 #[test]
+fn the_window_answers_from_the_desktop_area_and_its_toolbar() {
+    let geometry = [
+        "Get ( WindowLeft )",
+        "Get ( WindowTop )",
+        "Get ( WindowWidth )",
+        "Get ( WindowHeight )",
+        "Get ( WindowContentWidth )",
+        "Get ( WindowContentHeight )",
+        "Get ( WindowDesktopWidth )",
+        "Get ( WindowDesktopHeight )",
+        "Get ( ScreenWidth )",
+        "Get ( ScreenHeight )",
+        "Get ( StatusAreaState )",
+        "Get ( WindowZoomLevel )",
+        // The field object: from the content area's top left, which is the
+        // window's left and the content's top.
+        "GetLayoutObjectAttribute ( \"Name field\" ; \"left\" ) - Get ( WindowLeft )",
+        "GetLayoutObjectAttribute ( \"Name field\" ; \"top\" ) - ( Get ( WindowTop ) + Get ( WindowHeight ) - Get ( WindowContentHeight ) )",
+        "GetLayoutObjectAttribute ( \"Name field\" ; \"width\" )",
+    ];
+    let mut hide = with_value(step(29), 2);
+    hide.flags |= flag::MENU_SELECTION;
+    let mut show = with_value(step(29), 1);
+    show.flags |= flag::MENU_SELECTION;
+    let mut zoom = with_value(step(97), 5);
+    zoom.flags |= flag::MENU_SELECTION;
+    let scripts = vec![script(
+        200,
+        "Window probe",
+        with_report(vec![
+            set_variable("$$r", "\"\""),
+            probe(&geometry),
+            // Move/Resize Window measures from the desktop area.
+            move_resize(900.0, 1100.0, 120.0, 100.0),
+            probe(&geometry),
+            hide,
+            probe(&geometry),
+            zoom,
+            probe(&geometry),
+            move_resize(900.0, 1100.0, 120.0, 100.0),
+            probe(&geometry),
+            show,
+            probe(&geometry),
+            probe(&[
+                "Get ( ScreenDepth )",
+                "Get ( ScreenScaleFactor )",
+                "Get ( WindowVisible )",
+                "Get ( WindowStyle )",
+                "Get ( WindowOrientation )",
+                "Get ( MenubarState )",
+                "Get ( TextRulerVisible )",
+                "Length ( Get ( WindowUUID ) )",
+                "Get ( WindowName )",
+            ]),
+        ]),
+    )];
+    let (mut app, state) = open(scripts);
+    let all = answers(&mut app, &state, "Window probe");
+    let first = &all[0];
+    // The frame where the window system has it; the content area below the
+    // status toolbar and layout bar.
+    assert_eq!(first[..4], ["166", "150", "1060", "788"]);
+    assert_eq!(first[4], "1060");
+    let content: i64 = first[5].parse().unwrap();
+    assert!(content < 760 && content > 500, "{first:?}");
+    assert_eq!(first[6..12], ["1920", "1080", "1920", "1080", "1", "100"]);
+    assert_eq!(first[12..], ["20", "60", "260"]);
+    // Moved and resized: the frame FileMaker Pro's script asked for, the
+    // content area keeping its chrome.
+    let moved = &all[1];
+    assert_eq!(moved[..4], ["100", "120", "1100", "900"]);
+    assert_eq!(moved[4], "1100");
+    assert_eq!(moved[5], (content + 112).to_string());
+    assert_eq!(moved[12..], ["20", "60", "260"]);
+    // The toolbar hidden: the content area gains the bars' height.
+    let hidden = &all[2];
+    assert_eq!(hidden[..3], ["100", "120", "1100"]);
+    let grown: i64 = hidden[5].parse().unwrap();
+    let moved_content = content + 112;
+    let frame_delta = if cfg!(target_os = "macos") {
+        assert_eq!(hidden[3], "845");
+        assert_eq!(grown, moved_content + 25);
+        55
+    } else {
+        assert_eq!(hidden[3], "900");
+        assert!(grown > moved_content, "{hidden:?}");
+        0
+    };
+    assert_eq!(hidden[10], "0");
+    assert_eq!(hidden[12..], ["20", "60", "260"]);
+    // Zoom 150 %: the layout scaled from the content's top left.
+    let zoomed = &all[3];
+    assert_eq!(zoomed[11], "150");
+    assert_eq!(zoomed[12..], ["30", "90", "390"]);
+    let fixed = &all[4];
+    assert_eq!(fixed[..4], ["100", "120", "1100", "900"]);
+    assert_eq!(fixed[5], (grown + frame_delta).to_string());
+    let shown = &all[5];
+    assert_eq!(shown[..3], ["100", "120", "1100"]);
+    assert_eq!(shown[3], (900 + frame_delta).to_string());
+    assert_eq!(shown[5], (moved_content + frame_delta).to_string());
+    assert_eq!(shown[10], "1");
+    assert_eq!(
+        all[6],
+        ["32", "1", "1", "0", "-1", "1", "0", "32", "Contacts"]
+    );
+}
+
+/// Pro on macOS reports 3 for each menu choice without asking the
+/// user to continue, even with error capture off (script-runtime.md 4.4).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn unavailable_menubar_choices_leave_the_error_and_continue_to_the_toolbar() {
+    let read = || {
+        probe(&[
+            "Get ( LastError )",
+            "Get ( MenubarState )",
+            "Get ( StatusAreaState )",
+        ])
+    };
+    let mut steps = vec![set_variable("$$r", "\"\""), step(86), read()];
+    for choice in [1, 2, 3] {
+        steps.extend([with_value(step(166), choice), read()]);
+    }
+    steps.extend([with_value(step(29), 2), read()]);
+    let (mut app, state) = open(vec![script(250, "Menu choices", with_report(steps))]);
+    assert_eq!(
+        answers(&mut app, &state, "Menu choices"),
+        [
+            ["0", "1", "1"],
+            ["3", "1", "1"],
+            ["3", "1", "1"],
+            ["3", "1", "1"],
+            ["0", "1", "0"],
+        ]
+    );
+}
+
+#[test]
+fn toolbar_lock_controls_the_menu_shortcut_and_status_area_state() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+
+    let script_with_toolbar = |id, name, visibility, lock| {
+        let mut bar = with_value(step(29), visibility);
+        if lock {
+            bar.flags |= flag::LOCK;
+        }
+        script(
+            id,
+            name,
+            with_report(vec![
+                set_variable("$$r", "\"\""),
+                bar,
+                probe(&["Get ( LastError )", "Get ( StatusAreaState )"]),
+            ]),
+        )
+    };
+    let (mut app, state) = open(vec![
+        script_with_toolbar(250, "Lock shown", 1, true),
+        script_with_toolbar(251, "Lock hidden", 2, true),
+        script_with_toolbar(252, "Unlock shown", 1, false),
+        script_with_toolbar(253, "Hide unlocked", 2, false),
+    ]);
+    let shortcut = |app: &mut common::App| {
+        app.key_press_modifiers(
+            egui::Modifiers::COMMAND.plus(egui::Modifiers::ALT),
+            egui::Key::S,
+        );
+        app.run_steps(2);
+    };
+    let shots = std::env::var_os("OM_TOOLBAR_LOCK_SHOTS");
+    for (script, value, shown, locked) in [
+        ("Hide unlocked", "0", false, false),
+        ("Lock hidden", "3", false, true),
+        ("Unlock shown", "1", true, false),
+        ("Lock shown", "2", true, true),
+    ] {
+        assert_eq!(answers(&mut app, &state, script), [["0", value]]);
+        common::open_menu(&mut app, "View");
+        assert_eq!(
+            app.get_by_label("Status Toolbar")
+                .accesskit_node()
+                .is_disabled(),
+            locked
+        );
+        if let Some(dir) = &shots {
+            app.set_render_cursor(false);
+            app.render()
+                .unwrap()
+                .save(std::path::Path::new(dir).join(format!("state-{value}.png")))
+                .unwrap();
+        }
+        app.key_press(egui::Key::Escape);
+        app.run_steps(2);
+        if locked {
+            shortcut(&mut app);
+        }
+        assert_eq!(app.query_by_label("Edit Layout").is_some(), shown);
+        assert_eq!(app.query_by_label("Total (Unsorted)").is_some(), shown);
+    }
+    assert_eq!(answers(&mut app, &state, "Unlock shown"), [["0", "1"]]);
+    common::open_menu(&mut app, "View");
+    common::click(&mut app, "Status Toolbar");
+    assert!(app.query_by_label("Edit Layout").is_none());
+    shortcut(&mut app);
+    app.get_by_label("Edit Layout");
+}
+
+/// Pro 26.1.1 keeps permission per window and remembers a visible bar
+/// while Allow Formatting Bar is off (script-runtime.md 13.25).
+#[test]
+fn allow_formatting_bar_follows_the_window_and_restores_the_users_choice() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+
+    let allow = |on| {
+        let mut bar = step(115);
+        bar.set_flag(flag::TURN_ON, on);
+        bar
+    };
+    let read = || probe(&["Get ( LastError )", "Get ( AllowFormattingBarState )"]);
+    let (mut app, state) = open(vec![
+        script(
+            250,
+            "Disallow",
+            with_report(vec![
+                set_variable("$$r", "\"\""),
+                read(),
+                allow(false),
+                read(),
+            ]),
+        ),
+        script(
+            251,
+            "Allow again",
+            with_report(vec![
+                set_variable("$$r", "\"\""),
+                read(),
+                step(122),
+                read(),
+                allow(true),
+                read(),
+                step(121),
+                read(),
+                allow(true),
+                read(),
+            ]),
+        ),
+    ]);
+    common::click(&mut app, "Show/Hide Text Formatting");
+    app.get_by_label("Font Size");
+    common::open_menu(&mut app, "View");
+    assert_eq!(
+        app.get_by_label("Formatting Bar")
+            .accesskit_node()
+            .toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    app.key_press(egui::Key::Escape);
+    app.run_steps(2);
+    assert_eq!(
+        answers(&mut app, &state, "Disallow"),
+        [["0", "1"], ["0", "0"]]
+    );
+    assert!(app.query_by_label("Font Size").is_none());
+    assert!(app
+        .get_by_label("Show/Hide Text Formatting")
+        .accesskit_node()
+        .is_disabled());
+    common::open_menu(&mut app, "View");
+    let item = app.get_by_label("Formatting Bar");
+    assert!(item.accesskit_node().is_disabled());
+    assert_eq!(item.accesskit_node().toggled(), None);
+    app.key_press(egui::Key::Escape);
+    app.run_steps(2);
+    assert_eq!(
+        answers(&mut app, &state, "Allow again"),
+        [["0", "0"], ["0", "0"], ["0", "1"], ["0", "0"], ["0", "1"]]
+    );
+    app.get_by_label("Font Size");
+}
+
+/// Adjust Window [Resize to Fit] gives the content area the layout's width
+/// and the bottom of its lowest part at the window's zoom, and keeps the
+/// window's top left (Claris, Adjust Window; script-steps.md: inferred).
+#[test]
+fn resize_to_fit_gives_the_content_area_the_layout_at_its_zoom() {
+    let geometry = [
+        "Get ( WindowLeft )",
+        "Get ( WindowTop )",
+        "Get ( WindowContentWidth )",
+        "Get ( WindowContentHeight )",
+    ];
+    let fit = with_value(step(31), 1);
+    let scripts = vec![script(
+        202,
+        "Fit probe",
+        with_report(vec![
+            set_variable("$$r", "\"\""),
+            fit.clone(),
+            probe(&geometry),
+            with_value(step(97), 5),
+            fit,
+            probe(&geometry),
+        ]),
+    )];
+    let (mut app, state) = open(scripts);
+    let all = answers(&mut app, &state, "Fit probe");
+    // The layout: 800 points wide, its one part 300 points down.
+    assert_eq!(all[0], ["166", "150", "800", "300"]);
+    assert_eq!(all[1], ["166", "150", "1200", "450"]);
+}
+
+#[test]
 fn focus_selection_and_the_records_open_state() {
     let focus = [
         "Get ( ActiveFieldName )",
@@ -667,6 +1023,76 @@ fn focus_selection_and_the_records_open_state() {
     // (#892): the record is closed, still found. A held record is removed
     // (client_conflicts).
     assert_eq!(all[5], ["0", "", "4", "2", "1300048", ""]);
+}
+
+/// The layout's calculations read the window's focus, the text typed so
+/// far, the record's changed fields and the sort as a script in the window
+/// does: hide conditions on them follow the user's focus and typing, the
+/// field being left and Sort Records.
+#[test]
+fn layout_calculations_read_the_focus_changes_and_sort() {
+    use egui_kittest::kittest::Queryable;
+    let mut layout = render();
+    for (id, text, hide) in [
+        (
+            30,
+            "OUT OF NAME",
+            "Get ( ActiveFieldName ) = \"Name\" and Get ( ActiveFieldTableName ) = \"Contacts\"",
+        ),
+        (
+            31,
+            "NOTHING TYPED",
+            "PatternCount ( Get ( ActiveFieldContents ) ; \"x\" ) > 0",
+        ),
+        (
+            32,
+            "NAME UNCHANGED",
+            "PatternCount ( Get ( ModifiedFields ) ; \"Name\" ) > 0",
+        ),
+        (33, "UNSORTED", "Get ( SortState ) = 1"),
+    ] {
+        let top = 230.0 + 15.0 * (id - 30) as f64;
+        let mut marker = LayoutObject {
+            id,
+            object_type: 2,
+            text: Some(text.into()),
+            bounds: Some(Rect {
+                top,
+                left: 320.0,
+                bottom: top + 14.0,
+                right: 620.0,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        marker.calcs.hide = Some(formula(hide));
+        layout.layout.objects.root.push(id);
+        layout.layout.objects.objects.push(marker);
+    }
+    let markers = ["OUT OF NAME", "NOTHING TYPED", "NAME UNCHANGED", "UNSORTED"];
+    let shown = |app: &common::App| markers.map(|label| app.query_by_label(label).is_some());
+    let (mut app, _state) = open_with(
+        vec![script(208, "Sort by name", vec![sort_by_name()])],
+        Default::default(),
+        Some(layout),
+    );
+    common::wait_until(&mut app, "every marker", |app| shown(app) == [true; 4]);
+    // Typing into Name: Name is active with what was typed, and listed as
+    // modified only once it is left.
+    common::fill(&mut app, "Name", "x");
+    common::wait_until(&mut app, "the focus and typing", |app| {
+        shown(app) == [false, false, true, true]
+    });
+    app.key_press(egui::Key::Tab);
+    common::wait_until(&mut app, "Name left", |app| {
+        shown(app) == [true, true, false, true]
+    });
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Sort by name");
+    common::wait_until(&mut app, "the sort", |app| {
+        !app.state().script_running() && !shown(app)[3]
+    });
+    assert!(app.state().error().is_none(), "{:?}", app.state().error());
 }
 
 /// The text field that has the focus: its label and its top.
@@ -784,6 +1210,236 @@ fn tab_moves_the_focus_through_the_stored_tab_order() {
         ("ZedQ".into(), "Y".into()),
         "the calendar's text was selected"
     );
+}
+
+/// In Find mode Tab goes through the request's criteria in the stored tab
+/// order, as in Browse, and wraps (FileMaker Pro 26.0.3 on the Tasks
+/// starter, #848; #858): Age, Name, Note, past Created. The keys typed
+/// after a Tab reach the criterion entered, after its text.
+#[test]
+fn tab_moves_through_the_criteria_in_find_mode() {
+    let (mut app, _state) = open(Vec::new());
+    common::click(&mut app, "Find");
+    common::wait_until(&mut app, "the first criterion focused", |app| {
+        app.state().is_settled() && focused(app).is_some()
+    });
+    assert_eq!(
+        focused(&app).map(|(label, _)| label).as_deref(),
+        Some("Age")
+    );
+    let tab = |app: &mut common::App, modifiers: egui::Modifiers, typed: &str| {
+        app.event_modifiers(
+            egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            },
+            modifiers,
+        );
+        if !typed.is_empty() {
+            app.event(egui::Event::Text(typed.to_owned()));
+        }
+        app.run_steps(4);
+        focused(app).map(|(label, _)| label)
+    };
+    let value =
+        |app: &common::App, field: &str| common::text_field(app, field).value().unwrap_or_default();
+    let (next, back) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+    app.event(egui::Event::Text(">3".into()));
+    assert_eq!(tab(&mut app, next, "Zed").as_deref(), Some("Name"));
+    assert_eq!(
+        (value(&app, "Age"), value(&app, "Name")),
+        (">3".into(), "Zed".into())
+    );
+    assert_eq!(tab(&mut app, next, "").as_deref(), Some("Note"));
+    assert_eq!(tab(&mut app, back, "Q").as_deref(), Some("Name"));
+    assert_eq!(value(&app, "Name"), "ZedQ", "typed after the criterion");
+    assert_eq!(tab(&mut app, next, "").as_deref(), Some("Note"));
+    assert_eq!(tab(&mut app, next, "").as_deref(), Some("Age"));
+    assert_eq!(tab(&mut app, back, "").as_deref(), Some("Note"));
+}
+
+#[test]
+fn find_mode_requests_omit_state_and_field_reads() {
+    let requests = [
+        "Get ( RequestCount )",
+        "Get ( RequestOmitState )",
+        "Get ( WindowMode )",
+        "Get ( RecordNumber )",
+        "Get ( ActiveRecordNumber )",
+        "Get ( FoundCount )",
+        "Get ( RecordID )",
+        "Contacts::Name",
+        "EvaluationError ( Contacts::Name )",
+        "Contacts::gText",
+    ];
+    let scripts = vec![
+        script(
+            202,
+            "Find probe",
+            with_report(vec![
+                set_variable("$$r", "\"\""),
+                probe(&["Get ( RequestCount )"]),
+                set_field(global(), "\"kept\""),
+                step(22),
+                probe(&["Get ( ActiveFieldName )", "Get ( RequestCount )"]),
+                set_field(field("Name"), "\"a\""),
+                step(7),
+                step(25),
+                // Request 2 of 2, which omits.
+                probe(&requests),
+                with_value(step(16), 1),
+                probe(&requests),
+                step(55),
+                // Back in Browse mode without a find: the count stays.
+                probe(&requests[..6]),
+            ]),
+        ),
+        script(
+            203,
+            "Nothing found",
+            with_report(vec![
+                set_variable("$$r", "\"\""),
+                {
+                    let mut s = step(86);
+                    s.flags |= flag::TURN_ON;
+                    s
+                },
+                step(22),
+                set_field(field("Name"), "\"Nobody\""),
+                step(28),
+                probe(&[
+                    "Get ( LastError )",
+                    "Get ( FoundCount )",
+                    "Get ( RecordID )",
+                    "Get ( RecordNumber )",
+                    "Get ( ActiveRecordNumber )",
+                    "Get ( RecordModificationCount )",
+                    "Get ( TotalRecordCount )",
+                    "Contacts::Name",
+                    "EvaluationError ( Contacts::Name )",
+                    "Contacts::gText",
+                    "GetLayoutObjectAttribute ( \"Name field\" ; \"content\" )",
+                    "Get ( WindowMode )",
+                    "Get ( SortState )",
+                ]),
+            ]),
+        ),
+    ];
+    let (mut app, state) = open(scripts);
+    let all = answers(&mut app, &state, "Find probe");
+    assert_eq!(all[0], ["0"]);
+    // Find mode focuses the first field of the tab order.
+    assert_eq!(all[1], ["Age", "1"]);
+    assert_eq!(all[2], ["2", "1", "1", "2", "2", "2", "0", "", "0", "kept"]);
+    assert_eq!(
+        all[3],
+        ["2", "0", "1", "1", "1", "2", "0", "a", "0", "kept"]
+    );
+    assert_eq!(all[4], ["2", "0", "0", "1", "1", "3"]);
+
+    let all = answers(&mut app, &state, "Nothing found");
+    assert_eq!(
+        all[0],
+        ["401", "0", "0", "0", "0", "0", "3", "", "0", "kept", "", "0", "0"]
+    );
+}
+
+#[test]
+fn sorting_preview_printing_and_layout_object_functions() {
+    let scripts = vec![script(
+        204,
+        "Sort and preview",
+        with_report(vec![
+            set_variable("$$r", "\"\""),
+            probe(&[
+                "Get ( SortState )",
+                "Get ( PageNumber )",
+                "Get ( PageCount )",
+                "Get ( PrinterName )",
+                "Get ( QuickFindText )",
+                "GetRecordIDsFromFoundSet ( JSONStringRanges )",
+                "GetRecordIDsFromFoundSet ( 2 )",
+            ]),
+            sort_by_name(),
+            probe(&[
+                "Get ( SortState )",
+                "GetRecordIDsFromFoundSet ( JSONStringRanges )",
+                "GetRecordIDsFromFoundSet ( 2 )",
+                "EvaluationError ( GetRecordIDsFromFoundSet ( 5 ) )",
+            ]),
+            // Still sorted with a new record open (O3).
+            step(7),
+            probe(&["Get ( SortState )", "Get ( RecordOpenState )"]),
+            no_dialog(step(51)),
+            with_value(step(41), 0),
+            probe(&[
+                "Get ( WindowMode )",
+                "Get ( PageNumber )",
+                "Get ( PageCount )",
+                "GetLayoutObjectAttribute ( \"Name field\" ; \"bounds\" )",
+            ]),
+            probe(&[
+                "EvaluationError ( LayoutObjectUUID )",
+                "JSONGetElement ( GetLayoutObjectOwnerInfo ( \"x\" ) ; \"Object.Index\" )",
+                "Get ( UseSystemFormatsState )",
+                "Get ( CurrentPrivilegeSetName )",
+                "Length ( Get ( PersistentID ) )",
+            ]),
+        ]),
+    )];
+    let (mut app, state) = open(scripts);
+    let all = answers(&mut app, &state, "Sort and preview");
+    // The found set's ids in its order, each run of ascending ids a range
+    // (calc-functions.md, "GetRecordIDsFromFoundSet on FileMaker
+    // Server"): Ada 1, Grace 2, Alan 3, then by name.
+    assert_eq!(all[0], ["0", "0", "", " ", "", r#"["1-3"]"#, "[1,2,3]"]);
+    assert_eq!(all[1], ["1", r#"["1","3","2"]"#, "[1,3,2]", "1708"]);
+    assert_eq!(all[2], ["1", "1"]);
+    // Preview has pages but no page count, and no object bounds.
+    assert_eq!(all[3], ["2", "1", "", ""]);
+    // A script is no layout object's calculation; owner information
+    // finds nothing; the privilege set is not known to the desktop.
+    assert_eq!(all[4], ["10", "4294967295", "1", "", "32"]);
+}
+
+/// The built-in [Data Entry Only] and [Read-Only Access] sets may not
+/// change the design (session-identity.md 2.2, 2.3): Edit Layout is
+/// disabled and Layout mode's shortcut does nothing. [Full Access], and a
+/// set the host did not verify as built in, keep both.
+#[test]
+fn limited_built_in_sets_keep_layout_mode_closed() {
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    use om_data::host::security::BuiltInSet;
+    for (set, design) in [
+        (Some(BuiltInSet::DataEntryOnly), false),
+        (Some(BuiltInSet::ReadOnlyAccess), false),
+        (Some(BuiltInSet::FullAccess), true),
+        (None, true),
+    ] {
+        let (mut app, _state) = open_with_account(
+            Vec::new(),
+            om_data::host::AccountInfo {
+                set_access: set.map(om_data::host::security::SetAccess::BuiltIn),
+                ..Default::default()
+            },
+        );
+        common::wait_for_label(&mut app, "Edit Layout");
+        let disabled = app
+            .get_by_label("Edit Layout")
+            .accesskit_node()
+            .is_disabled();
+        assert_eq!(disabled, !design, "{set:?}");
+        app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+        app.run();
+        assert_eq!(
+            app.query_by_label("Exit Layout").is_some(),
+            design,
+            "{set:?}"
+        );
+    }
 }
 
 #[test]

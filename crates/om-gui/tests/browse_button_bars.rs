@@ -30,18 +30,11 @@ const UNDETERMINED: &str = "OpenMaker cannot tell which segment of this button b
                             it stores an active segment calculation it is not set to use.";
 
 #[derive(Default)]
-enum EntrySegment {
-    #[default]
-    Scripted,
-}
-
-#[derive(Default)]
 struct State {
     rows: Vec<Record>,
     events: Vec<String>,
     /// The Given field vetoes its exit (OnObjectExit returns False).
     veto: bool,
-    entry_segment: EntrySegment,
 }
 struct Provider(Arc<Mutex<State>>);
 
@@ -166,9 +159,7 @@ impl DataProvider for Provider {
     }
     fn render_layout(&mut self, id: u32) -> Result<Option<RenderLayout>, DataError> {
         let state = self.0.lock().unwrap();
-        let layout = render(id, state.veto);
-        let EntrySegment::Scripted = state.entry_segment;
-        Ok(Some(layout))
+        Ok(Some(render(id, state.veto)))
     }
 }
 
@@ -379,17 +370,12 @@ fn render(id: u32, veto: bool) -> RenderLayout {
 }
 
 fn open(veto: bool) -> (common::App, Arc<Mutex<State>>) {
-    open_with_segment(veto, EntrySegment::Scripted)
-}
-
-fn open_with_segment(veto: bool, entry_segment: EntrySegment) -> (common::App, Arc<Mutex<State>>) {
     let state = Arc::new(Mutex::new(State {
         rows: vec![Record {
             id: 1,
             values: vec![Some("Original".into())],
         }],
         veto,
-        entry_segment,
         ..Default::default()
     }));
     let mut app = common::harness(Box::new(Provider(state.clone())));
