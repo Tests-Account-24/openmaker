@@ -1415,3 +1415,42 @@ fn the_store_backing_refuses_what_the_file_engines_save_fails_on() {
     assert!(stated.contains_key(INDEX_BOUND), "{stated:?}");
     assert!(stated.keys().all(|why| *why == INDEX_BOUND), "{stated:?}");
 }
+
+/// A checked put beneath a table asks whether a parent holds a value in
+/// pieces from the heads of its children, never by reading the parent
+/// whole: a table whose last issued record id `[T, 00]` looks like a piece
+/// header, at 2,000 records and at 20,000, takes the same reads of the page
+/// store for a put at `[T, 03, 01]`, and answers as the file backing.
+#[test]
+fn a_checked_put_beneath_a_table_reads_no_more_of_a_larger_table() {
+    let t = vec![0x80, 0x01];
+    let reads = |records: u64| {
+        let mut start = OwnedNode::list(Vec::new(), Vec::new());
+        // A last issued id of three bytes, held as a header would be.
+        start.put(&[&t, &[0x00]], leaf(&[3, 0x00, 0x4e, 0x20]));
+        for id in 1..=records {
+            let record = om_hbam::serial::encode(id);
+            start.put(&[&t, &[0x05], &record, &[0x01]], leaf(b"a name"));
+        }
+        let file = store_of(start.clone());
+        let (backing, pages) = store_backing_over(&start, &file, None);
+        let mut tx = Transaction::over(Backing::store(backing));
+        let before = pages.calls();
+        let ours = tx.put(at_path(&t, &[0x03, 0x01]), leaf(b"x"));
+        let read = pages.calls() - before;
+        let mut file = store_of(start);
+        let theirs = Transaction::new(&mut file).put(at_path(&t, &[0x03, 0x01]), leaf(b"x"));
+        assert_eq!(ours, theirs);
+        read
+    };
+    let (small, large) = (reads(2_000), reads(20_000));
+    assert!(small > 0);
+    assert_eq!(small, large, "reads at 2,000 records and at 20,000");
+}
+
+/// `table` followed by one-byte segments.
+fn at_path(table: &[u8], rest: &[u8]) -> Vec<Vec<u8>> {
+    std::iter::once(table.to_vec())
+        .chain(rest.iter().map(|s| vec![*s]))
+        .collect()
+}

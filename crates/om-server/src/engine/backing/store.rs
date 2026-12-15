@@ -109,8 +109,7 @@ use std::time::{Duration, Instant};
 
 use log::debug;
 use om_hbam::writer::{
-    holds_value, index_entry_cost, unwritable, unwritable_key, Unwritable, MAX_INDEX_ENTRY,
-    MAX_INLINE_VALUE,
+    index_entry_cost, unwritable, unwritable_key, Unwritable, MAX_INDEX_ENTRY, MAX_INLINE_VALUE,
 };
 use om_hbam::{serial, OwnedNode};
 use om_store::draft::{Bounds, Draft, DraftError, DraftPages, Frozen, Mark, Net};
@@ -2005,38 +2004,21 @@ fn changed_ancestor(
 /// Why putting `placed` beneath `parents` would change a value it does not
 /// name or leave what the file cannot hold, in the tree `view` reads, as
 /// the file engine's `Store::put_refusal` asks it (`put_refusals`): an
-/// existing parent that holds a value ([`holds_value`]), then what
-/// `unwritable` reports of the node beneath its parents.
+/// existing parent that holds a value (`derived::value_on_path`, as
+/// `om_hbam::writer::holds_value` finds it), then what `unwritable` reports
+/// of the node beneath its parents.
 fn put_refusal(
     view: &dyn View,
     parents: &[&[u8]],
     placed: &OwnedNode,
 ) -> Result<Option<String>, ReadError> {
-    for depth in 1..=parents.len() {
-        let at = &parents[..depth];
-        let Some(head) = view.node(at)? else {
-            break;
-        };
-        let holds = match &head.value {
-            Some(value) => !value.is_empty(),
-            // A value held in pieces beneath it (child `0` a header, then
-            // the pieces): read whole only when its first child is `0`.
-            None if head.list => {
-                let mut first = Vec::new();
-                view.children_page(at, Bound::Unbounded, Direction::Forward, 1, &mut first)?;
-                match first.first() {
-                    Some(child) if child.segment.as_ref() == [0] => view
-                        .subtree(at, NO_LIMIT)?
-                        .is_some_and(|node| holds_value(&node)),
-                    _ => false,
-                }
-            }
-            None => false,
-        };
-        if holds {
-            let path: Vec<Vec<u8>> = at.iter().map(|s| s.to_vec()).collect();
-            return Ok(Some(describe_value(&path)));
-        }
+    // A parent that holds a value, or a value in pieces, read from the
+    // heads of its children and no further
+    // ([#1848](https://github.com/OpenMaker-Dev/openmaker/issues/1848)): a
+    // table's last issued record id `[T, 00]` looks like a piece header,
+    // and the table is not read whole to tell.
+    if let Some(path) = crate::derived::value_on_path(view, parents)? {
+        return Ok(Some(describe_value(&path)));
     }
     let refused = unwritable(parents, placed, 3);
     Ok((!refused.is_empty()).then(|| describe(&refused)))
