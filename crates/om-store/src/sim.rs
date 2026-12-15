@@ -531,6 +531,24 @@ impl Sim {
             .collect()
     }
 
+    /// What the device holds of the file `path`, when a durable entry
+    /// reaches it: [`Sim::image`]'s bytes of that file alone.
+    pub fn durable(&self, path: &str) -> Option<Vec<u8>> {
+        let world = self.world();
+        if !world.store.durable {
+            return None;
+        }
+        let id = world
+            .durable_paths()
+            .into_iter()
+            .find(|(p, _)| p == path)?
+            .1;
+        match world.nodes.get(&id) {
+            Some(Node::File(file)) => Some(file.durable.clone()),
+            _ => None,
+        }
+    }
+
     /// What a read of the file `path` would show now: its cache, which a
     /// drawn damage of the device does not reach until it is dropped. For a
     /// test's own look at what the store reads; no step, no fault.

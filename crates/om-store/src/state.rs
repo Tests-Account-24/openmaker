@@ -124,10 +124,12 @@ pub struct Marker {
 /// The repair record (section 7.5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Repair {
-    /// The marker's index when the server entered repair, or `None` while
-    /// it is not yet known: a state of its own, not an index (a server that
-    /// may have lost what it acknowledged without its marker showing it).
-    /// It does not change until the server leaves repair.
+    /// The index through which the server must hold its leader's log before
+    /// it leaves repair: the last entry of a leader's log a leader's answer
+    /// gave, or `None` while it is not yet known, a state of its own, not
+    /// an index (a server that may have lost what it acknowledged without
+    /// its marker showing it). Once known it is never forgotten; only a
+    /// later answer lowers it (the server's rule, not this file's).
     pub required_end: Option<u64>,
 }
 
@@ -328,6 +330,11 @@ pub struct State {
     opened: Option<Opened>,
     /// A write or flush failed: nothing more is written.
     failed: bool,
+    /// A planted defect of the cluster simulator (`consensus::Plant`): a
+    /// change of the term or the vote alone is written to one slot, as a
+    /// marker advance is.
+    #[cfg(test)]
+    pub(crate) term_once: bool,
 }
 
 impl fmt::Debug for State {
@@ -418,6 +425,8 @@ impl State {
             slot: 1,
             opened: None,
             failed: false,
+            #[cfg(test)]
+            term_once: false,
         })
     }
 
@@ -506,6 +515,8 @@ impl State {
                 mark_read: values.mark,
             }),
             failed: false,
+            #[cfg(test)]
+            term_once: false,
         };
         // The other slot first: when it was passed over, the mark is there
         // before the copy read is written over.
@@ -553,9 +564,9 @@ impl State {
     /// change that changes nothing writes nothing.
     /// Refused, with nothing written, when the result changes the server id
     /// or the start count, lowers the term or the cut count, changes a vote
-    /// already cast in the term, changes the required end of a repair, or
-    /// sets or changes a mark (only an open sets one; an update clears it,
-    /// in both slots, to settle it). After an error
+    /// already cast in the term, makes a known required end of a repair not
+    /// yet known again, or sets or changes a mark (only an open sets one;
+    /// an update clears it, in both slots, to settle it). After an error
     /// other than a refusal, every later update fails with
     /// [`StateError::Failed`].
     pub fn update(&mut self, change: impl FnOnce(&mut Values)) -> Result<(), StateError> {
@@ -570,6 +581,15 @@ impl State {
             return Ok(());
         }
         let twice = !before.advances_marker_to(&after);
+        // Planted: a term or a vote recorded alone in one slot.
+        #[cfg(test)]
+        let twice = twice
+            && !(self.term_once
+                && Values {
+                    term: after.term,
+                    vote: after.vote,
+                    ..before
+                } == after);
         self.write(after, twice)
     }
 
@@ -659,12 +679,16 @@ fn check(before: &Values, after: &Values) -> Result<(), StateError> {
     if after.mark.is_some() && after.mark != before.mark {
         return Err(StateError::Refused("a mark is set only by an open"));
     }
-    if let (Some(was), Some(now)) = (before.repair, after.repair) {
-        if was != now {
-            return Err(StateError::Refused(
-                "the required end of a repair does not change until the repair ends",
-            ));
-        }
+    if let (
+        Some(Repair {
+            required_end: Some(_),
+        }),
+        Some(Repair { required_end: None }),
+    ) = (before.repair, after.repair)
+    {
+        return Err(StateError::Refused(
+            "a known required end of a repair is not forgotten until the repair ends",
+        ));
     }
     if after
         .segments
