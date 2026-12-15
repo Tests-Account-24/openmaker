@@ -3241,7 +3241,73 @@ changes nothing the store holds.
   pages it writes, as an entry does: a batch of one edit writes and hashes
   one page path.
 
-### 6.8 Limits
+### 6.8 Installing a state
+
+A cluster member that copies its leader's state (server-storage.md 7.5,
+"State, as built") writes the copy, then installs it (`Store::install`).
+Nothing in this order is a new byte format.
+
+**The copy.** Each page the member receives travels as its region (2.2).
+The member rebuilds the page:
+- bytes 0 to 16: the checksum, then the page number the member took for
+  it;
+- the region, as received;
+- the pointer array: the member's own numbers for the pages the region
+  refers to, in the order of its references;
+- zeros to the end.
+
+It computes the hash and the checksum (2.5) and checks the page as a read
+would. It writes the page at its number, which is a free page of its page
+file held for the copy (4.5); no flush comes yet. Nothing on disk names
+such a page: a crash leaves it free in every map, and the copy starts
+over.
+
+**The install**, in order:
+1. The page file is flushed. Each tree's new root is read back from the
+   file and checked.
+2. One unit at the state's entry (5.7) gives the trees their new roots,
+   drops the trees the state does not hold, and releases what of the old
+   trees is not kept. Nothing is written yet.
+3. A checkpoint of that version at the state's entry (4.6) writes its
+   meta stream, then its superblock copies into the pair the newest
+   checkpoint does not hold, each flushed. The copy's pages are on disk
+   already, so the checkpoint writes only the pages still in memory that
+   the new trees reach.
+4. Both slots of the other pair are cleared (zeros, 4.2), each flushed:
+   the older checkpoint is retired.
+5. The log, when it does not hold the state's entry durable with the same
+   term and hash:
+   - the next segment is made (3.7) with its header (3.2) giving the
+     state's entry as the entry before its first;
+   - one update of `state`, written to both slots (1.3), lists that
+     segment alone, with the marker and the committed position at the
+     state's entry;
+   - the old segment files are removed, and the folder flushed.
+
+   When the log does hold that entry, it is kept, and the marker stays
+   at or after the entry.
+
+| A crash | leaves |
+|---|---|
+| before step 3's first superblock copy | the old checkpoints and log, whole; the copy's pages are free |
+| during step 3 or 4 | the old checkpoints and log, or the new checkpoint as the newest, its pages flushed. An older one may remain beside it, whose log no longer leads to the installed entry |
+| after step 3, before step 5's update of `state` | a newest checkpoint past the marker, whose entry the log does not hold. The open finishes the install (below) |
+| after step 5's update | the installed state and its log. Segment files `state` no longer lists are removed by the next open (3.1) |
+
+**An open that finishes an install.** A member's open whose newest
+checkpoint is past the marker reads the log from that checkpoint as
+usual (6.2). When the log does not hold the checkpoint's entry (it ends
+before it, or holds another entry there), the open does step 5 itself,
+discarding the log. When `state` carries the mark of a passed-over copy,
+the same update also records the member in repair, its required end not
+yet known (1.2).
+
+Only an install leaves that shape. A checkpoint is of a published entry,
+which the marker covers. The one exception is a copy of `state` that was
+passed over, whose marker can be one advance behind: the log then holds
+the checkpoint's entry, and the open reads on as 6.2 says.
+
+### 6.9 Limits
 
 - The store does not keep a mark that a start passed over a copy of
   `state` (a design change under review, not in section 1 or
