@@ -21,7 +21,9 @@ rather than applied again each time its reservation doubles).
   records of ten, with Name's and Creator's value indexes stored by the
   file engine (`index`): 131.2 MB and 655.8 MB. The 1,000,000-record file
   is the largest this machine's rules allow: its store's page file is
-  1,024.6 MB (977 MiB), under 1 GiB, and a larger file's would not be.
+  1,024.6 MB (977 MiB), under 1 GiB, and a larger file's would not be. A
+  start killed part way through its import grew it to 1,458.9 MB, past
+  that, in one run below.
 - **The builds**, release, each started by `engines` as the server binary
   (`OM_TIMING_SERVER`): *before*, the head of #1838 (`0ee891b4b`), whose
   store engine imports outside any log; *without #1614*, this pull
@@ -101,11 +103,67 @@ the newest checkpoint but the start's own.
   checkpoint lets the log go: 201 MB and 268 MB of segments here, kept for
   the two checkpoints on disk (server-storage-format.md 6.7).
 
+## A start killed part way through its import
+
+The first start of each file killed part way through its import
+(`OM_TIMING_KILL_AFTER`, SIGKILL), then started again on the same folder:
+its open replays the log after the newest checkpoint, discards the
+import's group with an `empty` entry, and the start imports the file
+again. Measured at `a7a3b6c0d` (the build with #1614's fix and the open's
+duration in its log line), one run each, load 6 to 12:
+
+| File | Killed after | Entries replayed (from the checkpoint of entry) | The open, replay included | The start, to the file hosted | Resident once hosted |
+|---|---|---|---|---|---|
+| 200,000 records | 8 s | 289 (0) | 4.88 s | 19.84 s | 347 MB |
+| 200,000 records | 12 s | 502 (0) | 7.82 s | 21.49 s | 340 MB (peak 345 MB) |
+| 1,000,000 records | 40 s | 10 (1,216) | 0.71 s | 71.77 s | 808 MB |
+| 1,000,000 records | 65 s | 511 (2,135) | 5.77 s | 76.30 s | 814 MB |
+
+- **The replay** is bounded by the checkpoints an import takes when the
+  pages waiting reach their budget (16,384 pages): the 200,000-record
+  import reached none in 8 or 12 s, so its open replayed every part from
+  the store's creation (289 and 502 entries, 4.9 and 7.8 s); the
+  1,000,000-record one replayed what followed its last checkpoint (10 and
+  511 entries). At most about one budget of pages, 256 MiB, is replayed:
+  about 6 s here for 511 entries.
+- **The start after it** takes the replay and a whole import: 19.8 to
+  21.5 s against 14.3 to 17.0 s for a first start of the 200,000-record
+  file, 71.8 to 76.3 s against 78.4 to 100.5 s of the 1,000,000-record one
+  (measured at another time and load than the first starts above).
+- **Memory** once hosted is the import's, a little more at 1,000,000
+  records (808 to 814 MB against 718 MB) as the replay's pages join the
+  cache.
+- **The space** an import killed part way leaves, measured at
+  `22f6a8b0d`, whose start reports the page file's pages, free and to be
+  freed, and the log's segments: the import done again after the kill,
+  the server stopped cleanly and started once more, against an import that
+  was not stopped and the same stop and start.
+
+  | File | Killed after | Pages, free, to be freed | In use | The page file |
+  |---|---|---|---|---|
+  | 200,000 records | not killed | 13,527, 1,068, 476 | 11,983 | 221.6 MB |
+  | 200,000 records | 6 s | 13,527, 1,068, 476 | 11,983 | 221.6 MB |
+  | 1,000,000 records | not killed | 62,537, 2,139, 475 | 59,923 | 1,024.6 MB |
+  | 1,000,000 records | 65 s | 89,041, 2,543, 26,446 | 60,052 | 1,458.9 MB |
+
+  The pages in use are the clean import's, within 129 pages at 1,000,000
+  records (the store's own tree, with its discard and the starts' entries):
+  no page of the discarded import is kept. Its pages are given back to the
+  free pages as checkpoints let them go, each examining 4,096 dying pages
+  (`RECLAIM_AFTER_CHECKPOINT`), and each start says how many wait. At
+  200,000 records they were free before the import ran again and were
+  reused; at 1,000,000 records the discarded part, about 2,400 parts, was
+  larger than what the import's checkpoints freed while it ran, the page
+  file grew by 434 MB for the new import, and 26,446 pages still wait to be
+  freed by later checkpoints. The page file does not shrink: what it frees
+  it reuses.
+
 ## Reproduce
 
 `tests/view_timings.rs`, `engines`, as
 [store-engine-file.md](store-engine-file.md) says, with the server binary
 of each build named by `OM_TIMING_SERVER`, `OM_TIMING_READS=none` for a
-start alone, `OM_TIMING_STOP=clean` for a clean stop, each step under the
+start alone, `OM_TIMING_STOP=clean` for a clean stop,
+`OM_TIMING_KILL_AFTER` for a start killed part way, each step under the
 same cap, with `uptime` and `free -g` checked first. Remove the generated
 files and store folders afterwards.
