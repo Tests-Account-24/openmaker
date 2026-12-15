@@ -1908,6 +1908,83 @@ fn portal_rows_move_and_write_their_records() {
 }
 
 #[test]
+fn a_found_set_portal_commits_only_when_moving_to_another_record() {
+    let hosted = host_with("found-rows", |root| {
+        root.put(
+            &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+            OwnedNode::leaf(Vec::new(), portal_only_store(OCCURRENCE, NAME)),
+        );
+        add_layout_trigger_script(root, TriggerEvent::RecordCommit, 92, "refuse once");
+        add_script(
+            root,
+            &hidden(fixture::script(
+                92,
+                "Refuse once",
+                vec![
+                    note("$$calls", "$$calls + 1"),
+                    fixture::exit_with("$$calls > 1"),
+                ],
+            )),
+        );
+        let select = |n| {
+            let mut step = go_to_portal_row_number(n);
+            step.set_flag(flag::SELECT_ALL, true);
+            step
+        };
+        let state = r#"Get ( LastError ) & "/" & Get ( RecordNumber ) & "/" &
+            Get ( ActivePortalRowNumber ) & "/" & Get ( RecordOpenState ) & "/" & $$calls"#;
+        add_script(
+            root,
+            &fixture::script(
+                91,
+                "Found rows",
+                vec![
+                    fixture::on(86, true),
+                    fixture::go_to_layout(PORTALS),
+                    fixture::go_to_record(1),
+                    note("$$calls", "0"),
+                    set_field(OCCURRENCE, NAME, 1, r#""edit""#),
+                    select("1"),
+                    note("$same", state),
+                    select("99"),
+                    note("$past", state),
+                    select("2"),
+                    note("$veto", state),
+                    without_dialog(51),
+                    select("2"),
+                    note("$second", state),
+                    go_to_portal_row(3),
+                    note("$previous", state),
+                    note("$field", "Get ( ActiveFieldName )"),
+                    // Even if Go to Record kept the field in row 1, choosing
+                    // that row again must also make its record current.
+                    fixture::go_to_record(2),
+                    note("$last", "Get ( RecordNumber )"),
+                    go_to_portal_row_number("1"),
+                    note("$back", state),
+                    set_field(OCCURRENCE, NAME, 1, r#""saved""#),
+                    select("2"),
+                    note("$saved", state),
+                    show(
+                        r#""found " & $same & " " & $past & " " & $veto & " " & $second &
+                            " " & $previous & " " & $field & " " & $last & " " & $back & " " & $saved"#,
+                    ),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    let mut expected = stored(&hosted, TABLE, &[(NAME, 1)]);
+    expected[0].1[0] = "saved".into();
+    expect(
+        &mut app,
+        "Found rows",
+        "found 0/1/1/2/0 101/1/1/2/0 20/1/0/2/1 0/2/2/0/1 0/1/1/0/1 Name 2 0/1/1/0/1 0/2/2/0/2",
+    );
+    assert_eq!(stored(&hosted, TABLE, &[(NAME, 1)]), expected);
+}
+
+#[test]
 fn quick_find_needs_every_word_in_a_searched_field() {
     let hosted = host("quick");
     let mut app = open(&hosted);
