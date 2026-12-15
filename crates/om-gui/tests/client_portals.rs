@@ -5821,16 +5821,19 @@ fn a_script_writes_the_record_selected_on_the_portal_background() {
     common::wait_for_label(&mut app, "Portal Row 2");
     for (row, source, first, second) in [
         (1, None, "first", "second!"),
-        (2, Some(0), "first!", "second!"),
-        (1, Some(1), "first!", "second!!"),
+        (2, Some("second!"), "first!", "second!"),
+        (1, Some("first!"), "first!", "second!!"),
     ] {
-        if let Some(index) = source {
-            let editor = || By::new().label("Notes::Body");
-            app.query_all(editor()).nth(index).unwrap().focus();
+        if let Some(value) = source {
+            // The commit can finish before the sorted portal has reloaded.
+            // Focus the editor showing the previous write.
+            let editor = || By::new().label("Notes::Body").value(value);
+            common::wait_until(&mut app, value, |app| {
+                app.state().is_settled() && app.query(editor()).is_some()
+            });
+            app.get(editor()).focus();
             common::wait_until(&mut app, "the previous row's editor", |app| {
-                app.query_all(editor())
-                    .nth(index)
-                    .is_some_and(|n| n.is_focused())
+                app.query(editor()).is_some_and(|n| n.is_focused())
             });
         }
         let started = app.state().scripts_started().len();
