@@ -109,7 +109,8 @@ use std::time::{Duration, Instant};
 
 use log::debug;
 use om_hbam::writer::{
-    index_entry_cost, unwritable, unwritable_key, Unwritable, MAX_INDEX_ENTRY, MAX_INLINE_VALUE,
+    index_entry_cost, unwritable, unwritable_key, unwritable_key_len, Unwritable, MAX_INDEX_ENTRY,
+    MAX_INLINE_VALUE,
 };
 use om_hbam::{serial, OwnedNode};
 use om_store::draft::{Bounds, Draft, DraftError, DraftPages, Frozen, Mark, Net};
@@ -1172,7 +1173,7 @@ impl StoreBacking {
                 continue;
             }
             let refused = match held.split.get(path) {
-                Some(length) => unwritable_key(path, false, &vec![0; *length]),
+                Some(length) => unwritable_key_len(path, false, *length),
                 None => unwritable_key(path, node.is_list(), node.value()),
             };
             if let Some(refused) = refused {
