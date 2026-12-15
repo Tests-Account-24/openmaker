@@ -44,14 +44,19 @@
 //! **The savepoint** is a nested [`Mark`] of the draft, taken with the
 //! state beside the tree; taking it back restores both. **The loan** is a
 //! [`Frozen`] version taken once the waiting writes are applied, read
-//! through by the lent subtree's path; a read of it that fails is noted
-//! and answered as nothing there, and the transaction then fails the loan
-//! as a read that failed (`Transaction::lend`). **The state beside the
-//! tree** (the derived state with its verified-index marks and kept
-//! counts, the bases of stored calculations, and the generation that says
-//! when the accounts are decoded again) is kept by version: each savepoint
-//! level records it as it was, and what the change changed of it, exactly
-//! as the file engine's journal does, so that both answer the same.
+//! through by the lent subtree's path. A read that fails as the backing
+//! looks for the lent node is the loan's failure, answered before any work
+//! runs (never taken for the node there or not there); a read of the loan
+//! that fails later is noted and answered as nothing there, and the
+//! transaction then fails the loan as a read that failed
+//! (`Transaction::lend`). A read the derived state or the accounts need
+//! that fails refuses the change, never leaving a schema or accounts read
+//! from part of the tree. **The state beside the tree** (the derived state
+//! with its verified-index marks and kept counts, the bases of stored
+//! calculations, and the generation that says when the accounts are decoded
+//! again) is kept by version: each savepoint level records it as it was,
+//! and what the change changed of it, exactly as the file engine's journal
+//! does, so that both answer the same.
 //!
 //! **Reads with a limit.** A subtree or a page of subtrees read with a
 //! limit other than `NO_LIMIT` is not answered as the file engine answers
@@ -1220,23 +1225,33 @@ impl StoreBacking {
         let version = self.version;
         let current = self.state.derived.clone();
         let work = self.work.get_mut().unwrap_or_else(PoisonError::into_inner);
+        // `Err((unreadable, why))`: a page of the draft that does not read
+        // (the change is refused: what it reads is not the tree), or a
+        // catalog that does not decode or is past a limit (the schema last
+        // read is kept, as the file engine keeps it).
         let read = work
             .apply_waiting()
-            .and_then(|()| work.view(version).map_err(|e| e.to_string()))
+            .map_err(|why| (true, why))
+            .and_then(|()| work.view(version).map_err(|e| (true, e.to_string())))
             .and_then(|view| {
                 derived::read_catalog(&view)
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| (matches!(e, om_hbam::Error::Io(_)), e.to_string()))
                     .and_then(|catalog| {
                         current
                             .with_catalog(&view, catalog)
-                            .map_err(|e| e.to_string())
+                            .map_err(|e| (matches!(e, ReadError::Unreadable { .. }), e.to_string()))
                     })
             });
         match read {
             Ok(derived) => self.state.derived = Arc::new(derived),
-            // `e` names a path, an offset or a fixed reason, never a
+            // `why` names a path, an offset or a fixed reason, never a
             // node's value (`om_hbam::Error`, `ReadError`).
-            Err(e) => debug!("the store backing kept the schema it last read: {e}"),
+            Err((true, why)) => {
+                self.record
+                    .refused
+                    .get_or_insert(format!("a read the derived state needed failed: {why}"));
+            }
+            Err((false, why)) => debug!("the store backing kept the schema it last read: {why}"),
         }
     }
 
@@ -1247,7 +1262,6 @@ impl StoreBacking {
         if self.state.accounts_at == self.state.generation {
             return;
         }
-        self.keep_schema();
         let version = self.version;
         let work = self.work.get_mut().unwrap_or_else(PoisonError::into_inner);
         let accounts = match work
@@ -1258,6 +1272,16 @@ impl StoreBacking {
             Ok(view) => derived::read_accounts(&view),
             Err(error) => Err(error),
         };
+        // A page of the draft that does not read is no answer about the
+        // accounts: the change is refused, and the accounts stay to be read
+        // again. Accounts past their limit are the file engine's answer too.
+        if let Err(error @ ReadError::Unreadable { .. }) = &accounts {
+            self.record
+                .refused
+                .get_or_insert(format!("a read of the accounts failed: {error}"));
+            return;
+        }
+        self.keep_schema();
         self.state.derived = Arc::new(self.state.derived.with_accounts(version, accounts));
         self.state.accounts_at = self.state.generation;
     }
@@ -1429,22 +1453,25 @@ impl StoreBacking {
 
     /// Lend the subtree at `path`: a frozen version of the tree as written,
     /// read at `path`; `None` when nothing is there.
-    pub(crate) fn lend(&mut self, path: &[&[u8]]) -> Option<(Frozen<Beneath>, Vec<Vec<u8>>)> {
+    pub(crate) fn lend(&mut self, path: &[&[u8]]) -> Result<Option<StoreLoan>, ReadError> {
         let version = self.version;
         let work = self.work.get_mut().unwrap_or_else(PoisonError::into_inner);
-        if let Err(why) = work.apply_waiting() {
-            self.record.refused.get_or_insert(why);
-            return None;
-        }
-        let there = work
-            .view(version)
-            .and_then(|view| view.node(path).map(|node| node.is_some()))
-            // A loan whose node cannot be read is made all the same: its
-            // reads fail, and the loan with them.
-            .unwrap_or(true);
-        there.then(|| (work.draft.frozen(), owned_path(path)))
+        work.apply_waiting().map_err(|why| {
+            self.record.refused.get_or_insert(why.clone());
+            unreadable(path, why)
+        })?;
+        // Whether the node is there decides whether there is a loan at all:
+        // a read of it that fails is the loan's failure, answered before any
+        // work runs, never taken for "there" or "not there" (a fault that
+        // clears would then lend a node that is not there).
+        let there = work.view(version)?.node(path)?.is_some();
+        Ok(there.then(|| (work.draft.frozen(), owned_path(path))))
     }
 }
+
+/// A loan of the store backing: the tree as written, frozen, and the path
+/// lent.
+pub(crate) type StoreLoan = (Frozen<Beneath>, Vec<Vec<u8>>);
 
 /// Put the tree under `root` (each node under it, in key order, as the
 /// store engine's edits hold it, [`edit_node`]) into a new tree `name` of

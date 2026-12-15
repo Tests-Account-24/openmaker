@@ -488,11 +488,13 @@ impl<'a> Transaction<'a> {
     /// earlier writes beneath it laid over (op73 releases container data
     /// before its recalculation lends the library), frozen for the loan,
     /// which is the same thing, since nothing beneath `path` is written
-    /// while it lasts. A read of it that fails there (the store engine's;
-    /// the file engine's never fail) is noted by the loan and answered as a
-    /// member the library does not hold; the operation then counts it as a
-    /// read that failed (docs/server-storage.md 5, "A read that fails"),
-    /// which takes its change back. A loan cannot outlive the operation: it
+    /// while it lasts. A read that fails as the store engine looks for the
+    /// node fails the loan before `work` runs; a read of the lent subtree
+    /// that fails there (the store engine's; the file engine's never fail)
+    /// is noted by the loan and answered as a member the library does not
+    /// hold, and the loan then fails. Either is a read that failed for the
+    /// operation (docs/server-storage.md 5, "A read that fails"), which
+    /// takes its change back. A loan cannot outlive the operation: it
     /// ends when `work` returns, and loans do not nest.
     pub(super) fn lend<T>(
         &mut self,
@@ -501,7 +503,9 @@ impl<'a> Transaction<'a> {
     ) -> Result<T, ReadError> {
         assert!(self.lent.is_none(), "a loan while another lasts");
         let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
-        let taken = self.backing.lend(&segments);
+        // A read that fails as the store engine looks for the node fails
+        // the loan before `work` runs.
+        let taken = self.backing.lend(&segments)?;
         #[cfg(debug_assertions)]
         if let Some(check) = &mut self.check {
             check.lend(path);

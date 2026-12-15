@@ -103,6 +103,11 @@ enum Step {
     Prune(Vec<Vec<u8>>, u8),
     /// One read at the path.
     Read(Vec<Vec<u8>>, Read),
+    /// A read of the page store beneath the store backing's draft fails:
+    /// the read that many from now, once, or (with `true`) every read of a
+    /// page drawn by that number, for good. Nothing on the file backing,
+    /// whose reads never fail.
+    Fault(u64, bool),
     /// A savepoint around the steps, kept or taken back.
     Savepoint(Vec<Step>, bool),
     /// A loan of the path around the steps, which stay clear of it.
@@ -232,6 +237,7 @@ fn steps(rng: &mut Rng, count: u64, depth: u64, lent: Option<&[Vec<u8>]>) -> Vec
                 let inner = steps(rng, count, depth + 1, Some(&lent));
                 Step::Lend(lent, inner)
             }
+            19 if rng.percent(40) => Step::Fault(rng.below(24), rng.percent(30)),
             _ => Step::Read(at, read(rng)),
         };
         if let Step::Put(at, _)
@@ -245,6 +251,12 @@ fn steps(rng: &mut Rng, count: u64, depth: u64, lent: Option<&[Vec<u8>]>) -> Vec
         // After a run of children removed, half the time the read a check
         // makes of that node: its first page, as many as the children
         // before the run may be.
+        // Before a loan, a third of the time a read beneath the store
+        // backing's draft that fails soon: one of those the loan makes as
+        // it looks for its node, or one of the batch before.
+        if matches!(step, Step::Lend(..)) && rng.percent(33) {
+            out.push(Step::Fault(rng.below(8), false));
+        }
         let aimed = match &step {
             Step::Prune(at, from) if rng.percent(50) => Some(Step::Read(
                 at.clone(),
@@ -317,8 +329,9 @@ fn reads(tx: &Transaction<'_>, path: &[Vec<u8>], kind: &Read, out: &mut Vec<Stri
     out.push(format!("{kind:?} {path:?}: {answer}"));
 }
 
-/// Run `steps` on `tx`, each answer as text into `out`.
-fn run(tx: &mut Transaction<'_>, steps: &[Step], out: &mut Vec<String>) {
+/// Run `steps` on `tx`, each answer as text into `out`; `pages`, the page
+/// store beneath a store backing's draft, for the faults.
+fn run(tx: &mut Transaction<'_>, steps: &[Step], out: &mut Vec<String>, pages: Option<&MemStore>) {
     for step in steps {
         match step {
             Step::Put(at, node) => out.push(format!(
@@ -346,9 +359,20 @@ fn run(tx: &mut Transaction<'_>, steps: &[Step], out: &mut Vec<String>) {
                 }
             }
             Step::Read(at, kind) => reads(tx, at, kind, out),
+            Step::Fault(n, for_good) => {
+                if let Some(pages) = pages {
+                    if *for_good {
+                        let numbers = pages.numbers();
+                        pages.fail_reads(numbers[*n as usize % numbers.len()], u32::MAX);
+                    } else {
+                        pages.fail_call(Some(*n));
+                    }
+                }
+                out.push(format!("fault {n} {for_good}"));
+            }
             Step::Savepoint(inner, keep) => {
                 let done: Result<(), ()> = tx.savepoint(|tx| {
-                    run(tx, inner, out);
+                    run(tx, inner, out, pages);
                     if *keep {
                         Ok(())
                     } else {
@@ -359,7 +383,7 @@ fn run(tx: &mut Transaction<'_>, steps: &[Step], out: &mut Vec<String>) {
             }
             Step::Lend(at, inner) => {
                 let lent = tx.lend(at, |tx, lent| {
-                    run(tx, inner, out);
+                    run(tx, inner, out, pages);
                     Ok(lent.map(|lent| {
                         let whole = lent.at(&[]).map(|n| n.into_owned());
                         let child = lent.at(&[&[1]]).map(|n| n.into_owned());
@@ -389,6 +413,15 @@ fn whole(tx: &Transaction<'_>, out: &mut Vec<String>) {
 /// A store backing over `root` in a page store in memory, read as the
 /// file engine's store `file` is (its version, derived state and bases).
 fn store_backing(root: &OwnedNode, file: &Store, plant: Option<Plant>) -> StoreBacking {
+    store_backing_over(root, file, plant).0
+}
+
+/// [`store_backing`], with the page store beneath its draft.
+fn store_backing_over(
+    root: &OwnedNode,
+    file: &Store,
+    plant: Option<Plant>,
+) -> (StoreBacking, Arc<MemStore>) {
     let pages = Arc::new(MemStore::new(Numbering::Sequential));
     let name = TreeName::new(b"t".to_vec()).unwrap();
     // Small units, so that the tree spans several entries' pages.
@@ -400,7 +433,7 @@ fn store_backing(root: &OwnedNode, file: &Store, plant: Option<Plant>) -> StoreB
         accounts_at: 0,
     };
     let mut backing = StoreBacking::over(
-        Arc::new(Beneath::new(pages)),
+        Arc::new(Beneath::new(pages.clone())),
         made,
         entry,
         file.version(),
@@ -409,27 +442,41 @@ fn store_backing(root: &OwnedNode, file: &Store, plant: Option<Plant>) -> StoreB
     )
     .unwrap();
     backing.plant(plant);
-    backing
+    (backing, pages)
+}
+
+/// An answer of the store backing that says a read beneath its draft
+/// failed: a read's, a write's, a loan's, or the transaction's refusal.
+fn failed(answer: &str) -> bool {
+    answer.contains("Unreadable")
+        || answer.contains("a read the write needed failed")
+        || answer.contains("refused true")
 }
 
 /// Seed `seed`'s run on both backings: the first answer that differs.
+/// After a read beneath the store backing's draft was made to fail, the
+/// first answer that differs may say that a read failed, and nothing after
+/// it is compared: the operation fails there, and its change is taken back.
 fn compare(seed: u64, plant: Option<Plant>) -> Result<(), String> {
     let mut rng = Rng(seed);
     let start = tree(&mut rng);
     let count = 16 + rng.below(48);
     let steps = steps(&mut rng, count, 0, None);
     let mut file = store_of(start.clone());
-    let backing = store_backing(&start, &file, plant);
+    let (backing, pages) = store_backing_over(&start, &file, plant);
     let (mut theirs, mut ours) = (Vec::new(), Vec::new());
     {
         let mut tx = Transaction::new(&mut file);
-        run(&mut tx, &steps, &mut theirs);
+        run(&mut tx, &steps, &mut theirs, None);
         whole(&tx, &mut theirs);
     }
     let mut tx = Transaction::over(Backing::store(backing));
-    run(&mut tx, &steps, &mut ours);
+    run(&mut tx, &steps, &mut ours, Some(&pages));
     whole(&tx, &mut ours);
     match theirs.iter().zip(&ours).position(|(a, b)| a != b) {
+        Some(at) if failed(&ours[at]) && ours[..at].iter().any(|a| a.starts_with("fault ")) => {
+            Ok(())
+        }
         Some(at) => Err(format!(
             "seed {seed}, answer {at}:\n file:  {}\n store: {}",
             theirs[at], ours[at]
@@ -443,7 +490,9 @@ fn compare(seed: u64, plant: Option<Plant>) -> Result<(), String> {
 /// store backing as on the file backing, and leaves the same tree. Each
 /// read is a step of its own, made against whatever waits then, so that the
 /// reads the store backing answers without applying the waiting writes
-/// meet them. `OM_MODEL_SEEDS` runs that many seeds instead.
+/// meet them. A read of the page store beneath the store backing's draft
+/// that fails, once or for good, is answered as a read that failed and
+/// never as anything else. `OM_MODEL_SEEDS` runs that many seeds instead.
 #[test]
 fn the_store_backing_answers_as_the_file_backing() {
     let seeds = std::env::var("OM_MODEL_SEEDS").map_or(1_000, |n| n.parse().unwrap());
@@ -717,4 +766,98 @@ fn a_node_with_children_and_no_list_flag_answers_otherwise_on_each_backing() {
     let store_head = removed(&mut Transaction::over(Backing::store(store)));
     let head = |list| Some(Head { list, value: None });
     assert_eq!((file_head, store_head), (head(false), head(true)));
+}
+
+/// A read beneath the store backing's draft that fails as a loan begins
+/// fails the loan. Whichever of the loan's reads fails, once, with the lent
+/// node there or not, the loan answers as on the file backing or with the
+/// read's error: never with a node the tree does not hold, or without one
+/// it does. A read that fails before the loan's work would run keeps it
+/// from running.
+#[test]
+fn a_read_that_fails_as_a_loan_begins_fails_the_loan() {
+    let mut start = OwnedNode::list(Vec::new(), Vec::new());
+    for top in (1..=12).filter(|top| *top != 8) {
+        for child in 1..=3 {
+            start.put(&[&[top], &[child]], leaf(&[top, child]));
+        }
+    }
+    let file = store_of(start.clone());
+    for path in [at(&[9]), at(&[8]), at(&[9, 2]), at(&[9, 7])] {
+        // The loan's answer, whether it failed, and how many calls the page
+        // store had taken when its work began.
+        let loan = |tx: &mut Transaction<'_>, pages: Option<&MemStore>| {
+            let mut began = None;
+            let answer = tx.lend(&path, |_, lent| {
+                began = pages.map(MemStore::calls);
+                Ok(lent.map(|lent| {
+                    let whole = lent.at(&[]).map(|n| n.into_owned());
+                    let child = lent.at(&[&[1]]).map(|n| n.into_owned());
+                    (whole, child)
+                }))
+            });
+            (format!("{answer:?}"), answer.is_err(), began)
+        };
+        let theirs = loan(&mut Transaction::new(&mut store_of(start.clone())), None).0;
+        for n in 0.. {
+            let (backing, pages) = store_backing_over(&start, &file, None);
+            let mut tx = Transaction::over(Backing::store(backing));
+            let before = pages.calls();
+            pages.fail_call(Some(n));
+            let (ours, failed, began) = loan(&mut tx, Some(&pages));
+            if pages.calls() - before <= n {
+                // Every read the loan makes was made, and none failed.
+                assert!(n > 0, "the loan of {path:?} read nothing");
+                assert_eq!(ours, theirs, "the loan of {path:?}");
+                break;
+            }
+            assert!(
+                ours == theirs || failed,
+                "the loan of {path:?}, its read {n} failing: {ours}; the file backing's {theirs}"
+            );
+            assert!(
+                began.is_none_or(|began| began - before <= n),
+                "the loan of {path:?} ran its work after its read {n} failed"
+            );
+        }
+    }
+}
+
+/// A read beneath the store backing's draft that fails while the derived
+/// state and the accounts are read again after a write that reaches them
+/// refuses the change: whichever of those reads fails, once, the schema and
+/// the accounts are never taken from part of the tree.
+#[test]
+fn a_read_that_fails_while_the_derived_state_is_read_again_refuses_the_change() {
+    // The schema catalogs `[3]` and layouts `[4]`, and the accounts and
+    // privilege sets of the security catalog `[23]`, each over pages of
+    // their own (none of them decodes): large values, so that they span
+    // pages the write's batch does not read.
+    let mut start = OwnedNode::list(Vec::new(), Vec::new());
+    for top in [&[3][..], &[4], &[23, 1, 5], &[23, 2, 5]] {
+        for child in 1..=8 {
+            for grandchild in 1..=3 {
+                let mut path: Vec<Vec<u8>> = top.iter().map(|s| vec![*s]).collect();
+                path.extend([vec![child], vec![grandchild]]);
+                let path: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+                start.put(&path, leaf(&[child; 400]));
+            }
+        }
+    }
+    let file = store_of(start.clone());
+    for n in 0.. {
+        let (backing, pages) = store_backing_over(&start, &file, None);
+        let mut tx = Transaction::over(Backing::store(backing));
+        // A write in the schema catalogs: the derived state is read again.
+        tx.replace(at(&[3, 1, 1]), leaf(b"x")).unwrap();
+        let before = pages.calls();
+        pages.fail_call(Some(n));
+        tx.derived();
+        if pages.calls() - before <= n {
+            assert!(n > 0, "the derived state was not read again");
+            assert!(!tx.backing.is_refused());
+            break;
+        }
+        assert!(tx.backing.is_refused(), "read {n} failing");
+    }
 }

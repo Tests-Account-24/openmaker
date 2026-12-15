@@ -445,14 +445,16 @@ impl<'a> Backing<'a> {
 
     // The loan.
 
-    /// Lend the subtree at `path`, whole and read-only.
-    pub(crate) fn lend(&mut self, path: &[&[u8]]) -> Option<Lent> {
+    /// Lend the subtree at `path`, whole and read-only: `None` when nothing
+    /// is there; a read that fails while the store engine's looks is the
+    /// loan's failure (the file engine's never fails).
+    pub(crate) fn lend(&mut self, path: &[&[u8]]) -> Result<Option<Lent>, ReadError> {
         match self {
-            Backing::File(file) => file.store.lend(path).map(Lent::file),
+            Backing::File(file) => Ok(file.store.lend(path).map(Lent::file)),
             #[cfg(any(test, debug_assertions))]
-            Backing::Store(store) => store
-                .lend(path)
-                .map(|(frozen, path)| Lent::store(frozen, path)),
+            Backing::Store(store) => Ok(store
+                .lend(path)?
+                .map(|(frozen, path)| Lent::store(frozen, path))),
         }
     }
 

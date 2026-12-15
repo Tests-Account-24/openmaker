@@ -2182,11 +2182,14 @@ answers every call as the file engine's does:
   the one around it; taken back, the draft and the state beside the tree
   are put back as `Store::roll_back` puts them back.
 - **Its loan** is a frozen version taken once the waiting writes are
-  applied, read at the lent path. A read of it that fails is noted and
-  answered as nothing there, and the loan then fails as a read that
-  failed. While a loan lasts the file engine's tree lacks the lent node,
-  which it moved out, and the store engine's holds it: a read above the
-  lent path would differ, and no operation makes one.
+  applied, read at the lent path. A read that fails as the backing looks
+  for the lent node fails the loan before any work runs; a read of the
+  loan that fails later is noted and answered as nothing there, and the
+  loan then fails as a read that failed. A read that fails while the
+  derived state or the accounts are read again refuses the change. While a
+  loan lasts the file engine's tree lacks the lent node, which it moved
+  out, and the store engine's holds it: a read above the lent path would
+  differ, and no operation makes one.
 - **The state beside the tree** (the derived state with its marks and
   kept counts, the bases, and the count of changes against which the
   accounts were last decoded) is kept by each savepoint level as the
