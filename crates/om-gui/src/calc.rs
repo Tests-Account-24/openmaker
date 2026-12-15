@@ -765,6 +765,70 @@ impl Calculations {
         self.forget_data();
     }
 
+    /// A global's editor reads the session, even while the old record page
+    /// is visible. Keep the accepted text in the display fallback only.
+    /// A fresh read still supplies the typed value and enables editing.
+    pub fn show_saved_globals(
+        &mut self,
+        session: &Session,
+        record: i64,
+        changes: &om_data::FieldChanges,
+        related: &[crate::scripting::RelatedDraft],
+    ) {
+        let (RenderState::Loaded(render), Some(occurrence), Ok(record)) = (
+            &session.render,
+            layout_occurrence(session),
+            u64::try_from(record),
+        ) else {
+            return;
+        };
+        let Some(table) = self.schema.as_ref().and_then(|s| s.table_of(occurrence)) else {
+            return;
+        };
+        // Later repetitions of the current record share the related
+        // editors' draft store. A portal row's edits do not belong here.
+        let own = related.iter().find(|d| {
+            !d.deleted && d.table == table.id && d.record == Some(record) && !d.typed.is_empty()
+        });
+        if changes.is_empty() && own.is_none() {
+            return;
+        }
+        for object in &render.layout.objects.objects {
+            let Some(spec) = object
+                .field_spec()
+                .filter(|s| om_layout::occurrence_id(s.table_key) == Some(occurrence))
+            else {
+                continue;
+            };
+            let Some(field) = spec
+                .field_id()
+                .and_then(|id| table.fields.get(&id))
+                .filter(|f| f.global)
+            else {
+                continue;
+            };
+            let rep = spec.repetition.max(1);
+            let text = if rep == 1 {
+                changes.get(&field.name)
+            } else {
+                own.and_then(|draft| {
+                    let cell = om_data::rules::cell_of(field.id, rep as u32)?;
+                    draft
+                        .cells
+                        .get(&cell)
+                        .filter(|_| draft.typed.contains(&cell))
+                })
+            };
+            if let Some(text) = text {
+                let key = ((render.layout.id, object.id, record, None), rep);
+                // Only the objects already drawn can show an old value.
+                if let Some((value, _)) = self.last.get_mut().values.get_mut(&key) {
+                    *value = Value::text(text.as_deref().unwrap_or_default());
+                }
+            }
+        }
+    }
+
     /// The file reconnected: its provider's data generations start again
     /// (a new session), so the newest one the window saw is no baseline
     /// any more, and all its data is read again.

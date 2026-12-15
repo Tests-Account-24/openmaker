@@ -6811,15 +6811,24 @@ fn a_browse_save_validates_the_proposed_repetitions_of_a_required_global() {
     common::text_field(&app, "Setting").focus();
     app.step();
     app.event(egui::Event::Text("7".into()));
-    // The save can finish before the editors reload. Clearing the old
-    // editor can leave the first repetition at 7.
-    common::save_edited_record(&mut app);
-    common::wait_until(&mut app, "the saved first repetition", |app| {
-        common::find_text_field(app, "Setting")
-            .and_then(|f| f.value())
-            .as_deref()
-            == Some("7")
-    });
+    // The session reload can lag behind either save. Once the edit is
+    // accepted, the first editor must never go back to its old value.
+    let save = |app: &mut common::App, expected: &str| {
+        common::wait_until(app, "the edit registered", common::unsaved);
+        common::save_record(app);
+        common::wait_until(app, "the saved global", |app| {
+            assert!(app.state().error().is_none(), "{:?}", app.state().error());
+            if common::editing(app) {
+                return false;
+            }
+            assert_eq!(
+                common::text_field(app, "Setting").value().as_deref(),
+                Some(expected)
+            );
+            app.state().is_settled()
+        });
+    };
+    save(&mut app, "7");
 
     common::text_field(&app, "Setting").focus();
     app.step();
@@ -6838,7 +6847,7 @@ fn a_browse_save_validates_the_proposed_repetitions_of_a_required_global() {
     common::text_field(&app, "Tasks::Setting").focus();
     app.step();
     app.event(egui::Event::Text("3".into()));
-    common::save_edited_record(&mut app);
+    save(&mut app, "");
     expect(&mut app, "Read setting", "setting :3");
 }
 

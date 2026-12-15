@@ -2911,6 +2911,26 @@ impl OpenMakerApp {
         self.w.find.current = self.w.find.current.min(self.w.find.requests.len() - 1);
         // The record's unsaved values.
         if let (Some(layout), Some(record)) = (state.layout, state.record) {
+            // A Browse commit with later repetitions comes back through
+            // the worker. Revert already removed the editor drafts.
+            if data_changed
+                && !self.w.record_capabilities.globals.is_empty()
+                && self.script.saving == Some(self.w.id)
+                && self.script.saving_record == Some((layout, record))
+                && previous.layout == state.layout
+                && previous.record == state.record
+                && state.drafts.is_empty()
+                && state.uncommitted.is_empty()
+            {
+                if let Some(session) = &self.w.session {
+                    self.w.calcs.show_saved_globals(
+                        session,
+                        record,
+                        &previous.drafts,
+                        &previous.uncommitted.related,
+                    );
+                }
+            }
             // A refused worker save may have read a newer row. It must not
             // replace the originals of the UI draft whose accepted version
             // is retained: that would turn a real conflict into "unchanged".
