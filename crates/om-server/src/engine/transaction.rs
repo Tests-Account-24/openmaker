@@ -1534,8 +1534,10 @@ impl<'a> Locks<'a> {
                 other => {
                     differs.get_or_insert_with(|| {
                         format!(
-                            "the store backing's run asked the lock table {ask:?} where the \
-                             file engine's asked {other:?}"
+                            "the store backing's run asked the lock table {} where the file \
+                             engine's asked {}",
+                            ask.described(),
+                            other.map_or("nothing more".into(), |(asked, _)| asked.described())
                         )
                     });
                     LockAnswer::Done
@@ -1560,9 +1562,10 @@ impl<'a> Locks<'a> {
             Some(Calls::Recording(calls)) => Ok(calls),
             Some(Calls::Replaying(_, Some(differs))) => Err(differs),
             Some(Calls::Replaying(left, None)) if !left.is_empty() => Err(format!(
-                "the store backing's run left {} calls of the lock table unasked, the first {:?}",
+                "the store backing's run left {} calls of the lock table unasked, the first {}",
                 left.len(),
                 left.front()
+                    .map_or(String::new(), |(asked, _)| asked.described())
             )),
             Some(Calls::Replaying(..)) | None => Ok(Vec::new()),
         };
@@ -1628,6 +1631,65 @@ pub(super) enum LockAsk {
     ReleaseConnection(u32),
     LockWhileStored(LockUser, String, Vec<(KeyPath, u16)>),
     ReleaseWhileStored,
+}
+
+#[cfg(debug_assertions)]
+impl LockAsk {
+    /// The call's kind and the paths it names, without the holder's name
+    /// (a session's and an account's), for the shadow's message.
+    fn described(&self) -> String {
+        match self {
+            LockAsk::Holds(path, _, kind) => format!("holds {path:02x?} type {kind}"),
+            LockAsk::HeldByOther(path, _) => format!("held by another {path:02x?}"),
+            LockAsk::Lock(path, _, kind, _) => format!("lock {path:02x?} type {kind}"),
+            LockAsk::Upgrade(path, _, from, to, _) => {
+                format!("upgrade {path:02x?} from {from} to {to}")
+            }
+            LockAsk::Unlock(path, _, kind) => format!("unlock {path:02x?} type {kind}"),
+            LockAsk::Hold => "hold".into(),
+            LockAsk::ReleasePath(path, _) => format!("release {path:02x?}"),
+            LockAsk::ReleaseTxn(_) => "release a transaction's".into(),
+            LockAsk::ReleaseConnection(_) => "release a connection's".into(),
+            LockAsk::LockWhileStored(_, _, locks) => {
+                format!("lock while stored {} paths", locks.len())
+            }
+            LockAsk::ReleaseWhileStored => "release what was held while stored".into(),
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+impl LocksState {
+    /// Which of the lists differ from `theirs`, by their lengths, for the
+    /// shadow's message.
+    pub(super) fn difference(&self, theirs: &LocksState) -> String {
+        let mut parts = Vec::new();
+        if self.taken != theirs.taken {
+            parts.push(format!(
+                "locks taken ({} against {})",
+                self.taken.len(),
+                theirs.taken.len()
+            ));
+        }
+        if self.releases != theirs.releases {
+            parts.push(format!(
+                "releases once stored ({} against {})",
+                self.releases.len(),
+                theirs.releases.len()
+            ));
+        }
+        if self.while_stored != theirs.while_stored {
+            parts.push(format!(
+                "locks held while stored ({} against {})",
+                self.while_stored.len(),
+                theirs.while_stored.len()
+            ));
+        }
+        format!(
+            "{} (the store backing's, then the file engine's)",
+            parts.join(", ")
+        )
+    }
 }
 
 /// The answer a call of the lock table got.

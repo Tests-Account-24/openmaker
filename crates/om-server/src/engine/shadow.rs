@@ -41,6 +41,17 @@
 //! locale), the verified-index marks, the kept counts and the bases of
 //! stored calculations.
 //!
+//! **What a difference prints** tells where to look and holds no content
+//! of the file or of the request, as a debug server run on a real file
+//! writes it to its log: which part differs (the reply, the notices, the
+//! read-only hold; a flag of what the transaction keeps; a list of the
+//! locks; a call of the lock table; a draw), each side's reply kind and
+//! enum causes, numbers (notices, log lines, locks, draws, reads), short
+//! digests of the values that differ, and paths (the tree's first
+//! difference, a library, a lock's path). Never a reply's or a notice's
+//! values, a log line's text, a lock holder's name, a draw's bytes or a
+//! panic's message (the panic hook prints that).
+//!
 //! **Not run on the twin**, counted by operation and why: an account edit
 //! that carries passwords (they are never copied, `super::Password`); a
 //! file whose tree holds a value or a path past what the store holds; a
@@ -528,22 +539,115 @@ impl FileRun {
     }
 }
 
-/// `value`'s `Debug`, cut short for a panic's message.
-fn shown(value: &dyn std::fmt::Debug) -> String {
-    let debug = format!("{value:?}");
-    match debug.char_indices().nth(1_500) {
-        Some((at, _)) => format!("{}...", &debug[..at]),
-        None => debug,
+/// The start of `value`'s `Debug` up to its first `(`, space or `{`: an
+/// enum's variant, which holds no content.
+fn variant(value: &dyn std::fmt::Debug) -> String {
+    use std::fmt::Write;
+    struct Variant(String);
+    impl Write for Variant {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            for c in text.chars() {
+                if matches!(c, '(' | ' ' | '{') {
+                    return Err(std::fmt::Error);
+                }
+                self.0.push(c);
+            }
+            Ok(())
+        }
     }
+    let mut variant = Variant(String::new());
+    let _ = write!(variant, "{value:?}");
+    variant.0
 }
 
-/// The text of a panic's payload.
-fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
-    panic
-        .downcast_ref::<&str>()
-        .map(|s| (*s).to_owned())
-        .or_else(|| panic.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "a panic".into())
+/// A short SHA-256 of `value`'s `Debug`: tells two values apart without
+/// showing either.
+fn digest(value: &dyn std::fmt::Debug) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, format!("{value:?}").as_bytes());
+    digest.as_ref()[..6]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Where two outcomes differ, without their content: which parts, each
+/// side's reply kind, the notices' number, a digest of each.
+fn outcome_difference(ours: &Outcome, theirs: &Outcome) -> String {
+    let mut parts = Vec::new();
+    if ours.reply != theirs.reply {
+        parts.push(format!(
+            "the reply ({} {} on the store backing, {} {} on the file engine)",
+            variant(&ours.reply),
+            digest(&ours.reply),
+            variant(&theirs.reply),
+            digest(&theirs.reply)
+        ));
+    }
+    if ours.notices != theirs.notices {
+        parts.push(format!(
+            "the notices ({} changes {} on the store backing, {} {} on the file engine)",
+            ours.notices.changes.len(),
+            digest(&ours.notices),
+            theirs.notices.changes.len(),
+            digest(&theirs.notices)
+        ));
+    }
+    if ours.holds_read_only != theirs.holds_read_only {
+        parts.push(format!(
+            "the read-only hold ({:?} on the store backing, {:?} on the file engine)",
+            ours.holds_read_only, theirs.holds_read_only
+        ));
+    }
+    format!("the outcome differs in {}", parts.join(", "))
+}
+
+/// Where two records of what a transaction keeps beside its writes
+/// differ, without the log lines' text: the flags, how many log lines,
+/// the libraries' paths.
+fn beside_difference(ours: &Beside, theirs: &Beside) -> String {
+    let mut parts = Vec::new();
+    let mut flag = |name: &str, ours: bool, theirs: bool| {
+        if ours != theirs {
+            parts.push(format!(
+                "{name} ({ours} on the store backing, {theirs} on the file engine)"
+            ));
+        }
+    };
+    flag("a commit begun", ours.committing, theirs.committing);
+    flag("ids reserved", ours.reserved, theirs.reserved);
+    flag(
+        "member keys written",
+        ours.wrote_member_keys,
+        theirs.wrote_member_keys,
+    );
+    flag("changed", ours.changed, theirs.changed);
+    flag("refused", ours.refused, theirs.refused);
+    flag("wrote the tree", ours.wrote, theirs.wrote);
+    if ours.stored_lines != theirs.stored_lines {
+        parts.push(format!(
+            "the log lines for once stored ({} {} on the store backing, {} {} on the file engine)",
+            ours.stored_lines.len(),
+            digest(&ours.stored_lines),
+            theirs.stored_lines.len(),
+            digest(&theirs.stored_lines)
+        ));
+    }
+    if ours.released_libraries != theirs.released_libraries {
+        parts.push(format!(
+            "the libraries released ({:02x?} on the store backing, {:02x?} on the file engine)",
+            ours.released_libraries, theirs.released_libraries
+        ));
+    }
+    if ours.emptied_libraries != theirs.emptied_libraries {
+        parts.push(format!(
+            "the libraries emptied ({:02x?} on the store backing, {:02x?} on the file engine)",
+            ours.emptied_libraries, theirs.emptied_libraries
+        ));
+    }
+    format!(
+        "what the transaction keeps beside its writes differs in {}",
+        parts.join(", ")
+    )
 }
 
 /// A test's failed read of a transaction (`READ_FAULT`): the reads counted
@@ -689,10 +793,12 @@ impl Shadowed {
         let (outcome, faulted, our_locks) = match ran {
             Ok(ran) => ran,
             Err(panic) => {
-                differences.push(format!(
-                    "the store backing's run panicked: {}",
-                    panic_text(&*panic)
-                ));
+                // Its message, which may hold what the operation read, is
+                // the panic hook's to print; this says where it came from.
+                drop(panic);
+                differences.push(
+                    "the store backing's run panicked (the panic hook printed its message)".into(),
+                );
                 return TwinRun {
                     shadow,
                     key,
@@ -728,18 +834,10 @@ impl Shadowed {
             differences.push(difference);
         }
         if outcome != theirs.outcome {
-            differences.push(format!(
-                "the outcome differs: the store backing's {}, the file engine's {}",
-                shown(&outcome),
-                shown(&theirs.outcome)
-            ));
+            differences.push(outcome_difference(&outcome, &theirs.outcome));
         }
         if beside != theirs.beside {
-            differences.push(format!(
-                "what the transaction keeps beside its writes differs: the store backing's \
-                 {beside:?}, the file engine's {:?}",
-                theirs.beside
-            ));
+            differences.push(beside_difference(&beside, &theirs.beside));
         }
         let (calls, our_locks) = our_locks;
         if let Err(difference) = calls {
@@ -747,10 +845,8 @@ impl Shadowed {
         }
         if our_locks != theirs.locks {
             differences.push(format!(
-                "what the operation keeps of its locks differs: the store backing's {}, the \
-                 file engine's {}",
-                shown(&our_locks),
-                shown(&theirs.locks)
+                "what the operation keeps of its locks differs: {}",
+                our_locks.difference(&theirs.locks)
             ));
         }
         if let Err(why) = replay.finish() {
@@ -926,6 +1022,22 @@ enum Draw {
     Stopwatch(usize),
 }
 
+impl Draw {
+    /// What kind of draw `draw` is, without what it drew.
+    fn kind(draw: Option<&Draw>) -> String {
+        match draw {
+            None => "nothing more".into(),
+            Some(Draw::Now(_)) => "the time".into(),
+            Some(Draw::Random(bytes)) => format!("{} random bytes", bytes.len()),
+            Some(Draw::TryRandom(Some(bytes))) => {
+                format!("{} random bytes that may fail", bytes.len())
+            }
+            Some(Draw::TryRandom(None)) => "random bytes that failed".into(),
+            Some(Draw::Stopwatch(_)) => "a stopwatch".into(),
+        }
+    }
+}
+
 /// The draws of a run and its stopwatches' readings ([`Recorder`]).
 pub(crate) struct Draws {
     draws: Vec<Draw>,
@@ -1085,7 +1197,8 @@ impl Environment for Replayer {
             Some(Draw::Now(now)) => now,
             other => {
                 self.differ(format!(
-                    "the twin drew the time where the file engine drew {other:?}"
+                    "the twin drew the time where the file engine drew {}",
+                    Draw::kind(other.as_ref())
                 ));
                 jiff::Zoned::now()
             }
@@ -1099,8 +1212,9 @@ impl Environment for Replayer {
             }
             other => {
                 self.differ(format!(
-                    "the twin drew {} random bytes where the file engine drew {other:?}",
-                    bytes.len()
+                    "the twin drew {} random bytes where the file engine drew {}",
+                    bytes.len(),
+                    Draw::kind(other.as_ref())
                 ));
                 bytes.fill(0);
             }
@@ -1116,8 +1230,9 @@ impl Environment for Replayer {
             Some(Draw::TryRandom(None)) => Err(NoRandom),
             other => {
                 self.differ(format!(
-                    "the twin drew {} random bytes that may fail where the file engine drew {other:?}",
-                    bytes.len()
+                    "the twin drew {} random bytes that may fail where the file engine drew {}",
+                    bytes.len(),
+                    Draw::kind(other.as_ref())
                 ));
                 bytes.fill(0);
                 Ok(())
@@ -1130,7 +1245,8 @@ impl Environment for Replayer {
             Some(Draw::Stopwatch(number)) => Some(number),
             other => {
                 self.differ(format!(
-                    "the twin drew a stopwatch where the file engine drew {other:?}"
+                    "the twin drew a stopwatch where the file engine drew {}",
+                    Draw::kind(other.as_ref())
                 ));
                 None
             }
@@ -1192,5 +1308,23 @@ mod tests {
         );
         assert_eq!(Twin::of(&store_of(unlisted)).err(), Some(UNLISTED));
         assert_eq!(Twin::of(&store_of(large)).err(), Some(PAST_BOUNDS));
+    }
+
+    /// A difference's message says where the outcomes differ and each
+    /// side's reply kind, not what the reply holds (review of #1660, round
+    /// 1, finding 5).
+    #[test]
+    fn a_difference_names_the_reply_not_its_content() {
+        use crate::engine::{Outcome, Reply, StorageError};
+        let ours = Outcome::new(Reply::UploadToCatalog(Err(StorageError::refused(
+            "a value of the file",
+        ))));
+        let theirs = Outcome::new(Reply::UploadToCatalog(Ok(true)));
+        let said = super::outcome_difference(&ours, &theirs);
+        assert!(
+            said.contains("the reply") && said.contains("UploadToCatalog"),
+            "{said}"
+        );
+        assert!(!said.contains("a value of the file"), "{said}");
     }
 }

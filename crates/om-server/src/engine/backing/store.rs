@@ -1212,6 +1212,8 @@ impl StoreBacking {
             });
         match read {
             Ok(derived) => self.state.derived = Arc::new(derived),
+            // `e` names a path, an offset or a fixed reason, never a
+            // node's value (`om_hbam::Error`, `ReadError`).
             Err(e) => debug!("the store backing kept the schema it last read: {e}"),
         }
     }
