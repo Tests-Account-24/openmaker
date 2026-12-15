@@ -4688,6 +4688,81 @@ mod tests {
     }
 
     #[test]
+    fn saved_globals_replace_each_drawn_repetition_before_the_session_replies() {
+        let mut schema = portal_schema();
+        let mut field = FieldDef::data(2, "Setting", ValueType::Text).with_global(true);
+        field.repetitions = 2;
+        schema.add_field(TABLE, field);
+        let mut session = refresh_session(vec![LayoutObject {
+            id: 5,
+            field_obj: Some(om_layout::FieldObject {
+                num_of_reps: 2,
+                field_spec: Some(FieldSpec {
+                    table_key: LAYOUT_OCCURRENCE,
+                    field_key: 2,
+                    repetition: 1,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }]);
+        let RenderState::Loaded(render) = &mut session.render else {
+            unreachable!()
+        };
+        render.layout.def = Some(om_layout::LayoutDef {
+            table_alias_key: LAYOUT_OCCURRENCE,
+            ..Default::default()
+        });
+        let mut calcs = Calculations::default();
+        calcs.set_schema(Some(Arc::new(schema)));
+        // Both List rows drew the same global. A portal has its own cell.
+        let first = ((1, 5, 1, None), 1);
+        let second = ((1, 5, 1, None), 2);
+        let other = ((1, 5, 2, None), 2);
+        let portal = ((1, 5, 1, row(10)), 2);
+        for key in [first, second, other, portal] {
+            calcs
+                .last
+                .get_mut()
+                .values
+                .insert(key, (Value::text("old"), false));
+        }
+        let cell = om_data::rules::cell_of(2, 2).unwrap();
+        let draft = crate::scripting::RelatedDraft {
+            key: crate::scripting::DraftKey::fresh(),
+            occurrence: OCCURRENCE,
+            table: TABLE,
+            record: Some(1),
+            cells: [(cell, Some("37".into()))].into(),
+            typed: [cell].into(),
+            first_totals: Default::default(),
+            inserted_original: None,
+            assigned_inputs: Default::default(),
+            line_display: Default::default(),
+            reserved: None,
+            matched_cells: Default::default(),
+            version: None,
+            begun: None,
+            matched: false,
+            initial_number: None,
+            creation_parent: None,
+            first_related_key: None,
+            related_self: None,
+            deleted: false,
+            saved: Default::default(),
+            prepared: None,
+        };
+        calcs.show_saved_globals(&session, 1, &[("Setting".into(), None)].into(), &[draft]);
+        let eval = evaluator(&calcs, calcs.schema.as_deref().unwrap());
+        let shown = |key| eval.display(&calcs.last.borrow().values[&key].0);
+        assert_eq!(shown(first), "");
+        assert_eq!(shown(second), "37");
+        assert_eq!(shown(other), "37");
+        assert_eq!(shown(portal), "old");
+    }
+
+    #[test]
     fn targeted_repetition_keeps_other_contents_but_refreshes_visibility_and_formatting() {
         use crate::scripting::ObjectRefresh;
         let mut schema = portal_schema();
