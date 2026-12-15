@@ -311,12 +311,21 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   Once Set Field starts a draft on the blank row, further assignments
   and deletion target [that draft](https://github.com/OpenMaker-Dev/openmaker/issues/1778).
   Go to Object on the [same portal](https://github.com/OpenMaker-Dev/openmaker/issues/1777)
-  finds the saved record, draft or blank row at its new position, or
-  returns 101 if it is gone. If the field's exit trigger starts a draft
-  on that blank row, Go to Object keeps the draft. Go to Portal Row can
-  explicitly select the replacement. These are OpenMaker safety choices,
-  unmeasured in FileMaker Pro. Entering a [field by name](https://github.com/OpenMaker-Dev/openmaker/issues/1771)
-  can still change the target. [Reads and Go to Related Record](https://github.com/OpenMaker-Dev/openmaker/issues/1782)
+  and [Go to Field or Go to Object on one of its fields](https://github.com/OpenMaker-Dev/openmaker/issues/1771)
+  find the saved record, draft or blank row at its new position.
+  If the field's exit trigger starts a draft on the blank row, the
+  move follows that draft. If the trigger also
+  [commits it](https://github.com/OpenMaker-Dev/openmaker/issues/1785),
+  the move finds the saved record by its assigned ID. If the row
+  disappears or the trigger reverts the draft, the move and a
+  following Set Field both return 101 if the trigger stays on the
+  same parent and layout without redirecting focus.
+  Go to Portal Row can explicitly select a replacement. If it chooses
+  the blank row and the exit trigger starts a draft there, it follows
+  the new blank row with or without Select. That blank-row case is
+  unmeasured in FileMaker Pro. For a discarded draft, see
+  [portal focus between desktop scripts](#portal-focus-between-desktop-scripts).
+  [Reads and Go to Related Record](https://github.com/OpenMaker-Dev/openmaker/issues/1782)
   can still use a different record at the old position.
 - If OnObjectExit [refuses a move into a portal](https://github.com/OpenMaker-Dev/openmaker/issues/1710),
   Go to Field returns 20. The original field keeps its caret or
@@ -1954,6 +1963,32 @@ keeps the selected row unless the user changes the target. In the local
 comparison, assigning a price twice and deleting the draft on blank
 row 3 left both saved prices intact. FileMaker Pro resumed on a timer.
 The same behavior with the Continue button is inferred.
+
+In a related portal with a known order, Go to Portal Row
+[without Select](https://github.com/OpenMaker-Dev/openmaker/issues/1798)
+keeps the active field and repetition when the requested row number
+still shows the same record, draft or blank row. No exit trigger runs.
+In the local invoice comparison, both clients stayed in cost on row 3
+and changed the draft price from 11 to 13. Saved and blank rows,
+text selections and hosted files are inferred. A different record
+at the same number still counts as a move.
+
+When the step leaves the field, it chooses its destination before
+the exit trigger runs. In a related portal with a known order, if the trigger
+commits the chosen draft, the step follows the saved record. If the
+trigger [discards the draft or deletes the chosen record](https://github.com/OpenMaker-Dev/openmaker/issues/1795)
+and clears the row, OpenMaker keeps the number without a write target.
+The move and a following Set Field return 101. Next and Previous count
+from the retained number. The script can also choose another row
+explicitly. This assumes the trigger stays on the same
+parent and layout without redirecting focus.
+
+This protects the first saved line. In the local invoice comparison
+with Select, FileMaker Pro also returned 101 after the trigger discarded
+the draft, but left row 0 active. Set Field then changed the first
+saved price from 33 to 13. OpenMaker deliberately refuses that write.
+Relative moves after the failure, a trigger that commits the draft
+and deletion of a saved destination are unmeasured in Pro.
 
 ## Last in a desktop portal
 

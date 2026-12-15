@@ -865,3 +865,292 @@ fn security_that_cannot_be_read_is_refused() {
     }
     host.stop();
 }
+
+/// A reused reading connection on `Service` still reflects concurrent host
+/// changes: edits made through another client (a new field and a script edit)
+/// invalidate the reused reader via host notifications so `get_script`,
+/// `validate` and `complete_calculation` immediately see the host's current
+/// state (#1255).
+#[test]
+fn reused_reader_sees_concurrent_script_and_field_changes() {
+    use om_author::api::{CompletionParams, CreateFieldParams, FieldType};
+
+    let file = TempFile::from_tree("author-reused-freshness", &indexed_tree());
+    let host = host(&file, "OpenMaker Server test");
+    let mut reader_svc = Service::new(target(&host, ACCOUNT, PASSWORD));
+    let mut writer_svc = Service::new(target(&host, ACCOUNT, PASSWORD));
+
+    // Warm reader_svc's reusable reading connection.
+    let initial = get(&mut reader_svc, GREETING_REF);
+    let initial_source = text(&initial["source"]).to_owned();
+    let initial_rev = text(&initial["revision"]).to_owned();
+    let before_comp = ok(
+        reader_svc.handle(&Command::CompleteCalculation(CompletionParams {
+            text: "Tasks::Prio".into(),
+            cursor: None,
+            occurrence: None,
+            occurrence_name: Some("Tasks".into()),
+            limit: Some(10),
+        })),
+    );
+    assert!(before_comp["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| c["name"] != "Priority"));
+
+    // Through a second client, add a field `Priority` and edit `Greeting`.
+    let inspected = ok(writer_svc.handle(&Command::Inspect(InspectParams::default())));
+    let tasks = inspected["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "Tasks")
+        .unwrap();
+    let fields_rev = text(&tasks["fields_revision"]).to_owned();
+    ok(writer_svc.handle(&Command::CreateField(CreateFieldParams {
+        table: None,
+        table_name: Some("Tasks".into()),
+        name: "Priority".into(),
+        field_type: FieldType::Text,
+        comment: None,
+        expected_revision: fields_rev,
+    })));
+    let updated_source = format!("{initial_source}# edited by peer\n");
+    ok(writer_svc.handle(&apply(&updated_source, &initial_rev)));
+
+    // The first service's reused reader must see both the peer's script edit
+    // and the newly created `Tasks::Priority` field.
+    let reread = get(&mut reader_svc, GREETING_REF);
+    assert!(
+        text(&reread["source"]).contains("# edited by peer"),
+        "reused reader missed peer script edit: {}",
+        reread["source"]
+    );
+    let with_new_field = format!(
+        "{}Set Variable [ $p ; Value: Tasks::Priority ]\n",
+        text(&reread["source"])
+    );
+    let validated = ok(reader_svc.handle(&Command::Validate(edit(
+        &with_new_field,
+        Some(text(&reread["revision"])),
+    ))));
+    assert_eq!(
+        validated["valid"], true,
+        "reused reader missed peer field in validate: {validated:#}"
+    );
+    let after_comp = ok(
+        reader_svc.handle(&Command::CompleteCalculation(CompletionParams {
+            text: "Tasks::Prio".into(),
+            cursor: None,
+            occurrence: None,
+            occurrence_name: Some("Tasks".into()),
+            limit: Some(10),
+        })),
+    );
+    assert!(
+        after_comp["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "Priority"),
+        "reused reader missed peer field in complete_calculation: {after_comp:#}"
+    );
+
+    host.stop();
+}
+
+/// External data sources open on demand in `om-author` (#1255): a local script
+/// opens no related file (and reports no warning for an unhosted data source),
+/// while a script or edit referencing an external occurrence opens only that
+/// occurrence's file and resolves its field names.
+#[test]
+fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
+    use om_author::Target;
+    use om_hbam::slot::uint_segment;
+    use om_hbam::OwnedNode;
+    use om_scripts::{Calculation, ScriptStep};
+    use om_server::{HostedFile, Identity, Server, ServerConfig, ServerIdentity};
+    use zeroize::Zeroizing;
+
+    fn encode_ascii_counted(s: &str) -> Vec<u8> {
+        let mut out = Vec::with_capacity(1 + s.len());
+        out.push(s.len() as u8);
+        out.extend(s.bytes().map(|b| b ^ 0x5a));
+        out
+    }
+
+    fn key_bytes(id: u64) -> Vec<u8> {
+        let seg = uint_segment(id);
+        let mut out = vec![seg.len() as u8 + 1, seg.len() as u8];
+        out.extend(seg);
+        out
+    }
+
+    fn add_ds(root: &mut OwnedNode, source: u64, name: &str, occ: u64, occ_name: &str) {
+        let mut paths = 1u32.to_be_bytes().to_vec();
+        for part in ["file", "", name] {
+            paths.extend(encode_ascii_counted(part));
+        }
+        let sk = uint_segment(source);
+        root.put(
+            &[&[32], &[5], &sk, &[0x10]],
+            om_scripts::text_node(&[], name),
+        );
+        root.put(
+            &[&[32], &[5], &sk, &[0x82]],
+            OwnedNode::leaf(Vec::new(), paths),
+        );
+        fixture::add_occurrence(root, occ, occ_name, fixture::TABLE);
+        root.put(
+            &[&[3], &[17], &[5], &uint_segment(occ), &[2]],
+            OwnedNode::leaf(
+                Vec::new(),
+                [key_bytes(source), key_bytes(fixture::TABLE)].concat(),
+            ),
+        );
+    }
+
+    const OCC1: u64 = 0xd1_0001;
+    const OCC2: u64 = 0xd1_0002;
+    const OCC_MISSING: u64 = 0xd1_0003;
+
+    let mut names = fixture::names();
+    names.add_occurrence(OCC1, "RelOneTasks", fixture::TABLE);
+    names.add_occurrence(OCC2, "RelTwoTasks", fixture::TABLE);
+    let mut ctx = om_formula::Context::new(&names);
+    ctx.occurrence = Some(fixture::OCCURRENCE);
+    ctx.support_self = true;
+    let ext_compiled = om_formula::compile("RelOneTasks::Name", &ctx).unwrap();
+    let mut ext_step = ScriptStep::new(141);
+    ext_step.set_text(0, Some("$ext"));
+    ext_step.set_calculation(
+        1,
+        Some(&Calculation::new(
+            Some(om_formula::formatted::encode(&ext_compiled.tokens)),
+            om_formula::polish::encode(&ext_compiled.expr),
+        )),
+    );
+
+    let root_scripts = vec![
+        fixture::script(
+            10,
+            "LocalOnly",
+            vec![fixture::set_variable("$x", "Tasks::Name")],
+        ),
+        fixture::script(11, "ReadsRelOne", vec![ext_step]),
+    ];
+    let mut root = fixture::tree(&root_scripts, true);
+    add_ds(&mut root, 1, "RelOne", OCC1, "RelOneTasks");
+    add_ds(&mut root, 2, "RelTwo", OCC2, "RelTwoTasks");
+    add_ds(
+        &mut root,
+        3,
+        "MissingThree",
+        OCC_MISSING,
+        "MissingThreeTasks",
+    );
+    fixture::index_layouts(&mut root);
+    fixture::index_layout_definitions(&mut root);
+    fixture::index_scripts(&mut root);
+
+    let rel_tree = fixture::tree(&[], true);
+    let root_file = TempFile::from_tree("author-ext-root", &root);
+    let rel1_file = TempFile::from_tree("author-ext-rel1", &rel_tree);
+    let rel2_file = TempFile::from_tree("author-ext-rel2", &rel_tree);
+
+    let generated = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let ca_pem = generated.cert.pem().into_bytes();
+    let identity =
+        Identity::from_pem(&ca_pem, generated.signing_key.serialize_pem().as_bytes()).unwrap();
+    let config = ServerConfig {
+        identity: ServerIdentity {
+            name: "openmaker-test".into(),
+            version_string: "OpenMaker Server test".into(),
+            server_id: "0123456789abcdef0123456789abcdef".into(),
+            web_service_settings: String::new(),
+        },
+        files: vec![
+            HostedFile {
+                name: "RootExt.fmp12".into(),
+                path: root_file.0.clone(),
+            },
+            HostedFile {
+                name: "RelOne.fmp12".into(),
+                path: rel1_file.0.clone(),
+            },
+            HostedFile {
+                name: "RelTwo.fmp12".into(),
+                path: rel2_file.0.clone(),
+            },
+        ],
+        insecure_files: false,
+        record_dir: None,
+    };
+    let server = Server::bind("127.0.0.1:0", config, identity).unwrap();
+    let port = server.local_addr().unwrap().port();
+    let handle = server.handle().unwrap();
+    std::thread::spawn(move || server.serve());
+
+    let client = rcgen::generate_simple_self_signed(vec!["OpenMaker".into()]).unwrap();
+    let tls = om_provider::NativeConfig {
+        client_cert_pem: client.cert.pem().into_bytes(),
+        client_key_pem: client.signing_key.serialize_pem().into_bytes(),
+        additional_ca_pem: ca_pem,
+        callback_host: "127.0.0.1".into(),
+        machine: om_protocol::MachineInfo::default(),
+    };
+    let mut svc = Service::new(Target::new(
+        "127.0.0.1",
+        port,
+        "RootExt.fmp12",
+        ACCOUNT,
+        Zeroizing::new(PASSWORD.into()),
+        tls,
+    ));
+
+    // Local script resolves cleanly without opening MissingThree.
+    let local = ok(svc.handle(&Command::GetScript(ScriptParams {
+        script: None,
+        script_name: Some("LocalOnly".into()),
+    })));
+    assert!(text(&local["source"]).contains("Tasks::Name"));
+
+    // Script referencing RelOneTasks::Name opens RelOne on demand and resolves
+    // its field name without failing on MissingThree.
+    let ext = ok(svc.handle(&Command::GetScript(ScriptParams {
+        script: None,
+        script_name: Some("ReadsRelOne".into()),
+    })));
+    assert!(
+        text(&ext["source"]).contains("RelOneTasks::Name"),
+        "expected external field name: {}",
+        ext["source"]
+    );
+
+    // Editing LocalOnly to reference RelTwoTasks::Name opens RelTwo on demand.
+    let edited = format!(
+        "{}Set Variable [ $two ; Value: RelTwoTasks::Name ]\n",
+        text(&local["source"])
+    );
+    let plan = ok(svc.handle(&Command::Plan(EditParams {
+        script: None,
+        script_name: Some("LocalOnly".into()),
+        source: edited,
+        expected_revision: Some(text(&local["revision"]).to_owned()),
+    })));
+    assert_eq!(plan["changed"], true);
+    assert!(
+        text(&plan["after_source"]).contains("RelTwoTasks::Name"),
+        "expected RelTwoTasks::Name in plan: {plan:#}"
+    );
+
+    // Inspect reports no warnings because MissingThree was never referenced.
+    let inspected = ok(svc.handle(&Command::Inspect(InspectParams::default())));
+    assert!(
+        inspected.get("related_file_warnings").is_none(),
+        "unreferenced missing data source should not have been opened: {inspected:#}"
+    );
+
+    handle.shutdown(std::time::Duration::from_secs(2));
+}
