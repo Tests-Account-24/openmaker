@@ -1631,7 +1631,45 @@ impl OpenMakerApp {
         if std::mem::take(&mut self.script.bypass) || self.script.busy() {
             return false;
         }
+        // The script's record id is enough to save, but only the layout
+        // can tell us whether a trigger gets to refuse the save.
+        if let Some((layout, record)) = self.edit_waiting_for_layout() {
+            if !self.stages_of(action).is_empty() {
+                // A file close can take over a pending command. A later
+                // navigation must not replace a close that is waiting.
+                if self.w.after_layout.is_none() || action.is_close_window() {
+                    let held = self.scoped_close_action(action.clone());
+                    self.w.after_layout = Some((layout, record, held));
+                }
+                return true;
+            }
+        }
         self.action_stages(ctx, action, 0)
+    }
+
+    fn edit_waiting_for_layout(&self) -> Option<(u32, i64)> {
+        let session = self.w.session.as_ref()?;
+        let layout = session.layout?;
+        // No render reply comes for a hidden layout or a lost connection.
+        if self.w.connection_lost.is_some()
+            || !matches!(session.render, RenderState::Loading)
+            || !session.shows_layout(layout)
+        {
+            return None;
+        }
+        Some((layout, self.script_edits()?.0))
+    }
+
+    /// Resume at the first trigger. A different record or a failed layout
+    /// read cancels the command just as a trigger veto would.
+    pub(super) fn resume_after_layout(&mut self, ctx: &egui::Context, loaded: Option<u32>) {
+        let Some((layout, record, action)) = self.w.after_layout.take() else {
+            return;
+        };
+        let proceed = loaded == Some(layout)
+            && !self.script.busy()
+            && self.script_edits().is_some_and(|(id, _)| id == record);
+        self.resume_held(ctx, self.w.id, Held::Action(action, 0), proceed, None);
     }
 
     /// The pre-event triggers of the user's `action`, in FileMaker's order:
@@ -2530,7 +2568,9 @@ impl OpenMakerApp {
             || self.script.saving.is_some()
             || !self.script.held.is_empty()
             || !self.script.resumes.is_empty()
-            || self.docs().any(|doc| doc.document.pending)
+            || self
+                .docs()
+                .any(|doc| doc.document.pending || doc.after_layout.is_some())
     }
 
     /// A close a script's Close File asked for, or a close its trigger
@@ -4532,7 +4572,16 @@ mod queued_window_tests {
         open.cells.insert(1, Some("edited".into()));
         app.w.uncommitted = Some((3, 17, open));
 
-        app.apply(&egui::Context::default(), Action::Quit);
+        let ctx = egui::Context::default();
+        app.apply(&ctx, Action::Quit);
+        assert!(app.script.saving_record.is_none());
+        app.on_reply(
+            &ctx,
+            crate::worker::Reply::RenderLayout {
+                layout_id: 3,
+                result: Box::new(Ok(None)),
+            },
+        );
         assert_eq!(app.script.saving_record, Some((3, 17)));
         assert_eq!(app.window_ids(), [FIRST, 2]);
     }

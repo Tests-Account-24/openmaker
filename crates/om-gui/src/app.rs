@@ -6173,6 +6173,10 @@ impl OpenMakerApp {
         key: Option<PageKey>,
         scripted: bool,
     ) {
+        // A replacement layout cannot approve the previous layout's save.
+        if key.is_some() {
+            self.resume_after_layout(ctx, None);
+        }
         // A layout the account may not see draws `<No Access>` (or the
         // blank opening page) and offers no record commands; it reads its
         // found set's ids and count only, which the toolbar shows, as
@@ -7396,6 +7400,7 @@ impl OpenMakerApp {
                 doc.reconnected = false;
                 doc.document.pending = false;
                 doc.deferred_action = None;
+                doc.after_layout = None;
                 doc.delete_record = None;
                 doc.delete_portal_row = None;
             });
@@ -7726,6 +7731,7 @@ impl OpenMakerApp {
                 }
             }
             Reply::RenderLayout { layout_id, result } => {
+                let loaded = result.is_ok();
                 self.w.document.clear_layout_cache();
                 if let Some(session) = self.w.session.as_mut() {
                     // The view the window last showed the layout in, also
@@ -7753,6 +7759,14 @@ impl OpenMakerApp {
                     }
                 }
                 self.layout_entered(ctx, layout_id);
+                if self
+                    .w
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.layout == Some(layout_id))
+                {
+                    self.resume_after_layout(ctx, loaded.then_some(layout_id));
+                }
                 // The layout this window added is shown: Layout mode.
                 if self.w.layout_mode_for == Some(layout_id)
                     && self

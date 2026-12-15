@@ -607,7 +607,9 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   record; Select Window and Close Window work by name.
   If a script leaves an edit before the desktop loads the record's page,
   File > Close and Quit (including the root window's close box) still
-  save that window's edit by record ID. A refused save stops the close.
+  save that window's edit by record ID. If the layout is still loading,
+  the command waits for its triggers. A veto, a failed layout read or
+  a refused save stops the close.
   The same check applies to a move that saves first, Commit and Revert.
   The desktop only displays the edit on the matching record. This timing
   is an OpenMaker safeguard, unmeasured in FileMaker Pro
