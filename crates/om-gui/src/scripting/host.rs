@@ -184,6 +184,8 @@ mod web_viewers;
 mod windows;
 mod writes;
 
+pub(super) use portals::LinePreviews;
+
 /// The step's scope can survive a pre-commit trigger. A button can
 /// commit a pending edit without supplying creation defaults.
 #[derive(Clone, Debug)]
@@ -4987,8 +4989,10 @@ impl ScriptHost for WorkerHost<'_> {
 
     fn file_variables_changed(&mut self, file: FileId, variables: &Variables) {
         if file == self.s.file.id {
+            self.s.file.observe_variables(variables);
             self.p().set_file_variables(variables);
         } else if let Some(file) = self.files.peers.get_mut(&file) {
+            file.state.observe_variables(variables);
             file.provider.set_file_variables(variables);
         }
     }

@@ -2861,6 +2861,14 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         if let Some(label) = on_save {
             common::wait_for_label(app, label);
             assert!(app.query_by_label("Saving in state 2").is_some());
+            // The portal must also show the saving amount. The dialog
+            // reads it separately and cannot detect a stale preview.
+            // The first saved line already shows 20.
+            assert_eq!(
+                app.query_all_by_label(extended).count(),
+                1 + usize::from(extended == "20"),
+                "{label}"
+            );
             common::click(app, "OK");
         }
         common::wait_until(app, "the user save of the related row", |app| {
@@ -2903,6 +2911,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     // Extended changes from 14 to 18 in OnObjectSave. Sum stays at 34,
     // but Min, first read in the trigger, sees 18.
     common::wait_for_label(&mut app, "0|2|27|20/9|9|14|20/14|34");
+    assert!(app.query_by_label("14").is_some());
     common::click(&mut app, "OK");
     save(
         &mut app,
