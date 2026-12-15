@@ -17,9 +17,9 @@
 //! 1. asks the log whether it would take the entry ([`Log::ready_for`]),
 //!    so that nothing the log refuses comes after the next step;
 //! 2. reserves pages for it and applies it to the working state in its one
-//!    unit of work ([`apply::apply`]): a reservation that runs short is
-//!    extended and the unit begun again; a full disk refuses the entry
-//!    with nothing changed and nothing appended;
+//!    unit of work ([`apply::apply`]): a unit that runs short sets more
+//!    pages aside and goes on, so that the entry is applied once; a full
+//!    disk refuses the entry with nothing changed and nothing appended;
 //! 3. pins the version the committed unit made, the newest then
 //!    ([`PageFile::pin_newest`]);
 //! 4. appends it to the log.
@@ -141,8 +141,12 @@ struct Unpublished {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Appended {
     pub position: Position,
-    /// How many times its reservation was extended.
+    /// How many times its reservation was extended: in place, as its unit
+    /// ran short, or after a unit the page file refused more pages failed.
     pub extended: u32,
+    /// How many times it was applied: once, unless the page file refused a
+    /// unit more pages and a larger reservation then made room.
+    pub applications: u32,
     /// The pages its unit of work wrote, with the fixed room its trees
     /// take in the tables ([`pagefile::Reservation::taken`]).
     pub pages: u64,
@@ -950,6 +954,16 @@ enum NotApplied {
     Apply(apply::Error),
 }
 
+/// An entry applied ([`apply_entry`]): what it did, how many times its
+/// reservation was extended, how many times it was applied, and the pages
+/// it took.
+struct Applying {
+    applied: Applied,
+    extended: u32,
+    applications: u32,
+    pages: u64,
+}
+
 /// Applies `entry` through a reservation of the page file, extended while
 /// the entry runs short (the unit that ran short changed nothing, and is
 /// begun again): the entry's unit is committed when this returns `Ok`.
@@ -966,7 +980,7 @@ fn apply_entry(
     pages: &PageFile,
     entry: &Entry<'_>,
     purpose: Purpose,
-) -> Result<(Applied, u32, u64), NotApplied> {
+) -> Result<Applying, NotApplied> {
     let space = apply::group_space(pages, entry).map_err(NotApplied::Apply)?;
     let purpose = match purpose {
         Purpose::Entry if space.ends => Purpose::Discard,
@@ -992,11 +1006,23 @@ fn apply_entry(
         pages.unhold(space.hold);
         e
     };
+    // A unit that runs short sets more aside and goes on
+    // ([#1614](https://github.com/OpenMaker-Dev/openmaker/issues/1614)): the
+    // entry is applied once. Only a set-aside the page file refuses ends
+    // the unit as full, and the extension below then says why.
+    res.grow_in_place(FIRST_RESERVATION);
     let mut extended = 0u32;
     let mut size = FIRST_RESERVATION;
     loop {
         match apply::apply(&res, entry) {
-            Ok(applied) => return Ok((applied, extended, res.taken())),
+            Ok(applied) => {
+                return Ok(Applying {
+                    applied,
+                    extended: extended + res.grown(),
+                    applications: extended + 1,
+                    pages: res.taken(),
+                })
+            }
             Err(apply::Error::Tree(tree::Error::Store(StoreError::Full))) => {
                 res.extend(size)
                     .map_err(|e| not_applied(NotApplied::Space(e)))?;
@@ -2148,7 +2174,12 @@ impl Store {
             payload: &bytes,
             hash,
         };
-        let (applied, extended, pages) = match apply_entry(&self.pages, &entry, purpose) {
+        let Applying {
+            applied,
+            extended,
+            applications,
+            pages,
+        } = match apply_entry(&self.pages, &entry, purpose) {
             Ok(done) => done,
             Err(NotApplied::Space(e @ SpaceError::Full { .. })) => return Err(WriteError::Full(e)),
             Err(NotApplied::Space(e @ SpaceError::CheckpointNeeded { .. })) => {
@@ -2197,6 +2228,7 @@ impl Store {
         Ok(Appended {
             position,
             extended,
+            applications,
             pages,
         })
     }

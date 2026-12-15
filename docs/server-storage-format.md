@@ -3004,8 +3004,11 @@ nothing changed. Then it:
    changed. So an entry that only gives back never needs a new segment;
 2. reserves pages for the entry (`Purpose::Entry`, never the reserve)
    and applies it (`apply::apply`) in its one unit of work, which commits
-   at its end; a unit that runs short is dropped, the reservation
-   extended (doubling), and the entry applied again. A group's part
+   at its end; a unit that runs short sets more pages aside for the entry
+   as it goes (`Reservation::grow_in_place`, doubling each time), so the
+   entry is applied once; only when the page file refuses those pages is
+   the unit dropped, and the entry refused for space as below
+   ([#1614](https://github.com/OpenMaker-Dev/openmaker/issues/1614)). A group's part
    first holds its pages for the close, a close's reservation is what its
    group holds, and a close or a discard may take the reserve (4.8,
    `apply::group_space`). A full disk, a
@@ -3242,10 +3245,10 @@ changes nothing the store holds.
   groups are open (6.3), and for one start: after an open that used it,
   with no group open, a disk that filled can need space freed before the
   store opens again.
-- Recovery reserves a fixed few pages for each entry and extends them,
-  rather than the count each entry took the first time (`Reservation::taken`):
-  entries do not carry it. An entry the replay extends may take the
-  reserve (4.8).
+- Recovery reserves a fixed few pages for each entry and extends them in
+  place as its unit runs short, applying it once, rather than the count
+  each entry took the first time (`Reservation::taken`): entries do not
+  carry it. An entry the replay extends may take the reserve (4.8).
 - The threaded front of the engine (an applying thread, group commit
   across callers, background checkpoints, the limits of server-storage.md
   6.11) is not built: the caller drives every step.
