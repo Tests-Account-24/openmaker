@@ -634,8 +634,14 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   user cannot close the window or quit while the edit remains. There is
   no separate discard command
   ([#1907](https://github.com/OpenMaker-Dev/openmaker/issues/1907)).
-  The Close Window script step can still discard the edit if another
-  window of the file is open
+- The Close Window script step returns error 3 if the desktop left a
+  hidden edit out of the script's copy of the target window or any of
+  its cards. The step checks all of them before switching windows,
+  committing or closing anything. This applies to the current window,
+  a named window and the last window of a file. The check uses the
+  window state the script received, so it can still refuse a close
+  after another edit has replaced the hidden one. This is an OpenMaker
+  safeguard, unmeasured in FileMaker Pro
   ([#1912](https://github.com/OpenMaker-Dev/openmaker/issues/1912)).
 - A script on the visible record starts without the hidden edit. Even
   if it goes back to the original record, the script cannot commit
