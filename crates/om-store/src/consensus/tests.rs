@@ -5022,8 +5022,11 @@ const PLANTS: [Plant; 38] = [
 /// guards are the store's tests of those disks); and an offer past what its
 /// leader has shown, and a copy past the pages its offer declared, which
 /// only a lying leader sends (their guards are the core test of taking an
-/// offer and the store's test of a copy's declared pages).
-const MEASURED: [Plant; 9] = [
+/// offer and the store's test of a copy's declared pages); and a copy kept
+/// once the member's publishing reaches it, which needs a member that
+/// catches up by entries while it copies, rare in the seeds (its guard is
+/// the core test of taking an offer).
+const MEASURED: [Plant; 10] = [
     Plant::CountPastSent,
     Plant::SizeRefusalAtMatched,
     Plant::FenceServes,
@@ -5033,6 +5036,7 @@ const MEASURED: [Plant; 9] = [
     Plant::KeptUnchecked,
     Plant::OfferUnbounded,
     Plant::CopyUncapped,
+    Plant::CopyKeptWhenOvertaken,
 ];
 
 /// Planted defects of leaving repair and of copies that need a history the
@@ -5269,6 +5273,8 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
         // Only a lying leader declares fewer pages than its state has: held
         // by the store's test of a copy's declared pages.
         Plant::CopyUncapped => (&[Check::Installed], &[]),
+        // A copy kept once the member's publishing reaches it.
+        Plant::CopyKeptWhenOvertaken => (&[Check::StateTaken], &[]),
         // Held by the store's own tests: no cluster schedule reaches them.
         Plant::InstallFinishedByShape | Plant::KeptUnchecked => (&[Check::Installed], &[]),
         // What a member in repair stored counted as acknowledged, seen in
@@ -9532,6 +9538,17 @@ fn a_member_takes_an_offer_only_from_its_leader_of_its_term_and_start() {
         required_end: Some(7),
     }));
     assert!(begins(&c.receive(offer(1, 2, 3, format, 9))));
+    // A copy its own publishing reaches is dropped: it can no longer be
+    // installed. Planted (`Plant::CopyKeptWhenOvertaken`), it is kept.
+    let mut c = core(None);
+    assert!(begins(&c.receive(offer(1, 2, 3, format, 9))));
+    assert!(c.published_to(8).is_empty());
+    assert_eq!(c.published_to(9), vec![Action::DropCopy]);
+    assert!(c.receiving().is_none());
+    let mut planted = core_with(None, Some(Plant::CopyKeptWhenOvertaken));
+    assert!(begins(&planted.receive(offer(1, 2, 3, format, 9))));
+    assert!(planted.published_to(9).is_empty());
+    assert!(planted.receiving().is_some());
 }
 
 /// A copy over a member's own log past the state (section 7.5, "State, as

@@ -346,6 +346,8 @@ pub enum Plant {
     OfferUnbounded,
     /// A member's copy takes pages past the count the offer declared.
     CopyUncapped,
+    /// A member keeps a copy that its own publishing has reached.
+    CopyKeptWhenOvertaken,
 }
 
 /// How a member's open keeps the fence, by the planted defect.
@@ -1389,9 +1391,19 @@ impl Core {
         out
     }
 
-    /// The publish the core asked for is done, through `published`.
-    pub fn published_to(&mut self, published: u64) {
+    /// The publish the core asked for is done, through `published`. A copy
+    /// of a state at or before it is dropped: it can no longer be installed
+    /// (section 7.5), as when the member catches up by its leader's entries
+    /// after all while it copies.
+    pub fn published_to(&mut self, published: u64) -> Vec<Action> {
         self.published = self.published.max(published);
+        let mut out = Vec::new();
+        let overtaken = self.receiving.is_some_and(|r| r.at.index <= self.published);
+        if overtaken && !planted!(self, CopyKeptWhenOvertaken) {
+            self.receiving = None;
+            out.push(Action::DropCopy);
+        }
+        out
     }
 
     /// The comparison the core asked for ([`Action::Compare`]) found this
@@ -3082,7 +3094,8 @@ impl Member {
                 } else {
                     self.store.publish(through)?
                 };
-                self.core.published_to(published);
+                let next = self.core.published_to(published);
+                self.queue.extend(next);
                 self.core.compacted(self.store.log_base());
                 done.published = Some(published);
             }
