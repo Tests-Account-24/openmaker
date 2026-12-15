@@ -6695,3 +6695,49 @@ fn a_value_past_what_the_store_holds_is_counted_until_the_file_is_hosted_again()
         Some(&(held.compared.get("UpdateTable").unwrap_or(&0) + 1))
     );
 }
+
+/// The shadow compares a save that fails on content with the store
+/// engine's refusal before logging: an op13 upload of a field catalog with
+/// two fields' definitions out of key order fails the file engine's save
+/// ([#1244](https://github.com/OpenMaker-Dev/openmaker/issues/1244)), and
+/// the store engine's backing refuses it before logging with the same
+/// error, counted as refused alike. With the store engine's backing planted
+/// to refuse nothing, the shadow panics.
+#[cfg(debug_assertions)]
+#[test]
+fn the_shadow_compares_a_save_that_fails_on_content_with_the_refusal_before_logging() {
+    use super::backing::store::Plant;
+    use super::shadow::TWIN_PLANT;
+    let t = uint_segment(fixture::TABLE);
+    let tree = fixture::tree(&[], true);
+    let mut catalog = tree.at(&[&t, &[3]]).unwrap().clone();
+    let definitions = catalog.at_mut(&[&[5]]).unwrap();
+    definitions.children.reverse();
+    let upload = Operation::UploadToCatalog(UploadToCatalog {
+        path: vec![t.clone(), vec![3]],
+        node: catalog,
+    });
+    for plant in [None, Some(Plant::RefusesNothing)] {
+        let engine = engine();
+        engine.shadow_writes();
+        let disk = fixture::TempFile::from_tree("refused-alike", &tree);
+        let file = load_with(&disk, &engine);
+        TWIN_PLANT.with(|planted| planted.set(plant));
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            engine.submit(&file, upload.clone())
+        }));
+        TWIN_PLANT.with(|planted| planted.set(None));
+        match plant {
+            None => {
+                let outcome = ran.expect("compared");
+                assert!(is_storage_error(&outcome.reply), "{:?}", outcome.reply);
+                assert_eq!(engine.shadow_counts().unwrap().refused, 1);
+            }
+            Some(_) => {
+                let panic = ran.expect_err("the shadow finds the plant");
+                let said = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+                assert!(said.contains("would store the change"), "{said}");
+            }
+        }
+    }
+}

@@ -2372,6 +2372,14 @@ Compared for each operation:
   order; and what the operation keeps of its locks to release or take
   back;
 - the draws, in number, kind and order;
+- how the change ended against the store engine's refusal before logging:
+  a save that failed on content (`InvalidData`) is refused by the store
+  engine with the same error, whose text the reply carries, so the reply
+  is the same (counted as refused alike); a change the file engine stored,
+  the store engine would store; a change the file engine keeps unsaved (a
+  file hosted read-only, an operation that saves nothing) and the store
+  engine refuses is counted, as are the stated differences (a path past
+  the index bound, a value held in pieces); `shadow::FileEnd`;
 - once the file engine stored the change or took it back, the tree node
   for node and kind for kind at and beneath every path either backing
   changed (the trees being equal elsewhere since the twin was made,
@@ -2390,7 +2398,8 @@ value over 65,535 bytes, which the store holds in the writer's pieces and
 the file engine whole until it loads its save again (above), and a write
 past what the store holds, which no operation is known to make.
 Counted too: net edits past one entry's bounds, which this store does
-not log yet. The oracles print what was compared, taken back, not run
+not log yet. The oracles print what was compared, taken back, refused
+alike, not run
 and counted at their end when the shadow is on. The write check
 (`Server::checking_reads`) and the oracles switch the shadow on when
 `OM_STORE_SHADOW` is set to anything but `0`; it is off otherwise, as it

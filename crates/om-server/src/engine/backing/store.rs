@@ -315,7 +315,6 @@ impl Held {
 
 /// Why a change is not stored: what the file engine's save fails on
 /// ([`StoreBacking::refusal`]).
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug)]
 pub(crate) struct Unstorable {
     /// The error the file engine's save gives for it (`InvalidData`), whose
@@ -327,7 +326,6 @@ pub(crate) struct Unstorable {
 }
 
 impl Unstorable {
-    #[cfg_attr(not(test), allow(dead_code))]
     fn content(message: String) -> Unstorable {
         Unstorable {
             error: content_failure(message),
@@ -339,7 +337,6 @@ impl Unstorable {
 /// The error of a save that failed on content, as the file engine's gives
 /// it: `rebuild`'s error, or a write of the commit that was refused
 /// (`Store::write_new_copy`, `Store::save_journal`).
-#[cfg_attr(not(test), allow(dead_code))]
 fn content_failure(message: String) -> SaveError {
     SaveError::NotWritten(std::io::Error::new(
         std::io::ErrorKind::InvalidData,
@@ -350,14 +347,12 @@ fn content_failure(message: String) -> SaveError {
 /// Why the store engine refuses a path whose entry in an export's index
 /// could pass [`MAX_INDEX_ENTRY`], which the file engine's save refuses only
 /// when its whole index passes 16 levels: a stated difference.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const INDEX_BOUND: &str =
     "a path whose entry in an export's index could cost more than 1,019 bytes";
 
 /// Why the store engine refuses a write it cannot hold that the file
 /// engine's writer would write: a stated difference, which no operation is
 /// known to make.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const UNHELD: &str = "a node past the store's bounds that the file writer writes";
 
 /// `node`, placed at `path`, with every value over [`MAX_VALUE`] bytes
@@ -445,6 +440,8 @@ pub(crate) enum Plant {
     MarksKept,
     /// A write keeps the kept counts it should forget.
     CountsKept,
+    /// The refusal before logging refuses nothing.
+    RefusesNothing,
 }
 
 /// What a backing did, for the measurements and the shadow's report.
@@ -1093,8 +1090,11 @@ impl StoreBacking {
     /// given), and what the store could not hold (check 4); then a new
     /// path's entry in an export's index (check 5, a stated difference). A
     /// read that fails as the net edits are made is answered.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn refusal(&mut self) -> Result<Option<Unstorable>, ReadError> {
+        #[cfg(test)]
+        if self.work_mut().plant == Some(Plant::RefusesNothing) {
+            return Ok(None);
+        }
         if let Some(reason) = &self.record.refused {
             return Ok(Some(Unstorable::content(format!(
                 "a write of the commit was refused: {reason}"

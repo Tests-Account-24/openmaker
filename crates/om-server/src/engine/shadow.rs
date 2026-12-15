@@ -31,7 +31,12 @@
 //! and given those answers on the twin's, which touches no table: the same
 //! calls, in the same order) and what the operation keeps of its locks to
 //! release once stored or to take back;
-//! the draws, the same in number, kind and order; and, once the file
+//! the draws, the same in number, kind and order; how the change ended
+//! ([`FileEnd`]) against the store engine's refusal before logging (a save
+//! that failed on content refused by the store engine with the same error,
+//! whose text the reply carries, counted as refused alike; a change the
+//! file engine stored, which the store engine would store, but for the
+//! stated differences); and, once the file
 //! engine stored the change or took it back, the tree node for node and
 //! kind for kind (the twin's net edits applied in one unit, or the twin as
 //! it was) at and beneath every path either backing changed (the paths the
@@ -156,6 +161,10 @@ pub struct ShadowCounts {
     pub compared: BTreeMap<String, u64>,
     /// Of those compared, the operations whose change was taken back.
     pub taken_back: u64,
+    /// Of those taken back, the changes whose save failed on content on the
+    /// file engine and that the store engine's backing refused before
+    /// logging alike, with the same error.
+    pub refused: u64,
     /// Operations not run on the twin, by kind and why.
     pub skipped: BTreeMap<(String, &'static str), u64>,
     /// Twins made from the file engine's tree, by why.
@@ -184,6 +193,7 @@ impl ShadowCounts {
         }
         sum(&mut self.compared, &other.compared);
         self.taken_back += other.taken_back;
+        self.refused += other.refused;
         sum(&mut self.skipped, &other.skipped);
         sum(&mut self.made, &other.made);
         sum(&mut self.stated, &other.stated);
@@ -208,9 +218,11 @@ impl ShadowCounts {
             }
         }
         format!(
-            "shadow: compared {} ({} taken back); not run: {}; counted differences: {}",
+            "shadow: compared {} ({} taken back, {} refused alike); not run: {}; counted \
+             differences: {}",
             self.compared.values().sum::<u64>(),
             self.taken_back,
+            self.refused,
             by_why(&self.skipped),
             by_why(&self.stated),
         )
@@ -267,6 +279,12 @@ pub(super) const PAST_BOUNDS: &str = "a value or a path past what the store hold
 /// file engine accepts (the module doc).
 pub(super) const BEYOND: &str = "a write past what the store holds";
 
+/// The counted difference of a change the file engine keeps in memory
+/// without a save, which the store engine's backing refuses before logging:
+/// the file engine's next save fails on it.
+pub(super) const UNSAVED_REFUSED: &str =
+    "a change the file engine keeps unsaved, refused before logging";
+
 /// The counted difference of a value over 65,535 bytes, which the store
 /// holds in the writer's pieces and the file engine whole (the module doc).
 pub(super) const SPLIT: &str = "a value over 65,535 bytes, held in the writer's pieces";
@@ -289,6 +307,39 @@ fn unlisted_parent(root: &OwnedNode) -> bool {
         stack.extend(node.children.iter());
     }
     false
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A defect planted in the store engine's backing of each twin run on
+    /// this thread, for a test to see the shadow find it.
+    pub(crate) static TWIN_PLANT: std::cell::Cell<Option<super::backing::store::Plant>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// How the file engine's change ended (`FileEngine::submit_write`): the
+/// twin follows it, and the store engine's refusal before logging must
+/// agree with it.
+#[derive(Debug)]
+pub(crate) enum FileEnd {
+    /// Saved, or written with an unknown outcome: the file holds it.
+    Stored,
+    /// Kept in memory without a save: what a file hosted read-only holds,
+    /// or an operation that saves nothing.
+    Unsaved,
+    /// Its save failed on content (`InvalidData`): what the file writer
+    /// refused, or a write of the change that was refused. The save's
+    /// error, whose text the reply carries.
+    Content(String),
+    /// Not stored for another reason: a test's failed save, a file hosted
+    /// read-only, a read that failed.
+    NotStored,
+}
+
+impl FileEnd {
+    fn kept(&self) -> bool {
+        matches!(self, FileEnd::Stored | FileEnd::Unsaved)
+    }
 }
 
 /// What the store engine does with an operation's change once its run is
@@ -894,6 +945,12 @@ impl Shadowed {
             }
         };
         let replay = Replayer::new(draws);
+        #[cfg(test)]
+        let backing = {
+            let mut backing = backing;
+            backing.plant(TWIN_PLANT.with(std::cell::Cell::get));
+            backing
+        };
         let mut tx = Transaction::over(Backing::store(backing));
         #[cfg(not(test))]
         let fault = ();
@@ -1024,7 +1081,7 @@ impl TwinRun {
     /// `kept`, or taken back: the twin follows, and its tree and state
     /// must be `store`'s. A difference is returned, for the engine to
     /// panic with once the operation is done.
-    pub(crate) fn finish(self, store: &Store, kept: bool) -> Result<(), String> {
+    pub(crate) fn finish(self, store: &Store, end: FileEnd) -> Result<(), String> {
         let TwinRun {
             shadow,
             key,
@@ -1047,6 +1104,65 @@ impl TwinRun {
             return Err(differences.join("; "));
         };
         let stats: Stats = backing.stats();
+        let kept = end.kept();
+        // The store engine's refusal before logging agrees with how the
+        // file engine's save ended: what its save failed on content, the
+        // store engine refuses with the same error, whose text the reply
+        // carries; what it stored, the store engine stores, but for the
+        // stated differences.
+        let mut refused_alike = false;
+        let refusal = backing.refusal();
+        let stated = match (&end, refusal) {
+            (_, Err(_)) => {
+                differences.push("a read failed as the twin's net edits were made".into());
+                None
+            }
+            (FileEnd::Content(theirs), Ok(Some(ours))) => match ours.stated {
+                Some(why) => Some(why),
+                None if *theirs == ours.error.to_string() => {
+                    refused_alike = true;
+                    None
+                }
+                None => {
+                    differences.push(
+                        "the file engine's save failed on content and the store engine's \
+                         backing refuses with another error"
+                            .into(),
+                    );
+                    None
+                }
+            },
+            (FileEnd::Content(_), Ok(None)) => {
+                differences.push(
+                    "the file engine's save failed on content, and the store engine's backing \
+                     would store the change"
+                        .into(),
+                );
+                None
+            }
+            (FileEnd::Stored, Ok(Some(ours))) => match ours.stated {
+                Some(why) => Some(why),
+                None => {
+                    differences.push(
+                        "the store engine's backing refuses before logging a change the file \
+                         engine stored"
+                            .into(),
+                    );
+                    None
+                }
+            },
+            (FileEnd::Unsaved, Ok(Some(_))) => Some(UNSAVED_REFUSED),
+            _ => None,
+        };
+        if let Some(what) = stated.filter(|_| differences.is_empty()) {
+            // A counted difference: the twin is made again.
+            shadow.count(
+                |c| *c.stated.entry((kind.clone(), what)).or_default() += 1,
+                &kind,
+                what,
+            );
+            return Ok(());
+        }
         if kept {
             let unbounded = Bounds {
                 edits: usize::MAX,
@@ -1130,12 +1246,13 @@ impl TwinRun {
             |c| {
                 *c.compared.entry(kind.clone()).or_default() += 1;
                 c.taken_back += u64::from(!kept);
+                c.refused += u64::from(refused_alike);
             },
             &kind,
-            if kept {
-                "compared"
-            } else {
-                "compared, taken back"
+            match (kept, refused_alike) {
+                (true, _) => "compared",
+                (false, true) => "compared, refused alike",
+                (false, false) => "compared, taken back",
             },
         );
         if remade {

@@ -607,11 +607,18 @@ impl FileEngine {
         // Whether the change stays: stored, kept without a save, or written
         // with an unknown outcome.
         #[cfg(debug_assertions)]
-        let kept = unread.is_none()
-            && match &saved {
-                Ok(()) => true,
-                Err(error) => error.is_unknown(),
-            };
+        let ended = match &saved {
+            _ if unread.is_some() => super::shadow::FileEnd::NotStored,
+            Ok(()) if saves => super::shadow::FileEnd::Stored,
+            Ok(()) => super::shadow::FileEnd::Unsaved,
+            Err(error) if error.is_unknown() => super::shadow::FileEnd::Stored,
+            Err(SaveError::NotWritten(error))
+                if error.kind() == std::io::ErrorKind::InvalidData =>
+            {
+                super::shadow::FileEnd::Content(error.to_string())
+            }
+            Err(_) => super::shadow::FileEnd::NotStored,
+        };
         let outcome = match saved {
             _ if unread.is_some() => {
                 #[cfg(debug_assertions)]
@@ -716,7 +723,7 @@ impl FileEngine {
         }
         // The twin follows, and must hold what the file engine holds.
         #[cfg(debug_assertions)]
-        let differs = twin.and_then(|twin| twin.finish(&store, kept).err());
+        let differs = twin.and_then(|twin| twin.finish(&store, ended).err());
         drop(store);
         transaction::release(file.locks(&WRITER), held);
         #[cfg(debug_assertions)]
