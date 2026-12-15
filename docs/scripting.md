@@ -1701,9 +1701,15 @@ gives 44. Reading Sum at 44 and then replacing 11 with 17 keeps Sum
 at 44 while a first Min gives 17. Changing the other price from 33
 to 17 instead also keeps Sum at 44. Direct references and List see
 the edit immediately. Reverting the edit starts the readings over.
-These comparisons enter the price portal explicitly. On a layout
-with multiple portals, [omitting Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1867)
-changed the first price in FileMaker Pro and the second in OpenMaker.
+
+Use Go to Field to enter the price portal before selecting row 2.
+With no portal active, Go to Portal Row uses the
+[first portal in stacking order](https://github.com/OpenMaker-Dev/openmaker/issues/1867).
+In the [invoice comparison](re/script-runtime.md#aggregates-while-editing-a-saved-portal-row),
+the found-set portal came first. When the script skipped Go to Field,
+Set Field changed 33 to 11 in both clients, so the first Sum was 18.
+When the script entered the price portal, the same assignment
+changed 7 to 11 and gave 44.
 
 [Delete Portal Row](https://github.com/OpenMaker-Dev/openmaker/issues/1808)
 starts those readings over for Number inputs in the same related
