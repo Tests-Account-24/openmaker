@@ -804,9 +804,12 @@ impl OpenMakerApp {
                 // (`apply_window`), in front or behind.
                 // The script works in this window: it comes to the front,
                 // unless another file's window cannot (`switch_blocked`).
+                // Use the update's hidden state rather than the doc's: an
+                // update that reveals a previously hidden window clears
+                // `doc.hidden` in `on_script_event` below.
                 if update.background
                     || self.presentation.is_some()
-                    || self.window_hidden(id)
+                    || update.state.hidden
                     || self.w.connection_lost.is_some()
                     || !self.bring_to_front(id)
                 {
@@ -835,9 +838,10 @@ impl OpenMakerApp {
                 if !self.has_window(id) && self.w.connection_lost.is_none() {
                     self.add_file_window(id, update.file);
                 }
+                let finished_hidden = update.state.hidden;
                 match self.presentation {
                     Some(Presentation::User) => self.presentation = None,
-                    None if !self.window_hidden(id) => {
+                    None if !finished_hidden => {
                         self.presentation = Some(Presentation::Window {
                             id,
                             pending: true,
@@ -845,18 +849,27 @@ impl OpenMakerApp {
                         });
                     }
                     Some(Presentation::Window {
-                        id, pending: false, ..
+                        id: target,
+                        pending: false,
+                        ..
                     }) => {
-                        if !self.window_hidden(id) && self.has_window(id) {
-                            self.bring_to_front(id);
+                        let hidden = if target == id {
+                            finished_hidden
+                        } else {
+                            self.window_hidden(target)
+                        };
+                        if !hidden && self.has_window(target) {
+                            self.bring_to_front(target);
                         }
                         self.presentation = None;
                     }
                     Some(Presentation::Window {
-                        id, pending: true, ..
+                        id: target,
+                        pending: true,
+                        ..
                     }) => {
                         self.presentation = Some(Presentation::Window {
-                            id,
+                            id: target,
                             pending: true,
                             last: true,
                         });
