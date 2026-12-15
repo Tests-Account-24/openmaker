@@ -1897,6 +1897,22 @@ in the probe), the run has no result, and `$$` variables set earlier stay.
 
 ### 13.10 Transactions (U9; s05, s07)
 
+- [O] In a two-record local file in FileMaker Pro 26.1.1 on macOS,
+  OnRecordCommit counted calls and returned false. With no active
+  portal, Set Field changed a stored Number on record 1. Go to Record
+  [Last] returned 20 and stayed on record 1 with one call. After
+  Revert Record, the script opened a transaction and repeated the edit.
+  [Go to Record](https://github.com/OpenMaker-Dev/openmaker/issues/1883)
+  [Last] returned 0 on record 2 with the transaction still open.
+  Commit Transaction returned 0. Back on record 1 the new value was
+  present. A second transaction restored the old value with Set Field,
+  Commit Records and Commit Transaction. Both commits returned 0. A
+  [direct field reference](https://github.com/OpenMaker-Dev/openmaker/issues/1889)
+  differed from the new value after each of those three steps.
+  The counter stayed at one throughout both transactions. See also
+  [the runs with a portal active](#1324-portal-rows-s35-portals).
+- [U] Whether changing layouts or modes, creating a record or selecting
+  another found-set portal row fires OnRecordCommit in a transaction.
 - `Get(TransactionOpenState)` is 1 from Open Transaction to Commit
   Transaction, in sub-scripts too, else 0. `Get(RevertTransactionOnErrorState)`
   is 1 by default, 0 after Set Revert Transaction on Error [Off], and 1
@@ -6457,10 +6473,12 @@ Transactions (8; write-path.md; docs/record-writes.md)
   its committed records only, and calculations other than on the window's
   current record read committed values (deviation: FileMaker Pro keeps the
   transaction's records in its own cache).
-- Triggers: committing a record into the transaction fires OnRecordCommit
-  as outside one; Commit Transaction and Revert Transaction fire neither
-  OnRecordCommit nor OnRecordRevert (8.2, 8.3); OnWindowTransaction fires
-  once for the transaction's records after Commit Transaction (13.26).
+- Go to Record and Commit Records stage the edit without firing
+  OnRecordCommit (13.10). Other ways of leaving a modified record,
+  including a layout or mode change, still run it by inference.
+  Commit Transaction and Revert Transaction fire neither OnRecordCommit
+  nor OnRecordRevert (8.2, 8.3). OnWindowTransaction fires once for
+  the transaction's records after Commit Transaction (13.26).
 - Commit Transaction commits the window's record into the transaction,
   then applies the record rules (`om_data::rules`,
   `RecordPlan::prepare_entry`) to every held record with the transaction's
