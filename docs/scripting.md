@@ -1685,12 +1685,25 @@ new matches and carrying readings across scripts are inferred.
 
 ## Aggregates on a saved related row
 
-Under the same local relationship and field conditions, Count, Sum,
-Average, Min and Max with a single related Number normally keep its saved
-value until commit. This includes an [edit](https://github.com/OpenMaker-Dev/openmaker/issues/1534)
-that clears the amount. Direct references and List see the edit immediately.
-A field save script that stores Sum before commit can leave the previous
-total on the parent even after the edit is saved.
+Under the same local relationship and field conditions, if the
+[first Sum](https://github.com/OpenMaker-Dev/openmaker/issues/1818)
+is read after Set Field on a saved Number, it includes that edit.
+With saved prices 33 and 7, replacing 7 with 11 gives 44. Clearing
+the 7 gives 33.
+Reading Sum before the edit keeps it at 40, even if the read was
+in the [preceding script](https://github.com/OpenMaker-Dev/openmaker/issues/1534)
+in the same window after its last commit or revert. A script copying
+that Sum to the parent can therefore save the earlier total.
+
+Count, Sum, Min and Max each keep their first reading. Average uses
+Count and Sum. Reading Min before the edit keeps Min at 7 while Sum
+gives 44. Reading Sum at 44 and then replacing 11 with 17 keeps Sum
+at 44 while a first Min gives 17. Changing the other price from 33
+to 17 instead also keeps Sum at 44. Direct references and List see
+the edit immediately. Reverting the edit starts the readings over.
+These comparisons enter the price portal explicitly. On a layout
+with multiple portals, [omitting Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1867)
+changed the first price in FileMaker Pro and the second in OpenMaker.
 
 [Delete Portal Row](https://github.com/OpenMaker-Dev/openmaker/issues/1808)
 starts those readings over for Number inputs in the same related
@@ -1703,18 +1716,27 @@ creation row leaves 40.
 The first reading after deletion includes assignments up to that read.
 After deleting the 33, reading Sum before replacing 11 with 17 keeps
 Sum at 11. Waiting until after the replacement gives 17. Revert restores
-40. A later edit in the same script starts with the ordinary saved-row
-rule. With no aggregate read between Revert and that edit, OpenMaker
-gave 40 and FileMaker Pro gave 44. The same [difference](https://github.com/OpenMaker-Dev/openmaker/issues/1818)
-occurred without any deletion or Revert.
+the original total of 40.
 
-The local comparison used Set Field on a price with a lookup and read
-all five functions together. Separate reads, other defaults such as serial
-numbers and constants, validation, repeated deletions, deleting a typed
-draft and commit are inferred. Surviving new lines keep their earlier
-readings. The rule excludes typed inputs, calculated fields, auto-enter
-calculations, full-access and report reads, and hosted files. Deleting
-a row from the [Records menu](https://github.com/OpenMaker-Dev/openmaker/issues/1817)
+The local price trials agreed with the lookup enabled and disabled.
+With a new line of 13, changing 7 to 11 and then 33 to 17 gives
+Sum 57 if first read between the edits and 41 if first read afterwards.
+Reading Sum before changing either price keeps it at 53 with the new
+line, or at 40 with only a change to another field on a saved line.
+Set Field by Name, separate reads across a deletion, other defaults
+such as serial numbers and constants, validation, repeated deletions,
+deleting a typed draft and commit are inferred. OpenMaker also assumes
+surviving new lines keep their earlier readings. The rule excludes
+typed inputs, calculated fields, auto-enter calculations, full-access
+and report reads, and hosted files.
+
+Switching to [keyboard or dialog input](https://github.com/OpenMaker-Dev/openmaker/issues/1870)
+on the same cell can make a later total use the stored price again.
+This is unmeasured in both clients. OpenMaker stops at
+[Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1869)
+on that same cell after Set Field. FileMaker Pro accepted 17 and kept
+the earlier Sum of 44. Deleting a row from the
+[Records menu](https://github.com/OpenMaker-Dev/openmaker/issues/1817)
 does not restart the readings. That case is unmeasured in FileMaker Pro.
 See the [saved-row readings](re/script-runtime.md#aggregates-while-editing-a-saved-portal-row).
 

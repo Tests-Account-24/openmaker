@@ -2811,8 +2811,10 @@ matches, unindexed fields, transaction and hosted reads, and mobile.
 indexed Number as above ([saved edits](https://github.com/OpenMaker-Dev/openmaker/issues/1534)).
 Each row below shows the reads after Set Field and before Commit Records
 or Revert Record. Commas in List separate lines. The scripts selected
-the row by number. Omitting the initial reads still gave Sum 17 when
-changing 7 to 9 or 10 to 30 in the two-row set.
+the row by number. Omitting the initial reads in the editing script
+still gave Sum 17 when changing 7 to 9 or 10 to 30 in the two-row set.
+In each case the preceding script had read the aggregates after Commit
+Records or Revert Record in the same open window.
 
 | Saved | Edit | Direct | Count | Sum | Average | Min | Max | List | Last |
 |---|---|---:|---:|---:|---:|---:|---:|---|---:|
@@ -2871,10 +2873,73 @@ last copy the first read after the assignment gave 44 and deleting
 the untouched creation row kept 44. The final Revert restored 40
 in all eight copies.
 
+[O] Two more local invoice copies in FileMaker Pro 26.1.1 on macOS
+gave identical readings in 14 cases. One kept the lookup. Clearing
+the lookup bit in the other changed the option word from `0x80000400`
+to `0x80000000`. Each case ended with Revert Record.
+After the optional initial read, Go to Field entered
+the price, Go to Portal Row selected row 2 by number and Set Field
+replaced 7 with 11. The last column gives Count, Sum, Average, Min
+and Max before Revert.
+
+| Before the edit | After the edit | Five readings |
+|---|---|---|
+| None, Count or Max | No further step | 2/44/22/11/33 |
+| Sum or Average | No further step | 2/40/20/11/33 |
+| Min | No further step | 2/44/22/7/33 |
+| None | Direct reference gave 11 or List gave 33 and 11 | 2/44/22/11/33 |
+| None | Sum gave 44, then Set Field to 17 | 2/44/22/17/33 |
+| None | Count gave 2 or Max gave 33, then Set Field to 17 | 2/50/25/17/33 |
+
+[O] With no initial read, turning Select off also gave `2/44/22/11/33`.
+Omitting Go to Field gave `2/18/9/7/11` with ActivePortalRowNumber 2.
+Clearing the second price instead of assigning 11 gave `1/33/33/33/33`.
+The final Revert restored `2/40/20/7/33` on both copies.
+
+[O] On a layout with multiple portals in a separate invoice copy, List confirmed that
+[omitting Go to Field](https://github.com/OpenMaker-Dev/openmaker/issues/1867)
+left prices 11 and 7. Entering the price first left 33 and 11. LastError
+was 0 and the active row was 2 in both cases. Two more runs entered
+the price, assigned 11 on row 2 and then 17 on row 1. Reading Sum
+between assignments gave 44 and the final readings were
+`2/44/22/11/17`. Waiting until after both assignments gave
+`2/28/14/11/17`. List showed 17 and 11 both times. Each run reverted.
+
+[O] Another copy included a new line of 13 alongside the same two
+assignments. Creating it first and reading Sum between the edits gave
+57 both then and after the second edit. Waiting until all three
+assignments were done gave 41. Creating the line after reading Sum
+at 44 kept Sum at 44. All three final reads gave Count 3, Min 11,
+Max 17 and List 17, 11, 13. Each case ended with Revert Record.
+
+[O] In a further local invoice copy with the lookup, setting a different
+Number on row 2 before reading Sum of the prices gave 40. Changing
+the second price to 11 kept Sum at 40. Starting a new line of 13
+instead gave 53 before and after changing the second price. In both
+cases List showed the 11 and Min gave 11. In a third run Set Field
+changed 7 to 11, Sum gave 44 and Insert Calculated Result with Select
+replaced the 11 with 17 on that row. The insert returned 0. Before
+and after moving to row 1, Sum gave 44, Min gave 17 and List showed
+33 and 17. Each run reverted. Five stored record sets were unchanged.
+
+[O] On two freshly opened copies, one from each relationship above,
+four successive script runs entered a portal field, selected row 2,
+set 7 to 11, read the values and reverted. Only runs 1, 2 and 4 also
+read the five functions after Revert. The direct read gave 11 every
+time. With 30 and 7 saved on the earlier plain Number, Sum before
+Revert gave 41, 37, 37 and 41. With 33 and 7 on the invoice with the
+lookup it gave 44, 40, 40 and 44. After Revert it always gave 37
+and 40 respectively. Five stored record sets on each copy matched
+their contents before the runs.
+
+[I] After Set Field on a saved Number, Count, Sum, Min and Max each
+keep their first reading. Average shares Count and Sum. A read in
+an earlier script can supply that reading. Reverting the edit starts
+the readings over. This accounts for the earlier Sum of 17.
+
 [U] Reading the functions separately across a deletion, typing instead
 of Set Field, repeated deletions, commit, deletion from the Records menu,
-other relationships and hosted files. Whether the lookup explains the
-difference between the two first-read trials is unknown.
+other relationships and hosted files.
 
 [O] [Insert Calculated Result](https://github.com/OpenMaker-Dev/openmaker/issues/1555)
 with Select on replaced 10 with 20 on row 1. On moving to another column,
@@ -2917,10 +2982,11 @@ all gave 2. Count gave 1. These readings held immediately after the
 insert, in OnObjectSave, in the next column and after Commit Records.
 RecordOpenState was 2 at the first three points and 0 after commit.
 
-[I] For the plain Number above, Count, Sum, Average, Min and Max read
-saved amounts until commit. List reads the edited values and Last
-follows the active row. The Units trial does not isolate which field
-or relationship settings explain the different Sum reading.
+[I] For the plain Number in the Insert Calculated Result trials,
+the numeric aggregates kept the saved amounts until commit.
+List reads the edited values and Last follows the active row.
+The Units trial does not isolate which field or relationship settings
+explain the different Sum reading.
 
 [U] Other defaults, inserting into a creation row with this default,
 empty results, inserting the stored value again, typing after
