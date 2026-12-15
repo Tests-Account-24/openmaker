@@ -1815,6 +1815,56 @@ fn a_write_where_the_store_holds_otherwise_is_stored_or_refused_alike() {
     }
 }
 
+/// Check 5, the index bound, counts a node as the writer writes it (review
+/// of #1838, round 3): a value over 1,000 bytes is written as a list of
+/// its pieces, whose fences and keys under the node's path can begin a
+/// page. For paths whose keys cost just below, at and past what that
+/// leaves, and values of 1,000 to 131,073 bytes: the store backing states
+/// the index bound for a change exactly where the store engine's import
+/// refuses the file engine's save of it, and the file engine's save
+/// succeeds in every case (the stated difference: the file engine stores
+/// it, the store engine refuses it).
+#[test]
+fn the_index_bound_is_where_the_store_engines_import_refuses_the_export() {
+    let start = OwnedNode::list(Vec::new(), vec![named(9, leaf(b"x"))]);
+    // The keys of four 201-byte segments and a last one of 196 to 201
+    // bytes cost 1,012 to 1,015 (a slot of a code byte, a length and the
+    // key each).
+    for last in [198usize, 199, 200, 201] {
+        let mut path: Vec<Vec<u8>> = (0..4).map(|i| vec![b'a' + i; 201]).collect();
+        path.push(vec![b'e'; last]);
+        for value in [1_000usize, 1_001, 65_535, 65_536, 131_073] {
+            let what = format!("keys of {} bytes, a value of {value}", 4 * 203 + 2 + last);
+            let node = leaf(&vec![b'z'; value]);
+            let ours = compare_steps(
+                &what,
+                start.clone(),
+                &[Hostile::Upkeep(path.clone(), node.clone())],
+            );
+            let mut tree = start.clone();
+            let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+            tree.put(&segments, node);
+            let saved = om_hbam::writer::rebuild(&tree, &page_zero())
+                .unwrap_or_else(|e| panic!("{what}: the file engine's save: {e}"));
+            let mut store = MemStore::new(Numbering::Sequential);
+            let name = TreeName::new(b"imported".to_vec()).unwrap();
+            let refused = crate::engine::paged::import(
+                std::io::Cursor::new(saved),
+                &mut store,
+                &name,
+                1,
+                crate::engine::paged::Batch::default(),
+            )
+            .is_err();
+            let expected = match refused {
+                true => Ok(Some(INDEX_BOUND)),
+                false => Ok(None),
+            };
+            assert_eq!(ours, expected, "{what}");
+        }
+    }
+}
+
 /// `steps` from `start` are stored alike by both backings, or refused
 /// alike: alone, inside a savepoint kept, and inside one taken back.
 fn stored_alike(what: &str, start: &OwnedNode, steps: &[Hostile]) {

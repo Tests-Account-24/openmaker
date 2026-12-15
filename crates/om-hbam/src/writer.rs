@@ -93,6 +93,22 @@ pub fn index_entry_cost<S: AsRef<[u8]>>(path: &[S], list: bool) -> usize {
     keys + if list { 3 } else { 0 } + 4
 }
 
+/// [`index_entry_cost`] of the node at `path` as the writer writes it,
+/// holding a value of `value` bytes (0 for none). A value over
+/// [`MAX_INLINE_VALUE`] bytes is written as a list of its length and its
+/// pieces (2.3), so a page can begin at that list's fences or at one of
+/// its keys under the node's path: the most of those, the list's cost or
+/// its path and the last piece's key, whichever is more. The cost of the
+/// file the writer writes, node by node, as an import reads it back.
+pub fn written_entry_cost<S: AsRef<[u8]>>(path: &[S], list: bool, value: usize) -> usize {
+    if list || value <= MAX_INLINE_VALUE {
+        return index_entry_cost(path, list);
+    }
+    let pieces = value.div_ceil(MAX_INLINE_VALUE) as u64;
+    let last = 1 + key_len(&serial::encode(pieces));
+    index_entry_cost(path, true).max(index_entry_cost(path, false) + last)
+}
+
 /// The change number (SCN) page 0 holds (5.1): where a writer of the
 /// file starts numbering its pages, and what it leaves there when it
 /// finishes. `None` for a page too short to hold one.
