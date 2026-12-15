@@ -8309,7 +8309,7 @@ fn find_mode_takes_criteria_in_the_layouts_own_and_portal_fields() {
 fn insert_text_select_commits_to_the_related_occurrence_of_the_same_table() {
     let mut insert = ScriptStep::new(61);
     insert.set_field_spec(0, Some(field_spec(OTHER_TASKS, NAME, 0)));
-    insert.set_text(1, Some("Updated"));
+    insert.set_text(0, Some("Updated"));
     insert.set_flag(flag::SELECT_ALL, true);
     let script = fixture::script(
         1,

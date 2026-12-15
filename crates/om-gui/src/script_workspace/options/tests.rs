@@ -620,6 +620,18 @@ fn find_requests_are_rewritten_only_when_edited() {
 
 #[test]
 fn rows_follow_the_schema_and_keep_what_they_do_not_edit() {
+    // Editing Insert Text must keep an unused slot from an older writer.
+    let mut insert = stored(ScriptStep::new(61), 4);
+    insert.set_text(1, Some("9"));
+    let mut options = StepOptions::new(insert.clone(), None);
+    let Edit::Text { text, .. } = edit(&mut options, "Text") else {
+        panic!("expected a text editor");
+    };
+    assert!(text.is_empty());
+    *text = "8".into();
+    insert.set_text(0, Some("8"));
+    assert_eq!(ok(&options), insert);
+
     // Show Custom Dialog: title, message, buttons and inputs edit; a
     // calculated button label is kept as stored.
     let mut dialog = ScriptStep::new(87);

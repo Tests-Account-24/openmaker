@@ -2759,7 +2759,7 @@ and the cached indexes:
 | Flag (one flag or numeric location) | checkbox | `set_flag`, `set_number_bool` |
 | Choice (step value or slot list value) with labels | pop-up menu | `set_parameter` (step value and `kMenuSelection`), `set_list_value`; the parameter's flag bits are set with it (Loop's Flush is read only with `kOption`) |
 | Calculation (one slot) | text field of the calculation text and Specify… (Specify Calculation above) | `set_calculation`; flag bits of the parameter follow the calculation (Set Field By Name's `kFieldSpecByCalc`, Read from Data File's amount) |
-| Text (one slot; Insert Text's slot 1 or 0, the one holding the text) | text field | `set_text` |
+| Text (one slot, slot 0 for Insert Text) | text field | `set_text` |
 | Number (one slot) | text field | `set_number` |
 | Field, Target (one spec) | the field (`Table::Field`) or variable, Specify… (Specify Field, Specify Target) | `set_field_spec`, `set_variable_target`; a variable target made a field loses its name text at `0x20 + n` |
 | Layout (`mReserved`) | the layout's name, Specify… (Specify Layout); for Go to Related Record `<Current Layout>` for step value 1, first in its Specify Layout list | `set_member_key`; Go to Layout and Go to Related Record also get step value 5; New Window gets value 5 without `kMenuSelection`. Go to Related Record's `<Current Layout>`, once chosen, is step value 1 (with `kMenuSelection`, as the choice setter writes it) and no layout key, as the step text and XML store it, also for a step that read as no layout (value 0, or 5 without a key); a value 1 step shows it whatever key it still holds. A layout by name or number calculation (values 3 and 4, inferred from Go to Layout, 11.8) keeps the row as stored |
