@@ -730,6 +730,14 @@ pub enum BatchReply {
 /// before reading replies and never blocks against a server writing back.
 const MAX_PIPELINE_REQUESTS: usize = 128;
 const MAX_PIPELINE_BYTES: usize = 32 * 1024;
+/// Maximum download operations (`op90`/`op92`) in flight concurrently on one
+/// connection. Matches OpenMaker Server's per-connection transfer table
+/// (`om_server::transfer::MAX_TRANSFERS = 8`) so pipelined paged transfers
+/// cannot evict one another's cursors.
+const MAX_IN_FLIGHT_DOWNLOADS: usize = 8;
+/// Maximum total raw reply bytes buffered in one pipelined wave before
+/// processing, bounding memory against a hostile peer.
+const MAX_PIPELINE_REPLY_BYTES: usize = 128 * 1024 * 1024;
 
 /// Verify every handle in a batch shares `first`'s connection.
 fn shared_link<'a>(
@@ -1399,10 +1407,11 @@ impl Session {
                     Wait::Read,
                 )?;
                 wire.last_used = wire.last_request;
-                for (index, msg) in to_send.into_iter().zip(replies) {
+                for (index, raw) in to_send.into_iter().zip(replies) {
                     let (handle, host, filename) = &mut requests[index];
-                    let result =
-                        unpack_perform(&mut wire, &msg, "open perform reply").and_then(|stack| {
+                    let result = raw
+                        .and_then(|msg| unpack_perform(&mut wire, &msg, "open perform reply"))
+                        .and_then(|stack| {
                             parse_open_reply(&stack).map_err(|e| {
                                 if let om_protocol::PerformError::Server(status)
                                 | om_protocol::PerformError::OpenError(status, _) = e
@@ -1611,11 +1620,13 @@ impl Session {
                 Wait::Read,
             )?;
             wire.last_used = wire.last_request;
-            for ((index, _), msg) in to_send.into_iter().zip(replies) {
-                let result = unpack_perform(&mut wire, &msg, "perform reply").and_then(|stack| {
-                    parse_login_reply(&stack)
-                        .map_err(|e| SessionError::Protocol(format!("login reply: {e}")))
-                });
+            for ((index, _), raw) in to_send.into_iter().zip(replies) {
+                let result = raw
+                    .and_then(|msg| unpack_perform(&mut wire, &msg, "perform reply"))
+                    .and_then(|stack| {
+                        parse_login_reply(&stack)
+                            .map_err(|e| SessionError::Protocol(format!("login reply: {e}")))
+                    });
                 if let Ok(reply) = &result {
                     if reply.is_success() {
                         let session = &mut requests[index].session;
@@ -1647,12 +1658,8 @@ impl Session {
         self.fetch_status().map(|(creation, _)| creation)
     }
 
-    /// [`Session::fetch_internal_creation`], with the `[2]` subtree it read.
-    /// FileMaker Pro 26 reads `[2]` once, before Login, and uses that for the
-    /// session (network-protocol.md 5.6.9b): a caller may keep the reply for
-    /// the file's locale and options rather than download `[2]` again.
-    pub fn fetch_status(&mut self) -> Result<(u32, DownloadReply), SessionError> {
-        let reply = self.download(&[&[2]])?;
+    /// Decode `mInternalCreation` from a downloaded `[2]` status subtree.
+    pub fn decode_status(reply: &DownloadReply) -> Result<u32, SessionError> {
         if reply.lock_error != 0 {
             return Err(SessionError::Protocol(format!(
                 "download of [2] failed with lock error 0x{:04x}",
@@ -1661,10 +1668,18 @@ impl Session {
         }
         let tree = om_hbam::status_tree_from_wire(&reply.slots)
             .map_err(|e| SessionError::Protocol(format!("decode [2] subtree: {e}")))?;
-        let creation = tree
-            .internal_creation()
+        tree.internal_creation()
             .map_err(|e| SessionError::Protocol(format!("read [2, 254]: {e}")))?
-            .ok_or_else(|| SessionError::Protocol("file has no [2, 254] value".into()))?;
+            .ok_or_else(|| SessionError::Protocol("file has no [2, 254] value".into()))
+    }
+
+    /// [`Session::fetch_internal_creation`], with the `[2]` subtree it read.
+    /// FileMaker Pro 26 reads `[2]` once, before Login, and uses that for the
+    /// session (network-protocol.md 5.6.9b): a caller may keep the reply for
+    /// the file's locale and options rather than download `[2]` again.
+    pub fn fetch_status(&mut self) -> Result<(u32, DownloadReply), SessionError> {
+        let reply = self.download(&[&[2]])?;
+        let creation = Self::decode_status(&reply)?;
         Ok((creation, reply))
     }
 
@@ -1740,10 +1755,34 @@ impl Session {
             handle: usize,
             file_id: u32,
             kind: Kind<'a>,
+            retried: bool,
+        }
+        impl Active<'_> {
+            fn is_continuing(&self) -> bool {
+                match &self.kind {
+                    Kind::Download { resume, .. } | Kind::DownloadList { resume, .. } => {
+                        resume.has_more()
+                    }
+                    Kind::Notify(_) => false,
+                }
+            }
+
+            fn reset_for_retry(&mut self) {
+                self.retried = true;
+                match &mut self.kind {
+                    Kind::Download { slots, resume, .. }
+                    | Kind::DownloadList { slots, resume, .. } => {
+                        slots.clear();
+                        *resume = Resume::start();
+                    }
+                    Kind::Notify(_) => {}
+                }
+            }
         }
         let mut results: Vec<Option<Result<BatchReply, SessionError>>> =
             (0..ops.len()).map(|_| None).collect();
-        let mut active = Vec::with_capacity(ops.len());
+        let mut queued_non_downloads = Vec::new();
+        let mut queued_downloads = VecDeque::new();
         for (index, op) in ops.iter().enumerate() {
             let handle = match *op {
                 BatchOp::RequestNotifications { handle }
@@ -1781,18 +1820,55 @@ impl Session {
                     resume: Resume::start(),
                 },
             };
-            active.push(Active {
+            let item = Active {
                 index,
                 handle,
                 file_id,
                 kind,
-            });
+                retried: false,
+            };
+            if matches!(item.kind, Kind::Notify(_)) {
+                queued_non_downloads.push(item);
+            } else {
+                queued_downloads.push_back(item);
+            }
         }
-        while !active.is_empty() {
+        let mut in_progress: Vec<Active<'_>> = Vec::new();
+        let mut retry_serial: Vec<Active<'_>> = Vec::new();
+        let mut serial_mode = false;
+        while !queued_non_downloads.is_empty()
+            || !in_progress.is_empty()
+            || !queued_downloads.is_empty()
+            || !retry_serial.is_empty()
+        {
+            let mut wave = Vec::new();
+            if !queued_non_downloads.is_empty()
+                || !in_progress.is_empty()
+                || !queued_downloads.is_empty()
+            {
+                wave.append(&mut queued_non_downloads);
+                let continuing = in_progress.len();
+                wave.append(&mut in_progress);
+                // Keep active cursors + newly started downloads at most
+                // MAX_IN_FLIGHT_DOWNLOADS so paged transfers stay within the
+                // server's per-connection transfer table.
+                let available = MAX_IN_FLIGHT_DOWNLOADS.saturating_sub(continuing);
+                for _ in 0..available {
+                    let Some(next) = queued_downloads.pop_front() else {
+                        break;
+                    };
+                    wave.push(next);
+                }
+            } else {
+                serial_mode = true;
+                if let Some(item) = retry_serial.pop() {
+                    wave.push(item);
+                }
+            }
             let mut wire = link.lock();
             wire.route_admin(true);
-            let mut sending = Vec::with_capacity(active.len());
-            for mut item in active {
+            let mut sending = Vec::with_capacity(wave.len());
+            for mut item in wave {
                 if sessions[item.handle].file_disconnected() {
                     results[item.index] = Some(Err(SessionError::ConnectionLost(
                         HOST_DISCONNECTED_FILE.into(),
@@ -1847,7 +1923,7 @@ impl Session {
                 sending.push((item, txn, max_return));
             }
             if sending.is_empty() {
-                break;
+                continue;
             }
             let replies = wire.call_batch(
                 sending.len(),
@@ -1862,12 +1938,27 @@ impl Session {
                 Wait::Read,
             )?;
             wire.last_used = wire.last_request;
-            let mut next_active = Vec::new();
-            for ((mut item, _, _), msg) in sending.into_iter().zip(replies) {
+            for ((mut item, _, _), raw) in sending.into_iter().zip(replies) {
+                let msg = match raw {
+                    Ok(msg) => msg,
+                    Err(e) => {
+                        results[item.index] = Some(Err(e));
+                        continue;
+                    }
+                };
+                let was_continuing = item.is_continuing();
                 let stack = match unpack_perform(&mut wire, &msg, "perform reply") {
                     Ok(stack) => stack,
                     Err(e) => {
-                        results[item.index] = Some(Err(e));
+                        if was_continuing && !item.retried {
+                            // A server-wide memory cap or cursor eviction
+                            // refused this continuation; redo it once serially
+                            // after the current wave drains.
+                            item.reset_for_retry();
+                            retry_serial.push(item);
+                        } else {
+                            results[item.index] = Some(Err(e));
+                        }
                         continue;
                     }
                 };
@@ -1914,7 +2005,11 @@ impl Session {
                                         })));
                                 } else {
                                     *resume = reply.resume;
-                                    next_active.push(item);
+                                    if serial_mode {
+                                        retry_serial.push(item);
+                                    } else {
+                                        in_progress.push(item);
+                                    }
                                 }
                             }
                         }
@@ -1941,14 +2036,17 @@ impl Session {
                                         })));
                                 } else {
                                     *resume = reply.resume;
-                                    next_active.push(item);
+                                    if serial_mode {
+                                        retry_serial.push(item);
+                                    } else {
+                                        in_progress.push(item);
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-            active = next_active;
         }
         Ok(results.into_iter().map(Option::unwrap).collect())
     }
@@ -2483,17 +2581,29 @@ impl Session {
 
     /// Close several opened files sharing one connection in a pipelined wave
     /// of op62 Unlock requests while another handle keeps the connection open.
+    /// When `sessions` holds every handle on the connection, the last handle
+    /// is left unopened-for-batch so its `Disconnect` or drop tears down the
+    /// connection without an extra op62.
     pub fn close_files_batch(sessions: &mut [&mut Session]) -> Result<(), SessionError> {
         let Some(first) = sessions.first() else {
             return Ok(());
         };
         let (link, connection_id) = shared_link(first, sessions.iter().skip(1).map(|s| &**s))?;
         let mut wire = link.lock();
+        wire.route_admin(true);
         if wire.handles <= 1 || wire.lost.get().is_some() || wire.transport.is_none() {
             return Ok(());
         }
+        let close_count = if wire.handles <= sessions.len() {
+            sessions.len().saturating_sub(1)
+        } else {
+            sessions.len()
+        };
+        if close_count == 0 {
+            return Ok(());
+        }
         let mut to_close = Vec::new();
-        for (index, session) in sessions.iter_mut().enumerate() {
+        for (index, session) in sessions[..close_count].iter_mut().enumerate() {
             let key = session.key;
             if session.file_disconnected() {
                 session.opened = None;
@@ -2565,8 +2675,10 @@ impl Session {
             sessions[*index].revoked = None;
             sessions[*index].client_file = None;
         }
-        for msg in replies? {
-            let _ = unpack_perform(&mut wire, &msg, "close reply");
+        for raw in replies? {
+            if let Ok(msg) = raw {
+                let _ = unpack_perform(&mut wire, &msg, "close reply");
+            }
         }
         Ok(())
     }
@@ -3234,13 +3346,15 @@ impl Wire {
 
     /// Send `count` pipelined requests and return their replies in request
     /// order, matching replies by GIOP `request_id` even if the server
-    /// answers out of order. A failure that ends the connection marks it lost.
+    /// answers out of order. A connection failure fails the whole call and
+    /// marks the connection lost; a read timeout fails only requests still
+    /// pending and preserves replies already matched.
     fn call_batch(
         &mut self,
         count: usize,
         build: impl FnMut(usize, u32) -> (Vec<u8>, Carries),
         wait: Wait,
-    ) -> Result<Vec<Vec<u8>>, SessionError> {
+    ) -> Result<Vec<Result<Vec<u8>, SessionError>>, SessionError> {
         let exchanged = self.exchange_batch(count, build, wait);
         exchanged.map_err(|e| self.check(e))
     }
@@ -3252,7 +3366,7 @@ impl Wire {
         count: usize,
         mut build: impl FnMut(usize, u32) -> (Vec<u8>, Carries),
         wait: Wait,
-    ) -> Result<Vec<Vec<u8>>, SessionError> {
+    ) -> Result<Vec<Result<Vec<u8>, SessionError>>, SessionError> {
         self.transport()?;
         if count == 0 {
             return Ok(Vec::new());
@@ -3477,25 +3591,29 @@ fn recv_reply_message(
     inbox: &mut Inbox,
     wait: Wait,
 ) -> Result<Vec<u8>, SessionError> {
-    recv_reply_batch(transport, &[request_id], inbox, wait)
-        .map(|mut replies| replies.pop().expect("single reply"))
+    recv_reply_batch(transport, &[request_id], inbox, wait)?
+        .pop()
+        .expect("single reply")
 }
 
 /// Receive replies for all `request_ids` in any arrival order, returning raw
 /// message bytes in the order of `request_ids` while answering unsolicited
-/// server callbacks inline.
+/// server callbacks inline. On a read timeout, replies already matched are
+/// preserved and only requests still pending receive a timeout error.
 fn recv_reply_batch(
     transport: &mut Transport,
     request_ids: &[u32],
     inbox: &mut Inbox,
     wait: Wait,
-) -> Result<Vec<Vec<u8>>, SessionError> {
-    let mut replies: Vec<Option<Vec<u8>>> = (0..request_ids.len()).map(|_| None).collect();
+) -> Result<Vec<Result<Vec<u8>, SessionError>>, SessionError> {
+    let mut replies: Vec<Option<Result<Vec<u8>, SessionError>>> =
+        (0..request_ids.len()).map(|_| None).collect();
     let mut pending: BTreeMap<u32, usize> = request_ids
         .iter()
         .enumerate()
         .map(|(idx, &id)| (id, idx))
         .collect();
+    let mut buffered_bytes = 0usize;
     while !pending.is_empty() {
         let read = match wait {
             Wait::Until(deadline) => transport.recv_logical_by(deadline, Some(READ_TIMEOUT)),
@@ -3504,13 +3622,28 @@ fn recv_reply_batch(
         let msg = match read {
             Ok(msg) => msg,
             Err(e) if matches!(wait, Wait::Patient) && e.is_timeout() => continue,
+            Err(e) if e.is_timeout() => {
+                let reason = e.to_string();
+                for slot in pending.into_values() {
+                    replies[slot] = Some(Err(SessionError::Transport(TransportError::Io(
+                        std::io::Error::new(std::io::ErrorKind::TimedOut, reason.clone()),
+                    ))));
+                }
+                break;
+            }
             Err(e) => return Err(e.into()),
         };
         let (header, _) = parse_header(&msg).map_err(|e| SessionError::Protocol(format!("{e}")))?;
         if header.msg_type == MsgType::Reply {
             let reply = Reply::parse(&msg).map_err(|e| SessionError::Protocol(format!("{e}")))?;
             if let Some(slot) = pending.remove(&reply.request_id) {
-                replies[slot] = Some(msg);
+                buffered_bytes = buffered_bytes.saturating_add(msg.len());
+                if buffered_bytes > MAX_PIPELINE_REPLY_BYTES {
+                    return Err(SessionError::Protocol(
+                        "pipelined wave replies exceeded size limit".into(),
+                    ));
+                }
+                replies[slot] = Some(Ok(msg));
             }
             continue;
         }
@@ -3841,6 +3974,320 @@ mod pipeline_tests {
         drop(h0);
         drop(h1);
         drop(h2);
+        root.disconnect().unwrap();
+        server.join().unwrap();
+    }
+
+    fn spawn_mock_tls(
+        handler: impl FnOnce(
+                &mut rustls::StreamOwned<rustls::ServerConnection, std::net::TcpStream>,
+                &mut om_giop::MessageReader,
+            ) + Send
+            + 'static,
+    ) -> (Session, std::thread::JoinHandle<()>) {
+        use std::io::Write;
+        use std::net::TcpListener;
+
+        let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+        let cert_pem = cert.cert.pem().into_bytes();
+        let key_pem = cert.signing_key.serialize_pem().into_bytes();
+        let client_cert = rcgen::generate_simple_self_signed(vec!["OpenMaker".into()]).unwrap();
+        let client_cert_pem = client_cert.cert.pem().into_bytes();
+        let client_key_pem = client_cert.signing_key.serialize_pem().into_bytes();
+
+        let certs: Vec<_> = rustls_pemfile::certs(&mut &cert_pem[..])
+            .map(Result::unwrap)
+            .collect();
+        let key = rustls_pemfile::private_key(&mut &key_pem[..])
+            .unwrap()
+            .unwrap();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let server_cfg = Arc::new(
+            rustls::ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(certs, key)
+                .unwrap(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            let conn = rustls::ServerConnection::new(server_cfg).unwrap();
+            let mut tls = rustls::StreamOwned::new(conn, tcp);
+            let mut reader = om_giop::MessageReader::new(64 * 1024);
+            let is_a_raw = reader.read_logical(&mut tls).unwrap();
+            let is_a = Request::parse(&is_a_raw).unwrap();
+            tls.write_all(&om_protocol::build_is_a_reply(is_a.request_id, true))
+                .unwrap();
+            tls.flush().unwrap();
+            let connect_raw = reader.read_logical(&mut tls).unwrap();
+            let connect = Request::parse(&connect_raw).unwrap();
+            let identity = ConnectReply {
+                connection_id: 7,
+                connection_key: [0x11; 16],
+                exe_type: 0x22,
+                app_type: 0x03,
+                remote_name: "Mock".into(),
+                version_string: "Mock 1.0".into(),
+                system_language: 0x15,
+                protocol_version: 9,
+                install_code: String::new(),
+                web_service_settings: String::new(),
+                standby_address: String::new(),
+            };
+            tls.write_all(&om_protocol::build_connect_reply(
+                connect.request_id,
+                &identity,
+            ))
+            .unwrap();
+            tls.flush().unwrap();
+            handler(&mut tls, &mut reader);
+        });
+        let mut root = Session::connect(
+            "127.0.0.1",
+            port,
+            &client_cert_pem,
+            &client_key_pem,
+            "127.0.0.1",
+            &MachineInfo::default(),
+        )
+        .unwrap();
+        root.set_keepalive(None);
+        (root, server)
+    }
+
+    fn mock_open_ok(file_id: u32) -> Vec<u8> {
+        OpenReply {
+            status: 0,
+            server_message: String::new(),
+            file_nonce: file_id * 100,
+            read_only: false,
+            file_id,
+            file_aa4: 0,
+            marker: 0,
+            file_text: String::new(),
+            flags: 0x0081_0000,
+            session_value: 0,
+        }
+        .to_result()
+    }
+
+    /// Blocking 1 regression: when one pipelined request is held (e.g. a paused
+    /// file), the replies already received succeed and only the pending request
+    /// fails with a timeout, without losing the connection or leaking open handles.
+    #[test]
+    fn held_reply_fails_only_pending_request_and_preserves_matched_opens() {
+        use std::io::Write;
+
+        let (root, server) = spawn_mock_tls(|tls, reader| {
+            // Wave 1: 3 pipelined Opens. Answer 0 and 2; hold 1 (never answer).
+            let ids: Vec<u32> = (0..3)
+                .map(|_| {
+                    Request::parse(&reader.read_logical(tls).unwrap())
+                        .unwrap()
+                        .request_id
+                })
+                .collect();
+            tls.write_all(&build_perform_reply(ids[2], &mock_open_ok(30), &[]))
+                .unwrap();
+            tls.write_all(&build_perform_reply(ids[0], &mock_open_ok(10), &[]))
+                .unwrap();
+            tls.flush().unwrap();
+
+            // Wave 2: client closes the 2 opened handles cleanly (op62), then Disconnect.
+            let close_ids: Vec<u32> = (0..2)
+                .map(|_| {
+                    Request::parse(&reader.read_logical(tls).unwrap())
+                        .unwrap()
+                        .request_id
+                })
+                .collect();
+            for id in close_ids {
+                tls.write_all(&build_perform_reply(id, &[0, 0], &[]))
+                    .unwrap();
+            }
+            tls.flush().unwrap();
+            let _disconnect = reader.read_logical(tls);
+        });
+        root.link
+            .lock()
+            .transport
+            .as_mut()
+            .unwrap()
+            .set_read_timeout(Some(Duration::from_millis(120)))
+            .unwrap();
+        let mut h0 = root.share();
+        let mut h1 = root.share();
+        let mut h2 = root.share();
+
+        let opens = Session::open_files_batch(&mut [
+            (&mut h0, "127.0.0.1", "A.fmp12"),
+            (&mut h1, "127.0.0.1", "Paused.fmp12"),
+            (&mut h2, "127.0.0.1", "C.fmp12"),
+        ])
+        .unwrap();
+        assert_eq!(opens[0].as_ref().unwrap().file_id, 10);
+        assert!(matches!(
+            &opens[1],
+            Err(SessionError::Transport(e)) if e.is_timeout()
+        ));
+        assert_eq!(opens[2].as_ref().unwrap().file_id, 30);
+        assert!(root.connection_lost().is_none());
+        assert!(h0.opened.is_some());
+        assert!(h1.opened.is_none());
+        assert!(h2.opened.is_some());
+
+        Session::close_files_batch(&mut [&mut h0, &mut h2]).unwrap();
+        drop(h0);
+        drop(h1);
+        drop(h2);
+        root.disconnect().unwrap();
+        server.join().unwrap();
+    }
+
+    /// A disconnect mid-wave fails the whole batch and marks the connection lost.
+    #[test]
+    fn mid_wave_disconnect_fails_batch_and_loses_connection() {
+        use std::io::Write;
+
+        let (root, server) = spawn_mock_tls(|tls, reader| {
+            let ids: Vec<u32> = (0..3)
+                .map(|_| {
+                    Request::parse(&reader.read_logical(tls).unwrap())
+                        .unwrap()
+                        .request_id
+                })
+                .collect();
+            tls.write_all(&build_perform_reply(ids[0], &mock_open_ok(10), &[]))
+                .unwrap();
+            tls.flush().unwrap();
+            // Drop socket without answering requests 1 and 2.
+        });
+        let mut h0 = root.share();
+        let mut h1 = root.share();
+        let mut h2 = root.share();
+        let res = Session::open_files_batch(&mut [
+            (&mut h0, "127.0.0.1", "A.fmp12"),
+            (&mut h1, "127.0.0.1", "B.fmp12"),
+            (&mut h2, "127.0.0.1", "C.fmp12"),
+        ]);
+        assert!(matches!(res, Err(SessionError::ConnectionLost(_))));
+        assert!(root.connection_lost().is_some());
+        drop(h0);
+        drop(h1);
+        drop(h2);
+        drop(root);
+        server.join().unwrap();
+    }
+
+    /// Blocking 2 regression: `execute_batch` caps in-flight downloads at
+    /// `MAX_IN_FLIGHT_DOWNLOADS` (8) and retries a refused paged continuation
+    /// serially from `Resume::start()`.
+    #[test]
+    fn execute_batch_caps_in_flight_downloads_and_retries_refused_continuation() {
+        use std::io::Write;
+
+        let (mut root, server) = spawn_mock_tls(|tls, reader| {
+            // Open 1 file.
+            let open_raw = reader.read_logical(tls).unwrap();
+            let open_req = Request::parse(&open_raw).unwrap();
+            tls.write_all(&build_perform_reply(
+                open_req.request_id,
+                &mock_open_ok(10),
+                &[],
+            ))
+            .unwrap();
+            tls.flush().unwrap();
+
+            // Wave 1: exactly MAX_IN_FLIGHT_DOWNLOADS (8) of the 10 downloads arrive.
+            let wave1_ids: Vec<u32> = (0..MAX_IN_FLIGHT_DOWNLOADS)
+                .map(|_| {
+                    Request::parse(&reader.read_logical(tls).unwrap())
+                        .unwrap()
+                        .request_id
+                })
+                .collect();
+            let mut cont = Resume::start();
+            cont.cursor = 77;
+            let page1 = DownloadReply::node(vec![0xaa], cont).to_result();
+            let done = |b: u8| DownloadReply::terminal(vec![b]).to_result();
+            for (i, id) in wave1_ids.into_iter().enumerate() {
+                if i == 0 {
+                    tls.write_all(&build_perform_reply(id, &page1, &[]))
+                        .unwrap();
+                } else {
+                    tls.write_all(&build_perform_reply(id, &done(i as u8), &[]))
+                        .unwrap();
+                }
+            }
+            tls.flush().unwrap();
+
+            // Wave 2: 1 continuation + remaining 2 downloads = 3 requests.
+            // Refuse the continuation with a CORBA system exception (evicted cursor).
+            let wave2_ids: Vec<u32> = (0..3)
+                .map(|_| {
+                    Request::parse(&reader.read_logical(tls).unwrap())
+                        .unwrap()
+                        .request_id
+                })
+                .collect();
+            let sys_exc = build_reply(wave2_ids[0], ReplyStatus::SystemException, &[], &[]);
+            tls.write_all(&sys_exc).unwrap();
+            tls.write_all(&build_perform_reply(wave2_ids[1], &done(8), &[]))
+                .unwrap();
+            tls.write_all(&build_perform_reply(wave2_ids[2], &done(9), &[]))
+                .unwrap();
+            tls.flush().unwrap();
+
+            // Serial retry of op 0: page 1 then page 2.
+            let r1_raw = reader.read_logical(tls).unwrap();
+            let r1 = Request::parse(&r1_raw).unwrap();
+            let mut cont2 = Resume::start();
+            cont2.cursor = 88;
+            tls.write_all(&build_perform_reply(
+                r1.request_id,
+                &DownloadReply::node(vec![0xaa], cont2).to_result(),
+                &[],
+            ))
+            .unwrap();
+            tls.flush().unwrap();
+            let r2_raw = reader.read_logical(tls).unwrap();
+            let r2 = Request::parse(&r2_raw).unwrap();
+            tls.write_all(&build_perform_reply(
+                r2.request_id,
+                &DownloadReply::node(vec![0xbb], Resume::complete()).to_result(),
+                &[],
+            ))
+            .unwrap();
+            tls.flush().unwrap();
+
+            let _disconnect = reader.read_logical(tls);
+        });
+
+        root.open_file("127.0.0.1", "A.fmp12").unwrap();
+        let keys: Vec<[u8; 1]> = (1u8..=10).map(|k| [k]).collect();
+        let paths: Vec<[&[u8]; 1]> = keys.iter().map(|k| [k.as_slice()]).collect();
+        let ops: Vec<BatchOp<'_>> = paths
+            .iter()
+            .map(|p| BatchOp::Download {
+                handle: 0,
+                key_path: p.as_slice(),
+            })
+            .collect();
+        let replies = Session::execute_batch(&mut [&mut root], &ops).unwrap();
+        assert_eq!(replies.len(), 10);
+        match replies[0].as_ref().unwrap() {
+            BatchReply::Download(d) => assert_eq!(d.slots, vec![0xaa, 0xbb]),
+            other => panic!("expected retried paged download, got {other:?}"),
+        }
+        for (i, reply) in replies.iter().enumerate().skip(1) {
+            match reply.as_ref().unwrap() {
+                BatchReply::Download(d) => assert_eq!(d.value, vec![i as u8]),
+                other => panic!("expected terminal download {i}, got {other:?}"),
+            }
+        }
         root.disconnect().unwrap();
         server.join().unwrap();
     }

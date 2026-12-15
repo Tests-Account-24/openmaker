@@ -88,8 +88,7 @@ use zeroize::Zeroizing;
 
 use crate::local::{Lease, LocalHosts};
 use crate::{
-    download, download_node, download_nodes, download_tree, failure, key_bytes, node_from_reply,
-    Download, NativeConfig,
+    download_nodes, download_tree, failure, key_bytes, node_from_reply, Download, NativeConfig,
 };
 
 /// External data sources `[32, 5, D]`, with a source's name at `10` and its
@@ -113,7 +112,10 @@ pub(crate) const MAX_FILES: usize = 128;
 const MAX_SOURCES: usize = 4096;
 /// The most warnings kept: the window shows them in one alert.
 const MAX_WARNINGS: usize = 20;
-/// Related files opened at the same time, each on a connection of its own.
+/// Related files opened at the same time, each on a connection of its own
+/// (used for local files, where each file has its own local host; hosted
+/// files open one at a time when establishing a new host connection so later
+/// files share it, and pipeline once a shared connection exists).
 const PARALLEL_LOADS: usize = 4;
 /// Related files pipelined together on one shared connection (#237): each
 /// wave (Open, status `[2]`, Login, op63+catalogs+privileges, field
@@ -1752,8 +1754,10 @@ impl ExternalFiles {
             // being opened, and that file. Files sharing one connection are
             // batched together (ramping from `PARALLEL_LOADS` to
             // `SHARED_PIPELINE_BATCH` so early cancellation stays bounded)
-            // for GIOP pipelining; other files use separate connections (up to
-            // `PARALLEL_LOADS`, or 1 when offering credentials to a host).
+            // for GIOP pipelining. Local files open up to `PARALLEL_LOADS`
+            // concurrently; hosted files without a shared connection yet
+            // open one at a time so the first establishes the host's single
+            // connection and later files share it.
             let mut batch = Vec::new();
             let mut shared_batch: Option<Account> = None;
             let mut batch_has_offered = false;
@@ -1762,7 +1766,7 @@ impl ExternalFiles {
             while at < pending.len() {
                 let cap = if shared_batch.is_some() {
                     shared_cap
-                } else if batch_has_offered {
+                } else if self.local.is_none() || batch_has_offered {
                     1
                 } else {
                     PARALLEL_LOADS
@@ -1923,7 +1927,9 @@ impl ExternalFiles {
                         if !batch.is_empty() {
                             let compatible = match (shared_batch, is_shared) {
                                 (Some(batch_acct), true) => batch_acct == account,
-                                (None, false) => !file_auth.offered && !batch_has_offered,
+                                (None, false) => {
+                                    self.local.is_some() && !file_auth.offered && !batch_has_offered
+                                }
                                 _ => false,
                             };
                             if !compatible {
@@ -2617,6 +2623,44 @@ fn load_batch<F: Sync, T: Send>(
     })
 }
 
+/// Finish decoding a root-catalog `op92` reply, falling back to narrow `op90`
+/// reads when a restricted account gets status 200 on the root parent, then
+/// merging any pre-Login `[2]` status node and sorting by path.
+fn finish_related_catalogs(
+    session: &mut Session,
+    reply: om_protocol::DownloadListReply,
+    keys: &[Vec<u8>],
+    status: Option<Download>,
+    cancel: &CloseRequests,
+) -> Result<Vec<Download>, DataError> {
+    // A restricted account cannot read the root parent, which can contain
+    // credential material, even though each selected catalog is readable.
+    // Keep the server's guard and use the original narrow reads on 200.
+    let mut downloads = if reply.status == 200 {
+        if cancel.pending() {
+            return Err(closing());
+        }
+        let paths: Vec<Vec<Vec<u8>>> = keys.iter().map(|k| vec![k.clone()]).collect();
+        let nodes = download_nodes(session, paths)?;
+        let mut out = Vec::new();
+        for (key, node) in keys.iter().zip(nodes) {
+            if key == &[3] {
+                out.push(node.ok_or_else(|| DataError::new("The server has no [3]."))?);
+            } else if let Some(data) = node {
+                out.push(data);
+            }
+        }
+        out
+    } else {
+        catalogs_from_list(reply, keys)?
+    };
+    if let Some(status) = status {
+        downloads.push(status);
+    }
+    downloads.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(downloads)
+}
+
 /// Select only the root catalogs the related loader already reads, using
 /// op92's existing sibling selection and paging (network-protocol.md 5.6.6b).
 /// Field catalogs and the account's narrow security paths stay separate.
@@ -2633,33 +2677,7 @@ fn download_related_catalogs(
     let reply = session
         .download_list(&[], &refs, 0)
         .map_err(|e| failure("download related file catalogs", e))?;
-    // A restricted account cannot read the root parent, which can contain
-    // credential material, even though each selected catalog is readable.
-    // Keep the server's guard and use the original narrow reads on 200.
-    let mut downloads = if reply.status == 200 {
-        let mut downloads = Vec::new();
-        for key in &keys {
-            if cancel.pending() {
-                return Err(closing());
-            }
-            let data = if key == &[3] {
-                Some(download(session, &[3])?)
-            } else {
-                download_node(session, vec![key.clone()])?
-            };
-            if let Some(data) = data {
-                downloads.push(data);
-            }
-        }
-        downloads
-    } else {
-        catalogs_from_list(reply, &keys)?
-    };
-    if let Some(status) = status {
-        downloads.push(status);
-    }
-    downloads.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(downloads)
+    finish_related_catalogs(session, reply, &keys, status, cancel)
 }
 
 /// Keep the same per-path downloads as individual op90s. Missing optional
@@ -3025,6 +3043,7 @@ fn load_shared_batch(
                 return results.into_iter().map(Option::unwrap).collect();
             }
             Ok(replies) => {
+                let mut failed = Vec::new();
                 for (mut entry, res) in opened.into_iter().zip(replies) {
                     let parsed = res
                         .map_err(|e| failure("read the login challenge", e))
@@ -3033,23 +3052,11 @@ fn load_shared_batch(
                             _ => Err(DataError::new("Unexpected reply for [2].")),
                         })
                         .and_then(|file_node| {
-                            if file_node.lock_error != 0 {
-                                return Err(DataError::new(format!(
-                                    "Could not read the login challenge: download of [2] failed \
-                                     with lock error 0x{:04x}",
-                                    file_node.lock_error
-                                )));
-                            }
-                            let tree = om_hbam::status_tree_from_wire(&file_node.slots)
+                            let creation = Session::decode_status(&file_node)
                                 .map_err(|e| failure("read the login challenge", e))?;
-                            let creation = tree
-                                .internal_creation()
-                                .map_err(|e| failure("read the login challenge", e))?
-                                .ok_or_else(|| {
-                                    DataError::new(
-                                        "Could not read the login challenge: file has no [2, 254]",
-                                    )
-                                })?;
+                            // The file's node `[2]`, read for the challenge, is
+                            // the one its schema reads: FileMaker Pro 26 reads
+                            // it once, before Login (network-protocol.md 5.6.9b).
                             let status =
                                 node_from_reply(vec![key_bytes(crate::STATUS)], file_node)?;
                             Ok((creation, status))
@@ -3060,8 +3067,16 @@ fn load_shared_batch(
                             entry.status = status;
                             challenged.push(entry);
                         }
-                        Err(e) => results[entry.index] = Some(Err(e)),
+                        Err(e) => {
+                            results[entry.index] = Some(Err(e));
+                            failed.push(entry);
+                        }
                     }
+                }
+                if !failed.is_empty() {
+                    let mut sessions: Vec<&mut Session> =
+                        failed.iter_mut().map(|e| &mut e.session).collect();
+                    let _ = Session::close_files_batch(&mut sessions);
                 }
             }
         }
@@ -3102,6 +3117,7 @@ fn load_shared_batch(
                 return results.into_iter().map(Option::unwrap).collect();
             }
             Ok(replies) => {
+                let mut failed = Vec::new();
                 for (mut entry, res) in challenged.into_iter().zip(replies) {
                     match res.map_err(|e| failure("log in", e)).and_then(|login| {
                         check_login_reply(&login, auth, entry.target, false, refusals)?;
@@ -3111,8 +3127,16 @@ fn load_shared_batch(
                             entry.login = Some(login);
                             logged_in.push(entry);
                         }
-                        Err(e) => results[entry.index] = Some(Err(e)),
+                        Err(e) => {
+                            results[entry.index] = Some(Err(e));
+                            failed.push(entry);
+                        }
                     }
+                }
+                if !failed.is_empty() {
+                    let mut sessions: Vec<&mut Session> =
+                        failed.iter_mut().map(|e| &mut e.session).collect();
+                    let _ = Session::close_files_batch(&mut sessions);
                 }
             }
         }
@@ -3233,6 +3257,7 @@ fn load_shared_batch(
                             Some(crate::privileges::decode_stage1(acct, ref_reply, ext_reply));
                     }
                 }
+                let mut failed = Vec::new();
                 for (mut entry, map) in logged_in.into_iter().zip(maps) {
                     if let Some(n) = map.notify {
                         let notify_res = slots[n]
@@ -3247,6 +3272,7 @@ fn load_shared_batch(
                             });
                         if let Err(e) = notify_res {
                             results[entry.index] = Some(Err(e));
+                            failed.push(entry);
                             continue;
                         }
                     }
@@ -3264,31 +3290,13 @@ fn load_shared_batch(
                             _ => Err(DataError::new("Unexpected catalog list reply.")),
                         })
                         .and_then(|reply| {
-                            let mut downloads = if reply.status == 200 {
-                                if cancel.pending() {
-                                    return Err(closing());
-                                }
-                                let paths: Vec<Vec<Vec<u8>>> =
-                                    keys.iter().map(|k| vec![k.clone()]).collect();
-                                let nodes = download_nodes(&mut entry.session, paths)?;
-                                let mut out = Vec::new();
-                                for (key, node) in keys.iter().zip(nodes) {
-                                    if key == &[3] {
-                                        out.push(node.ok_or_else(|| {
-                                            DataError::new("The server has no [3].")
-                                        })?);
-                                    } else if let Some(data) = node {
-                                        out.push(data);
-                                    }
-                                }
-                                out
-                            } else {
-                                catalogs_from_list(reply, keys)?
-                            };
-                            if let Some(status) = entry.status.take() {
-                                downloads.push(status);
-                            }
-                            downloads.sort_by(|a, b| a.path.cmp(&b.path));
+                            let downloads = finish_related_catalogs(
+                                &mut entry.session,
+                                reply,
+                                keys,
+                                entry.status.take(),
+                                cancel,
+                            )?;
                             let base = Catalog::from_tree(&download_tree(&downloads)?)
                                 .map_err(|e| failure("decode the file's tables", e))?;
                             let (mut wanted, mut unread) = (Vec::new(), Vec::new());
@@ -3308,8 +3316,16 @@ fn load_shared_batch(
                             entry.unread_tables = unread;
                             cataloged.push(entry);
                         }
-                        Err(e) => results[entry.index] = Some(Err(e)),
+                        Err(e) => {
+                            results[entry.index] = Some(Err(e));
+                            failed.push(entry);
+                        }
                     }
+                }
+                if !failed.is_empty() {
+                    let mut sessions: Vec<&mut Session> =
+                        failed.iter_mut().map(|e| &mut e.session).collect();
+                    let _ = Session::close_files_batch(&mut sessions);
                 }
             }
         }
@@ -3420,6 +3436,7 @@ fn load_shared_batch(
                         }
                     }
                     let mut ready = Vec::new();
+                    let mut failed = Vec::new();
                     for (handle, mut entry) in cataloged.into_iter().enumerate() {
                         let mut err = None;
                         for (idx, (table_id, path)) in
@@ -3454,9 +3471,15 @@ fn load_shared_batch(
                         }
                         if let Some(e) = err {
                             results[entry.index] = Some(Err(e));
+                            failed.push(entry);
                         } else {
                             ready.push(entry);
                         }
+                    }
+                    if !failed.is_empty() {
+                        let mut sessions: Vec<&mut Session> =
+                            failed.iter_mut().map(|e| &mut e.session).collect();
+                        let _ = Session::close_files_batch(&mut sessions);
                     }
                     cataloged = ready;
                 }
@@ -3546,6 +3569,8 @@ fn load(
             hosted_name(&target.name),
         ),
     };
+    // A file on this computer is on the family's own host, whose
+    // certificate it was given.
     let permitted = if lease.is_some() { &[][..] } else { permitted };
     let connect = || {
         Session::connect_trusting(
@@ -3558,8 +3583,15 @@ fn load(
             &ca_pem,
             permitted,
         )
+        // The operating system's own words for it are left out of the alert.
         .map_err(|_| unreachable())
     };
+    // On the connection of a file open on that host: no host lookup, TLS
+    // handshake or Connect of its own. A file open there already for the
+    // same account and password (another file's related file, a desktop
+    // file) is held with it, with no Open or Login of its own; one held for
+    // another account, or being opened, opens on a connection of its own,
+    // since a second Open on one connection would replace it (#1011).
     let admission = crate::refusals::admission(&auth.account, &auth.password);
     let (mut session, mut joined) = match (&lease, &auth.connection) {
         (None, Some(connection)) => {
@@ -3573,6 +3605,8 @@ fn load(
         _ => (connect()?, None),
     };
     session.set_keepalive(keepalive);
+    // The file's node `[2]` as read before Login, when this handle logged in
+    // (a file joined on a shared connection logs in no more).
     let mut status = None;
     let loaded = (|| {
         go_on()?;
@@ -3595,6 +3629,9 @@ fn load(
                         &crate::login_environment(&host, &requested),
                     )
                     .map_err(|e| failure("log in", e))?;
+                // The file's node `[2]`, read for the challenge, is the one
+                // its schema reads: FileMaker Pro 26 reads it once, before
+                // Login (network-protocol.md 5.6.9b), so it is kept.
                 status = node_from_reply(vec![key_bytes(crate::STATUS)], file_node)?;
                 check_login_reply(&login, auth, target, lease.is_some(), refusals)?;
                 go_on()?;

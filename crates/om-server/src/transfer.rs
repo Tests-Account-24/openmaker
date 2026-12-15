@@ -11,10 +11,11 @@
 //! before it reaches this table, so nothing is held for a request that may
 //! not run. What one connection holds is limited. The limits are OpenMaker's
 //! choice (FileMaker Server's are unmeasured), set where a real client never
-//! reaches them: it runs one transfer at a time and finishes it before it
-//! starts the next (om-session's loops; FileMaker Pro's `MultiDownload` and
-//! `MultiUpload`, spec 5.6.6c), so any other transfer a connection holds is
-//! one its client abandoned.
+//! reaches them: a serial client runs one transfer at a time and finishes it
+//! before it starts the next (FileMaker Pro's `MultiDownload` and
+//! `MultiUpload`, spec 5.6.6c), and `om-session`'s pipelined batch loader
+//! keeps at most [`MAX_TRANSFERS`] downloads in flight on one connection, so
+//! any transfer past that is one its client abandoned.
 //!
 //! - At most [`MAX_TRANSFERS`] transfers: starting another evicts the least
 //!   recently used.

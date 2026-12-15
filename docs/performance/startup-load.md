@@ -85,34 +85,33 @@ related-file load; its wall-time effect has not been measured.
 
 ## Shared-connection GIOP pipelining
 
-Release build on `c20db7de2` before and after pipelining shared-connection
+Release build before (`c20db7de2`) and after pipelining shared-connection
 operations ([#237](https://github.com/OpenMaker-Dev/openmaker/issues/237)):
 `om-session` sends bounded waves of GIOP requests on one TLS connection and
-matches replies by `request_id` in any arrival order, `om-provider`
-pipelines root open catalogs/privileges into two waves after Login,
-pipelines related-file opens on a shared connection in five waves (ramping
-from 4 to 32 files per batch, checking close cancellation before every
+matches replies by `request_id` in any arrival order (capping concurrent
+in-flight `op90`/`op92` downloads at 8 per connection to stay within OpenMaker
+Server's `MAX_TRANSFERS = 8` table and retrying any refused paged continuation
+serially), `om-provider` pipelines root open catalogs/privileges into two waves
+after Login, pipelines related-file opens on a shared connection in five waves
+(ramping from 4 to 32 files per batch, checking close cancellation before every
 wave), and pipelines op62 file closes per shared connection on File > Close.
 
 Before: single release run on `c20db7de2`. After: median of 3 release runs
-on the same host (`OM_LOAD_CASES="60 files, loopback;60 files, 1 ms each way;60 files, 10 ms each way"`).
-Request counts and received KB are unchanged (644-645 requests / 428.8 KB
-eager, 117-119 requests / 69.0-69.1 KB on demand).
+on the same host (`OM_LOAD_CASES="60 files, 10 ms each way"`, plus earlier
+loopback and 1 ms runs before the 8-download cap). Request counts and received
+KB are unchanged (646 requests / 428.9 KB eager, 120 requests / 69.1 KB on
+demand).
 
 | Case | Open | Before opened ms | After opened ms | Before usable ms | After usable ms | Speedup |
 |---|---|---:|---:|---:|---:|---:|
-| 60 files, loopback | cold, eager | 55 | 53 | 225 | 145 | 1.6x |
-| 60 files, loopback | repeated, eager | 68 | 65 | 214 | 139 | 1.5x |
-| 60 files, 1 ms each way | cold, eager | - | 72 | - | 286 | - |
-| 60 files, 1 ms each way | cold, on demand | - | 72 | - | 204 | - |
-| 60 files, 10 ms each way | cold, eager | 413 | 238 | 14026 | 1377 | 10.2x |
-| 60 files, 10 ms each way | repeated, eager | 1710 | 280 | 15287 | 1437 | 10.6x |
-| 60 files, 10 ms each way | cold, on demand | 431 | 248 | 2772 | 1130 | 2.5x |
-| 60 files, 10 ms each way | repeated, on demand | 573 | 253 | 2800 | 1133 | 2.5x |
+| 60 files, 10 ms each way | cold, eager | 413 | 238 | 14026 | 2243 | 6.3x |
+| 60 files, 10 ms each way | repeated, eager | 1710 | 266 | 15287 | 2239 | 6.8x |
+| 60 files, 10 ms each way | cold, on demand | 431 | 232 | 2772 | 1172 | 2.4x |
+| 60 files, 10 ms each way | repeated, on demand | 573 | 255 | 2800 | 1202 | 2.3x |
 
 At 10 ms each way (20 ms RTT), pipelining cuts eager 60-file startup from
-14.0 s to 1.38 s (10.2x) and cuts repeated close + reopen time from 1.71 s
-to 0.28 s (6.1x). On-demand startup drops from 2.77 s to 1.13 s (2.5x); its
+14.0 s to 2.24 s (6.3x) and cuts repeated close + reopen time from 1.71 s
+to 0.27 s (6.4x). On-demand startup drops from 2.77 s to 1.17 s (2.4x); its
 remaining latency is dominated by serial per-file record reads (`[129, 13]`
 and op92 `[129, 5]`) for the 8 shown related fields after the files open.
 Paired FileMaker Pro timings are unmeasured.
