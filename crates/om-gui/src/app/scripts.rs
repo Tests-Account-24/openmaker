@@ -1635,10 +1635,47 @@ impl OpenMakerApp {
         Some(Start::WindowTransaction { script, parameter })
     }
 
+    /// A page can replace the current record while a close waits. The
+    /// original edit is then absent from the next trigger's window state
+    /// and from the save. Stop before either can discard it.
+    fn stop_close_for_other_record(&mut self, action: &Action) -> bool {
+        let saving = matches!(
+            action,
+            Action::CommitRecord | Action::ContinueCloseCommit(_)
+        ) && self
+            .w
+            .deferred_action
+            .as_ref()
+            .is_some_and(Action::is_close_window);
+        if !(action.is_close_window() || saving) || self.w.connection_lost.is_some() {
+            return false;
+        }
+        let Some((_, record, _)) = &self.w.uncommitted else {
+            return false;
+        };
+        if self.script_edits().is_some() {
+            return false;
+        }
+        self.error = Some(format!(
+            "This window has unsaved changes to another record (record ID {record}). \
+             Return to that record and save or revert the changes before closing."
+        ));
+        let close = if saving {
+            self.w.deferred_action.take().and_then(|a| a.close_id())
+        } else {
+            self.scoped_close_action(action.clone()).close_id()
+        };
+        self.cancel_close(close);
+        true
+    }
+
     /// Before the user's `action` happens: a pre-event trigger holds it.
     /// Returns whether it is held.
     pub(super) fn hold_for_trigger(&mut self, ctx: &egui::Context, action: &Action) -> bool {
         let bypass = std::mem::take(&mut self.script.bypass);
+        if self.stop_close_for_other_record(action) {
+            return true;
+        }
         let pending = self.w.after_layout.as_ref().map(|(_, _, action)| action);
         // The same close can return while its commit waits for the layout,
         // even when a trigger took over and bypassed the close triggers.
@@ -1709,6 +1746,9 @@ impl OpenMakerApp {
             {
                 self.closing = None;
             }
+        }
+        if loaded == Some(layout) && self.stop_close_for_other_record(&action) {
+            return;
         }
         let proceed = loaded == Some(layout)
             && !self.script.busy()
@@ -2741,6 +2781,7 @@ impl OpenMakerApp {
         let resumed = self.with_window(origin, |app| match (held, proceed) {
             (Held::Action(Action::ContinueCloseCommit(id), _), _)
                 if !app.commit_is_for_close(id) => {}
+            (Held::Action(ref action, _), true) if app.stop_close_for_other_record(action) => {}
             (Held::Action(action, stage), true) => {
                 if !app.action_stages(ctx, &action, stage) {
                     app.script.bypass = true;
@@ -4666,6 +4707,58 @@ mod queued_window_tests {
                 assert!(app.closing.is_none());
                 assert!(app.w.deferred_action.is_none());
             }
+        }
+
+        // A page can bring a different record while Quit waits for the
+        // layout or a close trigger. A second Quit must still protect 17.
+        for waiting in ["layout", "close trigger", "commit trigger"] {
+            let mut app = loading();
+            app.apply(&ctx, Quit);
+            let held = (waiting != "layout").then(|| {
+                let close = app.w.after_layout.take().unwrap().2;
+                loaded(&mut app);
+                if waiting == "commit trigger" {
+                    app.w.deferred_action = Some(close);
+                    app.scoped_close_action(Action::CommitRecord)
+                } else {
+                    close
+                }
+            });
+            let session = app.w.session.as_mut().unwrap();
+            let key = session.refresh().unwrap();
+            let page = om_data::RecordPage {
+                versions: Default::default(),
+                fields: vec![],
+                records: [18, 17]
+                    .map(|id| om_data::Record { id, values: vec![] })
+                    .into(),
+                total: 2,
+            };
+            session.accept_page(key, Ok(page)).unwrap();
+            if let Some(action) = held {
+                app.resume_held(&ctx, FIRST, Held::Action(action, 1), true, None);
+            } else {
+                loaded(&mut app);
+            }
+            assert_eq!(app.window_ids(), [FIRST, 2]);
+            assert!(app.closing.is_none());
+            assert!(app.w.deferred_action.is_none());
+            assert!(app.error().is_some_and(|s| s.contains("17")), "{waiting}");
+            assert!(app.script_edits().is_none());
+            app.error = None;
+            app.apply(&ctx, Quit);
+            assert_eq!(app.window_ids(), [FIRST, 2]);
+            assert!(app.error().is_some_and(|s| s.contains("17")));
+            assert!(app.closing.is_none());
+            assert!(app.script.started.is_empty());
+            app.error = None;
+            app.apply(&ctx, Action::GoToRecord(1));
+            assert_eq!(
+                app.script_edits().unwrap().1.cells[&1].as_deref(),
+                Some("edited")
+            );
+            app.apply(&ctx, Quit);
+            assert_eq!(app.script.saving_record, Some((3, 17)));
         }
 
         // Quit starts saving the other window before this layout arrives.

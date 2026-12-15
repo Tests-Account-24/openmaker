@@ -622,9 +622,12 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   A veto or a refused save stops the close. A failed layout read, a
   new layout request (even a reload), a different current record or
   a script busy when the layout arrives cancels the waiting command.
-  The desktop only displays the edit on the matching record. If the page
-  loads a different record during a close trigger or before a later
-  Quit, the close can discard the original edit
+  The desktop only displays the edit on the matching record. If another
+  record loads while the window waits for the layout or a close or commit
+  trigger, closing stops. An alert names the record ID with unsaved edits.
+  Closing again stops until the original record is current. Returning to
+  it lets the window save the edit. If that record is no longer available,
+  the alert offers no way to recover it. These checks apply while connected
   ([#1900](https://github.com/OpenMaker-Dev/openmaker/issues/1900)).
   The wait is an OpenMaker safeguard, unmeasured in FileMaker Pro
   ([#207](https://github.com/OpenMaker-Dev/openmaker/issues/207)).
