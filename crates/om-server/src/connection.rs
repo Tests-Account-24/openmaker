@@ -928,6 +928,11 @@ impl Connection {
                 CloseStep::None => CloseStep::Asked,
                 CloseStep::Asked if elapsed >= close.grace / 2 => CloseStep::AskedAgain,
                 CloseStep::Forced if elapsed >= close.grace + limits.logout_wait => {
+                    // The flag at the decision: the session's other
+                    // transports read it (`joins::Grant::ended`), and the
+                    // rest of this pass looks at the other files and queues
+                    // their notices, which can wait.
+                    self.control.disconnect_now();
                     leave = true;
                     continue;
                 }
@@ -967,7 +972,6 @@ impl Connection {
             }
         }
         if leave {
-            self.control.disconnect_now();
             info!(
                 "{}: session 0x{connection:08x} kept a closing file open: disconnecting",
                 self.peer
