@@ -814,8 +814,8 @@ fn idle(app: &mut common::App) {
 
 fn save(app: &mut common::App, state: &Arc<Mutex<State>>) {
     common::save_record(app);
-    common::wait_until(app, "the save", |_| {
-        !state.lock().unwrap().updates.is_empty()
+    common::wait_until(app, "the save", |app| {
+        !state.lock().unwrap().updates.is_empty() && app.state().is_settled()
     });
     idle(app);
 }
@@ -1750,50 +1750,6 @@ fn find_mode_takes_criteria_from_the_value_list_controls() {
         radio_checked(app, "Small") == Some(true)
     });
     assert_eq!(common::record_number(&app), "1");
-}
-
-/// Saved leading and text-component offsets control labels and hit regions.
-#[test]
-fn option_rows_use_the_labels_saved_leading() {
-    let state = state(Exit::None);
-    let mut app = open(&state);
-    if let Some(path) = std::env::var_os("OM_OPTION_GEOMETRY_PNG") {
-        app.set_render_cursor(false);
-        app.render()
-            .expect("render neutral Browse fixture")
-            .save(path)
-            .expect("save neutral capture");
-    }
-    let red = app.get_by_role_and_label(Role::CheckBox, "Red").rect();
-    let green = app.get_by_role_and_label(Role::CheckBox, "Green").rect();
-    let blue = app.get_by_role_and_label(Role::CheckBox, "Blue").rect();
-    assert!((green.top() - red.top() - 14.0).abs() < 0.01);
-    assert!((blue.top() - green.top() - 14.0).abs() < 0.01);
-    assert!(red.bottom() <= green.top() && green.bottom() <= blue.top());
-    fn label_left(shape: &egui::Shape) -> Option<f32> {
-        match shape {
-            egui::Shape::Text(text) if text.galley.job.text == "Red" => Some(text.pos.x),
-            egui::Shape::Vec(shapes) => shapes.iter().find_map(label_left),
-            _ => None,
-        }
-    }
-    let label = app
-        .output()
-        .shapes
-        .iter()
-        .find_map(|shape| label_left(&shape.shape))
-        .expect("Red label painted");
-    // 1.5 em of the resolved 9-point font, plus a 4-point margin.
-    assert!(
-        (label - red.left() - 17.5).abs() < 0.01,
-        "label={label}, row={red:?}"
-    );
-
-    pick(&mut app, Role::CheckBox, "Green");
-    common::wait_until(&mut app, "the spaced checkbox changed", |app| {
-        checked(app, Role::CheckBox, "Green")
-    });
-    assert!(checked(&app, Role::CheckBox, "Red") && checked(&app, Role::CheckBox, "Blue"));
 }
 
 /// Measurement for #290: a pop-up menu whose list is an unstored

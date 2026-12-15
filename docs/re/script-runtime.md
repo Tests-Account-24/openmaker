@@ -1720,6 +1720,59 @@ read target. Even on errors 5 and 102 the scratch file appeared in
 `Get ( OpenDataFileInfo )`. The script took the ID from that list and
 closed the file between trials.
 
+**Data file steps with a field.** [O] In local copies on FileMaker Pro
+26.1.1 for macOS, a global Text field had three repetitions. Each trial
+set the first two to 11 and 22. The same six UTF-8 writes at offsets 0
+through 10 as in the variable trial left `112288882222`. All six gave
+error 0. The two writes without a calculation in slot 10 left the file
+position unchanged. With a fixed 2 and a calculation of 1, the step
+wrote 22. A calculated 2.7 also wrote 22. When the file ID expression
+changed `$i` from 2 to 1, the source indexed by `$i` supplied 11.
+In a control with a single repetition holding 11, only fixed 1
+wrote bytes. The six trials left `118888888888` and all returned 0.
+
+[O] With Append line feed, a missing calculation, `1 / 0`, an empty
+string, repetition 4 and the empty third repetition each wrote only
+LF and returned 0. Calculated zero and -1 gave 3 and wrote nothing.
+The field values stayed 11 and 22 throughout.
+
+[O] Read from Data File advanced two bytes on every trial. Fixed 2,
+calculated 2 and calculated 2.7 replaced only repetition 2 with 88.
+A missing index calculation, one only in slot 32, `1 / 0` or an empty
+string gave 111. Zero and -1 gave 102. Both values survived each error.
+
+[O] Two more local copies in FileMaker Pro 26.1.1 used the same global
+Text field. Each script reset the values to 11 and 22 and sought to a
+fresh four-byte region of a 72-byte file of 8s for each calculated
+index. Write used Append line feed. Read consumed two bytes even on
+error. Only successful reads changed a field, replacing the indicated
+value with 88. Opening and closing each file gave 0.
+
+| Index in slot 10 | Write error and bytes | Read error and target |
+| --- | --- | --- |
+| 2, 4294967298 | 0, 22 and LF | 0, second |
+| 65537, 4294967297 | 0, 11 and LF | 0, first |
+| 4, 32000, 32001, 65536, 2147483647, 2147483648, 4294967295, 4294967296, 9223372036854775808, 10²⁰ | 0, LF only | 111, none |
+| -1, -4294967295, -9223372036854775809, -10²⁰ | 3, no bytes | 102, none |
+
+[I] The positive indices in these trials behaved as if only the low
+16 bits selected the field repetition. The negative indices failed
+even when those bits would have selected a value.
+
+[O] Four more local copies on FileMaker Pro 26.1.1 for macOS used the
+same three-repetition global Text field. Each trial began with 11 and
+22 in the first two repetitions. Get File Exists (188), Get File Size
+(189), Open Data File (191) and Get Data File Position (194) replaced
+just the chosen value. The results were 1, 12, the file ID and 5
+respectively. Fixed 1 and 2 selected those repetitions. A stored 0
+with `$i` in calculation slot 10 selected the second when `$i` was 2.
+
+[O] On all four steps a missing index calculation or a calculated 4
+gave 111. A calculated zero gave 102. Both values stayed unchanged
+on each error. Open Data File still listed the file in
+`Get ( OpenDataFileInfo )` in all six trials. The script used the
+listed ID to close the file each time.
+
 **Other result steps.** [O] In FileMaker Pro 26.1.1 on macOS, Insert
 File (131), Insert from URL (160, a local file URL) and Execute FileMaker
 Data API (203, a local read) gave the same results with Select. Each
@@ -3872,9 +3925,15 @@ returned the four. It ran in FileMaker Pro and by Perform Script on Server
   two inserts give 102. Hosted execution of these inserts and data file
   steps is unmeasured. For data file variables (13.6), other encodings,
   competing file and index errors and side effects in the index
-  expression are unmeasured. The order of result assignment and host
-  operations for steps 131, 160 and 203, other variable targets and the
-  editor's treatment of an old slot 32 calculation remain open.
+  expression are unmeasured. For field sources and targets, non-global
+  fields, competing errors (including a missing field), other encodings
+  and hosted execution remain unmeasured. The field trials establish
+  which effects survive a bad index. The order of the argument and
+  index expressions on Read and the four file information steps remains
+  open. Large indices on those four steps are also unmeasured.
+  The order of result assignment and host operations for steps 131,
+  160 and 203, other variable targets and the editor's treatment of
+  an old slot 32 calculation remain open.
 - U12. WebDirect and Data API runtimes were only scanned for their dispatch
   tables; their pause, error and abort overrides were not analyzed.
 - U13. Not reachable with the script oracle: fmsased's own step handlers
