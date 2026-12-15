@@ -5397,16 +5397,28 @@ fn seeded_step(kind: usize, file: &Hosted, reserved: Option<&[u8]>) -> Option<(S
             account: fixture::ACCOUNT.into(),
         })
     };
+    // Deferred work for Count, and on a file with the photo's stored
+    // calculations for PhotoLength too, which op73 computes from the photo
+    // it lends from the library.
+    let photo_length = uint_segment(22);
+    let calculated = file
+        .read_store()
+        .node(&[&t, &[0x03], &[0x05], &photo_length])
+        .is_some();
     let deferred_work = || {
+        let mut work = vec![OwnedNode::leaf(
+            uint_segment(fixture::COUNT),
+            0x40u32.to_be_bytes().to_vec(),
+        )];
+        if calculated {
+            work.push(OwnedNode::leaf(
+                photo_length.clone(),
+                0x40u32.to_be_bytes().to_vec(),
+            ));
+        }
         Operation::UploadToCatalog(UploadToCatalog {
             path: vec![t.clone(), vec![0x03], vec![0x01], vec![0xfd]],
-            node: OwnedNode::list(
-                vec![0xfd],
-                vec![OwnedNode::leaf(
-                    uint_segment(fixture::COUNT),
-                    0x40u32.to_be_bytes().to_vec(),
-                )],
-            ),
+            node: OwnedNode::list(vec![0xfd], work),
         })
     };
     let edit = |edit: DesignEdit| {
@@ -6285,24 +6297,32 @@ fn each_failed_page_read_is_not_stored(tag: &str, tree: &OwnedNode) -> Option<Un
     Some(swept)
 }
 
-/// [`each_failed_page_read_is_not_stored`] on the plain fixture and on the
-/// six trees that give each site each shape once.
+/// [`each_failed_page_read_is_not_stored`] on the plain fixture, on the
+/// six trees that give each site each shape once, and on the plain fixture
+/// with stored calculations over its photo, so that op73 lends the
+/// library to compute them and a failed read of the loan is met (review of
+/// #1838).
 #[cfg(debug_assertions)]
 #[test]
 fn every_operation_that_meets_a_failed_page_read_on_the_store_engine_stores_nothing() {
     let shapings = std::iter::once(Shaping::Plain).chain((0..SHAPES.len()).map(Shaping::Each));
-    for shaping in shapings {
-        let (tree, _) = shaped_tree(shaping);
-        let tag = format!("engine-unread-pages-{shaping:?}");
+    let mut trees: Vec<(String, OwnedNode)> = shapings
+        .map(|shaping| (format!("{shaping:?}"), shaped_tree(shaping).0))
+        .collect();
+    // Records enough that the library has pages of its own, which op73's
+    // loan reads first.
+    let (mut calculated, _) = shaped_tree(Shaping::Plain);
+    fixture::add_photo_calculations(&mut calculated);
+    fixture::add_tasks(&mut calculated, 4..=124);
+    trees.push(("PhotoCalculations".into(), calculated));
+    for (name, tree) in trees {
+        let tag = format!("engine-unread-pages-{name}");
         let Some(swept) = each_failed_page_read_is_not_stored(&tag, &tree) else {
-            eprintln!("{shaping:?}: not held alike");
+            eprintln!("{name}: not held alike");
             continue;
         };
-        eprintln!("{shaping:?}: {swept:?}");
-        assert!(
-            swept.once.values().sum::<u64>() > 0,
-            "{shaping:?}: {swept:?}"
-        );
+        eprintln!("{name}: {swept:?}");
+        assert!(swept.once.values().sum::<u64>() > 0, "{name}: {swept:?}");
     }
 }
 
