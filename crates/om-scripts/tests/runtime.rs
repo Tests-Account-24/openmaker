@@ -1332,6 +1332,8 @@ fn data_file_transfers_keep_the_calculated_field_repetition() {
     };
     let mut empty = field(192, "1 / 0");
     empty.set_flag(flag::OPTION2, true);
+    let mut negative = field(192, "-100000000000000000000");
+    negative.set_flag(flag::OPTION2, true);
     let mut read = field(193, "2");
     read.set_calculation(1, Some(&calc(&h, "2")));
     let mut bad = read.clone();
@@ -1344,6 +1346,8 @@ fn data_file_transfers_keep_the_calculated_field_repetition() {
         field(192, "Let ( $$count = $$count + 1 ; 2 )"),
         field(192, "0"),
         set_var(&h, "$$write", "Get ( LastError )"),
+        negative,
+        set_var(&h, "$$negative", "Get ( LastError )"),
         field(192, "1"),
         empty,
         with_calc(&h, 196, "$id"),
@@ -1359,6 +1363,7 @@ fn data_file_transfers_keep_the_calculated_field_repetition() {
     assert_eq!(h.data_files[path], b"2211\n");
     assert_eq!(g(&mut rt, "$$count"), "1");
     assert_eq!(g(&mut rt, "$$write"), "3");
+    assert_eq!(g(&mut rt, "$$negative"), "3");
     assert_eq!(g(&mut rt, "$$read"), "111");
     assert_eq!(age_is(&h, 1), "77");
     let second = h.calc.field_value(PEOPLE, 1, AGE, 2).unwrap();
