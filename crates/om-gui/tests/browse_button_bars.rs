@@ -477,8 +477,10 @@ fn segments_run_their_actions_and_show_the_active_segment_of_each_layout() {
                 == Some("Entry stamp")
     });
     common::save_record(&mut app);
-    common::wait_until(&mut app, "the stamp saved", |_| {
+    common::wait_until(&mut app, "the stamp saved", |app| {
         state.lock().unwrap().events == ["update:Entry stamp"]
+            && !common::editing(app)
+            && !app.state().script_running()
     });
 
     // The user's typing is saved before a segment goes to another layout.

@@ -49,8 +49,13 @@ fn confirm(app: &mut common::App, label: &str) {
     app.run_steps(3);
 }
 
-/// Select the list row `label`.
+/// Select the list row `label`, waiting until the row button is enabled
+/// (Manage Database disables the fields list while a staging request runs).
 fn row(app: &mut common::App, label: &str) {
+    wait_until(app, label, |app| {
+        app.query_by_role_and_label(Role::Button, label)
+            .is_some_and(|button| !button.accesskit_node().is_disabled())
+    });
     app.get_by_role_and_label(Role::Button, label).click();
     app.run_steps(2);
 }
@@ -967,7 +972,10 @@ fn global_storage_is_changed_on_an_openmaker_server() {
         }
         confirm(&mut app, "OK");
         wait_until(&mut app, "the storage staged", |app| {
-            app.query_by_label(title).is_none() && app.state().is_settled()
+            app.query_by_label(title).is_none()
+                && app.state().is_settled()
+                && common::find_text_field(app, "Field Name")
+                    .is_some_and(|field| !field.accesskit_node().is_disabled())
         });
         assert!(app.state().error().is_none(), "{:?}", app.state().error());
     }
