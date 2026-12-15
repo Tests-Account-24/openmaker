@@ -98,8 +98,17 @@ impl Store {
     pub(crate) fn pinned(&self) -> Vec<Pinned> {
         self.serving
             .iter()
-            .map(|(to, s)| (*to, s.copy, s.start, s.entry()))
+            .filter_map(|(to, s)| Some((*to, s.copy, s.start, s.entry()?)))
             .collect()
+    }
+
+    /// Planted (`consensus::Plant::PinReleasedEarly`): the pin of the copy
+    /// for member `to` ends while the copy goes on.
+    #[cfg(test)]
+    pub(crate) fn release_pin_early(&mut self, to: ServerId) {
+        if let Some(s) = self.serving.get_mut(&to) {
+            s.release_pin();
+        }
     }
 
     /// Begins a copy of a state at `at` of `trees` trees, replacing any

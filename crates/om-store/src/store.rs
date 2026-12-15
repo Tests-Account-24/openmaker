@@ -100,8 +100,9 @@ use crate::state::{Repair, SlotFault, State, StateError};
 use crate::sys::{self, ErrorKind, Fs, Random};
 use crate::tree::{self, Root, Tree};
 
-mod copy;
+pub(crate) mod copy;
 mod member;
+pub use copy::{Installed, Offered};
 pub(crate) use member::Fencing;
 pub use member::Recovered;
 
@@ -2399,7 +2400,7 @@ impl Store {
             .map(|(rp, _)| rp.entry.index);
         // A copy a leader serves: the entries after its state are there
         // when the member has installed it (section 7.5).
-        let copies = self.serving.values().map(|s| s.entry());
+        let copies = self.serving.values().filter_map(|s| s.entry());
         checkpoints
             .chain(points)
             .chain(copies)

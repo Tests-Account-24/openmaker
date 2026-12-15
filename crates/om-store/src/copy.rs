@@ -128,7 +128,10 @@ pub struct Serving {
     pub start: u64,
     /// The entry the state is at.
     pub at: EntryId,
-    pin: Pin,
+    /// The pin; none only in the simulator's planted defect
+    /// (`consensus::Plant::PinReleasedEarly`).
+    pin: Option<Pin>,
+    trees: Vec<(TreeName, Root)>,
 }
 
 impl fmt::Debug for Serving {
@@ -147,22 +150,31 @@ impl Serving {
     pub fn pin(pages: &PageFile, copy: u64, start: u64) -> Result<Serving, pagefile::PinError> {
         let (_, at) = pages.checkpoint_entry();
         let pin = pages.pin(at.index)?;
+        let trees = pin.roots().to_vec();
         Ok(Serving {
             copy,
             start,
             at,
-            pin,
+            pin: Some(pin),
+            trees,
         })
     }
 
     /// The trees of the pinned state, in name order.
     pub fn trees(&self) -> &[(TreeName, Root)] {
-        self.pin.roots()
+        &self.trees
     }
 
-    /// The pinned entry.
-    pub fn entry(&self) -> u64 {
-        self.pin.entry()
+    /// The pinned entry, while the pin holds.
+    pub fn entry(&self) -> Option<u64> {
+        self.pin.as_ref().map(|p| p.entry())
+    }
+
+    /// Planted (`consensus::Plant::PinReleasedEarly`): the pin ends, and
+    /// the copy goes on serving from what it held.
+    #[cfg(test)]
+    pub(crate) fn release_pin(&mut self) {
+        self.pin = None;
     }
 
     /// What `want` asks, as far as the bounds allow: rows of the table from

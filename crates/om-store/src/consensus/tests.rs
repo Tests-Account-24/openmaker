@@ -201,6 +201,20 @@ enum Check {
     /// A leader counted toward a commit more of a follower than the
     /// acknowledgements the follower sent it said.
     Counted,
+    /// A member holds a copy of a state the rule does not allow (section
+    /// 7.5, "State, as built"): not offered by the leader it follows in its
+    /// term, or not past its published entry.
+    StateTaken,
+    /// An install left the disk otherwise than the rule says: a page of the
+    /// installed trees that does not read back checked, root hashes that
+    /// are not those of the committed state at the entry, a marker before
+    /// the installed entry in a copy of `state`, or a log that neither
+    /// begins after the installed entry nor holds it.
+    Installed,
+    /// A leader holds a pin the rule does not allow (for a member it does
+    /// not report behind, or one that has not asked within the bound), or
+    /// gives a state while its log no longer holds the entry after it.
+    Pinned,
 }
 
 /// A failed check, with what the simulator saw.
@@ -4510,12 +4524,23 @@ const PLANTS: [Plant; 33] = [
 /// office by fenced members, which costs nothing on a network split in two
 /// sides, the only kind the simulator draws (its guard is the fixed test of
 /// one cut link).
-const MEASURED: [Plant; 5] = [
+const MEASURED: [Plant; 16] = [
     Plant::CountPastSent,
     Plant::SizeRefusalAtMatched,
     Plant::FenceServes,
     Plant::Unfenced,
     Plant::FencedKeepsLeader,
+    Plant::StateOfEarlierTerm,
+    Plant::InstalledPartWay,
+    Plant::PageHashUnchecked,
+    Plant::InstallOlderThanPublished,
+    Plant::LogKeptAcrossInstall,
+    Plant::MarkerNotMoved,
+    Plant::PinReleasedEarly,
+    Plant::PinNeverReleased,
+    Plant::LeaveByStateBeforeEnd,
+    Plant::LeaveByStateEarlierTerm,
+    Plant::AckBeforeStateClearing,
 ];
 
 /// Planted defects of leaving repair that need a history the seeded runs
@@ -4671,6 +4696,25 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
         // A member caught up behind an idle leader that never leaves: the
         // progress check, or the schedule's own deadline.
         Plant::UncomparedAnswerCounts => (&[Check::Progress, Check::Settle], &[]),
+        // The copies of section 7.5, "State, as built".
+        Plant::StateOfEarlierTerm | Plant::InstallOlderThanPublished => (&[Check::StateTaken], &[]),
+        Plant::InstalledPartWay
+        | Plant::PageHashUnchecked
+        | Plant::LogKeptAcrossInstall
+        | Plant::MarkerNotMoved => (&[Check::Installed], &[]),
+        Plant::PinReleasedEarly | Plant::PinNeverReleased => {
+            (&[Check::Pinned, Check::Progress], &[])
+        }
+        // Leaving short of the end: the leave check, or the store's refusal
+        // to clear a record its durable log does not reach.
+        Plant::LeaveByStateBeforeEnd => (
+            &[Check::FenceLeave, Check::Refused],
+            &["before the log is durable through its required end"],
+        ),
+        // A copy kept across a higher term, which is itself a copy the rule
+        // does not allow, and the leaving it gives.
+        Plant::LeaveByStateEarlierTerm => (&[Check::FenceLeave, Check::StateTaken], &[]),
+        Plant::AckBeforeStateClearing => (&[Check::FenceAnswer], &[]),
         // What a member in repair stored counted as acknowledged, seen in
         // the leader's count, or as a commit the record does not count.
         Plant::StoredCounted => (&[Check::Counted, Check::EarlyCommit], &[]),
