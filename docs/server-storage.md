@@ -4464,6 +4464,18 @@ Of an answer it takes:
   of the same index and term has another hash stops with an error: the
   logs of honest members never differ so.
 
+Only an answer whose entry the member compares counts as its term's
+answer; it asks again with the next append it takes otherwise, at the
+later of its required end and its log's base. The entry can be beyond
+comparing three ways: its own checkpoint retired it since it asked (an
+idle leader, which sends no entry, would otherwise leave a member that
+holds its whole log in repair for good: the second review's schedule);
+it lies past the member's durable log; or the member holds another term
+there. In each the next request names a place the member holds or the
+leader's entries reach it, and none loops: a request goes out at most once
+per append taken, and in the last two the leader's appends bring the
+evidence of the hash chain meanwhile.
+
 An answer to a request of the member's start comes from a leader of a
 term at least the one the request carried, since a leader steps down on a
 higher term before it answers; the member's own rule, a term at least its
@@ -6061,9 +6073,9 @@ Only where more members are fenced than may go down, as their disks
 record, is the phase skipped, counted: whoever goes down, what is left
 cannot elect.
 
-Thirty-nine planted defects (`consensus::Plant`) each name the checks
-they must break, and each must be found by one of them: thirty-four by a
-seed of the default run, and five of leaving repair by a case of a fixed
+Forty planted defects (`consensus::Plant`) each name the checks they
+must break, and each must be found by one of them: thirty-four by a seed
+of the default run, and six of leaving repair by a case of a fixed
 schedule (below). A leader counting a success of an earlier term is
 thin: it needs
 the returning-leader history and then an acknowledgement past the new
@@ -6108,7 +6120,20 @@ for nothing and nobody is elected until A returns, while planted M leaves
 at the comparison, is elected with B's vote and its store refuses its
 `empty` entry. Both cases find the plant: the election by that refusal,
 the other by the schedule's own check that M stays in repair until the
-cut. The plants:
+cut. A sixth, an answer whose entry the member cannot compare counted as
+its term's answer, has one too (`answer_past_own_checkpoint`): three
+members; M, started again with a place after entry 1 it cannot read,
+records the end 2 it does not hold yet; A writes 3 to 10, large enough to
+fill M's first segment, B commits them, A sends M 2 to 10 in one append,
+and M loses power after its flush, before its clearing; it opens with its
+log through 10 and nothing checked in memory, asks at 2, and that answer
+is held while M checkpoints twice and retires entry 2. Delivered then, it
+names an entry M no longer holds; with the leader idle M must ask again
+and leave, and planted it stays in repair, which the progress check finds
+(the leader in office on a healthy network, M short of leaving by its
+deadline). The seeded runs draw each step of that history but hardly
+their order: an answer held past the member's own checkpoint, with no
+entry written after it. The plants:
 - a vote answered before it is recorded; the term recorded with a vote
   but not the vote; a follower answering an append without recording the
   leader's term; an acknowledgement sent before its flush (what a member
@@ -6167,7 +6192,8 @@ cut. The plants:
   against the leader of an earlier term after a higher term (the leave
   check); and one that leaves while its log still ends at a place it could
   not read (a refusal by its store, of its own `empty` entry once it is
-  elected);
+  elected); and an answer it cannot compare taken as its term's answer
+  (the progress check: behind an idle leader it never leaves);
 - a member that sends the acknowledgement that follows its leaving before
   the clearing has run (the fenced answer check);
 - a leader that counts what a member in repair says it stored as an

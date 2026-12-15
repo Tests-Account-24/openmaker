@@ -4465,32 +4465,36 @@ const MEASURED: [Plant; 5] = [
 /// Planted defects of leaving repair that need a history the seeded runs
 /// draw too rarely to rest on (an answer held across a change of term, a
 /// later leader whose log ends before the end, one on another branch, a
-/// member elected right after it compared a log that takes no append): each
-/// must be found by a case of its fixed schedule
+/// member elected right after it compared a log that takes no append, an
+/// answer that lost its point to the member's own checkpoint behind an idle
+/// leader): each must be found by a case of its fixed schedule
 /// ([`scheduled_case`]), whatever the seeds find, and the seeded runs only
 /// measure them.
-const SCHEDULED: [Plant; 5] = [
+const SCHEDULED: [Plant; 6] = [
     Plant::EndOfEarlierTerm,
     Plant::EndNotReplaced,
     Plant::LeaveUnchecked,
     Plant::LeaveCheckedEarlierTerm,
     Plant::LeaveUnreadable,
+    Plant::UncomparedAnswerCounts,
 ];
 
 /// How many cases the fixed schedule that must find `plant` has.
 fn scheduled_cases(plant: Plant) -> usize {
     match plant {
         Plant::LeaveUnreadable => 2,
+        Plant::UncomparedAnswerCounts => 1,
         _ => late_orders().len(),
     }
 }
 
 /// Case `k` of the fixed schedule that must find `plant`, with `plant` in:
-/// [`unreadable_end_left_behind`] (the election first), or an order of
-/// [`across_two_leaders`].
+/// [`unreadable_end_left_behind`] (the election first), or
+/// [`answer_past_own_checkpoint`], or an order of [`across_two_leaders`].
 fn scheduled_case(plant: Plant, k: usize) -> Outcome<World> {
     match plant {
         Plant::LeaveUnreadable => unreadable_end_left_behind(Some(plant), k == 1),
+        Plant::UncomparedAnswerCounts => answer_past_own_checkpoint(Some(plant)),
         _ => {
             let (order, before) = late_orders()[k];
             across_two_leaders(Some(plant), order, before)
@@ -4600,6 +4604,9 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
             &[Check::Refused, Check::FenceLeave],
             &["the log refuses appends"],
         ),
+        // A member caught up behind an idle leader that never leaves: the
+        // progress check, or the schedule's own deadline.
+        Plant::UncomparedAnswerCounts => (&[Check::Progress, Check::Settle], &[]),
         // What a member in repair stored counted as acknowledged, seen in
         // the leader's count, or as a commit the record does not count.
         Plant::StoredCounted => (&[Check::Counted, Check::EarlyCommit], &[]),
@@ -7202,6 +7209,145 @@ fn a_member_whose_log_ends_unreadable_leaves_only_once_its_leader_cut_it() {
         unreadable_end_left_behind(None, same_term)
             .unwrap_or_else(|e| panic!("same term {same_term}: {e}"));
     }
+}
+
+/// A member in repair caught up behind an idle leader (the second review of
+/// #1821, finding 2): of three, A leads with B and M, entry 1 committed; M
+/// starts again with a place after entry 1 that cannot be read; A writes
+/// entry 2 (a file) and M, asking, records the end 2, which it does not hold
+/// yet; A writes 3 to 10, large enough to fill M's first segment, and B
+/// commits them; A sends M 2 to 10 in one append, and M loses power after
+/// its flush, before it clears its record. It opens again with the end 2,
+/// its log durable through 10 and nothing checked in memory; A's heartbeat
+/// gets it to ask, at 2, and A's answer is held while M checkpoints twice,
+/// retiring entry 2. That answer then names an entry M no longer holds: it
+/// must not count as the term's answer, or the idle leader, which sends M
+/// no new entry, leaves M in repair for good. M asks again at the next
+/// heartbeat, at its log's base, compares, and leaves. Planted
+/// (`UncomparedAnswerCounts`), M stays in repair.
+fn answer_past_own_checkpoint(plant: Option<Plant>) -> Outcome<World> {
+    let (a, b, m) = (0, 1, 2);
+    let mut w = World::scripted_with(3, plant, 16, (40, 1));
+    let election = w.timing.0;
+    let is_append = |x: &Message| matches!(x.body, Body::Append { .. });
+    let is_answer = |x: &Message| matches!(x.body, Body::EndReply { .. });
+    w.win(a, &[b, m])?;
+    w.exchange(a, &[b, m])?;
+    w.tick_member(a, 1)?;
+    w.exchange(a, &[b, m])?;
+    w.nodes[m].member = None;
+    w.nodes[m].sim.crash(Fates::KeepAll);
+    w.nodes[m].sim.restart();
+    let Some((None, None, Some(place))) = injure(&w.nodes[m].sim, 4, 0, 0) else {
+        panic!("no place after M's marker");
+    };
+    w.nodes[m].bad = Some(place);
+    w.take(|_, f, t| f == m || t == m);
+    w.open(m)?;
+    // Entry 2 at A and B; M asks and records the end 2.
+    let added = FileEvent::Added {
+        name: b"f".to_vec(),
+        flags: 0,
+        page0: vec![7; 16],
+    };
+    w.write(a, Payload::File(added))?;
+    w.take(|x, f, t| f == a && t == m && is_append(x));
+    w.exchange(a, &[b])?;
+    w.tick_member(a, 1)?;
+    w.take(|x, f, t| f == a && t != m && is_append(x));
+    assert!(w.one(|x, f, t| f == a && t == m && is_append(x))?);
+    w.pass(|_, f, t| f == m && t == a)?;
+    w.take(|x, f, t| f == a && t == m && is_append(x));
+    assert!(w.one(|x, f, t| f == a && t == m && is_answer(x))?);
+    assert_eq!(w.core_of(m).repair().unwrap().required_end, Some(2));
+    // Entries 3 to 10, committed by A and B, none to M yet.
+    for k in 3..=10u8 {
+        let change = Change {
+            edits: vec![Edit::leaf(vec![vec![k]], vec![k; 1100])],
+            ..Change::default()
+        };
+        assert!(w.nodes[a]
+            .member
+            .as_mut()
+            .unwrap()
+            .propose(2, Payload::Change(change)));
+        w.drain(a)?;
+        w.take(|x, f, t| f == a && t == m && is_append(x));
+        w.exchange(a, &[b])?;
+    }
+    assert_eq!(w.core_of(a).committed(), 10);
+    // A sends M 2 to 10; M loses power after the flush, before the clearing.
+    w.tick_member(a, 1)?;
+    w.take(|x, f, t| f == a && t != m && is_append(x));
+    loop {
+        if w.core_of(m).durable().index == 10 {
+            break;
+        }
+        let k = (0..w.flight.len()).find(|k| {
+            let x = &w.flight[*k].2;
+            w.who(x.from) == a && w.who(x.to) == m && is_append(x)
+                || w.who(x.from) == m && w.who(x.to) == a
+        });
+        let Some(k) = k else {
+            panic!("no message between A and M before M held entry 10");
+        };
+        let to = w.who(w.flight[k].2.to);
+        w.deliver(k)?;
+        while w.nodes[to].member.as_ref().is_some_and(|x| !x.idle()) {
+            if to == m && w.core_of(m).durable().index == 10 {
+                break;
+            }
+            w.act(to)?;
+        }
+    }
+    let queued = &w.nodes[m].member.as_ref().unwrap().queue;
+    assert!(queued.contains(&Action::Leave), "{queued:?}");
+    w.nodes[m].sim.crash(Fates::KeepAll);
+    w.nodes[m].member = None;
+    w.take(|_, f, t| f == m || t == m);
+    w.open(m)?;
+    assert_eq!(w.core_of(m).durable().index, 10);
+    assert_eq!(w.core_of(m).repair().unwrap().required_end, Some(2));
+    // A's heartbeat: M asks at 2; the answer is held.
+    w.tick_member(a, 1)?;
+    w.take(|x, f, t| f == a && t != m && is_append(x));
+    assert!(w.one(|x, f, t| f == a && t == m && is_append(x))?);
+    w.pass(|_, f, t| f == m && t == a)?;
+    let held = w.take(|x, f, t| f == a && t == m && is_answer(x));
+    assert_eq!(held.len(), 1);
+    w.pass(|x, f, t| f == a && t == m && is_append(x))?;
+    w.pass(|_, f, t| f == m && t == a)?;
+    assert_eq!(w.core_of(m).published(), 10);
+    // M checkpoints twice, retiring entry 2.
+    for _ in 0..2 {
+        w.checkpoint(m)?;
+    }
+    assert!(
+        w.core_of(m).base().index > 2,
+        "base {:?}",
+        w.core_of(m).base()
+    );
+    w.flight.push((w.now, 0, held.into_iter().next().unwrap()));
+    assert!(w.one(|x, f, t| f == a && t == m && is_answer(x))?);
+    // The leader idle: M leaves on its next answer, or never.
+    let left = |w: &World| {
+        w.nodes[m]
+            .member
+            .as_ref()
+            .is_some_and(|x| x.core.repair().is_none() && x.store.repair_record().is_none())
+    };
+    if !w.run_until(40 * election, left)? {
+        return Err(w.fail(
+            Check::Settle,
+            "M, caught up behind an idle leader, did not leave repair after its own checkpoint",
+        ));
+    }
+    Ok(w)
+}
+
+#[test]
+fn a_member_caught_up_behind_an_idle_leader_leaves_after_its_own_checkpoint() {
+    answer_past_own_checkpoint(None).unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// [`across_two_leaders`] in each of its 40 orders, with nothing planted:

@@ -278,6 +278,9 @@ pub enum Plant {
     /// A member in repair leaves while its log still ends at a place it
     /// could not read, and so takes no append.
     LeaveUnreadable,
+    /// An answer whose check point the member cannot compare still counts
+    /// as its term's answer: the member asks no more in that term.
+    UncomparedAnswerCounts,
 }
 
 /// How a member's open keeps the fence, by the planted defect.
@@ -1875,20 +1878,37 @@ impl Core {
                 out.push(Action::RecordEnd(e));
             }
         }
-        self.answered = Some(self.term);
         let end = self.repair.and_then(|r| r.required_end).unwrap_or(last);
         let held = at.index >= end
             && at.index >= self.base.index
             && at.index <= self.durable
             && self.term_at(at.index) == Some(at.term);
         if held {
+            // The term's answer: no more requests in this term.
+            self.answered = Some(self.term);
             out.push(Action::Compare {
                 term: self.term,
                 at,
                 hash,
             });
         } else {
+            // A point it cannot compare (retired since it asked, past its
+            // durable log, or of another term here) is no answer to rest
+            // on: the next append asks again, at the later of its end and
+            // its base, as entries appended meanwhile may leave it anyway.
+            if planted!(self, UncomparedAnswerCounts) {
+                self.answered = Some(self.term);
+            }
             out.extend(self.leave_if_due());
+        }
+    }
+
+    /// The comparison the core asked for found no entry where it asked
+    /// (none can be retired or cut while it waits, so this is a guard):
+    /// nothing was checked, and the member asks again.
+    pub fn uncompared(&mut self, term: u64) {
+        if term == self.term {
+            self.answered = None;
         }
     }
 
@@ -2407,7 +2427,7 @@ impl Member {
                     ));
                 }
                 // No longer held as the core asked: nothing is checked.
-                _ => {}
+                _ => self.core.uncompared(term),
             },
             Action::Leave => {
                 if planted!(self.core, LeaveUndurable) {
