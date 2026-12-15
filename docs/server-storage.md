@@ -72,8 +72,11 @@ Both engines keep these, and a difference between them is a bug:
    covers requests that succeed and refusals the protocol defines. What a
    client sees when storage itself fails is specified in section 5.
 2. **Always an `.fmp12`.** A hosted file can be exported at any time as an
-   `.fmp12` that FileMaker opens. It holds exactly the file's key tree:
-   every node with its kind and value, empty lists included. Its page 0 is
+   `.fmp12` that FileMaker opens. It holds what the file engine's save of
+   the same tree holds: every node with its kind and value, empty lists
+   included, written as the file writer writes it (a value over 1,000
+   bytes in pieces, a list with an empty value as a bare list, section 5,
+   "The refusal before logging"). Its page 0 is
    the imported one except for the fields a writer maintains, the
    clean-close flag and the change number
    ([hbam-writer.md](re/hbam-writer.md) 5.1). Container data FileMaker
@@ -2207,16 +2210,30 @@ answers every call as the file engine's does:
   kept counts, the bases, and the count of changes against which the
   accounts were last decoded) is kept by each savepoint level as the
   journal keeps it, so that both backings give the same.
-- **A write past what the store holds** (section 6.11: 64 segments, 65,535
-  bytes of path or of value) is refused, with nothing applied, and
-  recorded. The file engine accepts such a value: a checked upload (op13)
-  of one 70,000-byte leaf is held whole in memory and saved as a list of
-  71 nodes, its length and 70 pieces of 1,000 bytes, as the writer saves
-  every value over 1,000 bytes (`om_hbam::writer`, which refuses only a
-  value past 4 GiB). Where the file engine accepts a value over 65,535
-  bytes, the store engine must split it as the writer does or refuse the
-  write; that is not built, and belongs to the step that refuses a change
-  before it is logged
+- **A value over 65,535 bytes**, more than a node of the store holds
+  (section 6.11), is held as the file writer saves it: a list of its
+  length (key `00`, four bytes big-endian) and its pieces of 1,000 bytes
+  keyed 1, 2, ... (`om_hbam::writer::MAX_INLINE_VALUE`), so that the
+  version exports as the file engine's save of the same tree, byte for
+  byte (the writer writes a whole value and that list alike). The file
+  engine holds the value whole until it saves, refusing only one past 4
+  GiB, and reads the pieces once it loads the file again, as the store
+  holds them. Lifting the store's bound instead would need another page
+  format (its value lengths are two bytes) for one value no client can
+  send. No request carries such a value in one node: op13's terminal value
+  has a two-byte length (`om_protocol::write::Upload`), and so has every
+  slot of an op13, op14, op70 or op88 payload (`om_hbam::slot`, value
+  class 7). The server's own values are put in pieces above 1,000 bytes as
+  they are made (`om_scripts::text_node` and `bytes_node`,
+  `om_data::containers::stream_node`), and a record-id list's entries hold
+  at most 496 bytes (`om_hbam::RidList`). One is not: Set Next Serial
+  Value stores a field's next serial value whole
+  (`writes::set_next_serial`), and a server script can give it any text.
+  Only in memory do the engines then differ, until the file engine loads
+  the file again: a download of that node gives an empty stream there
+  (`to_wire` cannot write the value) and the pieces on the store engine,
+  which is what the file engine sends once it has loaded its save. The
+  shadow counts it as a stated difference
   ([#764](https://github.com/OpenMaker-Dev/openmaker/issues/764)).
 - **A read with a limit** (a subtree or a page of subtrees asked for
   with a limit of bytes) is not answered as the file engine answers it:
@@ -2239,6 +2256,88 @@ answers every call as the file engine's does:
   (pinned by `a_node_with_children_and_no_list_flag_answers_otherwise_on_each_backing`).
   What the store engine holds of such a file is decided with the other
   shapes its import refuses (#792).
+
+**The refusal before logging.** The store engine's version is one its
+export can always write: the import checks every node
+(`engine::paged::check`), and before a change would be logged the store
+engine's backing checks what the change made (`StoreBacking::refusal`), so
+that it refuses exactly the changes whose save fails on content on the
+file engine: those `om_hbam::writer::rebuild` refuses, and those with a
+write the transaction refused (`SaveError::NotWritten` of `InvalidData`).
+It checks, over the change's net edits (`StoreBacking::net`):
+
+1. every node put, and every ancestor a put makes or turns into a list:
+   `om_hbam::writer::unwritable_key` (a segment over 219 bytes, a path
+   deeper than 16, a list holding a value, a list or a value in pieces at
+   the deepest level, an item no page holds);
+2. every list an operation gave whole to `Transaction::replace`, on the
+   node before it becomes edits: its children in strictly increasing key
+   order, without repeats, as the writer requires (an op13 upload out of
+   order fails the file engine's save,
+   [#1244](https://github.com/OpenMaker-Dev/openmaker/issues/1244)), where
+   the store's tree would put them in order and hold them;
+3. a write the transaction refused (`Transaction::refuse`), as on the file
+   engine;
+4. the store's own bounds (`om_store::tree::check_edits`: 64 segments and
+   65,535 bytes of path), checked as each write is made, since the draft
+   cannot hold more; the writer's bounds are tighter (16 segments of at
+   most 219 bytes), so check 1 refuses such a path at the latest;
+5. the export index's bound for every new path (`index_entry_cost` at most
+   `MAX_INDEX_ENTRY`, 1,019 bytes), as the import checks it.
+
+A refused change is not stored: nothing of it is kept, and the reply is
+the failed save's, from the same code (`Outcome::not_stored` with storage
+error 800, the locks taken back, staged uploads as a failed save leaves
+them). What the writer accepts and writes in another shape is held as the
+file engine holds it in memory and exported as its save writes it: a list
+with an empty value as a bare list
+([#754](https://github.com/OpenMaker-Dev/openmaker/issues/754)), a value
+of 1,001 to 65,535 bytes in pieces. The one stated difference is check 5:
+the file engine fails its save only when its whole index passes 16 levels,
+which no check of one path can know, so a path past the bound is refused
+where the file engine may store it. No request FileMaker Pro sends reaches
+it: FileMaker's 66 templates reach 155 bytes against 1,019, and a
+catalog's keys are short ids; only an op13 upload of many keys of up to
+219 bytes each does. The shapes oracle
+(`engine::tests::export_refusal_oracle`) and the shadow compare every
+other case, and count that one.
+
+The shapes the import refuses
+([#792](https://github.com/OpenMaker-Dev/openmaker/issues/792)), on the
+write side:
+
+- **A list with an empty value** (#754) can be uploaded (op13: a push slot
+  with a zero-length value). The store backend holds it as the file engine
+  holds it in memory, so every read of the transaction, and a write at,
+  beneath or above it, answers alike, and its export writes a bare list,
+  as the file engine's save does. Once the file engine has loaded that
+  save again it reads a bare list where the store keeps the empty value: a
+  download of the node then differs in that one value, stated and counted
+  by the oracle.
+- **A value of 1,001 to 65,535 bytes held whole** comes from any upload or
+  commit with a value over 1,000 bytes. It is held whole on both, and
+  exported in pieces as the save writes it; after a load the file engine
+  reads the pieces, which every reader of a value reads alike
+  (`OwnedNode::assembled`, `om_scripts::node_bytes`).
+- **A value over 65,535 bytes**: held in the writer's pieces (above).
+- **A path whose export index entry could pass 1,019 bytes**: refused
+  before logging, check 5, the stated difference above.
+- **What the writer cannot write** (a segment over 219 bytes or empty, a
+  path deeper than 16, a list holding a value, a value under a value):
+  refused before logging by check 1, where the file engine's save fails on
+  it, with the same reply.
+- **Children out of order or repeated**: refused before logging by check
+  2, as the file engine's save fails.
+- **A node with children and no list flag**, and **a node neither a list
+  nor a value**, are not written by any operation: an upload pushes every
+  node that has children, a write beneath a node makes it a list on both
+  engines, and the second arises only on the file engine, from the first,
+  when its last child goes. A file holding the first is one the import
+  refuses: the store engine does not host it, and the shadow makes no twin
+  of it and counts it (above).
+- **Page 0 the writer does not write, and the five shapes
+  `om_hbam::stream` refuses**: no operation writes page 0 or the page
+  chain.
 
 It logs nothing yet: the store engine hosts its files read-only, and
 `View::changed_since` answers by the version, as the file engine's tree
@@ -4104,7 +4203,9 @@ store take unbounded memory or disk:
 
 - an item's encoded path and its value are each at most 64 KiB, the
   largest value the format's length fields allow; import refuses a file
-  beyond that;
+  beyond that, and a value an operation writes past it is held as the
+  file writer saves it, in pieces of 1,000 bytes (section 5, "A value
+  over 65,535 bytes");
 - a file's paths are held to the smaller of the store's bound above and
   what the file writer writes (`om_hbam::writer`): segments of at most 219
   bytes, 16 deep, and an entry of at most 1,019 bytes in the writer's
