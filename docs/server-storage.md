@@ -5001,7 +5001,8 @@ is marked as OpenMaker's decision, with its reason.
 - **Who asks.** The member cannot see for itself that the leader's log no
   longer reaches it, so the leader offers and the member asks (OpenMaker's
   decision). At each heartbeat to a member it reports behind, the leader
-  sends `Body::StateOffer`. The offer gives:
+  sends `Body::StateOffer`, after that heartbeat's append. The offer
+  gives:
   - the entry the state is at: its index, term and hash;
   - the tree format version and the number of trees;
   - the member's start count as the leader last heard it;
@@ -5012,6 +5013,13 @@ is marked as OpenMaker's decision, with its reason.
   - it names the member's own start;
   - it is in a tree format the member reads;
   - its state is past the member's published entry;
+  - its state lies at or before the highest committed position that
+    leader has sent the member in its appends of this term (OpenMaker's
+    decision: the member cannot check the state's entry, but a leader
+    offers only its checkpoint, an entry it has committed, and its
+    heartbeat's append carries its committed position before the offer;
+    an offer of a later entry comes only from a leader that lies, and
+    would put the member's log past every honest log);
   - in repair, the member has recorded its required end.
 
   As for `End`, any other offer changes nothing. So does a page answer
@@ -6374,7 +6382,8 @@ The store's own tests cover six more things:
 - **Places the pin does not hold.** The leader answers no place its
   pinned state does not have.
 
-A core-level test holds the rule for taking an offer. Another holds the
+A core-level test holds the rule for taking an offer, the bound by what
+the leader has sent among it. Another holds the
 messages' bounds.
 
 What is committed is the simulator's own record, taken from the disks
@@ -6819,12 +6828,14 @@ The other five plants of copies are found by 34 to 39 seeds of 240 and by
   - the acknowledgement that follows the install sent before the clearing
     has run (the fenced answer check).
 
-Seven are measured but not required, and a fixed test holds each: an
+Eight are measured but not required, and a fixed test holds each: an
 open that finishes an install by the shape of the disk with no record
 of one, and a page a copy keeps of the member's own without reading it,
 which no seed reaches (none loses a batch past a checkpoint with the
 only copy of `state` that records it, or damages a member's own page
-before a copy keeps it) and a store test holds (above); a
+before a copy keeps it) and a store test holds (above); an offer taken
+past the committed position its leader has sent, which only a lying
+leader makes and the core test of taking an offer holds; a
 leader counting a success past what it sent (only a member that lies
 claims more than it was sent), and a leader taking a size refusal of an
 entry the follower acknowledged (a follower that follows the protocol

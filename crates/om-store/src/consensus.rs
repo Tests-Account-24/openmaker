@@ -341,6 +341,9 @@ pub enum Plant {
     /// A new copy of the state a member is copying, from the same leader,
     /// begins again from nothing.
     CopyNotContinued,
+    /// A member takes an offer of a state past every committed position its
+    /// leader has sent it.
+    OfferUnbounded,
 }
 
 /// How a member's open keeps the fence, by the planted defect.
@@ -885,6 +888,9 @@ pub struct Core {
     clock: u64,
     /// The copy of its leader's state this member takes.
     receiving: Option<CopyIn>,
+    /// The leader of a term and the highest committed position it has sent
+    /// this member in its appends: no state it offers lies past it.
+    shown: Option<(ServerId, u64, u64)>,
     rng: u64,
 }
 
@@ -940,6 +946,7 @@ impl Core {
             pinning: false,
             clock: 0,
             receiving: None,
+            shown: None,
             rng,
             cfg,
         })
@@ -1472,6 +1479,20 @@ impl Core {
     /// that may carry nothing. A follower whose next entry the log no
     /// longer holds is probed at the log's base first.
     fn replicate(&mut self, out: &mut Vec<Action>, to: ServerId, heartbeat: bool) {
+        if !self.progress.contains_key(&to) {
+            return;
+        }
+        self.send_append(out, to, heartbeat);
+        // Behind: at each heartbeat the member is offered a copy of the
+        // leader's state (section 7.5, "State, as built"), after the append
+        // that tells it the committed position the state lies within.
+        if heartbeat && self.behind.contains(&to) {
+            self.offer(out, to);
+        }
+    }
+
+    /// The append [`Core::replicate`] sends `to`, if any.
+    fn send_append(&mut self, out: &mut Vec<Action>, to: ServerId, heartbeat: bool) {
         let base = self.base;
         let (durable, batch, term, start, committed) = (
             self.durable,
@@ -1480,14 +1501,6 @@ impl Core {
             self.start,
             self.committed,
         );
-        if !self.progress.contains_key(&to) {
-            return;
-        }
-        // Behind: at each heartbeat the member is offered a copy of the
-        // leader's state (section 7.5, "State, as built").
-        if heartbeat && self.behind.contains(&to) {
-            self.offer(out, to);
-        }
         let Some(p) = self.progress.get(&to) else {
             return;
         };
@@ -1844,7 +1857,16 @@ impl Core {
             && self.leader == Some(offer.leader);
         let past = offer.at.index > self.published || planted!(self, InstallOlderThanPublished);
         let end_known = self.repair.is_none_or(|r| r.required_end.is_some());
+        // Of no entry past what this leader has said it committed, in its
+        // appends of this term (OpenMaker's decision: the member cannot
+        // check the state's entry, but a leader offers only its checkpoint,
+        // which it has committed and sent before it offers).
+        let shown = self
+            .shown
+            .is_some_and(|(l, t, c)| (l, t) == (offer.leader, offer.term) && offer.at.index <= c);
+        let bounded = shown || earlier || planted!(self, OfferUnbounded);
         if !(current || earlier)
+            || !bounded
             || start != self.start
             || format != crate::page::FORMAT_VERSION
             || !past
@@ -2488,6 +2510,13 @@ impl Core {
             self.follow(Some(from));
         }
         self.elapsed = 0;
+        // What this leader has shown of its committed position, in this
+        // term: an offer of a state past it is not taken (section 7.5).
+        let shown = self
+            .shown
+            .filter(|(l, t, _)| (*l, *t) == (from, term))
+            .map_or(0, |(_, _, c)| c);
+        self.shown = Some((from, term, shown.max(committed)));
         // Its term recorded before it answers, however it came by it.
         if !planted!(self, AppendTermUnsaved) {
             self.persist(out);

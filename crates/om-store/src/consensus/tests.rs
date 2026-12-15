@@ -5016,8 +5016,10 @@ const PLANTS: [Plant; 38] = [
 /// a kept page taken unread, which need a batch lost past a checkpoint with
 /// the only copy of `state` that records it, or a member's own page damaged
 /// before a copy keeps it, neither of which the simulator draws (their
-/// guards are the store's tests of those disks).
-const MEASURED: [Plant; 7] = [
+/// guards are the store's tests of those disks); and an offer past what its
+/// leader has shown, which only a lying leader sends (its guard is the core
+/// test of taking an offer).
+const MEASURED: [Plant; 8] = [
     Plant::CountPastSent,
     Plant::SizeRefusalAtMatched,
     Plant::FenceServes,
@@ -5025,6 +5027,7 @@ const MEASURED: [Plant; 7] = [
     Plant::FencedKeepsLeader,
     Plant::InstallFinishedByShape,
     Plant::KeptUnchecked,
+    Plant::OfferUnbounded,
 ];
 
 /// Planted defects of leaving repair and of copies that need a history the
@@ -5255,6 +5258,9 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
         Plant::PinAgeless => (&[Check::Pinned], &[]),
         // A copy that outlasts its pin never completes.
         Plant::CopyNotContinued => (&[Check::Settle], &[]),
+        // Only a lying leader offers past what it has shown: held by the
+        // core test of taking an offer.
+        Plant::OfferUnbounded => (&[Check::StateTaken], &[]),
         // Held by the store's own tests: no cluster schedule reaches them.
         Plant::InstallFinishedByShape | Plant::KeptUnchecked => (&[Check::Installed], &[]),
         // What a member in repair stored counted as acknowledged, seen in
@@ -9356,13 +9362,15 @@ fn a_copy_s_messages_past_their_bounds_are_malformed() {
 
 /// A member takes an offer of its leader's state only as section 7.5 says
 /// ("State, as built"): from the leader it follows in its term, naming its
-/// start, in its tree format, of a state past its published entry, and, in
-/// repair, once its required end is known. Any other offer, a repeat of
+/// start, in its tree format, of a state past its published entry and at
+/// or before the highest committed position that leader has sent it, and,
+/// in repair, once its required end is known. Any other offer, a repeat of
 /// the copy it takes, and an answer of another copy change nothing; a
-/// higher term drops the copy.
+/// higher term drops the copy. Planted (`Plant::OfferUnbounded`), an offer
+/// past what the leader has shown is taken.
 #[test]
 fn a_member_takes_an_offer_only_from_its_leader_of_its_term_and_start() {
-    let core = |repair: Option<Repair>| {
+    let core_with = |repair: Option<Repair>, plant: Option<Plant>| {
         let cfg = Config {
             me: id(2),
             members: vec![id(1), id(2), id(3)],
@@ -9372,7 +9380,7 @@ fn a_member_takes_an_offer_only_from_its_leader_of_its_term_and_start() {
             batch_bytes: 1 << 10,
             max_entry: 1 << 10,
             seed: 9,
-            plant: None,
+            plant,
         };
         let rec = Recovered {
             server: id(2),
@@ -9388,7 +9396,7 @@ fn a_member_takes_an_offer_only_from_its_leader_of_its_term_and_start() {
             unreadable: false,
         };
         let mut c = Core::new(cfg, &rec).unwrap();
-        // It hears its leader of term 2, A.
+        // It hears its leader of term 2, A, which has committed 12.
         c.receive(Message {
             from: id(1),
             to: id(2),
@@ -9397,12 +9405,13 @@ fn a_member_takes_an_offer_only_from_its_leader_of_its_term_and_start() {
             body: Body::Append {
                 prev: Pos { index: 5, term: 1 },
                 entries: Vec::new(),
-                committed: 5,
+                committed: 12,
             },
         });
         assert_eq!(c.leader(), Some(id(1)));
         c
     };
+    let core = |repair: Option<Repair>| core_with(repair, None);
     let offer = |from: u8, term: u64, start: u64, format: u8, index: u64| Message {
         from: id(from),
         to: id(2),
@@ -9440,6 +9449,12 @@ fn a_member_takes_an_offer_only_from_its_leader_of_its_term_and_start() {
         !begins(&c.receive(offer(1, 2, 3, format, 5))),
         "not past published"
     );
+    assert!(
+        !begins(&c.receive(offer(1, 2, 3, format, 13))),
+        "past what its leader has shown"
+    );
+    let mut planted = core_with(None, Some(Plant::OfferUnbounded));
+    assert!(begins(&planted.receive(offer(1, 2, 3, format, 13))));
     assert!(begins(&c.receive(offer(1, 2, 3, format, 9))));
     assert!(
         !begins(&c.receive(offer(1, 2, 3, format, 9))),
