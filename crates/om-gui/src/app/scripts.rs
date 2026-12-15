@@ -1638,9 +1638,14 @@ impl OpenMakerApp {
                 // Closing saves the record. Never let it override a request
                 // to discard that edit, whichever command arrived first.
                 let held = self.scoped_close_action(action.clone());
-                if matches!(self.w.after_layout, Some((_, _, Action::RevertRecord))) {
+                // Replacing the same close would cancel its own close id.
+                let pending = self.w.after_layout.as_ref().map(|(_, _, action)| action);
+                if pending == Some(&held) {
+                    return true;
+                }
+                if pending == Some(&Action::RevertRecord) {
                     self.cancel_close(held.close_id());
-                } else if self.w.after_layout.is_none()
+                } else if pending.is_none()
                     || action.is_close_window()
                     || *action == Action::RevertRecord
                 {
@@ -1672,6 +1677,16 @@ impl OpenMakerApp {
         let Some((layout, record, action)) = self.w.after_layout.take() else {
             return;
         };
+        // Quit or File > Close may still be saving another window. Even
+        // if that job prevents Revert, it must not go on to save this edit.
+        if action == Action::RevertRecord
+            && self
+                .closing
+                .as_ref()
+                .is_some_and(|close| close.quit || close.windows.contains(&self.w.id))
+        {
+            self.closing = None;
+        }
         let proceed = loaded == Some(layout)
             && !self.script.busy()
             && self.script_edits().is_some_and(|(id, _)| id == record);
@@ -4576,31 +4591,38 @@ mod queued_window_tests {
     /// has requested Revert while the layout is loading.
     #[test]
     fn quit_saves_the_script_edit_while_its_page_is_loading() {
-        use Action::{Quit, RevertRecord};
-        for (actions, expected) in [
-            (vec![Quit], "Commit"),
-            (vec![RevertRecord, Quit], "Revert"),
-            (vec![Quit, RevertRecord], "Revert"),
-        ] {
+        use Action::{CloseWindow, Quit, RevertRecord};
+        let ctx = egui::Context::default();
+        let loading = || {
             let mut app = crate::app::tests::two_record_windows();
             app.w.session.as_mut().unwrap().select_layout(3);
             let mut open = Uncommitted::default();
             open.cells.insert(1, Some("edited".into()));
             app.w.uncommitted = Some((3, 17, open));
-
-            let ctx = egui::Context::default();
+            app
+        };
+        let loaded = |app: &mut OpenMakerApp| {
+            app.on_reply(
+                &ctx,
+                crate::worker::Reply::RenderLayout {
+                    layout_id: app.w.session.as_ref().unwrap().layout.unwrap(),
+                    result: Box::new(Ok(None)),
+                },
+            );
+        };
+        for (actions, expected) in [
+            (vec![Quit], "Commit"),
+            (vec![RevertRecord, Quit], "Revert"),
+            (vec![Quit, RevertRecord], "Revert"),
+            (vec![Quit, CloseWindow], "Commit"),
+        ] {
+            let mut app = loading();
             for action in actions {
                 app.apply(&ctx, action);
             }
             assert_eq!(app.close_waits(), expected == "Commit");
             assert!(app.script.saving_record.is_none());
-            app.on_reply(
-                &ctx,
-                crate::worker::Reply::RenderLayout {
-                    layout_id: 3,
-                    result: Box::new(Ok(None)),
-                },
-            );
+            loaded(&mut app);
             assert_eq!(app.script.started, [expected]);
             assert_eq!(app.script.saving_record, Some((3, 17)));
             assert_eq!(app.window_ids(), [FIRST, 2]);
@@ -4609,6 +4631,22 @@ mod queued_window_tests {
                 assert!(app.w.deferred_action.is_none());
             }
         }
+
+        // Quit starts saving the other window before this layout arrives.
+        // If that save prevents Revert, Quit must stop too.
+        let mut app = loading();
+        app.apply(&ctx, RevertRecord);
+        assert!(app.bring_to_front(2));
+        loaded(&mut app);
+        let mut open = Uncommitted::default();
+        open.cells.insert(1, Some("other".into()));
+        app.w.uncommitted = Some((1, 1, open));
+        app.apply(&ctx, Quit);
+        assert_eq!(app.script.saving_record, Some((1, 1)));
+        assert!(app.closing.is_some());
+        app.with_window(FIRST, loaded).unwrap();
+        assert!(app.closing.is_none());
+        assert_eq!(app.script.started, ["Commit"]);
     }
 
     /// A script's Close File closes the file once the script has ended,

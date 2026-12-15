@@ -5104,6 +5104,10 @@ impl OpenMakerApp {
             // A move without its own triggers (such as Refresh) must not
             // attach itself to another command's pending save or revert.
             if self.w.after_layout.is_some() {
+                // A trigger can take over a close and bypass its triggers.
+                if action.is_close_window() {
+                    self.cancel_close(self.scoped_close_action(action).close_id());
+                }
                 return;
             }
             // A navigation's OnRecordCommit ran with its other pre-event
@@ -7765,6 +7769,7 @@ impl OpenMakerApp {
                     }
                 }
                 self.layout_entered(ctx, layout_id);
+                let window = self.w.id;
                 if self
                     .w
                     .session
@@ -7773,8 +7778,9 @@ impl OpenMakerApp {
                 {
                     self.resume_after_layout(ctx, loaded.then_some(layout_id));
                 }
-                // The layout this window added is shown: Layout mode.
-                if self.w.layout_mode_for == Some(layout_id)
+                // The resumed command may have closed this window.
+                if self.w.id == window
+                    && self.w.layout_mode_for == Some(layout_id)
                     && self
                         .w
                         .session
