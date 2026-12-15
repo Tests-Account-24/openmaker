@@ -585,6 +585,10 @@ const STORMS: [Storm; 4] = [
     },
 ];
 
+/// [`World::acks`]: by leader, its term and start, follower and the
+/// follower's start, the highest entry acknowledged.
+type Acks = BTreeMap<(usize, u64, u64, ServerId, u64), u64>;
+
 /// A place of a disk that fails every read, shared with the file system
 /// that fails it.
 type Place = Arc<std::sync::Mutex<Option<(String, u64)>>>;
@@ -692,10 +696,14 @@ struct World {
     /// Answers for a required end held back until their member has taken a
     /// higher term than theirs, or until a tick.
     held_answers: Vec<(u64, Message)>,
-    /// For each leader and follower, the highest entry an acknowledgement
-    /// delivered from the follower to that member said it held: no leader
-    /// counts more of it toward a commit.
-    acks: BTreeMap<(usize, ServerId), u64>,
+    /// The highest entry an acknowledgement said a follower held, by the
+    /// member it was delivered to, that member's term and start the
+    /// acknowledgement repeats, the follower and its start: only an
+    /// acknowledgement of the leader's own term and start, from the
+    /// follower's latest start the leader heard, can count, so a leader
+    /// counts no more of a follower than those said. Lifetime maxima per
+    /// pair would let a wrong count hide below an older acknowledgement.
+    acks: Acks,
     /// Power losses right after a member answered a vote or an append,
     /// the window in which the answer must already be durable.
     after_answer: u64,
@@ -2190,11 +2198,21 @@ impl World {
             }
         }
         if let Body::AppendReply {
-            matched: Some(k), ..
+            echo,
+            matched: Some(k),
+            ..
         } = m.body
         {
-            let seen = self.acks.entry((i, m.from)).or_insert(0);
-            *seen = (*seen).max(k);
+            // Of the receiver's own term and start, from the follower's
+            // latest start: what the leader may take; a stale delivery
+            // counts for nothing.
+            let core = &self.nodes[i].member.as_ref().unwrap().core;
+            let latest = core.starts.get(&m.from).is_none_or(|s| m.start >= *s);
+            if echo.term == core.term() && echo.start == core.start() && latest {
+                let key = (i, echo.term, echo.start, m.from, m.start);
+                let seen = self.acks.entry(key).or_insert(0);
+                *seen = (*seen).max(k);
+            }
         }
         let member = self.nodes[i].member.as_mut().unwrap();
         member.receive(m);
@@ -3491,7 +3509,9 @@ impl World {
             // for nothing, section 7.5).
             let core = &self.nodes[i].member.as_ref().unwrap().core;
             for (f, p) in &core.progress {
-                let acked = self.acks.get(&(i, *f)).copied().unwrap_or(0);
+                let start = core.starts.get(f).copied().unwrap_or(0);
+                let key = (i, core.term(), core.start(), *f, start);
+                let acked = self.acks.get(&key).copied().unwrap_or(0);
                 if p.matched > acked {
                     return Err(self.fail(
                         Check::Counted,
@@ -4531,7 +4551,12 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
         // A success counted that the follower does not hold: an early
         // commit, or a follower the leader never sends what it lacks.
         Plant::CountStaleSuccess | Plant::CountPastSent => (
-            &[Check::EarlyCommit, Check::Completeness, Check::Settle],
+            &[
+                Check::EarlyCommit,
+                Check::Completeness,
+                Check::Settle,
+                Check::Counted,
+            ],
             &[],
         ),
         // An acknowledgement past what its append checked, against the
