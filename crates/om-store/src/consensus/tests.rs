@@ -2852,7 +2852,10 @@ impl World {
             .store
             .durable_entry()
             .0;
-        let meet = self.meet(f, l).unwrap_or(0);
+        // Where the logs meet, read from both disks once: each step back
+        // reads and hashes an entry on each.
+        let met = self.meet(f, l);
+        let meet = met.unwrap_or(0);
         let back = durable.saturating_sub(meet) + 1;
         let forward = target.saturating_sub(meet) / batch + 1;
         let repair = if self.fenced_on_disk(f) {
@@ -2863,7 +2866,7 @@ impl World {
         // Behind the leader's base: the copy of its state, a round trip for
         // each answer's pages and the pin's end and a new offer if the copy
         // fails, on top.
-        let copy = if self.meet(f, l).is_none() {
+        let copy = if met.is_none() {
             let pages = self
                 .quiet(l, |m| m.store.trees_whole().unwrap_or(0))
                 .unwrap_or(0);
