@@ -153,6 +153,9 @@ pub(crate) enum Act {
     /// Row's Select; the record stays open (Go to Field [ ] commits; this
     /// does not).
     Portal {
+        /// Layout and parent when returning to the active related row.
+        /// Go to Portal Row instead chooses a destination explicitly.
+        returning: Option<(u32, i64)>,
         row: Option<PortalRow>,
         select: bool,
     },
@@ -1282,6 +1285,7 @@ impl<'a> WorkerHost<'a> {
         let Act::Portal {
             row: Some(to),
             select,
+            ..
         } = act
         else {
             return None;
@@ -1620,7 +1624,15 @@ impl<'a> WorkerHost<'a> {
                 let editor = self.insert_editor(field).ok_or(HostError::Unsupported)?;
                 return self.insert_portal_value(field, editor, &value);
             }
-            Act::Portal { row, select } => {
+            Act::Portal {
+                row,
+                select,
+                returning,
+            } => {
+                let state = &self.s.file.window.state;
+                if returning.is_some() && returning != state.layout.zip(state.record) {
+                    return Err(ErrorCode::RECORD_MISSING.into());
+                }
                 let row = match row {
                     Some(mut row) => {
                         let portal = self.portal_by_id(row.object);
@@ -1629,9 +1641,25 @@ impl<'a> WorkerHost<'a> {
                             // is found again by what it shows: one the
                             // triggers took out of the portal is missing.
                             (Some(portal), Some(identity)) if !portal.ordered && row.row > 0 => {
-                                row.row = self
-                                    .number_of(&portal, identity)?
-                                    .ok_or(ErrorCode::RECORD_MISSING)?;
+                                let number = self
+                                    .number_of(&portal, identity)
+                                    .and_then(|n| n.ok_or(ErrorCode::RECORD_MISSING.into()));
+                                // A trigger can revert or delete the draft and
+                                // clear the row. Keep a missing target so the
+                                // next write cannot use the first related record.
+                                let window = &mut self.s.file.window;
+                                if number.is_err()
+                                    && returning.is_some()
+                                    && window.state.portal.is_none()
+                                    && window.state.focus.is_none()
+                                {
+                                    row.field = None;
+                                    row.identity = None;
+                                    row.binding = super::PortalBinding::Identity;
+                                    window.state.portal = Some(row);
+                                    window.touch();
+                                }
+                                row.row = number?;
                                 Some(identity)
                             }
                             (Some(portal), _) if !portal.ordered && row.row > 0 => {
@@ -1859,6 +1887,7 @@ impl<'a> WorkerHost<'a> {
         *self.s.file.cache.borrow_mut() = CalcData::default();
         let committed = match committed {
             Ok(committed) => {
+                self.bind_committed_rows(&pending);
                 self.adjust_containers(&unused, -1);
                 // Committed, but the connection went with it (the lock
                 // release after it): the window may never learn, and keep
