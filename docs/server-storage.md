@@ -2454,7 +2454,11 @@ value over 65,535 bytes, which the store holds in the writer's pieces and
 the file engine whole until it loads its save again (above); a list
 carrying an empty value, stored, which the file engine's next load reads
 as a bare list (above); and a write past what the store holds, which no
-operation is known to make.
+operation is known to make. Each is counted only when the file engine
+kept the change, which is known once its save ended: a change it refused
+on content is compared with the refusal before logging as any other (a
+list carrying an empty value and a key repeated, refused alike; review
+of #1838, round 3).
 Counted too: net edits past one entry's bounds, which this store does
 not log yet; and an operation whose failed save took an index the file
 cannot hold out of the file engine's tree, whose outcome is compared and

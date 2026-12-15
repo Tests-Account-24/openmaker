@@ -6965,6 +6965,27 @@ fn a_list_carrying_an_empty_value_is_counted_where_it_is_stored() {
     let saved = om_hbam::HbamFile::open(&disk.0).unwrap();
     let held = saved.subtree(&[&[0x30], &[1]]).unwrap().unwrap();
     assert_eq!(held.value, None);
+    // The same with a key repeated, which the file engine's save refuses:
+    // not counted, but compared with the refusal before logging, which
+    // refuses it alike (review of #1838, round 3: the shadow counted it
+    // before the save's end was known).
+    let mut node = OwnedNode::list(
+        Vec::new(),
+        vec![
+            OwnedNode::leaf(vec![2], vec![7]),
+            OwnedNode::leaf(vec![2], vec![8]),
+        ],
+    );
+    node.value = Some(Vec::new());
+    let upload = Operation::UploadToCatalog(UploadToCatalog {
+        path: vec![vec![0x30], vec![2]],
+        node,
+    });
+    let reply = engine.submit(&file, upload).reply;
+    assert!(is_storage_error(&reply), "{reply:?}");
+    let after = engine.shadow_counts().unwrap();
+    assert_eq!(after.stated, counts.stated, "{after:?}");
+    assert_eq!(after.refused, counts.refused + 1, "{after:?}");
 }
 
 /// An op86 program's two writes at one path, a list out of key order and
