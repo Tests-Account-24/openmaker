@@ -347,6 +347,13 @@ fn a_card_is_painted_over_its_dimmed_parent_in_form_view() {
     let before = common::rendered(&mut app);
     run(&mut app, "Open card");
     finished(&mut app);
+    common::wait_until(&mut app, "the card's field", |app| {
+        let Some(card) = app.state().cards().first().cloned() else {
+            return false;
+        };
+        app.query_all(By::new().role(egui::accesskit::Role::TextInput))
+            .any(|field| card.frame.contains_rect(field.rect()))
+    });
     let after = common::rendered(&mut app);
     render(&mut app, "card-over-form");
     let cards = app.state().cards();

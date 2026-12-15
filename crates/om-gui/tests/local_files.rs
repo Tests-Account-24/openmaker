@@ -362,6 +362,9 @@ fn a_new_script_is_saved_in_a_file_on_this_computer_and_runs_after_reopening() {
     common::click(&mut app, "Say Built");
     common::wait_for_label(&mut app, "Made on this computer");
     common::click(&mut app, "OK");
+    common::wait_until(&mut app, "Say Built finished", |app| {
+        !app.state().script_running()
+    });
     assert!(app.state().error().is_none(), "{:?}", app.state().error());
 
     // Deleting a script empties it in the file.
@@ -1188,12 +1191,19 @@ fn consecutive_fields_are_drafts_until_save_and_survive_reopen() {
     });
     drop(app);
     let mut reader = clean_provider();
-    reader
-        .open_local(&om_data::LocalFile {
-            path,
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match reader.open_local(&om_data::LocalFile {
+            path: path.clone(),
             credentials: None,
-        })
-        .unwrap();
+        }) {
+            Ok(_) => break,
+            Err(err) if err.code == Some(300) && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(err) => panic!("reopen local file: {err:?}"),
+        }
+    }
     let layout = reader
         .layouts()
         .unwrap()
@@ -2395,6 +2405,59 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     let mut second = first.clone();
     second.value = 5;
     second.set_calculation(0, Some(&fixture::calc("2")));
+    let mut delete = ScriptStep::new(104);
+    delete.flags |= flag::NO_INTERACT;
+    let prices = reading(
+        r#""prices " & Count ( Notes::Amount ) & "/" & Sum ( Notes::Amount )
+           & "/" & Average ( Notes::Amount ) & "/" & Min ( Notes::Amount )
+           & "/" & Max ( Notes::Amount )"#,
+    );
+    let edit_then_delete = vec![
+        // Discarding the only draft leaves no pending writes. Revert
+        // must still end the deletion's effect on later assignments.
+        last.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "13"),
+        delete.clone(),
+        revert.clone(),
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "11"),
+        prices.clone(),
+        last.clone(),
+        delete.clone(),
+        prices.clone(),
+        revert.clone(),
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "11"),
+        prices.clone(),
+        first.clone(),
+        delete.clone(),
+        prices.clone(),
+        first.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "17"),
+        prices.clone(),
+        revert.clone(),
+        first.clone(),
+        delete.clone(),
+        first.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "17"),
+        prices.clone(),
+        revert.clone(),
+        first.clone(),
+        delete.clone(),
+        prices.clone(),
+        first.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "17"),
+        prices.clone(),
+        revert.clone(),
+        second.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "12"),
+        last.clone(),
+        fixture::set_field_in(NOTES_OCCURRENCE, AMOUNT, "13"),
+        delete,
+        prices.clone(),
+        revert.clone(),
+        prices,
+    ];
     let mut replace = insert.clone();
     replace.set_calculation(0, Some(&fixture::calc("9")));
     let mut units = insert.clone();
@@ -2685,6 +2748,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             vec![ScriptStep::new(62), listed_units, enter_body],
         ),
         fixture::script(16, "Remember line on commit", vec![remember_line]),
+        fixture::script(17, "Delete another line", edit_then_delete),
     ]);
     fixture::add_field(
         &mut root,
@@ -2861,6 +2925,14 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         if let Some(label) = on_save {
             common::wait_for_label(app, label);
             assert!(app.query_by_label("Saving in state 2").is_some());
+            // The portal must also show the saving amount. The dialog
+            // reads it separately and cannot detect a stale preview.
+            // The first saved line already shows 20.
+            assert_eq!(
+                app.query_all_by_label(extended).count(),
+                1 + usize::from(extended == "20"),
+                "{label}"
+            );
             common::click(app, "OK");
         }
         common::wait_until(app, "the user save of the related row", |app| {
@@ -2881,6 +2953,29 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         }
     };
     save(&mut app, Some("0|1|20|20/10|10"), "10", "1", "10");
+
+    // Saved prices 20 and 10. A deletion exposes the other line's edit
+    // before commit, even when the deleted line was only a draft.
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Delete another line");
+    for label in [
+        "prices 2/30/15/10/20",
+        "prices 2/30/15/10/20",
+        "prices 2/30/15/10/20",
+        "prices 1/11/11/11/11",
+        "prices 1/11/11/11/11",
+        "prices 1/17/17/17/17",
+        "prices 1/10/10/10/10",
+        "prices 1/10/10/10/10",
+        "prices 2/32/16/12/20",
+        "prices 2/30/15/10/20",
+    ] {
+        common::wait_for_label(&mut app, label);
+        common::click(&mut app, "OK");
+    }
+    common::wait_until(&mut app, "the reverted prices", |app| {
+        !app.state().script_running() && !common::unsaved(app)
+    });
 
     // The first Sum of Extended can be in a separate script before any edit.
     common::open_menu(&mut app, "Scripts");
@@ -2903,6 +2998,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
     // Extended changes from 14 to 18 in OnObjectSave. Sum stays at 34,
     // but Min, first read in the trigger, sees 18.
     common::wait_for_label(&mut app, "0|2|27|20/9|9|14|20/14|34");
+    assert!(app.query_by_label("14").is_some());
     common::click(&mut app, "OK");
     save(
         &mut app,

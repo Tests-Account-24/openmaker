@@ -289,8 +289,14 @@ pub(crate) struct Uncommitted {
     pub assignments: Option<om_data::ScriptAssignments>,
     /// Set Field's calculated history, including its style.
     pub assigned_history: Option<om_data::rules::HistoryAssignment>,
+    /// Functions read since Delete Portal Row, by occurrence and field.
+    /// Only saved Numbers restart. New lines still use early_line_totals.
+    pub refreshed_totals: BTreeMap<u64, BTreeMap<u64, Vec<NumericAggregate>>>,
     /// Related records changed, created or deleted through the record.
     pub related: Vec<RelatedDraft>,
+    /// Delete Portal Row removed a draft. The parent stays open for
+    /// record triggers even when there is nothing left to write (13.24).
+    pub discarded_related_draft: bool,
     /// New Record made the record: Revert Record removes it. The fields
     /// that held a value when it was made (its auto-entered ones).
     pub new: bool,
@@ -335,9 +341,25 @@ impl Uncommitted {
         !self.session
             && self.cells.is_empty()
             && self.related.is_empty()
+            && !self.discarded_related_draft
             && !self.new
             && self.attachment_field.is_none()
             && self.related_attachments.is_empty()
+    }
+
+    /// Saved records have one draft per table and id, including pending
+    /// deletions. Each new draft is one more record. An edit to a later
+    /// repetition of the open parent can also be in this list (13.24).
+    pub fn open_related_records(&self, open_parent: Option<(u64, i64)>) -> u64 {
+        let count = self.related.len() as u64;
+        let Some((table, Ok(id))) = open_parent.map(|(t, r)| (t, u64::try_from(r))) else {
+            return count;
+        };
+        let includes_parent = self
+            .related
+            .iter()
+            .any(|d| d.table == table && d.record == Some(id));
+        count - u64::from(includes_parent)
     }
 
     /// Whether Delete Portal Row deleted record `record` of base table
@@ -922,8 +944,12 @@ impl Window {
         Ok(())
     }
 
-    /// Whether the current record or its related records have unsaved edits.
+    /// Whether leaving the record needs to run its record triggers.
     pub fn is_modified(&self) -> bool {
+        self.state.uncommitted.discarded_related_draft || self.has_writes()
+    }
+
+    fn has_writes(&self) -> bool {
         let open = &self.state.uncommitted;
         !self.state.drafts.is_empty() || !open.cells.is_empty() || !open.related.is_empty()
     }
@@ -989,6 +1015,10 @@ impl Window {
             transaction: transaction.filter(|_| !self.state.uncommitted.session),
         };
         let committed = self.commit_record(provider, write);
+        if committed.is_ok() {
+            // Discarding the only draft can leave no writes to commit.
+            self.state.uncommitted.refreshed_totals.clear();
+        }
         if entered {
             provider.leave_record_session();
         }
@@ -1022,9 +1052,12 @@ impl Window {
             // Its writes go through the session, never another transaction.
             Self::require_session(provider)?;
         }
-        if !self.is_modified() {
+        if !self.has_writes() {
             if session {
                 self.commit_session(provider, skip_validation)?;
+            }
+            if std::mem::take(&mut self.state.uncommitted.discarded_related_draft) {
+                self.early_line_totals.clear();
             }
             let new = std::mem::take(&mut self.state.uncommitted.new);
             if new && session && self.state.record.is_some() {
@@ -1343,6 +1376,14 @@ impl Window {
             drafts: self.state.drafts.clone(),
             uncommitted: self.state.uncommitted.clone(),
         }
+    }
+
+    /// After a successful commit, match the assigned record id to the
+    /// original draft by its index in the submitted batch.
+    pub fn committed_related_id(&self, pending: &Pending, key: DraftKey) -> Option<u64> {
+        let index = pending.uncommitted.draft_index(key)?;
+        let (_, id) = self.reserved_made.iter().find(|(i, _)| *i == index)?;
+        u64::try_from(*id).ok()
     }
 
     /// Put back what [`Self::pending`] took: the record stays open. A new

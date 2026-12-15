@@ -368,6 +368,7 @@ impl<'a> FileSql<'a> {
                 found_count: None,
                 active_record_number: None,
                 record_open_state: None,
+                open_related_records: 0,
                 modified_fields: Vec::new(),
                 now: Some(now),
                 ..session.clone()

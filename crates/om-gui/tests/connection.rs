@@ -5,7 +5,7 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -76,6 +76,11 @@ struct Host {
     after_check: Mutex<Vec<(i64, FieldChanges)>>,
     /// Every attempt to open the file.
     opens: AtomicUsize,
+    /// If non-zero, the first request for this layout id trips `lost`.
+    lose_on_layout: AtomicU32,
+    /// Layout id whose `records()` request was last seen by the provider
+    /// (the last request queued by a layout switch).
+    layout_records_seen: AtomicU32,
 }
 
 impl Dropping {
@@ -88,6 +93,13 @@ impl Dropping {
             return Err(DataError::new("io: Broken pipe (os error 32)"));
         }
         Ok(())
+    }
+
+    fn reach_layout(&self, layout: u32) -> Result<(), DataError> {
+        if self.host.lose_on_layout.load(Ordering::SeqCst) == layout {
+            self.lost.store(true, Ordering::SeqCst);
+        }
+        self.reach()
     }
 }
 
@@ -148,7 +160,11 @@ impl DataProvider for Dropping {
         self.mock.layouts()
     }
     fn records(&mut self, layout: u32, offset: u64, limit: u32) -> Result<RecordPage, DataError> {
-        self.reach()?;
+        let reached = self.reach_layout(layout);
+        self.host
+            .layout_records_seen
+            .store(layout, Ordering::SeqCst);
+        reached?;
         if std::mem::take(&mut self.read_back) {
             let after_check = std::mem::take(&mut *self.host.after_check.lock().unwrap());
             for (record, values) in after_check {
@@ -165,15 +181,15 @@ impl DataProvider for Dropping {
         Ok(page)
     }
     fn record_capabilities(&mut self, layout: u32) -> Result<RecordCapabilities, DataError> {
-        self.reach()?;
+        self.reach_layout(layout)?;
         self.mock.record_capabilities(layout)
     }
     fn layout_geometry(&mut self, layout: u32) -> Result<Option<LayoutGeometry>, DataError> {
-        self.reach()?;
+        self.reach_layout(layout)?;
         self.mock.layout_geometry(layout)
     }
     fn render_layout(&mut self, layout: u32) -> Result<Option<RenderLayout>, DataError> {
-        self.reach()?;
+        self.reach_layout(layout)?;
         self.mock.render_layout(layout)
     }
     fn scripts(&mut self) -> Result<ScriptCatalog, DataError> {
@@ -304,6 +320,9 @@ fn open_hosted(
     common::wait_for_label(&mut app, "Pause");
     app.key_press(egui::Key::Escape);
     app.run_steps(2);
+    wait_until(&mut app, "the opened window settled", |app| {
+        app.state().is_settled()
+    });
     (app, lost, refused, host)
 }
 
@@ -319,12 +338,14 @@ fn calc(source: &str) -> Calculation {
 }
 
 fn script(id: u64, name: &str, steps: Vec<ScriptStep>) -> Script {
-    Script {
+    let mut script = Script {
         id,
         name: name.into(),
         steps,
         ..Default::default()
-    }
+    };
+    script.update_partner_indexes().expect("balanced script");
+    script
 }
 
 const TICK: u64 = 5;
@@ -336,10 +357,10 @@ const LOSE_CLOSING: u64 = 7;
 /// Open Transaction, Pause, Commit Transaction); Lose closing (Lose
 /// commit with Allow User Abort Off, for OnWindowClose).
 fn scripts() -> ScriptCatalog {
-    let mut endless = vec![ScriptStep::new(71), ScriptStep::new(73)];
-    endless[0].value = 2;
-    endless[1].value = 0;
-    let mut spin = vec![ScriptStep::new(85)];
+    let endless = vec![ScriptStep::new(71), ScriptStep::new(73)];
+    let mut title = ScriptStep::new(124);
+    title.set_calculation(1, Some(&calc("\"Spinning\"")));
+    let mut spin = vec![ScriptStep::new(85), title];
     spin.extend(endless);
     let mut dialog = ScriptStep::new(87);
     dialog.set_calculation(0, Some(&calc("\"Hello\"")));
@@ -445,15 +466,28 @@ fn an_idle_window_learns_the_connection_was_lost_and_keeps_its_edits() {
 
 #[test]
 fn a_layout_switch_that_finds_the_connection_lost_keeps_the_last_layout() {
-    let (mut app, lost, refused) = open();
-    // The first request of the switch fails; the window must not go blank.
-    lost.store(true, Ordering::SeqCst);
+    let (mut app, _lost, refused, host) = open_hosted(None, Arc::default());
+    // Trip the loss on the first request for Contacts List (id 2), so the
+    // worker's idle poll cannot report the loss before the layout switch
+    // runs, and wait until the switch's last queued read (`records`) finishes
+    // before snapshotting `refused_then`.
+    const CONTACTS_LIST: u32 = 2;
+    host.lose_on_layout.store(CONTACTS_LIST, Ordering::SeqCst);
     select_layout(&mut app, "Contacts List");
-    wait_until(&mut app, "the banner", |app| {
-        app.query_by_label(BANNER).is_some()
-    });
-    app.run_steps(5);
+    wait_until(
+        &mut app,
+        "the banner and the switch's queued reads finished",
+        |app| {
+            app.query_by_label(BANNER).is_some()
+                && host.layout_records_seen.load(Ordering::SeqCst) == CONTACTS_LIST
+        },
+    );
+    app.run_steps(2);
     let refused_then = refused.load(Ordering::SeqCst);
+    assert!(
+        refused_then > 0,
+        "the layout switch itself must have tripped the loss"
+    );
     assert_eq!(layout_shown(&app).as_deref(), Some("Contact Details"));
     assert_eq!(record_number(&app), "1");
     app.get_by_label("Body");
@@ -535,7 +569,9 @@ fn a_paused_script_stops_when_the_connection_is_lost() {
 fn a_script_that_does_not_allow_abort_stops_when_the_connection_is_lost() {
     let (mut app, lost, _) = open();
     run(&mut app, "Spin");
-    wait_until(&mut app, "the loop", |app| app.state().script_running());
+    wait_until(&mut app, "the loop after Allow User Abort [Off]", |app| {
+        app.state().script_running() && app.state().window_name() == "Spinning"
+    });
     // Esc does not stop it.
     app.key_press(egui::Key::Escape);
     app.run_steps(5);
