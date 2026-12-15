@@ -5797,7 +5797,7 @@ fn trees_whole(store: &Store) -> Result<u64, String> {
         while let Some((n, h)) = stack.pop() {
             let page = store
                 .pages
-                .read(n, &h)
+                .read_fresh(n, &h)
                 .map_err(|f| format!("tree {name}, page {n}: {f}"))?;
             pages += 1;
             stack.extend(page.references());
@@ -6024,45 +6024,66 @@ fn a_copy_and_its_install_outlast_a_crash_at_every_disk_call() {
 /// it acknowledged.
 #[test]
 fn a_checkpoint_past_the_marker_with_no_install_recorded_is_not_finished() {
-    let payloads = copy_payloads(25);
-    let sim = Sim::new(73);
-    let fs: Arc<dyn Fs> = Arc::new(sim.fs());
-    Store::create_member(fs.clone(), &sim.random(), CONFIG).unwrap();
-    let (mut store, _) = Store::open_member(fs.clone(), CONFIG, Fencing::Kept).unwrap();
-    for (file, payload) in &payloads[..18] {
-        store.propose(1, *file, payload).unwrap();
-        let d = store.flush_member(0).unwrap();
-        store.set_committed(d.index).unwrap();
-        store.publish(d.index).unwrap();
-    }
-    for (file, payload) in &payloads[18..25] {
-        store.propose(1, *file, payload).unwrap();
-    }
-    store.flush_member(18).unwrap();
-    store.set_committed(21).unwrap();
-    store.publish(21).unwrap();
-    store.checkpoint_member().unwrap();
-    assert_eq!(
-        store.checkpoints().iter().map(|c| c.entry.index).max(),
-        Some(21)
-    );
-    drop(store);
-    // The newest copy of `state` (marker 25) damaged, and the batch of 19
-    // to 25 with it: its header is the last in the log.
-    damage_newest_state(&sim);
-    let (path, at) = sim
-        .image()
-        .into_iter()
-        .filter(|(p, _)| p.starts_with(crate::log::FOLDER))
-        .filter_map(|(p, b)| {
-            let b = b?;
-            let at = b.windows(8).rposition(|w| w == b"OMBATCH\0")?;
-            Some((p, at))
-        })
-        .max()
-        .unwrap();
-    sim.damage(&path, at as u64, 8).unwrap();
-    sim.restart();
+    // The disk: entries 1 to 18 one batch each, 19 to 25 in one batch,
+    // acknowledged, a checkpoint at 21; then the newest copy of `state`
+    // (marker 25) damaged, and the batch of 19 to 25 with it: its header is
+    // the last in the log.
+    let disk = || {
+        let payloads = copy_payloads(18);
+        let sim = Sim::new(73);
+        let fs: Arc<dyn Fs> = Arc::new(sim.fs());
+        Store::create_member(fs.clone(), &sim.random(), CONFIG).unwrap();
+        let (mut store, _) = Store::open_member(fs.clone(), CONFIG, Fencing::Kept).unwrap();
+        for (file, payload) in &payloads {
+            store.propose(1, *file, payload).unwrap();
+            let d = store.flush_member(0).unwrap();
+            store.set_committed(d.index).unwrap();
+            store.publish(d.index).unwrap();
+        }
+        // Small, so that the batch fits in the open segment: one marker
+        // advance, to 25 with 21 committed, in one slot of `state`; the
+        // other keeps 18.
+        for i in 19..=25u8 {
+            let change = Change {
+                edits: vec![Edit::leaf(vec![b"s".to_vec(), vec![i]], vec![i; 8])],
+                ..Change::default()
+            };
+            store.propose(1, 1, &Payload::Change(change)).unwrap();
+        }
+        store.flush_member(21).unwrap();
+        store.publish(21).unwrap();
+        store.checkpoint_member().unwrap();
+        assert_eq!(
+            store.checkpoints().iter().map(|c| c.entry.index).max(),
+            Some(21)
+        );
+        drop(store);
+        let markers: Vec<u64> = crate::state::copies_in(&sim.durable(crate::state::FILE).unwrap())
+            .iter()
+            .flatten()
+            .map(|(_, v)| v.marker.index)
+            .collect();
+        assert!(
+            markers.contains(&18) && markers.contains(&25),
+            "{markers:?}"
+        );
+        damage_newest_state(&sim);
+        let (path, at) = sim
+            .image()
+            .into_iter()
+            .filter(|(p, _)| p.starts_with(crate::log::FOLDER))
+            .filter_map(|(p, b)| {
+                let b = b?;
+                let at = b.windows(8).rposition(|w| w == b"OMBATCH\0")?;
+                Some((p, at))
+            })
+            .max()
+            .unwrap();
+        sim.damage(&path, at as u64, 8).unwrap();
+        sim.restart();
+        (sim, fs)
+    };
+    let (_sim, fs) = disk();
     let opened = Store::open_member(fs, CONFIG, Fencing::Kept);
     assert!(
         matches!(
@@ -6073,6 +6094,18 @@ fn a_checkpoint_past_the_marker_with_no_install_recorded_is_not_finished() {
         opened
             .as_ref()
             .map(|(s, _)| (s.published().index, s.repair_record()))
+    );
+    // Planted (`consensus::Plant::InstallFinishedByShape`), the rule gives
+    // way: an open that takes the shape for an install comes up out of
+    // repair at 21, having forgotten 22 to 25, which it acknowledged.
+    let (_sim, fs) = disk();
+    let planted = Store::open_member(fs, CONFIG, Fencing::InstallByShape)
+        .map(|(s, _)| (s.published().index, s.repair_record()));
+    assert_eq!(
+        planted.as_ref().ok(),
+        Some(&(21, None)),
+        "the planted open: {:?}",
+        planted.as_ref().err()
     );
 }
 
@@ -6461,4 +6494,94 @@ fn an_install_holds_the_room_of_the_groups_its_state_has_open() {
     assert_eq!(member.root_hashes(), leader.root_hashes());
     assert!(held > 0, "the installed state's open group holds no room");
     assert_eq!(member.space().groups, 0, "held {held} before the close");
+}
+
+/// A copy dropped gives back every page it took (section 7.5, "State, as
+/// built"): 50 copies abandoned after a few answers, each replaced by the
+/// next or dropped, leave the member's page file holding none, promising
+/// what it promised before, and no larger than after the first. Planted
+/// (`consensus::Plant::CopyPagesKept`), the rule gives way: the pages stay
+/// held and the file grows.
+#[test]
+fn abandoned_copies_give_back_every_page_they_took() {
+    let payloads = copy_payloads(30);
+    let run = |plant: Option<CopyPlant>| {
+        let (_, _, mut leader) = copy_member(97, &payloads);
+        let (_, _, mut member) = copy_member(98, &payloads[..3]);
+        if let Some(plant) = plant {
+            member.plant_copy(plant);
+        }
+        let to = member.server();
+        let before = member.space();
+        let mut after_first = None;
+        for n in 1..=50u64 {
+            let offered = leader.offer_state(to, n, 1).unwrap().unwrap();
+            assert!(member.begin_state_copy(offered.at, offered.trees).unwrap());
+            for _ in 0..1 + n % 3 {
+                let want = member.state_want().unwrap();
+                let give = leader.give_state(to, n, &want, 16 << 10).unwrap();
+                member.take_state(&give).unwrap();
+            }
+            if n % 2 == 0 {
+                member.drop_state_copy();
+            }
+            after_first.get_or_insert(member.space().end);
+        }
+        member.drop_state_copy();
+        (before, after_first.unwrap(), member.space())
+    };
+    let (before, first, after) = run(None);
+    assert_eq!(
+        (after.held, after.promised),
+        (0, before.promised),
+        "{after:?}"
+    );
+    assert_eq!(after.end, first, "{after:?}");
+    let (_, first, after) = run(Some(CopyPlant::PagesKept));
+    assert!(after.held > 0 && after.end > first, "planted: {after:?}");
+}
+
+/// Every page a copy keeps of the member's own is read from the device and
+/// checked before it is kept (section 7.5): a kept page damaged on the
+/// member's disk before the copy is asked for instead, and the installed
+/// trees read back whole. Planted (`consensus::Plant::KeptUnchecked`), the
+/// rule gives way: the damaged page is kept, and a tree of the installed
+/// state fails to read.
+#[test]
+fn a_kept_page_that_fails_its_check_is_asked_for() {
+    let payloads = copy_payloads(40);
+    // The pages a copy keeps of a member that holds the first 38.
+    let kept = {
+        let (_, _, mut leader) = copy_member(99, &payloads);
+        let (_, _, mut member) = copy_member(100, &payloads[..38]);
+        let to = member.server();
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert!(member.begin_state_copy(offered.at, offered.trees).unwrap());
+        loop {
+            let want = member.state_want().unwrap();
+            let give = leader.give_state(to, 1, &want, 16 << 10).unwrap();
+            if member.take_state(&give).unwrap().unwrap().1 {
+                break;
+            }
+        }
+        member.copy_kept_pages()
+    };
+    assert!(!kept.is_empty());
+    let run = |plant: Option<CopyPlant>| {
+        let (_, _, mut leader) = copy_member(99, &payloads);
+        let (sim, _, mut member) = copy_member(100, &payloads[..38]);
+        if let Some(plant) = plant {
+            member.plant_copy(plant);
+        }
+        let n = kept[kept.len() / 2];
+        sim.damage(pagefile::FILE, n * 16_384 + 64, 4).unwrap();
+        copy_state(&mut leader, &mut member, 16 << 10)
+            .unwrap()
+            .expect("installed");
+        assert_eq!(member.root_hashes(), leader.root_hashes());
+        trees_whole(&member)
+    };
+    run(None).unwrap();
+    let planted = run(Some(CopyPlant::KeptUnchecked));
+    assert!(planted.is_err(), "planted: {planted:?}, kept {kept:?}");
 }

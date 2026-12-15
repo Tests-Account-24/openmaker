@@ -1790,6 +1790,13 @@ impl PageFile {
         Ok((pf, opened))
     }
 
+    /// Page `number`, checked against `hash`, from memory when no checkpoint
+    /// wrote it yet, otherwise from the file, never from the cache: what
+    /// the device holds now.
+    pub fn read_fresh(&self, number: PageNo, hash: &Hash) -> Result<Arc<Page>, Fault> {
+        self.read_uncached(number, hash)
+    }
+
     /// Pages of the newest version waiting in memory for a checkpoint.
     pub fn waiting(&self) -> u64 {
         self.lock().live_dirty()

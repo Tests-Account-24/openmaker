@@ -310,6 +310,8 @@ pub struct Receiving {
     unchecked: bool,
     #[cfg(test)]
     part_way: bool,
+    #[cfg(test)]
+    kept_unchecked: bool,
 }
 
 impl fmt::Debug for Receiving {
@@ -360,14 +362,32 @@ impl Receiving {
             unchecked: false,
             #[cfg(test)]
             part_way: false,
+            #[cfg(test)]
+            kept_unchecked: false,
         })
     }
 
     /// Sets the simulator's planted defects of the walk.
     #[cfg(test)]
-    pub(crate) fn plant(&mut self, unchecked: bool, part_way: bool) {
+    pub(crate) fn plant(
+        &mut self,
+        unchecked: bool,
+        part_way: bool,
+        pages_kept: bool,
+        kept_unchecked: bool,
+    ) {
         self.unchecked = unchecked;
         self.part_way = part_way;
+        self.kept_unchecked = kept_unchecked;
+        if pages_kept {
+            self.copy.plant_pages_kept();
+        }
+    }
+
+    /// The member's own pages the copy keeps, by number.
+    #[cfg(test)]
+    pub(crate) fn kept_pages(&self) -> Vec<PageNo> {
+        self.kept.values().map(|(n, _)| *n).collect()
     }
 
     /// The entry the state is at.
@@ -483,9 +503,15 @@ impl Receiving {
     /// Whether the member's own page `n` and every page under it read back,
     /// each checked against the hash its parent holds.
     fn whole(&self, n: PageNo, hash: &Hash) -> bool {
+        #[cfg(test)]
+        if self.kept_unchecked {
+            return true;
+        }
         let mut stack = vec![(n, *hash)];
         while let Some((n, h)) = stack.pop() {
-            match self.pages.read(n, &h) {
+            // From the file, not the cache: a cached copy says nothing of
+            // what the device holds now.
+            match self.pages.read_fresh(n, &h) {
                 Ok(page) => stack.extend(page.references()),
                 Err(_) => return false,
             }

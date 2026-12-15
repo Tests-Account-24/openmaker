@@ -810,6 +810,12 @@ pub(crate) enum CopyPlant {
     MarkerKept,
     /// No record of the install in `state` before its checkpoint.
     Unrecorded,
+    /// The log kept whenever it reaches the state's index.
+    KeptByIndex,
+    /// A copy dropped keeps the pages it took held.
+    PagesKept,
+    /// A kept page taken without reading and checking it.
+    KeptUnchecked,
 }
 
 /// The bytes the log keeps at the end of its segment while `groups` groups
@@ -1448,7 +1454,15 @@ impl Store {
                 "an install is under way: open the store first, which finishes it",
             ));
         }
-        let discard = finish.filter(|i| !i.keep_log);
+        let discard = finish.filter(|i| !i.keep_log).is_some();
+        // Planted (`consensus::Plant::InstallFinishedByShape`): a newest
+        // checkpoint past the marker with no record taken for an install.
+        #[cfg(test)]
+        let discard = discard
+            || (member
+                && fencing == Fencing::InstallByShape
+                && install.is_none()
+                && start.index > state.values().marker.index);
         // 3. The log from that checkpoint, checked against the marker, and
         // what an explicit call gives up, each recorded before it is. From
         // the moment `state` records a decision, every error says what it
@@ -1523,7 +1537,7 @@ impl Store {
                     }
                 }
             }
-            How::Normal | How::GiveUp(_) | How::GiveUpPages(_) if discard.is_some() => {
+            How::Normal | How::GiveUp(_) | How::GiveUpPages(_) if discard => {
                 let (log, opened) = Log::open_discarding(fs.clone(), state, config.log, start)
                     .map_err(|f| failed(f.error))?;
                 (log, opened, None)

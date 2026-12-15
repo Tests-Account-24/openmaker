@@ -6244,8 +6244,12 @@ What the simulator checks of a copy and an install:
   by both copies). The member votes and acknowledges nothing until its
   clearing is durable.
 - **Pins** (pin check). A leader holds a pin only while its core holds
-  the copy, for a member it reports behind, asked within the bound. It
-  gives pages only from a state it pins and its log still reaches.
+  the copy, for a member it reports behind, asked within the bound, and
+  no longer than 64 election timeouts after the copy began. It gives
+  pages only from a state it pins and its log still reaches.
+- **Pages held** (held check, after every step). A member's page file
+  holds pages for a copy only while the member takes one: a copy dropped
+  or replaced has given back every page it took.
 - **Progress.** The progress check excuses no member behind, and neither
   does the end of a run or the minority phase: a member behind copies the
   leader's state and catches up within its deadline. That deadline adds
@@ -6273,7 +6277,7 @@ Over 3,000 seeds not run before (5000000 to 5002999) the counts were:
   committed.
 
 A fixed schedule plays the copies by hand (`copy_behind`), and fails with
-none planted if any of its four cases goes wrong. Of three members, A
+none planted if any of its five cases goes wrong. Of three members, A
 leads, M stops while A and B commit 30 entries and checkpoint twice, and
 M comes back behind. The cases:
 - a page below a root damaged in flight, which M must not take;
@@ -6282,7 +6286,11 @@ M comes back behind. The cases:
 - M in repair, A's state before M's required end, so that M leaves by
   A's entries after the install;
 - B elected in term 2 with M's vote while M copies A's state of term 1,
-  so that M drops that copy and copies B's.
+  so that M drops that copy and copies B's;
+- every answer of a copy lost for 70 election timeouts, M asking all the
+  while, so that A ends each pin at 64 election timeouts and offers a
+  new copy, M dropping the one it took; then the answers flow and M
+  catches up.
 
 A second fixed schedule (`copy_over_own_tail`, the review by
 experiment's) copies over a member's own log past the state: M leads
@@ -6292,7 +6300,7 @@ install discards its log while its marker lies past the state. Whole,
 and with M's power lost at each of the last 60 disk calls of its copy
 and install, M starts again and catches up.
 
-The store's own tests cover four more things:
+The store's own tests cover six more things:
 - **A crash at every disk call** of a copy's pages, of an install and of
   the open that finishes one, under every fate of what was not flushed,
   for three members: one whose log ends before the installed entry, one
@@ -6305,6 +6313,15 @@ The store's own tests cover four more things:
   of `state`, the batch after the surviving marker, its newest
   checkpoint past that marker, fails to open as before state transfer,
   rather than discarding its log and forgetting what it acknowledged.
+  With the open's finishing planted to go by that shape, the same disk
+  comes up out of repair at the checkpoint, having forgotten 22 to 25.
+- **Abandoned copies give back their pages.** Copies dropped after each
+  of their first answers leave the page file's end, held and promised
+  pages where they were; planted, the pages stay held and the file grows.
+- **Kept pages are read.** A page the copy would keep of the member's
+  own, damaged on its disk before the copy, is asked for, and the
+  installed trees read back whole from the device; planted to keep it
+  unread, a tree of the installed state fails to read.
 - **Hostile answers.** The member refuses each of them:
   - a page that does not hash to what its parent names;
   - an unknown format version;
@@ -6578,10 +6595,10 @@ Only where more members are fenced than may go down, as their disks
 record, is the phase skipped, counted: whoever goes down, what is left
 cannot elect.
 
-Fifty-one planted defects (`consensus::Plant`) each name the checks they
+Fifty-five planted defects (`consensus::Plant`) each name the checks they
 must break, and each must be found by one of them: thirty-eight by a seed
-of the default run, and thirteen by a case of a fixed schedule (below):
-seven of leaving repair and six of copies. A leader counting a success of an earlier term needs
+of the default run, and seventeen by a case of a fixed schedule (below):
+seven of leaving repair and ten of copies. A leader counting a success of an earlier term needs
 the returning-leader history and then an acknowledgement past the new
 `empty`; since the count check bounds a leader's count by the
 acknowledgements of its own term and start, it sees the wrong count
@@ -6657,7 +6674,15 @@ the case of its own and by few seeds of 240:
 - leaving on a state of an earlier term's leader (11, case 3: the copy
   kept across the term is the copy check's finding before any leaving);
 - the acknowledgement that follows the install before the clearing (3,
-  case 1).
+  case 1);
+- a copy dropped that keeps the pages it took (case 3);
+- a pin with no bound on its age (case 4).
+
+Two more are required of `copy_over_own_tail`: an install that writes
+no record before its checkpoint (by the start check at 17 of its 61
+crash points: M does not open), and a log kept across an install because
+it reaches the state's index, though it holds another entry there (the
+install check).
 
 The other five plants of copies are found by 34 to 39 seeds of 240 and by
 10 of the first 60, and are required of the seeds. The plants:
@@ -6737,15 +6762,25 @@ The other five plants of copies are found by 34 to 39 seeds of 240 and by
   - a page taken without its hash compared with its parent's, a log kept
     across an install it does not connect to, and an install that leaves
     the marker where it was (the install check);
-  - a pin released as soon as the copy is offered, and pins never
-    released (the pin check);
+  - a pin released as soon as the copy is offered, pins never released,
+    and a pin with no bound on its age (the pin check);
+  - a copy dropped that keeps the pages it took (the held check);
+  - an install that writes no record before its checkpoint (the start
+    check, after a power loss part way), and a log kept across an
+    install by the state's index alone, not its term and hash (the
+    install check);
   - leaving repair on a state before the required end (the leave check),
     or on a state of an earlier term's leader (the copy check, the copy
     being kept across the term);
   - the acknowledgement that follows the install sent before the clearing
     has run (the fenced answer check).
 
-Five are measured but not required, and a fixed test holds each: a
+Seven are measured but not required, and a fixed test holds each: an
+open that finishes an install by the shape of the disk with no record
+of one, and a page a copy keeps of the member's own without reading it,
+which no seed reaches (none loses a batch past a checkpoint with the
+only copy of `state` that records it, or damages a member's own page
+before a copy keeps it) and a store test holds (above); a
 leader counting a success past what it sent (only a member that lies
 claims more than it was sent), and a leader taking a size refusal of an
 entry the follower acknowledged (a follower that follows the protocol

@@ -323,6 +323,21 @@ pub enum Plant {
     /// An install records nothing in `state` before its checkpoint, so an
     /// open after a crash cannot tell that it was under way.
     InstallUnrecorded,
+    /// An open finishes an install by the shape of the disk, with no
+    /// record: the newest checkpoint past the marker, and the log not
+    /// holding its entry.
+    InstallFinishedByShape,
+    /// The log is kept across an install whenever it reaches the state's
+    /// index, whatever entry it holds there.
+    LogKeptByIndex,
+    /// A copy dropped keeps the pages it took held.
+    CopyPagesKept,
+    /// A leader's pin has no bound on its age: a member that keeps asking
+    /// holds it, and the leader's log, for good.
+    PinAgeless,
+    /// A page the member keeps under the copy is taken without reading and
+    /// checking it.
+    KeptUnchecked,
 }
 
 /// How a member's open keeps the fence, by the planted defect.
@@ -336,6 +351,7 @@ fn fencing(cfg: &Config) -> Fencing {
             Some(Plant::MarkUnsettled) => Fencing::MarkUnsettled,
             Some(Plant::UnreadableUnrecorded) => Fencing::UnreadableUnrecorded,
             Some(Plant::EndLoweredByRestart) => Fencing::EndLoweredByRestart,
+            Some(Plant::InstallFinishedByShape) => Fencing::InstallByShape,
             _ => Fencing::Kept,
         }
     }
@@ -1155,7 +1171,8 @@ impl Core {
                 .iter()
                 .filter(|(_, p)| {
                     p.copy.is_some_and(|c| {
-                        now - c.heard >= 2 * election || now - c.opened >= 64 * election
+                        let aged = now - c.opened >= 64 * election && !planted!(self, PinAgeless);
+                        now - c.heard >= 2 * election || aged
                     })
                 })
                 .map(|(id, _)| *id)
@@ -2734,6 +2751,9 @@ impl Member {
                 Some(Plant::LogKeptAcrossInstall) => Some(CopyPlant::LogKept),
                 Some(Plant::MarkerNotMoved) => Some(CopyPlant::MarkerKept),
                 Some(Plant::InstallUnrecorded) => Some(CopyPlant::Unrecorded),
+                Some(Plant::LogKeptByIndex) => Some(CopyPlant::KeptByIndex),
+                Some(Plant::CopyPagesKept) => Some(CopyPlant::PagesKept),
+                Some(Plant::KeptUnchecked) => Some(CopyPlant::KeptUnchecked),
                 _ => None,
             };
             if let Some(copy) = copy {

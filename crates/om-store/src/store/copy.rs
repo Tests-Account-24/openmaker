@@ -93,6 +93,21 @@ impl Store {
         }
     }
 
+    /// Whether a copy is under way.
+    #[cfg(test)]
+    pub(crate) fn copy_open(&self) -> bool {
+        self.copying.is_some()
+    }
+
+    /// The member's own pages the copy under way keeps.
+    #[cfg(test)]
+    pub(crate) fn copy_kept_pages(&self) -> Vec<crate::page::PageNo> {
+        self.copying
+            .as_ref()
+            .map(|r| r.kept_pages())
+            .unwrap_or_default()
+    }
+
     /// Sets the planted defect of a copy (`consensus::Plant`).
     #[cfg(test)]
     pub(crate) fn plant_copy(&mut self, plant: super::CopyPlant) {
@@ -111,7 +126,7 @@ impl Store {
             while let Some((n, h)) = stack.pop() {
                 let page = self
                     .pages
-                    .read(n, &h)
+                    .read_fresh(n, &h)
                     .map_err(|f| format!("tree {name}, page {n}: {f}"))?;
                 pages += 1;
                 stack.extend(page.references());
@@ -155,6 +170,8 @@ impl Store {
                 r.plant(
                     self.copy_plant == Some(super::CopyPlant::HashUnchecked),
                     self.copy_plant == Some(super::CopyPlant::PartWay),
+                    self.copy_plant == Some(super::CopyPlant::PagesKept),
+                    self.copy_plant == Some(super::CopyPlant::KeptUnchecked),
                 );
                 self.copying = Some(r);
                 Ok(true)
@@ -232,6 +249,11 @@ impl Store {
         // shape of the disk (format section 6.8).
         let holds = at.index <= self.log.durable().index
             && self.entry_at(at.index)? == Some((at.term, at.hash.0));
+        // Planted: kept whenever the log reaches the state's index.
+        #[cfg(test)]
+        let holds = holds
+            || (self.copy_plant == Some(super::CopyPlant::KeptByIndex)
+                && at.index <= self.log.durable().index);
         let record = crate::state::Install {
             index: at.index,
             term: at.term,

@@ -220,9 +220,13 @@ enum Check {
     /// begins after the installed entry nor holds it.
     Installed,
     /// A leader holds a pin the rule does not allow (for a member it does
-    /// not report behind, or one that has not asked within the bound), or
-    /// gives a state while its log no longer holds the entry after it.
+    /// not report behind, or one that has not asked within the bound, or
+    /// older than 64 election timeouts), or gives a state while its log no
+    /// longer holds the entry after it.
     Pinned,
+    /// A member's page file holds pages taken for a copy it no longer
+    /// takes.
+    CopyHeld,
 }
 
 /// A failed check, with what the simulator saw.
@@ -737,6 +741,8 @@ struct World {
     /// A fixed schedule's fault: the next answer of a copy that carries a
     /// page below a root has that page damaged as it is sent.
     damage_give: bool,
+    /// A fixed schedule's fault: every answer of a copy is lost.
+    lose_gives: bool,
     /// Answers for a required end held back until their member has taken a
     /// higher term than theirs, or until a tick.
     held_answers: Vec<(u64, Message)>,
@@ -832,6 +838,7 @@ impl World {
             small,
             judge_fence: setup.plant != Some(Plant::Unfenced),
             damage_give: false,
+            lose_gives: false,
             cov: Coverage {
                 repair_schedules: u64::from(repair.is_some()),
                 ..Coverage::default()
@@ -1380,7 +1387,11 @@ impl World {
                     );
                     let storm = self.faults && self.storm.weight > 0;
                     let want = matches!(m.body, Body::StateWant { .. });
-                    if want && self.faults && self.rng.one_in(40) {
+                    let give = matches!(m.body, Body::StateGive { .. });
+                    if give && self.lose_gives {
+                        self.cov.sent += 1;
+                        self.cov.dropped += 1;
+                    } else if want && self.faults && self.rng.one_in(40) {
                         // A copy's request held back for longer than the
                         // leader's pin lasts unasked: the pin ends, and the
                         // leader offers a new copy (section 7.5).
@@ -2493,6 +2504,7 @@ impl World {
     fn watch_progress(&mut self) -> Outcome {
         let healthy = self.split.is_none()
             && self.back == Return::Idle
+            && !self.lose_gives
             && self.nodes.iter().all(|n| n.member.is_some())
             && (!self.faults || (self.storm.weight == 0 && !self.lag));
         let newest = self.oracle.leaders.keys().next_back().copied();
@@ -2690,12 +2702,16 @@ impl World {
                 .any(|a| matches!(a, Action::Unpin(None)) || *a == Action::Unpin(Some(to)))
         };
         let bound = 2 * self.timing.0 + 1;
+        let age = 64 * self.timing.0 + 1;
         for (to, copy, start, entry) in pinned {
             let held = core.role() == Role::Leader
                 && core.behind().contains(&to)
                 && core.progress.get(&to).is_some_and(|p| {
                     p.copy.is_some_and(|c| {
-                        c.copy == copy && c.start == start && core.ticks - c.heard <= bound
+                        c.copy == copy
+                            && c.start == start
+                            && core.ticks - c.heard <= bound
+                            && core.ticks - c.opened <= age
                     })
                 });
             if !held && !ending(to) {
@@ -2711,6 +2727,16 @@ impl World {
                     ),
                 ));
             }
+        }
+        // Between steps no unit is open: a page held is a copy's, and the
+        // member takes no copy (section 7.5: a copy dropped gives back what
+        // it took).
+        let held = member.store.space().held;
+        if held > 0 && !member.store.copy_open() {
+            return Err(self.fail(
+                Check::CopyHeld,
+                format!("member {i}'s page file holds {held} pages, and it takes no copy"),
+            ));
         }
         Ok(())
     }
@@ -4757,13 +4783,19 @@ const PLANTS: [Plant; 38] = [
 /// of a member that lost an acknowledged entry); and a leader kept in
 /// office by fenced members, which costs nothing on a network split in two
 /// sides, the only kind the simulator draws (its guard is the fixed test of
-/// one cut link).
-const MEASURED: [Plant; 5] = [
+/// one cut link); an open that finishes an install by the disk's shape, and
+/// a kept page taken unread, which need a batch lost past a checkpoint with
+/// the only copy of `state` that records it, or a member's own page damaged
+/// before a copy keeps it, neither of which the simulator draws (their
+/// guards are the store's tests of those disks).
+const MEASURED: [Plant; 7] = [
     Plant::CountPastSent,
     Plant::SizeRefusalAtMatched,
     Plant::FenceServes,
     Plant::Unfenced,
     Plant::FencedKeepsLeader,
+    Plant::InstallFinishedByShape,
+    Plant::KeptUnchecked,
 ];
 
 /// Planted defects of leaving repair and of copies that need a history the
@@ -4773,10 +4805,12 @@ const MEASURED: [Plant; 5] = [
 /// append, an answer that lost its point to the member's own checkpoint
 /// behind an idle leader; a copy across a change of term, one of more pages
 /// than an answer carries, a page damaged in flight, a member in repair
-/// whose leader's state lies before or at its required end): each must be
+/// whose leader's state lies before or at its required end, a copy dropped
+/// part way, a copy that outlasts its pin, a copy over the member's own log
+/// past the state, cut short or whole): each must be
 /// found by a case of its fixed schedule ([`scheduled_case`]), whatever the
 /// seeds find, and the seeded runs only measure them.
-const SCHEDULED: [Plant; 14] = [
+const SCHEDULED: [Plant; 17] = [
     Plant::EndOfEarlierTerm,
     Plant::EndOfEarlierStart,
     Plant::EndNotReplaced,
@@ -4791,6 +4825,9 @@ const SCHEDULED: [Plant; 14] = [
     Plant::LeaveByStateEarlierTerm,
     Plant::AckBeforeStateClearing,
     Plant::InstallUnrecorded,
+    Plant::LogKeptByIndex,
+    Plant::CopyPagesKept,
+    Plant::PinAgeless,
 ];
 
 /// How many cases the fixed schedule that must find `plant` has.
@@ -4799,6 +4836,7 @@ fn scheduled_cases(plant: Plant) -> usize {
         Plant::LeaveUnreadable => 2,
         Plant::UncomparedAnswerCounts | Plant::EndOfEarlierStart => 1,
         Plant::InstallUnrecorded => 61,
+        Plant::LogKeptByIndex => 1,
         _ if copy_case(plant).is_some() => 1,
         _ => late_orders().len(),
     }
@@ -4808,6 +4846,8 @@ fn scheduled_cases(plant: Plant) -> usize {
 fn copy_case(plant: Plant) -> Option<usize> {
     match plant {
         Plant::InstalledPartWay | Plant::PageHashUnchecked => Some(0),
+        Plant::CopyPagesKept => Some(3),
+        Plant::PinAgeless => Some(4),
         Plant::AckBeforeStateClearing => Some(1),
         Plant::LeaveByStateBeforeEnd => Some(2),
         Plant::StateOfEarlierTerm | Plant::LeaveByStateEarlierTerm => Some(3),
@@ -4826,6 +4866,7 @@ fn scheduled_case(plant: Plant, k: usize) -> Outcome<World> {
         Plant::EndOfEarlierStart => answer_of_earlier_start(Some(plant)),
         // A crash at each of the last 61 disk calls of the copy over M's
         // own log.
+        Plant::LogKeptByIndex => copy_over_own_tail(Some(plant), None).map(|(w, _)| w),
         Plant::InstallUnrecorded => {
             let (_, calls) = copy_over_own_tail(Some(plant), None)?;
             let at = (calls + k as u64).saturating_sub(60);
@@ -4978,6 +5019,11 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
         // An install cut short that the open cannot finish: the member does
         // not start again.
         Plant::InstallUnrecorded => (&[Check::Start], &[]),
+        Plant::LogKeptByIndex => (&[Check::Installed], &[]),
+        Plant::CopyPagesKept => (&[Check::CopyHeld], &[]),
+        Plant::PinAgeless => (&[Check::Pinned], &[]),
+        // Held by the store's own tests: no cluster schedule reaches them.
+        Plant::InstallFinishedByShape | Plant::KeptUnchecked => (&[Check::Installed], &[]),
         // What a member in repair stored counted as acknowledged, seen in
         // the leader's count, or as a commit the record does not count.
         Plant::StoredCounted => (&[Check::Counted, Check::EarlyCommit], &[]),
@@ -8807,7 +8853,10 @@ fn copy_change(k: u64) -> Payload {
 ///   committed two more entries: M leaves by the entries A sends after the
 ///   install;
 /// - 3: B is elected in term 2 with M's vote while M copies A's state of
-///   term 1: M drops the copy and copies B's.
+///   term 1: M drops the copy and copies B's;
+/// - 4: every answer of the copy is lost for 70 election timeouts while M
+///   keeps asking: A ends its pin once the copy has been open 64, and
+///   offers again; then the answers flow and M catches up.
 fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
     let (a, b, m) = (0, 1, 2);
     let mut w = World::scripted_with(3, plant, 8, (40, 1));
@@ -8902,6 +8951,11 @@ fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
     if !w.run_until(20 * election, copying)? {
         return Err(w.fail(Check::Settle, "M began no copy of A's state"));
     }
+    if case == 4 {
+        w.lose_gives = true;
+        w.run_until(70 * election, |_| false)?;
+        w.lose_gives = false;
+    }
     if case == 3 {
         // A is cut off; B wins term 2 with M's vote, M's copy part way.
         w.take(|_, f, t| f == a || t == a);
@@ -8967,7 +9021,7 @@ fn copy_behind(plant: Option<Plant>, case: usize) -> Outcome<World> {
 /// was in it, every check holding on the way.
 #[test]
 fn a_member_behind_the_leader_s_base_copies_its_state_and_catches_up() {
-    for case in 0..4 {
+    for case in 0..5 {
         let w = copy_behind(None, case).unwrap_or_else(|e| panic!("case {case}: {e}"));
         let left = w.cov.left_by_install;
         assert_eq!(left, u64::from(case == 1), "case {case}: {:?}", w.cov);

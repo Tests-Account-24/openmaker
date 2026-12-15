@@ -114,6 +114,9 @@ pub(crate) enum Fencing {
     /// A restart takes the marker's index as the required end when it is
     /// lower than the one recorded.
     EndLoweredByRestart,
+    /// An open finishes an install by the shape of the disk, with no
+    /// record (`consensus::Plant::InstallFinishedByShape`).
+    InstallByShape,
 }
 
 impl Fencing {

@@ -78,6 +78,10 @@ pub struct Copy {
     /// installed with pages taken and not written, which go back free.
     #[cfg(test)]
     part_way: bool,
+    /// Planted (`consensus::Plant::CopyPagesKept`): dropped, it keeps the
+    /// pages it took held.
+    #[cfg(test)]
+    pages_kept: bool,
 }
 
 impl fmt::Debug for Copy {
@@ -116,11 +120,19 @@ impl PageFile {
             installed: false,
             #[cfg(test)]
             part_way: false,
+            #[cfg(test)]
+            pages_kept: false,
         })
     }
 }
 
 impl Copy {
+    /// Sets the planted defect of a copy that keeps its pages held.
+    #[cfg(test)]
+    pub(crate) fn plant_pages_kept(&mut self) {
+        self.pages_kept = true;
+    }
+
     /// Sets the planted defect of an install part way.
     #[cfg(test)]
     pub(crate) fn plant_part_way(&mut self) {
@@ -404,6 +416,10 @@ impl Drop for Copy {
     /// what it set aside: nothing on disk names them.
     fn drop(&mut self) {
         if self.installed {
+            return;
+        }
+        #[cfg(test)]
+        if self.pages_kept {
             return;
         }
         let mut inner = self.file.lock();
