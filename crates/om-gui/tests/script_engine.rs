@@ -634,6 +634,12 @@ fn more_scripts() -> Vec<Script> {
     write.set_calculation(0, Some(&file_id()));
     write.value = 2;
     write.flags |= flag::OPTION2;
+    let name = field("Name");
+    let mut later = step(192);
+    later.set_field_spec(0, Some(FieldSpec::new(name.table(), name.field(), 2)));
+    later.set_calculation(0, Some(&file_id()));
+    later.value = 2;
+    later.flags |= flag::OPTION2;
     let mut seek = step(195);
     seek.set_calculation(0, Some(&file_id()));
     seek.set_calculation(1, Some(&calc("6")));
@@ -723,6 +729,8 @@ fn more_scripts() -> Vec<Script> {
                 path_step(190, "$path"),
                 with_target_variable(path_step(191, "$path"), "$id"),
                 write,
+                later,
+                set_variable("$later", "Get ( LastError )"),
                 seek,
                 read,
                 position,
@@ -739,7 +747,7 @@ fn more_scripts() -> Vec<Script> {
                 with_target_variable(path_step(188, "$path2"), "$gone"),
                 set_field(
                     "Note",
-                    "Contacts::Note & \"|\" & $pos & \"|\" & PatternCount ( $info ; \"om-gui-script-data.txt\" ) & \"|\" & $size & \"|\" & $exists & \"|\" & $gone & \"|\" & Get ( LastError )",
+                    "Contacts::Note & \"|\" & $pos & \"|\" & PatternCount ( $info ; \"om-gui-script-data.txt\" ) & \"|\" & $size & \"|\" & $exists & \"|\" & $gone & \"|\" & Get ( LastError ) & \"|\" & $later",
                 ),
                 step(75),
             ],
@@ -1707,13 +1715,22 @@ fn on_record_commit_fires_when_a_record_is_left_not_at_commit_transaction() {
 
 #[test]
 fn data_file_steps_write_read_rename_and_delete() {
-    let (mut app, state) = open(Vec::new());
-    run(&mut app, "Data files");
-    wait_idle(&mut app);
-    assert!(app.state().error().is_none(), "{:?}", app.state().error());
-    // "Hello files" and a line feed is 12 bytes; 5 bytes from position 6
-    // are "files", which leaves the position at 11.
-    assert_eq!(notes(&state)[0].as_deref(), Some("files|11|1|12|1|0|0"));
+    // "Hello files" and LF take 12 bytes. Only a known single repetition
+    // lets Name[2] supply empty data and append another LF. Either way
+    // reading five bytes at position 6 gives "files" and leaves us at 11.
+    for (calc_schema, expected) in [
+        (true, "files|11|1|13|1|0|0|0"),
+        (false, "files|11|1|12|1|0|0|3"),
+    ] {
+        let (mut app, state) = open_with(State {
+            calc_schema,
+            ..Default::default()
+        });
+        run(&mut app, "Data files");
+        wait_idle(&mut app);
+        assert!(app.state().error().is_none(), "{:?}", app.state().error());
+        assert_eq!(notes(&state)[0].as_deref(), Some(expected));
+    }
 }
 
 #[test]
