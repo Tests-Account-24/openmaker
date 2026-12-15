@@ -590,7 +590,8 @@ impl OpenMakerApp {
             1
         } else if !drafts.is_empty()
             || document.related_edited(session)
-            || uncommitted.is_some_and(|u| !u.cells.is_empty())
+            || uncommitted
+                .is_some_and(|u| !u.cells.is_empty() || u.related.iter().any(|d| d.deleted))
         {
             2
         } else {
