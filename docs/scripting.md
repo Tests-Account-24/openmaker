@@ -148,8 +148,8 @@ For Insert File (131), the Target parameter includes the inline field's
 [repetition calculation](re/script-steps.md#10-corpus-answers-implementation)
 in slot 10. Design analysis reads its references and button placement
 checks its calculation streams. OpenMaker still refuses a button step
-with unreadable calculations or unexplained data. Editing and running
-an Insert File step with a calculated repetition remain unverified in Pro.
+with unreadable calculations or unexplained data. Calculated field
+repetitions remain unverified in Pro. Variable targets are covered below.
 
 Perform Script on Server with Callback reads the slots FileMaker Pro
 writes (script-steps.md 12.2): the callback by name (`[00 6]` = 1, slot 7)
@@ -316,9 +316,26 @@ file open. Its ID is available in `Get ( OpenDataFileInfo )`.
 
 The [comparison](re/script-runtime.md#136-variables-s03-u11-in-part)
 used local files and two-byte UTF-8 transfers. Other encodings, hosted
-execution, mobile and XML import in Pro are unverified. Other
-[result steps](https://github.com/OpenMaker-Dev/openmaker/issues/1829)
-can still use repetition 1 when the index is calculated.
+execution, mobile and XML import in Pro are unverified. A calculated
+*field* repetition can still [use repetition 1](https://github.com/OpenMaker-Dev/openmaker/issues/1835).
+
+Insert File, Insert from URL and Execute FileMaker Data API use
+calculation slot 10 for a [variable result](https://github.com/OpenMaker-Dev/openmaker/issues/1829).
+A missing index calculation, an empty result or `?` gives 5. An index
+that truncates to zero or below gives 102. A URL or Data API request
+expression can change the index variable without changing the target
+already chosen. The expression runs even when the index is missing.
+As a precaution, OpenMaker skips the host call on an invalid index.
+The local Pro trials did not establish whether Pro began the operation
+in that case.
+
+The same rule is inferred for Trigger Claris Connect Flow and other
+host results whose Target parameter lists calculation slot 10. An
+unknown storage location for a calculated variable index gives error
+3 before the host runs. This does not add host support for those steps
+or the [Data API](https://github.com/OpenMaker-Dev/openmaker/issues/94).
+The comparison used Select and local files. Remote requests, XML
+import in Pro and mobile are unverified.
 
 Go to Related Record's "Table by Calculation" (FileMaker Pro 26.1: step
 flag `0x400` with the occurrence's name in calculation slot 8,

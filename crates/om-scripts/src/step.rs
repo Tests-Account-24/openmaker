@@ -419,15 +419,21 @@ pub(crate) fn is_text_insert(id: u16) -> bool {
     matches!(id, 13 | 14 | 60 | 61 | 77)
 }
 
-/// These steps read the variable repetition from the inline field's
-/// calculation slot, even when XML shows position 32 (script-runtime.md 13.6).
-pub(crate) fn uses_inline_variable_repetition(id: u16) -> bool {
-    is_text_insert(id) || matches!(id, 188 | 189 | 191..=194)
-}
-
 impl ScriptStep {
+    /// The parameter schema distinguishes inline result indices from
+    /// dialog inputs. Mapping XML position 32 is inferred (script-steps.md 11.8).
     pub(crate) fn variable_repetition_slot(&self, slot: u16) -> u16 {
-        if slot == 0 && uses_inline_variable_repetition(self.id()) {
+        if slot == 0
+            && self.schema().is_some_and(|s| {
+                s.params.iter().any(|p| {
+                    p.kind == crate::ParamKind::Target
+                        && p.storage.contains(&Location::Slot {
+                            slot: 10,
+                            kind: SlotKind::Calculation,
+                        })
+                })
+            })
+        {
             10
         } else {
             VARIABLE_NAME_SLOT + slot

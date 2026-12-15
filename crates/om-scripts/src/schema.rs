@@ -571,7 +571,11 @@ fn schemas() -> &'static BTreeMap<u16, StepSchema> {
                     if !param.storage.contains(&name) {
                         param.storage.push(name);
                     }
-                    if crate::step::uses_inline_variable_repetition(schema.id) {
+                    // Insert File and the newer response targets already
+                    // list slot 10. The rule for 211 is inferred from 160.
+                    if crate::step::is_text_insert(schema.id)
+                        || matches!(schema.id, 160 | 188 | 189 | 191..=194 | 203 | 211)
+                    {
                         param.storage.push(Location::Slot {
                             slot: 10,
                             kind: SlotKind::Calculation,

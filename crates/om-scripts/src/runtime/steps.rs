@@ -19,19 +19,9 @@ const CURRENT_DATE: u8 = 2;
 const CURRENT_TIME: u8 = 29;
 const USER_NAME: u8 = 31;
 
-/// How a step's result reaches its target.
-enum Write {
-    /// The insert steps: into a field at the insertion point (or over its
-    /// contents with "Select entire contents"); a variable gets the text
-    /// appended unless "Select entire contents" is on (script-runtime.md
-    /// 5.3).
-    Insert {
-        select_all: bool,
-        repetition: Repetition,
-    },
-    /// A result (URL, file, Data API, dialog): replaces a variable; a
-    /// field gets it as [`Write::Insert`] does.
-    Result { select_all: bool },
+struct VariableTarget {
+    name: String,
+    repetition: Repetition,
 }
 
 impl Runtime {
@@ -363,8 +353,12 @@ impl Runtime {
         let Some(spec) = step.field_spec().filter(FieldSpec::is_variable) else {
             return Ok(Repetition::from(1));
         };
-        if spec.repetition() != 0 || !crate::step::uses_inline_variable_repetition(step.id()) {
+        if spec.repetition() != 0 {
             return Ok(Repetition::from(i64::from(spec.repetition().max(1))));
+        }
+        // An unknown storage convention cannot safely select a result.
+        if step.variable_repetition_slot(0) != 10 {
+            return Err(ErrorCode::UNAVAILABLE);
         }
         let index = self
             .eval_slot(host, step, 10)
@@ -385,6 +379,26 @@ impl Runtime {
         Ok(rep)
     }
 
+    fn result_variable(
+        &mut self,
+        host: &mut dyn ScriptHost,
+        step: &ScriptStep,
+    ) -> Result<Option<VariableTarget>, ErrorCode> {
+        if !step.field_spec().is_some_and(|s| s.is_variable())
+            || !step
+                .schema()
+                .is_some_and(|s| s.params.iter().any(|p| p.kind == crate::ParamKind::Target))
+        {
+            return Ok(None);
+        }
+        let name = step
+            .variable_name(0)
+            .filter(|n| valid_variable_name(n))
+            .ok_or(ErrorCode::INVALID)?;
+        let repetition = self.variable_repetition(host, step)?;
+        Ok(Some(VariableTarget { name, repetition }))
+    }
+
     /// Write a step's result to its target: a variable (here) or a field
     /// (the host).
     fn write_target(
@@ -392,26 +406,18 @@ impl Runtime {
         host: &mut dyn ScriptHost,
         step: &ScriptStep,
         value: Value,
-        write: Write,
+        select_all: bool,
+        variable: Option<VariableTarget>,
     ) -> Exec {
-        let select_all = match write {
-            Write::Insert { select_all, .. } | Write::Result { select_all } => select_all,
-        };
         match step.field_spec() {
             Some(spec) if spec.is_variable() => {
-                let Some(name) = step.variable_name(0).filter(|n| valid_variable_name(n)) else {
+                let Some(VariableTarget { name, repetition }) = variable else {
                     return Exec::error(ErrorCode::INVALID);
                 };
-                let (repetition, value) = match write {
-                    Write::Insert { repetition, .. } if !select_all => {
-                        let text = self.appended(host, &name, repetition.clone(), value);
-                        (repetition, text)
-                    }
-                    Write::Insert { repetition, .. } => (repetition, value),
-                    Write::Result { .. } => match self.variable_repetition(host, step) {
-                        Ok(rep) => (rep, value),
-                        Err(code) => return Exec::error(code),
-                    },
+                let value = if crate::step::is_text_insert(step.id()) && !select_all {
+                    self.appended(host, &name, repetition.clone(), value)
+                } else {
+                    value
                 };
                 self.variables(host, &name).set(&name, repetition, value);
                 Exec::ok()
@@ -1366,8 +1372,8 @@ impl Runtime {
                 host.set_field_by_name(&name, value)
             }
             _ if crate::step::is_text_insert(id) => {
-                let repetition = match self.variable_repetition(host, step) {
-                    Ok(rep) => rep,
+                let variable = match self.result_variable(host, step) {
+                    Ok(target) => target,
                     Err(code) => return Exec::error(code),
                 };
                 let value = match id {
@@ -1387,15 +1393,7 @@ impl Runtime {
                             .unwrap_or_else(|_| Value::empty_text())
                     }
                 };
-                return self.write_target(
-                    host,
-                    step,
-                    value,
-                    Write::Insert {
-                        select_all,
-                        repetition,
-                    },
-                );
+                return self.write_target(host, step, value, select_all, variable);
             }
             11 | 12 => host.insert_from(insert, id == 12),
             46 => host.clipboard(Clipboard::Cut, insert),
@@ -1434,8 +1432,12 @@ impl Runtime {
                     159 => InsertKind::AudioVideo,
                     _ => InsertKind::File,
                 };
-                // Only Insert File has a target; a variable gets the value.
-                let variable = step.field_spec().filter(|s| id == 131 && s.is_variable());
+                // Resolve before opening a file picker. Only Insert File
+                // among these steps has a variable target.
+                let variable = match self.result_variable(host, step) {
+                    Ok(target) => target,
+                    Err(code) => return Exec::error(code),
+                };
                 let request = InsertFile {
                     kind,
                     paths: self.paths(host, step),
@@ -1451,12 +1453,7 @@ impl Runtime {
                     Err(e) => return Exec::from_host(Err(e)),
                 };
                 if variable.is_some() {
-                    let Some(name) = step.variable_name(0).filter(|n| valid_variable_name(n))
-                    else {
-                        return Exec::error(ErrorCode::INVALID);
-                    };
-                    let repetition = i64::from(variable.map_or(1, |s| s.repetition().max(1)));
-                    self.variables(host, &name).set(&name, repetition, value);
+                    return self.write_target(host, step, value, true, variable);
                 }
                 Ok(())
             }
@@ -1584,7 +1581,7 @@ impl Runtime {
                     189 => host.file_size(&paths).map(Value::number),
                     _ => host.open_data_file(&paths).map(Value::number),
                 };
-                return self.result_to_target(host, step, value, false);
+                return self.data_file_result(host, step, value);
             }
             190 => {
                 let paths = self.paths(host, step);
@@ -1606,12 +1603,12 @@ impl Runtime {
                 let file = self.slot_integer(host, step, 0).unwrap_or(0);
                 let amount = self.slot_integer(host, step, 1);
                 let value = host.read_data_file(file, amount, encoding(step.value));
-                return self.result_to_target(host, step, value, false);
+                return self.data_file_result(host, step, value);
             }
             194 => {
                 let file = self.slot_integer(host, step, 0).unwrap_or(0);
                 let value = host.data_file_position(file).map(Value::number);
-                return self.result_to_target(host, step, value, false);
+                return self.data_file_result(host, step, value);
             }
             195 => {
                 let file = self.slot_integer(host, step, 0).unwrap_or(0);
@@ -1652,6 +1649,9 @@ impl Runtime {
                 host.open_url(&url, dialog, step.has_flag(flag::OPTION))
             }
             160 => {
+                // Like 203, the expression runs even for a missing index
+                // but cannot change the chosen repetition (13.6).
+                let variable = self.result_variable(host, step);
                 let curl_options = self.slot_text(host, step, 1);
                 let variables = curl_options
                     .as_deref()
@@ -1679,6 +1679,10 @@ impl Runtime {
                         _ => Some(insert),
                     },
                 };
+                let variable = match variable {
+                    Ok(target) => target,
+                    Err(code) => return Exec::error(code),
+                };
                 let response = match host.fetch_url(&request) {
                     Ok(response) => response,
                     Err(e) => return Exec::from_host(Err(e)),
@@ -1688,7 +1692,7 @@ impl Runtime {
                         self.variables(host, &name).set(&name, 1, value);
                     }
                 }
-                return self.result_to_target(host, step, Ok(response.body), select_all);
+                return self.write_target(host, step, response.body, select_all, variable);
             }
             91 | id::REPLACE_FIELD_CONTENTS_BY_NAME => {
                 // 249 names its field with the calculation in slot 1, found
@@ -1740,9 +1744,16 @@ impl Runtime {
                 host.replace_field_contents(field, &mut with, dialog)
             }
             203 => {
+                let variable = self.result_variable(host, step);
                 let request = self.slot_text(host, step, 0).unwrap_or_default();
-                let value = host.execute_data_api(&request);
-                return self.result_to_target(host, step, value, select_all);
+                let variable = match variable {
+                    Ok(target) => target,
+                    Err(code) => return Exec::error(code),
+                };
+                return match host.execute_data_api(&request) {
+                    Ok(value) => self.write_target(host, step, value, select_all, variable),
+                    Err(e) => Exec::from_host(Err(e)),
+                };
             }
             63 => {
                 // Slots of script-steps.md 12.3: To, CC, BCC, Subject and
@@ -1879,6 +1890,10 @@ impl Runtime {
             // Named nowhere: FileMaker's dispatcher has no case (error 3).
             return Exec::error(ErrorCode::UNAVAILABLE);
         };
+        let variable = match self.result_variable(host, step) {
+            Ok(target) => target,
+            Err(code) => return Exec::error(code),
+        };
         let mut args = Vec::new();
         for parameter in step.parameters() {
             // PDF output uses the same path-list variable expansion as data
@@ -1898,6 +1913,14 @@ impl Runtime {
                 if let (Item::Calculation(_), crate::Location::Slot { slot, .. }) =
                     (&item, location)
                 {
+                    // The index is not another argument. It may also be
+                    // listed under a second parameter sharing the slot.
+                    if slot == 10
+                        && (parameter.schema.kind == crate::ParamKind::Target
+                            || (variable.is_some() && step.variable_repetition_slot(0) == slot))
+                    {
+                        continue;
+                    }
                     if crate::save_records::unused_pdf_calculation(step, slot) {
                         continue;
                     }
@@ -1944,7 +1967,7 @@ impl Runtime {
         match host.other_step_with(&call, self.step_variables(file)) {
             Ok(Some(value)) if has_target => {
                 let select_all = step.has_flag(flag::SELECT_ALL);
-                self.write_target(host, step, value, Write::Result { select_all })
+                self.write_target(host, step, value, select_all, variable)
             }
             Ok(_) => Exec::ok(),
             Err(e) => Exec::from_host(Err(e)),
@@ -1961,17 +1984,20 @@ impl Runtime {
         })
     }
 
-    /// A host result to the step's target.
-    fn result_to_target(
+    /// Open and Read take effect even when assigning their result fails.
+    fn data_file_result(
         &mut self,
         host: &mut dyn ScriptHost,
         step: &ScriptStep,
         value: HostResult<Value>,
-        select_all: bool,
     ) -> Exec {
-        match value {
-            Ok(value) => self.write_target(host, step, value, Write::Result { select_all }),
-            Err(e) => Exec::from_host(Err(e)),
+        let value = match value {
+            Ok(value) => value,
+            Err(e) => return Exec::from_host(Err(e)),
+        };
+        match self.result_variable(host, step) {
+            Ok(variable) => self.write_target(host, step, value, false, variable),
+            Err(code) => Exec::error(code),
         }
     }
 
