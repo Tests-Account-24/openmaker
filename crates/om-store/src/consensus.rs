@@ -275,6 +275,9 @@ pub enum Plant {
     /// A term or a vote recorded alone is written to one slot of `state`,
     /// as a marker advance is.
     TermOneSlot,
+    /// A member in repair leaves while its log still ends at a place it
+    /// could not read, and so takes no append.
+    LeaveUnreadable,
 }
 
 /// How a member's open keeps the fence, by the planted defect.
@@ -1193,6 +1196,13 @@ impl Core {
         let end = self.repair?.required_end?;
         #[cfg(test)]
         if self.late_end {
+            return None;
+        }
+        // A log that takes no append is not one to leave with: it ends at a
+        // place it could not read until its leader's check reaches its last
+        // readable entry and the cut that gives the place up is made (the
+        // cut is queued ahead of whatever follows it).
+        if self.unreadable && !planted!(self, LeaveUnreadable) {
             return None;
         }
         let checked = if planted!(self, LeaveUnchecked) {

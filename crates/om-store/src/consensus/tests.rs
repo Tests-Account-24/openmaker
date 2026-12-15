@@ -4464,15 +4464,39 @@ const MEASURED: [Plant; 5] = [
 
 /// Planted defects of leaving repair that need a history the seeded runs
 /// draw too rarely to rest on (an answer held across a change of term, a
-/// later leader whose log ends before the end, one on another branch): each
-/// must be found by an order of [`across_two_leaders`], whatever the seeds
-/// find, and the seeded runs only measure them.
-const SCHEDULED: [Plant; 4] = [
+/// later leader whose log ends before the end, one on another branch, a
+/// member elected right after it compared a log that takes no append): each
+/// must be found by a case of its fixed schedule
+/// ([`scheduled_case`]), whatever the seeds find, and the seeded runs only
+/// measure them.
+const SCHEDULED: [Plant; 5] = [
     Plant::EndOfEarlierTerm,
     Plant::EndNotReplaced,
     Plant::LeaveUnchecked,
     Plant::LeaveCheckedEarlierTerm,
+    Plant::LeaveUnreadable,
 ];
+
+/// How many cases the fixed schedule that must find `plant` has.
+fn scheduled_cases(plant: Plant) -> usize {
+    match plant {
+        Plant::LeaveUnreadable => 2,
+        _ => late_orders().len(),
+    }
+}
+
+/// Case `k` of the fixed schedule that must find `plant`, with `plant` in:
+/// [`unreadable_end_left_behind`] (the election first), or an order of
+/// [`across_two_leaders`].
+fn scheduled_case(plant: Plant, k: usize) -> Outcome<World> {
+    match plant {
+        Plant::LeaveUnreadable => unreadable_end_left_behind(Some(plant), k == 1),
+        _ => {
+            let (order, before) = late_orders()[k];
+            across_two_leaders(Some(plant), order, before)
+        }
+    }
+}
 
 /// The checks a planted defect must break, and for a refusal (when the
 /// list is not empty) what the store must have refused.
@@ -4569,6 +4593,13 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
         Plant::EndNotReplaced => (&[Check::FenceEnd], &[]),
         // The acknowledgement out while the disk still records the repair.
         Plant::AckBeforeClearing => (&[Check::FenceAnswer], &[]),
+        // A member out of repair with a log that takes no append: elected,
+        // its store refuses its `empty` entry; in its leader's term, the
+        // schedule's own check sees it leave before the cut.
+        Plant::LeaveUnreadable => (
+            &[Check::Refused, Check::FenceLeave],
+            &["the log refuses appends"],
+        ),
         // What a member in repair stored counted as acknowledged, seen in
         // the leader's count, or as a commit the record does not count.
         Plant::StoredCounted => (&[Check::Counted, Check::EarlyCommit], &[]),
@@ -4625,15 +4656,12 @@ fn planted_defects_are_found() {
         let again = run(seed, setup(seed, STEPS, Some(plant))).err();
         assert_eq!(again.as_ref(), Some(&failure), "{plant:?} replays");
     }
-    // The thin plants of leaving repair, by the fixed schedule.
+    // The thin plants of leaving repair, by their fixed schedules.
     for plant in SCHEDULED {
-        let found = late_orders().into_iter().find_map(|(order, before)| {
-            across_two_leaders(Some(plant), order, before)
-                .err()
-                .map(|e| (order, before, e))
-        });
-        let Some((order, before, failure)) = found else {
-            panic!("{plant:?} is not found by the schedule across two leaders");
+        let found = (0..scheduled_cases(plant))
+            .find_map(|k| scheduled_case(plant, k).err().map(|e| (k, e)));
+        let Some((k, failure)) = found else {
+            panic!("{plant:?} is not found by its fixed schedule");
         };
         eprintln!("{plant:?}: {failure}");
         assert!(
@@ -4641,7 +4669,7 @@ fn planted_defects_are_found() {
             "{plant:?} must break {:?}: {failure}",
             expected(plant)
         );
-        let again = across_two_leaders(Some(plant), order, before).err();
+        let again = scheduled_case(plant, k).err();
         assert_eq!(again.as_ref(), Some(&failure), "{plant:?} replays");
     }
 }
@@ -4695,10 +4723,10 @@ fn planted_defects_found_by_how_many_seeds() {
         let found: u64 = kinds.values().map(|k| k.0).sum();
         eprintln!("{plant:?}: found by {found} of {} seeds", seeds.len());
         if SCHEDULED.contains(&plant) {
-            let (orders, first) = across_two_leaders_finds(plant);
+            let (cases, first) = scheduled_finds(plant);
             eprintln!(
-                "  and by {orders} of {} orders of the schedule across two leaders; the first: {}",
-                late_orders().len(),
+                "  and by {cases} of the {} cases of its fixed schedule; the first: {}",
+                scheduled_cases(plant),
                 first.map_or(String::new(), |f| f.to_string())
             );
         }
@@ -7070,6 +7098,112 @@ fn across_two_leaders(plant: Option<Plant>, order: [Late; 5], before: bool) -> O
     Ok(w)
 }
 
+/// A member in repair whose log ends at a place it could not read (the
+/// second review of #1821, finding 1): of three, A leads with B and M, entry
+/// 1 committed everywhere; M starts again with a place right after entry 1
+/// that cannot be read (in repair, its end not yet known); A's heartbeat
+/// gets it to ask, and A's answer gives the end 1 and the entry 1, which M
+/// holds: what M compared shows its log is A's through its end, but the log
+/// still takes no append. With `same_term`, A's next heartbeat checks M's
+/// last readable entry, M cuts the place away, and that cut and its flush
+/// finish the repair without another answer. Otherwise A stops right after
+/// the comparison and M, out of repair, would be elected with B's vote and
+/// fail its own `empty` entry, leaving B alone; in repair it stands for
+/// nothing, so nobody is elected until A returns, and M leaves under A's
+/// next term. Planted (`LeaveUnreadable`), M leaves at the comparison, wins
+/// and its store refuses the `empty` entry.
+fn unreadable_end_left_behind(plant: Option<Plant>, same_term: bool) -> Outcome<World> {
+    let (a, b, m) = (0, 1, 2);
+    let mut w = World::scripted_with(3, plant, 8, (40, 1));
+    let election = w.timing.0;
+    let is_append = |x: &Message| matches!(x.body, Body::Append { .. });
+    w.win(a, &[b, m])?;
+    w.exchange(a, &[b, m])?;
+    w.tick_member(a, 1)?;
+    w.exchange(a, &[b, m])?;
+    assert_eq!(w.core_of(a).committed(), 1);
+    w.nodes[m].member = None;
+    w.nodes[m].sim.crash(Fates::KeepAll);
+    w.nodes[m].sim.restart();
+    let Some((None, None, Some(place))) = injure(&w.nodes[m].sim, 4, 0, 0) else {
+        panic!("no place after M's marker");
+    };
+    w.nodes[m].bad = Some(place);
+    w.take(|_, f, t| f == m || t == m);
+    w.open(m)?;
+    assert!(w.core_of(m).unreadable);
+    // A's heartbeat: M asks; A's answer, the end 1 and its entry 1.
+    w.tick_member(a, 1)?;
+    w.take(|x, f, t| f == a && t != m && is_append(x));
+    assert!(w.one(|x, f, t| f == a && t == m && is_append(x))?);
+    w.pass(|_, f, t| f == m && t == a)?;
+    assert!(w.one(|x, f, t| f == a && t == m && matches!(x.body, Body::EndReply { .. }))?);
+    let compared = w.cov.compared;
+    assert_eq!(compared, 1, "{:?}", w.cov);
+    let in_repair = |w: &World| w.core_of(m).repair().is_some();
+    if same_term {
+        if !in_repair(&w) {
+            return Err(w.fail(
+                Check::FenceLeave,
+                "M left repair with a log that takes no append",
+            ));
+        }
+        // A's next heartbeat checks M's last readable entry: the cut, its
+        // flush, and M leaves, asking nothing more.
+        w.tick_member(a, 1)?;
+        w.take(|x, f, t| f == a && t != m && is_append(x));
+        let answers = w.cov.end_answers;
+        w.pass(|x, f, t| (f == a && t == m && is_append(x)) || (f == m && t == a))?;
+        assert!(!w.core_of(m).unreadable);
+        assert!(!in_repair(&w), "M is still in repair after the cut");
+        assert_eq!(w.cov.end_answers, answers, "M asked again");
+        return Ok(w);
+    }
+    // A stops before its next append; M stands if it may, with B's vote.
+    w.nodes[a].member = None;
+    w.nodes[a].down_until = u64::MAX;
+    w.take(|_, f, t| f == a || t == a);
+    w.tick_member(b, election)?;
+    for _ in 0..4 * election {
+        if w.core_of(m).role() != Role::Follower {
+            break;
+        }
+        w.tick_member(m, 1)?;
+    }
+    let ballot = |x: &Message| {
+        matches!(
+            x.body,
+            Body::PreVote { .. }
+                | Body::Vote { .. }
+                | Body::PreVoteReply { .. }
+                | Body::VoteReply { .. }
+        )
+    };
+    w.pass(|x, f, t| ballot(x) && (f == m || t == m))?;
+    w.drain(m)?;
+    assert_ne!(w.core_of(m).role(), Role::Leader);
+    // A returns and leads again; M recovers under its next term.
+    w.nodes[a].down_until = 0;
+    let left = |w: &World| {
+        w.nodes[m]
+            .member
+            .as_ref()
+            .is_some_and(|x| x.core.repair().is_none() && x.store.repair_record().is_none())
+    };
+    if !w.run_until(40 * election, left)? {
+        return Err(w.fail(Check::Settle, "M did not leave repair once A returned"));
+    }
+    Ok(w)
+}
+
+#[test]
+fn a_member_whose_log_ends_unreadable_leaves_only_once_its_leader_cut_it() {
+    for same_term in [true, false] {
+        unreadable_end_left_behind(None, same_term)
+            .unwrap_or_else(|e| panic!("same term {same_term}: {e}"));
+    }
+}
+
 /// [`across_two_leaders`] in each of its 40 orders, with nothing planted:
 /// M leaves, holding B's log through its end, lowered to 3, and every check
 /// of the simulator holds on the way.
@@ -7089,13 +7223,13 @@ fn a_member_in_repair_leaves_across_two_leaders_in_every_order() {
     assert_eq!(late_orders().len(), 40);
 }
 
-/// How many of [`across_two_leaders`]'s 40 orders find `plant`, each by a
-/// check it names, and the first finding.
-fn across_two_leaders_finds(plant: Plant) -> (usize, Option<Failure>) {
+/// How many cases of its fixed schedule find `plant`, each by a check it
+/// names, and the first finding.
+fn scheduled_finds(plant: Plant) -> (usize, Option<Failure>) {
     let mut found = 0;
     let mut first = None;
-    for (order, before) in late_orders() {
-        if let Err(e) = across_two_leaders(Some(plant), order, before) {
+    for k in 0..scheduled_cases(plant) {
+        if let Err(e) = scheduled_case(plant, k) {
             assert!(
                 is_expected(plant, &e),
                 "{plant:?} must break {:?}: {e}",

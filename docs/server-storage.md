@@ -4530,9 +4530,16 @@ of a log before the restart's, moves nothing. Two rises with nothing sent
 between keep the higher of the two bounds.
 
 **Leaving** (section 7.5). The member's core leaves repair when its
-required end `E` is known, its durable log reaches `E`, and its log
-through at least `E` is known to be the log of the leader of its current
-term by the hash chain (`chain`): it appended, from that leader in that
+required end `E` is known, its durable log reaches `E`, its log takes
+appends, and its log through at least `E` is known to be the log of the
+leader of its current term by the hash chain (`chain`). A log that ends
+at a place it could not read takes none until its leader's check reaches
+its last readable entry and the cut that gives the place up is made: a
+member that left before would be elected with a log whose first entry of
+its own, its `empty`, the log refuses (the second review's schedule). What
+it compared is kept across that cut, which is queued ahead of whatever
+follows it, so the cut and its flush finish the repair without another
+answer. The evidence of the hash chain: it appended, from that leader in that
 term, an entry at or after `E` (the log takes an entry from a leader only
 if the hash it computes over its own previous entry and the entry's
 content is the hash the leader sent, which covers every entry before
@@ -4896,9 +4903,12 @@ it.
   the hash it computes over its own previous entry and the entry matches
   the leader's, a hash that covers every entry before it; or the leader's
   answer gives its entry at an index at or after the required end, with
-  its hash, and the server's entry there has the same. The clearing is an
-  update of `state`, both slots flushed, before the server's first vote
-  or acknowledgement.
+  its hash, and the server's entry there has the same. A log that takes
+  no append, one that ends at a place it could not read until its
+  leader's cut gives the place up, is not a usable log to leave with,
+  whatever it holds: elected, the server could not write its first entry.
+  The clearing is an update of `state`, both slots flushed, before the
+  server's first vote or acknowledgement.
 - **No valid `state`.** A server without a valid copy of `state` does not
   know its required end, and no evidence on its own disk can establish
   it. It does not start. It comes back only when an administrator removes
@@ -6051,10 +6061,10 @@ Only where more members are fenced than may go down, as their disks
 record, is the phase skipped, counted: whoever goes down, what is left
 cannot elect.
 
-Thirty-eight planted defects (`consensus::Plant`) each name the checks
+Thirty-nine planted defects (`consensus::Plant`) each name the checks
 they must break, and each must be found by one of them: thirty-four by a
-seed of the default run, and four of leaving repair by an order of a
-fixed schedule (below). A leader counting a success of an earlier term is
+seed of the default run, and five of leaving repair by a case of a fixed
+schedule (below). A leader counting a success of an earlier term is
 thin: it needs
 the returning-leader history and then an acknowledgement past the new
 `empty`, and only 5 seeds of 240 find it (the first 15). Under round 4's
@@ -6086,7 +6096,19 @@ A's, so what M checked against A is still there when B's answer lowers its
 end to 3. With nothing planted every order leaves, M holding B's log
 through 3, every check holding; the four plants are found by 19, 40, 20
 and 10 of the 40 orders, by the end check, the end check, the leave check
-and the leave check. The plants:
+and the leave check. A fifth, a member that leaves while its log still
+ends at a place it could not read, has a schedule of its own (the second
+review's, `unreadable_end_left_behind`): three members, entry 1 committed
+everywhere, M started again with a place right after it that cannot be
+read; A's heartbeat gets M to ask, and A's answer gives the end 1 and the
+entry 1, which M compares equal before any cut. Either A's next
+heartbeat checks M's last readable entry, and the cut and its flush let M
+leave without another answer, or A stops right there: in repair M stands
+for nothing and nobody is elected until A returns, while planted M leaves
+at the comparison, is elected with B's vote and its store refuses its
+`empty` entry. Both cases find the plant: the election by that refusal,
+the other by the schedule's own check that M stays in repair until the
+cut. The plants:
 - a vote answered before it is recorded; the term recorded with a vote
   but not the vote; a follower answering an append without recording the
   leader's term; an acknowledgement sent before its flush (what a member
@@ -6143,7 +6165,9 @@ and the leave check. The plants:
   end, before it is durable, that leaves once its durable log reaches it,
   with nothing checked against the leader, and that keeps what it checked
   against the leader of an earlier term after a higher term (the leave
-  check);
+  check); and one that leaves while its log still ends at a place it could
+  not read (a refusal by its store, of its own `empty` entry once it is
+  elected);
 - a member that sends the acknowledgement that follows its leaving before
   the clearing has run (the fenced answer check);
 - a leader that counts what a member in repair says it stored as an
