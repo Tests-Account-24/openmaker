@@ -158,14 +158,18 @@ fn save(operation: &Operation) -> Save {
 /// Whether a read of the file that failed in `operation`'s transaction
 /// makes it not stored, with its reply's storage error 800, "a read of the
 /// file failed" (docs/server-storage.md 5, "A read that fails"): every
-/// operation whose kind saves, also where its request only reads (op72
-/// with flags 0, op87 with a delta of 0, op240's Save), which then answers
-/// 800 rather than from what the failed read left; but a record commit,
-/// which answers by `Transaction::past_first_write`, and field work, which
-/// takes its whole savepoint back, each storing nothing then either. The
-/// file engine's reads never fail but in a test (`READ_FAULT`).
+/// operation that runs over a transaction ([`Needs::Transaction`]), the
+/// change taken back with its locks and nothing of it kept in memory,
+/// whether or not it saves at once (a server script's op71, whose
+/// reservation its commit saves, among them), also where its request only
+/// reads (op72 with flags 0, op87 with a delta of 0, op240's Save), which
+/// then answers 800 rather than from what the failed read left; but a
+/// record commit, which answers by `Transaction::past_first_write`, and
+/// field work, which takes its whole savepoint back, each storing nothing
+/// then either. The file engine's reads never fail but in a test
+/// (`READ_FAULT`).
 pub(crate) fn unread_rule(operation: &Operation) -> bool {
-    save(operation) != Save::Nothing
+    matches!(needs(operation), Needs::Transaction)
         && !matches!(
             operation,
             Operation::CommitRecords(_)

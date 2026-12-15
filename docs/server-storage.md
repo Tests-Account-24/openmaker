@@ -2928,9 +2928,13 @@ first, each with the test view's runs of its tests:
    compared after the failure with itself before and, run again, with a
    twin that saw no failure).
 
-   Every other operation that saves follows one rule, OpenMaker's own, on
-   both engines: a transaction that met a read of the file that failed is
-   never stored (`engine::file::unread_rule`). The transaction notes the
+   Every other operation that runs over a transaction follows one rule,
+   OpenMaker's own, on both engines: a transaction that met a read of the
+   file that failed is never stored, and nothing of it is kept in memory
+   (`engine::file::unread_rule`), whether the operation saves at once or
+   leaves its change for a later save, as a server script's op71 leaves its
+   reservation for its commit: otherwise a counter or a lock put after the
+   failed read would be saved by that later save. The transaction notes the
    first such read (`Transaction::failed_read`): one of its reads, its
    loan's, a write's own (`WriteError::Unread`, so that a write's error
    tells a read that failed from a refusal of what the file cannot hold,
@@ -2945,8 +2949,8 @@ first, each with the test view's runs of its tests:
    changed), where its run may have answered the read's own error, whose
    text names what it read
    ([#1864](https://github.com/OpenMaker-Dev/openmaker/issues/1864));
-   the others as a save that failed (op71 and op72 with status 800 and no
-   id or value, op13 and op86's schema instructions with the storage
+   the others as a save that failed (op71, a server script's too, and op72
+   with status 800 and no id or value, op13 and op86's schema instructions with the storage
    error, a find's indexes not stored, op88 with status 800, op87 with its
    failure count, op240's Save as failed, a found set as not kept). The
    rule goes by the operation's kind, so it also answers a request that

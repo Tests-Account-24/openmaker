@@ -5355,7 +5355,7 @@ fn shaped_tree(shaping: Shaping) -> (OwnedNode, Vec<(&'static str, Shape)>) {
 }
 
 /// The kinds of step [`seeded_step`] gives, in order.
-const SEEDED_STEPS: usize = 31;
+const SEEDED_STEPS: usize = 32;
 
 /// Step `kind` of [`each_change_is_taken_back_whole`] on `file` as it is
 /// now, with the passwords it is given: every kind of operation the
@@ -5469,7 +5469,7 @@ fn seeded_step(kind: usize, file: &Hosted, reserved: Option<&[u8]>) -> Option<(S
                 OwnedNode::leaf(serial::encode(2), vec![COMMIT_DELETED]),
             ];
             // The record uploaded whole, its photo's cell kept, as a client
-            // uploads it: step 30's deletion releases that photo.
+            // uploads it: step 29's deletion releases that photo.
             let mut one = named(&serial::encode(1), "Task one", 2);
             let photo = uint_segment(fixture::PHOTO);
             if let Some(cell) = node_at(file, &record(1)).and_then(|r| r.child(&photo).cloned()) {
@@ -5682,8 +5682,22 @@ fn seeded_step(kind: usize, file: &Hosted, reserved: Option<&[u8]>) -> Option<(S
                 bulk_delete: false,
             })
         }
+        // A server script's op71: one id, not durable, its reservation
+        // saved by the script's commit or a later save (review of #1838,
+        // round 3).
+        30 => Operation::ReserveRecordIds(ReserveRecordIds {
+            user: script,
+            holder: script_holder.into(),
+            request: CreateRecord {
+                table: vec![t.clone()],
+                count: 1,
+                txn: script.txn,
+            },
+            room: writes::UNCAPPED,
+            durable: false,
+        }),
         // Last: deferred work whose save fails serves the file read-only.
-        30 => Operation::FinishDeferredWork,
+        31 => Operation::FinishDeferredWork,
         _ => return None,
     };
     Some((Step::Operation(operation), Given::Nothing))
@@ -5994,15 +6008,16 @@ struct Unread {
 /// `None` when the tree is not hosted.
 #[cfg(debug_assertions)]
 /// Whether a failed read makes `operation` not stored with the rule's 800
-/// (docs/server-storage.md 5, "A read that fails"): every kind that saves,
-/// also where its request only reads (op72 with flags 0, op87 with a delta
-/// of 0, op240's Save), but a record commit and field work, which keep
-/// their own rules. Listed here apart from `file::unread_rule`, which the
-/// sweep checks against it.
+/// (docs/server-storage.md 5, "A read that fails"): every kind that runs
+/// over a transaction, a server script's op71 that a later save stores
+/// among them, also where its request only reads (op72 with flags 0, op87
+/// with a delta of 0, op240's Save), but a record commit and field work,
+/// which keep their own rules. Listed here apart from `file::unread_rule`,
+/// which the sweep checks against it.
 fn under_the_rule(operation: &Operation) -> bool {
     match operation {
-        Operation::ReserveRecordIds(op) => op.durable,
-        Operation::EditDesign(_)
+        Operation::ReserveRecordIds(_)
+        | Operation::EditDesign(_)
         | Operation::SetNextSerial(_)
         | Operation::ChangePassword(_)
         | Operation::ResetPassword(_)
@@ -6063,6 +6078,10 @@ fn each_failed_read_is_not_stored(tag: &str, tree: &OwnedNode) -> Option<Unread>
             Step::Draft(_) => true,
         };
         let deferred = matches!(step, Step::Operation(Operation::FinishDeferredWork));
+        let later_save = matches!(
+            &step,
+            Step::Operation(Operation::ReserveRecordIds(op)) if !op.durable
+        );
         twin_drawn.store(drawn.load(Ordering::Relaxed), Ordering::Relaxed);
         let unfaulted = submit(&twin_engine, &twin, &twin_step);
         let draws = drawn.load(Ordering::Relaxed);
@@ -6097,6 +6116,20 @@ fn each_failed_read_is_not_stored(tag: &str, tree: &OwnedNode) -> Option<Unread>
                 outcome.notices.changes.is_empty(),
                 "{what}: read {n} failing: notices"
             );
+            // A change a later save stores (a server script's op71, which
+            // its commit or a save stores): that save, after the failed
+            // read, stores the record-id counter and the lock table as
+            // they were (review of #1838, round 3).
+            if later_save {
+                engine.submit_with(file.as_ref(), Operation::SaveFile, given.credentials());
+                let saved = untouched(&file, &disk);
+                assert!(
+                    saved.tree == expected.tree && saved.locks == expected.locks,
+                    "{what}: read {n} failing, then a save: {}",
+                    untouched_differences(&saved, &expected)
+                );
+                memory_is_disk_when_clean(&file, &disk, &what);
+            }
             // The rule's reply says that a read of the file failed and no
             // more: not the read's own error, whose text names what it read.
             let said = format!("{:?}", outcome.reply);
