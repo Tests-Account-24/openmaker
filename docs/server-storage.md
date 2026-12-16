@@ -5924,9 +5924,11 @@ commit's error, not 0.
      group a stop left open (an import cut short, whose tree goes,
      section 6.9), and writes this start's `session` entry. The log says
      what the open did: the checkpoint's entry, the entries replayed, the
-     groups discarded. Then, before any file is held, the store folder's
-     compaction takes a checkpoint of the open's last entry and frees
-     what it lets go ("Checkpoints", below), and the log says what it did.
+     groups discarded. When it discarded a group (a start killed during an
+     import), the store folder's compaction then takes a checkpoint of the
+     open's last entry, before any file is held, and frees what it lets go
+     ("Checkpoints", below), and the log says what it did. An open that
+     discarded nothing takes no checkpoint.
   2. **An open that fails** (`om_store::store::OpenError`: a damaged log,
      an end it cannot read, no valid `state`, a page file it cannot open,
      a full disk; section 6.12): the server does not start (exit status
@@ -6113,29 +6115,35 @@ commit's error, not 0.
   serving until the new one's publication. The old copy's pages die at
   the publication, and the older of the two kept checkpoints, taken before
   it, still reaches them: they go once a later checkpoint replaces that
-  one ("Checkpoints"). The clean stop's compaction settles them before its
-  checkpoint (a pass reads the pages whose references are not known yet,
-  a level of the dropped tree at a time, server-storage-format.md 4.5),
-  and the next open's compaction, whose checkpoint replaces the one that
-  reached them, frees them before the first import, which reuses them. So
-  a file imported again at every start keeps about two copies of it in the
-  page file, which levels off (the simulator's test,
-  `a_file_imported_again_at_every_start_keeps_its_page_file_level`: 111
-  pages left after each stop, all freed by the next open, at most 3 waiting
-  after it; on a real disk, a 99 MB file imported again at each of ten
-  starts: the page file 280.7 MB from the second start on, about 7,900
-  pages freed by each open and 42 waiting after it,
-  [store-folder.md](performance/store-folder.md)). After a start that was
-  killed they go a compaction later. Round 1's compaction settled them
+  one ("Checkpoints"). A start after a clean stop takes no checkpoint, so
+  during a run the older kept checkpoint is the stop's before last, which
+  still reaches the copy the run before replaced. So a file imported again
+  at every start has three copies in the page file at its import's peak:
+  the live one, the new one, and the one the run before replaced, which
+  the fallback keeps; that is what the fallback costs (review of
+  [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872), round 3,
+  P0-1). The page file levels off there. The clean stop's compaction
+  settles the copy its run replaced before its checkpoint (a pass reads
+  the pages whose references are not known yet, a level of the dropped
+  tree at a time, server-storage-format.md 4.5), and that checkpoint,
+  which replaces the one that reached the copy the run before replaced,
+  lets that one go, for the next import to reuse (the simulator's test,
+  `a_file_imported_again_at_every_start_keeps_its_page_file_level`: a copy
+  of 111 pages, all freed by the second stop after its replacement; the
+  page file 1,216 pages from the fifth start, where round 2, whose every
+  open took a checkpoint that freed it before the import, kept it at 961;
+  on a real disk, [store-folder.md](performance/store-folder.md)). A start
+  killed during an import leaves them to the open that discards its
+  group, whose checkpoint lets them go. Round 1's compaction settled them
   only after its checkpoints, and a page that a map on disk records
   unsettled, settled after it, keeps its bytes until every checkpoint on
   disk was taken after it was settled (server-storage-format.md 4.5,
-  "Holds"); a stop that took no checkpoint after the settling left the
-  next open to settle it again. So the copy waited for several starts
+  "Holds"); a stop that took no checkpoint after the settling left a later
+  compaction to settle it again. So the copy waited for several starts
   (review of [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872),
   round 2, P2-1: of a 200,000-record file replaced, 7,834 pages still
   waited after the stop's compaction and 7,830 after the next open's, gone
-  at the third and fifth start), and the page file held a third copy.
+  at the third and fifth start), and the page file held a copy more.
 - **The import** is a group that makes a new file (sections 6.9 and
   6.10): a `group` entry *new file*, whose index is the file's id; the
   walk's batches as the group's parts (`paged::import_parts`, at most
@@ -6204,43 +6212,73 @@ commit's error, not 0.
   waiting for one past their budget (`CheckpointNeeded`: flush,
   checkpoint, append again); after a flush that leaves them past half the
   budget (8,192 of 16,384 pages by default); and by the store folder's
-  compaction (`Folder::compact`) after every open, before the first file
-  is held, and at a clean stop. The store keeps two checkpoints on disk:
-  an open uses the newest, and when its meta stream or the root page of
-  one of its trees does not check, it falls back to the older one and
-  replays the log from it, recording an incident
-  (server-storage-format.md 4.7 and 6.2; a deeper page is checked only
-  when it is read, and has no fallback). So the server never puts the two at one
-  entry: it takes a checkpoint only of an entry later than the newest
-  kept one, and a compaction takes at most one, of the published entry.
-  The new checkpoint replaces the older kept one, and the one that was
-  newest, at an earlier entry, stays with the log from it. Round 1 of the
-  review of [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872)
-  took a second checkpoint at the same entry, for a smaller log; both kept
-  checkpoints then named the same pages for everything written since the
-  compaction before, and one damaged root page of the newest version
-  refused the open that the older checkpoint recovers (round 2, P0-1;
-  `engine::store::folder::tests::a_damaged_page_of_the_newest_version_falls_back_to_the_older_checkpoint`:
-  the root page of the store's own tree, which every start's `session`
-  entry rewrites, or of the file imported in the last run). A start
-  replays what was published after the newest checkpoint: after a clean
-  stop nothing, and otherwise what the stop before it cut, never an
-  earlier start's attempts, since every open checkpoints what it replayed
-  and discarded before the first hold (before round 1, every start killed
-  during an import left its attempt for every later start to replay,
-  P1-1). Every start takes that one checkpoint, after a clean stop too,
-  where it covers only the start's own `session` entry: it puts the older
-  kept checkpoint at the last stop's, so that the copy a file imported
-  again in the last run replaced is reached by no kept checkpoint and is
-  freed before this start imports ("Moving to the store engine"; without
-  it the page file holds a third copy of a file imported at every start),
-  and it lets the log go back to its last segment. It costs that one
-  checkpoint (measured with a page file of 1.02 GB: 50,064 bytes written
-  to the page file at the start, and the clean stop after it, with nothing
-  published, takes none; round 1's two wrote 83,136; before round 1 the
-  start wrote 608 and its clean stop took the checkpoint, 82,224 bytes;
-  2.0 to 2.1 s to listening at each,
-  [store-folder.md](performance/store-folder.md)).
+  compaction (`Folder::compact`) at a clean stop and at an open that
+  discarded a group a stop left open (a start killed during an import),
+  before the first file is held. An open after a clean stop takes none,
+  and neither does one that replayed only whole, published entries. The
+  store keeps two checkpoints on disk: an open uses the newest, and when
+  its meta stream or the root page of one of its trees does not check, it
+  falls back to the older one and replays the log from it, recording an
+  incident (server-storage-format.md 4.7 and 6.2; a deeper page is
+  checked only when it is read, and has no fallback). Each new checkpoint
+  replaces the older kept one, and it is always of an entry later than
+  the newest kept one (a compaction takes at most one, of the published
+  entry, and only when the newest is older; an import's own follow
+  entries it published), so the two are never at one entry.
+
+  **What the fallback covers, and when.** What an open checks falls back
+  to the older kept checkpoint, the log from it replayed, only where the
+  older holds an earlier copy of it: always the newest checkpoint's own
+  pages (its superblock copies and meta stream), and every root page
+  written since the older kept checkpoint (the store's own tree's, which
+  every start's `session` entry rewrites, and that of every file
+  published since). A root page written before the older kept checkpoint
+  is named by both and has one copy on disk: when it does not check, the
+  open is refused, and that is what a backup is for. The window, from the
+  older kept checkpoint to the newest, moves only with a checkpoint: an
+  import's own, a clean stop's, and an open's after a killed import. So
+  during a run the older kept checkpoint is the stop's before last, and a
+  file imported in the run before the last clean stop, or in a first
+  run, keeps the fallback of its root page through the next run, killed
+  or not, until that run's clean stop; after two clean stops with no
+  import between them, a file imported before both has none
+  (`engine::store::folder::tests::a_damaged_root_page_falls_back_wherever_the_older_checkpoint_has_an_earlier_copy`:
+  the histories of round 3's review, each ending as before round 1,
+  `198862c4a`). The open that discards a killed import's group is the one
+  place where the fallback covers less than before round 1: its checkpoint
+  replaces the older kept one, so a file published before the clean stop
+  before the killed run has no earlier copy left, where before round 1,
+  which took no checkpoint at an open and whose log grew with every kill
+  for it, the checkpoint before that stop kept one. What that open still
+  covers is the store's own tree and every file published since that stop
+  (`an_open_that_discarded_an_import_keeps_a_fallback_for_what_was_written_since_the_stop`).
+  Round 2 took a checkpoint at every open, which made the last stop's the
+  older kept checkpoint: from a run's first open on, both named every
+  file's root page, and only the store's own tree kept a fallback (review
+  of [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872), round
+  3, P0-1: opens `198862c4a` recovered were refused). Round 1 took a
+  second checkpoint at the same entry, and both kept checkpoints named the
+  same pages for everything (round 2, P0-1). Once files take changes (PR
+  5), such a refusal loses what was changed since the last backup
+  ([#1957](https://github.com/OpenMaker-Dev/openmaker/issues/1957)).
+
+  A start replays what was published after the newest checkpoint. After
+  a clean stop, nothing. After a start killed during an import, the
+  attempt the kill cut and what that run published before it, never an
+  earlier start's attempts, since the open that discards a group
+  checkpoints what it replayed and discarded before the first hold (before
+  round 1, every start killed during an import left its attempt for every
+  later start to replay, P1-1). After starts killed with no import in
+  flight, what was published since the newest checkpoint: one `session`
+  entry for each start since it, and what those starts imported, until a
+  clean stop's checkpoint, or an import's own past half the budget, ends
+  it
+  (`starts_killed_with_no_import_in_flight_replay_what_was_published_since_the_newest_checkpoint`:
+  ten such starts replay 0 to 10 entries; with an import of 43 entries
+  published by the eleventh start, the next three replay 54 to 56; on a
+  budget that import passes, its own checkpoint ends it, and they replay 0
+  to 2). A start after a clean stop takes no checkpoint, as before round 1
+  ([store-folder.md](performance/store-folder.md)).
 - **The log's size.** Its segments are files of 64 MiB, made whole when
   begun (`om_store::log::Config::segment_size`). A checkpoint retires the
   segments whose entries all come before the entry after the older of the
@@ -6248,28 +6286,28 @@ commit's error, not 0.
   is kept"), never the last. The older kept checkpoint is the one before the
   newest, so the log holds what was published since the checkpoint before
   the newest:
-  - after an open that followed a clean stop: its own entries, in its
-    last segment alone;
-  - after an open that followed a kill: what that open replayed and
-    discarded (the attempt the kill cut) and its own entries;
+  - after a clean stop: what was published since the checkpoint before
+    the stop's (the run's imports, and when no checkpoint came between,
+    those of the runs since);
+  - after an open that followed a clean stop: the same, since it takes no
+    checkpoint, until the run's own clean stop lets it go; a run that
+    imported nothing then leaves its last segment alone;
+  - after an open that discarded a group: what that open replayed (the
+    attempt the kill cut, and what the run published before it) and its
+    own entries;
   - while the server runs: that, and what is published since, until the
     next checkpoint (an import's own, past half the budget, or the
     compaction at a clean stop) lets the earlier part go;
-  - after a clean stop: what the run published since its open's
-    checkpoint (its imports, when it imported), until the next start's
-    compaction retires it;
   - across starts killed again and again during an import: at each kill
     the segments of the last two attempts, after each open those of the
     last one, however many kills there were. In the simulator's test (an
     import whose log spans 5 segments of 256 KiB, each start killed half
     way through it): 3 segments after each open and 5 at each kill from
-    the second, for 2 kills and for 10
+    the second, for 2 kills and for 10; after the clean start that imports
+    it and its clean stop, 5, still 5 after the next start, and one after
+    that start's clean stop
     (`a_start_killed_during_an_import_again_and_again_replays_one_attempt_at_most`).
-    On a real disk (a 99 MB file's import, each start killed after 6 s,
-    twelve times): 3 segment files in `log/` (192 MiB, a spare made
-    ahead of need counted) at every kill from the second; after the
-    clean start that imported it and its clean stop, 3, and one after the
-    next start.
+    On a real disk: [store-folder.md](performance/store-folder.md).
 
   Before round 1, a clean stop's one checkpoint made a pair with the
   checkpoint before it, at a first stop the creation's, which still

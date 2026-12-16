@@ -1032,19 +1032,21 @@ fn unhurried() -> om_store::store::Config {
 }
 
 /// Starts killed during an import, again and again (review of #1872, P1-1
-/// and round 2, P0-1). Each open replays at most what the stop before it
-/// cut, one attempt, never the attempts before it: its compaction takes a
-/// checkpoint of what it replayed and discarded before the first hold. The
-/// log keeps what the older of the two kept checkpoints needs, the entries
-/// since the open before, so it holds the segments of the last two
-/// attempts at a kill and of the last one after an open, whatever the
-/// number of kills: at most two whole imports' segments and one more, and
-/// one import's and one more. After a clean start, its clean stop and one
-/// more start, that start replays nothing and the log holds its last
-/// segment alone. After every open and the stop the two kept checkpoints
-/// are at different entries. The parts are flushed every 32 KiB, so that
-/// what an import cut half way wrote is durable. Run with two kills and
-/// with ten.
+/// and rounds 2 and 3, P0-1). Each open after a kill discards the group the
+/// kill left open and takes a checkpoint of what it replayed and discarded
+/// before the first hold, so it replays at most what the stop before it
+/// cut, one attempt, never the attempts before it. The log keeps what the
+/// older of the two kept checkpoints needs, the entries since the open
+/// before, so it holds the segments of the last two attempts at a kill and
+/// of the last one after an open, whatever the number of kills: at most two
+/// whole imports' segments and one more, and one import's and one more.
+/// After a clean start, its clean stop and one more start, that start
+/// replays nothing and takes no checkpoint, so the log still holds the
+/// clean start's import, until that start's own clean stop lets it go to
+/// its last segment alone. After every open and stop the two kept
+/// checkpoints are at different entries. The parts are flushed every 32
+/// KiB, so that what an import cut half way wrote is durable. Run with two
+/// kills and with ten.
 #[test]
 fn a_start_killed_during_an_import_again_and_again_replays_one_attempt_at_most() {
     let source = file("store-killed", 12_000);
@@ -1075,6 +1077,11 @@ fn a_start_killed_during_an_import_again_and_again_replays_one_attempt_at_most()
         for kill in 0..kills {
             let folder = open(&sim);
             folder.kept_apart();
+            // The first opens a new store; every later one discards the
+            // attempt the kill before it cut, and checkpoints.
+            let discarded = folder.opened.discarded.is_some();
+            assert_eq!(discarded, kill > 0, "{kills} kills: start {kill}");
+            assert_eq!(folder.compacted.checkpoints, u64::from(discarded));
             starts.push((folder.opened.replayed, segments(&folder)));
             sim.place(sim.steps() + steps / 2, Fault::Crash);
             assert!(
@@ -1100,7 +1107,8 @@ fn a_start_killed_during_an_import_again_and_again_replays_one_attempt_at_most()
             at_kills.iter().all(|&held| held <= 2 * import + 1),
             "{kills} kills: the log at each kill {at_kills:?} (an import's {import})"
         );
-        // The clean start that follows, its clean stop, one more start.
+        // The clean start that follows, its clean stop, one more start and
+        // its clean stop.
         assert!(folder.hold(NAME, Cursor::new(&source)).unwrap().imported);
         folder.close();
         folder.kept_apart();
@@ -1114,9 +1122,16 @@ fn a_start_killed_during_an_import_again_and_again_replays_one_attempt_at_most()
             folder.opened.replayed, 0,
             "{kills} kills: after the clean stop"
         );
-        assert_eq!(segments(&folder), 1, "{kills} kills: one more start");
+        assert_eq!(folder.compacted, Compacted::default());
+        assert_eq!(segments(&folder), stopped, "{kills} kills: one more start");
         assert!(!folder.hold(NAME, Cursor::new(&source)).unwrap().imported);
         assert_eq!(content(&folder, NAME).unwrap().1, imported(&source));
+        folder.close();
+        folder.kept_apart();
+        assert_eq!(segments(&folder), 1, "{kills} kills: its clean stop");
+        drop(folder);
+        sim.restart();
+        assert_eq!(open(&sim).opened.replayed, 0, "{kills} kills");
         eprintln!(
             "{kills} kills, an import of {entries} entries, {steps} disk calls and {import} \
              segments: each start's entries replayed and log segments {starts:?}; the log at \
@@ -1125,105 +1140,426 @@ fn a_start_killed_during_an_import_again_and_again_replays_one_attempt_at_most()
     }
 }
 
-/// The store keeps two checkpoints so that a page of the newest version
-/// that does not check falls back to the older one and the log from it
-/// (review of #1872, round 2, P0-1). After two runs stopped cleanly (A and
-/// B imported in the first, C in the second), the root page of the store's
-/// own tree in the newest version, which every start's `session` entry
-/// rewrites, or the root page of C's tree, is damaged: the open falls back
-/// to the older checkpoint, replays the log from it, records an incident,
-/// and every file equals its source and is held without an import. With
-/// the two kept checkpoints at one entry (round 1's compaction) both named
-/// those pages, and the open was refused. On a store whose page budget no
-/// import reaches, as a server's, so that the checkpoints are the
-/// compaction's, not an import's.
+/// How a run of a history ends.
+#[derive(Clone, Copy, Debug)]
+enum End {
+    Clean,
+    Killed,
+}
+
+/// The page a history damages once its last run ended: the root page of a
+/// file's tree or of the store's own tree, as the store's view names it at
+/// that end, or the store's tree's root as the last clean stop's checkpoint
+/// names it.
+#[derive(Clone, Copy, Debug)]
+enum Damaged {
+    File(&'static str),
+    Store,
+    StoreAtLastStop,
+}
+
+/// What the open after the damage does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    /// It falls back to the older kept checkpoint, replays the log from it
+    /// and records an incident; every file is equal to its source.
+    FallsBack,
+    /// It opens on the newest checkpoint, which does not name the page.
+    Opens,
+    /// It is refused: both kept checkpoints name the page.
+    Refused,
+}
+
+/// The store keeps two checkpoints so that a root page of the newest
+/// version that does not check falls back to the older one and the log
+/// from it (review of #1872, round 2, P0-1), and an open checkpoints only
+/// when it discarded a group a stop left open, so that a start does not
+/// move that window (round 3, P0-1). The review's histories, on a store
+/// whose page budget no import reaches, as a server's: A and B imported in
+/// the first run, C in the second where a history imports it; 8 bytes of
+/// one root page damaged after the last run; then an open. Each ends as
+/// before round 1 (`198862c4a`): where the older kept checkpoint has an
+/// earlier copy of the page, a fallback to it, a replay from it, an
+/// incident, every file equal to its source and held without an import,
+/// and after the run's clean stop a start that replays nothing; where no
+/// kept checkpoint names the page (the store's root a killed start's own
+/// entry made), an open; where both name it (A's root after two clean
+/// stops), a refusal: a page older than the window has one copy. With a
+/// checkpoint at every open (round 2), every history with a start opened
+/// and killed after the last clean stop that damages a file's root was
+/// refused, and the store's root the killed start made fell back.
 #[test]
-fn a_damaged_page_of_the_newest_version_falls_back_to_the_older_checkpoint() {
+fn a_damaged_root_page_falls_back_wherever_the_older_checkpoint_has_an_earlier_copy() {
     use om_store::apply::TreeId;
+    use {Damaged::*, End::*, Outcome::*};
     let try_open = |sim: &Sim| {
         StoreFolder::open_with(Arc::new(sim.fs()), &sim.random(), unhurried())
             .map(|folder| folder.with_batch(PARTS))
     };
-    let open = |sim: &Sim| try_open(sim).unwrap();
     let sources = [
         ("A.fmp12", file("store-fallback-a", 300)),
         ("B.fmp12", file("store-fallback-b", 320)),
         ("C.fmp12", file("store-fallback-c", 340)),
     ];
-    for damaged in ["the store's tree", "the file imported last"] {
+    let bytes_of = |name: &str| &sources.iter().find(|(n, _)| *n == name).unwrap().1;
+    let digests: BTreeMap<&str, [u8; 32]> = sources
+        .iter()
+        .map(|(name, bytes)| (*name, imported(bytes)))
+        .collect();
+    const AB: &[&str] = &["A.fmp12", "B.fmp12"];
+    const ABC: &[&str] = &["A.fmp12", "B.fmp12", "C.fmp12"];
+    const NONE: &[&str] = &[];
+    type Runs = &'static [(&'static [&'static str], End)];
+    let histories: [(&str, Runs, Damaged, Outcome); 9] = [
+        (
+            "1: C's root, after two clean stops",
+            &[(AB, Clean), (ABC, Clean)],
+            File("C.fmp12"),
+            FallsBack,
+        ),
+        (
+            "2: C's root, after a third start opened and killed",
+            &[(AB, Clean), (ABC, Clean), (NONE, Killed)],
+            File("C.fmp12"),
+            FallsBack,
+        ),
+        (
+            "3: the store's root the killed third start made",
+            &[(AB, Clean), (ABC, Clean), (NONE, Killed)],
+            Store,
+            Opens,
+        ),
+        (
+            "3: the store's root of the last clean stop, after the third start killed",
+            &[(AB, Clean), (ABC, Clean), (NONE, Killed)],
+            StoreAtLastStop,
+            FallsBack,
+        ),
+        (
+            "4: A's root, after a second start opened and killed",
+            &[(AB, Clean), (NONE, Killed)],
+            File("A.fmp12"),
+            FallsBack,
+        ),
+        (
+            "5: A's root, after a second start held A and B and was killed",
+            &[(AB, Clean), (AB, Killed)],
+            File("A.fmp12"),
+            FallsBack,
+        ),
+        (
+            "6: A's root, after two starts opened and killed",
+            &[(AB, Clean), (NONE, Killed), (NONE, Killed)],
+            File("A.fmp12"),
+            FallsBack,
+        ),
+        (
+            "7: B's root, after a second start opened and killed",
+            &[(AB, Clean), (NONE, Killed)],
+            File("B.fmp12"),
+            FallsBack,
+        ),
+        (
+            "8: A's root, after a second clean stop",
+            &[(AB, Clean), (NONE, Clean)],
+            File("A.fmp12"),
+            Refused,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, runs, damaged, outcome) in histories {
         let sim = Sim::new(41);
-        let folder = open(&sim);
-        for (name, bytes) in &sources[..2] {
-            assert!(folder.hold(name, Cursor::new(bytes)).unwrap().imported);
+        let mut held = std::collections::BTreeSet::new();
+        let (mut kept, mut at_stop, mut root) = (Vec::new(), None, None);
+        for (run, (names, end)) in runs.iter().enumerate() {
+            let folder = try_open(&sim).unwrap();
+            for name in *names {
+                let file = folder.hold(name, Cursor::new(bytes_of(name))).unwrap();
+                assert_eq!(
+                    file.imported,
+                    held.insert(*name),
+                    "{what}: run {run}, {name}"
+                );
+            }
+            if let Clean = end {
+                folder.close();
+                at_stop = folder.view().root(TreeId::Store);
+            }
+            kept = folder.kept_apart();
+            if run + 1 == runs.len() {
+                let id = |name: &str| folder.files().into_iter().find(|(n, _)| n == name);
+                root = match damaged {
+                    File(name) => folder.view().root(TreeId::File(id(name).unwrap().1)),
+                    Store => folder.view().root(TreeId::Store),
+                    StoreAtLastStop => at_stop,
+                };
+            }
+            drop(folder);
+            sim.restart();
         }
+        let page = root.unwrap().page;
+        let at = page * om_store::page::PAGE_SIZE as u64;
+        sim.damage(om_store::pagefile::FILE, at + 100, 8).unwrap();
+        let (observed, folder) = match try_open(&sim) {
+            Err(e) => {
+                let said = e.to_string();
+                assert!(
+                    said.contains("no checkpoint in it can be used"),
+                    "{what}: {said}"
+                );
+                eprintln!("{what}: page {page} damaged, kept {kept:?}: refused");
+                (Refused, None)
+            }
+            Ok(folder) => {
+                let opened = &folder.opened;
+                eprintln!(
+                    "{what}: page {page} damaged, kept {kept:?}; opened on the checkpoint of \
+                     entry {}, {} entries replayed, {} incident(s)",
+                    opened.checkpoint.entry.index,
+                    opened.replayed,
+                    opened.incidents.len()
+                );
+                match opened.incidents.is_empty() {
+                    true => (Opens, Some(folder)),
+                    false => (FallsBack, Some(folder)),
+                }
+            }
+        };
+        if observed != outcome {
+            wrong.push(format!("{what}: {observed:?}, kept {kept:?}"));
+            continue;
+        }
+        let Some(folder) = folder else { continue };
+        if outcome == FallsBack {
+            assert_eq!(folder.opened.checkpoint.entry.index, kept[1], "{what}");
+            assert!(folder.opened.replayed > 0, "{what}");
+        }
+        for name in &held {
+            let file = folder.hold(name, Cursor::new(bytes_of(name))).unwrap();
+            assert!(!file.imported, "{what}: {name}");
+            assert_eq!(
+                content(&folder, name).unwrap().1,
+                digests[name],
+                "{what}: {name}"
+            );
+        }
+        // The run that fell back stops cleanly; the next start replays
+        // nothing, every file still equal.
+        folder.close();
+        folder.kept_apart();
+        drop(folder);
+        sim.restart();
+        let folder = try_open(&sim).unwrap();
+        assert_eq!(folder.opened.replayed, 0, "{what}");
+        for name in &held {
+            assert!(
+                !folder
+                    .hold(name, Cursor::new(bytes_of(name)))
+                    .unwrap()
+                    .imported
+            );
+            assert_eq!(
+                content(&folder, name).unwrap().1,
+                digests[name],
+                "{what}: {name}"
+            );
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What an open that discarded a group keeps of the fallback (review of
+/// #1872, round 3, P0-1): its checkpoint replaces the older kept one, so
+/// the older is then the checkpoint before it, and a page written before
+/// that one has no earlier copy on disk any more, where before round 1 (no
+/// checkpoint at an open, and a log that grew with every kill) the
+/// checkpoint before that one kept it. Run 1 imports A and stops cleanly;
+/// run 2 imports B, then is killed during C's import; run 3 opens, discards
+/// C's group, checkpoints, and is killed. The root pages written since the
+/// older kept checkpoint, the store's own tree's and B's, fall back to it,
+/// the log replayed from it and every file equal; A's root, which both
+/// kept checkpoints name, is refused, as after two clean stops: a page
+/// older than the window has one copy, which is what a backup is for.
+#[test]
+fn an_open_that_discarded_an_import_keeps_a_fallback_for_what_was_written_since_the_stop() {
+    use om_store::apply::TreeId;
+    let try_open = |sim: &Sim| {
+        StoreFolder::open_with(Arc::new(sim.fs()), &sim.random(), unhurried())
+            .map(|folder| folder.with_batch(PARTS).with_flush_parts(32 << 10))
+    };
+    let (a, b, c) = (
+        file("store-cover-a", 300),
+        file("store-cover-b", 320),
+        file("store-cover-c", 3_000),
+    );
+    // C's import alone: its disk calls.
+    let steps = {
+        let sim = Sim::new(5);
+        let folder = try_open(&sim).unwrap();
+        let at = sim.steps();
+        folder.hold("C.fmp12", Cursor::new(&c)).unwrap();
+        sim.steps() - at
+    };
+    for damaged in ["the store's tree", "B, imported by the killed run", "A"] {
+        let sim = Sim::new(43);
+        let folder = try_open(&sim).unwrap();
+        assert!(folder.hold("A.fmp12", Cursor::new(&a)).unwrap().imported);
         folder.close();
         drop(folder);
         sim.restart();
-        let folder = open(&sim);
-        for (name, bytes) in &sources[..2] {
-            assert!(!folder.hold(name, Cursor::new(bytes)).unwrap().imported);
-        }
-        let c = folder
-            .hold(sources[2].0, Cursor::new(&sources[2].1))
-            .unwrap();
-        assert!(c.imported);
-        folder.close();
+        let folder = try_open(&sim).unwrap();
+        assert!(folder.hold("B.fmp12", Cursor::new(&b)).unwrap().imported);
+        sim.place(sim.steps() + steps / 2, Fault::Crash);
+        assert!(folder.hold("C.fmp12", Cursor::new(&c)).is_err());
+        drop(folder);
+        sim.restart();
+        let folder = try_open(&sim).unwrap();
+        assert!(folder.opened.discarded.is_some());
+        assert_eq!(folder.compacted.checkpoints, 1);
         let kept = folder.kept_apart();
         let tree = match damaged {
             "the store's tree" => TreeId::Store,
-            _ => TreeId::File(c.id),
+            "A" => TreeId::File(folder.files()[0].1),
+            _ => TreeId::File(folder.files()[1].1),
         };
-        drop(c);
-        let root = folder.view().root(tree).unwrap();
+        let page = folder.view().root(tree).unwrap().page;
         drop(folder);
         sim.restart();
-        let page = root.page * om_store::page::PAGE_SIZE as u64;
-        sim.damage(om_store::pagefile::FILE, page + 100, 8).unwrap();
-        let folder = match try_open(&sim) {
-            Ok(folder) => folder,
-            Err(e) => panic!("{damaged} (page {}, kept {kept:?}): {e}", root.page),
-        };
-        assert!(folder.opened.replayed > 0, "{damaged}");
+        let at = page * om_store::page::PAGE_SIZE as u64;
+        sim.damage(om_store::pagefile::FILE, at + 100, 8).unwrap();
+        let opened = try_open(&sim);
+        if damaged == "A" {
+            let said = opened.map(drop).unwrap_err().to_string();
+            assert!(said.contains("no checkpoint in it can be used"), "{said}");
+            eprintln!("{damaged}: page {page} damaged, kept {kept:?}: refused");
+            continue;
+        }
+        let folder = opened.unwrap();
+        eprintln!(
+            "{damaged}: page {page} damaged, kept {kept:?}; opened on the checkpoint of entry {}, \
+             {} entries replayed",
+            folder.opened.checkpoint.entry.index, folder.opened.replayed
+        );
+        assert_eq!(folder.opened.checkpoint.entry.index, kept[1], "{damaged}");
         assert!(!folder.opened.incidents.is_empty(), "{damaged}");
-        for (name, bytes) in &sources {
-            let held = folder.hold(name, Cursor::new(bytes)).unwrap();
-            assert!(!held.imported, "{damaged}: {name}");
+        for (name, bytes) in [("A.fmp12", &a), ("B.fmp12", &b)] {
+            assert!(!folder.hold(name, Cursor::new(bytes)).unwrap().imported);
             assert_eq!(
                 content(&folder, name).unwrap().1,
                 imported(bytes),
-                "{damaged}: {name}"
+                "{damaged}"
             );
         }
+        assert!(content(&folder, "C.fmp12").is_none(), "{damaged}");
+    }
+}
+
+/// Starts killed with no import in flight, again and again (review of
+/// #1872, round 3, P0-1): an open that replayed only published entries
+/// takes no checkpoint, so each start replays what was published since the
+/// newest kept checkpoint: one `session` entry for each start since it, and
+/// what those starts imported. A clean stop's checkpoint ends that, and so
+/// does an import's own once the pages waiting pass half the budget. After
+/// a clean stop, ten starts each hold A and are killed; the eleventh
+/// imports B, and it and two more are killed after holding it; then a
+/// clean start, its stop, and a start that replays nothing. On a store
+/// whose budget no import reaches, as a server's, where the eleventh
+/// start's replay is its ten predecessors' `session` entries and B's import
+/// is replayed by every later start; and on one whose budget B's import
+/// passes, whose own checkpoint ends the replay at its publication.
+#[test]
+fn starts_killed_with_no_import_in_flight_replay_what_was_published_since_the_newest_checkpoint() {
+    let a = file("store-idle-a", 300);
+    let b = file("store-idle-b", 2_000);
+    for config in [unhurried(), small()] {
+        let hurried = config.pages.dirty_budget == small().pages.dirty_budget;
+        let open = |sim: &Sim| {
+            StoreFolder::open_with(Arc::new(sim.fs()), &sim.random(), config)
+                .unwrap()
+                .with_batch(PARTS)
+        };
+        // B's import alone: its entries.
+        let entries = {
+            let sim = Sim::new(7);
+            let folder = open(&sim);
+            let first = folder.view().position().index;
+            folder.hold("B.fmp12", Cursor::new(&b)).unwrap();
+            folder.view().position().index - first
+        };
+        let sim = Sim::new(61);
+        let folder = open(&sim);
+        assert!(folder.hold(NAME, Cursor::new(&a)).unwrap().imported);
+        folder.close();
+        drop(folder);
+        sim.restart();
+        let mut replays = Vec::new();
+        for start in 0..14u64 {
+            let folder = open(&sim);
+            folder.kept_apart();
+            assert!(folder.opened.discarded.is_none(), "start {start}");
+            assert_eq!(folder.compacted, Compacted::default(), "start {start}");
+            replays.push(folder.opened.replayed);
+            assert!(!folder.hold(NAME, Cursor::new(&a)).unwrap().imported);
+            if start >= 10 {
+                let held = folder.hold("B.fmp12", Cursor::new(&b)).unwrap();
+                assert_eq!(held.imported, start == 10, "start {start}");
+            }
+            drop(folder);
+            sim.restart();
+        }
         eprintln!(
-            "{damaged}: page {} damaged, kept {kept:?}; the open replayed {} entries, \
-             incidents {:?}",
-            root.page,
-            folder.opened.replayed,
-            folder
-                .opened
-                .incidents
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
+            "the budget {}: B's import {entries} entries; each start's entries replayed \
+             {replays:?}",
+            config.pages.dirty_budget
         );
+        // One `session` entry for each start since the clean stop.
+        assert_eq!(
+            replays[..=10],
+            (0..=10).collect::<Vec<_>>()[..],
+            "{replays:?}"
+        );
+        for start in 11..14 {
+            let expected = match hurried {
+                false => start + entries,
+                // From B's own checkpoint, at or just before its
+                // publication: the starts after it.
+                true => replays[11] + (start - 11),
+            };
+            assert_eq!(replays[start as usize], expected, "{replays:?}");
+        }
+        assert!(!hurried || replays[11] < 11, "{replays:?}");
+        let folder = open(&sim);
+        assert!(!folder.hold(NAME, Cursor::new(&a)).unwrap().imported);
+        assert!(!folder.hold("B.fmp12", Cursor::new(&b)).unwrap().imported);
+        folder.close();
+        folder.kept_apart();
+        drop(folder);
+        sim.restart();
+        let folder = open(&sim);
+        assert_eq!(folder.opened.replayed, 0);
+        assert_eq!(content(&folder, "B.fmp12").unwrap().1, imported(&b));
     }
 }
 
 /// A file whose `.fmp12` changes before every start, no change reaching the
 /// store's copy, is imported again at each, in place of the copy before
-/// (review of #1872, P2-3 and round 2, P2-1). The stop's compaction
-/// settles the copy the run replaced before its checkpoint, which the
-/// older kept checkpoint still reaches, and the next open's compaction
-/// frees it before the import, which reuses its pages: after every open
-/// at most a few pages wait (those of the store's own tree the older
-/// checkpoint keeps), and the page file stops growing from the fourth
-/// start. Eight starts on a store whose budget no import reaches, as a
-/// server's, the source alternating between two versions of 20,000 and
-/// 20,100 tasks, each stopped cleanly: a tree whose leaves a second pass
-/// reads. Settled after the checkpoint instead, or by a single pass, the
-/// copy's pages were held for a map on disk that recorded them unsettled
-/// (server-storage-format.md 4.5, "Holds"): about 106 waited after every
-/// open, and the page file grew a third copy.
+/// (review of #1872, P2-3, and rounds 2 and 3). A start that follows a
+/// clean stop takes no checkpoint (round 3, P0-1), so the older kept
+/// checkpoint, the stop's before last, still reaches the copy replaced in
+/// the run before, and the import needs room beside it: the page file
+/// holds the live copy, the new one and that one, three at its peak,
+/// which is what the fallback costs. Each clean stop's compaction settles
+/// the copy its run replaced before its checkpoint, which replaces the
+/// checkpoint that reached the copy replaced in the run before, and frees
+/// that one (all but a few pages of the store's own tree), which the next
+/// import reuses: the page file stops growing from the fifth start. Ten
+/// starts on a store whose budget no import reaches, as a server's, the
+/// source alternating between two versions of 20,000 and 20,100 tasks,
+/// each stopped cleanly: a tree whose leaves a second pass reads. Settled
+/// after the checkpoint instead, or by a single pass, the copy's pages
+/// were held for a map on disk that recorded them unsettled
+/// (server-storage-format.md 4.5, "Holds", round 2, P2-1), and the page
+/// file grew a copy more.
 #[test]
 fn a_file_imported_again_at_every_start_keeps_its_page_file_level() {
     let sources = [file("store-again-a", 20_000), file("store-again-b", 20_100)];
@@ -1233,33 +1569,45 @@ fn a_file_imported_again_at_every_start_keeps_its_page_file_level() {
             .unwrap()
             .with_batch(PARTS)
     };
-    // After each open, the pages dying and those its compaction freed;
-    // after each stop, the pages dying and the page file's pages.
-    let mut starts = Vec::new();
-    for start in 0..8 {
+    // After each stop: the pages its compaction freed, those still dying,
+    // those in use by the newest version (the live copy and the store's own
+    // tree), and the page file's pages.
+    let mut stops = Vec::new();
+    for start in 0..10 {
         let folder = open(&sim);
         folder.kept_apart();
-        let opened = (folder.space().dying, folder.compacted.freed);
+        assert_eq!(folder.compacted, Compacted::default(), "start {start}");
         let held = folder.hold(NAME, Cursor::new(&sources[start % 2])).unwrap();
         assert!(held.imported, "start {start}");
         drop(held);
-        folder.close();
+        let freed = folder.compact_at_stop().freed;
         folder.kept_apart();
         let space = folder.space();
-        starts.push((opened, (space.dying, space.end)));
+        let live = space.end - 1 - space.free - space.dying;
+        stops.push((freed, space.dying, live, space.end));
         drop(folder);
         sim.restart();
     }
-    eprintln!("((dying, freed) after each open, (dying, pages) after its stop): {starts:?}");
-    for pair in starts.windows(2) {
-        let ((_, _), (replaced, _)) = pair[0];
-        let ((dying, freed), _) = pair[1];
-        assert!(dying <= 8 && freed + 8 >= replaced, "{starts:?}");
+    // One copy: what the run replaced, settled and waiting after its stop.
+    let copy = stops[1].1;
+    let level = stops[4].3;
+    eprintln!(
+        "(freed, dying, live, pages) after each stop: {stops:?}; a copy {copy} pages, the page \
+         file {level} pages from the fifth start"
+    );
+    for (start, pair) in stops.windows(2).enumerate() {
+        let ((_, replaced, _, _), (freed, dying, _, _)) = (pair[0], pair[1]);
+        // Each stop frees the copy the stop before left waiting, and
+        // leaves its own run's.
+        assert!(
+            freed + 8 >= replaced && dying <= copy + 8,
+            "start {}: {stops:?}",
+            start + 1
+        );
     }
-    let level = starts[3].1 .1;
     assert!(
-        starts[3..].iter().all(|&(_, (_, end))| end <= level),
-        "{starts:?}"
+        stops[4..].iter().all(|&(.., end)| end == level),
+        "{stops:?}"
     );
 }
 
@@ -1272,15 +1620,33 @@ fn a_file_imported_again_at_every_start_keeps_its_page_file_level() {
 /// published". The next start without the fault opens, the file whole and
 /// held without an import (review of #1872, round 2, P2-3 and P3-2: a
 /// compaction whose failure the open ignored was found by no test, and its
-/// failure spoke of a hold).
+/// failure spoke of a hold). The open compacts because it discards the
+/// group of an import the stop before it cut (round 3, P0-1).
 #[test]
 fn a_compaction_that_fails_at_an_open_refuses_the_start() {
     let source = file("store-compaction", 300);
-    let made = || {
-        let sim = Sim::new(27);
-        let folder = open(&sim);
+    let other = file("store-compaction-cut", 1_000);
+    let run = |sim: &Sim| {
+        let folder = open(sim).with_flush_parts(4 << 10);
         folder.hold(NAME, Cursor::new(&source)).unwrap();
         folder.close();
+        folder
+    };
+    // The other file's import alone, after the first's: its disk calls.
+    let steps = {
+        let sim = Sim::new(27);
+        let folder = run(&sim);
+        let at = sim.steps();
+        folder.hold("Other.fmp12", Cursor::new(&other)).unwrap();
+        sim.steps() - at
+    };
+    let made = || {
+        let sim = Sim::new(27);
+        let folder = run(&sim);
+        // Its import cut half way, its group left open for the next open
+        // to discard.
+        sim.place(sim.steps() + steps / 2, Fault::Crash);
+        assert!(folder.hold("Other.fmp12", Cursor::new(&other)).is_err());
         drop(folder);
         sim.restart();
         sim
@@ -1350,11 +1716,12 @@ fn a_compaction_that_fails_at_an_open_refuses_the_start() {
 /// store, at every start until they are acknowledged, counting each
 /// incident once: the open's note that the last batch may be lost is the
 /// incident's, not one more (before round 1 of #1872 the alert said "3
-/// incident(s)" for these two).
+/// incident(s)" for these two). Each start stops cleanly, so that no batch
+/// follows the checkpoint the third start opens on.
 #[test]
 fn incidents_are_alerted_at_each_start() {
     let sim = Sim::new(91);
-    drop(open(&sim));
+    open(&sim).close();
     sim.fs().remove("incidents").unwrap();
     sim.fs().flush_folder("").unwrap();
     for start in 0..3 {
@@ -1376,6 +1743,7 @@ fn incidents_are_alerted_at_each_start() {
             !alerts[0].message.contains("And the last batch"),
             "{alerts:?}"
         );
+        folder.close();
     }
 }
 

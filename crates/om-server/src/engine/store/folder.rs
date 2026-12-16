@@ -686,7 +686,8 @@ impl StoreFolder {
     /// is refused): claimed first ([`claim`]), then the store opened, which
     /// replays the log and discards the groups a stop left open, or created
     /// when the folder holds nothing of one yet, its server id drawn from
-    /// `random`. The source file is read last.
+    /// `random`. The source file is read last. An open that discarded a
+    /// group is compacted ([`Folder::compact`]); no other is.
     pub(crate) fn open_with(
         fs: Arc<dyn Fs>,
         random: &dyn Random,
@@ -735,11 +736,15 @@ impl StoreFolder {
             batch: Batch::default(),
             flush_parts: FLUSH_PARTS,
         };
-        // Before the first hold: what the open replayed and discarded, and
-        // what an earlier run left in the log and the page file, are let go
-        // of, so that the next start replays at most what the next stop
-        // cuts (docs/server-storage.md 11, "Checkpoints").
-        let compacted = match compact {
+        // A checkpoint before the first hold only where the open must take
+        // one: when it discarded a group a stop left open (an import cut
+        // short), whose entries count towards no checkpoint of an import,
+        // so that the next start replays at most what the next stop cuts.
+        // An open after a clean stop, or one that replayed only published
+        // entries, takes none: a checkpoint replaces the older kept one,
+        // and with it the fallback of every page written before the newest
+        // (docs/server-storage.md 11, "Checkpoints").
+        let compacted = match compact && opened.discarded.is_some() {
             true => folder.compact().map_err(StoreError::not_compacted)?,
             false => Compacted::default(),
         };
@@ -923,18 +928,28 @@ impl StoreFolder {
     /// only what the two kept checkpoints need (docs/server-storage.md 11,
     /// "Checkpoints"). A store that stopped takes none.
     pub fn close(&self) {
+        self.compact_at_stop();
+    }
+
+    /// [`Self::close`], returning what its compaction did (nothing when it
+    /// failed).
+    pub(crate) fn compact_at_stop(&self) -> Compacted {
         let mut folder = self.lock();
         match folder.compact() {
-            Ok(done) if done.checkpoints > 0 || done.freed > 0 => info!(
-                "the store: at the stop, {} checkpoint(s) of entry {}: {} log segment(s) retired \
-                 and {} pages freed; {}",
-                done.checkpoints,
-                done.entry,
-                done.retired,
-                done.freed,
-                folder.space_line()
-            ),
-            Ok(_) => {}
+            Ok(done) => {
+                if done.checkpoints > 0 || done.freed > 0 {
+                    info!(
+                        "the store: at the stop, {} checkpoint(s) of entry {}: {} log segment(s) \
+                         retired and {} pages freed; {}",
+                        done.checkpoints,
+                        done.entry,
+                        done.retired,
+                        done.freed,
+                        folder.space_line()
+                    )
+                }
+                done
+            }
             Err(e) => {
                 let why = match StoreError::not_compacted(e) {
                     StoreError::NotCompacted { why, .. } => why,
@@ -943,7 +958,8 @@ impl StoreFolder {
                 error!(
                     "the store: the checkpoint at the stop failed ({why}): the next start replays \
                      the log from the checkpoint before it"
-                )
+                );
+                Compacted::default()
             }
         }
     }
@@ -1062,9 +1078,10 @@ impl Folder {
 
     /// Take the newest of the store's two kept checkpoints to the published
     /// entry, and let go of what the two no longer need (docs/server-storage.md
-    /// 11, "Checkpoints"): one checkpoint, of the published entry, when the
-    /// newest kept one is older, so that the next open replays nothing of
-    /// what was published before it. Never a second: the older kept
+    /// 11, "Checkpoints"), at a clean stop and at an open that discarded a
+    /// group a stop left open: one checkpoint, of the published entry, when
+    /// the newest kept one is older, so that the next open replays nothing
+    /// of what was published before it. Never a second: the older kept
     /// checkpoint stays at an earlier entry, with the log from it, so that
     /// an open that finds the newest one's meta stream or a tree's root
     /// page damaged falls back to it and replays (server-storage-format.md
