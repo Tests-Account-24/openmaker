@@ -25,8 +25,9 @@
 //!
 //! The store engine's view is checked the same way ([`StoreCopy`]): at a
 //! file's first read the switch takes a copy of the file engine's tree,
-//! written as an `.fmp12` and imported into a store in memory, as the
-//! store engine imports a file it hosts (`paged::import`), with its derived
+//! written as an `.fmp12` and held by a store folder on `om_store::sim`'s
+//! disk, as the store engine holds a file it hosts (`StoreFolder::hold`,
+//! which imports it), with its derived
 //! state computed from that view as the store engine computes it
 //! (`store::derived_of`). The copy is made when the file is hosted
 //! ([`Switch::prepare`]: when the server is switched, and when a file is
@@ -422,10 +423,10 @@ pub struct Compared {
     /// A read that may run only once (`Reading::serve_once`).
     pub single_run: u64,
     /// Of those compared, read after the copy's store was stopped and
-    /// opened again, replaying its log ([`StoreCopy`]).
+    /// opened again, its open replaying entries of its log ([`StoreCopy`]).
     pub replayed: u64,
-    /// Of those compared, read after a checkpoint and the store opened
-    /// again.
+    /// Of those compared, read after a clean stop's compaction and the
+    /// store opened again, replaying nothing.
     pub checkpointed: u64,
 }
 
@@ -505,7 +506,25 @@ impl Held {
     }
 
     fn open(sim: &om_store::sim::Sim) -> Option<StoreFolder> {
-        StoreFolder::open_with(Arc::new(sim.fs()), &sim.random(), Self::config())
+        Self::opened(StoreFolder::open_with(
+            Arc::new(sim.fs()),
+            &sim.random(),
+            Self::config(),
+        ))
+    }
+
+    /// [`Self::open`] without the compaction after the open, so that what
+    /// the log holds stays for the next open to replay.
+    fn open_uncompacted(sim: &om_store::sim::Sim) -> Option<StoreFolder> {
+        Self::opened(StoreFolder::open_uncompacted(
+            Arc::new(sim.fs()),
+            &sim.random(),
+            Self::config(),
+        ))
+    }
+
+    fn opened(folder: Result<StoreFolder, super::store::StoreError>) -> Option<StoreFolder> {
+        folder
             .map(|folder| {
                 folder.with_batch(Batch {
                     nodes: 4096,
@@ -520,17 +539,23 @@ impl Held {
         &self.open.as_ref().expect("a copy's store is open").1
     }
 
-    /// Before the next read compared, every second one: the store stopped
-    /// and opened again, alternately without a checkpoint, so that its open
-    /// replays what its log holds after its last, and after the checkpoint a
-    /// clean stop takes. The file is then held again by its name, and must
-    /// be the same file, not imported again. Returns what it did, for the
-    /// counts.
+    /// Before the next read compared, the second and the third of every
+    /// four: the store stopped and opened again, first without a
+    /// checkpoint and without the
+    /// open's compaction, so that its open replays what its log holds after
+    /// its last checkpoint (the import's entries), and after the compaction
+    /// a clean stop takes, after which the open must replay nothing (review
+    /// of #1872, P2-2: with the clean stop's checkpoint left out, it
+    /// replays the import's entries). Once a clean stop compacted, nothing
+    /// is left to replay, and a restart without one that replays nothing is
+    /// counted as neither. The file is then held again by its name, and
+    /// must be the same file, not imported again. Returns what it did, for
+    /// the counts.
     fn next(&mut self) -> Option<&'static str> {
         self.reads += 1;
         let what = match self.reads % 4 {
             2 => "replayed",
-            0 => "checkpointed",
+            3 => "checkpointed",
             _ => return None,
         };
         let (folder, file) = self.open.take().expect("a copy's store is open");
@@ -540,7 +565,22 @@ impl Held {
         let id = file.id;
         drop((file, folder));
         self.sim.restart();
-        let folder = Self::open(&self.sim).expect("a copy's store opens again");
+        let folder = match what {
+            "replayed" => Self::open_uncompacted(&self.sim),
+            _ => Self::open(&self.sim),
+        }
+        .expect("a copy's store opens again");
+        let replayed = folder.replayed();
+        if what == "checkpointed" {
+            assert_eq!(
+                replayed, 0,
+                "a copy's store, opened after a clean stop, replayed entries"
+            );
+        }
+        let what = match what {
+            "replayed" if replayed == 0 => "reopened",
+            what => what,
+        };
         let file = folder
             .hold(COPY, std::io::Cursor::new(&self.bytes))
             .expect("a copy's store holds its file again");
@@ -679,7 +719,8 @@ impl Switch {
             if let Some(what) = restarted {
                 match what {
                     "replayed" => self.count(|c| &mut c.replayed, what),
-                    _ => self.count(|c| &mut c.checkpointed, what),
+                    "checkpointed" => self.count(|c| &mut c.checkpointed, what),
+                    _ => {}
                 }
             }
             let held = copy.held.read().unwrap_or_else(PoisonError::into_inner);

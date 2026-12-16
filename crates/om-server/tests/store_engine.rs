@@ -72,8 +72,10 @@ fn a_file_hosted_from_the_store_reads_as_from_the_file_engine() {
         let compared = handle.store_comparisons().expect("a server checking reads");
         assert!(compared.compared > 0, "{compared:?}");
         // Some were read after the copy's store was stopped and opened
-        // again, replaying its log.
+        // again, replaying its log, and some after a clean stop's
+        // compaction, the open replaying nothing (`Held::next` asserts it).
         assert!(compared.replayed > 0, "{compared:?}");
+        assert!(compared.checkpointed > 0, "{compared:?}");
         assert_eq!(
             (
                 compared.no_copy,

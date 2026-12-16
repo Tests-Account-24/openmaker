@@ -729,12 +729,16 @@ own is dropped. A load's copies, read or not, go when its close completes.
 Every read at that version is then answered a
 third time, through a `PagedView` of the copy, and must give the same
 answer, byte for byte where the answer is a reply. In the middle of those
-reads the copy's store is stopped and opened again before every second
-compared read, alternately without a checkpoint, so that its open replays
-its log, and after the checkpoint a clean stop takes; the file is then held
-again by its name and never imported anew (`ServerHandle::store_comparisons` counts the
-reads after each, `replayed` and `checkpointed`): a restart, a checkpoint
-and a replay change no answer of any suite that runs through the switch. The third read takes
+reads the copy's store is stopped and opened again before the second and
+the third of every four compared reads: first without a checkpoint and
+without the open's compaction, so that its open replays the import's
+entries, then after the compaction a clean stop takes, after which the
+open must replay nothing (a stop that took no checkpoint fails it); the
+file is then held again by its name and never imported anew
+(`ServerHandle::store_comparisons` counts the reads after each, `replayed`
+for an open that replayed entries and `checkpointed`): a restart, a
+checkpoint and a replay change no answer of any suite that runs through
+the switch. The third read takes
 the file engine's state of the file that is not a version's (read-only,
 the work reads leave waiting), not the store engine's.
 

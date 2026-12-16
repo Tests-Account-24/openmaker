@@ -516,6 +516,27 @@ impl StoreFolder {
         random: &dyn Random,
         config: om_store::store::Config,
     ) -> Result<StoreFolder, StoreError> {
+        Self::open_compacting(fs, random, config, true)
+    }
+
+    /// [`Self::open_with`] without the compaction after the open: for the
+    /// test view's restarts that keep what the log holds for the next open
+    /// to replay (`engine::copies`).
+    #[cfg(any(test, debug_assertions))]
+    pub(crate) fn open_uncompacted(
+        fs: Arc<dyn Fs>,
+        random: &dyn Random,
+        config: om_store::store::Config,
+    ) -> Result<StoreFolder, StoreError> {
+        Self::open_compacting(fs, random, config, false)
+    }
+
+    fn open_compacting(
+        fs: Arc<dyn Fs>,
+        random: &dyn Random,
+        config: om_store::store::Config,
+        compact: bool,
+    ) -> Result<StoreFolder, StoreError> {
         fs.create_root()?;
         claim(&*fs)?;
         let started = std::time::Instant::now();
@@ -541,7 +562,10 @@ impl StoreFolder {
         // what an earlier run left in the log and the page file, are let go
         // of, so that the next start replays at most what the next stop
         // cuts (docs/server-storage.md 11, "Checkpoints").
-        let compacted = folder.compact()?;
+        let compacted = match compact {
+            true => folder.compact()?,
+            false => Compacted::default(),
+        };
         Ok(StoreFolder {
             folder: Mutex::new(folder),
             opened: Box::new(opened),
