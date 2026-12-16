@@ -525,6 +525,63 @@ fn fields_targets_layouts_and_scripts_are_set_by_their_pickers() {
     assert_eq!(answer.calculation(1), all[9].calculation(1));
 }
 
+/// A step performing another file's script stores that file's id
+/// ([#1938](https://github.com/OpenMaker-Dev/openmaker/issues/1938)): this
+/// file's script with the same id is neither named nor preselected, other
+/// edits keep the script and its file, and picking this file's script with
+/// that id makes the step perform it.
+#[test]
+fn another_files_script_is_not_this_files_script_with_its_id() {
+    let mut schema = CalcSchema::new("Contacts", om_data::calc::Locale::en_us());
+    schema.set_scripts(vec![om_data::meta::ScriptEntry {
+        id: 3,
+        name: "Archive".into(),
+        kind: om_data::scripts::ScriptKind::Script,
+    }]);
+    schema.add_data_source(1, "Invoices");
+    let schema = Arc::new(schema);
+    let mut step = stored(ScriptStep::new(1), 60);
+    step.set_script_key(StoredKey::from_serial_id(3));
+    step.set_data_leaf(
+        StepData::FILE_REFERENCES,
+        Some(OwnedNode::leaf([StepData::FILE_REFERENCES], [1, 1])),
+    );
+    step.set_calculation(0, Some(&calc("\"p\"")));
+    let shown = |options: &StepOptions| {
+        let row = options.rows.iter().find(|r| r.label == "Script").unwrap();
+        options.shown_name(&row.edit)
+    };
+
+    let mut options = StepOptions::new(step.clone(), Some(schema.clone()));
+    assert_eq!(shown(&options), "<unknown> from file: “Invoices”");
+    // Specify Script opens on this value: no script of this file.
+    assert!(matches!(
+        edit(&mut options, "Script"),
+        Edit::Script { value: None, .. }
+    ));
+    assert_eq!(ok(&options), step);
+    if let Edit::Calculation { text, .. } = edit(&mut options, "Parameter") {
+        *text = "\"q\"".into();
+    }
+    let answer = ok(&options);
+    assert_eq!(answer.script_id(), Some(3));
+    assert!(answer.has_flag(flag::FILE_REFERENCE));
+    assert_eq!(
+        answer.data_leaf(StepData::FILE_REFERENCES),
+        step.data_leaf(StepData::FILE_REFERENCES)
+    );
+
+    let mut options = StepOptions::new(step, Some(schema));
+    if let Edit::Script { value, .. } = edit(&mut options, "Script") {
+        *value = Some(3);
+    }
+    assert_eq!(shown(&options), "Archive");
+    let answer = ok(&options);
+    assert_eq!(answer.script_id(), Some(3));
+    assert!(!answer.has_flag(flag::FILE_REFERENCE));
+    assert_eq!(answer.data_leaf(StepData::FILE_REFERENCES), None);
+}
+
 #[test]
 fn flags_toggle_their_bits_only() {
     let step = steps().remove(8);
