@@ -1574,10 +1574,13 @@ wraps it (`version`, `command`, `ok`) is not counted. `related_file_warnings` li
 as many warnings as then fit, and `related_file_warnings_omitted` counts
 the rest. `next_cursor` is where a page ended, given back as `cursor` for
 the next page, and `stopped_by` says which bound ended it. A page always
-lists one object or match when it can: a `get_source` object whose JSON
-alone passes `max_bytes` is listed with its texts cut to fit, `"cut":
-true`, and named in the result's `cut` with its full and kept bytes (read
-a script whole with `get_script`); a search's first match shows less of
+lists one object or match when it can. Room is kept for the page's own
+fields at their largest; a page's first `get_source` object that does not
+fit beside them, or that passes `max_bytes`, is measured against those
+fields at their size for a page of it alone (the warnings counted, none
+listed) and is listed alone, with its texts cut to fit when they must be,
+`"cut": true`, and named in the result's `cut` with its full and kept
+bytes (read a script whole with `get_script`); a search's first match shows less of
 its line, the match first, then what comes before it, then what follows,
 with `line_text_column`. When even the page's own fields, an object's
 summary (a name or folder path) or a match's place do not fit, the call
@@ -1592,10 +1595,16 @@ stored name, parameter names and body are read up to 1 KiB, 64 KiB and
 1 MiB, and a catalog's up to 64 MiB and 1,048,576 parameter names in all
 (`om_data::meta::custom_functions`); its parameters are listed only when
 their stored count and names agree, else `parameters` is null with
-`parameters_unreadable`. A custom function's body and a layout formula,
-from its formatted stream or its compiled one, are written a piece at a
-time too: one longer than 16 MiB as text is not searched, and is listed
-in `not_searched`. An object's summary is measured before it is built,
+`parameters_unreadable`. A custom function's body and any other stored
+formula, from its formatted stream or its compiled one, are written a
+piece at a time too: one longer than 16 MiB as text is not searched, and
+is listed in `not_searched`. Each byte of a stored stream can decode into
+a token or node many times its size, so formulas are decoded one at a
+time, to check that they read and again to print them, never an object's
+together; a stored formula whose formatted or compiled stream passes
+1 MiB (as a custom function's body is bounded; FileMaker formulas are at
+most 30,000 characters) is not decoded, and is listed with text null and
+the reason, and in a search's `not_searched`. An object's summary is measured before it is built,
 each context occurrence's name measured once, so a summary that does not
 fit is never built with its names. The layout catalog is downloaded
 whole, as `get_layout` downloads it, up to 512 MiB: a larger one fails
@@ -1616,6 +1625,9 @@ formulas' stored streams and its buttons' steps, no larger than the
 catalog. The value list and custom menu catalogs are each downloaded
 whole up to 64 MiB (OpenMaker's own bound; the custom functions' catalog
 is read to the same size): a larger one fails the read (`connection`).
+The file's names, which every bulk read builds (and a read of field
+formulas builds again), download the value list catalog to the same
+bound while a bulk read builds them, so no path of the read holds more.
 What is kept of them, and of the fields' storage formulas, is the
 formulas' stored streams, no larger than the catalogs. A
 step's text, a script's or a button's, and a field's formula are still
@@ -1646,8 +1658,10 @@ container externally, and its `display_names` (`[T, 3, 5, F, 31]`;
 file-metadata.md 1.2) whenever stored, as the design analysis reads
 them: FileMaker keeps the display names formula when Customize field
 display names is off, and then does not evaluate it, but such a formula
-is listed. A storage path kept by a field stored in the file is not.
-Lookups are not listed.
+is listed. A storage path kept by a field stored in the file is not; a
+field stored externally that keeps no path lists `storage_path` with
+text null and the reason, as the design analysis reports it. Lookups
+are not listed.
 
 **Layouts.** A layout lists the parameters of its own script triggers;
 each of its objects (in portals, button bars, popovers and panels too)
@@ -1678,7 +1692,8 @@ own, with its own object store and attributes; each of its objects with
 source is listed after the layout's objects as a `table_view_object`
 (`table_view_object:L.K@File.fmp12`, its key the view's own, apart from
 the layout's objects' keys), with the same parts read the same way, such
-as its script triggers' parameters (file-metadata.md 7.1).
+as its script triggers' parameters (file-metadata.md 7.1), and its name
+read from the view's attributes as a layout object's is.
 
 **Value lists and custom menus.** A value list lists its `calculation`
 (`[21, 5, V, 05]`) only when its definition says the list is calculated

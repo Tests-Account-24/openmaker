@@ -65,6 +65,13 @@ const NOT_SEARCHED_LISTED: usize = 20;
 /// printed from its formatted stream is searched in as text; a longer one
 /// is not searched, and said so.
 const MAX_SEARCHED_BYTES: usize = 16 << 20;
+/// The most bytes of a stored formula's formatted or Polish stream that
+/// are decoded, as a custom function's body is read
+/// (`om_data::meta::MAX_FUNCTION_BODY_BYTES`); FileMaker formulas are at
+/// most 30,000 characters. Each byte can decode into a token or node many
+/// times its size, so formulas are decoded one at a time, only to be
+/// checked and printed, and one past this is not read.
+const MAX_FORMULA_BYTES: usize = 1 << 20;
 
 /// The parts of an object's texts, in the order they are listed and
 /// searched: a script's `source`, a field's formulas (`options` stands for
@@ -324,8 +331,9 @@ enum Body<'a> {
 
 /// A formula printed with the file's names.
 enum Formula<'a> {
-    /// Its formatted stream, decoded.
-    Tokens(Vec<Token>),
+    /// Its formatted stream, which decodes: decoded again to be printed,
+    /// so an object's formulas are never held decoded together.
+    Formatted(&'a [u8]),
     /// A stored formula whose formatted stream does not decode, shown from
     /// its Polish stream as `calculation_text` shows it.
     Calc(&'a Calculation),
@@ -337,7 +345,11 @@ impl Formula<'_> {
     /// long name repeated many times) is never built whole.
     fn print(&self, names: &dyn StepNames, out: &mut dyn fmt::Write) -> fmt::Result {
         match self {
-            Formula::Tokens(tokens) => print_body(tokens, names, out),
+            Formula::Formatted(bytes) => match om_formula::formatted::decode(bytes) {
+                Ok(tokens) => print_body(&tokens, names, out),
+                // It decoded when its part was made.
+                Err(_) => Ok(()),
+            },
             Formula::Calc(calc) => calculation_text_into(calc, names, out),
         }
     }
@@ -708,9 +720,10 @@ impl Loaded {
             Key::CustomFunction(id) => {
                 let function = &self.functions[&id];
                 let body = match &function.formatted {
-                    Ok(formatted) => om_formula::formatted::decode(formatted)
-                        .map(|tokens| Body::Formula(Formula::Tokens(tokens)))
-                        .map_err(|_| "the body's stored text does not decode"),
+                    Ok(formatted) if om_formula::formatted::decode(formatted).is_ok() => {
+                        Ok(Body::Formula(Formula::Formatted(formatted)))
+                    }
+                    Ok(_) => Err("the body's stored text does not decode"),
                     Err(reason) => Err(*reason),
                 };
                 Object {
@@ -911,28 +924,36 @@ fn stored_part(source: &Source) -> Part<'_> {
     let (body, context) = match &source.stored {
         Err(reason) => (Err(*reason), None),
         Ok(Stored::Step(step)) => (Ok(Body::Step(step)), None),
-        Ok(Stored::Formula(calc)) => {
-            let tokens = calc
-                .formatted
-                .as_deref()
-                .and_then(|bytes| om_formula::formatted::decode(bytes).ok());
-            let polish = || {
-                let stream = calc.polish.as_deref()?;
-                om_formula::polish::decode(stream).ok()
-            };
-            let body = match tokens {
-                Some(tokens) => Ok(Body::Formula(Formula::Tokens(tokens))),
-                None if polish().is_some() => Ok(Body::Formula(Formula::Calc(calc))),
-                None => Err("the formula's text is not stored or does not decode"),
-            };
-            (body, context(calc))
-        }
+        Ok(Stored::Formula(calc)) => (formula_body(calc), context(calc)),
     };
     Part {
         name: source.part,
         index: source.index,
         body,
         context,
+    }
+}
+
+/// A stored formula as a part's body: from its formatted stream when that
+/// decodes, else from its Polish stream when that does. Each is decoded
+/// here only to be checked, and a formula with a stream past
+/// [`MAX_FORMULA_BYTES`] is not read.
+fn formula_body(calc: &Calculation) -> Result<Body<'_>, &'static str> {
+    let streams = [calc.formatted.as_deref(), calc.polish.as_deref()];
+    if streams
+        .iter()
+        .flatten()
+        .any(|s| s.len() > MAX_FORMULA_BYTES)
+    {
+        return Err("the formula's stored text passes 1 MiB, so it was not read");
+    }
+    let decodes = |bytes: &&[u8]| om_formula::formatted::decode(bytes).is_ok();
+    if let Some(formatted) = calc.formatted.as_deref().filter(decodes) {
+        return Ok(Body::Formula(Formula::Formatted(formatted)));
+    }
+    match calc.polish.as_deref().map(om_formula::polish::decode) {
+        Some(Ok(_)) => Ok(Body::Formula(Formula::Calc(calc))),
+        _ => Err("the formula's text is not stored or does not decode"),
     }
 }
 
@@ -1522,7 +1543,21 @@ fn kinds(include: &Option<Vec<SourceKind>>) -> Result<Vec<SourceKind>, AuthorErr
 }
 
 impl Service {
+    /// [`Self::read_sources`], with the value list catalog bounded on
+    /// every path that downloads it: the file's names read it too.
     fn load_sources(
+        &self,
+        opened: &mut Opened,
+        reused: bool,
+        include: &[SourceKind],
+    ) -> Result<(Loaded, Arc<CalcSchema>), ReadRetry> {
+        opened.bound_value_list_catalog(true);
+        let loaded = self.read_sources(opened, reused, include);
+        opened.bound_value_list_catalog(false);
+        loaded
+    }
+
+    fn read_sources(
         &self,
         opened: &mut Opened,
         reused: bool,
@@ -1744,15 +1779,32 @@ impl Service {
             if reserve > max_bytes {
                 return Err(too_small(max_bytes, reserve, "the page's own fields").into());
             }
+            // The page's own fields when it lists only `key`'s object, with
+            // `warnings` related-file warnings, none of which fit.
+            let alone = |key: &Key, warnings: usize| {
+                let more = keys.last() != Some(key);
+                let next = more.then(|| key.reference(&loaded.file));
+                let mut out = envelope(1, more, more.then_some("max_bytes"), next);
+                if warnings > 0 {
+                    out["related_file_warnings_omitted"] = json!(warnings);
+                }
+                out["bytes"] = json!(max_bytes);
+                json_len(&out)
+            };
             let start = after.map_or(0, |after| keys.partition_point(|k| *k <= after));
             let mut used = reserve;
             let mut items = Vec::new();
             let mut cut = Vec::new();
             let mut stopped_by = None;
             let mut last = None;
+            let mut listed_alone = false;
             for key in &keys[start..] {
                 if items.len() == limit {
                     stopped_by = Some("limit");
+                    break;
+                }
+                if listed_alone {
+                    stopped_by = Some("max_bytes");
                     break;
                 }
                 let object = loaded.object(*key);
@@ -1761,25 +1813,55 @@ impl Service {
                 let comma = usize::from(!first);
                 let skeleton = loaded.named_len(&object, json_len(&item));
                 let what = || format!("the summary of {}", key.reference(&loaded.file));
-                let Some(room) = max_bytes.checked_sub(used + comma + skeleton) else {
-                    if first {
-                        return Err(too_small(max_bytes, used + skeleton, &what()).into());
-                    }
+                // The room beside the page's own fields at their largest;
+                // none for a first object that does not fit there, whose
+                // texts are measured, then listed alone below.
+                let room = max_bytes.checked_sub(used + comma + skeleton);
+                if room.is_none() && !first {
                     stopped_by = Some("max_bytes");
                     break;
-                };
+                }
                 loaded.name_contexts(&object, &mut item);
                 let texts = Service::render_with_names(opened, &mut names, |recording| {
-                    render(&object, recording, room, !first)
+                    render(&object, recording, room.unwrap_or(0), !first)
                 })?;
+                let room = match room {
+                    Some(room) if !texts.cut() => room,
+                    _ if !first => {
+                        stopped_by = Some("max_bytes");
+                        break;
+                    }
+                    // Listed alone, beside the page's own fields at their
+                    // size for it: rendering opened the files its texts
+                    // name, so the warnings are all known.
+                    _ => {
+                        used = alone(key, opened.related_file_warnings().len());
+                        listed_alone = true;
+                        let needs = used + skeleton;
+                        max_bytes
+                            .checked_sub(needs)
+                            .ok_or_else(|| too_small(max_bytes, needs, &what()))?
+                    }
+                };
+                // Listed alone, its texts may fit whole in the room left;
+                // else they are cut, sized by the measured render.
+                let texts = if listed_alone && texts.cut() {
+                    let whole = Service::render_with_names(opened, &mut names, |recording| {
+                        render(&object, recording, room, true)
+                    })?;
+                    if whole.cut() {
+                        texts
+                    } else {
+                        whole
+                    }
+                } else {
+                    texts
+                };
                 let texts = if !texts.cut() {
                     texts
-                } else if !first {
-                    stopped_by = Some("max_bytes");
-                    break;
                 } else {
-                    // Listed alone, its texts cut to fit with what names
-                    // the cut: room for each text's entry at its largest.
+                    // Its texts cut to fit with what names the cut: room
+                    // for each text's entry at its largest.
                     let reference = key.reference(&loaded.file);
                     let entries: Vec<Value> = object
                         .parts

@@ -45,7 +45,7 @@ const CUSTOM_MENUS: u64 = 0x41;
 /// The most bytes of the value list `[21]` or custom menu `[41]` catalog one
 /// read downloads. OpenMaker's own choice, as for the custom functions'
 /// catalog (`om_data::meta::custom_functions`).
-const MAX_LIST_CATALOG_BYTES: usize = 64 << 20;
+pub(crate) const MAX_LIST_CATALOG_BYTES: usize = 64 << 20;
 
 /// Whether this connection may do an authoring operation on its host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -430,6 +430,14 @@ impl NativeProvider {
             members,
             index: tree.at(&[LAYOUTS, 1]).map(|index| index.to_owned_node()),
         })
+    }
+
+    /// Whether the calculation schemas built from now on download the value
+    /// list catalog `[21]` up to 64 MiB, as [`Self::value_list_members`]
+    /// does, failing past it, rather than whole: for a read that bounds
+    /// what it holds (om-author's bulk source). Off on a new connection.
+    pub fn bound_value_list_catalog(&mut self, bounded: bool) {
+        self.calc.bounded_value_lists = bounded;
     }
 
     /// The value lists' catalog members `[21, 5, V]` as stored on the host,

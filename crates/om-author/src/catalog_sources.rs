@@ -140,7 +140,8 @@ pub(crate) fn custom_menus(members: &BTreeMap<u64, OwnedNode>) -> BTreeMap<u64, 
 
 /// The formulas of `field`'s storage options, from its table's field
 /// catalog `[T, 3]`: its external storage path, when its definition
-/// stores its container externally, and its display names calculation.
+/// stores its container externally (or why not, when it stores none),
+/// and its display names calculation.
 /// None for a field whose definition does not read, or of a kind
 /// OpenMaker does not read, as the design analysis reads none.
 pub(crate) fn field_sources(catalog: Option<&OwnedNode>, field: &SchemaField) -> Vec<Source> {
@@ -154,8 +155,14 @@ pub(crate) fn field_sources(catalog: Option<&OwnedNode>, field: &SchemaField) ->
     }
     let external = definition.options & EXTERNAL_STORAGE != 0;
     let mut out = Vec::new();
-    if let Some(node) = member.child(&[STORAGE_PATH]).filter(|_| external) {
-        out.push(formula("storage_path", None, node));
+    match member.child(&[STORAGE_PATH]) {
+        Some(node) if external => out.push(formula("storage_path", None, node)),
+        None if external => out.push(Source {
+            part: "storage_path",
+            index: None,
+            stored: Err("the field is stored externally but stores no path formula"),
+        }),
+        _ => {}
     }
     if let Some(node) = member.child(&[DISPLAY_NAMES]) {
         out.push(formula("display_names", None, node));

@@ -194,8 +194,12 @@ fn objects_sources(
         let attributes = attributes.and_then(|a| a.child(&key));
         let sources = object_sources(object, attributes, budget);
         if !sources.is_empty() {
+            // A table view's objects are decoded without their attributes,
+            // so their names are read from them as the layout's are.
+            let stored = || attributes?.child(&[NAME]).and_then(om_scripts::node_text);
+            let name = object.name.clone().or_else(stored);
             let item = Item {
-                name: object.name.clone(),
+                name: name.filter(|name| !name.is_empty()),
                 kind: Some(object_kind(object)),
                 sources,
             };

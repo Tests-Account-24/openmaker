@@ -1722,8 +1722,8 @@ fn bulk_source_is_listed_in_pages_and_searched() {
     assert_eq!(items[8]["parameters"], json!(["text"]));
     assert_eq!(items[8]["body"], "Left ( text ; 1 )");
 
-    // Pages of one object, or of 1,200 bytes, walk the same list once.
-    for (limit, max_bytes) in [(Some(1), None), (None, Some(1_200))] {
+    // Pages of one object, or of 1,000 bytes, walk the same list once.
+    for (limit, max_bytes) in [(Some(1), None), (None, Some(1_000))] {
         let mut cursor = None;
         let mut paged = Vec::new();
         loop {
@@ -1733,7 +1733,7 @@ fn bulk_source_is_listed_in_pages_and_searched() {
                 cursor,
                 ..SourceParams::default()
             })));
-            assert!(page["bytes"].as_u64().unwrap() <= 1_200 || limit.is_some());
+            assert!(page["bytes"].as_u64().unwrap() <= 1_000 || limit.is_some());
             for item in page["items"].as_array().unwrap() {
                 paged.push(text(&item["ref"]).to_owned());
             }
@@ -1852,7 +1852,7 @@ fn bulk_source_pages_fit_max_bytes_and_cursors_hold() {
     let mut service = Service::new(target(&host, ACCOUNT, PASSWORD));
     let fits = |page: &Value| {
         let size = serde_json::to_vec(page).unwrap().len();
-        assert!(size <= 1_200 && page["bytes"] == size, "{size}: {page:#}");
+        assert!(size <= 1_000 && page["bytes"] == size, "{size}: {page:#}");
     };
 
     let mut cursor = None;
@@ -1860,7 +1860,7 @@ fn bulk_source_pages_fit_max_bytes_and_cursors_hold() {
     loop {
         let page = ok(service.handle(&Command::GetSource(SourceParams {
             include: Some(vec![SourceKind::Scripts]),
-            max_bytes: Some(1_200),
+            max_bytes: Some(1_000),
             cursor,
             ..SourceParams::default()
         })));
@@ -1891,7 +1891,7 @@ fn bulk_source_pages_fit_max_bytes_and_cursors_hold() {
             ..SearchSourceParams::default()
         }))
     };
-    let found = ok(search(&mut service, "xyz", None, Some(1_200), None));
+    let found = ok(search(&mut service, "xyz", None, Some(1_000), None));
     fits(&found);
     let hit = &found["matches"][0];
     assert_eq!(hit["ref"], "field:32769.65@Tasks.fmp12");
@@ -1900,7 +1900,7 @@ fn bulk_source_pages_fit_max_bytes_and_cursors_hold() {
         (&json!(2), &json!(1))
     );
     assert!(text(&hit["line_text"]).starts_with("\"xyz界"));
-    fits(&ok(search(&mut service, "loop", None, Some(1_200), None)));
+    fits(&ok(search(&mut service, "loop", None, Some(1_000), None)));
 
     let found = ok(search(&mut service, "initial", None, None, None));
     assert_eq!(found["total"], 1);
@@ -1927,7 +1927,7 @@ fn bulk_source_pages_fit_max_bytes_and_cursors_hold() {
         let page = ok(service.handle(&Command::SearchSource(SearchSourceParams {
             text: "Left".into(),
             include: Some(vec![SourceKind::CustomFunctions]),
-            max_bytes: Some(1_200),
+            max_bytes: Some(1_000),
             cursor,
             ..SearchSourceParams::default()
         })));
@@ -2016,11 +2016,13 @@ fn bulk_source_pages_fit_max_bytes_and_cursors_hold() {
 /// in a button's calculated icon (`KButtonIconSvgCalc`, key `0x91`), and
 /// `get_source` lists them with their context. So are the other stored
 /// formulas that name it (calc-encoding.md 8): a table view object's
-/// trigger parameter, keyed apart from the layout's objects; a container
-/// field's external storage path and display names; a calculated value
-/// list's calculation, but not one kept by a list of field values, nor a
-/// storage path kept by a field stored in the file; and a custom menu
-/// item's name and install-when formulas, which have no context.
+/// trigger parameter, keyed apart from the layout's objects and named by
+/// its own attributes; a container field's external storage path and
+/// display names; a calculated value list's calculation, but not one kept
+/// by a list of field values, nor a storage path kept by a field stored in
+/// the file; and a custom menu item's name and install-when formulas,
+/// which have no context. A field stored externally with no path lists
+/// the path as unreadable.
 #[test]
 fn bulk_source_reads_layout_formulas() {
     use om_author::api::{SearchSourceParams, SourceKind, SourceParams};
@@ -2035,6 +2037,7 @@ fn bulk_source_reads_layout_formulas() {
     const COLUMN: &str = "table_view_object:1.2@Tasks.fmp12";
     const ATTACHMENT: u64 = 50;
     const ATTACHED: &str = "field:32769.50@Tasks.fmp12";
+    const SCAN: u64 = 51;
     const LIST: &str = "value_list:6@Tasks.fmp12";
     const MENU: &str = "custom_menu:1@Tasks.fmp12";
     let mut root = form_tree();
@@ -2100,6 +2103,10 @@ fn bulk_source_reads_layout_formulas() {
     );
     let trigger: [&[u8]; 6] = [&[5], &object, &[0x30], &[5], &[0, 2], &[0x31]];
     root.put(&[&view[..], &trigger].concat(), formula("Tasks::Name"));
+    root.put(
+        &[&view[..], &[&[5], &object, &[0x10]]].concat(),
+        om_scripts::text_node(&[], "Name column"),
+    );
     // Attachment, stored externally, with its path and display names; a
     // path kept on Name, stored in the file.
     let in_tasks = (fixture::TABLE, fixture::OCCURRENCE);
@@ -2114,6 +2121,8 @@ fn bulk_source_reads_layout_formulas() {
         0x3000,
         0,
     );
+    // Scan, stored externally with no path stored.
+    fixture::add_field(&mut root, fixture::TABLE, SCAN, "Scan", 1, 6, 0, 0x3000, 0);
     for (field, key, text) in [
         (ATTACHMENT, 0x27, "\"Tasks/\" & Tasks::Name"),
         (ATTACHMENT, 0x31, "Upper ( Tasks::Name )"),
@@ -2205,8 +2214,8 @@ fn bulk_source_reads_layout_formulas() {
             &json!({"ref": ATTACHED, "kind": "field", "name": "Attachment", "table": "Tasks",
                     "part": "display_names", "line": 1, "column": 9,
                     "line_text": "Upper ( Tasks::Name )"}),
-            &json!({"ref": COLUMN, "kind": "table_view_object", "name": null, "layout": "Tasks",
-                    "part": "script_trigger", "index": 2, "event": "OnObjectExit", "line": 1,
+            &json!({"ref": COLUMN, "kind": "table_view_object", "name": "Name column",
+                    "layout": "Tasks", "part": "script_trigger", "index": 2, "event": "OnObjectExit", "line": 1,
                     "column": 1, "line_text": "Tasks::Name"}),
             &json!({"ref": LIST, "kind": "value_list", "name": "Task Names",
                     "part": "calculation", "line": 1, "column": 8,
@@ -2257,7 +2266,7 @@ fn bulk_source_reads_layout_formulas() {
                  "text": "\"<svg/>\" & Tasks::Name"},
             ],
         }, {
-            "kind": "table_view_object", "ref": COLUMN, "key": NAME_FIELD, "name": null,
+            "kind": "table_view_object", "ref": COLUMN, "key": NAME_FIELD, "name": "Name column",
             "object_kind": "field", "layout": layout,
             "formulas": [
                 {"part": "script_trigger", "index": 2, "event": "OnObjectExit",
@@ -2299,6 +2308,12 @@ fn bulk_source_reads_layout_formulas() {
             {"part": "display_names", "context": tasks, "text": "Upper ( Tasks::Name )"},
         ])
     );
+    let scan = items.iter().find(|i| i["id"] == SCAN).unwrap();
+    assert_eq!(
+        scan["formulas"],
+        json!([{"part": "storage_path", "context": null, "text": null,
+                "unreadable": "the field is stored externally but stores no path formula"}])
+    );
     let mut cursor = None;
     let mut paged = Vec::new();
     loop {
@@ -2328,7 +2343,9 @@ fn bulk_source_reads_layout_formulas() {
 /// bytes is listed with no index and not searched, so it takes no other
 /// trigger's place; a layout of more than 100,000 objects, its store
 /// keyed `00 07`, is counted, not decoded, and said so, as is a layout
-/// whose objects, or whose table view's objects, repeat an id.
+/// whose objects, or whose table view's objects, repeat an id; a custom
+/// menu item's formula whose stored text passes 1 MiB is not decoded, so
+/// not searched.
 #[test]
 fn bulk_source_bounds_layout_formulas() {
     use om_author::api::{SearchSourceParams, SourceKind, SourceParams};
@@ -2450,13 +2467,17 @@ fn bulk_source_bounds_layout_formulas() {
     // Copies' table view repeats an id too.
     let view = rectangles(&mut [1, 1].into_iter());
     root.put(&[&[4], &[5], &copies, &[0x0d], &[7]], view);
+    // Custom menu 1's item 1 is named by a formula holding "Ping" whose
+    // stored text passes 1 MiB.
+    let long = format!("\"Ping\" & \"{}\"", "x".repeat(1 << 20));
+    root.put(&[&[0x41], &[5], &[1], &[5], &[1], &[0x10]], formula(&long));
     let file = TempFile::from_tree("author-bulk-layout-bounds", &root);
     let host = host(&file, "OpenMaker Server test");
     let mut service = Service::new(target(&host, ACCOUNT, PASSWORD));
 
     let page = ok(service.handle(&Command::SearchSource(SearchSourceParams {
         text: "Ping".into(),
-        include: Some(vec![SourceKind::Layouts]),
+        include: Some(vec![SourceKind::Layouts, SourceKind::CustomMenus]),
         ..SearchSourceParams::default()
     })));
     assert_eq!(
@@ -2477,13 +2498,15 @@ fn bulk_source_bounds_layout_formulas() {
     let view = "the table view's objects repeat an id, so their formulas were not read";
     assert_eq!(
         page["not_searched"],
-        json!({"total": 5, "texts": [
+        json!({"total": 6, "texts": [
             {"ref": TASKS, "part": "script_trigger", "reason": malformed},
             {"ref": RECTANGLE, "part": "hide_condition",
              "reason": "the text is too long to search (16 MiB)"},
             {"ref": NOTES, "part": "objects", "reason": many},
             {"ref": COPIES, "part": "objects", "reason": repeated},
             {"ref": COPIES, "part": "table_view", "reason": view},
+            {"ref": "custom_menu:1@Tasks.fmp12", "part": "item_name", "index": 1,
+             "reason": "the formula's stored text passes 1 MiB, so it was not read"},
         ]})
     );
 
