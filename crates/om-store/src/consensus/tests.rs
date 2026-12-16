@@ -1087,6 +1087,32 @@ impl World {
         self.check_states_at_end()
     }
 
+    /// Member `i`'s state as it opens, at its published entry: the
+    /// checkpoint a leader pinned there, where one did, and the state a
+    /// member held right after applying that entry. An install the open
+    /// finished is judged here.
+    fn check_state_at_open(&mut self, i: usize) -> Outcome {
+        let m = self.nodes[i].member.as_ref().unwrap();
+        let index = m.core.published();
+        let roots = m.store.root_hashes();
+        self.check_installed_roots(i, index, &roots)?;
+        if self
+            .oracle
+            .roots
+            .get(&index)
+            .is_some_and(|known| *known != roots)
+        {
+            return Err(self.fail(
+                Check::SameState,
+                format!(
+                    "member {i}'s state at its published entry {index}, as it opened, has other \
+                     root hashes than a member's that applied it"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// At the end of a schedule: every member up holds, at its published
     /// entry, the root hashes a member held right after applying that
     /// entry; and every state a member installed was the checkpoint its
@@ -3130,8 +3156,9 @@ impl World {
     /// re-check of #1896's round 4). Half the answers that carry rows have
     /// one row's hash replaced by the receiving member's own root of that
     /// name, where it holds one ([`World::own_root`]): the value that
-    /// passes every check of pages. Otherwise one message of a copy in
-    /// three, an offer, a request or an answer, has one field changed,
+    /// passes every check of pages. Otherwise one answer that carries rows
+    /// in two, half the time in its rows, and one other message of a copy
+    /// in three, an offer, a request or an answer, has one field changed,
     /// drawn among all of them, or is replayed, mixed or doubled: besides a
     /// bit flipped, an earlier answer to the same member, of any copy and
     /// pin, sent again under this answer's copy number, and the rows of
@@ -3170,7 +3197,10 @@ impl World {
             }
         }
         let r = self.tamper.as_mut().expect("drawn above");
-        if kind.is_none() && r.one_in(3) {
+        // Of the rest, an answer that carries rows is damaged one time in
+        // two, and in its rows most often; any other message one in three.
+        let odds = if rows { 2 } else { 3 };
+        if kind.is_none() && r.one_in(odds) {
             let bit = |r: &mut Rng, bits: u64| 1u64 << r.below(bits);
             let envelope = r.one_in(8);
             if envelope {
@@ -3282,7 +3312,12 @@ impl World {
                     Body::StateGive { copy, give } => {
                         let rows = !give.rows.is_empty();
                         let pages = !give.pages.is_empty();
-                        match 1 + r.below(10) {
+                        let pick = if rows && r.one_in(2) {
+                            [2, 3, 4, 5, 8][r.below(5) as usize]
+                        } else {
+                            1 + r.below(10)
+                        };
+                        match pick {
                             1 => {
                                 *copy ^= bit(r, 8);
                                 Some("answer: copy number")
@@ -3431,12 +3466,13 @@ impl World {
         Some(k)
     }
 
-    /// Member `i`'s state, once it installed the state at entry `at`,
-    /// against the checkpoint its leader pinned there: every tree's name
-    /// and root hash the same (section 7.5, "State, as built"). A table
-    /// changed in flight, a row given another root, an answer of another
-    /// copy or a stale one taken: a member that installs any of them holds
-    /// another tree than the state it was offered.
+    /// Member `i`'s state at entry `at`, once it installed the state there
+    /// or opened on it, against the checkpoint a leader pinned there: every
+    /// tree's name and root hash the same (section 7.5, "State, as
+    /// built"). A table changed in flight, a row given another root, an
+    /// answer of another copy or a stale one taken: a member that installs
+    /// any of them holds another tree than the state it was offered, also
+    /// when the open after a crash finishes the install.
     fn check_installed_roots(&self, i: usize, at: u64, roots: &[(TreeName, Hash)]) -> Outcome {
         let Some(table) = self.tables.get(&at) else {
             return Ok(());
@@ -3453,8 +3489,8 @@ impl World {
         Err(self.fail(
             Check::Installed,
             format!(
-                "member {i} installed the state at entry {at} with other root hashes than the \
-                 checkpoint its leader pinned there: the first that differs, {differs}"
+                "member {i}'s state at entry {at}, installed or opened on, has other root hashes \
+                 than the checkpoint a leader pinned there: the first that differs, {differs}"
             ),
         ))
     }
@@ -3655,6 +3691,7 @@ impl World {
                 node.unruled.clear();
                 node.acked = false;
                 self.cov.restarts += 1;
+                self.check_state_at_open(i)?;
                 self.check(i)
             }
             Err(e) => {
@@ -5834,8 +5871,9 @@ fn expected(plant: Plant) -> (&'static [Check], &'static [&'static str]) {
         // whose tree it lost.
         Plant::TableUnchecked => (&[Check::SameState, Check::Installed, Check::Refused], &[]),
         // A row's root hash bound to nothing: a state installed with a
-        // tree that is not its leader's checkpoint's.
-        Plant::DigestUnchecked => (&[Check::Installed, Check::SameState], &[]),
+        // tree that is not its leader's checkpoint's, or a view that reads
+        // it.
+        Plant::DigestUnchecked => (&[Check::Installed, Check::SameState, Check::View], &[]),
         // A copy that never gets past the rows a pin allows, or asks for
         // them again.
         Plant::RowsComparedAgain => (&[Check::Settle], &[]),
