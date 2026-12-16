@@ -643,6 +643,13 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   trigger. The alert names the window, layout and record ID. Return to
   that record on the original layout to save or revert the edit
   ([#1900](https://github.com/OpenMaker-Dev/openmaker/issues/1900)).
+  When any of these commands raises the alert, it also cancels an
+  earlier Close Window still waiting for its trigger or for the script
+  to finish. Returning to the edited record and resuming the trigger
+  cannot restart that close. A later Close File or Exit Application
+  step starts a separate close and can run the close triggers again.
+  This safeguard is unmeasured in FileMaker Pro
+  ([#1908](https://github.com/OpenMaker-Dev/openmaker/issues/1908)).
   If the record is unreachable (for example, a script deleted it), the
   user cannot close the window or quit while the edit remains. There is
   no separate discard command
