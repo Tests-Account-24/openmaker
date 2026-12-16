@@ -343,7 +343,7 @@ impl<'a> Surface<'a> {
             line::paint(ui.painter(), rect, object.flags, &style);
             return true;
         }
-        paint_box(ui, rect, &style, kind);
+        paint_box(ui, rect, &LabelTurn::frame(object, &style), kind);
         if (web_viewer || matches!(kind, ObjectKind::Field | ObjectKind::Text))
             && !(0..4).any(|side| {
                 super::border_width(&style, side).is_some()

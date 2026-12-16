@@ -5599,7 +5599,7 @@ fn paint_object_repetition(
         {
             paint_outer_box_shadow(ui, rect, &style);
         }
-        paint_box(ui, rect, &style, object.kind());
+        paint_box(ui, rect, &LabelTurn::frame(object, &style), object.kind());
     }
     if object.kind() == ObjectKind::Popover {
         let id = ui
@@ -9507,11 +9507,15 @@ enum ButtonIconMode<'a> {
 /// Paint the available icon and return the label's bounds, if it shows,
 /// and whether there is icon content. The design canvas uses the latter
 /// to decide whether to show its outline and caption for an image-only button.
+/// A turned button (`LabelTurn`) places both upright in `frame`, its sides
+/// exchanged for a quarter turn, and turns them about its center: the icon
+/// is painted turned, and the label's bounds are where its turned text
+/// shows, for `paint_turned_text`.
 fn paint_label_icon(
     ui: &Ui,
     cache: &layout_cache::LayoutCache,
     (layout, object): (&Layout, &LayoutObject),
-    mut rect: Rect,
+    frame: Rect,
     (text, text_style, rich): (&str, &ResolvedStyle, Option<&om_layout::StyledText>),
     mode: ButtonIconMode<'_>,
     (state, border): (i32, Option<Color>),
@@ -9532,8 +9536,12 @@ fn paint_label_icon(
         (None, None) => None,
     };
     let Some((key, size, direction, calculated)) = icon else {
-        return (Some(rect), false);
+        return (Some(frame), false);
     };
+    let turn = LabelTurn::read(object).unwrap_or_default();
+    let center = frame.center();
+    let shown = |upright: Rect| turn.rect(center, upright);
+    let mut rect = shown(frame);
     // Browse supplies its visible label. Layout keeps an authored
     // image-only button image-only even when its library key is missing.
     let label_shows = !matches!(mode, ButtonIconMode::Layout) || direction != 1;
@@ -9552,7 +9560,7 @@ fn paint_label_icon(
     if !rect.is_positive() {
         return (None, false);
     }
-    let full_label = label_shows.then_some(rect);
+    let full_label = label_shows.then_some(shown(rect));
     let svg = match mode {
         ButtonIconMode::Browse(svg) => svg,
         ButtonIconMode::Layout if calculated => return (full_label, false),
@@ -9576,6 +9584,16 @@ fn paint_label_icon(
     let edge = if direction == 5 { 1 } else { 3 };
     let icon_inset = if padding[edge].is_none() { 6.0 } else { 0.0 };
     let size = (size.max(1) as f32).min(rect.width()).min(rect.height());
+    // A turned button's upright width after padding (its saved height for
+    // a quarter turn, its width for a half turn) bounds the inset: keep it
+    // from pushing the icon past that, where the turn would take the icon
+    // outside the saved frame. An upright button keeps its placement
+    // ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)).
+    let icon_inset = if turn == LabelTurn::Upright {
+        icon_inset
+    } else {
+        f32::min(icon_inset, rect.width() - size)
+    };
     let (at, label) = button_icon_and_label(rect, size, direction, has_label, icon_inset, || {
         let [top, right, bottom, left] = text_style.padding.map(|p| p.unwrap_or(0.0) as f32);
         ui.fonts_mut(|fonts| {
@@ -9589,14 +9607,29 @@ fn paint_label_icon(
             fonts.layout_job(job).size().y + top + bottom
         })
     });
+    // The icon is square: it turns in place about its own center.
+    let at = shown(at);
     if let Some(svg) = svg {
-        paint_calculated_icon(ui, svg, at, tint);
+        paint_calculated_icon(ui, svg, at, tint, turn);
     } else if let Some(image) = library {
-        egui::Image::new(image)
+        turned_image(egui::Image::new(image), turn)
             .show_loading_spinner(false)
             .paint_at(ui, at);
     }
-    (label_shows.then_some(label), true)
+    // When the icon takes the label's width, the label's rectangle is
+    // empty or inverted: show no label, as turning would normalize it into
+    // a rectangle beside the frame.
+    let label = (label_shows && label.is_positive()).then(|| shown(label));
+    (label, true)
+}
+
+/// `image` turned by `turn` about its center; upright, as it was.
+fn turned_image(image: egui::Image<'_>, turn: LabelTurn) -> egui::Image<'_> {
+    if turn == LabelTurn::Upright {
+        image
+    } else {
+        image.rotate(turn.angle(), vec2(0.5, 0.5))
+    }
 }
 
 /// The icon and label's bounds. For vertical choices the
@@ -9682,8 +9715,9 @@ const ICON_SHOWN: std::time::Duration = std::time::Duration::from_secs(1);
 /// `om_data::host::layout::MAX_ICON_SVG`) or that the SVG worker cannot
 /// draw shows a warning sign instead, as FileMaker Pro shows a warning
 /// icon for SVG it does not support (Claris); the sign's look, and which
-/// SVG FileMaker Pro refuses, are unmeasured.
-fn paint_calculated_icon(ui: &Ui, svg: &str, rect: Rect, tint: Option<Color32>) {
+/// SVG FileMaker Pro refuses, are unmeasured. A turned button's icon is
+/// drawn turned about its center (`turn`); its warning sign stays upright.
+fn paint_calculated_icon(ui: &Ui, svg: &str, rect: Rect, tint: Option<Color32>, turn: LabelTurn) {
     use std::hash::{Hash, Hasher};
     // Form view can paint objects outside the current scroll clip.
     // Only visible icons can admit or renew a cache entry.
@@ -9776,7 +9810,7 @@ fn paint_calculated_icon(ui: &Ui, svg: &str, rect: Rect, tint: Option<Color32>) 
         warning();
         return;
     }
-    egui::Image::new(source)
+    turned_image(egui::Image::new(source), turn)
         .show_loading_spinner(false)
         .paint_at(ui, rect);
 }
@@ -10742,14 +10776,21 @@ fn paint_text(ui: &mut Ui, rect: Rect, text: &str, style: &ResolvedStyle) {
     let _ = paint_rich_text(ui, rect, text, style, None, None);
 }
 
-/// A vertical Text label is laid out horizontally, then turned about
-/// the center of its saved frame. Keep the clip in page coordinates.
+/// A turned Text label or button (local property 613, layout-model.md
+/// 6.5) is laid out upright in its saved frame, with the width and height
+/// exchanged for a quarter turn (a half turn keeps them), then turned
+/// about the frame's center: the label, a button's icon and a button's
+/// frame sides. The saved frame is what the turned object covers, so it
+/// also takes the clicks. FileMaker Pro turned Text at 900
+/// counterclockwise; buttons and 1800 follow the same rule unmeasured.
+/// Keep the clip in page coordinates.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) enum LabelTurn {
     #[default]
     Upright,
     Clockwise,
     Counterclockwise,
+    Half,
 }
 
 impl LabelTurn {
@@ -10757,14 +10798,19 @@ impl LabelTurn {
         if object.rotation != 0 {
             return None;
         }
+        let turns = matches!(
+            object.kind(),
+            ObjectKind::Text | ObjectKind::Button | ObjectKind::PopoverButton
+        );
         match object
             .style
             .as_ref()
             .map_or(Some(0), om_layout::ObjectStyle::local_rotation)
         {
             Some(0) => Some(Self::Upright),
-            Some(900) if object.kind() == ObjectKind::Text => Some(Self::Counterclockwise),
-            Some(2700) if object.kind() == ObjectKind::Text => Some(Self::Clockwise),
+            Some(900) if turns => Some(Self::Counterclockwise),
+            Some(1800) if turns => Some(Self::Half),
+            Some(2700) if turns => Some(Self::Clockwise),
             _ => None,
         }
     }
@@ -10774,6 +10820,7 @@ impl LabelTurn {
             Self::Upright => 0.0,
             Self::Clockwise => std::f32::consts::FRAC_PI_2,
             Self::Counterclockwise => -std::f32::consts::FRAC_PI_2,
+            Self::Half => std::f32::consts::PI,
         }
     }
 
@@ -10783,6 +10830,37 @@ impl LabelTurn {
             Self::Upright => point,
             Self::Clockwise => center + vec2(-d.y, d.x),
             Self::Counterclockwise => center + vec2(d.y, -d.x),
+            Self::Half => center - d,
+        }
+    }
+
+    /// The frame `style` of turned button `object` draws, its upright
+    /// sides (top, right, bottom, left) where the turn takes them. A Text
+    /// object's frame keeps its sides, as reports draw it
+    /// (portable-pdf.md). Both are inferred.
+    pub(crate) fn frame<'a>(
+        object: &LayoutObject,
+        style: &'a ResolvedStyle,
+    ) -> Cow<'a, ResolvedStyle> {
+        let turn = match Self::read(object) {
+            Some(turn) if turn != Self::Upright && object.kind() != ObjectKind::Text => turn,
+            _ => return Cow::Borrowed(style),
+        };
+        let mut frame = style.clone();
+        frame.border_width = turn.sides(style.border_width);
+        frame.border_style = turn.sides(style.border_style);
+        frame.border_color = turn.sides(style.border_color);
+        Cow::Owned(frame)
+    }
+
+    /// Upright `sides` (top, right, bottom, left) in the order the turned
+    /// object shows them: turned counterclockwise, the right side is on top.
+    fn sides<T>(self, [top, right, bottom, left]: [T; 4]) -> [T; 4] {
+        match self {
+            Self::Upright => [top, right, bottom, left],
+            Self::Counterclockwise => [right, bottom, left, top],
+            Self::Clockwise => [left, top, right, bottom],
+            Self::Half => [bottom, left, top, right],
         }
     }
 
@@ -11003,6 +11081,7 @@ mod tests {
             );
         }
         let object = LayoutObject {
+            object_type: 10,
             button: Some(button),
             style,
             ..Default::default()
@@ -11129,6 +11208,70 @@ mod tests {
     }
 
     #[test]
+    fn a_turned_button_turns_its_icon_side_and_frame_with_its_label() {
+        let turned = |turn| om_layout::ObjectStyle {
+            local_styles: Some(om_layout::StyleSet {
+                components: vec![om_layout::style::ComponentStyle {
+                    component: 1,
+                    state: 1,
+                    properties: vec![om_layout::Property {
+                        id: 613,
+                        int: Some(turn),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let button = |icon_size| om_layout::ButtonObject {
+            library_key: 7,
+            icon_size,
+            display_type: 4,
+            ..Default::default()
+        };
+        // Upright, the 100 by 90 frame is 90 by 100 with the icon at the
+        // left: the left side shows at the bottom turned counterclockwise
+        // (900), at the top clockwise (2700). Its icon, gap and inset take
+        // 18 points there.
+        let frame = button_frame();
+        for (turn, label, border) in [(900, 40.0..=112.0, 2), (2700, 58.0..=130.0, 0)] {
+            let object = LayoutObject {
+                object_type: 10,
+                style: Some(turned(turn)),
+                ..Default::default()
+            };
+            let (shown, icon) = layout_button_icon(frame, button(8), true, Some(turned(turn)));
+            assert!(icon);
+            assert_eq!(
+                shown,
+                Some(Rect::from_x_y_ranges(frame.x_range(), label)),
+                "{turn}"
+            );
+            let mut upright = ResolvedStyle::default();
+            upright.border_width[3] = Some(2.0);
+            let turned = LabelTurn::frame(&object, &upright);
+            assert_eq!(turned.border_width[border], Some(2.0), "{turn}");
+        }
+        // Too narrow for a label beside its 16 point icon, inset and gap,
+        // the button shows none, as it does upright. Turning the inverted
+        // label would place it beside the frame.
+        for (turn, size) in [
+            (900, vec2(40.0, 22.0)),
+            (2700, vec2(40.0, 22.0)),
+            (1800, vec2(22.0, 40.0)),
+        ] {
+            let frame = Rect::from_min_size(pos2(100.0, 100.0), size);
+            assert_eq!(
+                layout_button_icon(frame, button(16), true, Some(turned(turn))),
+                (None, true),
+                "{turn}"
+            );
+        }
+    }
+
+    #[test]
     fn clipped_calculated_icons_do_not_claim_visible_cache_slots() {
         let ctx = egui::Context::default();
         ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -11136,11 +11279,17 @@ mod tests {
             ui.set_clip_rect(clip);
             let outside = clip.translate(vec2(0.0, 40.0));
             for icon in 0..MAX_CALCULATED_ICONS {
-                paint_calculated_icon(ui, &format!("<svg>{icon}</svg>"), outside, None);
+                paint_calculated_icon(
+                    ui,
+                    &format!("<svg>{icon}</svg>"),
+                    outside,
+                    None,
+                    LabelTurn::Upright,
+                );
             }
             let id = egui::Id::unique("openmaker calculated icons");
             assert!(ui.data(|data| data.get_temp::<CalculatedIcons>(id).is_none()));
-            paint_calculated_icon(ui, "<svg/>", clip.shrink(10.0), None);
+            paint_calculated_icon(ui, "<svg/>", clip.shrink(10.0), None, LabelTurn::Upright);
             assert_eq!(
                 ui.data(|data| data.get_temp::<CalculatedIcons>(id).unwrap().0.len()),
                 1
@@ -11221,7 +11370,7 @@ mod tests {
                 let band = part.translate(vec2(0.0, 60.0));
                 container::paint_note(ui, band, "Media note");
                 let icon = Rect::from_min_size(pos2(4.0, 90.0), vec2(20.0, 20.0));
-                paint_calculated_icon(ui, "", icon, None);
+                paint_calculated_icon(ui, "", icon, None, LabelTurn::Upright);
             })
         };
         assert_rasterized_at_the_zoom(
