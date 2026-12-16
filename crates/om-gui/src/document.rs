@@ -360,6 +360,9 @@ pub(crate) struct DocumentState {
     /// Scripts run, a prompt shows or the record page loads: a waiting
     /// portal click or option set change neither goes on nor goes yet.
     pub clicks_held: bool,
+    /// A mouse press survives only while its button keeps painting.
+    previous_button: Option<egui::Id>,
+    pressed_button: Option<egui::Id>,
     /// The button bar whose segments are painting, and its active segment.
     segment_bar: Option<(u64, ActiveSegment)>,
     /// The menu of the drop-down list whose editor has the focus, when
@@ -2118,6 +2121,7 @@ impl DocumentState {
 
     /// A frame starts: focus and edits are seen again.
     pub fn begin_frame(&mut self) {
+        self.previous_button = self.pressed_button.take();
         self.row_clicked = false;
         self.left_portal = false;
         self.background_click = false;
@@ -5107,6 +5111,70 @@ fn paint_new_row(
     }
 }
 
+/// egui forgets a click after a short time or a few points of movement.
+/// Remember the primary mouse press while the same button is drawn. Its
+/// response id includes the layout, object, row index and portal row. A
+/// different record can take the same index while the mouse is down.
+fn button_activated(
+    ui: &Ui,
+    state: &mut DocumentState,
+    response: &egui::Response,
+    record: Option<u64>,
+) -> bool {
+    // Keep ordinary clicks, including keyboard and accessibility actions.
+    if response.clicked() {
+        return true;
+    }
+    if !response.enabled()
+        || state.find.is_some()
+        || state.keys_held
+        || state.clicks_held
+        || !response.interact_rect.is_positive()
+    {
+        return false;
+    }
+    let id = response.id.with((record, state.painting_unsaved));
+    let mut down = state.previous_button == Some(id);
+    if !down && !response.contains_pointer() {
+        return false;
+    }
+    // Use egui's hit order, including covering popovers. Response::hovered
+    // alone goes false during a long press, even over the button.
+    let hit = ui
+        .ctx()
+        .interaction_snapshot(|s| s.hovered.contains(&response.id));
+    let rect = to_window(ui, response.interact_rect);
+    ui.input(|input| {
+        if !input.focused || input.any_touches() {
+            return false;
+        }
+        for event in &input.events {
+            match event {
+                egui::Event::PointerButton {
+                    button: egui::PointerButton::Primary,
+                    pos,
+                    pressed,
+                    ..
+                } => {
+                    let inside = hit && rect.contains(*pos);
+                    if !pressed {
+                        return down && inside;
+                    }
+                    down = inside;
+                }
+                egui::Event::WindowFocused(false)
+                | egui::Event::PointerGone
+                | egui::Event::Touch { .. } => return false,
+                _ => {}
+            }
+        }
+        if down && input.pointer.primary_down() {
+            state.pressed_button = Some(id);
+        }
+        false
+    })
+}
+
 /// What a click on action button `object` does: `Some(None)` outside a
 /// portal; in a portal row, that row of the portal the button is in on
 /// `parent`. `None` (no action) in a portal row this cannot identify.
@@ -5674,7 +5742,7 @@ fn paint_object_repetition(
         };
         // The button toggles its popover. In List view a row's button makes
         // its record current, where the popover then shows.
-        if response.clicked() {
+        if button_activated(ui, state, &response, record) {
             if open {
                 let opener = layout
                     .objects
@@ -5742,7 +5810,9 @@ fn paint_object_repetition(
                 record_index,
                 portal: Some(click),
             });
-        } else if response.clicked() && (!state.painting_stale || click.is_some()) {
+        } else if button_activated(ui, state, &response, record)
+            && (!state.painting_stale || click.is_some())
+        {
             // A row shown while its portal's records are read again may
             // show a record that has left the portal, at a number another
             // record has now: its click waits to find its record's row

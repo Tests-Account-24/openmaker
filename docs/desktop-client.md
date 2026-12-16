@@ -1258,9 +1258,14 @@ Browse shows no authoring part tabs or object kind captions.
   - **Not covered**, drawn Normal as before: buttons that perform nothing
     (other than segments), popover buttons in portal rows, which take no
     click, the objects inside a grouped button, and keyboard focus on a
-    button (In Focus, 4). A press held longer than 0.8 seconds or moved
-    more than 6 points runs nothing when it is let go (egui's click
-    limits, [#2254](https://github.com/OpenMaker-Dev/openmaker/issues/2254)).
+    button (In Focus, 4).
+  - In Browse, a long press or moving inside a button still runs its
+    action or toggles its popover when you release the primary mouse
+    button over it ([#2254](https://github.com/OpenMaker-Dev/openmaker/issues/2254)).
+    Releasing elsewhere cancels that press. It also ends if the window
+    loses focus, the pointer leaves the window or a different record
+    takes the button's place. Find mode keeps egui's click limits of
+    0.8 seconds and 6 points. FileMaker Pro's behavior is unmeasured.
   - OpenMaker Go has no pointer that rests over a button. A tap reaches the
     window only once the touch gesture is recognized: it moves the pointer
     and presses and releases in one pass, and the pointer leaves in the
