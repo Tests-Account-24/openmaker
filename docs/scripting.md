@@ -293,7 +293,9 @@ is elapsed ([FileMaker comparison](re/calc-functions.md#614-currenttime-as-text)
 OpenMaker gives the clock reading its own time style, which displays as
 a time of day. Not measured: the style also survives a chained sum
 (`t + 1 + 1`) and `GetAsTime ( t )`, while sums with text or another
-time and `Abs ( t )` stay elapsed.
+time and `Abs ( t )` stay elapsed, and so does a sum that leaves the
+day (`24:00:00`, `-0:00:01`), whose clock form would read back as
+another time.
 
 Insert Current Date, Insert Current Time, Insert Current User Name,
 Insert Text and Insert Calculated Result resolve a

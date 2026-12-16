@@ -102,11 +102,16 @@ fn additive(a: &Value, b: &Value, subtract: bool, cx: &Ctx) -> Result<Value, Cal
     // A clock reading with a number on its right keeps its clock form
     // (`Get ( CurrentTime ) + 1` = 1:29:15 PM); `0 + Get ( CurrentTime )`
     // and a timestamp's time of day plus a number are elapsed
-    // (calc-functions.md 6.1.4).
+    // (calc-functions.md 6.1.4). A sum that leaves the day stays elapsed:
+    // FileMaker's text for it is unmeasured, and the clock form would show
+    // 24:00:00 as 12:00 AM, which a Time field reads back as 0.
+    const DAY: i128 = 86_400_000_000;
     let clock = matches!(a, Value::Time(t) if t.style() == TimeStyle::Clock)
         && b.value_type() == ValueType::Number;
     match typed(n, ty)? {
-        Value::Time(t) if clock => Ok(Value::Time(t.with_style(TimeStyle::Clock))),
+        Value::Time(t) if clock && (0..DAY).contains(&t.micros()) => {
+            Ok(Value::Time(t.with_style(TimeStyle::Clock)))
+        }
         v => Ok(v),
     }
 }

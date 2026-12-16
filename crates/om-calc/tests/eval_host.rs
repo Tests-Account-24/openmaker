@@ -424,6 +424,15 @@ fn get_self_random_and_hooks() {
             assert_eq!(run(&mut h, &formula, &none), (want.into(), 0), "{formula}");
         }
     }
+    // Past midnight either way the sum stays elapsed (OpenMaker's choice,
+    // unmeasured): a clock form would wrap to another time of day.
+    for (micros, expr, want) in [
+        (86_399_000_000, "Get ( CurrentTime ) + 1", "24:00:00"),
+        (0, "Get ( CurrentTime ) - 1", "-0:00:01"),
+    ] {
+        h.set_get(29, Value::Time(Time::from_micros(micros, TimeStyle::Clock)));
+        assert_eq!(run(&mut h, expr, &none), (want.into(), 0), "{expr}");
+    }
     let with_self = Context::new().with_self(Value::number(5));
     assert_eq!(run(&mut h, "Self * 2", &with_self), ("10".into(), 0));
     h.seed_random(1);
