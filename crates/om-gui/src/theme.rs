@@ -530,6 +530,8 @@ mod tests {
         ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.fonts_mut(|fonts| {
                 let font = egui::FontId::monospace(12.5);
+                // A missing glyph's box is one cell wide too.
+                assert!(fonts.has_glyph(&font, '\u{FFFD}'));
                 let mut width = |text: &str| {
                     fonts
                         .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::BLACK)
