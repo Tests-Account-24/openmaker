@@ -1427,11 +1427,21 @@ These return error 3 and write nothing:
   inputs, which its helper reads by name; and a repeated filename, whose
   cell and source are checked in the repetition that changes, a clear
   included. Any other formula that names a repeating field is refused
-  when any of its repetitions is unreadable. A value the write gives that
-  cell does not lift the refusal while such a calculation runs
-  ([#2042](https://github.com/OpenMaker-Dev/openmaker/issues/2042)).
-  These forms have not been seen in FileMaker Pro's output, and what it
-  does with one is unmeasured;
+  when any of its repetitions is unreadable. A value the write gives the
+  cell replaces that text, and the formulas evaluated after the
+  assignment read the value, the cell's own replacing auto-entry
+  included: typing over the cell repairs it
+  ([#2042](https://github.com/OpenMaker-Dev/openmaker/issues/2042)). The
+  refusal stays for a formula evaluated before the assignment (the
+  ordered Date rules and GetField auto-entry replay a script's
+  assignments in order), for the field's other repetitions, and for an
+  empty value: OpenMaker has no stored text to compare it with, so it
+  writes no change, and the cell keeps its bytes
+  ([#2264](https://github.com/OpenMaker-Dev/openmaker/issues/2264)). A
+  rule that empties a cell the write gave a value is refused for the
+  same reason. A lookup does not fire over a value the write gives its
+  field. These forms have not been seen in FileMaker Pro's output, and
+  what it does with one is unmeasured;
 - a lookup that would replace formatted text, since the copied value's
   formatting is not read, or text OpenMaker cannot read exactly.
 

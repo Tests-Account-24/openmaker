@@ -1125,7 +1125,7 @@ fn a_replacing_auto_entry_reads_its_styled_previous_value() {
 /// edits after it. It refuses what it cannot write exactly: a style the
 /// formula sets itself, also on a new record; a change or read of a stored
 /// style's attributes; and text it cannot read, formatted or not (#1429,
-/// #2012).
+/// #2012), until a value typed over it replaces it.
 #[test]
 fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
     use fixture::{COUNT, LAYOUT, OCCURRENCE};
@@ -1235,6 +1235,10 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
         assert_eq!(unread.code, Some(3), "{record}: {unread:?}");
         assert!(unread.message.contains("cannot read"), "{unread:?}");
     }
+    // A value typed over it replaces it, and the formula reads that value
+    // (https://github.com/OpenMaker-Dev/openmaker/issues/2042).
+    let log = FieldChanges::from([("Log".to_owned(), Some("Typed".to_owned()))]);
+    provider.update_record(layout, 3, log).unwrap();
     provider.update_record(layout, 1, name("Café")).unwrap();
     let read = |path: &Path, row: usize| {
         let file = om_hbam::HbamFile::open(path).unwrap();
@@ -1245,14 +1249,15 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
         )
     };
     provider.close();
-    for (row, kept_name, kept) in [
-        (1, "Ship", &malformed),
-        (2, "Task 3", &unformatted),
-        (3, "Task 4", &undecodable),
-    ] {
+    for (row, kept_name, kept) in [(1, "Ship", &malformed), (3, "Task 4", &undecodable)] {
         let unchanged = (kept_name.into(), om_hbam::Cell::from_owned(kept));
         assert_eq!(read(&path, row), unchanged);
     }
+    let typed = om_scripts::text_node(&uint_segment(LOG), "Task 3\rTyped");
+    assert_eq!(
+        read(&path, 2),
+        ("Task 3".into(), om_hbam::Cell::from_owned(&typed))
+    );
     let written = cell(
         "Café\rAda😀",
         stream(&[(0, 0), (5, 1), (8, 2), (10, 0)], &styles(2)),

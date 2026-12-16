@@ -6877,6 +6877,15 @@ impl RecordPlan {
             let marks = stored_formatting.map(|stored| formatting::Marks::new(stored, existing));
             session.marks = Some(marks.unwrap_or_default());
         }
+        // The cells whose text the host could not read that the write gives
+        // a value, which the formulas read
+        // (https://github.com/OpenMaker-Dev/openmaker/issues/2042). One a rule
+        // empties again is refused below: the host would keep its stored
+        // text.
+        let replaced: Vec<u64> = session.marks.as_ref().map_or_else(Vec::new, |marks| {
+            let unknown = marks.unknown().iter().copied();
+            unknown.filter(|cell| !marks.unread(*cell, &row)).collect()
+        });
         let mut formatting = BTreeMap::new();
         let mut dates = if preview
             .is_some_and(|needed| !self.date_limits().any(|(id, _)| needed.contains(&id)))
@@ -6971,7 +6980,10 @@ impl RecordPlan {
                             None => lookup.fallback.as_ref(),
                         };
                         if let Some(value) = value {
-                            // The copied value's formatting is not read.
+                            // The copied value's formatting is not read. A
+                            // lookup does not fire over a value the write gives
+                            // its field (`lookup_allowed`): one over a cell
+                            // whose text the host could not read replaces it.
                             let refused =
                                 stored_formatting.filter(|_| validate).and_then(|stored| {
                                     if stored.unknown(*id) {
@@ -7128,7 +7140,7 @@ impl RecordPlan {
                             let plain = (&Value::text(value.as_str()), value.as_str());
                             let before = existing.get(id).map_or("", String::as_str);
                             marks
-                                .written(stored_formatting, *id, plain, before)
+                                .written(stored_formatting, *id, plain, (before, &row))
                                 .map_err(|e| {
                                     DataError::with_code(error::UNAVAILABLE, e.message(&field.name))
                                 })?;
@@ -7274,7 +7286,7 @@ impl RecordPlan {
                 }
             }
             // Before "all referenced fields are empty" reads it as empty.
-            self.refuse_unknown_text(*id, 1, expression, &session)
+            self.refuse_unknown_text(*id, 1, expression, &row, &session)
                 .map_err(RunError::into_error)?;
             let globals = self.session_globals(*id, expression, &session)?;
             let mut remaining = session.calculation_budget();
@@ -7345,7 +7357,7 @@ impl RecordPlan {
                     if let Some(marks) = session.marks.as_mut() {
                         let before = existing.get(id).map_or("", String::as_str);
                         let runs = marks
-                            .written(stored_formatting, *id, (&typed, &value), before)
+                            .written(stored_formatting, *id, (&typed, &value), (before, &row))
                             .map_err(|e| {
                                 DataError::with_code(error::UNAVAILABLE, e.message(&field.name))
                             })?;
@@ -7378,6 +7390,13 @@ impl RecordPlan {
         }
         if let Some(refusal) = unread {
             return Err(refusal);
+        }
+        let emptied = replaced
+            .iter()
+            .find(|cell| row.get(cell).is_none_or(String::is_empty));
+        if let Some(cell) = emptied {
+            let field = self.cell_field(*cell).map_or(*cell, |(field, _)| field);
+            return Err(self.unknown_text(field));
         }
         if let Some(previous) = previous {
             if !deferred.contains(&previous) && !passed_over.contains(&previous) {
@@ -7796,10 +7815,13 @@ impl RecordPlan {
         values
     }
 
-    /// Error 3 when the formula of `field`, evaluated in `repetition`,
-    /// reads or replaces a stored cell whose text the host could not read,
-    /// formatted or not: the write would read it as empty (#1429, #2012).
-    /// Else the fields with such a cell the formula may still read, which
+    /// Error 3 when the formula of `field`, evaluated in `repetition` over
+    /// `row`, reads or replaces a stored cell whose text the host could not
+    /// read, formatted or not: the write would read it as empty (#1429,
+    /// #2012). A cell `row` holds a value the write gave is read with that
+    /// value ([`formatting::Marks::unread`],
+    /// <https://github.com/OpenMaker-Dev/openmaker/issues/2042>). Else the
+    /// fields with such a cell the formula may still read, which
     /// [`Self::mark_formatting`] makes unavailable. The measured repeating
     /// calculation reads its source's matching repetition alone
     /// (`repeating_container_filename`); any other formula may read any
@@ -7809,12 +7831,15 @@ impl RecordPlan {
         field: u64,
         repetition: u32,
         expression: &Expression,
+        row: &BTreeMap<u64, String>,
         session: &Evaluation,
     ) -> Result<BTreeSet<u64>, RunError> {
         let Some(marks) = &session.marks else {
             return Ok(BTreeSet::new());
         };
-        if marks.unknown().is_empty() {
+        let unknown = marks.unknown().iter().copied();
+        let unread: Vec<u64> = unknown.filter(|cell| marks.unread(*cell, row)).collect();
+        if unread.is_empty() {
             return Ok(BTreeSet::new());
         }
         let matching = self.fields.get(&field).is_some_and(|f| {
@@ -7826,11 +7851,11 @@ impl RecordPlan {
         let own = cell_of(field, repetition);
         let defs = self.schema.table(self.table).map(|t| &t.fields);
         let mut fields = BTreeSet::new();
-        for cell in marks.unknown() {
-            if own == Some(*cell) {
+        for cell in unread {
+            if own == Some(cell) {
                 return Err(RunError::Unread(self.unknown_text(field)));
             }
-            let (read, at) = table_cell(defs, *cell);
+            let (read, at) = table_cell(defs, cell);
             if !matching || at == repetition {
                 fields.insert(read);
             }
@@ -7980,7 +8005,7 @@ impl RecordPlan {
         let at = match repetition {
             InRepetition::Validation(n) | InRepetition::Calculation(n) => n,
         };
-        let unknown = self.refuse_unknown_text(field, at, expression, session)?;
+        let unknown = self.refuse_unknown_text(field, at, expression, row, session)?;
         let today = session.today();
         let cx = Ctx::new(&self.schema.locale, today);
         let containers = session.containers.as_deref();
@@ -8401,7 +8426,7 @@ impl RecordPlan {
             }
             if proposed != session.stored.get(&input).map_or("", String::as_str) {
                 // A cleared source clears this repetition unevaluated.
-                self.refuse_unknown_text(target, repetition, expression, session)?;
+                self.refuse_unknown_text(target, repetition, expression, row, session)?;
                 let value = if proposed.is_empty() {
                     String::new()
                 } else {
@@ -11590,6 +11615,35 @@ mod tests {
                 .unwrap();
             assert_eq!(changed[&20].as_deref(), Some(expected));
         }
+        // Field3's stored text the host could not read (#2012) is read only
+        // once an assignment gives it a value
+        // (https://github.com/OpenMaker-Dev/openmaker/issues/2042): the same
+        // values, set in the other order, are refused.
+        let mut unread = env.clone();
+        let unknown = BTreeMap::from([(3, StoredCell::Unknown)]);
+        unread.context.stored_formatting = Some(StoredFormatting::new(unknown, 1));
+        let mut stored = row.clone();
+        stored.remove(&3);
+        for (assignments, expected) in [
+            ([(3, "A3"), (1, "three")], Some("three:A3")),
+            ([(1, "three"), (3, "A3")], None),
+        ] {
+            let assignments: Vec<_> = assignments
+                .into_iter()
+                .map(|(cell, value)| (cell, Some(value.into())))
+                .collect();
+            let changes = assignments.iter().cloned().collect();
+            unread.context.assignments = Some(Arc::new(assignments));
+            let result = plan.compute(WriteMode::Update, &stored, &changes, &unread, entry);
+            match expected {
+                Some(expected) => assert_eq!(result.unwrap()[&20].as_deref(), Some(expected)),
+                None => {
+                    let failure = result.unwrap_err();
+                    assert_eq!(failure.code, Some(error::UNAVAILABLE));
+                    assert!(failure.message.contains("cannot read"), "{failure:?}");
+                }
+            }
+        }
         let qualified_value = Some("Example::Field3".into());
         env.context.assignments = Some(Arc::new(vec![(2, qualified_value.clone())]));
         let qualified = BTreeMap::from([(2, qualified_value)]);
@@ -12464,18 +12518,35 @@ mod tests {
         assert!(failure.message.contains("ordered local"));
 
         // A stored Date the host could not read (#2012) is not read as
-        // empty: the edit that raises 9 and 10 stops at 11, writing none.
+        // empty: the edit that raises 9 and 10 stops at 11, writing none,
+        // unless an assignment before that gave 11 a value
+        // (https://github.com/OpenMaker-Dev/openmaker/issues/2042).
         let stored = [6, 9, 10].map(|id| (id, "3/1/2031".to_owned())).into();
-        let changes = BTreeMap::from([(6, Some("3/8/2031".to_owned()))]);
-        env.context.assignments = Some(Arc::new(changes.clone().into_iter().collect()));
         let unknown = BTreeMap::from([(11, StoredCell::Unknown)]);
         env.context.stored_formatting = Some(StoredFormatting::new(unknown, 1));
-        let failure = plan
-            .compute(WriteMode::Update, &stored, &changes, &env, edit)
-            .unwrap_err();
-        assert_eq!(failure.code, Some(error::UNAVAILABLE));
-        assert!(failure.message.contains("Field11"), "{failure:?}");
-        assert!(failure.message.contains("cannot read"), "{failure:?}");
+        for (steps, raised) in [
+            (&[(6, "3/8/2031")][..], false),
+            (&[(6, "3/8/2031"), (11, "3/9/2031")], false),
+            (&[(11, "3/9/2031"), (6, "3/8/2031")], true),
+        ] {
+            let assignments: Vec<_> = steps
+                .iter()
+                .map(|&(id, text)| (id, Some(text.to_owned())))
+                .collect();
+            let changes = assignments.iter().cloned().collect();
+            env.context.assignments = Some(Arc::new(assignments));
+            let result = plan.compute(WriteMode::Update, &stored, &changes, &env, edit);
+            if raised {
+                let saved = result.unwrap();
+                assert_eq!(saved[&10].as_deref(), Some("3/8/2031"));
+                assert_eq!(saved[&11].as_deref(), Some("3/9/2031"));
+                continue;
+            }
+            let failure = result.unwrap_err();
+            assert_eq!(failure.code, Some(error::UNAVAILABLE));
+            assert!(failure.message.contains("Field11"), "{failure:?}");
+            assert!(failure.message.contains("cannot read"), "{failure:?}");
+        }
     }
 
     #[test]

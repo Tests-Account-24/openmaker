@@ -40,7 +40,9 @@ pub enum StoredCell {
     /// Text the host could not read exactly, with or without formatting
     /// (bytes that are not masked SCSU, a header that does not match its
     /// chunks): the host supplied no text for it. A calculation that reads
-    /// or replaces it is refused, since it would read it as empty (#2012).
+    /// or replaces it is refused, since it would read it as empty (#2012),
+    /// unless the write gave it a value first
+    /// (<https://github.com/OpenMaker-Dev/openmaker/issues/2042>).
     Unknown,
 }
 
@@ -221,6 +223,16 @@ impl Marks {
         &self.unknown
     }
 
+    /// Whether `cell` holds stored text the host could not read while the
+    /// write's row holds `row`. A value the write gives the cell replaces
+    /// that text, and the formulas after it read the value
+    /// (<https://github.com/OpenMaker-Dev/openmaker/issues/2042>). An empty one
+    /// does not: the host has no stored text to compare it with, so it
+    /// writes no change, and the cell keeps its stored text.
+    pub(super) fn unread(&self, cell: u64, row: &BTreeMap<u64, String>) -> bool {
+        self.unknown.contains(&cell) && row.get(&cell).is_none_or(String::is_empty)
+    }
+
     /// These marks without their styles: every text reads plain, and the
     /// cells whose text the host could not read stay unread.
     pub(super) fn plain(&self) -> Self {
@@ -301,17 +313,17 @@ impl Marks {
     }
 
     /// The formatting a calculation writes into `cell`: `value` as text
-    /// `text`, over `existing`, its stored text. `None` when the cell is
-    /// written plain or left as stored. Later formulas read `cell` with
-    /// the result's formatting.
+    /// `text`, over `existing`, its stored text, while the write's row
+    /// holds `row`. `None` when the cell is written plain or left as
+    /// stored. Later formulas read `cell` with the result's formatting.
     pub(super) fn written(
         &mut self,
         stored: Option<&StoredFormatting>,
         cell: u64,
         (value, text): (&Value, &str),
-        existing: &str,
+        (existing, row): (&str, &BTreeMap<u64, String>),
     ) -> Result<Option<WrittenRuns>, Unwritable> {
-        if self.unknown.contains(&cell) {
+        if self.unread(cell, row) {
             return Err(Unwritable::Unknown);
         }
         let result = self.origins(value, text)?;
@@ -362,7 +374,7 @@ mod tests {
     /// Text read unchanged keeps its stored runs, even two of one style
     /// the evaluator joins. The same text without them, or with a style
     /// the formula set or an unknown one, is refused, as is a cell whose
-    /// text the host could not read.
+    /// text the host could not read, until the write gives it a value.
     #[test]
     fn a_change_to_formatting_alone_is_refused() {
         let runs = StoredCell::Runs(vec![(0..1, 4), (1..2, 4), (2..5, 9)]);
@@ -372,8 +384,9 @@ mod tests {
         let mut marks = Marks::new(&formatting, &existing);
         let kept = marks.value(7, "abcde").unwrap();
         assert_eq!(kept.as_text().unwrap().styled_runs().len(), 2);
-        let mut write =
-            |value: &Value| marks.written(Some(&formatting), 7, (value, "abcde"), "abcde");
+        let mut write = |value: &Value| {
+            marks.written(Some(&formatting), 7, (value, "abcde"), ("abcde", &existing))
+        };
         assert_eq!(write(&kept), Ok(None));
         assert_eq!(write(&Value::text("abcde")), Err(Unwritable::Restyled));
         let red = CharStyle {
@@ -384,7 +397,11 @@ mod tests {
             let styled = Value::Text(Text::styled("abcde", style));
             assert_eq!(write(&styled), Err(Unwritable::Formatted));
         }
-        let unknown = marks.written(Some(&formatting), 8, (&Value::text("x"), "x"), "");
+        let x = (&Value::text("x"), "x");
+        let unknown = marks.written(Some(&formatting), 8, x, ("", &existing));
         assert_eq!(unknown, Err(Unwritable::Unknown));
+        let typed = BTreeMap::from([(8, "typed".to_owned())]);
+        let replaced = marks.written(Some(&formatting), 8, x, ("", &typed));
+        assert_eq!(replaced, Ok(None));
     }
 }
