@@ -7311,9 +7311,15 @@ impl Files for WorkerHost<'_> {
     }
 
     fn export_records(&mut self, call: &om_data::runtime::TransferCall<'_>) -> HostResult {
-        // Export Records and Save Records as Excel.
-        self.require_options(false, true)?;
-        self.export_step(call)
+        self.export_step(call, None)
+    }
+
+    fn export_records_with(
+        &mut self,
+        call: &om_data::runtime::TransferCall<'_>,
+        variables: om_data::runtime::StepVariables<'_>,
+    ) -> HostResult {
+        self.export_step(call, Some(variables))
     }
 
     fn save_a_copy_as(&mut self, paths: &[String], kind: u16, _create_folders: bool) -> HostResult {

@@ -1031,6 +1031,12 @@ comma-separated, merge, HTML table, FMPXMLRESULT, Excel `.xlsx` and
 dBase, and for imports Excel 97-2004 `.xls` too.
 - Exports cover related fields, repetitions, group-by summaries, every
   export character set and FileMaker's line endings and quoting.
+- On the desktop, Export Records and Save Records as Excel evaluate
+  unstored fields (including related fields) and summary inputs with a
+  copy of the running script's `$` and `$$` variables. Calculations share
+  that copy during the export. Assignments to it do not change the
+  script's variables. FileMaker Pro's behavior here is unmeasured.
+  Server scripts have a [separate limitation](https://github.com/OpenMaker-Dev/openmaker/issues/1999).
 - Without group-by fields each row holds its record's summaries, read in
   one pass over the found set (`om_data::summary::Summary::values`): a
   total or count on every row, the running total so far and the record's

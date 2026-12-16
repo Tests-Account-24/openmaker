@@ -1508,7 +1508,8 @@ impl Runtime {
                 if id == 35 {
                     host.import_records(&call)
                 } else {
-                    host.export_records(&call)
+                    let file = self.script_file(host);
+                    host.export_records_with(&call, self.step_variables(file))
                 }
             }
             // Windows

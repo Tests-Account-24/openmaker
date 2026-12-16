@@ -1857,14 +1857,16 @@ templates).
   inputs show. The summary cache keys
   each result by the copy's `Variables::revision` pair (every assignment
   takes a new one), so a total read again after an assignment in the same
-  evaluation is read again. A `FileCalc` used without a host reads with no
-  variables, as ExecuteSQL's summary columns do
-  ([#1997](https://github.com/OpenMaker-Dev/openmaker/issues/1997)). Export
-  Records' unstored values and summaries
-  ([#1998](https://github.com/OpenMaker-Dev/openmaker/issues/1998)), and
-  OpenMaker Server scripts' summaries
-  ([#1999](https://github.com/OpenMaker-Dev/openmaker/issues/1999)), do not
-  read the running script's variables. Nested reads the host starts itself
+  evaluation is read again. For Export Records and Save Records as Excel
+  the desktop takes one copy of the script's variables for the export
+  (`Files::export_records_with`). It evaluates unstored columns through
+  `FileCalc::read_field` with that copy and uses it for summary inputs
+  too [I, unmeasured in FileMaker]. A `FileCalc` used without a host reads
+  with no variables, as ExecuteSQL's summary columns do
+  ([#1997](https://github.com/OpenMaker-Dev/openmaker/issues/1997)).
+  OpenMaker Server scripts' summaries still omit the script's variables
+  ([#1999](https://github.com/OpenMaker-Dev/openmaker/issues/1999)).
+  Nested reads the host starts itself
   (a summary of an unstored calculation that reads a summary) stop at 32
   levels with `?`, as only a circular, broken file gets there.
 - **Summaries [O-run, I].** `om_data::summary` computes them for the
