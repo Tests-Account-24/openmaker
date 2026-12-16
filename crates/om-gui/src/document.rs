@@ -777,6 +777,11 @@ struct FieldBuffer {
     /// Real UI input changed this buffer; worker-supplied drafts do not
     /// acquire a UI edit baseline until the user changes them.
     ui_edited: bool,
+    /// Real UI input returned the text to its original, which `refresh`
+    /// counts as no edit, and the field has not been left since. Leaving
+    /// it still runs the field-exit auto-entry: FileMaker Pro 26.1.1
+    /// restored a blank field's `Self` default after a clear (#1475).
+    typed_back: bool,
     /// This baseline is newer than the retained record page.
     refreshed: bool,
     retained_page: Option<PageKey>,
@@ -789,6 +794,7 @@ impl FieldBuffer {
             pending_override: false,
             value: value.into(),
             ui_edited: false,
+            typed_back: false,
             refreshed: false,
             retained_page: None,
             accepted_version: None,
@@ -823,6 +829,11 @@ impl FieldBuffer {
         self.refreshed = false;
         self.retained_page = None;
         if self.value == self.original || self.value == server {
+            // Typing that ends at the original is still input for the
+            // field exit, unless a different stored value replaces it.
+            self.typed_back = (self.ui_edited || self.typed_back)
+                && self.value == server
+                && self.original == server;
             self.original = server.into();
             self.value = server.into();
             self.ui_edited = false;
@@ -2225,6 +2236,8 @@ impl DocumentState {
     }
 
     /// Apply an auto-entry to a typed draft, keeping its record version.
+    /// Text typed back to its original counts; a field only passed
+    /// through does not. Whether the value changed.
     pub(crate) fn apply_typed_auto_entry(
         &mut self,
         layout: u32,
@@ -2238,13 +2251,17 @@ impl DocumentState {
         else {
             return false;
         };
-        if !buffer.ui_edited {
+        let typed_back = std::mem::take(&mut buffer.typed_back);
+        if !buffer.ui_edited && !typed_back {
             return false;
         }
-        let Some(value) = transform(&buffer.value) else {
+        let Some(value) = transform(&buffer.value).filter(|value| *value != buffer.value) else {
             return false;
         };
         buffer.value = value;
+        // The rule's value stands for the user's edit: it prepares the
+        // record and is retained as typing is.
+        buffer.ui_edited = true;
         true
     }
 
@@ -2297,6 +2314,7 @@ impl DocumentState {
                 original,
                 value,
                 ui_edited: false,
+                typed_back: false,
                 // The worker supplied this original; the retained page may
                 // still be loading or predate a targeted refresh.
                 refreshed: true,

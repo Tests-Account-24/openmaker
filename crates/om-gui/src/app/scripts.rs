@@ -2002,41 +2002,46 @@ impl OpenMakerApp {
         self.fire(ctx, TriggerEvent::RecordLoad, None, None, info());
     }
 
-    /// A typed field can show its measured auto-entry before the record saves.
-    pub(super) fn apply_auto_entry_on_field_exit(&mut self, ctx: &egui::Context, name: &str) {
+    /// A typed field can show its measured auto-entry before the record
+    /// saves. Whether that changed the field's value.
+    pub(super) fn apply_auto_entry_on_field_exit(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+    ) -> bool {
         if cfg!(any(target_os = "ios", target_os = "android"))
             || self.w.mode != Mode::Browse
             || self.w.document.left_related.is_some()
         {
-            return;
+            return false;
         }
         let Some(session) = self.w.session.as_ref() else {
-            return;
+            return false;
         };
         if !matches!(
             session.destination,
             Some(crate::file_history::SavedFile::Local { .. })
         ) {
-            return;
+            return false;
         }
         let (Some(layout), Some((_, record)), Some(schema)) = (
             session.layout,
             session.current_record(),
             self.w.calcs.schema(),
         ) else {
-            return;
+            return false;
         };
         let Some(table) = crate::calc::layout_occurrence(session).and_then(|o| schema.table_of(o))
         else {
-            return;
+            return false;
         };
         if schema.table_context(table.id).is_some() {
-            return;
+            return false;
         }
         let Some(field) = table.fields.values().find(|field| field.name == name) else {
-            return;
+            return false;
         };
-        if self
+        let changed = self
             .w
             .document
             .apply_typed_auto_entry(layout, record.id, name, |proposed| {
@@ -2050,10 +2055,11 @@ impl OpenMakerApp {
                 }
                 let today = om_data::host::session::today(om_provider::local_utc_offset());
                 om_data::rules::typed_date_self_clamp(field, proposed, &schema.locale, today)
-            })
-        {
+            });
+        if changed {
             ctx.request_repaint();
         }
+        changed
     }
 
     /// The field with the focus changed from `from` to `to` in the last

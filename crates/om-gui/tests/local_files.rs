@@ -89,26 +89,10 @@ fn add_name_field(root: &mut om_hbam::OwnedNode) {
 }
 
 fn add_name_repetitions(root: &mut om_hbam::OwnedNode, shown: u16) {
+    use om_hbam::serial;
     use om_hbam::slot::uint_segment;
-    use om_hbam::{serial, OwnedNode};
     const NAME_OBJECT: u64 = 1;
     let alias = serial::decode(&uint_segment(fixture::OCCURRENCE)).unwrap();
-    let layout = uint_segment(fixture::LAYOUT);
-    let mut def = Vec::new();
-    uint(2, alias, &mut def);
-    double(8, 480.0, &mut def);
-    root.put(
-        &[&[4], &[5], &layout, &[2]],
-        OwnedNode::leaf(Vec::new(), def),
-    );
-    let mut body = Vec::new();
-    uint(1, 4, &mut body);
-    double(4, 0.0, &mut body);
-    double(5, 200.0, &mut body);
-    root.put(
-        &[&[4], &[5], &layout, &[3], &[1], &[2]],
-        OwnedNode::leaf(Vec::new(), body),
-    );
     let mut bounds = Vec::new();
     let bottom = 20.0 + 20.0 * f64::from(shown);
     for (number, value) in [(1, 20.0), (2, 10.0), (3, bottom), (4, 210.0)] {
@@ -130,6 +114,30 @@ fn add_name_repetitions(root: &mut om_hbam::OwnedNode, shown: u16) {
     let mut store = Vec::new();
     uint(1, NAME_OBJECT, &mut store);
     bytes(2, &object, &mut store);
+    put_tasks_layout(root, store);
+}
+
+/// Layout 1 "Tasks" with a 200-point Body part and object store `store`.
+fn put_tasks_layout(root: &mut om_hbam::OwnedNode, store: Vec<u8>) {
+    use om_hbam::slot::uint_segment;
+    use om_hbam::{serial, OwnedNode};
+    let alias = serial::decode(&uint_segment(fixture::OCCURRENCE)).unwrap();
+    let layout = uint_segment(fixture::LAYOUT);
+    let mut def = Vec::new();
+    uint(2, alias, &mut def);
+    double(8, 480.0, &mut def);
+    root.put(
+        &[&[4], &[5], &layout, &[2]],
+        OwnedNode::leaf(Vec::new(), def),
+    );
+    let mut body = Vec::new();
+    uint(1, 4, &mut body);
+    double(4, 0.0, &mut body);
+    double(5, 200.0, &mut body);
+    root.put(
+        &[&[4], &[5], &layout, &[3], &[1], &[2]],
+        OwnedNode::leaf(Vec::new(), body),
+    );
     root.put(
         &[&[4], &[5], &layout, &[7]],
         OwnedNode::leaf(Vec::new(), store),
@@ -2401,6 +2409,97 @@ fn a_committed_untouched_new_record_can_be_edited_in_its_window() {
         a.state().is_settled()
     });
     assert!(stored("Edited"), "the next edit must reach the stored row");
+}
+
+/// FileMaker Pro 26.1.1 showed the replacing `Self` default of a blank
+/// Text field once Tab left it cleared, even though the clear returned it
+/// to its stored blank (#1475). Tabbing through it untouched does not.
+#[test]
+fn clearing_typed_text_back_to_blank_takes_the_self_default_on_exit() {
+    use fixture::{OCCURRENCE, TABLE};
+    use om_hbam::slot::uint_segment;
+    use om_layout::{encode, Rect};
+
+    const MEMO: u64 = 30;
+    let folder = Folder::new("blank-self-default");
+    let mut root = fixture::tree(&[fixture::script(1, "Greet", Vec::new())], true);
+    fixture::add_local_accounts(&mut root);
+    fixture::add_field(&mut root, TABLE, MEMO, "Memo", 1, 1, 0, 0x8000_0088, 0);
+    let mut names = fixture::names();
+    names.add_field(TABLE, MEMO, "Memo");
+    fixture::add_formula(
+        &mut root,
+        &names,
+        (TABLE, OCCURRENCE),
+        MEMO,
+        5,
+        r#"If ( IsEmpty ( Self ) ; "Draft" ; Self )"#,
+    );
+    // Memo above Name, so Tab goes from one to the other.
+    let alias = om_hbam::serial::decode(&uint_segment(OCCURRENCE)).unwrap();
+    let objects = [(1, MEMO, 20.0), (2, fixture::NAME, 50.0)].map(|(key, field, top)| {
+        let bounds = Rect {
+            top,
+            left: 10.0,
+            bottom: top + 20.0,
+            right: 210.0,
+            ..Default::default()
+        };
+        encode::field_object(key, &bounds, alias, field)
+    });
+    put_tasks_layout(&mut root, encode::append_to_store(&[], &[1, 2], &objects));
+    fixture::write_tree(&folder.file(), &root);
+
+    let mut app = app();
+    common::open_menu(&mut app, "File");
+    common::click(&mut app, "Open...");
+    choose(&mut app, &folder.file());
+    sign_in(&mut app, fixture::PASSWORD);
+    wait_open(&mut app);
+    let memo = |app: &App| common::text_field(app, "Memo").value().unwrap_or_default();
+    let tab_to_name = |app: &mut App| {
+        app.key_press(egui::Key::Tab);
+        common::wait_until(app, "Tab to Name", |app| {
+            common::text_field(app, "Name").is_focused()
+        });
+    };
+    common::text_field(&app, "Memo").focus();
+    app.run_steps(2);
+    tab_to_name(&mut app);
+    assert_eq!(memo(&app), "");
+    assert!(
+        !common::editing(&app),
+        "an untouched field opened the record"
+    );
+
+    // Type, leave with the record open, come back and clear it.
+    common::text_field(&app, "Memo").focus();
+    app.run_steps(2);
+    app.event(egui::Event::Text("proof".into()));
+    app.run_steps(2);
+    tab_to_name(&mut app);
+    assert_eq!(memo(&app), "proof");
+    assert!(common::unsaved(&app));
+    common::replace(&mut app, "Memo", "");
+    assert_eq!(memo(&app), "");
+    tab_to_name(&mut app);
+    shot(&mut app, "blank-self-default-exit");
+    assert_eq!(memo(&app), "Draft");
+    assert!(common::text_field(&app, "Name").is_focused());
+    common::save_edited_record(&mut app);
+
+    common::open_menu(&mut app, "File");
+    common::click(&mut app, "Close");
+    common::wait_until(&mut app, "the file to close", |app| !app.state().is_open());
+    let rows = om_hbam::HbamFile::open(folder.file())
+        .unwrap()
+        .records(TABLE)
+        .unwrap();
+    let first = rows.iter().find(|row| row.id == 1).unwrap();
+    assert_eq!(
+        first.text(MEMO).transpose().unwrap().as_deref(),
+        Some("Draft")
+    );
 }
 
 /// Set Field through a global match key creates the first child, whose

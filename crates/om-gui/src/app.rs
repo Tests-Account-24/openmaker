@@ -2693,9 +2693,13 @@ impl OpenMakerApp {
                         None => self.w.document.edited(f),
                     }
             });
-            if let Some((field, _)) = &left {
-                self.apply_auto_entry_on_field_exit(&ctx, field);
-            }
+            // A default put in a field typed back to its stored value
+            // leaves it edited: its validate and save triggers run
+            // (inferred, #1475).
+            let defaulted = left
+                .as_ref()
+                .is_some_and(|(field, _)| self.apply_auto_entry_on_field_exit(&ctx, field));
+            let was_modified = was_modified || defaulted;
             // The click that left the field: a menu command's, a button's,
             // else the layout background's, which commits the record
             // (#1066).

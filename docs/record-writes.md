@@ -872,10 +872,13 @@ An ordinary Text field in a local desktop window can replace its
 cleared value with a literal default through
 `If ( IsEmpty ( Self ) ; "Draft" ; Self )`. New Record shows the
 default. Set Field and Set Field by Name keep nonempty text and
-restore the default on a clear. In Browse, clearing saved text and
-leaving the field shows the default before Commit. If the field was
-blank and the user types and clears text without committing, it
-[stays blank on exit and after Commit](https://github.com/OpenMaker-Dev/openmaker/issues/1475).
+restore the default on a clear. In Browse, clearing the field and
+leaving it shows the default before Commit, whether the text was
+saved or [typed into a blank field and left uncommitted](https://github.com/OpenMaker-Dev/openmaker/issues/1475).
+Tabbing through the blank field without typing leaves it blank.
+Typing and deleting text in one visit to a blank field also counts
+as a clear, and a default that changes the field runs
+OnObjectValidate and OnObjectSave as an edit does; both are inferred.
 The field-exit rule excludes related editors and tables in other files.
 The field must have one repetition, no validation, and option word
 `0x00000088` (None), `0x80000088` (Minimal) or `0xa0000088` (All).
