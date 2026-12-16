@@ -161,14 +161,14 @@ pub(super) fn text_values(record: &om_hbam::Record) -> BTreeMap<u64, String> {
         .cells
         .iter()
         .filter(|(id, _)| **id != MOD_COUNT)
-        .filter_map(|(id, cell)| Some((*id, rule_text(cell)?)))
+        .filter_map(|(id, cell)| Some((*id, stored_cell_text(cell)?)))
         .collect()
 }
 
 /// A styled cell is nested because the formatting subtree follows its
-/// text chunks. Give the ordinary chunk decoder just the text, so a rule
-/// that keeps its previous value leaves the entire stored cell intact.
-fn rule_text(cell: &Cell) -> Option<String> {
+/// text chunks. Give the ordinary chunk decoder just the text for field
+/// rules and finds, leaving the stored cell intact.
+pub(super) fn stored_cell_text(cell: &Cell) -> Option<String> {
     let Cell::Nested(entries) = cell else {
         return cell.text()?.ok();
     };
@@ -840,29 +840,19 @@ impl NativeProvider {
     }
 
     pub(super) fn record_environment(&self) -> Result<RecordEnvironment, DataError> {
-        let now = chrono::Local::now();
-        let mut uuid = [0u8; 16];
-        getrandom::getrandom(&mut uuid)
-            .map_err(|_| DataError::new("Cannot obtain randomness for a new UUID."))?;
-        uuid[6] = (uuid[6] & 0x0f) | 0x40;
-        uuid[8] = (uuid[8] & 0x3f) | 0x80;
-        let hex: String = uuid.iter().map(|byte| format!("{byte:02X}")).collect();
-        let date = now.format("%-m/%-d/%Y").to_string();
-        let time = now.format("%-I:%M:%S %p").to_string();
+        let crate::preview::Stamp {
+            uuid,
+            date,
+            time,
+            timestamp,
+        } = crate::preview::Stamp::draw()?;
         Ok(RecordEnvironment {
             account_name: self.account_name.clone(),
             user_name: om_data::host::machine::user_name(),
-            timestamp: format!("{date} {time}"),
+            timestamp,
             date,
             time,
-            uuid: format!(
-                "{}-{}-{}-{}-{}",
-                &hex[..8],
-                &hex[8..12],
-                &hex[12..16],
-                &hex[16..20],
-                &hex[20..]
-            ),
+            uuid,
             containers: None,
             interrupted: None,
             limits: om_data::calc::eval::CalcLimits::DEFAULT,

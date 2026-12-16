@@ -643,6 +643,19 @@ fn psos_callback_reads_and_writes_the_slots_filemaker_stores() {
     );
     assert_eq!(canonical(&pasted(&text)), canonical(&step), "{text}");
 
+    // A stored literal can name a different script in the destination.
+    // Only the visible callback name identifies which one was meant.
+    let mut foreign = step.clone();
+    foreign.set_calculation(3, Some(&calc(&names, "\"07\"")));
+    foreign.set_calculation(5, Some(&calc(&names, "\"\"")));
+    let text = step_text(&foreign, &names);
+    assert!(text.contains("Stored slot 3"), "{text}");
+    let edited = text.replace("<unknown>", "“Go to Entry Field”");
+    assert_eq!(pasted(&edited).positioned_id(3), Some(2));
+    assert!(parse_record(&text, &other_file(true), Origin::Unknown).is_err());
+    let back = parse_record(&text, &names, Origin::ThisFile).unwrap();
+    assert_eq!(canonical(&back), canonical(&foreign));
+
     // A callback of another file (`0x400`, its data source in slot 5) is
     // not this file's script 2.
     let mut other = step.clone();
@@ -655,6 +668,18 @@ fn psos_callback_reads_and_writes_the_slots_filemaker_stores() {
     );
     let back = parse_record(&text, &names, Origin::ThisFile).unwrap();
     assert_eq!(canonical(&back), canonical(&other), "{text}");
+    assert!(parse_record(&text, &names, Origin::Unknown).is_err());
+    let edited = text.replace("<unknown> from file: “Invoices”", "“Go to Entry Field”");
+    assert!(parse_record(&edited, &names, Origin::Unknown).is_err());
+    let named = text.replace("<unknown>", "“Send Invoice”");
+    assert_eq!(pasted(&named).positioned_id(3), Some(5));
+    let mut local = other.clone();
+    local.flags &= !flag::OPTION3;
+    let wrong_source = step_text(&local, &names);
+    assert!(parse_record(&wrong_source, &names, Origin::Unknown).is_err());
+    let moved = wrong_source.replace("“Go to Entry Field”", "“Run” from file: “Payroll”");
+    let reason = parse_record(&moved, &names, Origin::Unknown).unwrap_err();
+    assert!(reason.contains("callback data source"), "{reason}");
     // Its script 5 that file names, read back by name (#1937).
     other.set_calculation(3, Some(&calc(&names, "\"05\"")));
     let text = step_text(&other, &names);
@@ -819,6 +844,27 @@ fn pasted_text_stores_what_filemaker_shows() {
     ] {
         assert!(pasted(line).has_flag(flag::FIELD_SPEC_BY_CALC), "{line}");
     }
+    // Copying a disabled target preserves it. Choosing it explicitly
+    // makes it active without changing the replacement calculation.
+    let replace = pasted(lines.last().unwrap());
+    let mut inactive = replace.clone();
+    inactive.set_flag(flag::FIELD_SPEC_BY_CALC, false);
+    assert_eq!(
+        shown(&inactive),
+        "Replace Field Contents by Name [ With dialog: Off ; <Active Field> ; Contacts::Last Name ]"
+    );
+    let mut copy = pasted(&step_text(&inactive, &Contacts::new()));
+    assert_eq!(copy, inactive);
+    copy.set_parameter(
+        "Target field by name",
+        ParamValue::Calculation(replace.calculation(1).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(copy, replace);
+    let mut inline = replace.clone();
+    inline.set_field_spec(0, Some(field(2)));
+    assert!(shown(&inline).contains("Field: Contacts::Last Name"));
+    assert_eq!(pasted(&step_text(&inline, &Contacts::new())), inline);
     // Go to List of Records: the ids in slot 7, a new window under
     // `kTurnOn` (script-steps.md 12.2).
     let list = pasted(lines[11]);

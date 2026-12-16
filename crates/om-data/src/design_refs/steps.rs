@@ -35,7 +35,6 @@ const SEND_EVENT: u16 = 57;
 const PERFORM_APPLESCRIPT: u16 = 67;
 const GO_TO_RELATED_RECORD: u16 = 74;
 const OPEN_URL: u16 = 111;
-const SET_FIELD_BY_NAME: u16 = 147;
 const SERVER_SCRIPT: u16 = 164;
 const EXECUTE_DATA_API: u16 = 203;
 const SERVER_SCRIPT_WITH_CALLBACK: u16 = 210;
@@ -583,8 +582,7 @@ fn read_step(
             vec![Kind::Occurrence],
         );
     }
-    if matches!(id, SET_FIELD_BY_NAME | REPLACE_BY_NAME) && step.has_flag(flag::FIELD_SPEC_BY_CALC)
-    {
+    if step.uses_calculated_field_name() {
         b.by_name(
             holder,
             place("Target field by name"),
@@ -592,6 +590,10 @@ fn read_step(
             None,
             vec![Kind::Field, Kind::Occurrence],
         );
+    } else if id == REPLACE_BY_NAME {
+        if let Some(spec) = step.field_spec() {
+            field_spec(b, holder, place("Field"), spec);
+        }
     }
     if OBJECT_NAME_STEPS.contains(&id) {
         b.by_name(

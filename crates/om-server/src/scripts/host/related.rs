@@ -20,13 +20,13 @@
 //! order, the order of a path being its last relationship's.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use om_calc::{CalcError, Ctx, Value, ValueType};
 use om_data::host::{
     join_compare_op, join_matches_in, relationship_missing, CalcSchema, CalcSource, FieldClass,
-    Hop, JoinOp, RecordValues, TableDef, VALUE_SEPARATORS,
+    FieldDef, Hop, JoinOp, JoinPredicate, RecordValues, TableDef, VALUE_SEPARATORS,
 };
 use om_hbam::slot::{be_uint, uint_segment};
 use om_hbam::{FieldKind, RidList};
@@ -63,24 +63,97 @@ fn no_line(value: &Value) -> bool {
         if text.as_str().split(VALUE_SEPARATORS).all(str::is_empty))
 }
 
+/// The error of a hop with a global match field whose stored value the
+/// session cannot read ([`ServerHost::session_globals`]): 3, what OpenMaker
+/// cannot do, rather than relating by the value as empty. The hop is
+/// refused before any record is compared, whatever its other keys hold,
+/// even when they would relate nothing: an over-refusal that is OpenMaker's
+/// choice; what FileMaker Server does is unmeasured.
+fn unreadable_global() -> CalcError {
+    CalcError::from_code(3).expect("nonzero")
+}
+
+/// Whether the match values of `def` are a global field's, the same on
+/// every record of its table ([`SessionSource::hop_globals`]). A global
+/// calculation is evaluated on each record instead.
+fn shared_global(def: &FieldDef) -> bool {
+    def.global && !def.is_unstored_calculation()
+}
+
 /// The session's records as calculation data (`om_data::host`).
 pub(super) struct SessionSource<'a> {
     pub host: &'a ServerHost,
 }
 
 impl SessionSource<'_> {
+    /// The match values of each of `fields` (a hop's predicates' fields on
+    /// one side, `None` for one compared on no record) that is a global of
+    /// `table` ([`shared_global`]), from the session's global values
+    /// ([`ServerHost::session_globals`]): the one a step set, else the
+    /// file's stored one, of every populated repetition but `?`. Read once
+    /// for a hop and shared by all its records on that side, and by every
+    /// predicate naming the same field: one copy of a global's values per
+    /// hop, however many predicates the file gives it (AGENTS.md rule 6);
+    /// `None` for a field read on each record ([`Self::match_values`]). 3
+    /// when one of these globals has a stored value the session cannot read
+    /// ([`unreadable_global`]), before any record is compared.
+    fn hop_globals(
+        &self,
+        table: &TableDef,
+        fields: impl Iterator<Item = Option<u64>>,
+    ) -> Result<Vec<Option<Arc<[Value]>>>, CalcError> {
+        let mut session: Option<Arc<RecordValues>> = None;
+        let mut read: BTreeMap<u64, Arc<[Value]>> = BTreeMap::new();
+        fields
+            .map(|field| {
+                let Some(def) = field.and_then(|f| table.fields.get(&f)) else {
+                    return Ok(None);
+                };
+                if !shared_global(def) {
+                    return Ok(None);
+                }
+                if let Some(values) = read.get(&def.id) {
+                    return Ok(Some(Arc::clone(values)));
+                }
+                let globals = session.get_or_insert_with(|| self.host.session_globals(table.id));
+                if globals
+                    .unavailable_fields
+                    .as_ref()
+                    .is_some_and(|fields| fields.contains(&def.id))
+                {
+                    return Err(unreadable_global());
+                }
+                let repetitions = (def.id, 1)..=(def.id, def.repetitions.max(1));
+                let values: Arc<[Value]> = globals
+                    .values
+                    .range(repetitions)
+                    .map(|(_, value)| value)
+                    .filter(|v| !v.is_empty() && !v.is_invalid())
+                    .cloned()
+                    .collect();
+                read.insert(def.id, Arc::clone(&values));
+                Ok(Some(values))
+            })
+            .collect()
+    }
+
     /// The values of `field` of `table` (shown by `occurrence`) on `record`
     /// that can match: every repetition but empty ones and `?`; an unstored
-    /// or global calculation evaluated, a global field's session value.
-    fn match_values(
+    /// or global calculation evaluated. A global field's are `shared`, the
+    /// hop's ([`Self::hop_globals`]), borrowed rather than copied.
+    fn match_values<'s>(
         &self,
         table: &TableDef,
         occurrence: u64,
         record: u64,
         field: u64,
-    ) -> Result<Vec<Value>, CalcError> {
+        shared: Option<&'s [Value]>,
+    ) -> Result<Cow<'s, [Value]>, CalcError> {
+        if let Some(values) = shared {
+            return Ok(Cow::Borrowed(values));
+        }
         let Some(def) = table.fields.get(&field) else {
-            return Ok(Vec::new());
+            return Ok(Cow::Borrowed(&[]));
         };
         let repetitions = 1..=def.repetitions.max(1);
         let values: Vec<Value> = if def.is_unstored_calculation() {
@@ -88,19 +161,17 @@ impl SessionSource<'_> {
                 .filter_map(|rep| self.host.read_field(occurrence, record, field, rep).ok())
                 .collect()
         } else {
-            let store = if def.global {
-                Some(self.globals(table.id)?)
-            } else {
-                self.record(table.id, record)?
-            };
+            let store = self.record(table.id, record)?;
             repetitions
                 .filter_map(|rep| store.as_deref()?.get(field, rep).cloned())
                 .collect()
         };
-        Ok(values
-            .into_iter()
-            .filter(|v| !v.is_empty() && !v.is_invalid())
-            .collect())
+        Ok(Cow::Owned(
+            values
+                .into_iter()
+                .filter(|v| !v.is_empty() && !v.is_invalid())
+                .collect(),
+        ))
     }
 
     /// The records of `hop.to` related to `sources` of `hop.from` through
@@ -133,25 +204,55 @@ impl SessionSource<'_> {
         if changed_here || !indexable {
             return Ok(None);
         }
+        let compared = hop
+            .predicates
+            .iter()
+            .map(|p| (p.op != JoinOp::Cartesian).then_some(p.left));
+        let shared = self.hop_globals(from, compared)?;
+        // Into a Text field, text of separators alone matches nothing
+        // ([`no_line`]), as the scan finds. A global's values without those
+        // are made once per field, like the values themselves, and shared
+        // by every such predicate.
+        let lines = |field: &u64| {
+            to.fields
+                .get(field)
+                .is_some_and(|f| f.value_type == ValueType::Text)
+        };
+        let mut lined: BTreeMap<u64, Arc<[Value]>> = BTreeMap::new();
+        let shared: Vec<Option<Arc<[Value]>>> = shared
+            .into_iter()
+            .zip(&hop.predicates)
+            .map(|(values, predicate)| {
+                let values = values?;
+                if !lines(&predicate.right) || !values.iter().any(no_line) {
+                    return Some(values);
+                }
+                Some(Arc::clone(lined.entry(predicate.left).or_insert_with(
+                    || values.iter().filter(|v| !no_line(v)).cloned().collect(),
+                )))
+            })
+            .collect();
         let all: RidList = self.records(to.id)?.iter().copied().collect();
         let mut matched = RidList::new();
         'records: for &record in sources {
             // Each predicate's match values first: a predicate with none
             // relates nothing, whatever any index holds, so no index is
             // read (an empty match value never matches, file-metadata.md
-            // 4.3). Into a Text field, neither does text of separators
-            // alone ([`no_line`]), as the scan finds.
+            // 4.3).
             let mut lookups = Vec::new();
-            for predicate in &hop.predicates {
+            for (predicate, shared) in hop.predicates.iter().zip(&shared) {
                 if predicate.op == JoinOp::Cartesian {
                     continue;
                 }
                 let Some(right) = to.fields.get(&predicate.right) else {
                     continue 'records;
                 };
-                let mut values = self.match_values(from, hop.from, record, predicate.left)?;
-                if right.value_type == ValueType::Text {
-                    values.retain(|value| !no_line(value));
+                let mut values =
+                    self.match_values(from, hop.from, record, predicate.left, shared.as_deref())?;
+                if let Cow::Owned(values) = &mut values {
+                    if lines(&predicate.right) {
+                        values.retain(|value| !no_line(value));
+                    }
                 }
                 if values.is_empty() {
                     continue 'records;
@@ -203,12 +304,26 @@ impl SessionSource<'_> {
                 (p.op == JoinOp::Equal && text).then(|| self.host.read_text_keys(to.id, p.right))
             })
             .collect();
+        // A `×` predicate compares no values ([`join_compare_op`]), so its
+        // fields are not read.
+        let compared = |p: &JoinPredicate| p.op != JoinOp::Cartesian;
+        let left = hop.predicates.iter().map(|p| compared(p).then_some(p.left));
+        let right = hop
+            .predicates
+            .iter()
+            .map(|p| compared(p).then_some(p.right));
+        let ours_shared = self.hop_globals(from, left)?;
+        let theirs_shared = self.hop_globals(to, right)?;
         let keys = sources
             .iter()
             .map(|&record| {
                 hop.predicates
                     .iter()
-                    .map(|p| self.match_values(from, hop.from, record, p.left))
+                    .zip(&ours_shared)
+                    .map(|(p, shared)| match p.op {
+                        JoinOp::Cartesian => Ok(Cow::Borrowed(&[][..])),
+                        _ => self.match_values(from, hop.from, record, p.left, shared.as_deref()),
+                    })
                     .collect::<Result<Vec<_>, _>>()
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -217,9 +332,11 @@ impl SessionSource<'_> {
             let theirs = hop
                 .predicates
                 .iter()
-                .map(|p| match to.fields.get(&p.right) {
-                    Some(def) if def.is_unstored_calculation() => Ok(Vec::new()),
-                    _ => self.match_values(to, hop.to, candidate, p.right),
+                .zip(&theirs_shared)
+                .map(|(p, shared)| match to.fields.get(&p.right) {
+                    _ if p.op == JoinOp::Cartesian => Ok(Cow::Borrowed(&[][..])),
+                    Some(def) if def.is_unstored_calculation() => Ok(Cow::Borrowed(&[][..])),
+                    _ => self.match_values(to, hop.to, candidate, p.right, shared.as_deref()),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let matches = keys.iter().any(|ours| {
@@ -251,14 +368,10 @@ impl CalcSource for SessionSource<'_> {
         Ok(self.host.all_records(table).into())
     }
 
+    /// The session's global values, as the step's own calculations read
+    /// them: those a step set, the file's stored ones otherwise.
     fn globals(&self, table: u64) -> Result<Arc<RecordValues>, CalcError> {
-        let mut values = RecordValues::default();
-        for ((t, field, repetition), value) in &self.host.globals {
-            if *t == table {
-                values.set(*field, *repetition, value.clone());
-            }
-        }
-        Ok(Arc::new(values))
+        Ok(self.host.session_globals(table))
     }
 
     fn related(

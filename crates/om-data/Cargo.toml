@@ -26,8 +26,9 @@ md-5 = "0.10"
 flate2 = "1.1"
 
 [features]
-# `rules::script_creation_utc_samples`: tests give the creation clock its
-# samples (om-provider's tests).
+# `rules::script_creation_utc_samples` and `rules::script_record_uuids`:
+# tests give the creation clock its samples and new records their UUIDs
+# (om-provider's tests).
 test-clock = []
 
 [target.'cfg(unix)'.dependencies]

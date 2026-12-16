@@ -531,8 +531,12 @@ prints such values is unverified.
 Preview and PDF share the positions, marker styles and labels. They use
 Browse's column layout and omit a label that does not fit beside its box.
 Reports measure the labels in the embedded fonts, so column breaks can
-differ from Browse. The appearance in FileMaker Pro's printed output is
-unmeasured (layout-model.md 5.4).
+differ from Browse. FileMaker Pro was measured printing one 9 point set:
+its marker is an 8 point square 2 points from the field's top left,
+whatever the field's height (layout-model.md 5.4). OpenMaker does not
+print that geometry yet
+([#1353](https://github.com/OpenMaker-Dev/openmaker/issues/1353)); other
+sizes, spacing and clipping are unmeasured.
 
 Reports refuse sliding sets, repeated fields, fields from another file,
 tables with restricted record visibility, the single unlabelled option,

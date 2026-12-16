@@ -4537,6 +4537,74 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
 }
 
 #[test]
+fn local_new_record_check_and_write_share_one_uuid() {
+    use fixture::{LAYOUT, NAME, OCCURRENCE};
+    use om_data::ScriptWrite;
+    use om_hbam::OwnedNode;
+
+    // A new record held without a preview: its related-value-list check and
+    // the values it holds read one UUID and clock (#2186). Code is blank for
+    // a UUID starting with 0 and "Ship" for another, and is checked always
+    // against a value list of a related file's field, which refuses any
+    // value (error 3). The test gives the UUIDs: the first passes the
+    // check, and any later draw would hold "Ship", which the commit
+    // refuses. A later edit's check reads the record's UUID too.
+    const PASS: &str = "00000000-0000-4000-8000-000000000000";
+    const SHIP: &str = "10000000-0000-4000-8000-000000000000";
+    let folder = Folder::new("held-create-uuid");
+    let path = folder.file("Stamps.fmp12", PASSWORD, |root| {
+        related::reference(root, (PEER_ROWS, "Peer rows"), 0x8001, "Peer");
+        let names = fixture::names();
+        fixture::code_in_list_of(root, NAME);
+        let list = [&[0x21][..], &[5], &[5], &[2]];
+        let mut definition = root.at(&list).unwrap().value.clone().unwrap();
+        definition[5..8].copy_from_slice(&[0xd0, 0, 0x40]);
+        root.put(&list, OwnedNode::leaf(Vec::new(), definition));
+        fixture::set_field_options(root, TABLE, fixture::CODE, 0x88);
+        let code = "If ( Left ( Get ( UUID ) ; 1 ) = \"0\" ; \"\" ; \"Ship\" )";
+        fixture::add_formula(root, &names, (TABLE, OCCURRENCE), fixture::CODE, 5, code);
+    });
+    folder.file("Peer.fmp12", PASSWORD, |_| {});
+    let mut provider = opened(&path);
+    let mut saved = Vec::new();
+    // A script's write (`hold_script`), then New Record (`hold_create`).
+    for (by_script, name) in [(true, "Scripted"), (false, "Created")] {
+        provider.begin_record_commit().unwrap();
+        let later = std::iter::repeat_n(SHIP.to_owned(), 64);
+        om_data::rules::script_record_uuids(std::iter::once(PASS.to_owned()).chain(later));
+        let write = |record, name: &str| ScriptWrite {
+            layout: LAYOUT as u32,
+            record,
+            cells: [(NAME, Some(name.to_owned()))].into(),
+            ..Default::default()
+        };
+        let held = if by_script {
+            provider.write_record(&write(None, "New")).unwrap()
+        } else {
+            let values = [("Name".to_owned(), Some("New".to_owned()))].into();
+            provider.create_record(LAYOUT as u32, values).unwrap()
+        };
+        provider
+            .write_record(&write(Some(held.id), name))
+            .unwrap_or_else(|e| panic!("{name}, edit: {e:?}"));
+        provider
+            .commit_record_session(false)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        om_data::rules::script_record_uuids([]);
+        saved.push((held.id, name));
+    }
+    provider.close();
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let records = file.records(TABLE).unwrap();
+    for (held, name) in saved {
+        let stored = records.iter().find(|r| r.id == held as u64).unwrap();
+        let text = |field| stored.text(field).transpose().unwrap();
+        assert_eq!(text(NAME).as_deref(), Some(name));
+        assert_eq!(text(fixture::CODE), None, "{name}");
+    }
+}
+
+#[test]
 fn a_local_number_serial_keeps_its_prefix_but_checks_the_number() {
     use fixture::LAYOUT;
     use om_data::ScriptWrite;
@@ -5239,6 +5307,111 @@ fn global_text_auto_entry_reads_current_or_assigned_self() {
     for record in [first, second] {
         for (field, ..) in FIELDS {
             assert!(file.cell(TABLE, record, field).unwrap().is_none());
+        }
+    }
+
+    // A formula may read its global without naming it: through a custom
+    // function, nested or one the file lacks, GetField, or Evaluate of a
+    // calculation reading it. FileMaker is unmeasured there, so Set Field
+    // refuses instead of keeping the assigned text. A function reading
+    // only other fields does not refuse, nor does the measured Evaluate
+    // rule with a plain input (#2053).
+    const INDIRECT: [(u64, &str, &str, bool); 7] = [
+        (40, "Direct", r#"Reads ( "Initial" )"#, true),
+        (41, "Nested", r#"Outer ( "Initial" )"#, true),
+        (42, "Lost", r#"Missing ( "Initial" )"#, true),
+        (
+            43,
+            "Dynamic",
+            r#"If ( IsEmpty ( GetField ( "Dynamic" ) ) ; "Initial" ; GetField ( "Dynamic" ) )"#,
+            true,
+        ),
+        (44, "Unread", r#"Reads ( "Initial" )"#, false),
+        (
+            45,
+            "Evaluated",
+            r#"Let ( result = Evaluate ( Computed ) ; "" )"#,
+            true,
+        ),
+        (
+            46,
+            "Measured",
+            r#"Let ( result = Evaluate ( Source ) ; "" )"#,
+            false,
+        ),
+    ];
+    // Computed, an unstored calculation, reads Evaluated. Source is a
+    // plain local Text input.
+    const COMPUTED: u64 = 47;
+    const SOURCE: u64 = 48;
+    let path = folder.file("Indirect.fmp12", PASSWORD, |root| {
+        let mut names = fixture::names();
+        for (field, name, ..) in INDIRECT {
+            names.add_field(TABLE, field, name);
+        }
+        names.add_field(TABLE, COMPUTED, "Computed");
+        names.add_field(TABLE, SOURCE, "Source");
+        // Missing (3) is named but not in the file's catalog.
+        for (id, name) in [(1, "Reads"), (2, "Outer"), (3, "Missing")] {
+            names.add_custom_function(id, name, 1);
+        }
+        for (id, name, body) in [
+            (
+                1,
+                "Reads",
+                "If ( IsEmpty ( Tasks::Direct & Tasks::Nested ) ; d ; Tasks::Direct )",
+            ),
+            (2, "Outer", "Reads ( d )"),
+        ] {
+            let parameters = ["d".to_owned()];
+            let mut cx = om_formula::Context::new(&names);
+            cx.parameters = &parameters;
+            let body = om_formula::compile(body, &cx).unwrap();
+            for (key, text) in [(16, name), (33, "d")] {
+                root.put(
+                    &[&[16], &[5], &[id], &[key]],
+                    om_scripts::text_node(&[], text),
+                );
+            }
+            root.put(
+                &[&[16], &[5], &[id], &[35], &[6]],
+                om_hbam::OwnedNode::leaf(Vec::new(), om_formula::polish::encode(&body.expr)),
+            );
+        }
+        for (field, name, formula, _) in INDIRECT {
+            fixture::add_field(root, TABLE, field, name, 1, 1, 0, 0x1_0088, 0);
+            fixture::add_formula(root, &names, (TABLE, OCCURRENCE), field, 5, formula);
+        }
+        fixture::add_field(root, TABLE, COMPUTED, "Computed", 2, 1, 0, 0x2_0000, 0);
+        fixture::add_formula(
+            root,
+            &names,
+            (TABLE, OCCURRENCE),
+            COMPUTED,
+            5,
+            r#"If ( IsEmpty ( Evaluated ) ; "G" ; Evaluated )"#,
+        );
+        fixture::add_field(root, TABLE, SOURCE, "Source", 1, 1, 0, 0, 0);
+    });
+    let mut provider = opened(&path);
+    for (field, name, _, refused) in INDIRECT {
+        for text in ["", "Manual"] {
+            let result = provider.set_global(TABLE, field, 1, text);
+            let data = provider
+                .calc_data(&[CalcNeed::Globals { table: TABLE }])
+                .unwrap();
+            let stored = match data.globals[&TABLE].get(field, 1) {
+                Some(Value::Text(text)) => Some(text.as_str().to_owned()),
+                None => None,
+                other => panic!("expected a Text global, got {other:?}"),
+            };
+            if refused {
+                assert_eq!(result.unwrap_err().code, Some(3), "{name}, {text:?}");
+                assert_eq!(stored, None, "{name}");
+            } else {
+                result.unwrap();
+                assert_eq!(stored.unwrap_or_default(), text, "{name}");
+            }
         }
     }
 

@@ -1251,8 +1251,22 @@ stored value (how FileMaker labels a set whose list also displays the
 second field is [U]).
 
 [I] A printed checkbox set uses the same choices and checked lines as in
-Browse, including the value of the related record in a portal row. [U]
-The printed marker, spacing and clipping have not been measured in Pro.
+Browse, including the value of the related record in a portal row.
+[O, FileMaker Pro 26.1.1 on macOS, a local report,
+[#1353](https://github.com/OpenMaker-Dev/openmaker/issues/1353)] A set
+of one custom-list item (display type 3, one repetition, field flags
+`0x20`) in 9 pt Optima, with no resolved text or frame padding, printed
+its empty marker as an 8 x 8 pt square with a 1 pt outline at (2, 2) from
+the field's top left. The square and its place were the same in a
+13 x 13, a 40 x 13 and a 40 x 21 pt field: unlike Browse's markers in
+OpenMaker, it does not move with the field's height. The 40 pt wide
+fields showed the item's label. How FileMaker sizes the marker for other
+fonts, where it puts the label, and how it spaces further rows and
+columns, padding, a checked mark and clipping are [U]. OpenMaker still
+prints a set with Browse's inferred geometry (portable-pdf.md, Checkbox
+sets), not this measured one
+([#1353](https://github.com/OpenMaker-Dev/openmaker/issues/1353),
+[#289](https://github.com/OpenMaker-Dev/openmaker/issues/289)).
 
 Editing a set in Browse (OpenMaker's `document/options.rs`), as the help
 pages "Entering data into checkbox sets and radio button sets" (FileMaker
@@ -4900,6 +4914,12 @@ name 26.0.3.307a.
     FileMaker Pro 26.1.1, to confirm the bits as stored; whether popover
     buttons offer the calculated icon; what FileMaker Pro 26.0 shows for
     each (the bits and `0x91` have no reader there [I]).
+16. How FileMaker Pro moves a button between Normal, Hover (2) and
+    Pressed (3) in Browse (6.4): whether the hover bit stays set while
+    pressed and which state then draws (the decision tree's order puts
+    hover first, ties U), what a press dragged off the button shows, and
+    whether a press begun elsewhere hovers it
+    ([#2143](https://github.com/OpenMaker-Dev/openmaker/issues/2143)).
 
 ## 13. Implications for OpenMaker
 

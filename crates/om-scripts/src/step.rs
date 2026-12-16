@@ -621,6 +621,17 @@ impl ScriptStep {
             .then_some(FieldSpec(self.reserved))
     }
 
+    /// A stored name can be inactive. Replace Field Contents by Name
+    /// also gives an inline field precedence (script-steps.md 12.4).
+    pub fn uses_calculated_field_name(&self) -> bool {
+        self.has_flag(flag::FIELD_SPEC_BY_CALC)
+            && match self.id() {
+                147 => true,
+                249 => !self.has_flag(flag::FIELD_SPEC),
+                _ => false,
+            }
+    }
+
     /// The inline layout or menu set key, when `MEMBER_KEY` is set.
     pub fn member_key(&self) -> Option<StoredKey> {
         self.has_flag(flag::MEMBER_KEY).then(|| self.reserved_key())
@@ -852,6 +863,18 @@ impl ScriptStep {
     pub fn set_field_spec(&mut self, slot: u16, spec: Option<FieldSpec>) {
         if slot == 0 {
             if let Some(spec) = spec {
+                // A fixed repetition replaces the old formula (script-steps.md
+                // 10). Leave inactive slots and unknown formula data intact.
+                if matches!(self.id(), 17 | 76 | 131)
+                    && spec.repetition() > 0
+                    && self.field_spec().is_some_and(|old| old.repetition() == 0)
+                    && self.slot_child(10, 0x05).is_some_and(|node| {
+                        Calculation::decode(node)
+                            .is_some_and(|c| c.stream().is_some() && c.encode(&[0x05]) == *node)
+                    })
+                {
+                    self.set_calculation(10, None);
+                }
                 self.reserved = spec.0;
             }
             self.set_flag(flag::FIELD_SPEC, spec.is_some());
@@ -864,7 +887,15 @@ impl ScriptStep {
     pub fn set_variable_target(&mut self, slot: u16, name: &str) {
         let repetition = self
             .slot_field_spec(slot)
-            .filter(FieldSpec::is_variable)
+            // Insert File shares one repetition control between the field
+            // and the variable. An unindexed field can store 0 with no slot.
+            .filter(|s| {
+                s.is_variable()
+                    || (slot == 0
+                        && self.id() == 131
+                        && s.names_field()
+                        && (s.repetition() > 0 || self.calculation(10).is_some()))
+            })
             .map_or(1, |s| s.repetition());
         self.set_field_spec(slot, Some(FieldSpec::variable(repetition)));
         self.set_text(VARIABLE_NAME_SLOT + slot, Some(name));
@@ -887,14 +918,18 @@ impl ScriptStep {
         self.set_reserved_key(flag::SCRIPT_KEY, key);
     }
 
-    /// Maintain `CALCULATION` and, when editing the target of Set Field
-    /// By Name, `FIELD_SPEC_BY_CALC` (script-steps.md 5.1).
+    /// Editing a target by name also selects or clears that target.
+    /// The replacement choice stored beside it in slot 1 is independent
+    /// (script-steps.md 5.1 and 12.4).
     pub fn set_calculation(&mut self, slot: u16, calculation: Option<&Calculation>) {
         let node = calculation.map(|c| c.encode(&[0x05]));
         let set = node.is_some();
         self.set_slot_child(slot, 0x05, node);
-        if self.id() == 147 && slot == 1 {
+        if matches!(self.id(), 147 | 249) && slot == 1 {
             self.set_flag(flag::FIELD_SPEC_BY_CALC, set);
+            if self.id() == 249 && set {
+                self.set_field_spec(0, None);
+            }
         }
         if set {
             self.flags |= flag::CALCULATION;

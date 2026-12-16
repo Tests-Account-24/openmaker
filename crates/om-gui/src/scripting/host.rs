@@ -3457,20 +3457,48 @@ impl<'a> WorkerHost<'a> {
 
     /// The field an insert or clipboard step works on.
     fn target_name(&mut self, field: Option<FieldRef>) -> Result<String, HostError> {
+        let state = &self.s.file.window.state;
         match field {
             // A name alone cannot address a later repetition, even in
             // Find mode or when only layout fields are available.
             Some(field) if field.repetition > 1 => Err(HostError::Unsupported),
             Some(field) => self.field_name(field),
-            None => self
-                .s
-                .file
-                .window
-                .state
-                .focus
-                .clone()
-                .ok_or(HostError::Error(ErrorCode::FIELD_MISSING)),
+            None => match &state.focus {
+                Some(name) => Ok(name.clone()),
+                // A portal row's field has the focus: it is not missing,
+                // but it has no name on the layout's record for this step.
+                // The step does nothing, so a script can capture the error
+                // and go on, as it could the 102 this was before.
+                None if state
+                    .portal
+                    .is_some_and(|row| row.row > 0 && row.field.is_some()) =>
+                {
+                    Err(ErrorCode::UNAVAILABLE.into())
+                }
+                None => Err(ErrorCode::FIELD_MISSING.into()),
+            },
         }
+    }
+
+    /// The field entered on the active portal row, as a step's target: the
+    /// field object's occurrence and field, and the repetition with the
+    /// focus. `None` while a field of the layout's table has the focus, and
+    /// for a field of another occurrence than the row's.
+    fn entered_portal_field(&mut self) -> Option<FieldRef> {
+        let state = &self.s.file.window.state;
+        if state.focus.is_some() {
+            return None;
+        }
+        let row = state.portal.filter(|row| row.row > 0)?;
+        let (object, layout) = (row.field?, state.layout?);
+        let render = self.render(layout)?;
+        let spec = render.layout.objects.get(object)?.field_spec()?;
+        let field = FieldRef {
+            occurrence: om_layout::occurrence_id(spec.table_key)?,
+            field: spec.field_id()?,
+            repetition: row.repetition.max(1),
+        };
+        (field.occurrence == row.occurrence).then_some(field)
     }
 
     /// Whether a named insert would lose the identity of a related record.
@@ -3522,13 +3550,126 @@ impl<'a> WorkerHost<'a> {
                 return self.insert_portal_value(field, editor, &value);
             }
         }
-        self.insert(
-            InsertTarget {
-                field: Some(field),
-                select_all: true,
+        let target = InsertTarget {
+            field: Some(field),
+            select_all: true,
+        };
+        if let Some((field, record)) = self.entered_insert_target(target) {
+            return self.insert_entered(field, record, true, &value);
+        }
+        self.insert(target, value)
+    }
+
+    /// `current` with `inserted` in place of what an insert replaces: all
+    /// of it with Select; in the focused field its selection, all of it
+    /// when a step selected it, else nothing at its end; in another field
+    /// nothing at its end. Also the selection after it: the insertion
+    /// point after the inserted text, `None` at the end.
+    fn splice(
+        &self,
+        current: &str,
+        inserted: &str,
+        select_all: bool,
+        focused: bool,
+    ) -> (String, Option<(u64, u64)>) {
+        let state = &self.s.file.window.state;
+        let chars: Vec<char> = current.chars().collect();
+        let (start, size) = match (select_all, focused) {
+            (true, _) => (0, chars.len()),
+            (false, true) => match state.selection {
+                Some((start, size)) => {
+                    let start = (start as usize).saturating_sub(1).min(chars.len());
+                    (start, (size as usize).min(chars.len() - start))
+                }
+                None if state.select => (0, chars.len()),
+                None => (chars.len(), 0),
             },
-            value,
-        )
+            (false, false) => (chars.len(), 0),
+        };
+        let mut text: String = chars[..start].iter().collect();
+        text.push_str(inserted);
+        text.extend(&chars[start + size..]);
+        let caret = start + inserted.chars().count();
+        let at_end = start + size == chars.len();
+        (text, (!at_end).then_some((caret as u64 + 1, 0)))
+    }
+
+    /// The field entered on a saved portal row and that row's record, when
+    /// Insert Text or Insert Calculated Result has no target or names
+    /// that field. `None` leaves the step to [`Fields::insert`]: a row
+    /// being created, or the creation row, keeps the named path there
+    /// ([#2017](https://github.com/OpenMaker-Dev/openmaker/issues/2017),
+    /// [#2182](https://github.com/OpenMaker-Dev/openmaker/issues/2182)).
+    fn entered_insert_target(&mut self, target: InsertTarget) -> Option<(FieldRef, u64)> {
+        let field = self.entered_portal_field().filter(|entered| {
+            target.field.is_none_or(|field| {
+                (field.occurrence, field.field, field.repetition.max(1))
+                    == (entered.occurrence, entered.field, entered.repetition)
+            })
+        })?;
+        if field.repetition != 1 || !self.related_insert(field) {
+            return None;
+        }
+        match self.active_row_target(field.occurrence) {
+            Ok(Some(PortalIdentity::Record(record))) => Some((field, record)),
+            _ => None,
+        }
+    }
+
+    /// Insert into `field`, the field entered on the active portal row
+    /// ([`Self::entered_insert_target`]), whose saved record is `record`,
+    /// through the related editor a named insert uses
+    /// (`replace_related_text`). With Select the value replaces the
+    /// field's contents, as for a named related field. Without it the
+    /// value goes in at the field's selection, or at the end with none,
+    /// as FileMaker Pro 26.1.1 put `9` after a saved row's `7`.
+    fn insert_entered(
+        &mut self,
+        field: FieldRef,
+        record: u64,
+        select_all: bool,
+        value: &Value,
+    ) -> HostResult {
+        let container = self
+            .schema()
+            .and_then(|schema| schema.field(field.occurrence, field.field))
+            .is_none_or(|def| def.value_type == ValueType::Container);
+        // An empty value can be a calculation that is missing (the
+        // runtime gives it as empty text) or failed. As the selected
+        // row's editor does (`insert_portal_value`), refuse it rather
+        // than erase the saved value or a selection in it. A calculation
+        // that cannot be read (no formula stream, or one that does not
+        // decode) gives the invalid value, whose text is `?`: refuse it
+        // too, so it never replaces saved text. Literal text "?" is valid.
+        if self.s.file.window.state.mode != Mode::Browse
+            || matches!(value, Value::Container(_))
+            || container
+            || value.is_invalid()
+            || self.text(value).is_empty()
+        {
+            return Err(HostError::Unsupported);
+        }
+        let selection = if select_all {
+            self.replace_related_text(field, value)?;
+            None
+        } else {
+            // The row's value with its unsaved changes, as `Get (
+            // ActiveFieldContents )` reads it.
+            let current = self
+                .file(|file| file.field_value(field.occurrence, record, field.field, 1))
+                .and_then(Result::ok)
+                .ok_or(HostError::Unsupported)?;
+            let current = self.text(&current);
+            let inserted = self.written_text(Some(field), "", value);
+            let (text, selection) = self.splice(&current, &inserted, false, true);
+            self.replace_related_text(field, &Value::text(text))?;
+            selection
+        };
+        // The insertion point follows the inserted text.
+        let state = &mut self.s.file.window.state;
+        state.select = false;
+        state.selection = selection;
+        Ok(())
     }
 
     fn named_insert_target(&mut self, field: Option<FieldRef>) -> HostResult<String> {
@@ -6407,6 +6548,18 @@ impl Fields for WorkerHost<'_> {
         self.insert_selecting(field, value, false)
     }
 
+    /// The field entered on a portal row has no name on the layout's
+    /// record. Insert Text and Insert Calculated Result with no target, or
+    /// naming that field, write its row through the related editor before
+    /// any name is asked for
+    /// ([#2150](https://github.com/OpenMaker-Dev/openmaker/issues/2150)).
+    fn insert_entry(&mut self, target: InsertTarget, value: Value) -> HostResult {
+        if let Some((field, record)) = self.entered_insert_target(target) {
+            return self.insert_entered(field, record, target.select_all, &value);
+        }
+        self.insert(target, value)
+    }
+
     /// Insert Text and the other insert steps: into the focused field the
     /// text replaces its selection, as typing does, and the insertion
     /// point follows it; the field is being typed into until it is left.
@@ -6447,31 +6600,13 @@ impl Fields for WorkerHost<'_> {
                 .map_err(data_error)?
                 .unwrap_or_default()
         };
-        let state = &self.s.file.window.state;
-        let chars: Vec<char> = current.chars().collect();
-        let (start, size) = match (target.select_all, focused) {
-            (true, _) => (0, chars.len()),
-            (false, true) => match state.selection {
-                Some((start, size)) => {
-                    let start = (start as usize).saturating_sub(1).min(chars.len());
-                    (start, (size as usize).min(chars.len() - start))
-                }
-                None if state.select => (0, chars.len()),
-                None => (chars.len(), 0),
-            },
-            (false, false) => (chars.len(), 0),
-        };
-        let mut text: String = chars[..start].iter().collect();
-        text.push_str(&inserted);
-        text.extend(&chars[start + size..]);
-        let caret = start + inserted.chars().count();
-        let at_end = start + size == chars.len();
+        let (text, selection) = self.splice(&current, &inserted, target.select_all, focused);
         self.write_named(&name, text)?;
         if focused {
             let state = &mut self.s.file.window.state;
             state.typing = Some(name);
             state.select = false;
-            state.selection = (!at_end).then_some((caret as u64 + 1, 0));
+            state.selection = selection;
         }
         Ok(())
     }
@@ -6658,6 +6793,11 @@ impl Fields for WorkerHost<'_> {
         // the found set's own records.
         if field.is_some_and(|f| self.is_related(f.occurrence)) {
             return Err(HostError::Unsupported);
+        }
+        // With no explicit target, both Replace steps need an active
+        // field before they can commit or ask to replace the found set.
+        if field.is_none() && self.s.file.window.state.focus.is_none() {
+            return Err(ErrorCode::INVALID.into());
         }
         let name = self.target_name(field)?;
         // Every target would need an owned typed value and its own +1.
@@ -7519,7 +7659,7 @@ impl Network for WorkerHost<'_> {
     /// Send Mail through the email client, with dialog: a new message in
     /// the system's mail client, handed over as a `mailto:` URL to the
     /// application the system registers for `mailto:`
-    /// ([`mail::open_mailto`]; refused on Windows for now), for the user to
+    /// ([`mail::open_mailto`]), for the user to
     /// look over and send. What a `mailto:` URL cannot
     /// carry is 3, as FileMaker fails a step it cannot run: SMTP and OAuth,
     /// no dialog (sending unseen), attachments, one email per record, and

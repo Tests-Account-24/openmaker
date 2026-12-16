@@ -662,6 +662,11 @@ From a record of occurrence X to occurrence Y over relationship R:
    ([#1438](https://github.com/OpenMaker-Dev/openmaker/issues/1438)).
    [U] The reverse direction, a global alone, other global options,
    changing the global in an open file, sorted and indirect joins.
+   [I] A global match field matches by the session's value of each
+   repetition: the one set in the session, an empty one included, else
+   the file's stored value, which each session starts from (Claris,
+   global fields; calc-values.md 13, "Global values"). Unmeasured, on
+   FileMaker Server too ([#2103](https://github.com/OpenMaker-Dev/openmaker/issues/2103)).
    [I] For Text equality compare nonempty lines separated by CR, LF,
    U+2028 or U+2029. A shared line suffices. The related record keeps
    its place in the order below even when several lines match.
