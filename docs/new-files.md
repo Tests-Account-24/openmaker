@@ -71,9 +71,9 @@ needs no open file.
   Blank, the only choice OpenMaker offers, and its description; Create
   shows the **save panel**, proposing "Untitled.fmp12" in the user's
   Documents folder: the system's own, limited to FileMaker files
-  (`NSSavePanel` on macOS, the desktop's chooser through xdg-desktop-portal
-  on Linux; [desktop-client.md](desktop-client.md#opening-files)), or
-  where there is none, OpenMaker's (Save As and Where). Save makes the
+  (`NSSavePanel` on macOS, Save As on Windows, the desktop's chooser
+  through xdg-desktop-portal on Linux, see [Opening files](desktop-client.md#opening-files)).
+  When unavailable, OpenMaker shows its own Save As and Where. Save makes the
   file, which opens in the window as Admin with no password, without the
   sign-in dialog; **Manage Database** then opens on its Fields tab, as in
   Pro, and closing it leaves the window in Browse on the file's record. A

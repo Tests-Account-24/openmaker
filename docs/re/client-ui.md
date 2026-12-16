@@ -346,6 +346,30 @@ pages, and Windows.
 
 ## Dialogs
 
+### Windows file dialogs
+
+[O] FileMaker Pro 26.1.1 on Windows, 2026-12-16. In a disposable local
+file, I read the native dialogs' file type lists and selected entries,
+then cancelled each dialog without choosing a file.
+
+- File > Open shows Open File with a Hosts button. FileMaker Files
+  (`.fmp12`, `.fp7`, `.fmpsl`, `.fmaddon`) is selected. The list also
+  offers All Files, tab- and comma-separated values, merge files, two
+  Excel formats, dBase, XML and ODBC.
+- Create New > Blank > Create shows Save As with an empty file name,
+  FileMaker Files (`.fmp12`) selected and All Files as the other choice.
+- In a container field, Insert File offers only All Files. Store only a
+  reference to the file and Compress are both unchecked.
+- Insert Picture selects All Pictures. It also offers All Files and
+  individual JPEG, GIF, PNG, BMP, TIFF, WMF, EMF, EPS, WebP and AVIF
+  filters. Store only a reference to the file is unchecked. There is
+  no Compress checkbox.
+
+[U] The rule for the starting folder and whether changing the filter
+affects the next dialog.
+
+### Other dialogs
+
 - Buttons: compact white rounded rectangles ~22 px tall; the default action is
   a saturated blue/indigo fill with white label. Focus rings are blue-violet.
 - **Hosts** (capture 28, ~828 x 540): left sidebar `#E3E3E4` with Search

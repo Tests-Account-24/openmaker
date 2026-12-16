@@ -109,13 +109,14 @@ sheet ([new-files.md](new-files.md)). The panels are `file_panel`'s: on
 macOS `NSOpenPanel` and `NSSavePanel`, beside the window; on Linux the
 desktop's own file chooser (GTK's, GNOME's or KDE's), asked through the
 xdg-desktop-portal FileChooser interface on the session bus, parented to
-the window on X11 and unparented on Wayland. Windows shows none yet
-([#826](https://github.com/OpenMaker-Dev/openmaker/issues/826)). Where no
-panel can be shown (Windows, no portal on the session bus or one without a
-file chooser, or no native window, as in the GUI tests) OpenMaker's own
-chooser asks instead: a folder's subfolders and FileMaker files, and a
-path that can be typed. A portal that does not take the request within
-30 seconds, or leaves the bus before the user answers, counts as none.
+the window on X11 and unparented on Wayland. Windows uses the system
+Open and Save dialogs, owned by the requesting window. Each runs on its
+own thread, which dismisses the dialog if the request is dropped.
+If the system dialog is unavailable (for example, no portal on the
+session bus or no native window in a GUI test), OpenMaker's own chooser
+lists subfolders and FileMaker files and accepts a typed path. A portal
+that does not take the request within 30 seconds, or leaves the bus
+before the user answers, counts as none.
 
 What follows a choice is the same either way. Shift or Option (Alt) held
 as Open is chosen, in Home or the File menu, asks for an account
@@ -130,9 +131,10 @@ anyway is dropped. Both panels start in the user's
 Documents folder (or home without one), as OpenMaker's own chooser does,
 so macOS's open panel does not return to the folder last used. GTK's
 chooser also offers "Open files read-only", which an unsandboxed app is
-not told of: the file opens as it would from OpenMaker's chooser. Which
-files FileMaker Pro's open panel lists, and where it starts, are
-unmeasured.
+not told of: the file opens as it would from OpenMaker's chooser. On Windows, OpenMaker limits the file type list to
+`.fmp12` and keeps Hosts in the application. FileMaker Pro also offers
+other file types and a Hosts button in its [Windows open dialog](re/client-ui.md#windows-file-dialogs).
+Its starting folder is unmeasured.
 
 A file on this computer opens at once. A hosted file asks for its sign-in
 first: **Open “Name”**, with Account Name, Password and, when the provider
@@ -1016,10 +1018,13 @@ Browse shows no authoring part tabs or object kind captions.
 - The Insert menu offers PDF and Audio/Video for a selected, writable
   interactive container outside portal rows whose field object allows
   entry in Browse mode. The Insert commands ask for the file in the
-  system's file panel (see Opening files), which shows every file (whether
-  FileMaker Pro's panel filters by type is unmeasured); where there is
-  none, an in-app dialog takes a typed path. Either way, a file of a different type (a picture Insert
-  Picture cannot show, a PDF without its header, a file the player would
+  system's file panel (see Opening files). On Windows, Insert Picture
+  starts with All Pictures and offers individual formats and All Files.
+  The other Insert panels list all files. OpenMaker has no reference or
+  compression checkbox. When no panel is available, an in-app dialog
+  takes a typed path. The filter does not determine what can be stored.
+  A file of a different type (a picture Insert Picture cannot show, a
+  PDF without its header, a file the player would
   not play) is refused with 734 or 700 before an edit is prepared or data
   uploaded. [Container menus and file dialogs](re/containers.md#desktop-menus-and-file-dialogs-2026-11-02)
 - Buttons and popover buttons use the file's own library icons (root
