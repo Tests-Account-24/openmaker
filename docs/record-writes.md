@@ -2104,7 +2104,13 @@ a four-digit-year rule still refuses `1/2/26` (script-runtime.md 13.21).
 They then read the new spelling, which Commit checks again. When they
 refuse it, as a six-character limit refuses `1/2/2026`, the field keeps
 the text as given, which they accepted. That is OpenMaker's choice;
-FileMaker's answer is unmeasured. Text that is not a date, such as
+FileMaker's answer is unmeasured. Kept as given, a two-digit year or a
+missing one is read in the window of the day the value is read, so the
+value can name another day later: `1/2/57` kept under a six-character
+limit is in 1957 in 2026 and in 2057 in 2027, and a yearless `2/29` read
+in 2028 is no date in 2029. When checking the new spelling fails for
+another reason, such as a failed read of a value list's source field,
+the step fails and the field keeps its value. Text that is not a date, such as
 `02/30/2024`, keeps its spelling, as do a date followed by a time and
 any value in a file whose locale OpenMaker cannot read. A date read
 from a Date field, such as `01/02/2026` copied with `GetField`, keeps its
@@ -2112,8 +2118,10 @@ stored spelling, and a date a calculation returns is written in the
 file's format.
 OpenMaker Server's scripts store a date given as text in the file's
 format and keep a Date field's stored spelling too
-(`scripts::values::to_stored`), but they check only the text as given,
-so Commit can refuse a date the new spelling makes too long
+(`scripts::values::to_stored`), but they check only the text as given.
+Commit can then refuse a date the new spelling makes too long, and a
+date a field-based value list holds only as given, such as `01/02/2026`,
+is stored in the new spelling where the desktop keeps the given one
 ([#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002)).
 FileMaker Server read `1/2/26` back as
 `01/02/2026` after a plain Set Field in a padded file (script oracle
