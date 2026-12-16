@@ -475,18 +475,17 @@ before the record commit writes it.
   transaction already holds is refused with 3 before anything is sent,
   rather than store values other than those shown. Ids are not reused, also
   after a reconnect.
-- **Related files.** A portal row of another file's table is previewed by
-  that file's provider through the table's route, as its write goes
-  (related_owner.rs); the opened file maps its preview id to the owner's,
-  and to the layout the write goes through. So is a new record of a layout
-  of another file's table ([#43](https://github.com/OpenMaker-Dev/openmaker/issues/43)):
-  its write naming the preview, outside a transaction or held in one, stores
-  what the preview drew, with no layout of the owning file's (but see
-  [#949](https://github.com/OpenMaker-Dev/openmaker/issues/949): in a
-  script's transaction with Skip auto-enter options, a preview made before
-  that file's first write there enters, and reserves, what the commit then
-  skips). So is a
-  related record of another file's table on such a layout.
+- **Related files.** The provider that owns a table previews new records
+  of that table, including portal rows and records on layouts based on
+  another file's table ([#43](https://github.com/OpenMaker-Dev/openmaker/issues/43)).
+  The opened file maps its preview id to the owner's id and the layout
+  used for the write. The owner needs no layout of its own. A write naming
+  the preview uses its values whether the write is immediate or held in a
+  transaction. The opened file passes the script's transaction options to
+  the owner even before the first write brings it into the transaction.
+  With Skip auto-enter options, the preview leaves out auto-entered values
+  and reserves no serial numbers. Stored calculations still run
+  ([#949](https://github.com/OpenMaker-Dev/openmaker/issues/949)).
 - **The desktop window's use.** OnObjectSave when leaving a changed field
   by clicking the layout's background or using keyboard Commit
   (an ordinary commit, #1070), previews the window's begun rows before its
