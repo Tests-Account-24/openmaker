@@ -1312,9 +1312,14 @@ fn damage_newest_state(sim: &Sim) {
 
 /// A disk that fills while a file is imported is reported as a full disk
 /// at whatever write it fills, never as the file's fault, and the next
-/// start with room holds the file whole. Before round 1 of #1872 a disk
-/// that filled during the parts gave "the import refused the file", which
-/// hosting logged and alerted as a file the import refuses.
+/// start with room holds the file whole: disks of 25 sizes between what
+/// the folder takes empty and what it takes with the file, and a full disk
+/// at each disk call of an import whose page budget (`small`) makes it
+/// checkpoint, so that the disk fills at checkpoints too. Before round 1 of
+/// #1872 a disk that filled during the parts gave "the import refused the
+/// file", which hosting logged and alerted as a file the import refuses;
+/// a checkpoint's full disk reported as the store's refusal was found by
+/// no test (round 2, P2-3).
 #[test]
 fn a_disk_that_fills_during_an_import_says_so() {
     let source = file("store-full", 4_000);
@@ -1359,4 +1364,46 @@ fn a_disk_that_fills_during_an_import_says_so() {
         assert_eq!(content(&folder, NAME).unwrap().1, imported(&source), "{k}");
     }
     assert!(in_parts > 0);
+    // A full disk at each call of a smaller import, its checkpoints'
+    // writes among them.
+    let source = file("store-full-calls", 300);
+    let calls = {
+        let sim = Sim::new(72);
+        let folder = open(&sim);
+        let at = sim.steps();
+        folder.hold(NAME, Cursor::new(&source)).unwrap();
+        sim.steps() - at
+    };
+    let mut at_checkpoints = 0;
+    for k in 1..=calls {
+        let sim = Sim::new(72);
+        let folder = open(&sim);
+        sim.place(sim.steps() + k, Fault::NoSpace);
+        let held = folder.hold(NAME, Cursor::new(&source));
+        if sim.fired().get(&Fault::NoSpace).is_none() {
+            continue;
+        }
+        match held {
+            // A full disk the store went on past: the log's next segment,
+            // made ahead of need, is made again at the next call.
+            Ok(_) => {}
+            Err(e @ (StoreError::DiskFull { .. } | StoreError::Sources(_))) => {
+                let said = e.to_string();
+                assert!(said.contains("the disk is full"), "call {k}: {said}");
+                at_checkpoints += usize::from(said.contains("a checkpoint failed"));
+            }
+            Err(e) => panic!("call {k}: {e}"),
+        }
+        drop(folder);
+        sim.restart();
+        let folder = open(&sim);
+        folder.hold(NAME, Cursor::new(&source)).unwrap();
+        assert_eq!(
+            content(&folder, NAME).unwrap().1,
+            imported(&source),
+            "call {k}"
+        );
+    }
+    eprintln!("a full disk at each of {calls} calls: {at_checkpoints} at a checkpoint");
+    assert!(at_checkpoints > 0);
 }
