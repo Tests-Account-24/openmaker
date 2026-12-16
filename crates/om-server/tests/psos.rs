@@ -1356,7 +1356,9 @@ fn shutdown_stops_a_script_inside_execute_sql() {
     client.disconnect().unwrap();
 }
 
-/// Whether another session can lock record 1 now.
+/// Whether another session can lock record 1 now. It finds out by taking
+/// the lock for a moment, so a script that locks record 1 meanwhile is
+/// refused (301).
 fn record_1_free(session: &mut Session) -> bool {
     let (table, record) = (uint_segment(TABLE), serial::encode(1));
     let path: [&[u8]; 3] = [&table, &[5], &record];
@@ -1448,7 +1450,7 @@ fn administrators_abort_scripts_and_shut_down() {
     let scripts = [
         fixture::server_work(),
         fixture::slow(60.0),
-        fixture::runaway(4),
+        fixture::runaway_holding(4),
     ];
     let file = TempFile::new("abort", &scripts, true);
     let folder = file.0.with_extension("logs");
@@ -1496,7 +1498,9 @@ fn administrators_abort_scripts_and_shut_down() {
     assert_eq!(scripts[0].account, ACCOUNT);
     assert_eq!(run(&mut other, 1).0, 812);
     // The runaway holds record 1 in its transaction once its Set Field has
-    // run (it is listed as soon as its session starts).
+    // run (it is listed as soon as its session starts). Each check here
+    // takes the record's lock for a moment; the runaway retries a Set Field
+    // refused then, until it holds the record.
     let deadline = Instant::now() + Duration::from_secs(10);
     while record_1_free(&mut other) {
         assert!(
