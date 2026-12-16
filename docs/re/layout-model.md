@@ -3507,7 +3507,9 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   its close box). A native view (the X11 backend, macOS, Windows) lies
   over everything egui paints and takes the pointer there, so one under
   the close box starts below the button: only its shown part is cut, and
-  the page keeps its place. A painted page (the Wayland backend) stays
+  the page keeps its place. A viewer that ends above the button's bottom
+  edge shows no page at all, and one that only touches the button's edge
+  is cut too. A painted page (the Wayland backend) stays
   whole under the close box, which paints above it. This is OpenMaker's
   choice. The parent's views, and a card's under another card, hide while
   the card is over them.
