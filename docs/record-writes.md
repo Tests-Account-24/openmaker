@@ -41,7 +41,10 @@ FileMaker Pro's order:
   as FileMaker Pro locks it (write-path.md 4.1; [#40](https://github.com/OpenMaker-Dev/openmaker/issues/40)): Browse's first
   change of it, and a script's, goes through `record.prepare_edit`, which
   opens the window's record session and locks the record before the change
-  is taken. The lock is held until the record is saved or reverted, so
+  is taken; on a file that cannot be written it refuses the change with 6
+  before either, as FileMaker Pro refuses Set Field there
+  ([#921](https://github.com/OpenMaker-Dev/openmaker/issues/921)). The
+  lock is held until the record is saved or reverted, so
   another client's change of it is refused (301, naming the holder)
   meanwhile. Delete Record of the record being edited deletes it under
   that lock, its edits going with the session, as FileMaker Pro deletes the
@@ -324,7 +327,12 @@ before the record commit writes it.
     rules. Each is computed by the rules its write will commit it by (the
     open transaction's Skip options), with the context that write will
     hold it with: a held record the window writes again takes the window's,
-    unless it was written from a preview.
+    unless it was written from a preview. A held new record still keeps
+    what it read at creation: its creation defaults, the file's `$$`
+    variables and other tables' globals
+    ([#1466](https://github.com/OpenMaker-Dev/openmaker/issues/1466)). Its
+    clock samples are kept only by its commit: a pending read does not
+    replay them ([#2032](https://github.com/OpenMaker-Dev/openmaker/issues/2032)).
 
     A value of a pending record its commit may not store is unknown, field
     by field (`RecordPlan::pending_row`): a value its rules leave out (a
@@ -885,10 +893,23 @@ An ordinary Text field in a local desktop window can replace its
 cleared value with a literal default through
 `If ( IsEmpty ( Self ) ; "Draft" ; Self )`. New Record shows the
 default. Set Field and Set Field by Name keep nonempty text and
-restore the default on a clear. In Browse, clearing saved text and
-leaving the field shows the default before Commit. If the field was
-blank and the user types and clears text without committing, it
-[stays blank on exit and after Commit](https://github.com/OpenMaker-Dev/openmaker/issues/1475).
+restore the default on a clear. In Browse, clearing the field and
+leaving it shows the default before Commit, whether the text was
+saved or [typed into a blank field and left uncommitted](https://github.com/OpenMaker-Dev/openmaker/issues/1475).
+Tabbing through the blank field without typing leaves it blank.
+Typing and deleting text in one visit to a blank field also counts
+as a clear, and a default that changes the field runs
+OnObjectValidate and OnObjectSave as an edit does, even when it puts
+back the stored text; both are inferred. When it puts back the stored
+text, the record has no draft left, so `Get ( RecordOpenState )` reads
+0 in those triggers and Commit has nothing to save, whether Tab came
+with the clear or later (FileMaker unmeasured).
+The default is an edit like typing: the record is locked for it
+before those triggers read it or a Commit saves it, and a click on
+the layout's background commits it. Only typing in the visit that
+ends counts. Ctrl+Up and Ctrl+Down keep the field active on another
+record and run no field exit, so a typed clear they leave stays
+blank and its record has nothing to save.
 The field-exit rule excludes related editors and tables in other files.
 The field must have one repetition, no validation, and option word
 `0x00000088` (None), `0x80000088` (Minimal) or `0xa0000088` (All).
@@ -907,7 +928,9 @@ one repetition and no validation can clamp a future value via
 `If ( Self > Get ( CurrentDate ) ; Get ( CurrentDate ) ; Self )`.
 New Record starts blank in an unsorted or sorted window. The resulting
 Date is visible after Set Field, Set Field by Name or leaving the typed
-Browse editor, and clears leave the cell absent on Commit. This covers
+Browse editor, and clears leave the cell absent on Commit. Typing that
+returns the field to a stored future date and leaving it clamps that
+date too (inferred). This covers
 the measured English MDY file format, valid dates and empty input.
 Related or portal writes to this Date field return error 3. FileMaker's
 behavior through a relationship remains unmeasured.
@@ -917,8 +940,10 @@ Sorted-window reorder timing remains outside the Date rule.
 With the same field options, the [Date Case with today as a minimum](re/auto-entry.md#date-self-with-today-as-a-minimum)
 fills the field with today at New Record. Set Field, Set Field by Name
 and leaving the Browse field replace an empty or earlier date with
-today. Later dates use the file's date format. A change to another
-field alone leaves an older date in place. The local desktop client
+today. Typing that returns the field to a stored blank or earlier date
+counts too, so leaving it fills in today (inferred). Later dates use
+the file's date format. A change to another field alone leaves an
+older date in place. The local desktop client
 accepts only the measured formula with a readable English MDY locale,
 slash separators and unpadded month and day. Both Set Field steps
 return error 3 for invalid dates, including spaces alone. Browse
@@ -1191,10 +1216,9 @@ edit leaves the stored value alone.
 The [local comparison](re/auto-entry.md#script-locals-at-new-record)
 used plain Text and Date values in an unsorted window. A variable set
 from a Date field supplies the day in the file's format. Pro normalized
-every measured source before Set Variable. Formatting the day this way
-when the source still has a different spelling is inferred. In OpenMaker,
-a separate Set Field by Name can leave a padded or short spelling in the source
-field ([#1464](https://github.com/OpenMaker-Dev/openmaker/issues/1464)).
+every measured source before Set Variable, and so do OpenMaker's Set
+Field steps (see dates set by a script, under Limits). Formatting the
+day this way when the source still has a different spelling is inferred.
 OpenMaker refuses other nonempty input types, styled values and dates
 without a readable file locale. It limits the combined defaults to
 1 MiB per record. Indexing, sorted windows and other date formats are
@@ -2145,6 +2169,49 @@ locale pairs have not been compared with OpenMaker. When Data Entry is
 set to always use the system's formats, Pro's observed de-DE/en-US
 case interprets the typed date using the system setting; OpenMaker uses
 the file's own locale (file-metadata.md 2.2).
+
+**Dates set by a script.** On the desktop, Set Field and Set Field by
+Name store a valid date given as text in a Date field in the owning
+file's format, keeping the separator it was given
+(`rules::scripted_date`). The value reads back that way before Commit.
+FileMaker Pro 26.1.1 did this for Set Field by Name in an unpadded
+English local file: `02/28/2024` became `2/28/2024` and `01/02/26` became
+`1/2/2026`
+([auto-entry.md](re/auto-entry.md#script-locals-at-new-record),
+[#1464](https://github.com/OpenMaker-Dev/openmaker/issues/1464)).
+A two-digit year falls in the window of calc-values.md 4.6, from 69
+years before the current year to 30 after, counted from the day the
+script's calculations use. The entry checks read the value as given, so
+a four-digit-year rule still refuses `1/2/26` (script-runtime.md 13.21).
+They then read the new spelling, which Commit checks again. When they
+refuse it, as a six-character limit refuses `1/2/2026`, the field keeps
+the text as given, which they accepted. That is OpenMaker's choice;
+FileMaker's answer is unmeasured. Kept as given, a two-digit year or a
+missing one is read in the window of the day the value is read, so the
+value can name another day later: `1/2/57` kept under a six-character
+limit is in 1957 in 2026 and in 2057 in 2027, and a yearless `2/29` read
+in 2028 is no date in 2029. When checking the new spelling fails for
+another reason, such as a failed read of a value list's source field,
+the step fails and the field keeps its value. Text that is not a date, such as
+`02/30/2024`, keeps its spelling, as do a date followed by a time and
+any value in a file whose locale OpenMaker cannot read. A date read
+from a Date field, such as `01/02/2026` copied with `GetField`, keeps its
+stored spelling, and a date a calculation returns is written in the
+file's format.
+OpenMaker Server's scripts store a date given as text in the file's
+format and keep a Date field's stored spelling too
+(`scripts::values::to_stored`), but they check only the text as given.
+Commit can then refuse a date the new spelling makes too long, and a
+date a field-based value list holds only as given, such as `01/02/2026`,
+is stored in the new spelling where the desktop keeps the given one
+([#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002)).
+FileMaker Server read `1/2/26` back as
+`01/02/2026` after a plain Set Field in a padded file (script oracle
+s18). Plain Set Field in FileMaker Pro, a copy from another Date field,
+other locales and separators, related fields, hosted files, a date
+followed by a time and the edges of the two-digit window are inferred.
+A global Date keeps the given spelling. Insert steps, Replace Field
+Contents and dialog input store the text as given.
 
 Browse edits Text, Number, Date, Time and Timestamp data globals through
 session-value operations. A global edit changes no stored record and reaches
