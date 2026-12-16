@@ -9794,7 +9794,7 @@ pub(crate) fn button_icon_and_label(
     (icon, label)
 }
 
-/// `r` in layout points, as [`button_inner_box`] takes it.
+/// `r` as the rectangle [`button_inner_box`] takes.
 fn layout_rect(r: Rect) -> om_layout::Rect {
     om_layout::Rect {
         top: f64::from(r.top()),
