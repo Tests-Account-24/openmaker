@@ -10925,65 +10925,52 @@ mod tests {
         .drop_without_applying_deltas();
     }
 
-    /// The notes OpenMaker draws itself in the document's zoom layer are
-    /// rasterized at the zoom, as the layout's own text is
-    /// ([#913](https://github.com/OpenMaker-Dev/openmaker/issues/913)): at
-    /// 200% their glyphs take twice the atlas pixels of 100%, at twice the
-    /// size.
-    #[test]
-    fn own_notes_in_the_zoom_layer_are_rasterized_at_the_zoom() {
-        // Each text's first glyph's atlas width and its painted rect, from
-        // the zoom layer's origin.
-        let paint = |factor: f32| {
-            let ctx = egui::Context::default();
-            let mut origin = egui::Pos2::ZERO;
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                origin = zoom::show(ui, vec2(300.0, 120.0), factor, |ui| {
-                    let part = Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 24.0));
-                    paint_note(ui, part, "Sub-summary part not shown");
-                    let mut band =
-                        ui.new_child(UiBuilder::new().max_rect(part.translate(vec2(0.0, 30.0))));
-                    list_notice(&mut band, 300.0, "No sub-summary parts");
-                    let band = part.translate(vec2(0.0, 60.0));
-                    container::paint_note(ui, band, "Media note");
-                    let icon = Rect::from_min_size(pos2(4.0, 90.0), vec2(20.0, 20.0));
-                    paint_calculated_icon(ui, "", icon, None);
-                })
-                .response
-                .rect
-                .min;
-            });
-            let shapes = std::mem::take(&mut output.shapes);
-            output.drop_without_applying_deltas();
-            shapes
-                .into_iter()
-                .filter_map(|clipped| match clipped.shape {
-                    egui::Shape::Text(text) => {
-                        let glyph = &text.galley.rows[0].glyphs[0];
-                        let rect = text.visual_bounding_rect().translate(-origin.to_vec2());
-                        Some((
-                            text.galley.text().to_owned(),
-                            (glyph.uv_rect.max[0] - glyph.uv_rect.min[0], rect),
-                        ))
-                    }
-                    _ => None,
-                })
-                .collect::<std::collections::BTreeMap<_, _>>()
-        };
-        let (actual, zoomed) = (paint(1.0), paint(2.0));
-        assert_eq!(
-            zoomed.keys().collect::<Vec<_>>(),
-            [
-                "Media note",
-                "No sub-summary parts",
-                "Sub-summary part not shown",
-                "\u{26a0}"
-            ]
-        );
-        for (text, (texels, rect)) in &zoomed {
+    /// The texts `paint` draws in the document's zoom layer, `size` points
+    /// at `factor`: by its text, each one's first glyph's atlas width and
+    /// its painted rect from the layer's origin.
+    fn zoom_layer_texts(
+        size: egui::Vec2,
+        factor: f32,
+        mut paint: impl FnMut(&mut Ui),
+    ) -> BTreeMap<String, (u16, Rect)> {
+        let ctx = egui::Context::default();
+        let mut origin = egui::Pos2::ZERO;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            origin = zoom::show(ui, size, factor, &mut paint).response.rect.min;
+        });
+        let shapes = std::mem::take(&mut output.shapes);
+        output.drop_without_applying_deltas();
+        shapes
+            .into_iter()
+            .filter_map(|clipped| match clipped.shape {
+                egui::Shape::Text(text) => {
+                    let glyph = &text.galley.rows[0].glyphs[0];
+                    let rect = text.visual_bounding_rect().translate(-origin.to_vec2());
+                    Some((
+                        text.galley.text().to_owned(),
+                        (glyph.uv_rect.max[0] - glyph.uv_rect.min[0], rect),
+                    ))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The texts of `actual` and `zoomed`, from [`zoom_layer_texts`] at 100%
+    /// and 200%, are `texts`, rasterized at the zoom: at 200% their glyphs
+    /// take at least `ratio` times the atlas pixels of 100% (a 100% raster
+    /// scaled up takes the same), at twice the size and place.
+    fn assert_rasterized_at_the_zoom(
+        texts: &[&str],
+        ratio: f32,
+        actual: &BTreeMap<String, (u16, Rect)>,
+        zoomed: &BTreeMap<String, (u16, Rect)>,
+    ) {
+        assert_eq!(zoomed.keys().collect::<Vec<_>>(), texts);
+        for (text, &(texels, rect)) in zoomed {
             let (unzoomed, at_100) = actual[text];
             assert!(
-                f32::from(*texels) >= 1.8 * f32::from(unzoomed),
+                f32::from(texels) >= ratio * f32::from(unzoomed),
                 "{text}: {texels} texels at 200%, {unzoomed} at 100%"
             );
             let expected = Rect::from_min_max(at_100.min * 2.0, at_100.max * 2.0);
@@ -10993,6 +10980,65 @@ mod tests {
                 "{text}: {rect:?} at 200%, {at_100:?} at 100%"
             );
         }
+    }
+
+    /// The notes OpenMaker draws itself in the document's zoom layer are
+    /// rasterized at the zoom, as the layout's own text is
+    /// ([#913](https://github.com/OpenMaker-Dev/openmaker/issues/913)).
+    #[test]
+    fn own_notes_in_the_zoom_layer_are_rasterized_at_the_zoom() {
+        let paint = |factor: f32| {
+            zoom_layer_texts(vec2(300.0, 120.0), factor, |ui| {
+                let part = Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 24.0));
+                paint_note(ui, part, "Sub-summary part not shown");
+                let mut band =
+                    ui.new_child(UiBuilder::new().max_rect(part.translate(vec2(0.0, 30.0))));
+                list_notice(&mut band, 300.0, "No sub-summary parts");
+                let band = part.translate(vec2(0.0, 60.0));
+                container::paint_note(ui, band, "Media note");
+                let icon = Rect::from_min_size(pos2(4.0, 90.0), vec2(20.0, 20.0));
+                paint_calculated_icon(ui, "", icon, None);
+            })
+        };
+        assert_rasterized_at_the_zoom(
+            &[
+                "Media note",
+                "No sub-summary parts",
+                "Sub-summary part not shown",
+                "\u{26a0}",
+            ],
+            1.8,
+            &paint(1.0),
+            &paint(2.0),
+        );
+    }
+
+    /// A PDF's page bar, whose texts egui's own widgets draw in the zoom
+    /// layer, is rasterized at the zoom too
+    /// ([#2128](https://github.com/OpenMaker-Dev/openmaker/issues/2128)).
+    /// Its glyphs are a few atlas pixels wide, so one pixel more at 100%
+    /// moves the ratio: "›" takes 4 at 100% and 6 at 200%.
+    #[test]
+    fn the_page_bar_is_rasterized_at_the_zoom() {
+        let paint = |factor: f32| {
+            zoom_layer_texts(vec2(120.0, 160.0), factor, |ui| {
+                let pdf = [7; 16];
+                let mut pictures = container::Pictures::with_page_sizes(
+                    pdf,
+                    &[[100, 200], [200, 300], [100, 100]],
+                );
+                let frame = Rect::from_min_size(egui::Pos2::ZERO, vec2(120.0, 160.0));
+                container::paint_pdf_view(
+                    ui,
+                    &mut pictures,
+                    pdf,
+                    &mut || None,
+                    frame,
+                    egui::Id::unique("pdf"),
+                );
+            })
+        };
+        assert_rasterized_at_the_zoom(&["1 / 3", "‹", "›"], 1.5, &paint(1.0), &paint(2.0));
     }
 
     #[test]

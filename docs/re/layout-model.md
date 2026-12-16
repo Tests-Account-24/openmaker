@@ -495,10 +495,33 @@ from the top and the sixth at 167.38 pt. The row spacings were 11.7,
 30.6, 30.6, 11.7 and 11.7 pt. Without the setup step the same
 inputs gave one portrait page with only five columns visible.
 
-[I] A single body that fits after sliding can print whole with `0x80`.
-[U] The final part height, whether the bit affects sliding, clipping or
-continuation, and the effect on tall bodies with several records,
-other part types or combinations of bits.
+[O] The same run on a disposable copy with `0x80` cleared on this body
+alone saved six pages. The 403 characters PDFKit extracted from page
+one matched the one-page PDF byte for byte. Each later page had 48
+characters. Their text was not recorded and no page's images were
+compared ([#1385](https://github.com/OpenMaker-Dev/openmaker/issues/1385)).
+
+[I] Part height: without `0x80` Pro paginates this body by its saved
+height, with `0x80` by its height after sliding. Six pages of a 3,348 pt
+body means each held between 558 and 669.6 pt of it (3,348 / 6 and
+3,348 / 5). The space OpenMaker computes between the top margin and
+the footer for this page, 597.556 pt, is in that range. So is the
+whole printable height, so the evidence does not show whether the
+footer's height is taken off each page. The five-page copy above fits
+the same rule on a portrait page. Sliding: page one's text was the
+same, so the text objects slid as with the bit and printed there.
+Continuation: the 48 characters on each later page are probably the
+repeated footer, which would leave no text of the body there.
+[U] Clipping: complete extracted text does not show that nothing was
+cut, since text whose ink a part edge cut still extracted whole
+(**Labels at the bottom of a body** below). Whether ink on page one
+was cut, and where pictures, lines and other content without text
+printed, are unknown until the pages' images are compared. Also
+unknown: what the bit means in general; whether a part that fits on a
+page also keeps its saved height without the bit, which one record
+cannot show; saved heights just above and below a page boundary,
+several records, a header, other part types and other combinations of
+bits; and where objects that land on a break or past page one print.
 
 **Group headings stay with their first record.** [O] FileMaker Pro 26.0.3's PDF
 of the Tasks starter's Task List (#263, 2026-11-13) shows this. The 60 records
@@ -1161,10 +1184,10 @@ Serialize` 0x4790b0 writes it as field 1, `textFlags` at + 0x18c as field
 | Bit | Meaning |
 |---|---|
 | `0x2` | the label is a calculation (`KLabelCalc`, 5.5) rather than stored text |
-| `0x4` | "Calculated icon" (26.1.1): the icon is the SVG text a calculation returns, `KButtonIconSvgCalc` (`91`) in the object's attribute record `[4, 5, L, 5, O]`; without it the icon is the library image `libraryKey` |
+| `0x4` | "Calculated icon" (26.1.1): the icon is the SVG text a calculation returns, `KButtonIconSvgCalc` (`0x91`, decimal 145) in the object's attribute record `[4, 5, L, 5, O]`; without it the icon is the library image `libraryKey` |
 
 `SetButtonIconSvgCalcText` (0x45858c) stores the formula with
-`DBCalcFormula::Set` under the object key and `91`, with no context
+`DBCalcFormula::Set` under the object key and `0x91`, with no context
 occurrence (`KUnknown`), as the other object calculations of 5.5. The
 functions are on `ButtonLayoutObject`, the class of buttons, button bar
 segments and popover buttons; Claris documents the option in Button Setup
@@ -1662,7 +1685,7 @@ through FMEngine's GOT bindings and Ghidra cross-references):
 | Field entry calc | `KFieldEntryCalc` | `FieldLayoutObject::GetFieldEntryCalc` |
 | Button label, popover title, tab panel label (calcs) | `KLabelCalc` | `ButtonLayoutObject::GetLabelCalc`, `PopoverLayoutObject::GetTitleCalc`, `TabLayoutObject::Panel::GetPanelCalc` |
 | Active button bar segment (calc) | `KActiveObjectCalc` | `SegmentedBarLayoutObject::GetActiveSegmentCalc` |
-| Calculated button icon (SVG calc, 26.1.1) | `KButtonIconSvgCalc` (`91`) | `ButtonLayoutObject::GetButtonIconSvgCalc` @0x458326, `SetButtonIconSvgCalcText` @0x45858c (26.1.1 FMEngine); applies with `buttonObj.flags` `0x4` (5.3.4) |
+| Calculated button icon (SVG calc, 26.1.1) | `KButtonIconSvgCalc` (`0x91`, decimal 145; stored `02 01 91`, [catalogs/hbkey-constants.csv](catalogs/hbkey-constants.csv)) | `ButtonLayoutObject::GetButtonIconSvgCalc` @0x458326, `SetButtonIconSvgCalcText` @0x45858c (26.1.1 FMEngine); applies with `buttonObj.flags` `0x4` (5.3.4) |
 | Text content, merge fields, layout calculations | `KLayoutCalcs`, `KTempTextLayoutCalc` | `LayoutObject::LayCalc_StoreTextAsDBCalc`, `GetLayoutCalculationResult` |
 | Web viewer and chart settings | `KExternalOptions` | `ExternalLayoutObject::GetExternalProperties` @0x3d961e |
 
@@ -3107,14 +3130,20 @@ CSS color with a raw `#` displayed the styled text after the hash.
 Data URL fragments, other media types and base64 were outside that
 comparison. [Native check](https://github.com/OpenMaker-Dev/openmaker/issues/1129#issuecomment-7202980493)
 
+[O, Windows, 2026-12-16] Pro rendered a calculated HTML calendar in a
+second window, including the month grid after literal CSS color hashes.
+The WebView2 child showed a local asset address. [I] Pro supplies the
+HTML as a document. Navigating WebView2 directly to the same literal
+data URL in OpenMaker left the grid blank.
+
 OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
 
 - Browse evaluates the address on the current record in Form view and on
   each row's record in List view, and shows it in a native view (wry): on
   Linux a WebKitGTK view whose X11 window is a child of its window's own X11
   window, or, with the Wayland backend, a page Browse paints itself (below),
-  on macOS a WKWebView in a clipping view of its window's content
-  view (below). The view lies at the
+  on macOS a WKWebView in a clipping view of its window's content view,
+  on Windows a WebView2 child window. The view lies at the
   object's rectangle, clipped to the document's scroll area
   and zoomed with it; the view hides while egui draws anything over it
   (menus, pop-ups, dialogs, popovers) and is destroyed when the object is no
@@ -3169,6 +3198,24 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   longer than 16 MiB, or one that would put more than 256 messages or
   32 MiB (each counted as at least 1 KiB) in wait for the app, is dropped
   [I, OpenMaker's bounds; FileMaker's are unmeasured].
+- On Windows (`web_viewer/webview2.rs`) the UI thread creates each
+  WebView2 child hidden, attaches it to the viewport's window, and sets
+  its clipping region in physical pixels. With interaction off the child
+  is disabled. For literal `data:text/html,` markup, OpenMaker decodes
+  percent escapes once and passes the document to `NavigateToString`
+  (its address is `about:blank`). Encoded URLs still navigate as URLs.
+  A navigation can finish without replacing the page, as with HTTP 204
+  or a refused download. Fragment and same-page history changes can
+  raise no navigation events. OpenMaker waits up to 250 ms for a start.
+  This is OpenMaker's choice. Once a load starts it has no such timeout.
+  Wry omits the navigation IDs, so when loads overlap OpenMaker waits
+  for all of them to finish before allowing a script to call the page.
+  Otherwise a cancelled load could make the old page answer for the new one.
+  With script integration enabled the main document gets the FileMaker
+  functions. Its WebMessageReceived
+  handler passes messages to the app, which drops messages from replaced
+  documents and closed views. The Windows native tests invoke a page's
+  button through UI Automation and sample the visible List row colors.
 - On macOS (`web_viewer/appkit.rs`) AppKit's views live on the main thread,
   where the app's frames run: commands apply as they come, and a page is
   made at the end of the frame, with wry, as a child of the root window,
@@ -3404,7 +3451,8 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   it did not list just before the viewport was shown is that viewport's,
   since winit makes it there on the main thread; when that moment shows
   several, the one of them with the viewport's title, then or on a later
-  frame. A window that was there before is never taken.
+  frame. Windows compares the UI thread's top-level winit windows at
+  the same two points. A window that was there before is never taken.
   When eframe recreates a viewport's window (some builder
   changes), or a window moves to the root viewport, its views are made
   again in the new native window. Where egui embeds a window's viewport
@@ -3415,7 +3463,7 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   paints above that window (another embedded window raised over it, menus,
   pop-ups); the root's own views hide under the embedded window. A test
   checks the native windows in eframe's real event loop under Xvfb, and
-  another, on a WebKitGTK build, renders a page in a second window's List
+  another, on all three desktops, renders a page in a second window's List
   rows, each row its own record's, with native and with embedded viewports
   (`tests/web_viewer_windows_native.rs`).
 - [Documented] [Claris, Working with web viewers on layouts](https://help.claris.com/en/pro-help/content/web-viewers.html)
@@ -3471,8 +3519,7 @@ OpenMaker's runtime (`om-gui` `web_viewer`, the `web-viewer` feature):
   once). A callback is routed by the view's window id, window UUID, session
   epoch, file, layout and object; one from a destroyed view, a closed
   window or an earlier session is dropped.
-- Not yet: a Windows (WebView2) adapter, views in
-  native Wayland windows, pages on cards (a card's own layer counts as
+- Not yet: pages on cards (a card's own layer counts as
   covering them: [#1028](https://github.com/OpenMaker-Dev/openmaker/issues/1028)), Find mode's "Display content in Find
   mode", progress bar and status messages, `GetLayoutObjectAttribute`'s
   `source`/`content` of a live page, `fmp:` URLs from pages, Reset clearing
@@ -4847,7 +4894,7 @@ name 26.0.3.307a.
 15. For the other 26.1.1 options (5.3.2, 5.3.4, 5.4.1): a layout saved by
     FileMaker Pro 26.1.1, to confirm the bits as stored; whether popover
     buttons offer the calculated icon; what FileMaker Pro 26.0 shows for
-    each (the bits and `91` have no reader there [I]).
+    each (the bits and `0x91` have no reader there [I]).
 
 ## 13. Implications for OpenMaker
 

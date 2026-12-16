@@ -1131,10 +1131,7 @@ impl OpenMakerApp {
     /// (script-runtime.md 13.24), and Revert Record brings it back; the
     /// user's edits of it go with it.
     pub(super) fn delete_portal_row(&mut self, row: SelectedRow) {
-        let Some(session) = &self.w.session else {
-            return;
-        };
-        let Some(layout) = session.layout else {
+        let Some((layout, _)) = self.delete_target() else {
             return;
         };
         // A refresh can move the selected record while the confirmation
@@ -1165,14 +1162,31 @@ impl OpenMakerApp {
             .take()
             .map(|(_, _, open)| open)
             .unwrap_or_default();
-        open.related
-            .retain(|d| !(d.table == row.table && d.record == Some(row.record)));
+        let key = crate::scripting::DraftKey::fresh();
+        open.related.retain_mut(|draft| {
+            if draft.table != row.table || draft.record != Some(row.record) {
+                return true;
+            }
+            // The worker checks field types and provider ownership on
+            // discard. Keep only possible library references until then.
+            draft.cells.retain(|_, value| {
+                value
+                    .as_deref()
+                    .and_then(om_data::containers::reference)
+                    .is_some()
+            });
+            if !draft.cells.is_empty() {
+                open.deleted_row_containers
+                    .insert(key, std::mem::take(&mut draft.cells));
+            }
+            false
+        });
         open.related.push(RelatedDraft {
             first_totals: Default::default(),
             inserted_original: None,
             line_display: Default::default(),
             assigned_inputs: Default::default(),
-            key: crate::scripting::DraftKey::fresh(),
+            key,
             reserved: None,
             matched_cells: Default::default(),
             occurrence: row.occurrence,

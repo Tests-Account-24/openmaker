@@ -1038,7 +1038,7 @@ Browse shows no authoring part tabs or object kind captions.
   Image-only buttons keep their icon centered in the whole frame.
 - A button with FileMaker Pro 26.1's "Calculated icon" (`buttonObj.flags`
   `0x4`, layout-model.md 5.3.4) shows in Browse the SVG text its
-  `KButtonIconSvgCalc` formula (`91`) gives on the record, in the library
+  `KButtonIconSvgCalc` formula (`0x91`) gives on the record, in the library
   icon's place, drawn by the same SVG worker. "Image only" hides its label,
   as for a library icon. Text the worker cannot draw, or none, shows a
   warning sign, as FileMaker Pro shows a warning icon for SVG it does not
@@ -1416,8 +1416,10 @@ epaint's 1024-pixel limit, past which epaint draws no glyph. The notes
 OpenMaker draws itself in a zoomed Browse layout are rasterized at the
 final size too: a sub-summary part's note, List view's notice and
 "Loading…", the warning sign for a calculated icon, the note under a media
-file that does not play and a web viewer's note. A PDF's page bar
-([#2128](https://github.com/OpenMaker-Dev/openmaker/issues/2128)) and the
+file that does not play and a web viewer's note. So are the texts of a
+PDF's page bar (previous, which page shows, next): zoomed, each egui
+widget there gets the galley egui would lay out for it, rasterized at the
+final size; at 100% it gets its plain text, which egui lays out. The
 Layout mode canvas's own captions
 ([#2129](https://github.com/OpenMaker-Dev/openmaker/issues/2129)) keep the
 unzoomed raster.
@@ -1444,7 +1446,11 @@ way; the wheel and the scroll bars still scroll them.
 A field being typed in lays its text out at the zoom as well, in Form, List
 and Find (`field_galley`, and the single-line editor's layouter), so its text
 stays as sharp as the field's text at rest; an empty editor's placeholder is
-egui's ([#2128](https://github.com/OpenMaker-Dev/openmaker/issues/2128)).
+egui's ([#2128](https://github.com/OpenMaker-Dev/openmaker/issues/2128)). It
+waits for a budget on the font atlas the zoomed rasters fill
+([#2223](https://github.com/OpenMaker-Dev/openmaker/issues/2223)): a long
+placeholder rasterized at 400% overflows the atlas, even while the field's
+text hides it.
 Text `scaled_text` cannot rebuild (justified, elided or with leading space)
 keeps the unzoomed raster in the editor too, as do lines that a small zoom
 and font would put on one pixel row. A new zoom brings a scrolling
@@ -2364,11 +2370,15 @@ the record itself; FileMaker Pro locks a record as editing begins
 is edited is unmeasured.
 
 Revert reloads the host's values. The toolbar, Records menu and keyboard
-shortcut for [Delete Record](https://github.com/OpenMaker-Dev/openmaker/issues/2005)
-wait for the current record to load before becoming available. A script
-can leave a record number on screen before its page arrives. This check
-does not affect Delete All Records or Delete Found Records. FileMaker
-Pro's behavior during that wait is unmeasured.
+shortcut enable Delete Record only after the
+[current record loads](https://github.com/OpenMaker-Dev/openmaker/issues/2005).
+During a refresh the [previous page](https://github.com/OpenMaker-Dev/openmaker/issues/2075)
+can still show a different record at the same position. OpenMaker checks
+the page again on confirmation. If the page is out of date or the
+record or layout has changed, it cancels the deletion. This also protects
+a selected portal row when its parent record is loading. Delete All
+Records and Delete Found Records keep their own availability rules.
+FileMaker Pro's behavior during that wait is unmeasured.
 
 Delete Record asks "Permanently delete this ENTIRE record?" with Cancel
 and Delete, local or hosted, as FileMaker Pro does on a local file
@@ -2940,10 +2950,9 @@ stored tab order.
   waits.
   - Placed: every window of the file reads the layout again, and the edit
     box shows in Layout mode and in Browse.
-  - The layout changed since it was shown (306): nothing is written, the
-    remaining drafts are retained and the layout is read again. Their
-    original revisions are kept, so Save cannot silently overwrite another
-    client's changes; Revert explicitly discards them.
+  - If the layout changed since it was shown (306), the host refuses the
+    field placement. OpenMaker reads the layout again and keeps the new
+    fields with their original revisions. Revert Layout discards them.
   - The layout's occurrence shows another table than the one the field was
     chosen from (306, also with the layout itself unchanged): nothing is
     written, rather than placing that table's field of the same id; the
@@ -2960,9 +2969,19 @@ stored tab order.
 
 Save Layout sends a sequence of checked operations. After a partially
 successful Save, acknowledged objects are stored. Revert discards only
-the remaining work. A new field keeps its original table identity. If
-the host's answer is lost, the draft stays for the next Save to check.
-Its revision advances only after a confirmed change by this window.
+the remaining work. A new field keeps its original table identity and
+its revision advances only after a confirmed change by this window.
+
+**New objects after a conflict.** If the host [refuses a new button,
+text object, portal or web viewer](https://github.com/OpenMaker-Dev/openmaker/issues/1082)
+with error 306, the window keeps its frame and settings on the refreshed
+layout. Check its position, then choose Save Layout again to place it
+or Revert Layout to discard unsaved changes. The second Save checks
+the addition against the revision just read. It does not change the
+revision checks for existing objects or new fields. If the host gives
+no status, the draft keeps its original revision so the host can check
+whether it already placed the object. These retry rules are OpenMaker's.
+FileMaker Pro locks the layout for editing.
 
 **Undo and Redo.** Edit > Undo and Redo (Ctrl/Cmd-Z and Shift-Ctrl/Cmd-Z)
 step through this window's unsaved changes. Each drag or arrow-key nudge
@@ -2995,9 +3014,8 @@ layouts"). A drag on the canvas draws its frame, in whole points; a click
 starts one 120 by 20 points where it is (OpenMaker's choice: FileMaker
 Pro's Text tool grows the text as it is typed). The text is typed in the
 dashed box on the canvas, which takes the keyboard when drawn; the
-Inspector shows its frame. Save Layout places it, after any moves and
-deletions, as it places a field, and an empty text is not sent. Revert
-Layout drops it. One new object (field, button or text) waits at a time.
+Inspector shows its frame. Save Layout places it after any moves and
+deletions. An empty text is not sent. Revert Layout drops it.
 A stored text's words are retyped as the next paragraph describes.
 
 **Retyping a text.** In Layout mode the canvas shows a text object's
@@ -3036,8 +3054,7 @@ a script or a single step, with `DataProvider::place_layout_button`
   that has no action yet. Button Setup… in the Inspector,
   or a double click on the new button, opens it again; the Inspector also
   shows the frame.
-- **Save Layout** sends it as it sends a new field, with the layout's
-  revision, and the answers are handled the same way. Refused before
+- **Save Layout** sends the button with the layout's revision. Refused before
   anything is sent: a Perform Script whose script is specified by name or
   belongs to another file, and a single step with something stored that
   its schema does not explain (what the Script Workspace cannot edit) or
@@ -3093,8 +3110,8 @@ with fields in its first row, with `DataProvider::place_layout_portal`
   divided, its fields where operation 21 places them, captioned
   `::Name`, and its occurrence's name below the first row. A double click
   opens Portal Setup again, with the fields kept.
-- **Save Layout** sends it as it sends a new field, with the layout's
-  revision, and the answers are handled the same way.
+- **Save Layout** sends the portal and its fields together, with the
+  layout's revision.
 
 One new object at a time: while a new field waits for Save Layout the
 Button and Portal tools draw nothing, and so on for each of them.
