@@ -2213,6 +2213,13 @@ impl NativeProvider {
             let reuse = self.preview_reuse(id, table.id, &on_creation)?;
             environment.serials = reuse.serials;
             reuse.stamp.apply(&mut environment);
+            // A refusal before op71 leaves the preview for another attempt.
+            // Replay its samples, keeping new draws private to this write.
+            // At op71 create_with consumes the preview, so no copy needs
+            // to be adopted by a held record.
+            if let Some(clock) = &mut environment.context.creation_utc_clock {
+                *clock = clock.private_copy();
+            }
         }
         let txn = self.new_transaction();
         let result = (|| match record {
