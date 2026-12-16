@@ -1935,7 +1935,10 @@ B, `g2` by B and K, `gu`, `gk` grouped by B but unsorted or sorted by K:
 - Without groups a summary by a break field is empty when the found set is
   unsorted or sorted by the break field (x01 `x_sorted`; x05 `ub`, `sb`).
   When it is sorted by other fields only (`kb`), every row holds the grand
-  summary.
+  summary. Sorted by K alone, the running total by B was 15 on all
+  six rows, alongside the record values 5, 6, 10, 12, 12 and 15.
+  The subtotaled fraction by B was 1 on every row even though the
+  record's own subtotaled fraction was empty.
 - In a grouped export a summary without a break field shows the grand
   summary, `GetSummary ( s ; s )`, on the first row only:
   - a running total or count: the found set's total or count, with restart
@@ -2051,7 +2054,9 @@ generated for x05, differs in:
   SRCR, SFS and SA columns in `gu` and `gk` on a six-record test file.
   This check did not cover repeating summaries.
 - summaries by a break field without groups, sorted by other fields
-  ([#195](https://github.com/OpenMaker-Dev/openmaker/issues/195));
+  ([#195](https://github.com/OpenMaker-Dev/openmaker/issues/195)).
+  Desktop and server scripts now match the recorded S, SRT, SRCR, SFS
+  and SA columns by B in `ub`, `sb` and `kb` on a six-record test file.
 - Excel and dBase with repeating fields, no file ([#196](https://github.com/OpenMaker-Dev/openmaker/issues/196)).
 
 Every other exported value of x05 is equal; FMPXMLRESULT's product
