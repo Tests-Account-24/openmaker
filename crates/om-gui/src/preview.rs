@@ -742,8 +742,12 @@ pub(crate) fn paint(
                     // on the same baseline keep their own labels. Each label
                     // covers its lines where they are drawn, turned with the
                     // object, and only what of them their clip, the portal
-                    // row and the part leave. A checkbox set's lines are its
-                    // items' labels, which name the items below.
+                    // row and the part leave. Only runs that show join a
+                    // label's box: the empty edge rects of two runs cut away
+                    // on different edges would enclose a box that shows
+                    // neither, so a label none of whose runs show keeps its
+                    // first run's. A checkbox set's lines are its items'
+                    // labels, which name the items below.
                     if object.checks.is_empty() {
                         let mut labels: Vec<(String, Rect)> = Vec::new();
                         for line in &object.text {
@@ -756,7 +760,13 @@ pub(crate) fn paint(
                             match labels.last_mut() {
                                 Some((label, bounds)) if line.continues => {
                                     label.extend(text);
-                                    *bounds = bounds.union(drawn);
+                                    if drawn.is_positive() {
+                                        *bounds = if bounds.is_positive() {
+                                            bounds.union(drawn)
+                                        } else {
+                                            drawn
+                                        };
+                                    }
                                 }
                                 _ => labels.push((text.collect(), drawn)),
                             }

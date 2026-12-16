@@ -6641,6 +6641,36 @@ fn character_runs_print_in_their_own_colors() {
         assert!((paper.margins.left + 87.0 - colon - advance(":") * 10.0 / 12.0).abs() < 0.001);
     }
     assert_eq!(render(&pair, "Due!").unwrap_err().0, 3);
+    // In Preview, a 650-point layout on Letter with "Due" at 7 points puts
+    // "Due" below the part's bottom and the colon past the printable width.
+    // Neither shows, so the one "Due:" label marks no area, not the box
+    // joining the two edges the runs are cut at
+    // ([#2152](https://github.com/OpenMaker-Dev/openmaker/issues/2152)).
+    {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut cut = pair.clone();
+        cut.def.as_mut().unwrap().base_width = 650.0;
+        let paper = om_layout::pagination::PageSize::for_layout(&cut).unwrap();
+        let caption = &mut cut.objects.objects[0];
+        caption.bounds = Some(rect(paper.printable_width() - 70.0, 97.0, 76.0, 17.0));
+        let due = &mut caption.rich_text.as_mut().unwrap().character_runs[0].style;
+        due.font_size = Some(7.0);
+        due.raw[7] = 7;
+        let mut content = |_: &LayoutObject, _| Ok::<_, crate::report::ReportError>("Due:".into());
+        let plan = (crate::report::render_pdf(&cut, 1, paper, &[], &mut content).unwrap()).plan;
+        let scene =
+            crate::report::prepare_page(&cut, &plan, 0, &Default::default(), &mut content).unwrap();
+        let preview = egui_kittest::Harness::builder()
+            .with_context_setup(crate::theme::install)
+            .build_ui(move |ui| crate::preview::paint(ui, &scene, &plan.paper));
+        let nodes: Vec<(String, egui::Rect)> = (preview
+            .query_all_by_role(egui::accesskit::Role::Label))
+        .map(|node| (node.accesskit_node().value().unwrap(), node.rect()))
+        .collect();
+        assert_eq!(nodes.len(), 1, "{nodes:?}");
+        assert_eq!(nodes[0].0, "Due:");
+        assert_eq!(nodes[0].1.area(), 0.0, "{nodes:?}");
+    }
 
     // An explicit size of 0 is not an unset size, nor are two sizes one.
     let mixed = (3, "Mixed character styles are unsupported".to_owned());

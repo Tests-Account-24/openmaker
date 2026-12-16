@@ -127,7 +127,7 @@ its own label. Each label covers its line where it is drawn: from the
 line's start across its characters' advances, and from the face's ascent
 above the baseline to its descent below, turned with a turned label, and
 only what of it the box its text is cut at, the portal row and the part
-leave. A line cut away entirely keeps its label with an empty box on the
+leave. A line cut away entirely keeps its label with an empty box on an
 edge it is cut at; whether such a line should stay exposed at all is
 [#1302](https://github.com/OpenMaker-Dev/openmaker/issues/1302). These
 per-line bounds are OpenMaker's choice. A
