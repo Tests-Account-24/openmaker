@@ -560,9 +560,13 @@ independently. The property was on the normal body style (type 34).
 Both properties used component 1, state 1. With 616 set to 1, rows 2,
 4 and 6 printed orange whether the bit was set or clear. On five pages
 these were the sole row on page two, the first on page four and the
-continued row on page five. With 616 set to 0 all six rows stayed
-white. [U] Other alternate style properties, the active row and how
-the Part Setup checkboxes write these settings.
+continued row on page five, the last group's continuation. With 616
+set to 0 all six rows stayed white. [I] The count runs over the
+printed records in order: neither a group nor a page restarts it.
+[U] Other alternate style properties and how they combine with the
+normal body style, a body split across pages, a print of the current
+record only or starting after the first record, the active row, and
+how the Part Setup checkboxes write these settings.
 
 **The printed page behind the parts.** [O] FileMaker Pro 26.0.3's PDFs of
 Task Details, Content Details and Content List show the order in which a page
@@ -853,14 +857,23 @@ the script goes on. A later field/navigation step takes precedence over
 that pending focus.
 No open popover is success without an event. These window, no-op and button
 entry rules are documented by Claris ([Close Popover](https://help.claris.com/en/pro-help/content/close-popover.html),
-[OnObjectEnter](https://help.claris.com/en/pro-help/content/onobjectenter.html));
-the generic field stages reuse the client's existing exit lifecycle, without
-a native desktop probe. [I] A portal row's field gets OnObjectValidate and
-OnObjectSave only when it has an unsaved editor change, the rule a step
-leaving a field follows (script-runtime.md, desktop implementation notes,
-#1030; [#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
-Other closing rules (a click elsewhere, Esc, a layout change) remain [U] and
-are not modelled.
+[OnObjectEnter](https://help.claris.com/en/pro-help/content/onobjectenter.html)).
+
+[O] In FileMaker Pro 26.1.1 on macOS, a local Browse popover held a
+portal with two saved rows. Three field triggers logged their order
+just for Close Popover on row 2's Number field
+([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
+With the field still at 7, only OnObjectExit ran, both with no edits
+and after Set Field changed row 1 from 33 to 11. In a separate run,
+Insert Text without a target or Select appended 9 to the 7. Closing
+then ran OnObjectValidate, OnObjectSave and OnObjectExit in that order.
+All three closes returned 0 and cleared the active field and portal row.
+
+[I] The field's own unsaved input determines whether it validates
+and saves on close. [U] Keyboard input, other field types, later
+repetitions, deleted rows, vetoes and hosted files were not compared.
+Other closing rules (a click elsewhere, Esc, a layout change) remain
+[U] and are not modelled.
 
 The wheel in Browse Form view: how FileMaker routes the mouse wheel and
 trackpad scrolling between a portal and its window is [U]; no capture records
@@ -1021,6 +1034,24 @@ at 325 pt with the right edge past the portal.
 Moving a field from 17 pt to 34 or 325 pt removed both distinct values
 from the image and text selection. The control label stayed in place.
 All seven exports had two pages.
+
+**Printed row pitch.** [O, the same exports,
+[#1406](https://github.com/OpenMaker-Dev/openmaker/issues/1406)] The
+two distinct field values in those rows had the captions' tops 34.000 pt
+apart. That is the frame's whole height over `numRows`, 476 / 14. The
+height inside the top and bottom borders over `numRows`, 475.5 / 14,
+would give 33.964 pt. [I] Printed rows are spaced by the frame's height
+over its rows, borders included. The first row still starts inside the
+top border (above), so the borders shorten only the last row, here by
+0.5 pt. [U] The last row's position and clip (the trial showed two
+records), other border widths, a height that does not divide evenly, and
+the spacing in native Preview and in Browse
+([#2189](https://github.com/OpenMaker-Dev/openmaker/issues/2189),
+[#2190](https://github.com/OpenMaker-Dev/openmaker/issues/2190)). With
+thick borders the whole-height rule can leave out a row, or an object in
+the last row that the inner height would print: 60 pt of 3 rows with
+10 pt borders leaves room for 2. Whether Pro does is unmeasured.
+OpenMaker still spaces printed rows by the inner height.
 
 [I] A label or field starting at or below the first row's bottom
 contributes nothing to the printed rows, even if its stored parent
@@ -1358,8 +1389,13 @@ macOS, local Browse, [#1721](https://github.com/OpenMaker-Dev/openmaker/issues/1
 On two copies of a form, starting outside any field, clicking a populated
 View Only text box left the active field name and contents empty. Clicking
 an empty Edit text box gave its field name. Both clicks left the record
-closed. [U] Select Only, Set by Calculation, List view and clicking while
-another field has an unsaved edit.
+closed. On a separate local copy in the same version, clicking an Edit
+box in saved portal row 1 showed a caret and highlighted the row. Clicking
+a View Only box on the parent removed the editor and highlight. The next
+script read active portal row 0
+([#1724](https://github.com/OpenMaker-Dev/openmaker/issues/1724)).
+[U] A click during a portal refresh, Select Only, Set by Calculation,
+List view and clicking while another field has an unsaved edit.
 
 Field entry behavior [O: FMEngine 26.0.3 arm64, static disassembly only;
 Claris: FileMaker Pro Help, "Allowing or preventing entry into fields"].
@@ -1395,6 +1431,17 @@ the blank creation row when clicked
 [U] The target of Delete Record, a click that leaves a modified field
 or meets a refused exit, a row already begun by typing, Select Only,
 Set by Calculation and entry by script.
+
+[O: FileMaker Pro 26.1.1, macOS, local Browse,
+[#1730](https://github.com/OpenMaker-Dev/openmaker/issues/1730)] On three
+copies of a form, clicking a View Only text box in saved portal row 2
+highlighted the row. With no further click the next script read active
+row 2 and price 7. Set Field changed the prices from 33 and 7 to 33
+and 77. Clicking the layout background or a View Only text box on the
+parent record removed the highlight. In both cases the script read row
+0 and price 33. Set Field left 77 and 7. Set Field and Revert Record
+returned 0 in all three copies. RecordOpenState was 0 at script start
+and after Revert. [U] A creation row, an open edit and hosted files.
 
 Repetitions [O: `FieldRepetitions`, 2026-10-29]: `numOfReps` is the number
 of repetitions shown, stored negative when they run across (`-9` is `9
@@ -1434,7 +1481,8 @@ second at 2. Only repetition 5 contained the test word.
   words respectively, and when the ordinary global Number holding 1
   was compared with 2 and 1 respectively. Save Records as PDF on
   those three copies also showed only the first row. The six populated
-  words had the same positions in all three PDFs.
+  words had the same positions in all three PDFs
+  ([#1388](https://github.com/OpenMaker-Dev/openmaker/issues/1388)).
 
 [I] A hide condition uses the first displayed repetition for the
 whole field. Browse evaluates a field's conditional formats in each visible

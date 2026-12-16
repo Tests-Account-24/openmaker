@@ -759,9 +759,13 @@ Browse shows no authoring part tabs or object kind captions.
   (query-program.md 7.2): a target indexed in Unicode raw (2) keeps
   case, and one in System (1) or Unicode standard (3) keeps accents
   ([#2044](https://github.com/OpenMaker-Dev/openmaker/issues/2044)).
-  A target in a tailored language, whose keys OpenMaker does not build,
+  A target whose keys OpenMaker does not build, in a tailored language
+  or in language 0 in a file whose locale record does not decode,
   compares in the collation alone, so in a Swedish file `Vall` relates
-  `Wall`. That FileMaker relates through the target's index in its form
+  `Wall`. It is scanned, not narrowed by its index, whether one record's
+  related set is read or many records' together
+  ([#2175](https://github.com/OpenMaker-Dev/openmaker/issues/2175)).
+  That FileMaker relates through the target's index in its form
   is inferred; raw and Unicode standard targets are unmeasured.
   The same test applies to scans and index candidates. The
   [FileMaker Pro trials](re/auto-entry.md#calculations-over-related-fields)
@@ -1330,8 +1334,23 @@ relationship sort, the related record first in creation order
 its context. Numbers, dates and times compare by value. Custom value
 lists rank by the original text, including a stored date's padding and
 separators. FileMaker's related sort and a sorted relationship's first
-record are not measured. Fail with 3:
-- a related field of an imported table, or of an unrelated occurrence;
+record are not measured. A field of another table's occurrence that no
+relationship reaches from the layout's is left out and the rest of the
+order applies, as Claris documents (script-steps.md 11.1.4); a script's
+step then gives 0, FileMaker's error being unmeasured
+([#628](https://github.com/OpenMaker-Dev/openmaker/issues/628)).
+The found set and the window keep the order without that entry, judged
+once when the sort runs: summaries, sub-summary parts and a grouped
+export break by the fields after it, and a layout of the table whose
+occurrence reaches the field does not take it up again. With every entry
+left out the found set is sorted by no field: no break field, but
+sorted. Sort Records without a stored order sorts by the kept order,
+also an empty one; the Sort Records dialog shows the stored order as
+accepted, the entry included
+([#2120](https://github.com/OpenMaker-Dev/openmaker/issues/2120)).
+Fail with 3:
+- a related field of an imported table, or of another occurrence of the
+  layout's table that no relationship reaches;
 - a related summary or container field, or a later repetition;
 - a summary's reordering by a related field, and a summary of another
   occurrence;
@@ -1664,6 +1683,35 @@ pause waits for the window to respond. A closed window stops the
 script. A duration beyond the clock's range waits for Continue.
 These choices, including the behavior across windows, are inferred.
 
+Text typed during a pause into a record that is not yet open counts
+once its record is locked (on a hosted file, once the host answers).
+Continue, Cancel and the timer's end wait for that answer before the
+script reads the window, and a click on Continue or Cancel leaves the
+field entered meanwhile, so the script reads the typed text
+([#2087](https://github.com/OpenMaker-Dev/openmaker/issues/2087)). An
+Esc that ends the pause before the answer still leaves the field, so the
+script's window has no field entered. An Esc while a Continue waits
+cancels in its place when Allow User Abort is on, so the script takes the
+window's edits before it stops; with it off, Esc does nothing more.
+With it on, an Esc after Continue has gone stops the script once it has
+taken Continue's window: in a pause, as between steps, a stop comes after
+the requests sent before it.
+
+If the record cannot be locked, the pause does not end: the window shows
+why, the typed text stays in the field to copy, and **Discard Input**
+drops it ([recovery.md](recovery.md#saving-over-another-clients-change)).
+Continue and Cancel are given again after that, and the timer's end
+waits for it. If the window of another file that Continue was clicked in
+loses its connection first, the pause is canceled from the paused
+script's own window, with its edits: the script goes on as after Cancel,
+and the lost window keeps its text.
+
+FileMaker Pro locks the record as the user begins editing it
+([write-path.md 4.1](re/write-path.md#41-lock-model-high)); that its
+script then reads the typed text with the field still entered is
+inferred. How FileMaker Pro refuses an entry during a pause, and what
+Continue does in a window whose file was disconnected, are unmeasured.
+
 ## Editing records
 
 Creating, editing and deleting records use per-layout operation capabilities
@@ -1822,6 +1870,20 @@ Inferred, unmeasured in Pro:
   or save and OnObjectModify are unverified in Pro.
 - **Not handled:** a field whose "Go to next object using" has Tab turned
   off; that is unmeasured in Pro too.
+
+**Moving between records.** In Browse, the status toolbar's Previous
+and Next arrows work like Ctrl+Up and Ctrl+Down and the corresponding
+Records menu commands. Leaving a changed Text field runs OnObjectValidate,
+OnObjectSave and OnObjectExit before committing the record. If OnObjectSave
+refuses, the field stays active. If OnRecordCommit refuses, focus has
+already left the field. Both refusals leave the edit unsaved on the
+original record. After a successful move,
+OpenMaker requests the same field by name on the destination record
+([FileMaker comparison](re/script-runtime.md#71-event-ids)). This does
+not select a particular copy of a repeated object or restore a portal
+row. Applying the focus rule to First and Last and to a slider move
+with a field active is inferred. The record number box takes focus
+itself when entered.
 
 **The Insert menu.** With a text field of the record entered in Browse,
 Insert > Current Date (⌘-), Current Time (⌘;), Current User Name (⇧⌘N),
@@ -1989,9 +2051,27 @@ cleared (re/script-runtime.md, Errors and dialogs;
 
 **Related records.** A field of a portal row's own occurrence, and a related
 field outside portals (it shows the first related record, in the
-relationship's order), take typing when the occurrence is one relationship
-from the layout's and the related table's own rules let a user edit the
-field (`RecordCapabilities::related`, from `RecordPlan::editable_fields`).
+relationship's order), take typing when the layout's occurrence reaches the
+occurrence through one or more relationships and the related table's own
+rules let a user edit the field (`RecordCapabilities::related`, from
+`RecordPlan::editable_fields`). Through several relationships the field
+shows, and Browse edits, the first record of the whole path's related set,
+in the last relationship's order (re/file-metadata.md 4.3, inferred). A hop
+that relates no record leaves the field without an editor: Browse creates no
+record there, whatever the relationships allow. FileMaker Pro's choice of
+record over several relationships
+([#2156](https://github.com/OpenMaker-Dev/openmaker/issues/2156)), and its
+entry, validation, commit and revert there, are unmeasured.
+While its editor has the focus, a related field outside portals, through
+one relationship or several, keeps the record it showed as it was entered
+(`DocumentState::bound_related`). An edit that changes which record the
+field would show (of a match field on the path, or of the last
+relationship's sort field), and the reads of the related set that a draft
+needs under a sorted last relationship, neither move the editor to another
+record nor take its focus. Once the field is left, it shows the first
+related record as read over the edits, which can be another record or none.
+The edit stays with its record and commits with the window's record. What
+FileMaker Pro shows and edits in these cases is unmeasured.
 A table of another file is that file's: its rules decide, its ordinary
 stored text, number, date, time and timestamp fields take typing, and the
 file writes the record (record-writes.md, "Related records of another
@@ -2045,6 +2125,13 @@ Clicking a View Only text box in a portal makes its row active without
 entering the field. The active row style follows the click and scripts
 read that row number, including on the blank creation row
 ([#1720](https://github.com/OpenMaker-Dev/openmaker/issues/1720)).
+Clicking the layout background or a View Only box on the parent
+[clears that highlight](https://github.com/OpenMaker-Dev/openmaker/issues/1730).
+The next script sees row 0 and a related Set Field uses the first
+matching record. This matched [FileMaker Pro on a saved row](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype).
+Applying the same rule to the blank creation row, related boxes
+outside the portal and List view is inferred.
+
 OpenMaker clears any earlier row selection for Delete Record, so the
 command asks about the entire parent record. A protected click waits
 for exit triggers and pending saves, then finds the row again by
@@ -2071,13 +2158,26 @@ background again selects that record for the next script. These
 cases, sorted rows, manual Continue, other windows and hosted files
 are inferred.
 
+When a background click leaves a [parent field](https://github.com/OpenMaker-Dev/openmaker/issues/1763),
+OnObjectValidate, OnObjectSave and OnObjectExit see no active portal
+row. The next script uses the clicked record only after approval.
+If the first edit is still waiting for the server, clicking the row
+again also waits for that exit. Discarding a refused edit cancels the
+pending selection.
+FileMaker Pro showed this order for OnObjectExit in the
+[local comparison](re/script-runtime.md#1324-portal-rows-s35-portals).
+Applying it to validation and save is inferred. The wait for the server
+was not compared with FileMaker Pro.
+
 [Activating a saved row through AccessKit](https://github.com/OpenMaker-Dev/openmaker/issues/1761)
 leaves the focused editor as a background click does. A portal field's
-exit trigger sees the row being left. If it approves the exit and leaves
-the focus alone, the next script uses the selected record. A refusal
-without a redirect gives the editor its focus back and keeps the edit
-uncommitted. OpenMaker ignores background clicks on unsaved rows.
-These cases are unmeasured in FileMaker Pro.
+exit trigger sees the row being left. If it approves and leaves focus
+alone, the next script uses the clicked record
+[even if the exit committed the edit](https://github.com/OpenMaker-Dev/openmaker/issues/1766).
+The same selection takes effect after leaving a related field outside
+the portal. A refusal without a redirect gives the editor its focus back
+and keeps the edit uncommitted. OpenMaker ignores background clicks on
+unsaved rows. These cases are unmeasured in FileMaker Pro.
 
 When a fresh portal read moves the selected record, OpenMaker updates
 the [row number](https://github.com/OpenMaker-Dev/openmaker/issues/1741)
@@ -2126,6 +2226,11 @@ every key typed in between. Clicking a pop-up menu in a stale row opens
 the list once the same related record is ready. Using another ready
 related control cancels the waiting click
 ([#288](https://github.com/OpenMaker-Dev/openmaker/issues/288)).
+Clicking a protected text box, the layout background or a portal row's
+background also [cancels an earlier click](https://github.com/OpenMaker-Dev/openmaker/issues/1724)
+waiting for a portal refresh. The earlier editor cannot take the next
+keystroke when the rows arrive. A click on a stale row's background
+does not select it. This timing is unmeasured in FileMaker Pro.
 
 On a new row, an edit box uses the layout's [data format](re/data-format.md)
 outside the editor, as on a saved row. A [unit price](https://github.com/OpenMaker-Dev/openmaker/issues/1639)
@@ -2243,10 +2348,9 @@ back. Whether FileMaker Pro's Browse deletion also waits for the commit is
 unmeasured. Not yet:
 - scripts do not see the selected row as the active portal row
   (`Get ( ActivePortalRowNumber )`);
-- occurrences further than one relationship, a field
-  of the layout's own occurrence or another occurrence in a portal row,
-  and the record the layout shows reached
-  through a self-join (a portal row of the record itself);
+- a field of the layout's own occurrence or another occurrence in a
+  portal row, and the record the layout shows reached through a self-join
+  (a portal row of the record itself);
 - of related field objects' triggers: OnObjectKeystroke; OnObjectModify for
   a choice in a related pop-up menu, set, list or calendar; and the active
   field in the scripts of a related field outside portals (they run, but see
@@ -3069,8 +3173,14 @@ choosing New Layout/Report brings up an alert asking for Save Layout or
 Revert Layout. The desktop close controls check the affected drafts. A
 document window's close button checks that window, File > Close checks the
 file's windows, and Quit checks every open file. A layout save awaiting
-the host also keeps the affected windows open. After a connection drops,
-Revert Layout can still discard the local draft so the window can close.
+the host also keeps the affected windows open.
+
+If the connection drops in Layout mode, OpenMaker keeps the draft and
+disables Save Layout and its shortcut. Trying to close the window explains
+both choices. Reconnect, then use Save Layout to send the changes, or
+choose Layouts > Revert Layout to discard them offline. FileMaker Pro's
+behavior here is unmeasured.
+
 The [Close Window script step](https://github.com/OpenMaker-Dev/openmaker/issues/978)
 checks the target and all its cards before closing any of them. A layout
 draft or a save in progress keeps them all open and returns error 3.
@@ -3206,6 +3316,14 @@ In the synthetic Apex Blue Layout mode comparison, OpenMaker drew the
 label about 5 pt higher than FileMaker Pro 26.1.1
 ([#1165](https://github.com/OpenMaker-Dev/openmaker/issues/1165)). Other
 themes are unverified.
+
+If the connection to a hosted file drops, OpenMaker disables New Layout /
+Report, Duplicate Layout, Delete Layout, Layout Setup, Manage Layouts and
+Part Setup until the window reconnects. This includes the toolbar buttons,
+the setup pencil and keyboard shortcuts. The other File > Manage commands,
+Edit Layout and Script Workspace also require a connection. Undo, Redo and
+Revert Layout remain available for local changes. FileMaker Pro's behavior
+during a disconnect is unmeasured.
 
 Manage Layouts opens from File > Manage > Layouts, Layouts > Manage Layouts
 and the Layout mode Manage button. Search, row selection, double-click,
@@ -3379,12 +3497,15 @@ missing). It adds a Title Header to a layout with a top navigation part 22
 points high, right below that part, the parts below moving down 22 points,
 as Pro 26.1.1's did.
 
-Field... adds an edit box to the layout's draft and selects it, with Create
-label on, as a field dragged from the Fields pane is; the Inspector
-chooses its field, and Save Layout places it; Undo takes it back. It is
-enabled in Layout mode when the layout is read, has a body part, and
-nothing is being saved or placed with the Button, Text or Portal tool. The
-box is 253 points wide, as Pro 26.1.1's was, and centered where Pro
+Field... adds an edit box to the layout's draft and selects it with Create
+label on, just like dragging a field from the Fields pane. Choose the
+field in the Inspector. Save Layout places it and Undo can take back an
+unsaved insertion. The command needs a loaded layout with a body part
+and is unavailable during a save. You can place several fields together.
+If a new button, text object, portal or web viewer is pending, save or
+discard it before adding a field. This restriction is OpenMaker's own.
+
+The box is 253 points wide, as Pro 26.1.1's was, and centered where Pro
 centered its box (re/client-ui.md, "Layout mode's Insert menu"):
 - **After a press on the layout** that can be edited (a click, or the start
   of a drag) with any tool, it is centered on that point, its edges rounded

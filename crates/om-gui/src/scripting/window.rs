@@ -617,7 +617,7 @@ const ONE: u32 = 1;
 
 /// A table's last sort order in a window: by names, and the stored order it
 /// came from (`Window::last_sort_spec`).
-type TableSort = (Vec<SortField>, Option<LastSortSpec>);
+type TableSort = (Option<Vec<SortField>>, Option<LastSortSpec>);
 
 /// A stored sort order as last accepted ([`Window::last_sort_spec`]).
 #[derive(Clone)]
@@ -668,11 +668,16 @@ pub(crate) struct Window {
     /// ([`Self::start_on_saved_record`]).
     first_visit: bool,
     pub last_find: Vec<FindRequest>,
-    pub last_sort: Vec<SortField>,
-    /// `last_sort` as the stored order it came from (a Sort Records order
-    /// or dialog) and the base table it sorted, which the Sort Records
-    /// dialog shows again on that table; `None` after a sort from names
-    /// (Sort Records by Field).
+    /// The last sort order, as the records were sorted by it: without the
+    /// entries the sort left out (`WorkerHost::keep_sorted_order`), which
+    /// summaries' break fields and grouped exports read. `None` before the
+    /// table's first sort in the window; empty after a sort that left out
+    /// every entry, which Sort Records without a stored order repeats.
+    pub last_sort: Option<Vec<SortField>>,
+    /// The stored order `last_sort` came from (a Sort Records order or
+    /// dialog), as accepted, and the base table it sorted, which the Sort
+    /// Records dialog shows again on that table; `None` after a sort from
+    /// names (Sort Records by Field).
     pub last_sort_spec: Option<LastSortSpec>,
     /// `last_sort` and `last_sort_spec` of the other tables the window
     /// showed: FileMaker Pro keeps the last sort order per table in a
@@ -685,8 +690,10 @@ pub(crate) struct Window {
     pub early_line_totals: HashMap<(u64, u64, FieldId), Vec<NumericAggregate>>,
     /// The record of the active portal row, by its occurrence, as the
     /// step's calculations read it (`Rel::Field` is that row's value;
-    /// `None` on the creation row, where it reads empty).
-    pub row_record: Option<(u64, Option<u64>)>,
+    /// `None` on the creation row, where it reads empty). A row the host
+    /// could not identify is the error its reads fail with: it is not
+    /// the creation row, and an empty read would pass for a verified one.
+    pub row_record: Option<(u64, Result<Option<u64>, om_data::calc::CalcError>)>,
     /// Fallback for Go to Layout [original layout] outside the script's
     /// starting window or without a script frame.
     pub original_layout: Option<u32>,
@@ -2307,7 +2314,7 @@ impl Window {
             return result;
         }
         if let Some(sort) = sort {
-            self.last_sort = sort;
+            self.last_sort = Some(sort);
             self.last_sort_spec = None;
         }
         self.leave_record();
@@ -2490,20 +2497,24 @@ mod scroll_tests {
             om_data::found::SortOrder::Descending,
         )];
         window.set_layout(1, Some(10));
-        window.last_sort = tasks.clone();
+        window.last_sort = Some(tasks.clone());
         window.set_layout(2, Some(10));
-        assert_eq!(window.last_sort, tasks, "another layout of the same table");
+        assert_eq!(
+            window.last_sort.as_ref(),
+            Some(&tasks),
+            "another layout of the same table"
+        );
         window.set_layout(3, Some(20));
-        assert!(window.last_sort.is_empty(), "a table not sorted yet");
+        assert!(window.last_sort.is_none(), "a table not sorted yet");
         let assignees = vec![SortField::new(
             "First Name",
             om_data::found::SortOrder::Descending,
         )];
-        window.last_sort = assignees.clone();
+        window.last_sort = Some(assignees.clone());
         window.set_layout(1, Some(10));
-        assert_eq!(window.last_sort, tasks);
+        assert_eq!(window.last_sort, Some(tasks));
         window.set_layout(3, Some(20));
-        assert_eq!(window.last_sort, assignees);
+        assert_eq!(window.last_sort, Some(assignees));
     }
 
     #[test]

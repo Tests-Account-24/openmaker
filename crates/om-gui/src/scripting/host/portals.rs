@@ -26,10 +26,12 @@
 //! `portal_sort` with portal option `0x8`, `portal_filter`) numbers them as
 //! Browse shows them (#192, [`WorkerHost::order_rows`]), and a row a step
 //! moves to keeps its record from then on ([`Portal::own_order`]). Only a
-//! sort or filter that does not decode leaves the order unknown: the active
-//! row then reads no record, and a step that writes, deletes or goes to its
-//! record is refused (3; the error alert says why) rather than reach
-//! another record.
+//! sort or filter that does not decode leaves the order unknown: a read
+//! through the active row then fails (3), and a step that writes, deletes
+//! or goes to its record is refused (3; the error alert says why) rather
+//! than reach another record. The creation row is the exception for reads
+//! where that order cannot move it ([`WorkerHost::fixed_creation_row`]):
+//! a step that chose it there reads it empty, as a click on it does.
 //!
 //! A click in a portal row (a button there, `Start::Button`) brings the
 //! row's record from the window, which drew the rows in the portal's own
@@ -302,10 +304,18 @@ impl WorkerHost<'_> {
     /// Resolve the selected row and its Number editor together
     /// (Insert Calculated Result and Insert Text, script-runtime.md 13.24).
     pub(super) fn insert_editor(&mut self, field: FieldRef) -> Option<InsertEditor> {
+        let row = self.s.file.window.state.portal?;
+        // In an order that does not read, a creation row a step chose is
+        // written as Set Field writes it there: refused (3).
+        if row.identity == Some(Row::Creation)
+            && !row.uses_identity()
+            && self.portal_by_id(row.object).is_some_and(|p| p.ordered)
+        {
+            return None;
+        }
         let file = &self.s.file;
         let state = &file.window.state;
         let layout = state.layout?;
-        let row = state.portal?;
         if row.occurrence != field.occurrence
             || row.row == 0
             || (row.field.is_some() && !matches!(row.identity, Some(Row::New(_))))
@@ -897,6 +907,30 @@ impl WorkerHost<'_> {
             .ok_or(HostError::Error(ErrorCode::RECORD_MISSING))
     }
 
+    /// The number of the creation row of a portal whose order does not read
+    /// ([`Portal::ordered`]), when that order cannot move it. In a portal
+    /// that scrolls the creation row follows the saved rows and the records
+    /// being created; in one that does not it comes before the saved rows
+    /// or not at all. So only how many saved rows show can move it. An
+    /// unread sort leaves that count alone. A filter, readable or not, can
+    /// change it unless no related record is left past the initial row:
+    /// even a readable filter can read the row's number (`Get (
+    /// RecordNumber )`), which follows the sort.
+    pub(super) fn fixed_creation_row(&mut self, portal: &Portal) -> HostResult<Option<u64>> {
+        if Some(portal.occurrence) == self.s.file.occurrence {
+            return Ok(None);
+        }
+        if portal.scrolls
+            && portal.filtered
+            && !self
+                .related_rows(portal.occurrence)?
+                .is_none_or(|rows| rows.len() <= portal.first)
+        {
+            return Ok(None);
+        }
+        self.number_of(portal, Row::Creation)
+    }
+
     /// A step that writes, deletes or goes to the record of `portal`'s
     /// active row is refused (3) when the portal sorts or filters its
     /// rows, whose order is not known here.
@@ -1055,6 +1089,10 @@ impl WorkerHost<'_> {
         };
         // Choose from the same rows we numbered. A trigger may remove
         // this record or draft before the step can enter it.
+        let numbered = row
+            .checked_sub(first)
+            .and_then(|n| usize::try_from(n).ok())
+            .and_then(|index| targets.get(index).copied());
         let layout = self
             .s
             .file
@@ -1073,14 +1111,12 @@ impl WorkerHost<'_> {
             }
             Some(Row::Record(id as u64))
         } else if portal.ordered {
-            None
+            // Which record a row shows is unknown here, but the creation
+            // row can still be where its number says.
+            (numbered == Some(Row::Creation) && self.fixed_creation_row(&portal)? == Some(row))
+                .then_some(Row::Creation)
         } else {
-            Some(
-                row.checked_sub(first)
-                    .and_then(|n| usize::try_from(n).ok())
-                    .and_then(|index| targets.get(index).copied())
-                    .ok_or(ErrorCode::RECORD_MISSING)?,
-            )
+            Some(numbered.ok_or(ErrorCode::RECORD_MISSING)?)
         };
         // Without Select the active field and repetition stay put (13.24).
         // A peer may have replaced the record at this number during a pause.
@@ -1092,6 +1128,15 @@ impl WorkerHost<'_> {
                 r.occurrence == portal.occurrence && r.row == row && r.identity == identity
             })
         {
+            // In an order that does not read, the move below binds the
+            // creation row by its number, so a write there is refused (3).
+            // Keeping the user's click binding would let Set Field create
+            // a record through it.
+            if !found && portal.ordered {
+                if let Some(active) = self.s.file.window.state.portal.as_mut() {
+                    active.binding = crate::scripting::PortalBinding::Position;
+                }
+            }
             return Ok(true);
         }
         let target = PortalRow {
@@ -1792,9 +1837,9 @@ impl WorkerHost<'_> {
     }
 
     /// A scalar read and Go to Related Record must agree on which row
-    /// the script chose. In a related portal a stale position has no
-    /// value and cannot supply the destination record. A found-set
-    /// portal still reads by position.
+    /// the script chose. In a related portal a stale position cannot be
+    /// read and cannot supply the destination record. A found-set portal
+    /// still reads by position.
     pub(super) fn active_row_target(&mut self, occurrence: u64) -> HostResult<Option<Row>> {
         let Some((portal, active)) = self.active_row(occurrence) else {
             return Ok(None);
@@ -1809,6 +1854,15 @@ impl WorkerHost<'_> {
             return Ok(Some(unsaved));
         }
         if portal.ordered {
+            // Go to Portal Row chose the creation row where the order
+            // could not move it. It must still be there.
+            if active.identity == Some(Row::Creation) {
+                match self.fixed_creation_row(&portal)? {
+                    Some(row) if row == active.row => return Ok(Some(Row::Creation)),
+                    Some(_) => return Err(ErrorCode::RECORD_MISSING.into()),
+                    None => {}
+                }
+            }
             return Err(ErrorCode::UNAVAILABLE.into());
         }
         if Some(occurrence) == self.s.file.occurrence {
@@ -2495,7 +2549,7 @@ impl WorkerHost<'_> {
             // OnObjectSave reads the new value before its stage completes.
             let saving = (self.s.file.window.id(), TriggerEvent::ObjectSave.id());
             if !self.s.firing.values().any(|f| *f == saving)
-                || self.calculation_row(occurrence, record) != Some((related, Some(row)))
+                || self.calculation_row(occurrence, record) != Some((related, Ok(Some(row))))
             {
                 return None;
             }
@@ -2867,17 +2921,21 @@ impl WorkerHost<'_> {
         Some(cache)
     }
 
+    /// The active line while OnObjectSave runs. A row the host could not
+    /// identify is none of the lines.
     fn saving_line(&self, parent: u64, current: u64) -> Option<(u64, Option<u64>)> {
         let saving = (
             self.s.file.window.id(),
             om_data::runtime::TriggerEvent::ObjectSave.id(),
         );
-        self.s
+        let (portal, row) = self
+            .s
             .firing
             .values()
             .any(|f| *f == saving)
             .then(|| self.calculation_row(parent, current))
-            .flatten()
+            .flatten()?;
+        Some((portal, row.ok()?))
     }
 
     /// A total can be read in a different script before there is any

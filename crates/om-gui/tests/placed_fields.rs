@@ -1243,6 +1243,16 @@ fn a_web_viewer_drawn_in_layout_mode_is_set_up_and_saved() {
     );
     app.run_steps(3);
     common::wait_for_label(&mut app, drafted);
+    // Saving the viewer clears the placement draft. A field added to it
+    // through the Insert menu would disappear without being saved.
+    let can_insert_field = |app: &mut common::App| {
+        common::open_menu(app, "Insert");
+        let enabled = !app.get_by_label("Field...").accesskit_node().is_disabled();
+        app.key_press(egui::Key::Escape);
+        app.run_steps(2);
+        enabled
+    };
+    assert!(!can_insert_field(&mut app));
     save_layout(&mut app);
     common::wait_until(&mut app, "the layout saved", |app| {
         assert!(app.state().error().is_none(), "{:?}", app.state().error());
@@ -1255,6 +1265,7 @@ fn a_web_viewer_drawn_in_layout_mode_is_set_up_and_saved() {
                 .is_none()
     });
     shot(&mut app, "web-viewer-saved", "the web viewer saved");
+    assert!(can_insert_field(&mut app));
     drop(app);
 
     let mut reader = hosted.opened();

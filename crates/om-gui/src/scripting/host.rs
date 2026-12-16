@@ -462,7 +462,13 @@ impl<'a> WorkerHost<'a> {
 
     /// Only reads from the current parent see the window's active row.
     /// The empty creation row still selects a path, with no record on it.
-    fn calculation_row(&self, occurrence: u64, record: u64) -> Option<(u64, Option<u64>)> {
+    /// A row the host could not identify selects it too, with the error
+    /// a read through it fails with.
+    fn calculation_row(
+        &self,
+        occurrence: u64,
+        record: u64,
+    ) -> Option<(u64, Result<Option<u64>, CalcError>)> {
         let window = &self.s.file.window;
         let row = window.row_record?;
         (self.s.file.occurrence == Some(occurrence)
@@ -1466,7 +1472,17 @@ impl<'a> WorkerHost<'a> {
 
     /// The pre-event triggers an action passes, in order.
     fn stages(&mut self, act: &Act) -> Vec<(TriggerEvent, Option<u64>)> {
-        let focus = self.focused_object();
+        // Close Popover resumes by stage number. Keep the original field
+        // and its save decision even if a trigger moves the focus.
+        let (focus, field_modified) = match act {
+            Act::ClosePopover {
+                field, modified, ..
+            } => (*field, *modified),
+            _ => {
+                let focus = self.focused_object();
+                (focus, focus.is_some() && self.focused_field_modified())
+            }
+        };
         let modified =
             self.s.file.window.is_modified() && self.s.file.window.state.mode == Mode::Browse;
         // A step that leaves the field the user changed saves it first, as
@@ -1474,7 +1490,6 @@ impl<'a> WorkerHost<'a> {
         // "OnObjectSave": "after object data has been validated and saved,
         // but before the field is exited"; #1030). Revert Record does not
         // save it.
-        let field_modified = focus.is_some() && self.focused_field_modified();
         let leaving_object = |stages: &mut Vec<(TriggerEvent, Option<u64>)>, saves: bool| {
             if let Some(object) = focus {
                 if saves && field_modified {
@@ -1527,19 +1542,8 @@ impl<'a> WorkerHost<'a> {
             Act::Portal { .. } | Act::InsertAssigned { .. } | Act::Traverse(_) => {
                 leaving_object(&mut stages, true)
             }
-            Act::ClosePopover {
-                popover,
-                field,
-                modified,
-                ..
-            } => {
-                if let Some(object) = *field {
-                    if *modified {
-                        stages.push((TriggerEvent::ObjectValidate, Some(object)));
-                        stages.push((TriggerEvent::ObjectSave, Some(object)));
-                    }
-                    stages.push((TriggerEvent::ObjectExit, Some(object)));
-                }
+            Act::ClosePopover { popover, .. } => {
+                leaving_object(&mut stages, true);
                 stages.push((TriggerEvent::ObjectExit, Some(*popover)));
             }
             Act::Focus { field, .. } => {
@@ -1771,11 +1775,29 @@ impl<'a> WorkerHost<'a> {
                             (Some(portal), _) if !portal.ordered && row.row > 0 => {
                                 self.row_of(&portal, row.row)?
                             }
+                            // In an order that does not read, only the
+                            // creation row is found again, and only where
+                            // that order cannot move it.
+                            (Some(portal), Some(PortalIdentity::Creation))
+                                if portal.ordered && row.row > 0 =>
+                            {
+                                match self.fixed_creation_row(&portal)? {
+                                    Some(number) => {
+                                        row.row = number;
+                                        Some(PortalIdentity::Creation)
+                                    }
+                                    None => None,
+                                }
+                            }
                             _ => None,
                         };
                         // In a portal with an order of its own the row keeps
-                        // its record (#192, `Portal::own_order`).
-                        row.bind_after_move(portal.is_some_and(|portal| portal.own_order));
+                        // its record (#192, `Portal::own_order`). One whose
+                        // order does not read stays at its number: a write
+                        // there is refused (3) even on the creation row.
+                        row.bind_after_move(
+                            portal.is_some_and(|portal| portal.own_order && !portal.ordered),
+                        );
                         // Reveal the editor only after the exit triggers
                         // and the row check above (13.24).
                         if portal.is_some() {
@@ -2679,16 +2701,19 @@ impl<'a> WorkerHost<'a> {
             source = source.with_overlay(table, record, values);
         }
         // Summaries break into the groups of the window's sort. A related
-        // key stays in place as unresolved rather than being dropped.
+        // key stays in place as unresolved rather than being dropped. A
+        // sort that left out every entry sorted by no field: no group, but
+        // still sorted (#2120).
         let window = &self.s.file.window;
         if let (true, Some(occurrence)) = (window.sorted, self.s.file.occurrence) {
             if let Some(table) = schema.table_of(occurrence) {
                 let fields: Arc<[u64]> = window
                     .last_sort
                     .iter()
+                    .flatten()
                     .map(|s| schema.sort_key_field(table.id, &s.field))
                     .collect();
-                source = source.with_found_sort(occurrence, fields);
+                source = source.with_found_sort(occurrence, Some(fields));
             }
         }
         if let Some(info) = &self.report_session {
@@ -3521,10 +3546,34 @@ impl<'a> WorkerHost<'a> {
     }
 
     fn change(&mut self, change: FoundSetChange) -> HostResult {
+        let sorted_on = match change {
+            FoundSetChange::Sort(_) => self.occurrence(),
+            _ => None,
+        };
         let (window, provider) = self.wp();
         let result = window.change_found_set(provider, change);
         *self.s.file.cache.borrow_mut() = CalcData::default();
+        if let (Ok(_), Some(occurrence)) = (&result, sorted_on) {
+            self.keep_sorted_order(occurrence);
+        }
         result.map(|_| ()).map_err(data_error)
+    }
+
+    /// The window's sort order as the records were sorted by it: without
+    /// the entries a sort of `occurrence` left out, as the provider's found
+    /// set keeps it (`om_data::host::kept_sort_order`), so that summaries'
+    /// break fields and a grouped export follow the sort (#2120). Judged
+    /// once, here: the table's other layouts and Sort Records without a
+    /// stored order use the kept order as it is. The stored order the Sort
+    /// Records dialog shows (`Window::last_sort_spec`) stays as accepted.
+    fn keep_sorted_order(&mut self, occurrence: u64) {
+        let Ok(Some(schema)) = self.p().calc_schema() else {
+            return;
+        };
+        let window = &mut self.s.file.window;
+        if let Some(sort) = &mut window.last_sort {
+            *sort = om_data::host::kept_sort_order(&schema, occurrence, sort);
+        }
     }
 
     /// The window's find requests, or 400 outside Find mode.
@@ -3821,6 +3870,11 @@ impl<'a> WorkerHost<'a> {
 /// index): above every id a host gives a stored record, below
 /// [`NO_RECORD`] (#1014).
 const BEGUN_RECORD: u64 = 1 << 62;
+
+/// A read through an active portal row the host could not identify fails
+/// with 3 ("Command is unavailable"), the code of the steps that refuse
+/// an unknown order. What FileMaker reads there is unmeasured.
+const UNIDENTIFIED_ROW: CalcError = CalcError::from_code(3).expect("nonzero");
 
 /// Whether `record` is one a related draft is creating ([`BEGUN_RECORD`]).
 fn is_begun(record: u64) -> bool {
@@ -4268,7 +4322,10 @@ impl CalcHost for WorkerHost<'_> {
         match (def.class, def.value_type) {
             (FieldClass::Data, ValueType::Number)
                 if portal == related
-                    && row.is_some_and(|r| self.entering_line_number(related, r, field)) =>
+                    && row
+                        .ok()
+                        .flatten()
+                        .is_some_and(|r| self.entering_line_number(related, r, field)) =>
             {
                 LastSource::Empty
             }
@@ -4338,7 +4395,9 @@ impl CalcHost for WorkerHost<'_> {
                 .current_schema()
                 .filter(|s| s.path_through_portal(occurrence, portal, related))
             {
-                let Some(id) = row else { return Ok(Vec::new()) };
+                let Some(id) = row? else {
+                    return Ok(Vec::new());
+                };
                 let mut items = self.related_records(portal, id, related)?;
                 // Starting at the line bypasses the parent's deletion filter.
                 if let Some(table) = schema.table_of(related) {
@@ -4617,7 +4676,7 @@ impl CalcHost for WorkerHost<'_> {
         // reference to that same field still counts from the parent.
         if let Some((portal, row)) = self.calculation_row(occurrence, record) {
             if portal == related {
-                return Ok(row);
+                return row;
             }
         }
         self.related_record(occurrence, record, related, 0)
@@ -4640,7 +4699,7 @@ impl CalcHost for WorkerHost<'_> {
                         schema.path_through_portal(occurrence, portal, related)
                     }) =>
             {
-                let Some(id) = row else { return Ok(None) };
+                let Some(id) = row? else { return Ok(None) };
                 (portal, id)
             }
             _ => (occurrence, record),
@@ -4648,7 +4707,7 @@ impl CalcHost for WorkerHost<'_> {
         let records = self.related_records(from, id, related)?;
         // An empty creation row has no value. Once Set Field begins the
         // first row, it supplies position 1 until the commit.
-        if let Some((portal, Some(draft))) = active {
+        if let Some((portal, Ok(Some(draft)))) = active {
             let selected = self.s.file.window.state.portal;
             if index == 0
                 && records.is_empty()
@@ -5096,8 +5155,11 @@ impl ScriptHost for WorkerHost<'_> {
         let occurrence = self.s.file.occurrence;
         self.s.file.window.row_record = match self.s.file.window.state.portal {
             Some(row) if row.row > 0 => {
+                // A row the host cannot identify (an order it cannot read,
+                // a stale position) is not the creation row. Reads through
+                // it fail, as Set Field and Go to Related Record refuse it.
                 let record = match self.active_row_target(row.occurrence) {
-                    Ok(Some(PortalIdentity::Record(id))) => Some(id),
+                    Ok(Some(PortalIdentity::Record(id))) => Ok(Some(id)),
                     Ok(Some(PortalIdentity::New(key))) => self
                         .s
                         .file
@@ -5105,8 +5167,11 @@ impl ScriptHost for WorkerHost<'_> {
                         .state
                         .uncommitted
                         .draft_index(key)
-                        .and_then(|index| BEGUN_RECORD.checked_add(u64::try_from(index).ok()?)),
-                    _ => None,
+                        .and_then(|index| BEGUN_RECORD.checked_add(u64::try_from(index).ok()?))
+                        .map(Some)
+                        .ok_or(UNIDENTIFIED_ROW),
+                    Ok(Some(PortalIdentity::Creation) | None) => Ok(None),
+                    Err(_) => Err(UNIDENTIFIED_ROW),
                 };
                 Some((row.occurrence, record))
             }
@@ -5722,19 +5787,12 @@ impl Navigation for WorkerHost<'_> {
                 .map(|p| p.button_key)
         });
         let field = self.focused_object();
-        // As in the UI's field exit lifecycle, another field's draft
-        // does not validate/save the clean field that has the focus. A
-        // portal row's field or a later repetition (no `focus`) counts only
-        // its own unsaved editor change, as when a step leaves it: an edit
-        // of another row or field, or a draft Delete Portal Row discarded,
-        // does not
-        // ([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
-        let modified = match &self.s.file.window.state.focus {
-            Some(name) => {
-                self.s.file.window.state.mode == Mode::Browse
-                    && self.s.file.window.state.drafts.contains_key(name)
-            }
-            None => self.focused_field_modified(),
+        // Named fields include script drafts on close. For a portal or
+        // later repetition, only unsaved typing in this cell counts.
+        let state = &self.s.file.window.state;
+        let modified = match &state.focus {
+            Some(name) => state.mode == Mode::Browse && state.drafts.contains_key(name),
+            None => field.is_some() && self.focused_field_modified(),
         };
         self.run_act(
             Act::ClosePopover {
@@ -6791,6 +6849,8 @@ impl FoundSets for WorkerHost<'_> {
     }
 
     fn sort_records(&mut self, order: Option<&OwnedNode>, with_dialog: bool) -> HostResult {
+        // The window's last order, sorted by again.
+        let mut repeated = order.is_none();
         let (mut sort, mut spec) = match order {
             Some(node) => {
                 let spec = om_data::specs::SortSpec::from_node(node)
@@ -6798,9 +6858,9 @@ impl FoundSets for WorkerHost<'_> {
                 // With the dialog, the order the user chooses is checked,
                 // so a stored key this host cannot sort by can be replaced.
                 let sort = if with_dialog {
-                    Vec::new()
+                    None
                 } else {
-                    self.sort_fields(spec.clone())?
+                    Some(self.sort_fields(spec.clone())?)
                 };
                 (sort, Some(spec))
             }
@@ -6839,7 +6899,7 @@ impl FoundSets for WorkerHost<'_> {
             let (layout, fields) = self.sort_dialog_layout();
             let current = match spec.clone() {
                 Some(spec) => spec,
-                None => self.spec_of(&sort, &fields),
+                None => self.spec_of(sort.as_deref().unwrap_or_default(), &fields),
             };
             let occurrence = self.occurrence();
             match self.ask(Prompt::Sort {
@@ -6849,8 +6909,9 @@ impl FoundSets for WorkerHost<'_> {
                 current,
             }) {
                 Some(Answer::Sort(BrowseSort::Sort(chosen))) => {
-                    sort = self.sort_fields(chosen.clone())?;
+                    sort = Some(self.sort_fields(chosen.clone())?);
                     spec = Some(chosen);
+                    repeated = false;
                 }
                 // The dialog's Unsort, as Records > Unsort (OpenMaker's
                 // reading for a script's dialog: the step then succeeds).
@@ -6858,9 +6919,12 @@ impl FoundSets for WorkerHost<'_> {
                 _ => return Err(ErrorCode::CANCELED.into()),
             }
         }
-        if sort.is_empty() {
+        // Without fields there is nothing to sort by. The last order is
+        // empty after a sort that left out every entry: repeated, the
+        // records keep their order, sorted by no field (#2120).
+        let Some(sort) = sort.filter(|sort| repeated || !sort.is_empty()) else {
             return Ok(());
-        }
+        };
         self.commit_window()?;
         self.change(FoundSetChange::Sort(sort))?;
         let table = self.s.file.window.table;
