@@ -6877,15 +6877,23 @@ impl RecordPlan {
             let marks = stored_formatting.map(|stored| formatting::Marks::new(stored, existing));
             session.marks = Some(marks.unwrap_or_default());
         }
-        // The cells whose text the host could not read that the write gives
-        // a value, which the formulas read
+        // The cells whose text the host could not read that the user typed
+        // a value over, which the formulas read
         // (https://github.com/OpenMaker-Dev/openmaker/issues/2042). One a rule
         // empties again is refused below: the host would keep its stored
-        // text.
-        let replaced: Vec<u64> = session.marks.as_ref().map_or_else(Vec::new, |marks| {
-            let unknown = marks.unknown().iter().copied();
-            unknown.filter(|cell| !marks.unread(*cell, &row)).collect()
-        });
+        // text. A script's value is not trusted (`Marks::type_over`).
+        let mut replaced = BTreeSet::new();
+        if let Some(marks) = session.marks.as_mut() {
+            if let Some(cell) = marks.misplaced(changes) {
+                let field = self.cell_field(cell).map_or(cell, |(field, _)| field);
+                let name = self.fields.get(&field).map_or("", |f| f.name.as_str());
+                let message = formatting::Unwritable::Misplaced.message(name);
+                return Err(DataError::with_code(error::UNAVAILABLE, message));
+            }
+            if !entry.script {
+                replaced = marks.type_over(changes);
+            }
+        }
         let mut formatting = BTreeMap::new();
         let mut dates = if preview
             .is_some_and(|needed| !self.date_limits().any(|(id, _)| needed.contains(&id)))
@@ -7818,8 +7826,8 @@ impl RecordPlan {
     /// Error 3 when the formula of `field`, evaluated in `repetition` over
     /// `row`, reads or replaces a stored cell whose text the host could not
     /// read, formatted or not: the write would read it as empty (#1429,
-    /// #2012). A cell `row` holds a value the write gave is read with that
-    /// value ([`formatting::Marks::unread`],
+    /// #2012). A cell the user typed a value over is read with the value
+    /// `row` holds ([`formatting::Marks::unread`],
     /// <https://github.com/OpenMaker-Dev/openmaker/issues/2042>). Else the
     /// fields with such a cell the formula may still read, which
     /// [`Self::mark_formatting`] makes unavailable. The measured repeating
@@ -11615,35 +11623,6 @@ mod tests {
                 .unwrap();
             assert_eq!(changed[&20].as_deref(), Some(expected));
         }
-        // Field3's stored text the host could not read (#2012) is read only
-        // once an assignment gives it a value
-        // (https://github.com/OpenMaker-Dev/openmaker/issues/2042): the same
-        // values, set in the other order, are refused.
-        let mut unread = env.clone();
-        let unknown = BTreeMap::from([(3, StoredCell::Unknown)]);
-        unread.context.stored_formatting = Some(StoredFormatting::new(unknown, 1));
-        let mut stored = row.clone();
-        stored.remove(&3);
-        for (assignments, expected) in [
-            ([(3, "A3"), (1, "three")], Some("three:A3")),
-            ([(1, "three"), (3, "A3")], None),
-        ] {
-            let assignments: Vec<_> = assignments
-                .into_iter()
-                .map(|(cell, value)| (cell, Some(value.into())))
-                .collect();
-            let changes = assignments.iter().cloned().collect();
-            unread.context.assignments = Some(Arc::new(assignments));
-            let result = plan.compute(WriteMode::Update, &stored, &changes, &unread, entry);
-            match expected {
-                Some(expected) => assert_eq!(result.unwrap()[&20].as_deref(), Some(expected)),
-                None => {
-                    let failure = result.unwrap_err();
-                    assert_eq!(failure.code, Some(error::UNAVAILABLE));
-                    assert!(failure.message.contains("cannot read"), "{failure:?}");
-                }
-            }
-        }
         let qualified_value = Some("Example::Field3".into());
         env.context.assignments = Some(Arc::new(vec![(2, qualified_value.clone())]));
         let qualified = BTreeMap::from([(2, qualified_value)]);
@@ -12518,35 +12497,18 @@ mod tests {
         assert!(failure.message.contains("ordered local"));
 
         // A stored Date the host could not read (#2012) is not read as
-        // empty: the edit that raises 9 and 10 stops at 11, writing none,
-        // unless an assignment before that gave 11 a value
-        // (https://github.com/OpenMaker-Dev/openmaker/issues/2042).
+        // empty: the edit that raises 9 and 10 stops at 11, writing none.
         let stored = [6, 9, 10].map(|id| (id, "3/1/2031".to_owned())).into();
+        let changes = BTreeMap::from([(6, Some("3/8/2031".to_owned()))]);
+        env.context.assignments = Some(Arc::new(changes.clone().into_iter().collect()));
         let unknown = BTreeMap::from([(11, StoredCell::Unknown)]);
         env.context.stored_formatting = Some(StoredFormatting::new(unknown, 1));
-        for (steps, raised) in [
-            (&[(6, "3/8/2031")][..], false),
-            (&[(6, "3/8/2031"), (11, "3/9/2031")], false),
-            (&[(11, "3/9/2031"), (6, "3/8/2031")], true),
-        ] {
-            let assignments: Vec<_> = steps
-                .iter()
-                .map(|&(id, text)| (id, Some(text.to_owned())))
-                .collect();
-            let changes = assignments.iter().cloned().collect();
-            env.context.assignments = Some(Arc::new(assignments));
-            let result = plan.compute(WriteMode::Update, &stored, &changes, &env, edit);
-            if raised {
-                let saved = result.unwrap();
-                assert_eq!(saved[&10].as_deref(), Some("3/8/2031"));
-                assert_eq!(saved[&11].as_deref(), Some("3/9/2031"));
-                continue;
-            }
-            let failure = result.unwrap_err();
-            assert_eq!(failure.code, Some(error::UNAVAILABLE));
-            assert!(failure.message.contains("Field11"), "{failure:?}");
-            assert!(failure.message.contains("cannot read"), "{failure:?}");
-        }
+        let failure = plan
+            .compute(WriteMode::Update, &stored, &changes, &env, edit)
+            .unwrap_err();
+        assert_eq!(failure.code, Some(error::UNAVAILABLE));
+        assert!(failure.message.contains("Field11"), "{failure:?}");
+        assert!(failure.message.contains("cannot read"), "{failure:?}");
     }
 
     #[test]

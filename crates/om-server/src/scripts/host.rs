@@ -3722,9 +3722,11 @@ fn texts(node: &OwnedNode) -> BTreeMap<u64, String> {
 /// for the rules to refuse with error 3 a calculation that reads or
 /// replaces one, rather than read it as empty and write over its bytes
 /// (<https://github.com/OpenMaker-Dev/openmaker/issues/2041>). The stored record's are marked as the desktop client
-/// marks them; the rules read a cell a step gave a non-empty value as
-/// that value, for calculations that run after the step
-/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2042>). The open record's add a cell Duplicate Record copied.
+/// marks them, even where a step gave the cell a value since: the rules
+/// read a cell as the write's value only for a user's typed entry
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2042>), and a step's
+/// expression may have read the cell as empty
+/// (<https://github.com/OpenMaker-Dev/openmaker/issues/2235>). The open record's add a cell Duplicate Record copied.
 /// `None` when there is no such cell.
 fn unread_cells<'a>(
     records: impl IntoIterator<Item = &'a OwnedNode>,

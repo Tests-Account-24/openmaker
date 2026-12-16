@@ -459,20 +459,13 @@ impl RecordPlan {
             }
         }
         // A stored date the host could not read is not read as empty
-        // (#2012), until an assignment before the rule gives it a value
-        // (https://github.com/OpenMaker-Dev/openmaker/issues/2042).
-        let mut assigned = BTreeMap::new();
-        let unread = |cell, assigned: &BTreeMap<u64, String>| {
-            session
-                .marks
-                .as_ref()
-                .is_some_and(|m| m.unread(cell, assigned))
-        };
+        // (#2012).
+        let none = BTreeSet::new();
+        let unknown = session.marks.as_ref().map_or(&none, |m| m.unknown());
         let mut budget = session.calculation_budget();
         let mut apply = |step: Option<(u64, &str)>| -> Result<(), DataError> {
             let mut changed = BTreeSet::new();
             if let Some((id, text)) = step {
-                assigned.insert(id, text.to_owned());
                 let mut date = parse(text)?;
                 if matches!(
                     self.fields
@@ -502,7 +495,7 @@ impl RecordPlan {
                 }
                 if std::iter::once(id)
                     .chain(rule.inputs())
-                    .any(|cell| unread(cell, &assigned))
+                    .any(|cell| unknown.contains(&cell))
                 {
                     return Err(self.unknown_text(id));
                 }
