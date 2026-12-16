@@ -1117,6 +1117,24 @@ impl NativeProvider {
         deleted
     }
 
+    /// Committing the entire session would save unrelated drafts. Reverting
+    /// it first would give back their uploads even if the deletion fails.
+    pub(crate) fn delete_with_drafts(&mut self, table: u64, record: u64) -> Result<(), DataError> {
+        self.refuse_imported_table(table)?;
+        let txn = self.transaction_id()?;
+        self.leave_recovery_for_delete()?;
+        self.invalidate_calc_data();
+        let stored = self.delete_locked(table, record, txn)?;
+        // The record is gone. A cleanup failure must not return its drafts
+        // to the window as if the host had refused the deletion.
+        if let Err(error) = om_data::DataProvider::revert_record_session(self) {
+            log::warn!("ending the deleted record's session failed: {error}");
+        }
+        self.release_members(table, stored);
+        self.calc.page.invalidate_record(table, record);
+        Ok(())
+    }
+
     /// The open transaction's kind.
     pub(crate) fn transaction_kind(&self) -> Option<TransactionKind> {
         self.transaction.as_ref().map(|t| t.kind)
@@ -1715,6 +1733,12 @@ impl NativeProvider {
                 .map(|(_, reuse)| &reuse.stamp)
                 .or(draws.stamp.as_ref()),
         )?;
+        // What its auto-entries that do not replace an existing value
+        // entered now stays through its later edits and at its commit
+        // (auto-entry.md, "A changed input before the first commit"): its
+        // context keeps it (`kept_from_creation`).
+        let entered = (&created.values, &created.formatted);
+        plan.keep_entered_at_creation(&mut context, entered, &cells);
         if plan.has_commit_history() {
             context.creation_defaults.get_or_insert_default().history =
                 Some(HistoryAtCreation::Empty);

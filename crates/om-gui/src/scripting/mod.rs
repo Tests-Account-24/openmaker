@@ -34,7 +34,7 @@ use om_data::runtime::{
 use om_data::{Calculation, FieldChanges, ScriptStep};
 
 pub(crate) use session::ScriptSession;
-pub(crate) use window::{Cells, DraftKey, InsertedEntry, RelatedDraft, Uncommitted};
+pub(crate) use window::{Cells, DraftKey, InsertedEntry, InsertedLine, RelatedDraft, Uncommitted};
 
 /// The window's view (View As: 1 Form, 2 List, 3 Table).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -649,6 +649,9 @@ impl ImportSourceDialog {
 /// chosen by path, absolute or relative to the Documents folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ContainerFileDialog {
+    /// Insert Picture offers image filters in the Windows file dialog.
+    #[cfg(target_os = "windows")]
+    pub pictures: bool,
     /// The step's name: "Insert Picture", "Export Field Contents".
     pub title: String,
     /// The field, as `Table::Field`.

@@ -2409,29 +2409,28 @@ impl NativeProvider {
         self.require_open()?;
         let record = u64::try_from(record_id).map_err(|_| DataError::new("Invalid record ID."))?;
         let txn = self.new_transaction();
-        let result = self.delete(table, record, txn);
+        let result = self.lock_record(table, record, txn).and_then(|version| {
+            if version.is_none() {
+                return Err(DataError::with_code(
+                    RECORD_MISSING,
+                    "This record no longer exists.",
+                ));
+            }
+            self.delete_locked(table, record, txn)
+        });
         self.end_transaction(txn);
-        let held = result?;
-        // The deleted record's container values (containers.md 7.3).
-        if let (Some(texts), Some(def)) = (held, self.catalog.table(table).cloned()) {
-            let members = super::containers::references(&def, &texts, None);
-            self.release_members(table, members);
-        }
+        self.release_members(table, result?);
         Ok(())
     }
 
-    fn delete(
+    /// Delete just this record under its existing lock. Only verified
+    /// absence authorizes releasing its stored members (containers.md 7.3).
+    pub(super) fn delete_locked(
         &mut self,
         table: u64,
         record: u64,
         txn: u32,
-    ) -> Result<Option<BTreeMap<u64, String>>, DataError> {
-        if self.lock_record(table, record, txn)?.is_none() {
-            return Err(DataError::with_code(
-                RECORD_MISSING,
-                "This record no longer exists.",
-            ));
-        }
+    ) -> Result<Vec<Vec<u8>>, DataError> {
         // The lock protects the ownership snapshot: another client may
         // have replaced a container before we acquired it.
         let held = self
@@ -2445,7 +2444,10 @@ impl NativeProvider {
             return Err(DataError::new("The server did not delete this record."));
         }
         self.wrote_version((table, record), None);
-        Ok(held)
+        Ok(match (held, self.catalog.table(table)) {
+            (Some(texts), Some(def)) => super::containers::references(def, &texts, None),
+            _ => Vec::new(),
+        })
     }
 }
 

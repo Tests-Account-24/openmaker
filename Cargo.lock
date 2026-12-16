@@ -5180,6 +5180,7 @@ dependencies = [
  "socket2",
  "ureq 3.5.2",
  "winapi-util",
+ "winx",
  "zeroize",
 ]
 
@@ -9453,6 +9454,16 @@ name = "winsafe"
 version = "0.0.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ef0ffc427f045c0cc9ebffd6f4f91153dcd2a1547b5c3c29ee3f541e16e95c6"
+
+[[package]]
+name = "winx"
+version = "0.36.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18e241e21bf0690cf99541caedf959c02c24f36f0bafec8f142ed4e6505ba774"
+dependencies = [
+ "bitflags 2.13.2",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "wit-bindgen"

@@ -109,19 +109,24 @@ sheet ([new-files.md](new-files.md)). The panels are `file_panel`'s: on
 macOS `NSOpenPanel` and `NSSavePanel`, beside the window; on Linux the
 desktop's own file chooser (GTK's, GNOME's or KDE's), asked through the
 xdg-desktop-portal FileChooser interface on the session bus, parented to
-the window on X11 and unparented on Wayland. Windows shows none yet
-([#826](https://github.com/OpenMaker-Dev/openmaker/issues/826)). Where no
-panel can be shown (Windows, no portal on the session bus or one without a
-file chooser, or no native window, as in the GUI tests) OpenMaker's own
-chooser asks instead: a folder's subfolders and FileMaker files, and a
-path that can be typed. A portal that does not take the request within
-30 seconds, or leaves the bus before the user answers, counts as none.
+the window on X11 and unparented on Wayland. Windows uses the system
+Open and Save dialogs. Each runs on its own thread, which dismisses the
+dialog if the request is dropped. The main window owns the dialog even
+when Insert runs in another document window. This can leave the picker
+behind a Dialog-style window
+([#2354](https://github.com/OpenMaker-Dev/openmaker/issues/2354)).
+If the system dialog is unavailable (for example, no portal on the
+session bus or no native window in a GUI test), OpenMaker's own chooser
+lists subfolders and FileMaker files and accepts a typed path. A portal
+that does not take the request within 30 seconds, or leaves the bus
+before the user answers, counts as none.
 
-What follows a choice is the same either way. Shift or Option (Alt) held
-as Open is chosen, in Home or the File menu, asks for an account
-([local-files](re/local-files.md) 3.1); so do those keys held as the
-panel's own Open is clicked, which OpenMaker reads as the panel answers
-(on Linux from the X server, so not on a Wayland session). While a panel is up, Open, Create and the other commands
+Holding Shift while choosing Open in Home, the File menu or the panel
+asks for an account ([local files](re/local-files.md), 3.1). On Windows,
+Alt+O accepts the selection without requesting an account. On macOS
+and Linux, Option (Alt) also requests an account. On Linux the panel
+reads the keys from the X server, so it cannot check them on Wayland.
+While a panel is up, Open, Create and the other commands
 that start from no file are unavailable, the File menu showing them
 disabled, Home takes no keys and, without Home, Open Network File steps
 aside, as for the Create an App sheet and OpenMaker's own choosers, so no
@@ -130,9 +135,10 @@ anyway is dropped. Both panels start in the user's
 Documents folder (or home without one), as OpenMaker's own chooser does,
 so macOS's open panel does not return to the folder last used. GTK's
 chooser also offers "Open files read-only", which an unsandboxed app is
-not told of: the file opens as it would from OpenMaker's chooser. Which
-files FileMaker Pro's open panel lists, and where it starts, are
-unmeasured.
+not told of: the file opens as it would from OpenMaker's chooser. On Windows, OpenMaker limits the file type list to
+`.fmp12` and keeps Hosts in the application. FileMaker Pro also offers
+other file types and a Hosts button in its [Windows open dialog](re/client-ui.md#windows-file-dialogs).
+Its starting folder is unmeasured.
 
 A file on this computer opens at once. A hosted file asks for its sign-in
 first: **Open “Name”**, with Account Name, Password and, when the provider
@@ -679,8 +685,24 @@ to the contents frame.
 Browse shows no authoring part tabs or object kind captions.
 
 - Browse and the Layout canvas draw [vertical Text labels](portable-pdf.md#vertical-labels)
-  using a quarter turn in the object's local style. Other angles, rotated
-  buttons and rotated fields still draw upright.
+  and buttons turned by a quarter or half turn in the object's local
+  style (900, 1800 or 2700). A button, popover button or button bar
+  segment is laid out upright, with its frame's width and height
+  exchanged for a quarter turn (a half turn keeps them); its label, icon
+  and frame sides then turn together about the frame's center. When that
+  upright layout is too narrow for the icon and its usual 6 pt inset,
+  the inset shrinks so the icon stays inside the frame; an upright button
+  keeps the inset, and its icon can cross the frame
+  ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)). It
+  takes clicks and shows its Hover style in its saved frame. A Text
+  object's frame keeps its sides. FileMaker Pro's direction is measured
+  only for Text at 900: the turned button, its icon, frame sides and
+  click area, and the half turn follow the same rule by inference
+  ([#2138](https://github.com/OpenMaker-Dev/openmaker/issues/2138)).
+  Preview and print refuse turned buttons and half turns
+  ([#2365](https://github.com/OpenMaker-Dev/openmaker/issues/2365)). Other angles,
+  a turned button bar or group, a separate object rotation and rotated
+  fields still draw upright.
 
 - A conditional format replaces text color, fill and point size only
   for the options enabled in that rule. Otherwise the object's style or
@@ -742,6 +764,17 @@ Browse shows no authoring part tabs or object kind captions.
   system locale both show the date as entered, since FileMaker's output
   there is unmeasured. That Short System Date leaves a single-digit month
   or day unpadded (`1/5/24`) is inferred [I].
+- A `{{CurrentTime}}` symbol left As entered shows `Get ( CurrentTime )`
+  in the file's time-of-day format. In a 12-hour English file Browse
+  shows its seconds and AM/PM marker (`4:31:08 AM`), and the `hhmm`
+  preset `4:31 AM`, as FileMaker Pro 26.1.1 showed them (data-format.md).
+  A reading at zero seconds leaves them out (`4:31 AM`), as the
+  function's text does in OpenMaker. Preview and printed output show the
+  As entered text as Browse does when the object's other formats are As
+  entered too; an object that also sets a custom date format is refused
+  there, as before. Afternoon readings, a symbol in a
+  button label and other locales follow the file's format the same way
+  [I: unmeasured for the symbol].
 - A text, number, date, time or timestamp value stored with character
   styles (a chunked value beside a style subtree `ff`, calc-values.md
   implementation notes) shows its text; a nested form the provider cannot
@@ -1031,10 +1064,13 @@ Browse shows no authoring part tabs or object kind captions.
 - The Insert menu offers PDF and Audio/Video for a selected, writable
   interactive container outside portal rows whose field object allows
   entry in Browse mode. The Insert commands ask for the file in the
-  system's file panel (see Opening files), which shows every file (whether
-  FileMaker Pro's panel filters by type is unmeasured); where there is
-  none, an in-app dialog takes a typed path. Either way, a file of a different type (a picture Insert
-  Picture cannot show, a PDF without its header, a file the player would
+  system's file panel (see Opening files). On Windows, Insert Picture
+  starts with All Pictures and offers individual formats and All Files.
+  The other Insert panels list all files. OpenMaker has no reference or
+  compression checkbox. When no panel is available, an in-app dialog
+  takes a typed path. The filter does not determine what can be stored.
+  A file of a different type (a picture Insert Picture cannot show, a
+  PDF without its header, a file the player would
   not play) is refused with 734 or 700 before an edit is prepared or data
   uploaded. [Container menus and file dialogs](re/containers.md#desktop-menus-and-file-dialogs-2026-11-02)
 - Buttons and popover buttons use the file's own library icons (root
@@ -1156,16 +1192,55 @@ Browse shows no authoring part tabs or object kind captions.
   **Not covered**:
   - Table view's cells, which another renderer draws without the field's
     theme styles ([#2308](https://github.com/OpenMaker-Dev/openmaker/issues/2308));
-  - Hover (2) on a field without the focus, which keeps Normal
-    ([#2309](https://github.com/OpenMaker-Dev/openmaker/issues/2309)), and a
-    button with the keyboard focus;
+  - a button with the keyboard focus;
   - the field's text, which keeps the Normal state's font and color (no
     starter theme changes them In Focus);
   - an object over a focused field in the same layer: the pointer on that
-    object still draws the field in focus+hover;
+    object still draws the field in focus+hover
+    ([#2364](https://github.com/OpenMaker-Dev/openmaker/issues/2364));
   - a container in a portal row of the layout's own found set, which a
     click does not select, so it draws neither the ring nor In Focus
     ([#2322](https://github.com/OpenMaker-Dev/openmaker/issues/2322)).
+- **Fields under the pointer.** In Form and List view and in Find mode, a
+  field without the keyboard focus draws its frame in its theme's
+  **Hover** state (state 2, layout-model.md 6.4) while the pointer rests
+  on its frame and the primary mouse button is up; each property Hover
+  does not save falls back to Normal (6.7). A theme with no Hover style
+  for fields draws them as before. Once the field has the focus it draws
+  In Focus, or focus+hover under the pointer (above).
+  - Every field object hovers: an edit box, pop-up menu, drop-down list,
+    calendar, checkbox or radio set, or container, of the layout's own
+    table, a related field on the layout or in a portal row (the creation
+    row too), each repetition, and a Find request's criterion, whether or
+    not the field can be entered. A related field showing several
+    repetitions in a portal's creation row is one editor, so it hovers as
+    a whole.
+  - The pointer test is focus+hover's: the field's frame, in its layer and
+    clip. In a portal or List view only the row under the pointer
+    changes, except on the one-pixel line two adjacent rows or repetitions
+    share, where both can draw Hover.
+    A menu, list or dialog over the field keeps it Normal, but an object
+    over it on the layout does not, an open popover included: a button
+    over a field draws both in Hover
+    ([#2364](https://github.com/OpenMaker-Dev/openmaker/issues/2364)). A
+    sub-summary band's copy of a field, which takes no clicks, stays
+    Normal.
+  - While the primary mouse button is down, wherever the press began, the
+    field draws Normal, as a button does. Choosing the state requests no
+    repaint of its own, since pointer input already draws a frame.
+
+  Whether FileMaker Pro 26 draws a field's Hover state in Browse or Find
+  is unmeasured, and so is which of the six starters' field styles store
+  one: the rule is inferred from the theme's states. At least one theme
+  does: Enlightened's "minimal_edit_box" edit box style, as the Tasks
+  template stores it, makes its border opaque on hover (layout-model.md
+  6.1).
+
+  **Not covered**: a checkbox or radio set's items and markers, which keep
+  Normal (or Checked) under the pointer; the field's text, which keeps
+  the Normal state's font and color, and its placeholder, which keeps the
+  Placeholder state's (18), not placeholderhover (19); Table view's cells
+  ([#2308](https://github.com/OpenMaker-Dev/openmaker/issues/2308)).
 - **Buttons under the pointer.** In Browse and Find mode, a button, a
   popover button or a button bar segment draws in its **Hover** state
   (state 2, layout-model.md 6.4) while the pointer rests over it and the
@@ -2747,13 +2822,21 @@ drop-down lists (layout-model.md 5.4) read their items through
   its own, "Related records" above); a drop-down list or calendar opens from its arrow or
   icon, or as the field is entered without one. Whether FileMaker Pro
   runs a related control's triggers, and in what order, is unmeasured.
-- **Refused, with the reason on hover** (over a drop-down list's arrow,
-  whose text still takes typing where the edit box does):
-  - a control showing several repetitions, or a related one the related
-    table's own rules do not let the user change (one further than one
-    relationship is shown only);
+- **Refused, with the reason on hover** (over a drop-down list's arrow
+  or a calendar's icon, of the layout's own table or a related one, whose
+  text still takes typing where the edit box does). The hover text is
+  OpenMaker's own; what FileMaker Pro shows there is unmeasured. Refused
+  for:
+  - a control showing several repetitions;
   - a field entry other than Edit;
   - a field the connection may not change.
+
+  A related control whose table's own rules or the connection do not let
+  the user change it is not offered as a related editor at all, so its
+  arrow's hover gives the general wording of an unsupported value-list
+  control ("OpenMaker does not support value-list controls in portals."
+  in a portal row, "...of the layout's own table only." outside), not
+  the reason.
 - **Not offered yet:**
   - "Other" and "Edit" items in checkbox and radio button sets, unmeasured
     in Pro;
@@ -3289,11 +3372,13 @@ document window's close button checks that window, File > Close checks the
 file's windows, and Quit checks every open file. A layout save awaiting
 the host also keeps the affected windows open.
 
-If the connection drops in Layout mode, OpenMaker keeps the draft and
-disables Save Layout and its shortcut. Trying to close the window explains
-both choices. Reconnect, then use Save Layout to send the changes, or
-choose Layouts > Revert Layout to discard them offline. FileMaker Pro's
-behavior here is unmeasured.
+If the connection drops, OpenMaker keeps the layout draft and disables
+Save Layout and its shortcut. To keep the changes, reconnect and save in
+Layout mode. To discard them offline, choose Layouts > Revert Layout.
+If a script left the window in Browse, Find or Preview with a draft,
+the [Layouts menu](https://github.com/OpenMaker-Dev/openmaker/issues/1147)
+offers only Revert Layout while offline. Reverting leaves the window
+open. FileMaker Pro's behavior here is unmeasured.
 
 The [Close Window script step](https://github.com/OpenMaker-Dev/openmaker/issues/978)
 checks the target and all its cards before closing any of them. A layout

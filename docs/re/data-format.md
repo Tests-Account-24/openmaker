@@ -107,7 +107,9 @@ A FileMaker Pro 26.1.1 check on macOS in English (United States) observed
 Long System Date format `09` at KFormat byte 60. It showed
 `November 26, 2026` in date fields, merge fields and date symbols,
 including symbols embedded in text. The `hhmm` time preset stored
-`0083` and showed `4:31 AM` or `3:04 PM`, without seconds. All choices
+`0083` and showed `4:31 AM` or `3:04 PM`, without seconds. A Current
+Time symbol left As entered (`008F`) showed `4:31:08 AM`, the seconds
+and AM/PM marker of the file's 12-hour clock. All choices
 survived reopen. The long-date output in other system locales is
 unmeasured. [Native results](https://github.com/OpenMaker-Dev/openmaker/issues/1029)
 

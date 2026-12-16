@@ -5002,6 +5002,179 @@ fn local_new_record_auto_enters_a_file_variable_at_creation() {
 }
 
 #[test]
+fn a_held_new_record_keeps_a_non_replacing_auto_entry_when_its_input_changes() {
+    use fixture::{LAYOUT, NAME, OCCURRENCE};
+    use om_data::ScriptWrite;
+
+    // As measured in FileMaker Pro 26.1.1 (auto-entry.md, "A changed
+    // input before the first commit"): SourceTime is a creation
+    // Timestamp; OriginalYear (0x8) and LiveYear (0x88) auto-enter
+    // `Year ( SourceTime )`. New Record, Set Field on SourceTime, Commit
+    // Records: OriginalYear keeps the creation year, LiveYear follows the
+    // input. A later Set Field on OriginalYear itself still sets it.
+    const SOURCE: u64 = 40;
+    const ORIGINAL: u64 = 41;
+    const LIVE: u64 = 42;
+    let folder = Folder::new("held-create-keeps-auto-entry");
+    let path = folder.file("Years.fmp12", PASSWORD, |root| {
+        let mut names = fixture::names();
+        names.add_field(TABLE, SOURCE, "SourceTime");
+        fixture::add_field(root, TABLE, SOURCE, "SourceTime", 1, 5, 2, 1, 0);
+        for (field, name, options) in [(ORIGINAL, "OriginalYear", 8), (LIVE, "LiveYear", 0x88)] {
+            fixture::add_field(root, TABLE, field, name, 1, 2, 0, options, 0);
+            let formula = "Year ( SourceTime )";
+            fixture::add_formula(root, &names, (TABLE, OCCURRENCE), field, 5, formula);
+        }
+    });
+    let layout = LAYOUT as u32;
+    let mut provider = opened(&path);
+    let fields = provider.records(layout, 0, 0).unwrap().fields;
+    let column = |name: &str| fields.iter().position(|f| f.name == name).unwrap();
+    let (original, live) = (column("OriginalYear"), column("LiveYear"));
+    let new = ScriptWrite {
+        layout,
+        ..Default::default()
+    };
+    let set = |record, cell, value: Option<&str>| ScriptWrite {
+        record: Some(record),
+        cells: [(cell, value.map(str::to_owned))].into(),
+        ..new.clone()
+    };
+    let mut saved = Vec::new();
+    // The edit before the first commit, then LiveYear after it; an
+    // explicit OriginalYear last.
+    for (source, live_year, explicit) in [
+        (None, None, None),
+        (Some("1/2/2020 3:45:00 PM"), Some("2020"), None),
+        (Some("1/2/2020 3:45:00 PM"), Some("2020"), Some("1999")),
+    ] {
+        provider.begin_record_commit().unwrap();
+        let created = provider.write_record(&new).unwrap();
+        let year = created.values[original].clone();
+        assert!(year.as_deref().is_some_and(|y| y.len() == 4), "{year:?}");
+        assert_eq!(created.values[live], year);
+        let held = provider
+            .write_record(&set(created.id, SOURCE, source))
+            .unwrap();
+        assert_eq!(held.values[original], year, "{source:?}");
+        assert_eq!(held.values[live].as_deref(), live_year, "{source:?}");
+        let kept = match explicit {
+            Some(value) => {
+                let held = provider
+                    .write_record(&set(created.id, ORIGINAL, Some(value)))
+                    .unwrap();
+                assert_eq!(held.values[original].as_deref(), Some(value));
+                Some(value.to_owned())
+            }
+            None => year,
+        };
+        // The held record's pending values agree with what it shows.
+        let pending = provider
+            .compute_pending(&set(created.id, NAME, Some("Pending")), &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.values.get(&ORIGINAL).cloned().flatten(), kept);
+        provider.commit_record_session(false).unwrap();
+        let page = provider.record_by_id(layout, created.id).unwrap();
+        assert_eq!(text(&page, created.id, "OriginalYear"), kept.as_deref());
+        assert_eq!(text(&page, created.id, "LiveYear"), live_year);
+        saved.push((created.id as u64, kept, live_year));
+    }
+    provider.close();
+
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let rows = file.records(TABLE).unwrap();
+    for (id, original, live) in saved {
+        let row = rows.iter().find(|row| row.id == id).unwrap();
+        assert_eq!(row.text(ORIGINAL).transpose().unwrap(), original, "{id}");
+        assert_eq!(row.text(LIVE).transpose().unwrap().as_deref(), live, "{id}");
+    }
+
+    // A kept value with a style OpenMaker cannot write yet (bold,
+    // record-writes.md): a direct create refuses it (3), and so does the
+    // commit of a held new record, with no edit between, which saves no
+    // row. Set Field of the field itself replaces it.
+    const COLORED: u64 = 43;
+    let path = folder.file("Colors.fmp12", PASSWORD, |root| {
+        fixture::add_field(root, TABLE, COLORED, "Colored", 1, 1, 0, 8, 0);
+        let formula = r#"TextStyleAdd ( "Red" ; Bold )"#;
+        let names = fixture::names();
+        fixture::add_formula(root, &names, (TABLE, OCCURRENCE), COLORED, 5, formula);
+    });
+    let mut provider = opened(&path);
+    let direct = provider.create_record(layout, FieldChanges::new());
+    assert_eq!(direct.unwrap_err().code, Some(3));
+    provider.begin_record_commit().unwrap();
+    let refused = provider.write_record(&new).unwrap().id as u64;
+    let error = provider.commit_record_session(false).unwrap_err();
+    assert_eq!(error.code, Some(3), "{error:?}");
+    assert!(error.message.contains("formatting"), "{error:?}");
+    provider.revert_record_session().unwrap();
+    provider.begin_record_commit().unwrap();
+    let created = provider.write_record(&new).unwrap();
+    provider
+        .write_record(&set(created.id, COLORED, Some("Blue")))
+        .unwrap();
+    provider.commit_record_session(false).unwrap();
+    provider.close();
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let rows = file.records(TABLE).unwrap();
+    assert!(rows.iter().all(|row| row.id != refused), "{refused}");
+    let row = rows.iter().find(|row| row.id == created.id as u64).unwrap();
+    assert_eq!(
+        row.text(COLORED).transpose().unwrap().as_deref(),
+        Some("Blue")
+    );
+
+    // A kept value can also inherit a color or size that another field's
+    // formula set, which OpenMaker writes: Kept (0x8) reads Tinted (0x88).
+    // A direct create stores the runs on both. The held commit cannot keep
+    // Kept's runs, so it refuses (3) with no edit between and saves no row,
+    // rather than store Kept as plain text.
+    const TINTED: u64 = 44;
+    const KEPT: u64 = 45;
+    let styled = |row: &om_hbam::record::Record, field| {
+        matches!(&row.cells[&field], om_hbam::Cell::Nested(nodes)
+            if nodes.iter().any(|(path, _)| path[0] == [0xff]))
+    };
+    for (n, style) in [
+        r#"TextColor ( "Red" ; RGB ( 255 ; 0 ; 0 ) )"#,
+        r#"TextSize ( "Red" ; 24 )"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = folder.file(&format!("Inherited{n}.fmp12"), PASSWORD, |root| {
+            let mut names = fixture::names();
+            names.add_field(TABLE, TINTED, "Tinted");
+            let occurrence = (TABLE, OCCURRENCE);
+            for (field, name, options, formula) in [
+                (TINTED, "Tinted", 0x88, style),
+                (KEPT, "Kept", 8, r#"Tinted & "!""#),
+            ] {
+                fixture::add_field(root, TABLE, field, name, 1, 1, 0, options, 0);
+                fixture::add_formula(root, &names, occurrence, field, 5, formula);
+            }
+        });
+        let mut provider = opened(&path);
+        let direct = provider.create_record(layout, FieldChanges::new()).unwrap();
+        let direct = direct.id as u64;
+        provider.begin_record_commit().unwrap();
+        let refused = provider.write_record(&new).unwrap().id as u64;
+        let error = provider.commit_record_session(false).unwrap_err();
+        assert_eq!(error.code, Some(3), "{style}: {error:?}");
+        assert!(error.message.contains("Kept"), "{style}: {error:?}");
+        provider.revert_record_session().unwrap();
+        provider.close();
+        let file = om_hbam::HbamFile::open(&path).unwrap();
+        let rows = file.records(TABLE).unwrap();
+        assert!(rows.iter().all(|row| row.id != refused), "{style}");
+        let row = rows.iter().find(|row| row.id == direct).unwrap();
+        assert!(styled(row, TINTED) && styled(row, KEPT), "{style}: {row:?}");
+    }
+}
+
+#[test]
 fn held_new_record_shows_the_proposed_self_result_and_commits_it_once() {
     use fixture::{LAYOUT, OCCURRENCE};
     use om_data::found::{FoundSetChange, SortField, SortOrder};
