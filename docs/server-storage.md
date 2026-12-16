@@ -1613,10 +1613,12 @@ or the server restarts (a file made unwritable is still replaced by the
 next save; a folder made unwritable fails the next save, as any save that
 cannot write its copy does). On Windows the hosted file check uses the
 file's read-only attribute and does not verify its identity or file access
-control list. For both hosted and local files, Windows checks the right to
+control list ([#851](https://github.com/OpenMaker-Dev/openmaker/issues/851)).
+For both hosted and local files, Windows checks the right to
 create a file in the folder when OpenMaker opens the directory requesting
 `FILE_ADD_FILE`. This creates no entry and works even when the folder
-itself has the read-only attribute.
+itself has the read-only attribute. The check has not been verified with
+backup or restore privileges enabled.
 Serving read-only a file the server's user may not write is what FileMaker
 Server does [O]: FileMaker Server 26.0.3 opened a file of mode 444 owned by
 its user with event 18 `Opened database "<name>" read only.`, listed it

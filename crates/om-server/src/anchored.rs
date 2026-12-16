@@ -486,8 +486,8 @@ fn answer(asked: rustix::io::Result<()>) -> io::Result<bool> {
 
 /// Check the right to add a file without creating one. The directory's
 /// read-only attribute does not decide this. Ask for the same right when
-/// flushing after a rename. Generic write would also require the right to
-/// create subdirectories, which a save never does.
+/// flushing after a rename. Generic write requests extra rights, including
+/// creating subdirectories and writing attributes, which a save never needs.
 #[cfg(windows)]
 fn open_for_new_file(dir: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -544,14 +544,18 @@ fn identity(stat: &rustix::fs::Stat) -> FileId {
 #[test]
 fn a_directory_marked_read_only_can_still_hold_a_saves_copy() {
     use std::fs;
-    let dir = std::env::temp_dir().join(format!("om-folder-rights-{}", std::process::id()));
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("om-folder-rights-{}-{stamp}", std::process::id()));
     fs::create_dir(&dir).unwrap();
+    let path = dir.join("file.fmp12");
+    let folder = FileAt::open(&path).unwrap().folder_now().unwrap();
     let original = dir.metadata().unwrap().permissions();
     let mut marked = original.clone();
     marked.set_readonly(true);
     fs::set_permissions(&dir, marked).unwrap();
-    let path = dir.join("file.fmp12");
-    let folder = FileAt::open(&path).unwrap().folder_now().unwrap();
     let local = folder_allows_new_entries(&path);
     let hosted = folder.allows_new_entries();
     let created = File::create_new(&path);
