@@ -5258,10 +5258,18 @@ impl ScriptHost for WorkerHost<'_> {
             });
             return AlertChoice::Continue;
         }
-        let message = format!(
-            "{}: step {} ({}): {}",
-            alert.script, alert.line, alert.step_name, alert.code
-        );
+        // OpenMaker's own wording; FileMaker Pro's texts are unmeasured
+        // (script-runtime.md U1). A one-step button or menu command has no
+        // script and no line (a script's lines start at 1), so it names the
+        // step alone.
+        let message = if alert.line == 0 {
+            format!("{}: {}", alert.step_name, alert.code)
+        } else {
+            format!(
+                "{}: step {} ({}): {}",
+                alert.script, alert.line, alert.step_name, alert.code
+            )
+        };
         match self.ask(Prompt::Alert {
             message,
             detail,

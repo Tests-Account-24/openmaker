@@ -395,7 +395,7 @@ By the result-type table (section 6.1) [O-code, O-run]:
 | date − date | number of days |
 | date ± time | timestamp (`Date(1;1;2001) - Time(1;0;0)` = 12/31/2000 11:00 PM) |
 | date ± timestamp | time: timestamp seconds ± date-as-timestamp seconds |
-| time ± number, time ± time | time, in seconds (`Time(1;0;0) - Time(2;0;0)` = -1:00:00, `Time(23;59;59) + 1` = 24:00:00) |
+| time ± number, time ± time | time, in seconds (`Time(1;0;0) - Time(2;0;0)` = -1:00:00, `Time(23;59;59) + 1` = 24:00:00); elapsed, except a clock time ± number (4.5) |
 | time ± timestamp | timestamp |
 | timestamp ± number | timestamp, in seconds |
 | timestamp − timestamp, timestamp ± date | time (`Timestamp(1/1/2001 0:00) - Timestamp(1/1/2000 0:00)` = 8784:00:00) |
@@ -432,7 +432,9 @@ Rules seen in en-US [O-run]:
   leading zeros; de-DE, fr-FR and sv-SE pad hours to two digits, ja-JP and
   en-US do not.
 - A time from `Time()`, most arithmetic or a number has the elapsed style.
-  For the exception with `Get ( CurrentTime )` on the left, see
+  The exception is `Get ( CurrentTime )` plus or minus a number on its
+  right, which keeps the time of day (at 1:29:14 PM, `+ 1` gave
+  `1:29:15 PM` and `0 + Get ( CurrentTime )` gave `13:29:14`); see
   [calc-functions.md 6.1.4](calc-functions.md#614-currenttime-as-text).
   Elapsed times use `h:mm:ss` with unpadded, unbounded hours, a leading
   `-` for negatives (`-0:00:01`) and seconds always shown.

@@ -4969,6 +4969,7 @@ fn portal_rows(
         if alternates && at % 2 == 1 {
             style.overlay(&alternate);
         }
+        crate::document::omit_unstyled_borders(&mut style);
         let row_clip = Rect {
             top,
             bottom: (top + geometry.row_height).min(geometry.viewport.bottom),
@@ -5460,7 +5461,7 @@ pub(crate) fn prepare_page(
             // the borders' inset, and a container keeps its picture.
             let mut style = style;
             if object.kind() == ObjectKind::Text {
-                crate::document::omit_unstyled_text_borders(&mut style);
+                crate::document::omit_unstyled_borders(&mut style);
             } else if object.kind() == ObjectKind::Field && delineates_current_record_only(layout) {
                 style.border_width = [None; 4];
                 style.background = None;

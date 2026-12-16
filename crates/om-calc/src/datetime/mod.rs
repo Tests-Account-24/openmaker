@@ -43,6 +43,10 @@ pub enum TimeStyle {
     TimeOfDay,
     /// A bare hour with AM/PM (`1 PM`).
     HourOnly,
+    /// The clock's time of day (`Get ( CurrentTime )`): shown as
+    /// [`TimeStyle::TimeOfDay`], but kept when a number is added to or
+    /// subtracted from it on the right (spec `calc-functions.md` 6.1.4).
+    Clock,
 }
 
 /// A date.

@@ -1032,6 +1032,15 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         )),
     );
 
+    // Script 10 of MissingThree, whose file is not hosted: this file's
+    // script 10 is LocalOnly.
+    let mut calls_step = ScriptStep::new(1);
+    calls_step.set_script_key(om_scripts::StoredKey::from_serial_id(10));
+    calls_step.set_data_leaf(
+        om_scripts::StepData::FILE_REFERENCES,
+        Some(OwnedNode::leaf(vec![0x20], vec![1, 3])),
+    );
+
     let root_scripts = vec![
         fixture::script(
             10,
@@ -1039,6 +1048,7 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
             vec![fixture::set_variable("$x", "Tasks::Name")],
         ),
         fixture::script(11, "ReadsRelOne", vec![ext_step]),
+        fixture::script(12, "CallsMissingThree", vec![calls_step]),
     ];
     let mut root = fixture::tree(&root_scripts, true);
     add_ds(&mut root, 1, "RelOne", OCC1, "RelOneTasks");
@@ -1145,7 +1155,30 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
         "expected RelTwoTasks::Name in plan: {plan:#}"
     );
 
-    // Inspect reports no warnings because MissingThree was never referenced.
+    // Another file's script shows its data source by this file's name for
+    // it, without opening the file, and not this file's script 10; the
+    // unchanged text keeps the step as stored.
+    let calls = ok(svc.handle(&Command::GetScript(ScriptParams {
+        script: None,
+        script_name: Some("CallsMissingThree".into()),
+    })));
+    let source = text(&calls["source"]);
+    assert!(
+        source.starts_with(
+            "Perform Script [ Specified: From list ; <unknown> from file: “MissingThree” ;"
+        ),
+        "{source}"
+    );
+    let valid = ok(svc.handle(&Command::Validate(EditParams {
+        script: None,
+        script_name: Some("CallsMissingThree".into()),
+        source: source.to_owned(),
+        expected_revision: Some(text(&calls["revision"]).to_owned()),
+    })));
+    assert_eq!(valid["steps"]["kept"], 1, "{valid:#}");
+
+    // Inspect reports no warnings because MissingThree was never opened:
+    // showing a step that names it does not open it.
     let inspected = ok(svc.handle(&Command::Inspect(InspectParams::default())));
     assert!(
         inspected.get("related_file_warnings").is_none(),
