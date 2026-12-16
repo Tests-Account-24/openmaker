@@ -240,15 +240,25 @@ impl NativeProvider {
         };
         let formulas = self.formula_settings();
         let empty = self.empty_tables(&base);
+        // A file on this computer is hosted by OpenMaker's own engine,
+        // which converts stored values for a type change (#441), and its
+        // records are written by the rules `plan_table` plans with, which
+        // judge the lookups Manage Database's own checks do not know
+        // ([#1435](https://github.com/OpenMaker-Dev/openmaker/issues/1435)).
+        // A hosted file's lookups keep those checks.
+        let mut draft = SchemaDraft::new(base)
+            .with_formulas(formulas)
+            .with_empty_tables(empty)
+            .with_host_conversion(self.local.is_some());
+        if self.local.is_some() {
+            if let Ok(file) = self.plan_schema() {
+                draft = draft.with_record_rules(file, self.plans_local_record_positions());
+            }
+        }
         self.schema_edit = Some(SchemaEdit {
             schema_lock,
             catalog_locks,
-            // A file on this computer is hosted by OpenMaker's own engine,
-            // which converts stored values for a type change (#441).
-            draft: SchemaDraft::new(base)
-                .with_formulas(formulas)
-                .with_empty_tables(empty)
-                .with_host_conversion(self.local.is_some()),
+            draft,
             capabilities,
         });
         self.schema_edit_view()

@@ -2910,6 +2910,377 @@ fn manage_database_saves_a_new_relationship_in_a_local_file() {
     again.close();
 }
 
+/// A lookup Manage Database's own checks do not know, from a Number key to
+/// an indexed Text calculation
+/// ([#1435](https://github.com/OpenMaker-Dev/openmaker/issues/1435)), is
+/// saved in a file on this computer because the record rules perform it
+/// (record-writes.md, Lookups): in a new file, Number auto-enters 5
+/// without replacing a value, and Caption looks up the Caption of the
+/// first Codes record whose Key, a stored and indexed calculation of its
+/// Code, is the Number's text. While Number is not auto-entered so, or
+/// once its auto-entry would replace a value, the rules cannot perform
+/// the lookup, and the change is refused; so is a Number auto-entering
+/// `Random`, whose key each computation of the record draws again. Four
+/// more Text fields look up the same caption through four more
+/// occurrences of Codes. After the file opens again, New Record copies
+/// the caption of `5` into all five, its independent lookups read
+/// together rather than one round each, and Set Field with the text `05`
+/// that of `05`, not of `5.0` or `5`. Three lookups in a chain, each key
+/// computed from the lookup before it, are each read once their key is
+/// final, not for the key a computation leaves before then.
+#[test]
+fn a_lookup_from_a_number_to_a_text_calculation_is_saved_in_a_local_file() {
+    use om_data::calc_field::CalculationField;
+    use om_data::field_options::{
+        AutoCalculation, AutoEnterValue, FieldOptions, Indexing, Lookup, NoMatch, OptionFormula,
+    };
+    use om_data::layout_catalog::LayoutRequest;
+    use om_data::new_file::{blank, internal_creation, NewFile};
+    use om_data::{FieldKind, RelationshipMatch, RelationshipSide, SchemaChange, ScriptWrite};
+    let folder = Folder::new("number-text-lookup");
+    let path = folder.0.join("Lookups.fmp12");
+    let new = NewFile {
+        name: "Lookups".into(),
+        locale: om_calc::Locale::en_us(),
+        user: "Tester".into(),
+        time: om_collate::timestamp_key("12/16/2026 12:00:00", om_collate::DateOrder::MonthDayYear)
+            .unwrap(),
+        internal_creation: internal_creation(1_797_422_400),
+    };
+    let mut next = 0u8;
+    let bytes = blank(&new, &mut |out: &mut [u8]| {
+        for byte in out {
+            next = next.wrapping_add(1);
+            *byte = next;
+        }
+    })
+    .unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    let open = || {
+        let mut provider = clean_client();
+        provider
+            .open_local(&local(&path, Some(("Admin", ""))))
+            .unwrap();
+        provider
+    };
+
+    let mut provider = open();
+    let schema = provider.begin_schema_edit().unwrap();
+    let lookups = schema.tables[0].id;
+    let starting = schema.occurrences[0].id;
+    let schema = provider
+        .apply_schema_change(SchemaChange::CreateTable {
+            name: "Codes".into(),
+            comment: String::new(),
+        })
+        .unwrap();
+    let codes = schema.tables.iter().find(|t| t.name == "Codes").unwrap().id;
+    let related = schema
+        .occurrences
+        .iter()
+        .find(|o| o.table_id == Some(codes))
+        .unwrap()
+        .id;
+    let mut stage = |change: SchemaChange| provider.apply_schema_change(change);
+    let field = |schema: &om_data::DatabaseSchema, table: u64, name: &str| {
+        let field = schema
+            .table(table)
+            .and_then(|t| t.fields.iter().find(|f| f.name == name))
+            .unwrap();
+        (field.id, field.options.clone())
+    };
+    let create = |table_id, name: &str, data_type| SchemaChange::CreateField {
+        table_id,
+        name: name.into(),
+        data_type,
+        comment: String::new(),
+    };
+    let set = |table_id, field_id, options: FieldOptions| SchemaChange::SetFieldOptions {
+        table_id,
+        field_id,
+        options: Box::new(options),
+    };
+    stage(create(codes, "Code", FieldKind::Text)).unwrap();
+    let schema = stage(create(codes, "Caption", FieldKind::Text)).unwrap();
+    let (caption, _) = field(&schema, codes, "Caption");
+    let mut calculation = CalculationField::new("Code", related);
+    calculation.storage.indexing = Indexing::Minimal;
+    let schema = stage(SchemaChange::CreateCalculationField {
+        table_id: codes,
+        name: "Key".into(),
+        comment: String::new(),
+        calculation,
+    })
+    .unwrap();
+    let (key, _) = field(&schema, codes, "Key");
+    stage(create(lookups, "Number", FieldKind::Number)).unwrap();
+    let schema = stage(create(lookups, "Caption", FieldKind::Text)).unwrap();
+    let (number, plain) = field(&schema, lookups, "Number");
+    let (looked_up, options) = field(&schema, lookups, "Caption");
+    stage(SchemaChange::CreateRelationship {
+        left_occurrence: starting,
+        right_occurrence: related,
+        matches: vec![RelationshipMatch {
+            left_field: number,
+            operator: 0,
+            right_field: key,
+        }],
+        left: RelationshipSide::default(),
+        right: RelationshipSide::default(),
+    })
+    .unwrap();
+    let first = Lookup {
+        from: starting,
+        to: related,
+        copied: caption,
+        copy_empty: false,
+        no_match: NoMatch::DoNotCopy,
+    };
+    let mut lookup = options.unwrap();
+    lookup.auto_enter.value = AutoEnterValue::LookedUp(Some(first.clone()));
+    let auto_entered = |formula: &str, replace_existing| {
+        let mut options = plain.clone().unwrap();
+        options.auto_enter.value = AutoEnterValue::Calculated(AutoCalculation {
+            formula: OptionFormula::new(formula, starting),
+            replace_existing,
+            skip_when_empty: true,
+        });
+        options
+    };
+    // The record rules match a Number key by its text only when it is
+    // auto-entered without replacing a value, and a write performs the
+    // lookup only for a key it does not draw anew each time it computes
+    // the record.
+    let refused = stage(set(lookups, looked_up, lookup.clone())).unwrap_err();
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    stage(set(lookups, number, auto_entered("Random", false))).unwrap();
+    let refused = stage(set(lookups, looked_up, lookup.clone())).unwrap_err();
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    stage(set(lookups, number, auto_entered("5", false))).unwrap();
+    stage(set(lookups, looked_up, lookup)).unwrap();
+    for (formula, replace) in [("Random", false), ("5", true)] {
+        let options = auto_entered(formula, replace);
+        let refused = stage(set(lookups, number, options)).unwrap_err();
+        assert!(refused.message.contains("“Caption”"), "{refused:?}");
+    }
+    // Four more lookups of the caption by the same key, each through an
+    // occurrence of its own.
+    let mut more = Vec::new();
+    for n in 2..=5 {
+        let name = format!("Codes {n}");
+        let schema = stage(SchemaChange::CreateOccurrence {
+            table_id: codes,
+            name: name.clone(),
+        })
+        .unwrap();
+        let other = schema
+            .occurrences
+            .iter()
+            .find(|o| o.name == name)
+            .unwrap()
+            .id;
+        stage(SchemaChange::CreateRelationship {
+            left_occurrence: starting,
+            right_occurrence: other,
+            matches: vec![RelationshipMatch {
+                left_field: number,
+                operator: 0,
+                right_field: key,
+            }],
+            left: RelationshipSide::default(),
+            right: RelationshipSide::default(),
+        })
+        .unwrap();
+        let schema = stage(create(lookups, &format!("Caption {n}"), FieldKind::Text)).unwrap();
+        let (id, options) = field(&schema, lookups, &format!("Caption {n}"));
+        let mut options = options.unwrap();
+        options.auto_enter.value = AutoEnterValue::LookedUp(Some(Lookup {
+            to: other,
+            ..first.clone()
+        }));
+        stage(set(lookups, id, options)).unwrap();
+        more.push(id);
+    }
+    // Three lookups in a chain, each through an occurrence of its own of
+    // Directory: Key 1 auto-enters "A", whose Label is B; Key 2 the
+    // looked-up Label 1; Key 3 "good" once Label 2 holds a value, "bad"
+    // before. Day looks up the Day of Key 3. Each key replaces a value and
+    // is computed with empty inputs too.
+    let table = |schema: &om_data::DatabaseSchema, name: &str| {
+        let table = schema.tables.iter().find(|t| t.name == name).unwrap().id;
+        let occurrence = schema
+            .occurrences
+            .iter()
+            .find(|o| o.table_id == Some(table))
+            .unwrap()
+            .id;
+        (table, occurrence)
+    };
+    let new_table = |name: &str| SchemaChange::CreateTable {
+        name: name.into(),
+        comment: String::new(),
+    };
+    let (chain, chained) = table(&stage(new_table("Chain")).unwrap(), "Chain");
+    let (directory, listed) = table(&stage(new_table("Directory")).unwrap(), "Directory");
+    stage(create(directory, "Name", FieldKind::Text)).unwrap();
+    stage(create(directory, "Label", FieldKind::Text)).unwrap();
+    let schema = stage(create(directory, "Day", FieldKind::Date)).unwrap();
+    let (name, _) = field(&schema, directory, "Name");
+    let (label, _) = field(&schema, directory, "Label");
+    let (day, _) = field(&schema, directory, "Day");
+    let mut links = Vec::new();
+    for (n, copied, target, kind) in [
+        (1, label, "Label 1", FieldKind::Text),
+        (2, label, "Label 2", FieldKind::Text),
+        (3, day, "Day", FieldKind::Date),
+    ] {
+        let occurrence = format!("Directory {n}");
+        let schema = stage(SchemaChange::CreateOccurrence {
+            table_id: directory,
+            name: occurrence.clone(),
+        })
+        .unwrap();
+        let other = schema
+            .occurrences
+            .iter()
+            .find(|o| o.name == occurrence)
+            .unwrap()
+            .id;
+        stage(create(chain, &format!("Key {n}"), FieldKind::Text)).unwrap();
+        let schema = stage(create(chain, target, kind)).unwrap();
+        let (key, plain) = field(&schema, chain, &format!("Key {n}"));
+        stage(SchemaChange::CreateRelationship {
+            left_occurrence: chained,
+            right_occurrence: other,
+            matches: vec![RelationshipMatch {
+                left_field: key,
+                operator: 0,
+                right_field: name,
+            }],
+            left: RelationshipSide::default(),
+            right: RelationshipSide::default(),
+        })
+        .unwrap();
+        let (id, options) = field(&schema, chain, target);
+        let mut options = options.unwrap();
+        options.auto_enter.value = AutoEnterValue::LookedUp(Some(Lookup {
+            from: chained,
+            to: other,
+            copied,
+            ..first.clone()
+        }));
+        stage(set(chain, id, options)).unwrap();
+        links.push((key, id, plain.unwrap()));
+    }
+    // The keys' auto-entered values, once the lookups they read are set.
+    for ((key, _, plain), formula) in links.iter().zip([
+        "\"A\"",
+        "Label 1",
+        "If ( IsEmpty ( Label 2 ) ; \"bad\" ; \"good\" )",
+    ]) {
+        let mut options = plain.clone();
+        options.auto_enter.value = AutoEnterValue::Calculated(AutoCalculation {
+            formula: OptionFormula::new(formula, chained),
+            replace_existing: true,
+            skip_when_empty: false,
+        });
+        stage(set(chain, *key, options)).unwrap();
+    }
+    provider.commit_schema_changes().unwrap();
+    let main = layout(&mut provider, "Lookups");
+    let mut layout_of = |name: &str, occurrence| {
+        provider
+            .create_layout(LayoutRequest {
+                name: name.into(),
+                occurrence,
+                like: Some(main),
+            })
+            .unwrap()
+            .layout
+    };
+    let codes_layout = layout_of("Codes", related);
+    let chain_layout = layout_of("Chain", chained);
+    let directory_layout = layout_of("Directory", listed);
+    provider.close();
+
+    let mut provider = open();
+    for (code, label) in [("05", "Zero"), ("5.0", "Dot"), ("5", "Exact")] {
+        provider
+            .create_record(
+                codes_layout,
+                FieldChanges::from([
+                    ("Code".to_owned(), Some(code.to_owned())),
+                    ("Caption".to_owned(), Some(label.to_owned())),
+                ]),
+            )
+            .unwrap();
+    }
+    let created = provider.create_record(main, FieldChanges::new()).unwrap();
+    let set = provider.create_record(main, FieldChanges::new()).unwrap();
+    provider
+        .write_record(&ScriptWrite {
+            layout: main,
+            record: Some(set.id),
+            cells: [(number, Some("05".to_owned()))].into(),
+            ..ScriptWrite::default()
+        })
+        .unwrap();
+    // The chain's New Record reads each lookup once its key is final: the
+    // Day of `bad`, text that is no date, is never read (a read of it is
+    // refused with 3), and the Day of `good` is copied.
+    for (name, label, given) in [
+        ("A", "B", ""),
+        ("B", "C", ""),
+        ("bad", "", "Widget 42"),
+        ("good", "", "1/2/2020"),
+    ] {
+        let named = provider
+            .create_record(
+                directory_layout,
+                FieldChanges::from([
+                    ("Name".to_owned(), Some(name.to_owned())),
+                    ("Label".to_owned(), Some(label.to_owned())),
+                ]),
+            )
+            .unwrap();
+        // Set Field stores text that is no date without validating it.
+        provider
+            .write_record(&ScriptWrite {
+                layout: directory_layout,
+                record: Some(named.id),
+                cells: [(day, Some(given.to_owned()))].into(),
+                ..ScriptWrite::default()
+            })
+            .unwrap();
+    }
+    let linked = provider
+        .create_record(chain_layout, FieldChanges::new())
+        .unwrap();
+    provider.close();
+
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let rows = file.records(lookups).unwrap();
+    let cell = |id: i64, field: u64| {
+        let row = rows.iter().find(|r| r.id == id as u64).unwrap();
+        row.text(field).transpose().unwrap()
+    };
+    assert_eq!(cell(created.id, number).as_deref(), Some("5"));
+    assert_eq!(cell(set.id, number).as_deref(), Some("05"));
+    for field in std::iter::once(looked_up).chain(more) {
+        assert_eq!(cell(created.id, field).as_deref(), Some("Exact"), "{field}");
+        assert_eq!(cell(set.id, field).as_deref(), Some("Zero"), "{field}");
+    }
+    let rows = file.records(chain).unwrap();
+    let row = rows.iter().find(|r| r.id == linked.id as u64).unwrap();
+    let values: Vec<_> = links
+        .iter()
+        .flat_map(|(key, copied, _)| [*key, *copied])
+        .map(|field| row.text(field).transpose().unwrap())
+        .collect();
+    let expected = ["A", "B", "B", "C", "good", "1/2/2020"];
+    assert_eq!(values, expected.map(|v| Some(v.to_owned())));
+}
+
 /// Calculation fields made through the local-file path (#432), for
 /// FileMaker's own tools to open the file afterwards (schema-manager.md,
 /// "Validation"): a concatenation, an `IsEmpty` test, a constant and
