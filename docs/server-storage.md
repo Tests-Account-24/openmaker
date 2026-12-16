@@ -5470,7 +5470,18 @@ is marked as OpenMaker's decision, with its reason.
     and from the record on that room only goes back.
 
   A refused copy is dropped, what it took given back, and the member goes
-  on as it was; the leader's next offer begins another.
+  on as it was; the leader's next offer begins another. The checks run in
+  this order: the staged state's entry, its table and its groups' rows,
+  read before anything is written, so that those refusals leave the
+  member's disk byte for byte as it was; then, the published state
+  checkpointed first if pages of it wait in memory (as any checkpoint of
+  it), the page file's rules, the log's discard and its segment, and the
+  groups' room, which may make the log's next segment or grow the page
+  file, as the log and the page file do in their own course. From the
+  record on, nothing the install does can fail for a reason known before
+  it: what remains is the device's (a write or flush that fails, a power
+  loss, a new root that does not read back), and the open finishes the
+  install by its record or clears it (below).
   0. The install takes the number of the checkpoint it will write, one
      no other checkpoint of its process is given, and is recorded in
      `state`, both slots flushed: that number, the state's entry, and

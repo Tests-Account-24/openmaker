@@ -21,7 +21,7 @@ cover only the copy, and what follows a copy's hash is not read.
 | Offset | Size | Field |
 |---:|---:|---|
 | 0 | 8 | `OMSTATE` followed by a zero byte |
-| 8 | 2 | format version, 4 (versions 1 to 3 are read too, 1.2) |
+| 8 | 2 | format version, 5 (versions 1 to 4 are read too, 1.2) |
 | 10 | 2 | zero (reserved) |
 | 12 | 4 | body length `L` |
 | 16 | 8 | copy number |
@@ -70,7 +70,7 @@ refuses it as newer. No store of this engine is in use yet.
 | 65 | 8 | marker: the index of the last entry of the last flushed batch (section 6.3) |
 | 73 | 32 | marker: that entry's hash |
 | 105 | 8 | marker: the committed position: the last entry of this server's log known to be committed, never past the marker's index (3.8) |
-| 113 | 1 | 0 when the server is not in repair; 1 while it is in repair with a required end; 2 while it is in repair with its required end not yet known (server-storage.md 7.5; version 4 only) |
+| 113 | 1 | 0 when the server is not in repair; 1 while it is in repair with a required end; 2 while it is in repair with its required end not yet known (server-storage.md 7.5; versions 4 and 5 only) |
 | 114 | 8 | with 1, the repair's required end; otherwise zero |
 | 122 | 8 | the cut count: how many times the log was cut back over entries the marker covered (section 3.9); it never goes down |
 | 130 | 1 | the mark: 1 from an open that passed over a copy until the update that settles it, otherwise 0 (1.3) |
@@ -133,12 +133,14 @@ log.
   neither its index nor its committed position, and keeps the hash when
   the index is the same - writes the next copy number into the slot that
   does not hold the current copy and flushes the file (`fdatasync`): one
-  write of 195 bytes in place and one flush. `state` is rewritten once
+  write of 252 bytes in place (a version 5 copy: the 24-byte header, the
+  196-byte body and the 32-byte hash) and one flush. `state` is rewritten once
   per commit batch (server-storage.md 6.3), so this is never a new file
   and a rename.
 - **Any other update** - the term, the vote, the segments, the cut count,
-  the repair record and its required end, the mark settled, a marker that
-  goes back - is written twice before it counts: as the next number into the other slot,
+  the repair record and its required end, the install record, the mark
+  settled, a marker that goes back - is written twice before it counts: as
+  the next number into the other slot,
   flushed, then as the number after into the first slot, flushed. What
   such an update confirmed is then in both slots.
 - **An update that changes nothing** writes nothing.
@@ -178,7 +180,7 @@ log.
     the copy as it was, of whatever version; the new form reaches the
     disk only as new copies, through the two writes that follow (next
     number into the other slot, flushed, then the first slot, flushed).
-    Version 1 to 3 copies become version 4 this way at the first open by
+    Version 1 to 4 copies become version 5 this way at the first open by
     this code. Every later version keeps this rule.
   - A slot the device fails to read is read again, up to three times in
     all; one that fails every time is passed over like an invalid one,
@@ -200,8 +202,8 @@ log.
 
 ### 1.4 Cost and bounds
 
-- A copy is at most one slot, 4096 bytes; version 4 uses 195 of them.
-- A marker advance is one 195-byte write in place and one flush of the
+- A copy is at most one slot, 4096 bytes; version 5 uses 252 of them.
+- A marker advance is one 252-byte write in place and one flush of the
   file. Any other update is two such writes and two flushes. An open is
   three writes, three file flushes and one folder flush. Before it, the
   server makes sure of the store folder itself (`Fs::create_root`): it
@@ -3317,6 +3319,16 @@ member as it was, when:
   member's own open groups hold now, after the copy's pages set aside and
   not taken are given back: a disk that cannot grow the file refuses the
   install here. From the record on, that room only goes back.
+
+They run in that order. The first three read and write nothing, so their
+refusals leave the disk byte for byte as it was. Before the page file's
+checks the published state is checkpointed if pages of it wait in memory
+(6.6); the log's segment and the groups' room may then make a segment
+file or grow the page file, which the log and the page file take as
+their own afterwards. The checkpoint number is taken last (step 0). From
+the record on, nothing can fail for a reason known before it: only the
+device (a failed write or flush, a power loss, a new root that does not
+read back at step 1), and every way that ends is below.
 
 **The install**, in order:
 0. The install takes the number of the checkpoint it will write from the

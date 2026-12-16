@@ -10,10 +10,12 @@
 //! - **A marker advance** (only the marker changes, and neither its index
 //!   nor its committed position goes down) writes the next number into the
 //!   slot that does not hold the current copy, in place, and flushes: one
-//!   write of the copy's 195 bytes and one flush, since the marker moves
-//!   once per commit batch.
+//!   write of the copy's 252 bytes (version 5: a 24-byte header, a 196-byte
+//!   body and the 32-byte hash) and one flush, since the marker moves once
+//!   per commit batch.
 //! - **Every other update** (the term, the vote, the segments, the cut
-//!   count, the repair record, a marker that goes back) and the start count
+//!   count, the repair record, the install record, a marker that goes
+//!   back) and the start count
 //!   raised by an
 //!   open are written twice before they count: as the next number into the
 //!   other slot, flushed, then as the number after into the first slot,
@@ -844,7 +846,7 @@ fn decode(slot: &[u8]) -> Result<Decoded, Invalid> {
         1 => Some(Repair {
             required_end: Some(u64_at(114)),
         }),
-        // Not yet known: version 4 only (format section 1.2).
+        // Not yet known: versions 4 and 5 only (format section 1.2).
         2 if version >= 4 && u64_at(114) == 0 => Some(Repair { required_end: None }),
         _ => return Err(Invalid::Malformed),
     };
