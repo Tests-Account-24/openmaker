@@ -78,7 +78,7 @@ fn vector(v: &Value, cx: &Ctx) -> Vector {
             Ok(values) => Vector::File(values),
             Err(e) => Vector::Invalid(e),
         },
-        Value::Text(_) => {
+        Value::Text(_) | Value::InvalidDate(_) => {
             let text = v.to_text(cx);
             if text.is_empty() {
                 Vector::Empty
@@ -253,7 +253,10 @@ fn normalize_embedding(args: &[Value], cx: &Ctx) -> Result<Value> {
     };
     if is_unit(used) {
         return Ok(match &args[0] {
-            Value::Text(t) if !as_file => Value::Text(t.clone().with_json_state(kind::ARRAY as i8)),
+            // A date field's text that is no date comes back as text.
+            Value::Text(t) | Value::InvalidDate(t) if !as_file => {
+                Value::Text(t.clone().with_json_state(kind::ARRAY as i8))
+            }
             other => other.clone(),
         });
     }

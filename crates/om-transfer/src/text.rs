@@ -91,7 +91,8 @@ pub fn number_text(n: &Number) -> String {
 /// The text of a computed value in the storage forms (module docs).
 pub fn computed_text(v: &Value) -> String {
     match v {
-        Value::Text(t) | Value::NumberText(_, t) => t.as_str().to_owned(),
+        // A date field's text that is no date is exported as stored.
+        Value::Text(t) | Value::NumberText(_, t) | Value::InvalidDate(t) => t.as_str().to_owned(),
         Value::Number(n) => number_text(n),
         Value::Date(d) | Value::DateText(d, _) => date_text(*d),
         Value::Time(t) => time_text(*t),

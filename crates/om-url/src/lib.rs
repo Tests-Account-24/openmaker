@@ -620,9 +620,9 @@ fn variable<'a>(variables: &'a [(String, Value)], name: &str) -> Option<&'a Valu
 }
 
 fn value_text(value: &Value) -> String {
-    match value {
-        Value::Text(text) => text.as_str().to_owned(),
-        other => format!("{other:?}"),
+    match value.as_text() {
+        Some(text) => text.as_str().to_owned(),
+        None => format!("{value:?}"),
     }
 }
 
