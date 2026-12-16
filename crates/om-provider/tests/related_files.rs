@@ -1883,10 +1883,12 @@ fn imported_layout_creation_uses_the_owner_engine_and_caller_found_set() {
 /// Set Field into it from a layout of Root's own table, and the user's
 /// typing into it on a layout of the related file's table, set it for this
 /// session only. Root's calculations, the related file's own rules (the
-/// auto-entry of a record made there) and its desktop window read it;
-/// Root's global of the same ids keeps its own value, nothing is locked or
-/// committed, and a new session reads the stored value. That FileMaker Pro
-/// keeps it so is inferred (Claris "Global fields"), not measured.
+/// auto-entry of a record made there) and its desktop window under the same
+/// account read it, and its window under another account keeps that
+/// account's (#874); Root's global of the same ids keeps its own value,
+/// nothing is locked or committed, and a new session reads the stored
+/// value. That FileMaker Pro keeps it so is inferred (Claris "Global
+/// fields"), not measured; the account rule is OpenMaker's own.
 #[test]
 fn a_related_files_globals_are_its_session_values() {
     use om_protocol::Opcode;
@@ -1980,7 +1982,29 @@ fn a_related_files_globals_are_its_session_values() {
     assert_eq!(effects(), before);
     let created = provider.create_record(layout, Default::default()).unwrap();
     assert_eq!(value(&created, "Entered"), "typed|Related");
-    // So does its own window; Root's global of the same ids is its own.
+    // Related's window under another account keeps that account's values:
+    // what it sets is not what Related's rules read when Root writes, also
+    // once that window has closed.
+    let mut clerk = provider
+        .open_peer_as(RELATED, fixture::CLERK, fixture::CLERK_PASSWORD)
+        .unwrap();
+    assert_eq!(host.captures.connections(), 2);
+    clerk.set_global(TABLE, SETTING, 1, "clerk-window").unwrap();
+    assert_eq!(
+        shown(clerk.records(own, 0, 1).unwrap(), "Setting"),
+        "clerk-window"
+    );
+    let created = provider.create_record(layout, Default::default()).unwrap();
+    assert_eq!(value(&created, "Entered"), "typed|Related");
+    assert_eq!(
+        Window::new(&mut provider).read(&["Remote Tasks::Setting"]),
+        [(0, "typed".to_string())]
+    );
+    clerk.close();
+    let created = provider.create_record(layout, Default::default()).unwrap();
+    assert_eq!(value(&created, "Entered"), "typed|Related");
+    // Its own window under the same account shares them; Root's global of
+    // the same ids is its own.
     let mut window = provider.open_peer(RELATED).unwrap();
     assert_eq!(
         shown(window.records(own, 0, 1).unwrap(), "Setting"),

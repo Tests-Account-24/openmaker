@@ -2286,14 +2286,16 @@ owns is that file's session value, whichever occurrence names it
 - **Readers.** The value is kept in the session values this client's
   open files and their related files' providers share (desktop.rs), by
   file as external.rs tells files apart (host, port and name, or path),
-  so a file of the same name on another host keeps its own. The opened
-  file's calculations read it through the occurrence. That file's
-  provider here reads it in its rules (an auto-entry or a validation of
-  a record it writes for this file), and so does that file's own window
-  in this session: the value last set from either
-  ([#874](https://github.com/OpenMaker-Dev/openmaker/issues/874)). The
-  value lasts while the opened file or that file's window has the file
-  open. Nothing is sent to either host: a new session reads the stored
+  so a file of the same name on another host keeps its own, and by the
+  account that file's provider here has it with. The opened file's
+  calculations read it through the occurrence. That file's provider here
+  reads it in its rules (an auto-entry or a validation of a record it
+  writes for this file), and so does that file's own window in this
+  session under the same account: the value last set from either
+  ([#874](https://github.com/OpenMaker-Dev/openmaker/issues/874)). Its
+  window under another account keeps that account's values. The value
+  lasts while the opened file or that file's window has the file open.
+  Nothing is sent to either host: a new session reads the stored
   value.
 - **Evidence.** That FileMaker Pro keeps a related file's global as that
   file's session value, so that its own layouts, calculations, scripts
@@ -2304,6 +2306,9 @@ owns is that file's session value, whichever occurrence names it
 - **Limit.** Those rules read a third file the opened file also has open
   with that file's stored globals, not its session values
   ([#883](https://github.com/OpenMaker-Dev/openmaker/issues/883)).
+  Account names are compared exactly, so two opens whose names differ only
+  in case keep separate values; how FileMaker Pro compares them here is
+  unmeasured.
 
 A field object showing later repetitions (2 through 255) accepts
 Browse typing for these globals and ordinary supported scalar fields, in

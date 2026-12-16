@@ -1442,6 +1442,13 @@ impl ExternalFiles {
         self.root_identity.as_ref()
     }
 
+    /// The account the related file `identity` names is open with here:
+    /// its owner's, which can differ from the opened file's.
+    pub(crate) fn account_of(&self, identity: &om_data::file_refs::FileIdentity) -> Option<String> {
+        let file = self.files.iter().find(|file| &file.identity == identity)?;
+        Some(file.owner.try_borrow().ok()?.account_name.clone())
+    }
+
     pub(crate) fn route_identity(
         &self,
         route: TableRoute,
