@@ -151,7 +151,7 @@ and every response is one JSON object:
 | `apply` | `script`/`script_name`, `source`, `expected_revision` (required), optional `expected_after_revision` | `status` (`applied`, `already_applied`, `unchanged`), `previous_revision`, `revision`, and `verified` from a new connection |
 | `plan_field` | `table` or `table_name`, `name`, `type` (`text`, `number`, `date`, `time`, `timestamp`), optional `comment` and `expected_revision` | the table, `base_revision`, `already_applied`, the `field` (the reference and id the host would give it now, its definition and defaults), the catalog `changes`, whether `create` is available. Writes nothing |
 | `create_field` | as `plan_field`, `expected_revision` required | `status` (`created`, `already_applied`), the `field` and its `ref`, `previous_revision`, `revision`, and `verified` from a new connection |
-| `get_layout` | `layout` or `layout_name` | the layout's `revision`, occurrence and table, `width`, `parts`, each object (`ref`, key, kind, `frame`, place in the root `stacking`, parent, name, UUID; a field object's `field` and `control`; a label's `text`), the `root_stack` back to front, whether `place_field` is available |
+| `get_layout` | `layout` or `layout_name` | the layout's `revision`, occurrence and table, `width`, `parts`, each object (`ref`, key, kind, `frame`, place in the root `stacking`, parent, name, UUID; a field object's `field` and `control`; a label's `text`; a button's, segment's, grouped button's or popover button's `action`), the `root_stack` back to front, whether `place_field` is available. [Buttons on layouts](#buttons-on-layouts) |
 | `plan_field_placement` | `layout`/`layout_name`, `field` or `field_name` (a field of the layout's table), `frame` (`left`, `top`, `width`, `height` in points), optional `label` (`text`, `frame`) and `expected_revision` | `base_revision`, `already_applied`, the `objects` with the keys the host would give them, the `part`, `stacking`, the objects it `overlaps`, the catalog `changes`, whether `place` is available. Writes nothing |
 | `place_field` | as `plan_field_placement`, `expected_revision` required | `status` (`placed`, `already_applied`), the `objects` and their refs, `previous_revision`, `revision`, and `verified` from a new connection |
 | `place_text` | `layout`/`layout_name`, `text` (one line), `frame` (`left`, `top`, `width`, `height` in points), `expected_revision` (get_layout's, required) | `status` (`placed`, `already_applied`), the `layout`, the text's `object` reference, `previous_revision`, `revision`, and `verified` from a new connection. [Texts on layouts](#texts-on-layouts) |
@@ -1116,8 +1116,48 @@ them and every new layout stores them. `get_layout` reports a layout's
 
 ### Buttons on layouts
 
-The desktop's Layout mode places a **text button** with a label on the
-body of an existing layout, with one of two actions (Wire format below):
+`get_layout` gives each button's `action`: each button bar segment's and
+grouped button's too, and each popover button's. A button stores one step
+(re/layout-model.md 5.3.3). `om_scripts` reads it as the runtime and
+design analysis do, and its `text` is the form `get_script` gives:
+
+| `kind` | What it does | Other fields |
+|---|---|---|
+| `perform_script` | Button Setup's Perform Script | `step_id` 1, `step`, `text`, `fidelity`, `script`, `parameter` (the calculation's text, `null` for none) |
+| `single_step` | Single Step: any other step with its options | `step_id`, `step` (its name), `text`, `fidelity` |
+| `none` | a button or segment with no step: a click does nothing | |
+| `open_popover` | a popover button | `popover`: its popover's reference (`null` when it names none) |
+| `unread` | a step whose id or value is not a script step's | `step_id`, `reason` |
+
+`fidelity` and `stored` are a step's in `get_script`: `display` when the
+text is the whole step; `extras` when `Stored …` options carry the parts
+listed in `stored` (a Perform Script button's usually include `Stored
+value: 4`, a value whose meaning is not mapped, script-steps.md 3); `raw` when the step is carried
+whole as `Stored step`, for the reasons listed. A Perform Script's
+`script` is one of:
+
+- `ref`, `id` and `name`: a script of this file chosen from the list
+  (`name` is `null` when the file has no such script);
+- `id` and `data_source` (its `ref` and `name`, as `inspect` lists data
+  sources): a script of another file. The id is that file's, which
+  `get_layout` does not open; this file's script with the same id is not
+  it, and the text shows `<unknown> from file: “Data source”`;
+- `by_name`: the text of the calculation that names the script (Specified:
+  By name);
+- `unread`: why the stored script choice, key or file reference does not
+  read.
+
+A button's script is read whatever its `kScriptKey` flag says, as the
+runtime reads it; the text shows the script only with the flag, as for a
+script's step. Past 1 MiB of action text on one layout, each further
+action keeps its `kind`, `step` and `script` but gives its `text`,
+`parameter` and `by_name` as `null`, and says so in `omitted`.
+The file's names are read only when a layout has a button with a step;
+without them every reference shows as `<unknown>`.
+
+Placing buttons: the desktop's Layout mode places a **text button** with
+a label on the body of an existing layout, with one of two actions (Wire
+format below):
 
 - **Perform Script** with a script of the file chosen from the list and
   an optional parameter: operation 7;

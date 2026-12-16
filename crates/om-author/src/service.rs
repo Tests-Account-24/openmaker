@@ -34,7 +34,7 @@
 //! script and reports the host's answer.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
@@ -58,7 +58,7 @@ use om_layout::object::AutosizingAnchors;
 use om_layout::{LayoutObject, ObjectKind, PartKind, Rect};
 use om_protocol::authoring::{self as wire, status};
 use om_provider::{Authoring, AuthoringError, NativeProvider, ScriptDefinitions};
-use om_scripts::display::{Lookup, StepNames, MAX_PASTE_BYTES, MAX_PASTE_STEPS};
+use om_scripts::display::{Lookup, NoStepNames, StepNames, MAX_PASTE_BYTES, MAX_PASTE_STEPS};
 use serde_json::{json, Value};
 
 use crate::api::{
@@ -71,6 +71,7 @@ use crate::api::{
     PlacePortalParams, PlaceTextParams, PlaceWebViewerParams, PlacementParams, RunScriptParams,
     ScriptParams, TextParams, ValueListParams, ValueListValuesParams, API_VERSION,
 };
+use crate::button_action;
 use crate::catalog::{self, CommandSpec, Grant, Needs};
 use crate::refs::{self, reference};
 use crate::source::{self, Compiled};
@@ -1223,10 +1224,21 @@ impl Service {
         names: &mut Arc<CalcSchema>,
         steps: &[om_scripts::ScriptStep],
     ) -> Result<(String, Vec<source::StepText>), AuthorError> {
+        Self::render_with_names(opened, names, |names| source::script_text(steps, names))
+    }
+
+    /// Run `render` with the file's `names`, opening the external
+    /// occurrences whose names or fields it asked for and running it again,
+    /// until it asks for none it has not had.
+    fn render_with_names<T>(
+        opened: &mut Opened,
+        names: &mut Arc<CalcSchema>,
+        render: impl Fn(&dyn StepNames) -> T,
+    ) -> Result<T, AuthorError> {
         let mut tried = BTreeSet::new();
         loop {
             let recording = RecordingNames::new(names);
-            let rendered = source::script_text(steps, &recording);
+            let rendered = render(&recording);
             let fresh: Vec<u64> = recording
                 .into_needed()
                 .into_iter()
@@ -4795,6 +4807,42 @@ impl Service {
             .find(|f| f.id == id)
     }
 
+    /// The actions of `decoded`'s buttons, button bar segments, grouped
+    /// buttons and popover buttons, by object key ([`button_action`]). The
+    /// file's names are read only when one performs a step.
+    fn button_actions(
+        &self,
+        layout: &mut LoadedLayout,
+        decoded: &om_layout::Layout,
+    ) -> Result<BTreeMap<u64, Value>, AuthorError> {
+        let stored: Vec<(u64, button_action::Stored)> = decoded
+            .objects
+            .objects
+            .iter()
+            .filter_map(|o| Some((o.id, button_action::stored(o)?)))
+            .collect();
+        let (file, layout_id) = (self.file(), layout.id);
+        let render = |names: &dyn StepNames| {
+            let mut budget = button_action::MAX_ACTION_TEXT_BYTES;
+            stored
+                .iter()
+                .map(|(id, action)| {
+                    let action =
+                        button_action::action_json(action, layout_id, &file, names, &mut budget);
+                    (*id, action)
+                })
+                .collect()
+        };
+        if !stored.iter().any(|(_, s)| s.is_step()) {
+            return Ok(render(&NoStepNames));
+        }
+        // Without the file's names every reference shows as `<unknown>`.
+        match layout.opened.calc_schema().map_err(Self::read_error)? {
+            Some(mut names) => Self::render_with_names(&mut layout.opened, &mut names, render),
+            None => Ok(render(&NoStepNames)),
+        }
+    }
+
     /// An object as `get_layout` and the placements list it.
     fn object_json(
         &self,
@@ -4890,11 +4938,18 @@ impl Service {
                 })
             })
             .collect();
+        let mut actions = self.button_actions(&mut layout, &decoded)?;
         let objects: Vec<Value> = decoded
             .objects
             .objects
             .iter()
-            .map(|o| self.object_json(&layout, &decoded, o))
+            .map(|o| {
+                let mut value = self.object_json(&layout, &decoded, o);
+                if let Some(action) = actions.remove(&o.id) {
+                    value["action"] = action;
+                }
+                value
+            })
             .collect();
         let stack: Vec<String> = decoded
             .objects

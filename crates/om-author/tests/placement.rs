@@ -1763,3 +1763,105 @@ fn a_retry_of_a_placement_rechecks_the_owning_table_on_the_host() {
     reopened.stop();
     assert_eq!(std::fs::read(&file.0).unwrap(), bytes);
 }
+
+/// get_layout says what each button does: Perform Script with one of the
+/// file's scripts and a parameter, Perform Script with another file's
+/// script (named by its data source, never by this file's script with the
+/// same id), a single step in get_script's text form, and a button that
+/// does nothing.
+#[test]
+fn get_layout_says_what_each_button_does() {
+    use om_data::layout_placement::perform_script_step;
+    use om_hbam::serial;
+    use om_layout::encode;
+    use om_scripts::{ScriptStep, StepData};
+
+    let mut root = form_tree();
+    root.put(
+        &[&[32], &[5], &serial::encode(1), &[0x10]],
+        om_scripts::text_node(&[], "Invoices"),
+    );
+    let perform = perform_script_step(GREETING, Some(&fixture::calc("\"x\" & 1"))).unwrap();
+    // Script 5 of the file data source 1 opens.
+    let mut other = perform_script_step(GREETING, None).unwrap();
+    other.set_data_leaf(
+        StepData::FILE_REFERENCES,
+        Some(OwnedNode::leaf(vec![0x20], vec![1, 1])),
+    );
+    let buttons = [
+        (10, perform),
+        (11, other),
+        (12, fixture::go_to_layout(fixture::LAYOUT)),
+        (13, ScriptStep::new(0)),
+    ];
+    let layout = uint_segment(fixture::LAYOUT);
+    let mut member = root.at(&[&[4], &[5], &layout]).cloned().unwrap();
+    let store = member.child(&[7]).unwrap().value.clone().unwrap();
+    let keys: Vec<u64> = buttons.iter().map(|(key, _)| *key).collect();
+    let objects: Vec<Vec<u8>> = buttons
+        .iter()
+        .map(|(key, step)| {
+            let at = om_layout::Rect {
+                top: 60.0 + 30.0 * (*key - 10) as f64,
+                left: 330.0,
+                bottom: 80.0 + 30.0 * (*key - 10) as f64,
+                right: 430.0,
+                other: Vec::new(),
+            };
+            encode::button_object(*key, &at, step.id(), step.value, step.flags, &step.reserved)
+        })
+        .collect();
+    let store = encode::append_to_store(&store, &keys, &objects);
+    member.set_child(OwnedNode::leaf(vec![7], store));
+    for (key, step) in &buttons {
+        if let Some(data) = &step.data {
+            member.put(&[&[5], &serial::encode(*key), &[0x11]], data.encode(&[]));
+        }
+    }
+    root.put(&[&[4], &[5], &layout], member);
+    let file = TempFile::from_tree("author-button-actions", &root);
+    let host = host(&file, "OpenMaker Server test");
+    let mut service = Service::new(target(&host, ACCOUNT, PASSWORD));
+    let shown = get_layout(&mut service);
+    let action = |key| object(&shown, key)["action"].clone();
+    let starts = |action: &Value, start: &str| {
+        assert!(text(&action["text"]).starts_with(start), "{action:#}");
+    };
+
+    let performs = action(10);
+    assert_eq!(performs["kind"], "perform_script", "{performs:#}");
+    assert_eq!(
+        performs["script"],
+        json!({ "ref": "script:5@Tasks.fmp12", "id": 5, "name": "Greeting" })
+    );
+    assert_eq!(performs["parameter"], "\"x\" & 1");
+    starts(
+        &performs,
+        "Perform Script [ Specified: From list ; “Greeting” ; Parameter: \"x\" & 1 ;",
+    );
+
+    let elsewhere = action(11);
+    assert_eq!(
+        elsewhere["script"],
+        json!({
+            "id": 5,
+            "data_source": { "ref": "data_source:1@Tasks.fmp12", "name": "Invoices" },
+        })
+    );
+    assert_eq!(elsewhere["parameter"], Value::Null);
+    starts(
+        &elsewhere,
+        "Perform Script [ Specified: From list ; <unknown> from file: “Invoices” ;",
+    );
+
+    let single = action(12);
+    assert_eq!(single["kind"], "single_step", "{single:#}");
+    assert_eq!(single["step"], "Go to Layout");
+    assert!(single.get("script").is_none(), "{single:#}");
+    starts(&single, "Go to Layout [ “Tasks” (Tasks) ;");
+
+    assert_eq!(action(13), json!({ "kind": "none" }));
+    assert!(object(&shown, NAME_FIELD).get("action").is_none());
+    drop(service);
+    host.stop();
+}
