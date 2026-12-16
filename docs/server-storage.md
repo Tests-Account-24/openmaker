@@ -6088,10 +6088,33 @@ commit's error, not 0.
 - **Checkpoints** (section 6.7) are taken when an append finds the pages
   waiting for one past their budget (`CheckpointNeeded`: flush,
   checkpoint, append again); after a flush that leaves them past half the
-  budget (8,192 of 16,384 pages by default); and at a clean stop, when an
-  entry was published since the last one. So a restart after a stop
-  without one replays at most about one budget of pages (256 MiB of 16 KiB
-  pages). Measured: [store-folder.md](performance/store-folder.md).
+  budget (8,192 of 16,384 pages by default); and by the store folder's
+  compaction (`Folder::compact`) after every open, before the first file
+  is held, and at a clean stop: a checkpoint of the published entry, a
+  second one at the same entry while the older of the two kept checkpoints
+  is earlier, then every page waiting to die freed. So a start replays
+  what the stop before it cut, the entries published since the last
+  start's compaction (at most what one run published before its next
+  checkpoint, about one budget of pages), and never an earlier start's
+  attempts: before the compaction, every start killed during an import
+  left its attempt for every later start to replay, and the log grew with
+  each (review of [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872),
+  P1-1).
+- **The log's size.** Its segments are files of 64 MiB, made whole when
+  begun (`om_store::log::Config::segment_size`). A checkpoint retires the
+  segments whose entries all come before the entry after the older of the
+  two kept checkpoints (server-storage-format.md 6.7, "What is kept"),
+  never the last: one checkpoint alone lets go only of what the
+  checkpoint before it still needed. With both kept checkpoints at the
+  newest entry, after every open and every clean stop, the log holds its
+  last segment alone, 64 MiB on disk; while the server runs it grows by
+  what is published, and the next compaction gives it back. Before the
+  second checkpoint, a clean stop left every segment since the checkpoint
+  before it (a maintainer's test: 192 MiB, three segments, for a few small
+  files), until a later checkpoint. The start's and the stop's space lines
+  say the log's segments and their size on disk. The page file keeps what
+  it frees for reuse and does not shrink; after a compaction no page waits
+  to die. Measured: [store-folder.md](performance/store-folder.md).
 - **A file the import refuses** (`engine::paged::ImportError`, section 5,
   "The store engine's file") is not hosted: the log names the file and the
   typed reason, an alert is raised, and the other files are hosted, as for

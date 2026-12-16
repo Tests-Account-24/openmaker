@@ -205,6 +205,21 @@ pub struct StoreFolder {
     opened: Box<Opened>,
     /// How long the open took, its replay included.
     opened_in: std::time::Duration,
+    /// What the compaction after the open did ([`Folder::compact`]).
+    compacted: Compacted,
+}
+
+/// What a compaction did ([`Folder::compact`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Compacted {
+    /// The checkpoints it took: none, one or two.
+    pub(crate) checkpoints: u64,
+    /// The entry they are of: the published one.
+    pub(crate) entry: u64,
+    /// The log segments retired.
+    pub(crate) retired: u64,
+    /// The pages freed.
+    pub(crate) freed: u64,
 }
 
 /// What the store folder's lock guards: the store, and the source file as
@@ -216,6 +231,9 @@ struct Folder {
     config: om_store::store::Config,
     /// The import's batches: `paged`'s, but in tests.
     batch: Batch,
+    /// The bytes of an import's parts past which they are flushed:
+    /// [`FLUSH_PARTS`], but in tests.
+    flush_parts: usize,
 }
 
 impl std::fmt::Debug for StoreFolder {
@@ -387,17 +405,26 @@ impl StoreFolder {
             }
             Err(e) => return Err(StoreError::Open(e)),
         };
+        let opened_in = started.elapsed();
         let sources = sources::read(&*fs, &store.server())?;
+        let mut folder = Folder {
+            store,
+            fs,
+            sources,
+            config,
+            batch: Batch::default(),
+            flush_parts: FLUSH_PARTS,
+        };
+        // Before the first hold: what the open replayed and discarded, and
+        // what an earlier run left in the log and the page file, are let go
+        // of, so that the next start replays at most what the next stop
+        // cuts (docs/server-storage.md 11, "Checkpoints").
+        let compacted = folder.compact()?;
         Ok(StoreFolder {
-            folder: Mutex::new(Folder {
-                store,
-                fs,
-                sources,
-                config,
-                batch: Batch::default(),
-            }),
+            folder: Mutex::new(folder),
             opened: Box::new(opened),
-            opened_in: started.elapsed(),
+            opened_in,
+            compacted,
         })
     }
 
@@ -428,6 +455,14 @@ impl StoreFolder {
                 "the store: the groups a stop left open (an import cut short) were discarded \
                  by entry {}",
                 discarded.index
+            );
+        }
+        let compacted = self.compacted;
+        if compacted.checkpoints > 0 || compacted.freed > 0 {
+            info!(
+                "the store: after the open, {} checkpoint(s) of entry {}: {} log segment(s) \
+                 retired and {} pages freed",
+                compacted.checkpoints, compacted.entry, compacted.retired, compacted.freed
             );
         }
         let mut told = Vec::new();
@@ -547,28 +582,24 @@ impl StoreFolder {
         Ok(held)
     }
 
-    /// At a clean stop: a checkpoint of what was published since the last
-    /// one, so that the next start replays nothing (docs/server-storage.md
-    /// 11, "Checkpoints"). A store that stopped takes none.
+    /// At a clean stop: the store compacted ([`Folder::compact`]), so that
+    /// the next start replays nothing and the log and the page file hold
+    /// only what the newest version needs (docs/server-storage.md 11,
+    /// "Checkpoints"). A store that stopped takes none.
     pub fn close(&self) {
         let mut folder = self.lock();
-        if folder.store.stopped().is_some() {
-            return;
-        }
-        let checkpointed = folder
-            .store
-            .checkpoints()
-            .first()
-            .map_or(0, |checkpoint| checkpoint.entry.index);
-        if folder.store.published().index > checkpointed && folder.store.unpublished() == 0 {
-            match folder.store.checkpoint(None) {
-                Ok(done) => info!(
-                    "the store: a checkpoint at the stop, of entry {}; {}",
-                    done.entry.index,
-                    folder.space_line()
-                ),
-                Err(e) => error!("the store: the checkpoint at the stop failed: {e}"),
-            }
+        match folder.compact() {
+            Ok(done) if done.checkpoints > 0 || done.freed > 0 => info!(
+                "the store: at the stop, {} checkpoint(s) of entry {}: {} log segment(s) retired \
+                 and {} pages freed; {}",
+                done.checkpoints,
+                done.entry,
+                done.retired,
+                done.freed,
+                folder.space_line()
+            ),
+            Ok(_) => {}
+            Err(e) => error!("the store: the checkpoint at the stop failed: {e}"),
         }
     }
 
@@ -602,6 +633,14 @@ impl StoreFolder {
     #[cfg(any(test, debug_assertions))]
     pub(crate) fn with_batch(self, batch: Batch) -> StoreFolder {
         self.lock().batch = batch;
+        self
+    }
+
+    /// The folder, an import's parts flushed past `bytes`: for tests of
+    /// imports cut with parts durable.
+    #[cfg(test)]
+    pub(crate) fn with_flush_parts(self, bytes: usize) -> StoreFolder {
+        self.lock().flush_parts = bytes;
         self
     }
 
@@ -641,14 +680,64 @@ impl Folder {
     /// segments.
     fn space_line(&self) -> String {
         let space = self.store.space();
+        let segments = self.store.log_segments().count;
+        let size = self.config.log.segment_size;
         format!(
             "the page file holds {} pages, {} of them free and {} to be freed; the log {} \
-             segment(s)",
+             segment(s) of {} MiB, {} MiB on disk",
             space.end.saturating_sub(1),
             space.free,
             space.dying,
-            self.store.log_segments().count
+            segments,
+            size >> 20,
+            (segments * size) >> 20
         )
+    }
+
+    /// Take both of the store's kept checkpoints to the newest entry and
+    /// let go of what neither needs: a checkpoint of the published entry
+    /// while a kept checkpoint is older, at most two (the log keeps every
+    /// segment from the one holding the entry after the older kept
+    /// checkpoint, server-storage-format.md 6.7, so the second lets go of
+    /// what the first could not), then every page waiting to die freed.
+    /// After it the log holds its last segment alone, and the page file no
+    /// dying page. Nothing when the store has stopped or holds entries not
+    /// yet published. A checkpoint that fails stops the store.
+    fn compact(&mut self) -> Result<Compacted, StoreError> {
+        let mut done = Compacted::default();
+        if self.store.stopped().is_some() || self.store.unpublished() > 0 {
+            return Ok(done);
+        }
+        let entry = self.store.published().index;
+        done.entry = entry;
+        while done.checkpoints < 2
+            && self
+                .store
+                .checkpoints()
+                .iter()
+                .any(|kept| kept.entry.index < entry)
+        {
+            let taken = self
+                .store
+                .checkpoint(None)
+                .map_err(|e| StoreError::Stopped(format!("a checkpoint failed: {e}")))?;
+            done.checkpoints += 1;
+            done.retired += taken.retired;
+            done.freed += taken.freed;
+        }
+        // Freeing a page can make what it refers to die: passes until one
+        // frees nothing.
+        for _ in 0..64 {
+            let reclaimed = self
+                .store
+                .reclaim(usize::MAX)
+                .map_err(|e| StoreError::Store(e.to_string()))?;
+            done.freed += reclaimed.freed;
+            if reclaimed.freed == 0 {
+                break;
+            }
+        }
+        Ok(done)
     }
 
     /// Refused once the store has stopped.
@@ -857,7 +946,7 @@ impl Folder {
                         ..Change::default()
                     });
                     let appended = self.append(id, &part).and_then(|()| {
-                        if waiting >= FLUSH_PARTS {
+                        if waiting >= self.flush_parts {
                             waiting = 0;
                             self.flush()
                         } else {

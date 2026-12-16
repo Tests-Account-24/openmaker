@@ -823,7 +823,15 @@ fn a_store_that_stopped_holds_nothing_until_a_restart() {
         let sim = Sim::new(61);
         let folder = open(&sim);
         sim.place(sim.steps() + k, Fault::FailFlush);
-        match folder.hold(NAME, Cursor::new(&source)) {
+        let fired = |sim: &Sim| sim.fired().get(&Fault::FailFlush).copied().unwrap_or(0);
+        let before = fired(&sim);
+        let held = folder.hold(NAME, Cursor::new(&source));
+        // Past the import's last flush the fault would fail a later one:
+        // the steps after it are no import's.
+        if held.is_ok() && fired(&sim) == before {
+            break;
+        }
+        match held {
             Err(StoreError::Stopped(_)) => {
                 stopped += 1;
                 let again = folder.hold(NAME, Cursor::new(&source));
@@ -880,6 +888,89 @@ fn a_clean_stop_leaves_nothing_to_replay() {
     let folder = open(&sim);
     assert_eq!(folder.opened.replayed, 0);
     assert_eq!(content(&folder, NAME).unwrap().0, id);
+}
+
+/// A store whose page budget no import here reaches, so that an import
+/// takes no checkpoint of its own, as an import of less than half the
+/// budget on a server; log segments of 256 KiB, so that an import spans
+/// several.
+fn unhurried() -> om_store::store::Config {
+    let mut config = small();
+    config.pages.dirty_budget = 1 << 20;
+    config.log.segment_size = 256 << 10;
+    config.log.max_payload = 128 << 10;
+    config
+}
+
+/// Starts killed during an import, again and again (review of #1872, P1-1):
+/// each open replays at most what the stop before it cut, never the
+/// attempts before that, and the log holds at most one segment more than
+/// its last, because the open lets go of what it replayed and discarded
+/// before the first hold. After a clean start, its clean stop and one more
+/// start, the log holds its last segment alone and the start replays
+/// nothing. The parts are flushed every 32 KiB, so that what an import cut
+/// half way wrote is durable. Run with two kills and with ten.
+#[test]
+fn a_start_killed_during_an_import_again_and_again_replays_one_attempt_at_most() {
+    let source = file("store-killed", 12_000);
+    let open = |sim: &Sim| {
+        StoreFolder::open_with(Arc::new(sim.fs()), &sim.random(), unhurried())
+            .unwrap()
+            .with_batch(PARTS)
+            .with_flush_parts(32 << 10)
+    };
+    let segments = |folder: &StoreFolder| folder.lock().store.log_segments().count;
+    // An import not cut: its disk calls and its entries.
+    let (steps, entries) = {
+        let sim = Sim::new(5);
+        let folder = open(&sim);
+        let (at, first) = (sim.steps(), folder.view().position().index);
+        folder.hold(NAME, Cursor::new(&source)).unwrap();
+        (sim.steps() - at, folder.view().position().index - first)
+    };
+    for kills in [2u64, 10] {
+        let sim = Sim::new(50 + kills);
+        let mut starts = Vec::new();
+        for kill in 0..kills {
+            let folder = open(&sim);
+            starts.push((folder.opened.replayed, segments(&folder)));
+            sim.place(sim.steps() + steps / 2, Fault::Crash);
+            assert!(
+                folder.hold(NAME, Cursor::new(&source)).is_err(),
+                "kill {kill}"
+            );
+            drop(folder);
+            sim.restart();
+        }
+        let folder = open(&sim);
+        starts.push((folder.opened.replayed, segments(&folder)));
+        assert!(starts[1].0 > 0, "{kills} kills: {starts:?}");
+        for (start, (replayed, held)) in starts.iter().enumerate() {
+            assert!(
+                *replayed <= entries && *held <= 2,
+                "{kills} kills: start {start} replayed {replayed} entries (an import is \
+                 {entries}), the log {held} segments: {starts:?}"
+            );
+        }
+        // The clean start that follows, its clean stop, one more start.
+        assert!(folder.hold(NAME, Cursor::new(&source)).unwrap().imported);
+        folder.close();
+        assert_eq!(segments(&folder), 1, "{kills} kills: after the clean stop");
+        drop(folder);
+        sim.restart();
+        let folder = open(&sim);
+        assert_eq!(
+            folder.opened.replayed, 0,
+            "{kills} kills: after the clean stop"
+        );
+        assert_eq!(segments(&folder), 1, "{kills} kills: one more start");
+        assert!(!folder.hold(NAME, Cursor::new(&source)).unwrap().imported);
+        assert_eq!(content(&folder, NAME).unwrap().1, imported(&source));
+        eprintln!(
+            "{kills} kills, an import of {entries} entries and {steps} disk calls: each \
+             start's entries replayed and log segments {starts:?}"
+        );
+    }
 }
 
 /// An open that reports incidents no administrator acknowledged (here the
