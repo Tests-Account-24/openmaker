@@ -1407,11 +1407,22 @@ These return error 3 and write nothing:
 - a result that keeps text whose stored formatting OpenMaker cannot read,
   a change to the formatting of unchanged text, or more character runs
   than one stored stream holds;
-- a calculation that reads or replaces a formatted cell whose text
-  OpenMaker cannot read exactly, such as a header that does not match its
-  text chunks: it is not read as empty;
+- a calculation that reads or replaces a stored cell whose text
+  OpenMaker cannot read exactly, formatted or not: bytes that are not
+  masked SCSU, or a header that does not match its text chunks
+  ([#2012](https://github.com/OpenMaker-Dev/openmaker/issues/2012)). It
+  is not read as empty. This covers the ordered Date rules, each one the
+  edit triggers with its own cell and its limits; the history rule's
+  inputs, which its helper reads by name; and a repeated filename, whose
+  cell and source are checked in the repetition that changes, a clear
+  included. Any other formula that names a repeating field is refused
+  when any of its repetitions is unreadable. A value the write gives that
+  cell does not lift the refusal while such a calculation runs
+  ([#2042](https://github.com/OpenMaker-Dev/openmaker/issues/2042)).
+  These forms have not been seen in FileMaker Pro's output, and what it
+  does with one is unmeasured;
 - a lookup that would replace formatted text, since the copied value's
-  formatting is not read.
+  formatting is not read, or text OpenMaker cannot read exactly.
 
 OpenMaker reads the stream forms the
 [local history rule](#local-history-on-an-edit) accepts. That rule writes
