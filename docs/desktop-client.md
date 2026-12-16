@@ -1127,6 +1127,28 @@ Browse shows no authoring part tabs or object kind captions.
     starter theme changes them In Focus).
 
   How FileMaker Pro draws a focused field has not been compared.
+- **Buttons under the pointer.** In Browse and Find mode, a button, a
+  popover button or a button bar segment draws in its **Hover** state
+  (state 2, layout-model.md 6.4) while the pointer is over it, and in its
+  **Pressed** state (3) while the primary mouse button, pressed on it, is
+  held over it. The bar's active segment uses checkedhover (10) and
+  checkedpressed (11) instead. Fill, border, label and icon all take the
+  state, and each property falls back as the style cascade does (6.7),
+  down to Normal (or the active segment's Checked state) where the file
+  saves none. In a portal or List view only the row under the pointer
+  changes. Nothing repaints beyond the frames pointer input already draws.
+  - OpenMaker's choices, since FileMaker Pro's transitions are unmeasured:
+    a press dragged off the button draws Normal until it comes back, as
+    native buttons do; Pressed wins over Hover; a button stays Normal while
+    a press begun elsewhere is held. On a touch screen (OpenMaker Go) a
+    finger down on a button shows Pressed.
+  - **Not covered**, drawn Normal as before: buttons that perform nothing
+    (other than segments), popover buttons in portal rows, which take no
+    click, the objects inside a grouped button, and keyboard focus on a
+    button (In Focus, 4). A press held longer than 0.8 seconds or moved
+    more than 6 points runs nothing when it is let go, though it showed
+    Pressed (egui's click limits,
+    [#2254](https://github.com/OpenMaker-Dev/openmaker/issues/2254)).
 - The occurrence mapping accepts only the catalog encoding verified in real
   files; other encodings report an error.
 

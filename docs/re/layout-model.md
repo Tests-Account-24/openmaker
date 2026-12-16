@@ -4797,6 +4797,12 @@ name 26.0.3.307a.
     FileMaker Pro 26.1.1, to confirm the bits as stored; whether popover
     buttons offer the calculated icon; what FileMaker Pro 26.0 shows for
     each (the bits and `91` have no reader there [I]).
+16. How FileMaker Pro moves a button between Normal, Hover (2) and
+    Pressed (3) in Browse (6.4): whether the hover bit stays set while
+    pressed and which state then draws (the decision tree's order puts
+    hover first, ties U), what a press dragged off the button shows, and
+    whether a press begun elsewhere hovers it
+    ([#2143](https://github.com/OpenMaker-Dev/openmaker/issues/2143)).
 
 ## 13. Implications for OpenMaker
 
