@@ -19,10 +19,12 @@ use std::time::{Duration, Instant};
 use fixture::{ACCOUNT, COUNT, DUE, NAME, OCCURRENCE, SETTING, TABLE};
 use om_data::calc::eval::{display, evaluate_text, Context, Variables};
 use om_data::calc::Date;
+use om_data::calc_field::{self, CalculationField, FormulaSettings};
+use om_data::field_options::AutoEnterValue;
 use om_data::host::{
     CachedSource, CalcData, CalcNeed, CalcSchema, FileCalc, FileHost, SessionInfo,
 };
-use om_data::DataProvider;
+use om_data::{DataProvider, SchemaChange};
 use om_formula::NameTable;
 use om_hbam::slot::uint_segment;
 use om_hbam::{serial, OwnedNode};
@@ -7298,6 +7300,236 @@ fn a_rebuilt_schema_imports_the_open_related_files_again_without_logging_in() {
     assert_eq!(window.read(&["Remote Tasks::Count"]), [(0, "37".into())]);
     let (_, logins) = host.captures.opens_and_logins();
     assert_eq!(logins.get(RELATED), Some(&1), "{logins:?}");
+}
+
+/// Manage Database's formulas name the fields they read through an
+/// occurrence of another file's table
+/// ([#1258](https://github.com/OpenMaker-Dev/openmaker/issues/1258)): by
+/// the related file's names when it is open, a text that compiles back to
+/// the stored references; by the occurrence's name alone when it is not,
+/// a text that does not compile. No such text is compiled over the stored
+/// formula: saved beside a changed option, each keeps its bytes, also
+/// where the text would read another field (an occurrence named as Root's
+/// own Tasks; one named so `${…}` cannot write it). Nor is a calculation
+/// field's formula kept or compiled where the text would read another
+/// reference or table: a call of one of two custom functions sharing the
+/// name of a field, and one in an occurrence of another of Root's tables.
+/// A file whose only formulas are auto-entered ones shows the names too.
+#[test]
+fn formulas_name_the_fields_they_read_in_related_files() {
+    const READS: u64 = 40;
+    const ENTERED: [(u64, &str, &str); 3] = [
+        (41, "Entered", "Remote Tasks::Name"),
+        (42, "Shadowed", "Shadow::Name"),
+        (43, "Unwritable", "Odd::Name"),
+    ];
+    /// Unstored calculations a damaged or crafted file could hold: one
+    /// calling Root's custom function 2 `Name`, which shares its name with
+    /// function 3 `name` and the field Name, and one evaluated from Notes.
+    const CALLS: u64 = 44;
+    const MISPLACED: u64 = 45;
+    /// Root's occurrence of Related's Tasks named `tasks`, as Root's own
+    /// Tasks, and of a file the host does not have named `Tasks}::Name //`.
+    const SHADOW: u64 = 0xd0_0044;
+    const ODD: u64 = 0xd0_0045;
+    let mut names = fixture::names();
+    names.add_occurrence(REMOTE, "Remote Tasks", TABLE);
+    names.add_occurrence(MISSING, "Unavailable Tasks", TABLE);
+    names.add_occurrence(SHADOW, "Shadow", TABLE);
+    names.add_occurrence(ODD, "Odd", TABLE);
+    let calculation = "Remote Tasks::Count & Unavailable Tasks::Count & Shadow::Count";
+    let files_with = |calculations: bool| {
+        let mut files = files();
+        let root = &mut files[0].1;
+        reference(root, (SHADOW, "tasks"), 1, "Related");
+        reference(root, (ODD, "Tasks}::Name //"), 2, "Not hosted");
+        if calculations {
+            fixture::add_field(root, TABLE, READS, "Reads", 2, 1, 0, 0x2_0000, 0);
+            fixture::add_formula(root, &names, (TABLE, OCCURRENCE), READS, 5, calculation);
+            let mut calls = names.clone();
+            calls.add_custom_function(2, "Name", 0);
+            fixture::add_field(root, TABLE, CALLS, "Calls", 2, 1, 0, 0x2_0000, 0);
+            fixture::add_formula(root, &calls, (TABLE, OCCURRENCE), CALLS, 5, "Name");
+            let body = om_formula::compile("1", &om_formula::Context::new(&calls)).unwrap();
+            for (id, name) in [(2, "Name"), (3, "name")] {
+                let function: [&[u8]; 3] = [&[16], &[5], &[id]];
+                root.put(
+                    &[&function[..], &[&[16]]].concat(),
+                    om_scripts::text_node(&[], name),
+                );
+                root.put(
+                    &[&function[..], &[&[33]]].concat(),
+                    om_scripts::text_node(&[], ""),
+                );
+                root.put(
+                    &[&function[..], &[&[35], &[6]]].concat(),
+                    OwnedNode::leaf(Vec::new(), om_formula::polish::encode(&body.expr)),
+                );
+            }
+            fixture::add_field(root, TABLE, MISPLACED, "Misplaced", 2, 1, 0, 0x2_0000, 0);
+            let context = (TABLE, fixture::NOTES_OCCURRENCE);
+            fixture::add_formula(root, &names, context, MISPLACED, 5, "Body");
+        } else {
+            let doubled = uint_segment(fixture::DOUBLED);
+            root.remove(&[&uint_segment(TABLE), &[3], &[5], &doubled])
+                .unwrap();
+        }
+        for (field, name, text) in ENTERED {
+            fixture::add_field(root, TABLE, field, name, 1, 1, 0, 0x8, 0);
+            fixture::add_formula(root, &names, (TABLE, OCCURRENCE), field, 5, text);
+        }
+        files
+    };
+    // Each field's member `05`: context, formatted and Polish streams.
+    let streams = |fields: &OwnedNode| -> Vec<Vec<Option<Vec<u8>>>> {
+        let ids = std::iter::once(READS).chain(ENTERED.map(|(id, ..)| id));
+        ids.map(|field| {
+            [4u8, 5, 6]
+                .iter()
+                .map(|&child| {
+                    let path: [&[u8]; 4] = [&[5], &uint_segment(field), &[5], &[child]];
+                    fields
+                        .at(&path)
+                        .and_then(|n| n.assembled())
+                        .map(|v| v.into_owned())
+                })
+                .collect()
+        })
+        .collect()
+    };
+    let auto_entered = |schema: &om_data::DatabaseSchema| {
+        let fields = &schema.tables.iter().find(|t| t.id == TABLE).unwrap().fields;
+        ENTERED.map(|(id, ..)| {
+            let options = fields.iter().find(|f| f.id == id).unwrap().options.clone();
+            let options = options.unwrap();
+            let AutoEnterValue::Calculated(auto) = &options.auto_enter.value else {
+                panic!("{options:?}");
+            };
+            (auto.formula.text.clone().unwrap(), options)
+        })
+    };
+    let files = files_with(true);
+    let before = streams(files[0].1.at(&[&uint_segment(TABLE), &[3]]).unwrap());
+    let host = Host::new("related-formulas", files);
+    let mut provider = host.open(ROOT);
+    let schema = provider.database_schema().unwrap();
+    let fields = &schema.tables.iter().find(|t| t.id == TABLE).unwrap().fields;
+    let calculation = |id: u64| {
+        let field = fields.iter().find(|f| f.id == id).unwrap();
+        field.calculation.clone().unwrap()
+    };
+    let (reads, calls, misplaced) = (
+        calculation(READS),
+        calculation(CALLS),
+        calculation(MISPLACED),
+    );
+    assert_eq!(
+        reads.formula,
+        "Remote Tasks::Count & Unavailable Tasks::<Field Missing> & tasks::Count"
+    );
+    assert_eq!(
+        (calls.formula.as_str(), misplaced.formula.as_str()),
+        ("Name", "Body")
+    );
+    let entered = auto_entered(&schema);
+    assert_eq!(
+        entered.each_ref().map(|(text, _)| text.as_str()),
+        [
+            "Remote Tasks::Name",
+            "tasks::Name",
+            "<Table Missing>::<Field Missing>"
+        ]
+    );
+
+    // Compiled with the names it was shown with, the text refers to what
+    // the stored formula does, `Remote Tasks::Name` also beside the custom
+    // functions named Name; the field of the file not open fails, and a
+    // name two occurrences or two custom functions share finds neither.
+    let calc = provider.calc_schema().unwrap().unwrap();
+    let names_shown = FormulaSettings::from_calc_schema(&calc).names(&schema);
+    let compile = |text: &str, names: &NameTable| {
+        calc_field::compile(text, OCCURRENCE, names, false).map(|c| (c.formatted, c.polish))
+    };
+    assert_eq!(
+        compile(ENTERED[0].2, &names).unwrap(),
+        compile(&entered[0].0, &names_shown).unwrap()
+    );
+    for (text, code) in [
+        (reads.formula.as_str(), 102),
+        ("tasks::Name", 106),
+        ("Name & \"\"", 1208),
+    ] {
+        let error = compile(text, &names_shown).unwrap_err();
+        assert_eq!(error.code, Some(code), "{text}: {error:?}");
+    }
+
+    // Prohibit modification saved beside each auto-entered formula keeps
+    // it byte for byte. The calculation is not saved (#1945): as shown,
+    // nor edited, where `tasks` names two occurrences. Nor is the call of
+    // a shared name edited into a read of the field Name, or the formula
+    // evaluated from Notes kept beside a changed option (its Body would
+    // list Tasks' field 1 as an input).
+    provider.begin_schema_edit().unwrap();
+    for ((id, ..), (_, mut options)) in ENTERED.into_iter().zip(entered) {
+        options.auto_enter.prohibit_modification = true;
+        provider
+            .apply_schema_change(SchemaChange::SetFieldOptions {
+                table_id: TABLE,
+                field_id: id,
+                options: Box::new(options),
+            })
+            .unwrap_or_else(|e| panic!("{id}: {e:?}"));
+    }
+    let with_formula = |calculation: &CalculationField, text: &str| CalculationField {
+        formula: text.into(),
+        ..calculation.clone()
+    };
+    // By error code, or with none by its message.
+    for (field_id, calculation, why) in [
+        (READS, reads.clone(), Ok(3)),
+        (READS, with_formula(&reads, "tasks::Count & \"\""), Ok(106)),
+        (CALLS, with_formula(&calls, "Name & \"\""), Ok(1208)),
+        (
+            MISPLACED,
+            CalculationField {
+                skip_when_empty: !misplaced.skip_when_empty,
+                ..misplaced.clone()
+            },
+            Err("evaluated from an occurrence of its own table"),
+        ),
+    ] {
+        let refused = provider
+            .apply_schema_change(SchemaChange::ChangeCalculation {
+                table_id: TABLE,
+                field_id,
+                calculation,
+            })
+            .unwrap_err();
+        match why {
+            Ok(code) => assert_eq!(refused.code, Some(code), "{field_id}: {refused:?}"),
+            Err(message) => assert!(
+                refused.code.is_none() && refused.message.contains(message),
+                "{field_id}: {refused:?}"
+            ),
+        }
+    }
+    provider.commit_schema_changes().unwrap();
+    let saved = provider.database_schema_snapshot().unwrap();
+    assert_eq!(streams(&saved.field_catalogs[&TABLE]), before);
+    for (_, options) in auto_entered(&saved.schema) {
+        assert!(options.auto_enter.prohibit_modification);
+    }
+
+    // Without calculation fields.
+    let host = Host::new("related-option-formulas", files_with(false));
+    let mut provider = host.open(ROOT);
+    let schema = provider.database_schema_snapshot().unwrap().schema;
+    assert!(schema
+        .tables
+        .iter()
+        .flat_map(|t| &t.fields)
+        .all(|f| f.calculation.is_none()));
+    assert_eq!(auto_entered(&schema)[0].0, "Remote Tasks::Name");
 }
 
 /// Root and Related share one connection (#740): the keepalive keeps it
