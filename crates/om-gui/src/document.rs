@@ -283,6 +283,10 @@ pub(crate) struct DocumentState {
     /// keeps active while its portal's rows are read again and its editor
     /// is not drawn (`hold_related_focus`).
     held_related: Option<HeldRelated>,
+    /// The related record a field object outside portals edits while its
+    /// editor has the focus: the one it showed as it was entered
+    /// (`bound_related`).
+    bound_related: Option<BoundRelated>,
     /// The portals whose records this frame read rather than showed as
     /// last read, by layout, portal and parent record.
     read_portals: BTreeSet<(u64, u64, u64)>,
@@ -465,6 +469,16 @@ struct HeldRelated {
     released: bool,
     /// An editor showing it was drawn this frame.
     seen: bool,
+}
+
+/// [`DocumentState::bound_related`]: field object `object` showing
+/// `field` (its layout, parent record, related record and cell) as its
+/// editor last had the focus, and that record as last read.
+#[derive(Clone, Debug)]
+struct BoundRelated {
+    object: u64,
+    field: RelatedField,
+    target: crate::calc::RelatedRecord,
 }
 
 /// The related field object whose editor has the user's focus on the
@@ -2005,6 +2019,36 @@ impl DocumentState {
     /// which leaves out reads that failed or wait for an unreachable host.
     pub fn awaiting_portal(&self) -> bool {
         self.portal_click.is_some() || self.field_click.is_some()
+    }
+
+    /// The related record field object `object` of `layout` edits on
+    /// parent record `parent`, outside portals, while its editor has had
+    /// the focus since the last frame: the record it showed as it was
+    /// entered, not the one the field would show now. An edit can change
+    /// that one (a match field on the path, the last relationship's sort
+    /// field), and under a sorted last relationship a draft makes the
+    /// window read the related set again, so that for a frame there is
+    /// none. The editor, named by its record, would lose the focus, and
+    /// later typing go nowhere. Once the field is left the field
+    /// shows the related record again as read over the edits.
+    fn bound_related(
+        &self,
+        (layout, object): (u64, u64),
+        parent: i64,
+        spec: &om_layout::FieldSpec,
+    ) -> Option<&crate::calc::RelatedRecord> {
+        let bound = self.bound_related.as_ref()?;
+        let active = self.active_related?;
+        (bound.object == object
+            && bound.field.layout == layout
+            && bound.field.parent == parent
+            && active.portal.is_none()
+            && active.object == object
+            && active.field == bound.field
+            && active.repetition == u32::try_from(spec.repetition.max(1)).ok()?
+            && om_layout::occurrence_id(spec.table_key) == Some(bound.target.occurrence)
+            && spec.field_id() == Some(bound.target.field))
+        .then_some(&bound.target)
     }
 
     fn clear_seen_focus(&mut self) {
@@ -6115,7 +6159,22 @@ fn paint_object_repetition(
                     if calc.field_type(spec)? == om_data::calc::ValueType::Container {
                         return None;
                     }
-                    let target = calc.related_record(spec, parent, portal)?;
+                    // An editor that has the focus keeps its record
+                    // (`DocumentState::bound_related`), as read again
+                    // when that read is in.
+                    let bound = portal
+                        .is_none()
+                        .then(|| {
+                            let (_, record) = session.record_at(record_index)?;
+                            state.bound_related((layout.id, object.id), record.id, spec)
+                        })
+                        .flatten();
+                    let target = match bound {
+                        Some(bound) => calc
+                            .related_record_at(spec, bound.record)
+                            .unwrap_or_else(|| bound.clone()),
+                        None => calc.related_record(spec, parent, portal)?,
+                    };
                     if Some(target.occurrence) == crate::calc::layout_occurrence(session) {
                         let name = target.name.split_once("::")?.1;
                         if session.no_access(record_index, name)
@@ -7519,6 +7578,16 @@ fn related_field(
             state.seen_active = Some(target.name.clone());
             state.seen_object = Some(object.id);
             state.related_editor = Some(id);
+            // Outside portals the editor keeps this record until the
+            // field is left (`DocumentState::bound_related`); a portal
+            // row's editor is its row's record's already.
+            if portals::enclosing(layout, object.id).is_none() {
+                state.bound_related = Some(BoundRelated {
+                    object: object.id,
+                    field,
+                    target: target.clone(),
+                });
+            }
             state.seen_related = Some(RelatedFocus {
                 object: object.id,
                 field,
