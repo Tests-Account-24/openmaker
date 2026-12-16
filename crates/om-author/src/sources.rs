@@ -1254,6 +1254,16 @@ impl Service {
         } else {
             None
         };
+        // The names and custom functions may come from what this
+        // connection read before: with no read above, ask the host, so its
+        // changes arrive and a lost connection is found, before trusting
+        // them.
+        if reused && schema.is_none() && scripts.is_none() {
+            opened.probe_host().map_err(Self::read_error)?;
+            if opened.take_host_changes() {
+                return Err(ReadRetry::Stale);
+            }
+        }
         let names = opened
             .calc_schema()
             .map_err(Self::read_error)?
@@ -1561,20 +1571,25 @@ impl Service {
                         digest: digest.unwrap_or_default(),
                     });
                 }
+                // Counted all, and the first kept as examples, listed only
+                // in the room the matches leave.
                 for (part, reason) in hits.not_searched {
                     not_searched_total += 1;
-                    let entry = json!({
-                        "ref": hits.reference,
-                        "part": part,
-                        "reason": reason,
-                    });
-                    let needs = json_len(&entry) + usize::from(!not_searched.is_empty());
-                    if not_searched.len() < NOT_SEARCHED_LISTED
-                        && room.used + needs <= room.max_bytes
-                    {
-                        room.used += needs;
-                        not_searched.push(entry);
+                    if not_searched.len() < NOT_SEARCHED_LISTED {
+                        not_searched.push(json!({
+                            "ref": hits.reference,
+                            "part": part,
+                            "reason": reason,
+                        }));
                     }
+                }
+            }
+            let mut listed = Vec::new();
+            for entry in not_searched {
+                let needs = json_len(&entry) + usize::from(!listed.is_empty());
+                if room.used + needs <= room.max_bytes {
+                    room.used += needs;
+                    listed.push(entry);
                 }
             }
             let stopped_by = room.stopped_by;
@@ -1591,7 +1606,7 @@ impl Service {
                 next_cursor,
             );
             out["matches"] = json!(matches);
-            out["not_searched"]["texts"] = json!(not_searched);
+            out["not_searched"]["texts"] = json!(listed);
             Ok(finish(out, opened.related_file_warnings(), max_bytes))
         })
     }

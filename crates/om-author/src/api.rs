@@ -397,8 +397,9 @@ pub struct SourceParams {
     /// The most objects listed (default 500, at most 100,000).
     #[serde(default)]
     pub limit: Option<usize>,
-    /// The most bytes the response takes as compact JSON (default
-    /// 100,000, at least 1,000, at most 50,000,000). The page ends before
+    /// The most bytes the command's `result` takes as compact JSON
+    /// (default 100,000, at least 1,000, at most 50,000,000; the response
+    /// wrapping it is not counted). The page ends before
     /// an object that would pass it; an object that alone passes it is
     /// listed with its texts cut, and named in `cut`.
     #[serde(default)]
@@ -426,8 +427,9 @@ pub struct SearchSourceParams {
     /// counts them all.
     #[serde(default)]
     pub limit: Option<usize>,
-    /// The most bytes the response takes as compact JSON (default 100,000,
-    /// at least 1,000, at most 50,000,000). The page ends before a match
+    /// The most bytes the command's `result` takes as compact JSON (default
+    /// 100,000, at least 1,000, at most 50,000,000; the response wrapping
+    /// it is not counted). The page ends before a match
     /// that would pass it; a page's first match shows less of its line to
     /// fit.
     #[serde(default)]

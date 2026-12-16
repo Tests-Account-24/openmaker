@@ -1036,11 +1036,11 @@ pub static GET_SOURCE: CommandSpec = CommandSpec {
                   and each custom function's parameters and body. Scripts come first, then \
                   fields, then custom functions, each kind by id. A page ends at `limit` \
                   objects or `max_bytes` of JSON; give its `next_cursor` back as `cursor` for \
-                  the next. The response takes at most `max_bytes` as compact JSON, its size \
-                  in `bytes`; an object that alone passes it is listed with its texts cut and \
-                  named in `cut`. A formula whose text does not read has text null and the \
-                  reason. Layout calculations are not read yet. Reads metadata only, \
-                  never records.",
+                  the next. The `result` takes at most `max_bytes` as compact JSON, its size \
+                  in `bytes` (the response wrapping it is not counted); an object that alone \
+                  passes it is listed with its texts cut and named in `cut`. A formula whose \
+                  text does not read has text null and the reason. Layout calculations are \
+                  not read yet. Reads metadata only, never records.",
     effect: Effect::Reads,
     needs: Needs::File,
     operation: Some("get_source"),
@@ -1060,7 +1060,7 @@ pub static SEARCH_SOURCE: CommandSpec = CommandSpec {
                   the line and column (characters, from 1; lines end at CR, LF or CRLF), a \
                   script's step (get_script's step index) and the line's text. `total` counts \
                   every match; a page ends at `limit` matches or `max_bytes` of JSON (the whole \
-                  response), and its `next_cursor` goes on, or fails with `conflict` when the \
+                  `result`), and its `next_cursor` goes on, or fails with `conflict` when the \
                   text it points into changed. Texts that are not searched are listed in \
                   `not_searched`. Reads metadata only, never records.",
     effect: Effect::Reads,

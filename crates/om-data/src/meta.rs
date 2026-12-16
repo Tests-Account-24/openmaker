@@ -1417,13 +1417,23 @@ pub struct CustomFunctionEntry {
     pub formatted: Result<Vec<u8>, &'static str>,
 }
 
-/// What [`custom_functions`] has left to read of a catalog.
-struct FunctionBudget {
+/// What [`custom_functions`] (and the calculation schema, which reads the
+/// parameter names with [`calculation_parameters`]) has left to read of a
+/// catalog.
+pub(crate) struct FunctionBudget {
     bytes: usize,
     parameters: usize,
 }
 
 impl FunctionBudget {
+    /// A whole catalog's budget.
+    pub(crate) fn new() -> Self {
+        Self {
+            bytes: MAX_FUNCTIONS_BYTES,
+            parameters: MAX_FUNCTIONS_PARAMETERS,
+        }
+    }
+
     /// `node`'s value, if it takes at most `limit` bytes and the catalog's
     /// budget has room for it.
     fn value<'a>(&mut self, node: &Node<'a>, limit: usize) -> Option<std::borrow::Cow<'a, [u8]>> {
@@ -1441,10 +1451,7 @@ pub fn custom_functions(tree: &KeyTree<'_>) -> Vec<CustomFunctionEntry> {
     let Some(members) = tree.at(&[CUSTOM_FUNCTIONS, 5]) else {
         return Vec::new();
     };
-    let mut budget = FunctionBudget {
-        bytes: MAX_FUNCTIONS_BYTES,
-        parameters: MAX_FUNCTIONS_PARAMETERS,
-    };
+    let mut budget = FunctionBudget::new();
     let mut out: Vec<CustomFunctionEntry> = members
         .children
         .iter()
@@ -1476,7 +1483,9 @@ pub fn custom_functions(tree: &KeyTree<'_>) -> Vec<CustomFunctionEntry> {
 }
 
 /// A custom function's parameter names `33`, as many as its count `32`
-/// (`02` and a big-endian u16) says.
+/// (`02` and a big-endian u16) says. The names are read within `budget`
+/// and split no further than one past the count, so a malformed list
+/// never sizes an allocation.
 fn function_parameters(
     function: &Node<'_>,
     budget: &mut FunctionBudget,
@@ -1511,6 +1520,34 @@ fn function_parameters(
     }
     budget.parameters -= count;
     Ok(names)
+}
+
+/// A custom function's parameter names as the calculation schema takes
+/// them: as [`function_parameters`] reads them when the count `32` is
+/// stored; with no count, the names `33` holds (none without it), within
+/// the same byte and catalog limits. `None` when they do not read.
+pub(crate) fn calculation_parameters(
+    function: &Node<'_>,
+    budget: &mut FunctionBudget,
+) -> Option<Vec<String>> {
+    if function.get(32).is_some() {
+        return function_parameters(function, budget).ok();
+    }
+    let Some(names) = function.get(33) else {
+        return Some(Vec::new());
+    };
+    let text = budget
+        .value(names, MAX_FUNCTION_PARAMETERS_BYTES)
+        .and_then(|bytes| om_scsu::decode_scsu(&bytes).ok())?;
+    // One more than the catalog has left, to tell a longer list apart.
+    let names: Vec<String> = text
+        .split(';')
+        .filter(|s| !s.is_empty())
+        .take(budget.parameters.saturating_add(1))
+        .map(str::to_owned)
+        .collect();
+    budget.parameters = budget.parameters.checked_sub(names.len())?;
+    Some(names)
 }
 
 /// Layout catalog flags, preferring the member over the index copy.
@@ -1618,6 +1655,39 @@ mod tests {
             assert_eq!(function.parameters, want, "row {n}");
             assert_eq!(function.formatted.is_ok(), body, "row {n}");
             assert_eq!(function.name.as_deref(), Some("F"), "row {n}");
+        }
+        // The calculation schema reads the names within the same limits
+        // before it splits them: with a compiled body, a function of one
+        // parameter keeps it, and one whose names outnumber its stored
+        // count, or pass 64 KiB, is left out, its names never collected.
+        let compiled = OwnedNode::list(
+            [0x23],
+            vec![OwnedNode::leaf(
+                [6],
+                om_formula::polish::encode(&om_formula::Expr::Local(0)),
+            )],
+        );
+        let rows = [
+            (Some(1), "a".to_owned(), Some(vec!["a"])),
+            (Some(1), "a;".repeat(30_000), None),
+            (Some(1), "a;".repeat(40_000), None),
+            // With no count stored, the names it holds, within the limits.
+            (None, "a;b".to_owned(), Some(vec!["a", "b"])),
+            (None, "a;".repeat(40_000), None),
+        ];
+        for (arity, names, want) in rows {
+            let mut members = vec![text(0x10, "F")];
+            members.extend(arity.map(count));
+            members.extend([text(0x21, &names), compiled.clone()]);
+            let function = OwnedNode::list([1], members);
+            let want = want.map(|names| names.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+            let catalog = OwnedNode::list([16], vec![OwnedNode::list([5], vec![function])]);
+            let wire = tree(vec![catalog]);
+            let tree = KeyTree::from_slots(SlotReader::new(&wire)).unwrap();
+            let schema =
+                crate::rules::schema::calc_schema(&tree, &om_hbam::Catalog::default(), "f");
+            let read = schema.custom_function(1).map(|f| f.parameters.clone());
+            assert_eq!(read, want, "{} bytes of names", names.len());
         }
     }
 

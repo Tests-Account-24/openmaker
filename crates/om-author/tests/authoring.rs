@@ -1366,8 +1366,8 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
     handle.shutdown(std::time::Duration::from_secs(2));
 }
 
-/// The custom function `Initial ( text )`, id 1: `Left ( text ; 1 )`.
-fn initial_function() -> om_hbam::OwnedNode {
+/// The custom function `Initial ( text )`, id `id`: `Left ( text ; 1 )`.
+fn initial_function(id: u64) -> om_hbam::OwnedNode {
     use om_hbam::slot::uint_segment;
     use om_hbam::OwnedNode;
 
@@ -1382,7 +1382,7 @@ fn initial_function() -> om_hbam::OwnedNode {
     )
     .unwrap();
     OwnedNode::list(
-        uint_segment(1),
+        uint_segment(id),
         vec![
             om_scripts::text_node(&[0x10], "Initial"),
             OwnedNode::leaf(vec![0x20], vec![2, 0, 1]),
@@ -1424,7 +1424,7 @@ fn bulk_source_is_listed_in_pages_and_searched() {
     );
     root.put(
         &[&[16], &[5]],
-        OwnedNode::list(vec![5], vec![initial_function()]),
+        OwnedNode::list(vec![5], vec![initial_function(1)]),
     );
     let file = TempFile::from_tree("author-bulk-source", &root);
     let host = host(&file, "OpenMaker Server test");
@@ -1552,8 +1552,10 @@ fn bulk_source_is_listed_in_pages_and_searched() {
 /// match on a line of wide characters (its line cut around the match). A
 /// field formula that calls a custom function reads in a file without a
 /// calculation field; a custom function whose parameter names are missing
-/// says so. A search cursor goes on past a formula added before it, and
-/// refuses a text changed under it.
+/// says so, and texts not searched are named only in the room the matches
+/// leave. A search cursor goes on past a formula added before it, and
+/// refuses a text changed under it. Custom functions read alone, which the
+/// connection holds from before, are not given once the host is gone.
 #[test]
 fn bulk_source_pages_fit_max_bytes_and_cursors_hold() {
     use om_author::api::{SearchSourceParams, SourceKind, SourceParams};
@@ -1581,17 +1583,20 @@ fn bulk_source_pages_fit_max_bytes_and_cursors_hold() {
     fixture::add_field(&mut root, fixture::TABLE, WIDE, "Wide", 1, 1, 0, 0x8, 0);
     let wide = format!("\"xyz{}\"", "界".repeat(500));
     fixture::add_formula(&mut root, &names, tasks, WIDE, 5, &wide);
-    let broken = OwnedNode::list(
-        uint_segment(2),
-        vec![
-            om_scripts::text_node(&[0x10], "Broken"),
-            OwnedNode::leaf(vec![0x20], vec![2, 0, 1]),
-        ],
-    );
-    root.put(
-        &[&[16], &[5]],
-        OwnedNode::list(vec![5], vec![initial_function(), broken]),
-    );
+    // Six functions without their parameter names or body, between two
+    // whose bodies match `Left`.
+    let mut functions = vec![initial_function(1)];
+    for id in 2..=7 {
+        functions.push(OwnedNode::list(
+            uint_segment(id),
+            vec![
+                om_scripts::text_node(&[0x10], "Broken"),
+                OwnedNode::leaf(vec![0x20], vec![2, 0, 1]),
+            ],
+        ));
+    }
+    functions.push(initial_function(8));
+    root.put(&[&[16], &[5]], OwnedNode::list(vec![5], functions));
     let file = TempFile::from_tree("author-bulk-bounds", &root);
     let host = host(&file, "OpenMaker Server test");
     let mut service = Service::new(target(&host, ACCOUNT, PASSWORD));
@@ -1664,6 +1669,36 @@ fn bulk_source_pages_fit_max_bytes_and_cursors_hold() {
     );
     assert_eq!(broken["body"], Value::Null);
 
+    // Each match is listed, however many texts before it were not
+    // searched: those are named in the room the matches leave.
+    let mut cursor = None;
+    let mut found = Vec::new();
+    loop {
+        let page = ok(service.handle(&Command::SearchSource(SearchSourceParams {
+            text: "Left".into(),
+            include: Some(vec![SourceKind::CustomFunctions]),
+            max_bytes: Some(1_000),
+            cursor,
+            ..SearchSourceParams::default()
+        })));
+        fits(&page);
+        assert_eq!(page["not_searched"]["total"], 6, "{page:#}");
+        for hit in page["matches"].as_array().unwrap() {
+            found.push(text(&hit["ref"]).to_owned());
+        }
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        found,
+        [
+            "custom_function:1@Tasks.fmp12",
+            "custom_function:8@Tasks.fmp12"
+        ]
+    );
+
     // A cursor from the file as it was, read against a copy with an
     // auto-entered calculation added to Code before its validation, then
     // against one with that validation changed.
@@ -1702,4 +1737,25 @@ fn bulk_source_pages_fit_max_bytes_and_cursors_hold() {
             assert_eq!(error(next)["kind"], "conflict");
         }
     }
+
+    // Custom functions alone are read from what the connection holds only
+    // once the host answers: with the host stopped and its connections
+    // closed, neither command gives the copy.
+    let alone = Some(vec![SourceKind::CustomFunctions]);
+    let get = |service: &mut Service| {
+        service.handle(&Command::GetSource(SourceParams {
+            include: alone.clone(),
+            ..SourceParams::default()
+        }))
+    };
+    ok(get(&mut service));
+    host.stop();
+    assert!(host.handle.close_connections() > 0);
+    assert_eq!(error(get(&mut service))["kind"], "connection");
+    let found = service.handle(&Command::SearchSource(SearchSourceParams {
+        text: "Left".into(),
+        include: alone.clone(),
+        ..SearchSourceParams::default()
+    }));
+    assert_eq!(error(found)["kind"], "connection");
 }
