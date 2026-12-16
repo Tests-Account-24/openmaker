@@ -3136,9 +3136,13 @@ impl<'a> WorkerHost<'a> {
     /// focused field (`om_data::host::layout_objects`), in screen points
     /// from the desktop area as the window was last drawn
     /// (calc-functions.md 6.3 O5).
-    fn layout_object_attribute(&mut self, args: &[Value], context: &Context) -> Value {
+    fn layout_object_attribute(
+        &mut self,
+        args: &[Value],
+        context: &Context,
+    ) -> Result<Value, CalcError> {
         let Some(schema) = self.schema().cloned() else {
-            return Value::empty_text();
+            return Ok(Value::empty_text());
         };
         let info = self.session_info();
         om_data::host::layout_objects::answer(self, &schema, &info, args, context)
@@ -5178,7 +5182,7 @@ impl CalcHost for WorkerHost<'_> {
         }
         if let HostFunction::Named(name) = function {
             if name.eq_ignore_ascii_case("GetLayoutObjectAttribute") {
-                return Ok(self.layout_object_attribute(args, context));
+                return self.layout_object_attribute(args, context);
             }
             // A script's calculation is no layout object's (error 10); a
             // report's layout calculation is its object's.
