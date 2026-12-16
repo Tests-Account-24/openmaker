@@ -1,8 +1,9 @@
 //! The formulas and button actions of a file's layouts, as `get_source`
 //! and `search_source` list them (docs/authoring.md, "Bulk source"): each
 //! layout's own script triggers' parameters, and each object's formulas
-//! (calc-encoding.md 8) and button action. Objects are decoded by
-//! `om_layout` as `get_layout` decodes them
+//! (calc-encoding.md 8) and button action, its table view's objects'
+//! (`[4, 5, L, 0d]`, layout-model.md 10.14) as its own. Objects are
+//! decoded by `om_layout` as `get_layout` decodes them
 //! (`om_data::layout_placement::decode`); their formulas are found at the
 //! attribute keys `om_layout::calcs` and `om_layout::triggers` read, by
 //! the rules the design analysis reads them by (`om_data::design_refs`):
@@ -15,9 +16,11 @@
 //! What is kept is bounded: a layout's objects are counted, then their
 //! ids read, in the store that is decoded, before the layout is decoded,
 //! and a layout of more than [`MAX_LAYOUT_OBJECTS`], or whose objects
-//! repeat an id, is not read; a layout whose sources would take those kept past
-//! [`MAX_SOURCES`] is not read, nor any after it. A layout not read is
-//! listed with an `objects` source that says why.
+//! repeat an id, is not read; a table view's objects likewise. A layout
+//! whose sources would take those kept past [`MAX_SOURCES`] is not read,
+//! nor any after it. A layout whose objects are not read is listed with an
+//! `objects` source that says why, one whose table view's are not with a
+//! `table_view` source.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -26,7 +29,7 @@ use om_data::layout_placement;
 use om_hbam::slot::{be_uint, uint_segment};
 use om_hbam::{serial, OwnedNode};
 use om_layout::wire::{Fields, Value};
-use om_layout::{calcs, triggers, LayoutObject};
+use om_layout::{calcs, triggers, LayoutObject, ObjectStore};
 use om_provider::LayoutCatalogSnapshot;
 use om_scripts::{Calculation, ScriptStep};
 
@@ -35,9 +38,13 @@ use crate::service::object_kind;
 /// Layout catalog member flags of folders, their ends and separators
 /// (file-metadata.md 1.1): not layouts.
 const NOT_A_LAYOUT: u64 = 0x1 | 0x2 | 0x10;
-/// A member's name and a layout's object attributes `[4, 5, L, 5]`.
+/// A member's name, a layout's object attributes `[4, 5, L, 5]`, its
+/// table view `[4, 5, L, 0d]` and, in that, the view's object store `07`
+/// (layout-model.md 10.14).
 const NAME: u8 = 0x10;
 const ATTRIBUTES: u8 = 0x05;
+const TABLE_VIEW: u8 = 0x0d;
+const OBJECT_STORE: u8 = 0x07;
 /// A layout's objects: its object store's field 2 (layout-model.md 5).
 const STORED_OBJECT: u32 = 2;
 
@@ -66,21 +73,32 @@ pub(crate) struct Source {
     pub stored: Result<Stored, &'static str>,
 }
 
-/// A layout, or one of its objects, with its sources.
+/// Which of a layout's items: the layout, one of its objects, or one of
+/// its table view's objects, keyed apart from the layout's; in listing
+/// order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Holder {
+    Layout,
+    Object(u64),
+    TableView(u64),
+}
+
+/// A layout, one of its objects, or a catalog's member, with its sources.
 pub(crate) struct Item {
     /// An object's name, `None` when it has none; a layout's name.
     pub name: Option<String>,
-    /// An object's kind, as `get_layout` gives it; `None` for a layout.
+    /// An object's kind, as `get_layout` gives it; `None` for a layout or
+    /// a catalog's member.
     pub kind: Option<String>,
     pub sources: Vec<Source>,
 }
 
-/// Every layout's and object's sources, by layout and object key (`None`
-/// for the layout itself), with each layout's name.
+/// Every layout's and object's sources, by layout and holder, with each
+/// layout's name.
 #[derive(Default)]
 pub(crate) struct Layouts {
     pub names: BTreeMap<u64, String>,
-    pub items: BTreeMap<(u64, Option<u64>), Item>,
+    pub items: BTreeMap<(u64, Holder), Item>,
 }
 
 /// The sources of the layouts in `snapshot`; folders and separators are
@@ -111,39 +129,30 @@ pub(crate) fn read(snapshot: &LayoutCatalogSnapshot) -> Layouts {
         let read = if budget.passed {
             Err(PAST_SOURCES)
         } else {
-            layout_placement::decode_checked(member, check_objects).and_then(|layout| {
+            let check = |store: &[u8]| check_objects(store, false);
+            layout_placement::decode_checked(member, check).and_then(|layout| {
                 layout.ok_or("the layout's objects do not decode, so their formulas were not read")
             })
         };
+        let attributes = member.child(&[ATTRIBUTES]);
         match read {
             Ok(layout) => {
-                for object in &layout.objects.objects {
-                    if budget.passed {
-                        break;
-                    }
-                    let key = serial::encode(object.id);
-                    let attributes = member.at(&[&[ATTRIBUTES], &key]);
-                    let sources = object_sources(object, attributes, &mut budget);
-                    if !sources.is_empty() {
-                        let item = Item {
-                            name: object.name.clone(),
-                            kind: Some(object_kind(object)),
-                            sources,
-                        };
-                        items.push((object.id, item));
-                    }
-                }
+                let objects = &layout.objects.objects;
+                objects_sources(objects, attributes, Holder::Object, &mut items, &mut budget);
             }
             Err(reason) => own.push(not_read_because(reason)),
         }
         trigger_sources(member, &mut own, &mut budget);
+        if let Some(view) = member.child(&[TABLE_VIEW]).filter(|_| !budget.passed) {
+            table_view(view, &mut own, &mut items, &mut budget);
+        }
         if budget.passed {
             // A layout is read whole or not at all.
             items.clear();
             own = vec![not_read_because(PAST_SOURCES)];
         }
-        for (key, item) in items {
-            out.items.insert((id, Some(key)), item);
+        for (holder, item) in items {
+            out.items.insert((id, holder), item);
         }
         if !own.is_empty() {
             let item = Item {
@@ -151,7 +160,7 @@ pub(crate) fn read(snapshot: &LayoutCatalogSnapshot) -> Layouts {
                 kind: None,
                 sources: own,
             };
-            out.items.insert((id, None), item);
+            out.items.insert((id, Holder::Layout), item);
         }
         out.names.insert(id, name);
     }
@@ -167,6 +176,72 @@ const NOT_AN_EVENT: &str =
 /// [`MAX_SOURCES`].
 const PAST_SOURCES: &str = "the layouts' formulas and actions passed 1,000,000, the most one \
                             read keeps, so this layout's were not read";
+
+/// Each of `objects`' sources, from its attributes in `attributes`, kept
+/// in `items` as `holder` makes its key, as far as `budget` lasts.
+fn objects_sources(
+    objects: &[LayoutObject],
+    attributes: Option<&OwnedNode>,
+    holder: fn(u64) -> Holder,
+    items: &mut Vec<(Holder, Item)>,
+    budget: &mut Budget,
+) {
+    for object in objects {
+        if budget.passed {
+            return;
+        }
+        let key = serial::encode(object.id);
+        let attributes = attributes.and_then(|a| a.child(&key));
+        let sources = object_sources(object, attributes, budget);
+        if !sources.is_empty() {
+            let item = Item {
+                name: object.name.clone(),
+                kind: Some(object_kind(object)),
+                sources,
+            };
+            items.push((holder(object.id), item));
+        }
+    }
+}
+
+/// The objects of a layout's table view `view` (layout-model.md 10.14),
+/// with its own object store `07` and attributes `05`, and trigger caches
+/// of their own (file-metadata.md 7.1), bounded as the layout's objects
+/// are. A store that does not read or decode, or is not decoded, adds a
+/// `table_view` source to `own` that says why.
+fn table_view(
+    view: &OwnedNode,
+    own: &mut Vec<Source>,
+    items: &mut Vec<(Holder, Item)>,
+    budget: &mut Budget,
+) {
+    let Some(store) = view.child(&[OBJECT_STORE]) else {
+        return;
+    };
+    let decoded = match om_scripts::node_bytes(store) {
+        Some(bytes) if bytes.is_empty() => return,
+        Some(bytes) => check_objects(&bytes, true).and_then(|()| {
+            ObjectStore::decode(&bytes).map_err(|_| {
+                "the table view's objects do not decode, so their formulas were not read"
+            })
+        }),
+        None => Err(
+            "the table view's object store does not read, so its objects' \
+             formulas were not read",
+        ),
+    };
+    match decoded {
+        Ok(store) => {
+            let attributes = view.child(&[ATTRIBUTES]);
+            objects_sources(&store.objects, attributes, Holder::TableView, items, budget);
+        }
+        Err(reason) => budget.keep(own, || Source {
+            part: "table_view",
+            index: None,
+            stored: Err(reason),
+        }),
+    }
+}
 
 /// The sources still to be kept, and whether a layout passed them.
 struct Budget {
@@ -197,21 +272,24 @@ fn not_read_because(reason: &'static str) -> Source {
 }
 
 /// Whether the layout whose object `store` this is, the one that is
-/// decoded, is decoded: its objects are counted without decoding them,
-/// then each object's id is read as decoding reads it, one object at a
-/// time and without its attributes. Decoding the layout gives each object
+/// decoded, or its table view, is decoded: its objects are counted
+/// without decoding them, then each object's id is read as decoding reads
+/// it, one object at a time and without its attributes. Decoding the layout gives each object
 /// its id's attributes, formulas among them, so an id held by many
 /// objects would be decoded once for each; ids are unique within a layout
 /// (layout-model.md 5.2). A store that does not decode is left for
 /// decoding to refuse.
-fn check_objects(store: &[u8]) -> Result<(), &'static str> {
+fn check_objects(store: &[u8], table_view: bool) -> Result<(), &'static str> {
     let objects = || {
         Fields::new(store, "LayoutObjectStore")
             .map_while(Result::ok)
             .filter(|field| field.number == STORED_OBJECT)
     };
     if objects().take(MAX_LAYOUT_OBJECTS + 1).count() > MAX_LAYOUT_OBJECTS {
-        return Err("the layout has more than 100,000 objects, so their formulas were not read");
+        return Err(match table_view {
+            false => "the layout has more than 100,000 objects, so their formulas were not read",
+            true => "the table view has more than 100,000 objects, so their formulas were not read",
+        });
     }
     let mut ids = HashSet::new();
     for field in objects() {
@@ -222,14 +300,17 @@ fn check_objects(store: &[u8]) -> Result<(), &'static str> {
             return Ok(());
         };
         if !ids.insert(object.id) {
-            return Err("the layout's objects repeat an id, so their formulas were not read");
+            return Err(match table_view {
+                false => "the layout's objects repeat an id, so their formulas were not read",
+                true => "the table view's objects repeat an id, so their formulas were not read",
+            });
         }
     }
     Ok(())
 }
 
 /// The formula `node` holds as `part`.
-fn formula(part: &'static str, index: Option<u64>, node: &OwnedNode) -> Source {
+pub(crate) fn formula(part: &'static str, index: Option<u64>, node: &OwnedNode) -> Source {
     Source {
         part,
         index,

@@ -40,6 +40,12 @@ const LAYOUT_MEMBERS: u64 = 5;
 /// choice: far above what a solution's layouts take, and checked before
 /// each page is kept.
 const MAX_LAYOUT_CATALOG_BYTES: usize = 512 << 20;
+/// The custom menu catalog `[41]` (calc-encoding.md 8.1).
+const CUSTOM_MENUS: u64 = 0x41;
+/// The most bytes of the value list `[21]` or custom menu `[41]` catalog one
+/// read downloads. OpenMaker's own choice, as for the custom functions'
+/// catalog (`om_data::meta::custom_functions`).
+const MAX_LIST_CATALOG_BYTES: usize = 64 << 20;
 
 /// Whether this connection may do an authoring operation on its host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -424,6 +430,53 @@ impl NativeProvider {
             members,
             index: tree.at(&[LAYOUTS, 1]).map(|index| index.to_owned_node()),
         })
+    }
+
+    /// The value lists' catalog members `[21, 5, V]` as stored on the host,
+    /// read now, by key (the first of a repeated key). A list the
+    /// account's custom set gives no access is left out, as the value list
+    /// catalog the window reads leaves it out (session-identity.md 2.2). A
+    /// catalog of more than 64 MiB is not read: the read fails.
+    pub fn value_list_members(&mut self) -> Result<BTreeMap<u64, OwnedNode>, DataError> {
+        let catalog = om_data::meta::VALUE_LISTS[0];
+        let mut members = self.catalog_members(catalog, "The value list catalog")?;
+        members.retain(|id, _| self.shows_value_list(*id));
+        Ok(members)
+    }
+
+    /// The custom menus' catalog members `[41, 5, M]` as stored on the
+    /// host, read now, by key, as [`Self::value_list_members`] reads value
+    /// lists.
+    pub fn custom_menu_members(&mut self) -> Result<BTreeMap<u64, OwnedNode>, DataError> {
+        self.catalog_members(CUSTOM_MENUS, "The custom menu catalog")
+    }
+
+    /// The members `[catalog, 5, M]` of a design catalog but the one keyed
+    /// 0, downloading at most [`MAX_LIST_CATALOG_BYTES`].
+    fn catalog_members(
+        &mut self,
+        catalog: u64,
+        what: &str,
+    ) -> Result<BTreeMap<u64, OwnedNode>, DataError> {
+        self.require_open()?;
+        let Some(downloaded) = download_node_at_most(
+            self.session.as_mut().expect("open session"),
+            vec![key_bytes(catalog)],
+            MAX_LIST_CATALOG_BYTES,
+            what,
+        )?
+        else {
+            return Ok(BTreeMap::new());
+        };
+        let tree = download_tree(std::slice::from_ref(&downloaded))?;
+        let mut members = BTreeMap::new();
+        let listed = tree.at(&[catalog, 5]).into_iter().flat_map(|m| &m.children);
+        for member in listed {
+            if let Some(id) = member.id().filter(|id| *id != 0) {
+                members.entry(id).or_insert_with(|| member.to_owned_node());
+            }
+        }
+        Ok(members)
     }
 
     /// Layout `layout`'s catalog member `[4, 5, L]` as stored on the host,
