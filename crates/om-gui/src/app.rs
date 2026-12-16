@@ -185,6 +185,47 @@ fn edits_text(event: &egui::Event) -> bool {
     )
 }
 
+/// The keys that move to another field depend on the field's options.
+#[derive(Clone, Copy)]
+struct FieldTraversal {
+    enter: bool,
+    return_key: bool,
+}
+
+impl FieldTraversal {
+    fn matches(self, event: &egui::Event) -> bool {
+        crate::document::tab_key(event).is_some()
+            || (self.enter && crate::keypad::is_enter_press(event))
+            || (self.return_key && crate::keypad::is_return_press(event))
+    }
+}
+
+/// Insert has first claim on Command-minus and Shift-Command-N while
+/// editing. The input queue and the menu dispatcher must agree on them.
+fn insert_shortcut(event: &egui::Event) -> Option<u16> {
+    let egui::Event::Key {
+        key,
+        pressed: true,
+        modifiers,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let (required, step) = match key {
+        Key::Minus => (Modifiers::COMMAND, steps::INSERT_CURRENT_DATE),
+        Key::Semicolon => (Modifiers::COMMAND, steps::INSERT_CURRENT_TIME),
+        Key::N => (
+            Modifiers::COMMAND.plus(Modifiers::SHIFT),
+            steps::INSERT_CURRENT_USER_NAME,
+        ),
+        Key::I => (Modifiers::COMMAND, steps::INSERT_FROM_INDEX),
+        Key::Quote => (Modifiers::COMMAND, steps::INSERT_FROM_LAST_VISITED),
+        _ => return None,
+    };
+    modifiers.matches_logically(required).then_some(step)
+}
+
 /// A menu step on the field entered: a menu shown outside egui (the macOS
 /// system menu bar, OpenMaker Go's) runs it on the field it was chosen for.
 fn native_field_step(step: u16) -> bool {
@@ -4101,6 +4142,19 @@ impl OpenMakerApp {
             .and_then(|object| object.field_obj.as_ref())
     }
 
+    fn field_traversal(&self, enter_keys: bool) -> FieldTraversal {
+        let field = self.active_field_object();
+        FieldTraversal {
+            enter: enter_keys && field.is_some_and(om_layout::FieldObject::next_object_on_enter),
+            return_key: field.is_some_and(om_layout::FieldObject::next_object_on_return),
+        }
+    }
+
+    fn insert_shortcuts_enabled(&self) -> bool {
+        self.text_field_entered()
+            && self.menu_commands() != om_data::host::privilege_set::MenuCommands::Minimum
+    }
+
     fn shortcuts(&self, ui: &Ui, actions: &mut Vec<Action>) {
         let open = self.w.session.is_some();
         // Document shortcuts must not act through dialogs or while searching
@@ -4125,8 +4179,7 @@ impl OpenMakerApp {
         let mut record_move = Vec::new();
         // Insert's shortcuts, into the field entered (the menu's own
         // availability: Editing only keeps them too).
-        let inserts = self.text_field_entered()
-            && self.menu_commands() != om_data::host::privilege_set::MenuCommands::Minimum;
+        let inserts = self.insert_shortcuts_enabled();
         // Copy with no field entered or other widget typing: the record's
         // (Edit > Copy's availability).
         let record_copy = browse
@@ -4148,17 +4201,9 @@ impl OpenMakerApp {
         let enter_keys = browse
             && !egui::Popup::is_any_open(ui.ctx())
             && (self.w.document.active.is_some() || !typing);
-        let field = self.active_field_object();
-        // Return goes on as the field that receives it draws
-        // (`document::return_goes_on`).
-        let enter_goes_next =
-            enter_keys && field.is_some_and(om_layout::FieldObject::next_object_on_enter);
-        let return_goes_next = field.is_some_and(om_layout::FieldObject::next_object_on_return);
-        let traverses_fields = |event: &egui::Event| {
-            crate::document::tab_key(event).is_some()
-                || (enter_goes_next && crate::keypad::is_enter_press(event))
-                || (return_goes_next && crate::keypad::is_return_press(event))
-        };
+        let traversal = self.field_traversal(enter_keys);
+        let enter_goes_next = traversal.enter;
+        let traverses_fields = |event: &egui::Event| traversal.matches(event);
         // A commit or record key after typing in the same frame waited for
         // this one: the editor has applied the typing (below). It goes back
         // only in the next frame, and only to the file, mode, layout, record
@@ -4329,30 +4374,15 @@ impl OpenMakerApp {
                     || input.events.iter().any(traverses_fields)
                     || self.has_pending_keystroke(traverses_fields);
                 // Before New Record: egui's match of Command-N ignores Shift.
-                for (modifiers, key, step) in [
-                    (Modifiers::COMMAND, Key::Minus, steps::INSERT_CURRENT_DATE),
-                    (
-                        Modifiers::COMMAND,
-                        Key::Semicolon,
-                        steps::INSERT_CURRENT_TIME,
-                    ),
-                    (
-                        Modifiers::COMMAND.plus(Modifiers::SHIFT),
-                        Key::N,
-                        steps::INSERT_CURRENT_USER_NAME,
-                    ),
-                    (Modifiers::COMMAND, Key::I, steps::INSERT_FROM_INDEX),
-                    (
-                        Modifiers::COMMAND,
-                        Key::Quote,
-                        steps::INSERT_FROM_LAST_VISITED,
-                    ),
-                ] {
-                    if input.consume_shortcut(&KeyboardShortcut::new(modifiers, key)) && !traversing
-                    {
+                input.events.retain(|event| {
+                    let Some(step) = insert_shortcut(event) else {
+                        return true;
+                    };
+                    if !traversing {
                         actions.push(Action::FieldMenuStep(step, 0, Box::new(target.clone())));
                     }
-                }
+                    false
+                });
             }
             // With no field entered, Copy copies the record, as Edit > Copy
             // does then (`menubar::edit_menu`).
