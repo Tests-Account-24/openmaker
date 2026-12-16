@@ -63,6 +63,10 @@ const MAX_MARKER: usize = 1024;
 /// an import. OpenMaker's choice.
 pub(crate) const FLUSH_PARTS: usize = 16 << 20;
 
+/// The most passes [`Folder::settle_dying`] makes in one call: each takes
+/// a dropped tree down one level, and no tree is that deep.
+const SETTLE_PASSES: usize = 64;
+
 /// The store's settings for the store engine: the page cache's size from
 /// `--store-cache-mib`, the rest `om-store`'s defaults.
 pub fn config(cache_bytes: u64) -> om_store::store::Config {
@@ -918,6 +922,14 @@ impl Folder {
         }
         let entry = self.store.published().index;
         done.entry = entry;
+        // Settled before the checkpoint, so that its map records settled
+        // what these passes settle: a page settled after a map on disk
+        // recorded it unsettled keeps its bytes until every checkpoint on
+        // disk is one taken after it (server-storage-format.md 4.5,
+        // "Holds"), which, settled only after this compaction's checkpoint,
+        // is two compactions later, and a stop that takes no checkpoint
+        // after it leaves the next open to settle it again.
+        done.freed = self.settle_dying()?;
         if self.newest_checkpoint() < entry {
             let taken = match self.store.checkpoint(None) {
                 Ok(taken) => taken,
@@ -925,36 +937,42 @@ impl Folder {
             };
             done.checkpoints = 1;
             done.retired = taken.retired;
-            done.freed = taken.freed;
+            // What the checkpoint lets go: the checkpoint it replaced was
+            // the last kept one to reach those pages.
+            done.freed += taken.freed + self.settle_dying()?;
         }
         debug_assert!(
             self.checkpoints_apart(),
             "two kept checkpoints at one entry: {:?}",
             self.store.checkpoints()
         );
-        // A pass learns a dying page's birth or expands it into what it
-        // refers to before it can free it: passes until one frees nothing
-        // and leaves as many pages dying, or none dies. What stays dying is
-        // what a version a hosted file still reads keeps until it is let
-        // go, and pages a checkpoint on disk records in use or unsettled,
-        // which these passes settle after the checkpoint above: their
-        // bytes are kept until both checkpoints on disk record them
-        // settled, so the next compaction frees them.
-        for _ in 0..64 {
-            let before = self.store.space().dying;
-            if before == 0 {
+        Ok(done)
+    }
+
+    /// Passes over the pages waiting to die ([`Store::reclaim`], every one
+    /// of them), each freeing those no kept version reaches and nothing
+    /// holds, and reading those whose birth, or what they refer to, is not
+    /// known yet. A dropped tree is learned a level at a time: a page read
+    /// is taken down into what it refers to, which waits for the next pass.
+    /// Passes until one learns nothing (it read nothing, or only pages that
+    /// failed to read), after which another would free nothing more, and
+    /// at most [`SETTLE_PASSES`]. Returns the pages freed.
+    fn settle_dying(&mut self) -> Result<u64, StoreError> {
+        let mut freed = 0;
+        for _ in 0..SETTLE_PASSES {
+            if self.store.space().dying == 0 {
                 break;
             }
             let reclaimed = self
                 .store
                 .reclaim(usize::MAX)
                 .map_err(|e| StoreError::Store(e.to_string()))?;
-            done.freed += reclaimed.freed;
-            if reclaimed.freed == 0 && self.store.space().dying >= before {
+            freed += reclaimed.freed;
+            if reclaimed.read <= reclaimed.faults.len() as u64 {
                 break;
             }
         }
-        Ok(done)
+        Ok(freed)
     }
 
     /// Refused once the store has stopped.

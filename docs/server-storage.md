@@ -6077,20 +6077,30 @@ commit's error, not 0.
   ([#853](https://github.com/OpenMaker-Dev/openmaker/issues/853)); a file
   imported again replaces the one it was imported over. A file imported
   again needs room for both copies while it is imported, the old one
-  serving until the new one's publication. The compaction of the clean
-  stop and of the next open frees the old one's pages, so the import
-  after it reuses them, and over repeated imports of a changed `.fmp12`
-  the page file levels off (review of
-  [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872), P2-3;
-  measured in [store-folder.md](performance/store-folder.md): before the
-  compaction the freeing lagged the imports by a few checkpoints, and the
-  page file grew with them before it levelled). Not every page goes at
-  the first compaction: a dying page that a checkpoint on disk records in
-  use, or not yet settled, keeps its bytes until both checkpoints on disk
-  record it settled, so a page the compaction's passes settle after its
-  checkpoints is freed by the next compaction (in the server's
-  measurement about 800 pages after each open, as many as that open
-  freed; a few dozen in the simulator's test).
+  serving until the new one's publication. The old copy's pages die at
+  the publication, and the older of the two kept checkpoints, taken before
+  it, still reaches them: they go once a later checkpoint replaces that
+  one ("Checkpoints"). The clean stop's compaction settles them before its
+  checkpoint (a pass reads the pages whose references are not known yet,
+  a level of the dropped tree at a time, server-storage-format.md 4.5),
+  and the next open's compaction, whose checkpoint replaces the one that
+  reached them, frees them before the first import, which reuses them. So
+  a file imported again at every start keeps about two copies of it in the
+  page file, which levels off (the simulator's test,
+  `a_file_imported_again_at_every_start_keeps_its_page_file_level`: 111
+  pages left after each stop, all freed by the next open, at most 3 waiting
+  after it; measured on a real disk in
+  [store-folder.md](performance/store-folder.md)). After a start that was
+  killed they go a compaction later. Round 1's compaction settled them
+  only after its checkpoints, and a page that a map on disk records
+  unsettled, settled after it, keeps its bytes until every checkpoint on
+  disk was taken after it was settled (server-storage-format.md 4.5,
+  "Holds"); a stop that took no checkpoint after the settling left the
+  next open to settle it again. So the copy waited for several starts
+  (review of [#1872](https://github.com/OpenMaker-Dev/openmaker/pull/1872),
+  round 2, P2-1: of a 200,000-record file replaced, 7,834 pages still
+  waited after the stop's compaction and 7,830 after the next open's, gone
+  at the third and fifth start), and the page file held a third copy.
 - **The import** is a group that makes a new file (sections 6.9 and
   6.10): a `group` entry *new file*, whose index is the file's id; the
   walk's batches as the group's parts (`paged::import_parts`, at most
@@ -6143,8 +6153,9 @@ commit's error, not 0.
   which stops an import, and a start, at every call of `om_store::sim`'s
   disk). An import stopped part way and done again leaves no page of the
   first in use: the discard gives its tree's pages back, freed as
-  checkpoints let them go (each examines 4,096 dying pages), and each start
-  logs the page file's pages, how many are free and how many wait to be;
+  checkpoints let them go (each examines 4,096 dying pages, and the
+  compactions all of them), and each start logs the page file's pages, how
+  many are free and how many wait to be;
   the page file does not shrink, and reuses what it frees
   ([store-folder.md](performance/store-folder.md)). The store stops
   (section 6.12) on a failure after a unit committed and on a flush or a

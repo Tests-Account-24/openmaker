@@ -1095,42 +1095,56 @@ fn a_damaged_page_of_the_newest_version_falls_back_to_the_older_checkpoint() {
 
 /// A file whose `.fmp12` changes before every start, no change reaching the
 /// store's copy, is imported again at each, in place of the copy before
-/// (review of #1872, P2-3): the open's compaction frees the copy the last
-/// start replaced before the next import, so that one reuses its pages,
-/// and the page file stops growing. Twelve starts on a store whose budget
-/// no import reaches, as a server's, the source alternating between two
-/// versions, each stopped cleanly. After each open a few dozen pages at
-/// most wait to die (here 24 or 25: pages a checkpoint on disk records in
-/// use, which the passes settle after the compaction's checkpoints, are
-/// held until both checkpoints on disk record them settled, and go at the
-/// next compaction), where passes that stopped at the first to free
-/// nothing left a copy's (244 to 328).
+/// (review of #1872, P2-3 and round 2, P2-1). The stop's compaction
+/// settles the copy the run replaced before its checkpoint, which the
+/// older kept checkpoint still reaches, and the next open's compaction
+/// frees it before the import, which reuses its pages: after every open
+/// at most a few pages wait (those of the store's own tree the older
+/// checkpoint keeps), and the page file stops growing from the fourth
+/// start. Eight starts on a store whose budget no import reaches, as a
+/// server's, the source alternating between two versions of 20,000 and
+/// 20,100 tasks, each stopped cleanly: a tree whose leaves a second pass
+/// reads. Settled after the checkpoint instead, or by a single pass, the
+/// copy's pages were held for a map on disk that recorded them unsettled
+/// (server-storage-format.md 4.5, "Holds"): about 106 waited after every
+/// open, and the page file grew a third copy.
 #[test]
 fn a_file_imported_again_at_every_start_keeps_its_page_file_level() {
-    let sources = [file("store-again-a", 4_000), file("store-again-b", 4_100)];
+    let sources = [file("store-again-a", 20_000), file("store-again-b", 20_100)];
     let sim = Sim::new(31);
     let open = |sim: &Sim| {
         StoreFolder::open_with(Arc::new(sim.fs()), &sim.random(), unhurried())
             .unwrap()
             .with_batch(PARTS)
     };
-    let mut ends = Vec::new();
-    for start in 0..12 {
+    // After each open, the pages dying and those its compaction freed;
+    // after each stop, the pages dying and the page file's pages.
+    let mut starts = Vec::new();
+    for start in 0..8 {
         let folder = open(&sim);
         folder.kept_apart();
-        let dying = folder.space().dying;
+        let opened = (folder.space().dying, folder.compacted.freed);
         let held = folder.hold(NAME, Cursor::new(&sources[start % 2])).unwrap();
         assert!(held.imported, "start {start}");
         drop(held);
         folder.close();
         folder.kept_apart();
-        ends.push((dying, folder.space().end));
+        let space = folder.space();
+        starts.push((opened, (space.dying, space.end)));
         drop(folder);
         sim.restart();
     }
-    let level = ends[3].1;
-    assert!(ends.iter().all(|&(dying, _)| dying <= 32), "{ends:?}");
-    assert!(ends[3..].iter().all(|&(_, end)| end <= level), "{ends:?}");
+    eprintln!("((dying, freed) after each open, (dying, pages) after its stop): {starts:?}");
+    for pair in starts.windows(2) {
+        let ((_, _), (replaced, _)) = pair[0];
+        let ((dying, freed), _) = pair[1];
+        assert!(dying <= 8 && freed + 8 >= replaced, "{starts:?}");
+    }
+    let level = starts[3].1 .1;
+    assert!(
+        starts[3..].iter().all(|&(_, (_, end))| end <= level),
+        "{starts:?}"
+    );
 }
 
 /// An open that reports incidents no administrator acknowledged (here the
