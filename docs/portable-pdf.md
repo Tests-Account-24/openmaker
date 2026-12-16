@@ -944,15 +944,15 @@ have 1, Button Setup's "Image only", and Add Assignee's labelled button has 4,
 - **Type 1:** the square sits alone in the middle of the frame, and a label the
   object stores does not print. FileMaker Pro 26 prints Task Details' "Add
   Assignee" button this way: the "+" alone ([#201](https://github.com/OpenMaker-Dev/openmaker/issues/201)).
-- **Type 4:** the square is centered 6 points plus half its side from the
-  frame's left edge, and the label is laid out from the icon size plus 10
-  points. A frame narrower than the icon and those 6 points takes the
-  inset in so the icon stays inside, as Browse does (OpenMaker's choice;
-  FileMaker Pro unmeasured, [#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)).
-  Such a button with a label still does not print: the label is still laid
-  out from the icon size plus 10 points, past the frame, so its first
-  glyph is wider than its text box and Preview, PDF and Print refuse the
-  page (3), where Browse shows no label.
+- **Type 4:** the square is centered its inset plus half its side from
+  the frame's left edge, and the label is laid out from the icon's side
+  plus that inset plus 4 points. The inset is 6 points; a frame narrower
+  than the icon and those 6 points takes the inset in so the icon stays
+  inside, as Browse does (OpenMaker's choice; FileMaker Pro unmeasured,
+  [#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)).
+  Such a button with a label still does not print: there is no room left
+  for the label, so its first glyph is wider than its text box and
+  Preview, PDF and Print refuse the page (3), where Browse shows no label.
 - An SVG is tinted as Browse tints it (the icon component's color, else
   the frame's top border color, fills its `fm_fill` shapes) and drawn as
   Browse draws it (in the SVG worker, images left out), stretched into
