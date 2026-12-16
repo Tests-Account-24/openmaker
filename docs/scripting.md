@@ -532,12 +532,13 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   For an existing record edited in that transaction, a script's
   [indexed `ExecuteSQL` query](https://github.com/OpenMaker-Dev/openmaker/issues/2382)
   checks the staged value in the window that opened the transaction,
-  just as a scan does. Both queries also include
-  [new records](https://github.com/OpenMaker-Dev/openmaker/issues/2396)
-  from the script transaction in every window of the file, even before
-  the window reads a record page. A new record in an ordinary record
-  session stays in its own window. These query results are unmeasured
-  in FileMaker Pro.
+  just as a scan does. In every window of the file, both script and
+  page queries include [new records](https://github.com/OpenMaker-Dev/openmaker/issues/2396)
+  and skip [deleted records](https://github.com/OpenMaker-Dev/openmaker/issues/2387)
+  in the script transaction. This holds even when a calculation queries
+  another table before the window has displayed it. A new record in an
+  ordinary record session stays in its own window. These query results
+  are unmeasured in FileMaker Pro.
   Until Commit Transaction, a staged record's
   [stored calculations](https://github.com/OpenMaker-Dev/openmaker/issues/2007)
   keep their stored values, and its related sets follow its stored match

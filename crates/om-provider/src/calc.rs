@@ -1668,7 +1668,7 @@ impl NativeProvider {
                     .with_fonts(&provider.calc.fonts)
                     .with_external(&provider.external);
                 source.seed(&seed);
-                let over = held::HeldSource::for_page(&source, provider, table.id, &schema, today);
+                let over = held::HeldSource::for_page(&source, provider, &schema, today);
                 let reads: &dyn CalcSource = match &over {
                     Some(held) => held,
                     None => &source,
@@ -2218,22 +2218,20 @@ impl NativeProvider {
     /// host's, and only the answer has the held cells, not the working set
     /// of the host's records.
     fn overlay_held_edits(&self, schema: &CalcSchema, data: &mut CalcData, today: Date) {
+        if !self.has_held_records() {
+            return;
+        }
         let held = self.held_edits();
-        // A table scan and an index lookup must both include new records,
-        // even before a page has supplied their ids. A window can see
-        // new records even when it sees no edits to existing ones.
-        let mut created = BTreeMap::new();
+        let mut changes = BTreeMap::new();
         for (&table, ids) in &mut data.tables {
-            let new = held::new_ids(self, table);
-            held::include_ids(ids, new.iter());
-            created.insert(table, new);
+            let staged = self.held_ids(table);
+            held::overlay_ids(ids, &staged);
+            changes.insert(table, staged);
         }
         for (&(table, field, _), found) in &mut data.lookups {
-            let new = created
-                .entry(table)
-                .or_insert_with(|| held::new_ids(self, table));
-            if !held.is_empty() || !new.is_empty() {
-                held::include_edited(&held, schema, table, field, Some(new), found);
+            let staged = changes.entry(table).or_insert_with(|| self.held_ids(table));
+            if !held.is_empty() || !staged.created.is_empty() {
+                held::include_edited(&held, schema, table, field, &staged.created, found);
             }
         }
         if held.is_empty() {
