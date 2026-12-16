@@ -41,7 +41,7 @@ pub use schema::{
     StepSchema,
 };
 pub use script::{Script, ScriptCatalog, ScriptKind, StepSource};
-pub use step::{flag, Calculation, ScriptStep, Slot, StepData, VARIABLE_NAME_SLOT};
+pub use step::{flag, Calculation, ScriptStep, ScriptTarget, Slot, StepData, VARIABLE_NAME_SLOT};
 pub use value::{bytes_node, encoded_text_node, node_bytes, node_text, text_node};
 
 /// Availability of the user's Browse record commands (script-runtime.md 6.2).

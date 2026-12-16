@@ -7,10 +7,18 @@
 //! (`om_data::design_refs`), and its text is the form `get_script` gives.
 //! A step that does not read, or that the text form carries only in part,
 //! says so in its action; it never fails the layout.
+//!
+//! The text and names the actions carry are bounded by [`Budget`]: a
+//! file's step data and names can be as large as a hostile file makes
+//! them, and one name can be repeated by every button that names it.
 
+use std::cell::Cell;
+
+use om_formula::{Function, Names, PluginFunctionId};
+use om_hbam::OwnedNode;
 use om_layout::{LayoutObject, ObjectKind};
-use om_scripts::display::{calculation_text, step_text_fidelity, Fidelity, StepNames};
-use om_scripts::{flag, specs, ScriptStep, StepData};
+use om_scripts::display::{calculation_text, step_text_fidelity, Fidelity, Lookup, StepNames};
+use om_scripts::{specs, ScriptStep, ScriptTarget};
 use serde_json::{json, Value};
 
 use crate::refs::reference;
@@ -18,12 +26,49 @@ use crate::refs::reference;
 /// Perform Script (catalogs/script-steps.csv).
 const PERFORM_SCRIPT: u16 = 1;
 
-/// The most action text one layout gives: far above what a layout's
-/// buttons hold in practice, small next to the step data a damaged or
-/// hostile file can store. Past it, each further action keeps its kind,
-/// step and script but leaves out its text, parameter and script name
-/// calculation, and says so.
+/// The most text and names one layout's actions give: far above what a
+/// layout's buttons hold in practice, small next to the step data and
+/// names a damaged or hostile file can store.
 pub const MAX_ACTION_TEXT_BYTES: usize = 1 << 20;
+
+/// What is left of [`MAX_ACTION_TEXT_BYTES`] for one layout's actions,
+/// taken in the layout's stored order. Every text and name an action
+/// carries is charged: its step text, `stored` parts, parameter, script
+/// name calculation, script name and data source name. The first action
+/// that does not fit spends it. That action and every later one keep
+/// their kind, step, and script ids and references, give their text and
+/// names as `null` and say so in `omitted`; they are not rendered and look
+/// up no names.
+pub struct Budget {
+    left: usize,
+    spent: bool,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            left: MAX_ACTION_TEXT_BYTES,
+            spent: false,
+        }
+    }
+}
+
+impl Budget {
+    /// Whether `bytes` would fit; spends the budget when they would not.
+    fn fits(&mut self, bytes: usize) -> bool {
+        self.spent |= bytes > self.left;
+        !self.spent
+    }
+
+    /// Take `bytes`, or spend the budget when they do not fit.
+    fn take(&mut self, bytes: usize) -> bool {
+        let fits = self.fits(bytes);
+        if fits {
+            self.left -= bytes;
+        }
+        fits
+    }
+}
 
 /// What a layout object stores as its action, before the file's names are
 /// read.
@@ -36,12 +81,13 @@ pub enum Stored {
     Popover(u64),
     /// A step whose id or value does not fit a script step.
     Unread(i32),
-    Step(Box<ScriptStep>),
+    /// A step, and the bytes its descriptor and data store.
+    Step(Box<ScriptStep>, usize),
 }
 
 impl Stored {
     pub fn is_step(&self) -> bool {
-        matches!(self, Stored::Step(_))
+        matches!(self, Stored::Step(..))
     }
 }
 
@@ -55,22 +101,37 @@ pub fn stored(object: &LayoutObject) -> Option<Stored> {
     }
     match object.script_step() {
         Some(step) => Some(match ScriptStep::from_layout(step) {
-            Some(step) => Stored::Step(Box::new(step)),
+            Some(read) => {
+                let size = step.reserved.len() + step.data.as_ref().map_or(0, tree_bytes);
+                Stored::Step(Box::new(read), size)
+            }
             None => Stored::Unread(step.id),
         }),
         None => (object.kind() == ObjectKind::Button).then_some(Stored::Nothing),
     }
 }
 
+/// The bytes `node`'s tree stores, its keys and values, counted without
+/// recursion.
+fn tree_bytes(node: &OwnedNode) -> usize {
+    let mut total = 0usize;
+    let mut stack = vec![node];
+    while let Some(node) = stack.pop() {
+        let value = node.value.as_ref().map_or(0, Vec::len);
+        total = total.saturating_add(node.segment.len() + value);
+        stack.extend(&node.children);
+    }
+    total
+}
+
 /// `stored` as `get_layout` gives it, an object of layout `layout` of
-/// `file`, with the file's `names`. Each action's text counts against
-/// `budget` ([`MAX_ACTION_TEXT_BYTES`]).
+/// `file`, with the file's `names`, charged to `budget`.
 pub fn action_json(
     stored: &Stored,
     layout: u64,
     file: &str,
     names: &dyn StepNames,
-    budget: &mut usize,
+    budget: &mut Budget,
 ) -> Value {
     match stored {
         Stored::Nothing => json!({ "kind": "none" }),
@@ -84,96 +145,455 @@ pub fn action_json(
             "step_id": id,
             "reason": "The button's step does not read: its id or value is not a script step's.",
         }),
-        Stored::Step(step) => step_json(step, file, names, budget),
+        Stored::Step(step, size) => step_json(step, *size, file, names, budget),
     }
 }
 
-fn step_json(step: &ScriptStep, file: &str, names: &dyn StepNames, budget: &mut usize) -> Value {
+fn step_json(
+    step: &ScriptStep,
+    size: usize,
+    file: &str,
+    names: &dyn StepNames,
+    budget: &mut Budget,
+) -> Value {
     let perform = step.id() == PERFORM_SCRIPT;
     let mut out = json!({
         "kind": if perform { "perform_script" } else { "single_step" },
         "step_id": step.id(),
         "step": step.name(),
     });
-    let (text, fidelity) = step_text_fidelity(step, names);
-    // The parameter and a script name calculation are parts of the text,
-    // so the text's size bounds them too.
-    let shown = text.len() <= *budget;
-    if perform {
-        out["script"] = script_json(step, file, names, shown);
-        out["parameter"] = json!(step
-            .calculation(0)
-            .filter(|_| shown)
-            .map(|c| calculation_text(&c, names)));
+    let target = perform.then(|| Target::of(step));
+    // Rendering grows with the data a step stores and the names it looks
+    // up. A step storing more than is left is not rendered, and `Metered`
+    // stops its names at what is left.
+    let shown = budget
+        .fits(size)
+        .then(|| Shown::render(step, target.as_ref(), names, budget.left))
+        .flatten()
+        .filter(|shown| budget.take(shown.bytes()));
+    if let Some(target) = &target {
+        let name = shown.as_ref().and_then(|s| s.name.as_deref());
+        out["script"] = target.json(file, name);
+        out["parameter"] = json!(shown.as_ref().and_then(|s| s.parameter.as_deref()));
     }
-    if !shown {
+    let Some(shown) = shown else {
+        budget.spent = true;
         out["text"] = Value::Null;
         out["omitted"] = json!(format!(
-            "The layout's button texts pass {} KB; this one's text is left out.",
+            "The layout's button actions pass {} KB of text and names; this one's are left out.",
             MAX_ACTION_TEXT_BYTES / 1024
         ));
         return out;
-    }
-    *budget -= text.len();
-    out["text"] = json!(text);
-    let (fidelity, stored) = match fidelity {
-        Fidelity::Display => ("display", Vec::new()),
-        Fidelity::Extras(parts) => ("extras", parts),
-        Fidelity::Raw(reasons) => ("raw", reasons),
     };
-    out["fidelity"] = json!(fidelity);
-    if !stored.is_empty() {
-        out["stored"] = json!(stored);
+    out["text"] = json!(shown.text);
+    out["fidelity"] = json!(shown.fidelity);
+    if !shown.stored.is_empty() {
+        out["stored"] = json!(shown.stored);
     }
     out
 }
 
-/// The script a button's Perform Script performs: chosen from the list, in
-/// this file or another, or named by a calculation (`by_name`, its text
-/// when `shown`).
-fn script_json(step: &ScriptStep, file: &str, names: &dyn StepNames, shown: bool) -> Value {
-    match step.list_value(1) {
-        Some(1) => {
-            return json!({
-                "by_name": step
-                    .calculation(2)
-                    .filter(|_| shown)
-                    .map(|c| calculation_text(&c, names)),
-            })
+/// A step's text and names, rendered within a limit.
+struct Shown {
+    text: String,
+    fidelity: &'static str,
+    stored: Vec<String>,
+    parameter: Option<String>,
+    /// The name the `script` gives: the script name calculation's text,
+    /// the script's name, or the other file's data source's name.
+    name: Option<String>,
+}
+
+impl Shown {
+    /// `step` with `names`, or `None` when the names it looks up pass
+    /// `limit` bytes. A Perform Script's `target` adds its parameter and
+    /// name.
+    fn render(
+        step: &ScriptStep,
+        target: Option<&Target>,
+        names: &dyn StepNames,
+        limit: usize,
+    ) -> Option<Self> {
+        let names = Metered {
+            names,
+            limit,
+            used: Cell::new(0),
+        };
+        let (text, fidelity) = step_text_fidelity(step, &names);
+        let (fidelity, stored) = match fidelity {
+            Fidelity::Display => ("display", Vec::new()),
+            Fidelity::Extras(parts) => ("extras", parts),
+            Fidelity::Raw(reasons) => ("raw", reasons),
+        };
+        let parameter = target
+            .and_then(|_| step.calculation(0))
+            .map(|c| calculation_text(&c, &names));
+        let name = target.and_then(|t| t.name(step, &names));
+        (!names.over()).then_some(Self {
+            text,
+            fidelity,
+            stored,
+            parameter,
+            name,
+        })
+    }
+
+    /// The bytes it adds to the output.
+    fn bytes(&self) -> usize {
+        let optional = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+        self.stored
+            .iter()
+            .map(String::len)
+            .fold(self.text.len(), usize::saturating_add)
+            .saturating_add(optional(&self.parameter))
+            .saturating_add(optional(&self.name))
+    }
+}
+
+/// The script a button's Perform Script performs, as the runtime picks it
+/// ([`ScriptStep::script_target`]): named by a calculation, a script of
+/// this file, or a script of another file.
+enum Target {
+    /// The calculation in this slot names the script.
+    ByName(u16),
+    Here(u64),
+    /// Script `id` of the file the data source `source` names; `None` when
+    /// the step stores no script key.
+    There {
+        id: Option<u64>,
+        source: u64,
+    },
+    /// A target that does not read, and why; `id` when its key reads.
+    Unread {
+        id: Option<u64>,
+        reason: String,
+    },
+}
+
+impl Target {
+    fn of(step: &ScriptStep) -> Self {
+        let choice = step.list_value(1);
+        if let Some(choice @ 2..) = choice {
+            return Target::Unread {
+                id: None,
+                reason: format!("The step's script choice {choice} is not one OpenMaker knows."),
+            };
         }
-        Some(0) | None => {}
-        Some(choice) => {
-            return json!({
-                "unread": format!("a script choice {choice} OpenMaker does not know"),
-            })
+        match step.script_target(true) {
+            ScriptTarget::Named(slot) => Target::ByName(slot),
+            ScriptTarget::Key {
+                id,
+                file: Some(reference),
+            } => match specs::data_source(reference) {
+                Some(source) => Target::There { id, source },
+                None => Target::Unread {
+                    id,
+                    reason: "The step's file reference does not read.".into(),
+                },
+            },
+            ScriptTarget::Key {
+                id: Some(id),
+                file: None,
+            } => Target::Here(id),
+            ScriptTarget::Key {
+                id: None,
+                file: None,
+            } => Target::Unread {
+                id: None,
+                reason: if choice == Some(1) {
+                    "The step names its script by name but stores no name calculation, \
+                     and it stores no script key."
+                } else {
+                    "The step stores no script key."
+                }
+                .into(),
+            },
         }
     }
-    // A layout button's step names its script whatever its flags say, as
-    // the runtime reads it (`ScriptStep::target_script_id`).
-    let id = step.script_id().or_else(|| step.target_script_id());
-    let external = step
-        .has_flag(flag::FILE_REFERENCE)
-        .then(|| step.data_leaf(StepData::FILE_REFERENCES))
-        .flatten();
-    match (external, id) {
-        // The id is the other file's; this file's script with the same id
-        // is not it, and its name is in that file (script-steps.md, step
-        // text).
-        (Some(node), id) => match specs::data_source(node) {
-            Some(source) => json!({
+
+    /// The name `json` shows, looked up in `names`.
+    fn name(&self, step: &ScriptStep, names: &dyn StepNames) -> Option<String> {
+        match self {
+            Target::ByName(slot) => step.calculation(*slot).map(|c| calculation_text(&c, names)),
+            Target::Here(id) => names.script_name(*id).map(str::to_owned),
+            Target::There { source, .. } => names.data_source_name(*source).map(str::to_owned),
+            Target::Unread { .. } => None,
+        }
+    }
+
+    /// The target as `get_layout`'s `script`, with its `name`.
+    fn json(&self, file: &str, name: Option<&str>) -> Value {
+        match self {
+            Target::ByName(_) => json!({ "by_name": name }),
+            Target::Here(id) => json!({
+                "ref": reference("script", id, file),
                 "id": id,
-                "data_source": {
-                    "ref": reference("data_source", source, file),
-                    "name": names.data_source_name(source),
-                },
+                "name": name,
             }),
-            None => json!({ "id": id, "unread": "a file reference that does not read" }),
-        },
-        (None, Some(id)) => json!({
-            "ref": reference("script", id, file),
-            "id": id,
-            "name": names.script_name(id),
-        }),
-        (None, None) => json!({ "unread": "a script key that does not read" }),
+            // The id is the other file's; this file's script with the
+            // same id is not it, and its name is in that file
+            // (script-steps.md, step text).
+            Target::There { id, source } => {
+                let mut out = json!({
+                    "data_source": {
+                        "ref": reference("data_source", source, file),
+                        "name": name,
+                    },
+                });
+                match id {
+                    Some(id) => out["id"] = json!(id),
+                    None => {
+                        out["unread"] = json!("The step stores no script key for the other file.")
+                    }
+                }
+                out
+            }
+            Target::Unread { id, reason } => {
+                let mut out = json!({ "unread": reason });
+                if let Some(id) = id {
+                    out["id"] = json!(id);
+                }
+                out
+            }
+        }
+    }
+}
+
+/// `names`, metered: each name it gives counts against `limit` bytes, and
+/// past it, it gives and finds nothing more. Rendering a step whose names
+/// pass what is left so copies no more than that, and looks nothing more
+/// up, nor asks for a related file.
+struct Metered<'a> {
+    names: &'a dyn StepNames,
+    limit: usize,
+    used: Cell<usize>,
+}
+
+impl Metered<'_> {
+    fn over(&self) -> bool {
+        self.used.get() > self.limit
+    }
+
+    /// Count `bytes` of names; whether they stay within the limit.
+    fn charge(&self, bytes: usize) -> bool {
+        self.used.set(self.used.get().saturating_add(bytes));
+        !self.over()
+    }
+
+    /// The name `lookup` gives, counted; `None`, without looking, once
+    /// past the limit.
+    fn ask<'s>(
+        &'s self,
+        lookup: impl FnOnce(&'s dyn StepNames) -> Option<&'s str>,
+    ) -> Option<&'s str> {
+        if self.over() {
+            return None;
+        }
+        let name = lookup(self.names)?;
+        self.charge(name.len()).then_some(name)
+    }
+
+    /// The function `lookup` gives, its name counted as [`Metered::ask`]
+    /// counts a name.
+    fn function<'s>(
+        &'s self,
+        lookup: impl FnOnce(&'s dyn Names) -> Option<Function<'s>>,
+    ) -> Option<Function<'s>> {
+        if self.over() {
+            return None;
+        }
+        let function = lookup(self.names.calc_names())?;
+        self.charge(function.name.len()).then_some(function)
+    }
+
+    /// What `lookup` finds, or `nothing`, without looking, once past the
+    /// limit.
+    fn find<T>(&self, nothing: T, lookup: impl FnOnce(&dyn StepNames) -> T) -> T {
+        if self.over() {
+            nothing
+        } else {
+            lookup(self.names)
+        }
+    }
+}
+
+impl Names for Metered<'_> {
+    fn occurrence_name(&self, occurrence: u64) -> Option<&str> {
+        self.ask(|n| n.calc_names().occurrence_name(occurrence))
+    }
+
+    fn find_occurrence(&self, name: &str) -> Option<u64> {
+        self.find(None, |n| n.calc_names().find_occurrence(name))
+    }
+
+    fn field_name(&self, occurrence: u64, field: u64) -> Option<&str> {
+        self.ask(|n| n.calc_names().field_name(occurrence, field))
+    }
+
+    fn find_field(&self, occurrence: u64, name: &str) -> Option<u64> {
+        self.find(None, |n| n.calc_names().find_field(occurrence, name))
+    }
+
+    fn is_summary_field(&self, occurrence: u64, field: u64) -> Option<bool> {
+        self.find(None, |n| n.calc_names().is_summary_field(occurrence, field))
+    }
+
+    fn custom_function(&self, id: u64) -> Option<Function<'_>> {
+        self.function(|n| n.custom_function(id))
+    }
+
+    fn find_custom_function(&self, name: &str) -> Option<u64> {
+        self.find(None, |n| n.calc_names().find_custom_function(name))
+    }
+
+    fn plugin_function(&self, id: PluginFunctionId) -> Option<Function<'_>> {
+        self.function(|n| n.plugin_function(id))
+    }
+
+    fn find_plugin_function(&self, name: &str) -> Option<PluginFunctionId> {
+        self.find(None, |n| n.calc_names().find_plugin_function(name))
+    }
+
+    fn builtin_known(&self, id: PluginFunctionId) -> bool {
+        self.names.calc_names().builtin_known(id)
+    }
+}
+
+impl StepNames for Metered<'_> {
+    fn calc_names(&self) -> &dyn Names {
+        self
+    }
+
+    fn decimal_comma(&self) -> bool {
+        self.names.decimal_comma()
+    }
+
+    fn layout_name(&self, id: u64) -> Option<&str> {
+        self.ask(|n| n.layout_name(id))
+    }
+
+    fn layout_occurrence_name(&self, id: u64) -> Option<&str> {
+        self.ask(|n| n.layout_occurrence_name(id))
+    }
+
+    fn script_name(&self, id: u64) -> Option<&str> {
+        self.ask(|n| n.script_name(id))
+    }
+
+    fn table_name(&self, id: u64) -> Option<&str> {
+        self.ask(|n| n.table_name(id))
+    }
+
+    fn data_source_name(&self, id: u64) -> Option<&str> {
+        self.ask(|n| n.data_source_name(id))
+    }
+
+    fn menu_set_name(&self, id: u64) -> Option<&str> {
+        self.ask(|n| n.menu_set_name(id))
+    }
+
+    fn find_layout(&self, name: &str, occurrence: Option<&str>) -> Lookup {
+        self.find(Lookup::Missing, |n| n.find_layout(name, occurrence))
+    }
+
+    fn find_script(&self, name: &str) -> Lookup {
+        self.find(Lookup::Missing, |n| n.find_script(name))
+    }
+
+    fn find_table(&self, name: &str) -> Lookup {
+        self.find(Lookup::Missing, |n| n.find_table(name))
+    }
+
+    fn find_value_list(&self, name: &str) -> Lookup {
+        self.find(Lookup::Missing, |n| n.find_value_list(name))
+    }
+
+    fn find_occurrence(&self, name: &str) -> Lookup {
+        self.find(Lookup::Missing, |n| n.find_occurrence(name))
+    }
+
+    fn find_field(&self, occurrence: u64, name: &str) -> Lookup {
+        self.find(Lookup::Missing, |n| n.find_field(occurrence, name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use om_scripts::flag;
+
+    /// Every script named by one long name, counting the lookups.
+    struct LongNames {
+        name: String,
+        asked: Cell<usize>,
+    }
+
+    impl StepNames for LongNames {
+        fn calc_names(&self) -> &dyn Names {
+            &om_formula::NoNames
+        }
+
+        fn script_name(&self, _id: u64) -> Option<&str> {
+            self.asked.set(self.asked.get() + 1);
+            Some(&self.name)
+        }
+    }
+
+    /// One long script name repeated by many buttons, with and without
+    /// `kScriptKey` (the text shows the name only with it), stays within
+    /// the budget; once it is spent, the later actions keep their script's
+    /// id and reference, are not rendered and look up no name. A step
+    /// storing more than is left is not rendered at all.
+    #[test]
+    fn button_actions_stay_within_their_budget() {
+        let names = LongNames {
+            name: "s".repeat(16 << 10),
+            asked: Cell::new(0),
+        };
+        let mut budget = Budget::default();
+        let mut carried = 0;
+        let mut spent = None;
+        for n in 0..96 {
+            let mut step = om_data::layout_placement::perform_script_step(5, None).unwrap();
+            step.set_flag(flag::SCRIPT_KEY, n % 2 == 0);
+            let asked = names.asked.get();
+            let action = action_json(
+                &Stored::Step(Box::new(step), 8),
+                1,
+                "F.fmp12",
+                &names,
+                &mut budget,
+            );
+            let script = &action["script"];
+            assert_eq!(script["ref"], "script:5@F.fmp12", "{action:#}");
+            assert_eq!(script["id"], 5);
+            match &action["text"] {
+                Value::String(text) => {
+                    assert!(spent.is_none(), "action {n} shown after {spent:?}");
+                    carried += text.len() + script["name"].as_str().unwrap().len();
+                }
+                _ => {
+                    assert!(action["omitted"].is_string(), "{action:#}");
+                    assert_eq!(script["name"], Value::Null);
+                    match spent {
+                        None => spent = Some(n),
+                        Some(_) => assert_eq!(names.asked.get(), asked, "action {n} looked"),
+                    }
+                }
+            }
+        }
+        assert!(carried <= MAX_ACTION_TEXT_BYTES, "{carried} bytes");
+        assert!(spent.is_some_and(|n| n > 0), "{spent:?}");
+
+        let mut budget = Budget::default();
+        let names = LongNames {
+            name: "Greeting".into(),
+            asked: Cell::new(0),
+        };
+        let step = om_data::layout_placement::perform_script_step(5, None).unwrap();
+        let huge = Stored::Step(Box::new(step), MAX_ACTION_TEXT_BYTES + 1);
+        let action = action_json(&huge, 1, "F.fmp12", &names, &mut budget);
+        assert!(action["omitted"].is_string(), "{action:#}");
+        assert_eq!(names.asked.get(), 0);
     }
 }

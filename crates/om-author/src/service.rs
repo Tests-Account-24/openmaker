@@ -34,7 +34,7 @@
 //! script and reports the host's answer.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
@@ -4807,33 +4807,40 @@ impl Service {
             .find(|f| f.id == id)
     }
 
-    /// The actions of `decoded`'s buttons, button bar segments, grouped
-    /// buttons and popover buttons, by object key ([`button_action`]). The
-    /// file's names are read only when one performs a step.
+    /// The action of each of `decoded`'s objects, in their stored order:
+    /// one for each button, button bar segment, grouped button and popover
+    /// button ([`button_action`]). Kept by position, not by key, as a
+    /// damaged layout can give two objects the same key. The file's names
+    /// are read only when one performs a step.
     fn button_actions(
         &self,
         layout: &mut LoadedLayout,
         decoded: &om_layout::Layout,
-    ) -> Result<BTreeMap<u64, Value>, AuthorError> {
-        let stored: Vec<(u64, button_action::Stored)> = decoded
+    ) -> Result<Vec<Option<Value>>, AuthorError> {
+        let stored: Vec<Option<button_action::Stored>> = decoded
             .objects
             .objects
             .iter()
-            .filter_map(|o| Some((o.id, button_action::stored(o)?)))
+            .map(button_action::stored)
             .collect();
         let (file, layout_id) = (self.file(), layout.id);
         let render = |names: &dyn StepNames| {
-            let mut budget = button_action::MAX_ACTION_TEXT_BYTES;
+            let mut budget = button_action::Budget::default();
             stored
                 .iter()
-                .map(|(id, action)| {
-                    let action =
-                        button_action::action_json(action, layout_id, &file, names, &mut budget);
-                    (*id, action)
+                .map(|action| {
+                    let action = action.as_ref()?;
+                    Some(button_action::action_json(
+                        action,
+                        layout_id,
+                        &file,
+                        names,
+                        &mut budget,
+                    ))
                 })
                 .collect()
         };
-        if !stored.iter().any(|(_, s)| s.is_step()) {
+        if !stored.iter().flatten().any(button_action::Stored::is_step) {
             return Ok(render(&NoStepNames));
         }
         // Without the file's names every reference shows as `<unknown>`.
@@ -4938,14 +4945,15 @@ impl Service {
                 })
             })
             .collect();
-        let mut actions = self.button_actions(&mut layout, &decoded)?;
+        let actions = self.button_actions(&mut layout, &decoded)?;
         let objects: Vec<Value> = decoded
             .objects
             .objects
             .iter()
-            .map(|o| {
+            .zip(actions)
+            .map(|(o, action)| {
                 let mut value = self.object_json(&layout, &decoded, o);
-                if let Some(action) = actions.remove(&o.id) {
+                if let Some(action) = action {
                     value["action"] = action;
                 }
                 value

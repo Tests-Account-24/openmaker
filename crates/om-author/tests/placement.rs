@@ -1768,13 +1768,15 @@ fn a_retry_of_a_placement_rechecks_the_owning_table_on_the_host() {
 /// file's scripts and a parameter, Perform Script with another file's
 /// script (named by its data source, never by this file's script with the
 /// same id), a single step in get_script's text form, and a button that
-/// does nothing.
+/// does nothing. A script name calculation wins over a stale stored key,
+/// as in the runtime; a Perform Script naming no script says why; and two
+/// objects with the same key each get their own action.
 #[test]
 fn get_layout_says_what_each_button_does() {
     use om_data::layout_placement::perform_script_step;
     use om_hbam::serial;
     use om_layout::encode;
-    use om_scripts::{ScriptStep, StepData};
+    use om_scripts::{flag, ScriptStep, StepData};
 
     let mut root = form_tree();
     root.put(
@@ -1788,11 +1790,31 @@ fn get_layout_says_what_each_button_does() {
         StepData::FILE_REFERENCES,
         Some(OwnedNode::leaf(vec![0x20], vec![1, 1])),
     );
+    // No kScriptKey, a stale key to a Twin, and "Server Work" by name in
+    // the older slot 1, which the runtime performs.
+    let mut stale = perform_script_step(TWINS[0], None).unwrap();
+    stale.set_flag(flag::SCRIPT_KEY, false);
+    stale.set_calculation(1, Some(&fixture::calc("\"Server Work\"")));
+    // By name, with no name calculation and no key.
+    let mut nameless = ScriptStep::new(1);
+    nameless.set_list_value(1, Some(1));
+    // Another file's script, with no key.
+    let mut keyless = ScriptStep::new(1);
+    keyless.set_data_leaf(
+        StepData::FILE_REFERENCES,
+        Some(OwnedNode::leaf(vec![0x20], vec![1, 1])),
+    );
     let buttons = [
         (10, perform),
         (11, other),
         (12, fixture::go_to_layout(fixture::LAYOUT)),
         (13, ScriptStep::new(0)),
+        (14, stale),
+        (15, nameless),
+        (16, keyless),
+        // A damaged layout's two objects with one key.
+        (17, ScriptStep::new(0)),
+        (17, fixture::go_to_layout(fixture::LAYOUT)),
     ];
     let layout = uint_segment(fixture::LAYOUT);
     let mut member = root.at(&[&[4], &[5], &layout]).cloned().unwrap();
@@ -1800,11 +1822,12 @@ fn get_layout_says_what_each_button_does() {
     let keys: Vec<u64> = buttons.iter().map(|(key, _)| *key).collect();
     let objects: Vec<Vec<u8>> = buttons
         .iter()
-        .map(|(key, step)| {
+        .enumerate()
+        .map(|(n, (key, step))| {
             let at = om_layout::Rect {
-                top: 60.0 + 30.0 * (*key - 10) as f64,
+                top: 45.0 + 20.0 * n as f64,
                 left: 330.0,
-                bottom: 80.0 + 30.0 * (*key - 10) as f64,
+                bottom: 60.0 + 20.0 * n as f64,
                 right: 430.0,
                 other: Vec::new(),
             };
@@ -1861,6 +1884,34 @@ fn get_layout_says_what_each_button_does() {
     starts(&single, "Go to Layout [ “Tasks” (Tasks) ;");
 
     assert_eq!(action(13), json!({ "kind": "none" }));
+    assert_eq!(
+        action(14)["script"],
+        json!({ "by_name": "\"Server Work\"" })
+    );
+    assert_eq!(
+        action(15)["script"],
+        json!({
+            "unread": "The step names its script by name but stores no name calculation, \
+                       and it stores no script key.",
+        })
+    );
+    assert_eq!(
+        action(16)["script"],
+        json!({
+            "data_source": { "ref": "data_source:1@Tasks.fmp12", "name": "Invoices" },
+            "unread": "The step stores no script key for the other file.",
+        })
+    );
+    let same_key: Vec<&Value> = shown["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["key"] == 17)
+        .map(|o| &o["action"])
+        .collect();
+    assert_eq!(same_key.len(), 2, "{shown:#}");
+    assert_eq!(same_key[0], &json!({ "kind": "none" }));
+    assert_eq!(same_key[1]["step"], "Go to Layout");
     assert!(object(&shown, NAME_FIELD).get("action").is_none());
     drop(service);
     host.stop();

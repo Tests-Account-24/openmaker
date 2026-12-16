@@ -58,6 +58,21 @@ pub mod flag {
     pub const EDITOR: u32 = BREAKPOINT | DISABLE_STEP_COLLAPSED;
 }
 
+/// The script a Perform Script-like step performs
+/// ([`ScriptStep::script_target`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptTarget<'a> {
+    /// The calculation in this slot gives the script's name, `Script` or
+    /// `Data source::Script`.
+    Named(u16),
+    /// The stored script key's id (`None` when the step stores none); with
+    /// `file`, a script of the file that reference names.
+    Key {
+        id: Option<u64>,
+        file: Option<&'a OwnedNode>,
+    },
+}
+
 /// A stored calculation (calc-encoding.md 1): the streams as stored, for
 /// `om-formula` to decode. Each is the reassembled value of its child.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -585,6 +600,28 @@ impl ScriptStep {
     /// layout button's Perform Script).
     pub fn target_script_id(&self) -> Option<u64> {
         self.reserved_key().serial_id()
+    }
+
+    /// Where a Perform Script-like step finds the script it performs, as
+    /// the runtime picks it (script-runtime.md 3.6, step 1). A name
+    /// calculation wins: By name's in slot 2, else, when the step has no
+    /// script key, the older one in slot 1. Otherwise the stored key, which
+    /// for a step a layout button stores (`button`) is read whatever its
+    /// flag says, with the file reference when `FILE_REFERENCE` is set.
+    pub fn script_target(&self, button: bool) -> ScriptTarget<'_> {
+        if self.list_value(1) == Some(1) && self.calculation(2).is_some() {
+            return ScriptTarget::Named(2);
+        }
+        if self.script_key().is_none() && self.calculation(1).is_some() {
+            return ScriptTarget::Named(1);
+        }
+        let id = self
+            .script_id()
+            .or_else(|| button.then(|| self.target_script_id()).flatten());
+        let file = self
+            .data_leaf(StepData::FILE_REFERENCES)
+            .filter(|_| self.has_flag(flag::FILE_REFERENCE));
+        ScriptTarget::Key { id, file }
     }
 
     fn slot_child(&self, slot: u16, key: u8) -> Option<&OwnedNode> {

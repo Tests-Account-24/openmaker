@@ -1134,24 +1134,37 @@ text is the whole step; `extras` when `Stored …` options carry the parts
 listed in `stored` (a Perform Script button's usually include `Stored
 value: 4`, a value whose meaning is not mapped, script-steps.md 3); `raw` when the step is carried
 whole as `Stored step`, for the reasons listed. A Perform Script's
-`script` is one of:
+`script` is the script the runtime performs, chosen as it chooses one
+(`ScriptStep::script_target`): a name calculation wins over a stored key.
+It is one of:
 
+- `by_name`: the text of the calculation that names the script, By
+  name's (Specified: By name), or, in a step with no script key, an older
+  one in slot 1;
 - `ref`, `id` and `name`: a script of this file chosen from the list
   (`name` is `null` when the file has no such script);
 - `id` and `data_source` (its `ref` and `name`, as `inspect` lists data
   sources): a script of another file. The id is that file's, which
   `get_layout` does not open; this file's script with the same id is not
   it, and the text shows `<unknown> from file: “Data source”`;
-- `by_name`: the text of the calculation that names the script (Specified:
-  By name);
-- `unread`: why the stored script choice, key or file reference does not
-  read.
+- `unread`: why the step names no script that reads: a script choice
+  OpenMaker does not know, a file reference that does not read (with the
+  `id` when the key reads), By name without a name calculation and no
+  key, or, beside the `data_source`, no key for the other file's script.
 
-A button's script is read whatever its `kScriptKey` flag says, as the
+A button's stored key is read whatever its `kScriptKey` flag says, as the
 runtime reads it; the text shows the script only with the flag, as for a
-script's step. Past 1 MiB of action text on one layout, each further
-action keeps its `kind`, `step` and `script` but gives its `text`,
-`parameter` and `by_name` as `null`, and says so in `omitted`.
+script's step.
+
+One layout's actions carry at most 1 MiB of text and names, counted in
+the layout's stored order: each step's `text` and `stored` parts, its
+`parameter`, and the `script`'s `by_name` text, script name or data
+source name, so a name repeated by many buttons counts each time. A step
+whose stored data is more than what is left is not rendered, and its
+name lookups stop at what is left. The first action that does not fit
+and every later one keep their `kind`, `step`, and the `script`'s `ref`,
+`id` and data source `ref`, give `text`, `parameter` and the names as
+`null`, say so in `omitted`, and look up no names.
 The file's names are read only when a layout has a button with a step;
 without them every reference shows as `<unknown>`.
 
