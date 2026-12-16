@@ -1365,3 +1365,397 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
 
     handle.shutdown(std::time::Duration::from_secs(2));
 }
+
+/// The custom function `Initial ( text )`, id `id`: `Left ( text ; 1 )`.
+fn initial_function(id: u64) -> om_hbam::OwnedNode {
+    use om_hbam::slot::uint_segment;
+    use om_hbam::OwnedNode;
+
+    let parameters = ["text".to_owned()];
+    let names = fixture::names();
+    let body = om_formula::compile(
+        "Left ( text ; 1 )",
+        &om_formula::Context {
+            parameters: &parameters,
+            ..om_formula::Context::new(&names)
+        },
+    )
+    .unwrap();
+    OwnedNode::list(
+        uint_segment(id),
+        vec![
+            om_scripts::text_node(&[0x10], "Initial"),
+            OwnedNode::leaf(vec![0x20], vec![2, 0, 1]),
+            om_scripts::text_node(&[0x21], "text"),
+            OwnedNode::list(
+                vec![0x23],
+                vec![
+                    OwnedNode::leaf(vec![5], om_formula::formatted::encode(&body.tokens)),
+                    OwnedNode::leaf(vec![6], om_formula::polish::encode(&body.expr)),
+                ],
+            ),
+            OwnedNode::leaf(vec![0x24], vec![1]),
+        ],
+    )
+}
+
+/// `get_source` and `search_source` read every script, field formula and
+/// custom function over one connection: each script as `get_script` gives
+/// it, each formula as Manage Database shows it, in pages that walk the
+/// whole file once, and matches placed by line, column and step.
+#[test]
+fn bulk_source_is_listed_in_pages_and_searched() {
+    use om_author::api::{SearchSourceParams, SourceKind, SourceParams};
+    use om_hbam::OwnedNode;
+    use serde_json::json;
+
+    // An auto-entered calculation, and a custom function `Initial ( text )`.
+    const STAMP: u64 = 0x40;
+    let mut root = indexed_tree();
+    let tasks = (fixture::TABLE, fixture::OCCURRENCE);
+    fixture::add_field(&mut root, fixture::TABLE, STAMP, "Stamp", 1, 1, 0, 0x8, 0);
+    fixture::add_formula(
+        &mut root,
+        &fixture::names(),
+        tasks,
+        STAMP,
+        5,
+        "Upper ( Name )",
+    );
+    root.put(
+        &[&[16], &[5]],
+        OwnedNode::list(vec![5], vec![initial_function(1)]),
+    );
+    let file = TempFile::from_tree("author-bulk-source", &root);
+    let host = host(&file, "OpenMaker Server test");
+    let mut service = Service::new(target(&host, ACCOUNT, PASSWORD));
+
+    let all = ok(service.handle(&Command::GetSource(SourceParams::default())));
+    assert_eq!(all["truncated"], false, "{all:#}");
+    assert_eq!(all["next_cursor"], Value::Null);
+    let items = all["items"].as_array().unwrap();
+    let refs: Vec<&str> = items.iter().map(|i| text(&i["ref"])).collect();
+    assert_eq!(
+        refs,
+        [
+            "script:1@Tasks.fmp12",
+            "script:5@Tasks.fmp12",
+            "script:6@Tasks.fmp12",
+            "script:7@Tasks.fmp12",
+            "field:32769.5@Tasks.fmp12",
+            "field:32769.7@Tasks.fmp12",
+            "field:32769.64@Tasks.fmp12",
+            "field:32770.1@Tasks.fmp12",
+            "custom_function:1@Tasks.fmp12",
+        ]
+    );
+    assert_eq!(
+        all["totals"],
+        json!({"scripts": 4, "fields": 4, "custom_functions": 1})
+    );
+    for item in &items[..4] {
+        let one = get(&mut service, text(&item["ref"]));
+        assert_eq!(item["source"], one["source"]);
+        assert_eq!(item["revision"], one["revision"]);
+    }
+    let tasks_context = json!({"ref": "occurrence:13631489@Tasks.fmp12", "name": "Tasks"});
+    assert_eq!(
+        items[4]["formulas"],
+        json!([{"part": "calculation", "context": tasks_context, "text": "Count * 2"}])
+    );
+    assert_eq!(items[5]["formulas"][0]["part"], "validation");
+    assert_eq!(items[5]["formulas"][0]["text"], "Length ( Self ) <= 3");
+    assert_eq!(
+        items[6]["formulas"],
+        json!([{"part": "auto_enter", "context": tasks_context, "text": "Upper ( Name )"}])
+    );
+    assert_eq!(items[8]["parameters"], json!(["text"]));
+    assert_eq!(items[8]["body"], "Left ( text ; 1 )");
+
+    // Pages of one object, or of 1,000 bytes, walk the same list once.
+    for (limit, max_bytes) in [(Some(1), None), (None, Some(1_000))] {
+        let mut cursor = None;
+        let mut paged = Vec::new();
+        loop {
+            let page = ok(service.handle(&Command::GetSource(SourceParams {
+                limit,
+                max_bytes,
+                cursor,
+                ..SourceParams::default()
+            })));
+            assert!(page["bytes"].as_u64().unwrap() <= 1_000 || limit.is_some());
+            for item in page["items"].as_array().unwrap() {
+                paged.push(text(&item["ref"]).to_owned());
+            }
+            cursor = page["next_cursor"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(paged, refs);
+    }
+
+    // Letters match in either case unless asked; each match is placed.
+    let search = |service: &mut Service, needle: &str, case_sensitive: bool, cursor| {
+        ok(service.handle(&Command::SearchSource(SearchSourceParams {
+            text: needle.into(),
+            case_sensitive,
+            limit: Some(1),
+            cursor,
+            ..SearchSourceParams::default()
+        })))
+    };
+    let mut cursor = None;
+    let mut found = Vec::new();
+    loop {
+        let page = search(&mut service, "LENGTH (", false, cursor);
+        assert_eq!(page["total"], 2);
+        found.extend(page["matches"].as_array().unwrap().iter().cloned());
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        found,
+        [
+            json!({"ref": "field:32769.7@Tasks.fmp12", "kind": "field", "name": "Code",
+                   "table": "Tasks", "part": "validation", "line": 1, "column": 1,
+                   "line_text": "Length ( Self ) <= 3"}),
+            json!({"ref": "field:32770.1@Tasks.fmp12", "kind": "field", "name": "Body",
+                   "table": "Notes", "part": "validation", "line": 1, "column": 1,
+                   "line_text": "Length ( Self ) <= 10"}),
+        ]
+    );
+    assert_eq!(search(&mut service, "LENGTH (", true, None)["total"], 0);
+    let who = search(&mut service, "$who", true, None);
+    let source = text(&items[1]["source"]);
+    let line = source.lines().next().unwrap();
+    assert_eq!(
+        who["matches"][0],
+        json!({"ref": GREETING_REF, "kind": "script", "name": "Greeting", "part": "source",
+               "line": 1, "column": line.find("$who").unwrap() + 1, "step": 1,
+               "line_text": line})
+    );
+    let only = ok(service.handle(&Command::SearchSource(SearchSourceParams {
+        text: "left".into(),
+        include: Some(vec![SourceKind::CustomFunctions]),
+        ..SearchSourceParams::default()
+    })));
+    assert_eq!(only["objects_searched"], 1);
+    assert_eq!(only["matches"][0]["part"], "body");
+}
+
+/// Bulk source pages on a file built to strain them: every page, as
+/// compact JSON, fits `max_bytes` and says its size, even one listing a
+/// script of 1,000 nested loops (its text cut, never rendered whole) or a
+/// match on a line of wide characters (its line cut around the match). A
+/// field formula that calls a custom function reads in a file without a
+/// calculation field; a custom function whose parameter names are missing
+/// says so, and texts not searched are named only in the room the matches
+/// leave. A search cursor goes on past a formula added before it, and
+/// refuses a text changed under it. Custom functions read alone, which the
+/// connection holds from before, are not given once the host is gone.
+#[test]
+fn bulk_source_pages_fit_max_bytes_and_cursors_hold() {
+    use om_author::api::{SearchSourceParams, SourceKind, SourceParams};
+    use om_hbam::slot::uint_segment;
+    use om_hbam::OwnedNode;
+    use serde_json::json;
+
+    const STAMP: u64 = 0x40;
+    const WIDE: u64 = 0x41;
+    const NESTED: &str = "script:9@Tasks.fmp12";
+    // Loop (71) a thousand times, then End Loop (73).
+    let loops = (0..2_000)
+        .map(|n| om_scripts::ScriptStep::new(if n < 1_000 { 71 } else { 73 }))
+        .collect();
+    let mut all = scripts();
+    all.push(fixture::script(9, "Nested", loops));
+    let mut root = fixture::tree(&all, true);
+    let table = uint_segment(fixture::TABLE);
+    root.remove(&[&table, &[3], &[5], &uint_segment(fixture::DOUBLED)]);
+    let tasks = (fixture::TABLE, fixture::OCCURRENCE);
+    let mut names = fixture::names();
+    names.add_custom_function(1, "Initial", 1);
+    fixture::add_field(&mut root, fixture::TABLE, STAMP, "Stamp", 1, 1, 0, 0x8, 0);
+    fixture::add_formula(&mut root, &names, tasks, STAMP, 5, "Initial ( Name )");
+    fixture::add_field(&mut root, fixture::TABLE, WIDE, "Wide", 1, 1, 0, 0x8, 0);
+    let wide = format!("\"xyz{}\"", "界".repeat(500));
+    fixture::add_formula(&mut root, &names, tasks, WIDE, 5, &wide);
+    // Six functions without their parameter names or body, between two
+    // whose bodies match `Left`.
+    let mut functions = vec![initial_function(1)];
+    for id in 2..=7 {
+        functions.push(OwnedNode::list(
+            uint_segment(id),
+            vec![
+                om_scripts::text_node(&[0x10], "Broken"),
+                OwnedNode::leaf(vec![0x20], vec![2, 0, 1]),
+            ],
+        ));
+    }
+    functions.push(initial_function(8));
+    root.put(&[&[16], &[5]], OwnedNode::list(vec![5], functions));
+    let file = TempFile::from_tree("author-bulk-bounds", &root);
+    let host = host(&file, "OpenMaker Server test");
+    let mut service = Service::new(target(&host, ACCOUNT, PASSWORD));
+    let fits = |page: &Value| {
+        let size = serde_json::to_vec(page).unwrap().len();
+        assert!(size <= 1_000 && page["bytes"] == size, "{size}: {page:#}");
+    };
+
+    let mut cursor = None;
+    let mut cut = None;
+    loop {
+        let page = ok(service.handle(&Command::GetSource(SourceParams {
+            include: Some(vec![SourceKind::Scripts]),
+            max_bytes: Some(1_000),
+            cursor,
+            ..SourceParams::default()
+        })));
+        fits(&page);
+        if page["items"][0]["ref"] == NESTED {
+            cut = Some(page.clone());
+        }
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let cut = cut.expect("the nested script listed");
+    let whole = get(&mut service, NESTED);
+    let whole = text(&whole["source"]);
+    let kept = text(&cut["items"][0]["source"]);
+    assert_eq!(cut["items"][0]["cut"], true);
+    assert_eq!(cut["cut"][0]["bytes"], whole.len());
+    assert_eq!(cut["cut"][0]["kept_bytes"], kept.len());
+    assert!(whole.starts_with(kept) && !kept.is_empty());
+
+    let search = |service: &mut Service, needle: &str, limit, max_bytes, cursor| {
+        service.handle(&Command::SearchSource(SearchSourceParams {
+            text: needle.into(),
+            limit,
+            max_bytes,
+            cursor,
+            ..SearchSourceParams::default()
+        }))
+    };
+    let found = ok(search(&mut service, "xyz", None, Some(1_000), None));
+    fits(&found);
+    let hit = &found["matches"][0];
+    assert_eq!(hit["ref"], "field:32769.65@Tasks.fmp12");
+    assert_eq!(
+        (&hit["column"], &hit["line_text_column"]),
+        (&json!(2), &json!(1))
+    );
+    assert!(text(&hit["line_text"]).starts_with("\"xyz界"));
+    fits(&ok(search(&mut service, "loop", None, Some(1_000), None)));
+
+    let found = ok(search(&mut service, "initial", None, None, None));
+    assert_eq!(found["total"], 1);
+    assert_eq!(found["matches"][0]["part"], "auto_enter");
+    assert_eq!(found["matches"][0]["line_text"], "Initial ( Name )");
+
+    let functions = ok(service.handle(&Command::GetSource(SourceParams {
+        include: Some(vec![SourceKind::CustomFunctions]),
+        ..SourceParams::default()
+    })));
+    let broken = &functions["items"][1];
+    assert_eq!(broken["parameters"], Value::Null);
+    assert_eq!(
+        broken["parameters_unreadable"],
+        "the parameter names are not stored"
+    );
+    assert_eq!(broken["body"], Value::Null);
+
+    // Each match is listed, however many texts before it were not
+    // searched: those are named in the room the matches leave.
+    let mut cursor = None;
+    let mut found = Vec::new();
+    loop {
+        let page = ok(service.handle(&Command::SearchSource(SearchSourceParams {
+            text: "Left".into(),
+            include: Some(vec![SourceKind::CustomFunctions]),
+            max_bytes: Some(1_000),
+            cursor,
+            ..SearchSourceParams::default()
+        })));
+        fits(&page);
+        assert_eq!(page["not_searched"]["total"], 6, "{page:#}");
+        for hit in page["matches"].as_array().unwrap() {
+            found.push(text(&hit["ref"]).to_owned());
+        }
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        found,
+        [
+            "custom_function:1@Tasks.fmp12",
+            "custom_function:8@Tasks.fmp12"
+        ]
+    );
+
+    // A cursor from the file as it was, read against a copy with an
+    // auto-entered calculation added to Code before its validation, then
+    // against one with that validation changed.
+    let first = ok(search(&mut service, "Length (", Some(1), None, None));
+    assert_eq!(first["matches"][0]["ref"], "field:32769.7@Tasks.fmp12");
+    let cursor = text(&first["next_cursor"]).to_owned();
+    let mut added = root.clone();
+    fixture::set_field_options(&mut added, fixture::TABLE, fixture::CODE, 0x8);
+    fixture::add_formula(
+        &mut added,
+        &names,
+        tasks,
+        fixture::CODE,
+        5,
+        "Upper ( Name )",
+    );
+    let mut changed = root.clone();
+    let code = "Length ( Self ) <= 4";
+    fixture::add_formula(&mut changed, &names, tasks, fixture::CODE, 0x19, code);
+    for (tag, tree) in [("added", added), ("changed", changed)] {
+        let file = TempFile::from_tree(&format!("author-bulk-{tag}"), &tree);
+        let copy = common::host(&file, "OpenMaker Server test");
+        let mut service = Service::new(target(&copy, ACCOUNT, PASSWORD));
+        let next = search(
+            &mut service,
+            "Length (",
+            Some(1),
+            None,
+            Some(cursor.clone()),
+        );
+        if tag == "added" {
+            let next = ok(next);
+            assert_eq!(next["matches"][0]["ref"], "field:32770.1@Tasks.fmp12");
+            assert_eq!(next["next_cursor"], Value::Null);
+        } else {
+            assert_eq!(error(next)["kind"], "conflict");
+        }
+    }
+
+    // Custom functions alone are read from what the connection holds only
+    // once the host answers: with the host stopped and its connections
+    // closed, neither command gives the copy.
+    let alone = Some(vec![SourceKind::CustomFunctions]);
+    let get = |service: &mut Service| {
+        service.handle(&Command::GetSource(SourceParams {
+            include: alone.clone(),
+            ..SourceParams::default()
+        }))
+    };
+    ok(get(&mut service));
+    host.stop();
+    assert!(host.handle.close_connections() > 0);
+    assert_eq!(error(get(&mut service))["kind"], "connection");
+    let found = service.handle(&Command::SearchSource(SearchSourceParams {
+        text: "Left".into(),
+        include: alone.clone(),
+        ..SearchSourceParams::default()
+    }));
+    assert_eq!(error(found)["kind"], "connection");
+}

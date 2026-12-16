@@ -279,29 +279,36 @@ fn line(step: &ScriptStep, names: &dyn StepNames, form: Form) -> StepLine {
 /// Every step's line, indented by the block structure of the enabled steps
 /// (a disabled If opens no block, as it is not one when the script runs).
 pub fn script_lines(steps: &[ScriptStep], names: &dyn StepNames) -> Vec<StepLine> {
-    let mut depth = 0usize;
     steps
         .iter()
-        .map(|step| {
-            let mut line = step_line(step, names);
-            let (shown, after) = if step.is_enabled() {
-                match step.id() {
-                    flow::IF | flow::LOOP | flow::OPEN_TRANSACTION => (depth, depth + 1),
-                    flow::ELSE | flow::ELSE_IF => (depth.saturating_sub(1), depth),
-                    flow::END_IF | flow::END_LOOP | flow::COMMIT_TRANSACTION => {
-                        let d = depth.saturating_sub(1);
-                        (d, d)
-                    }
-                    _ => (depth, depth),
-                }
-            } else {
-                (depth, depth)
-            };
-            line.depth = shown;
-            depth = after;
-            line
+        .zip(step_depths(steps))
+        .map(|(step, depth)| StepLine {
+            depth,
+            ..step_line(step, names)
         })
         .collect()
+}
+
+/// Each step's block depth, as [`script_lines`] indents it, without
+/// rendering a step.
+pub fn step_depths(steps: &[ScriptStep]) -> impl Iterator<Item = usize> + '_ {
+    steps.iter().scan(0usize, |depth, step| {
+        let (shown, after) = if step.is_enabled() {
+            match step.id() {
+                flow::IF | flow::LOOP | flow::OPEN_TRANSACTION => (*depth, *depth + 1),
+                flow::ELSE | flow::ELSE_IF => (depth.saturating_sub(1), *depth),
+                flow::END_IF | flow::END_LOOP | flow::COMMIT_TRANSACTION => {
+                    let d = depth.saturating_sub(1);
+                    (d, d)
+                }
+                _ => (*depth, *depth),
+            }
+        } else {
+            (*depth, *depth)
+        };
+        *depth = after;
+        Some(shown)
+    })
 }
 
 /// The script as text, one step per line, indented by [`INDENT`].

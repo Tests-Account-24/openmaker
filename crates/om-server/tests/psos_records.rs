@@ -54,6 +54,12 @@ const DIGITS: u64 = 4;
 const BY_TEXT: u64 = 0xd0_0044;
 const BY_NUMBER: u64 = 0xd0_0045;
 const NOT_TEXT: u64 = 0xd0_0046;
+/// Tasks::Lines and Notes::Line (text), the match fields of
+/// `multiline_text_keys_relate_the_same_records_during_an_edit`, and its
+/// occurrence of Notes.
+const LINES: u64 = 45;
+const LINE: u64 = 5;
+const BY_LINE: u64 = 0xd0_0047;
 
 fn names() -> NameTable {
     let mut names = fixture::names();
@@ -67,10 +73,13 @@ fn names() -> NameTable {
     names.add_field(TABLE, AT, "At");
     names.add_field(NOTES, SPELLED, "Spelled");
     names.add_field(NOTES, DIGITS, "Digits");
+    names.add_field(TABLE, LINES, "Lines");
+    names.add_field(NOTES, LINE, "Line");
     for (occurrence, name) in [
         (BY_TEXT, "ByText"),
         (BY_NUMBER, "ByNumber"),
         (NOT_TEXT, "NotText"),
+        (BY_LINE, "ByLine"),
     ] {
         names.add_occurrence(occurrence, name, NOTES);
     }
@@ -772,6 +781,96 @@ fn a_stored_time_matches_text_and_numbers_by_its_value() {
         run(&mut client, 14),
         (0, "a-note,a-note,b-note/a-note,a-note,b-note".to_string())
     );
+}
+
+/// A Text equality relates records sharing a line, the list on either side
+/// (file-metadata.md 4.3), whether the value index answers or, once the
+/// session's transaction holds an edit of a note, a scan of Notes (#1440).
+/// Each row gives Notes::Line's index language, the keys of tasks 1 and 2
+/// and of b-note, a-note and w, and what both tasks relate, before and
+/// during the edit. The edit is of b-note's Task, not a field this
+/// relationship matches.
+///
+/// - English: task 1 (`A¶B`) relates b-note (`B`), a-note (`A¶B`, both
+///   lines, once) and w (`C¶A`); task 2 (`B`) relates b-note and a-note.
+/// - Unicode raw (2): lines compare by their code units, so `b` and `a`
+///   are not `B` and `A`.
+/// - A key of a CR alone has no line: it relates nothing, not the records
+///   whose key is empty (Hi) or also a CR (b-note).
+#[test]
+fn multiline_text_keys_relate_the_same_records_during_an_edit() {
+    type Row = (u32, [&'static str; 2], [&'static str; 3], &'static str);
+    let rows: [Row; 3] = [
+        (
+            21,
+            ["A\rB", "B"],
+            ["B", "A\rB", "C\rA"],
+            "b-note,a-note,w|b-note,a-note/b-note,a-note,w|b-note,a-note",
+        ),
+        (
+            2,
+            ["A\rB", "B"],
+            ["b", "A\rB", "C\ra"],
+            "a-note|a-note/a-note|a-note",
+        ),
+        (21, ["\r", "B"], ["\r", "A\rB", "C\rA"], "|a-note/|a-note"),
+    ];
+    for (n, (language, tasks_keys, notes_keys, expected)) in rows.into_iter().enumerate() {
+        let mut root = tree();
+        fixture::add_field(&mut root, TABLE, LINES, "Lines", 1, 1, 0, 0, 0);
+        fixture::add_field(&mut root, NOTES, LINE, "Line", 1, 1, 0, 0, 0);
+        fixture::set_field_language(&mut root, NOTES, LINE, language);
+        let (tasks, notes) = (uint_segment(TABLE), uint_segment(NOTES));
+        let cells = [(&tasks, 1, LINES), (&tasks, 2, LINES)]
+            .into_iter()
+            .zip(tasks_keys)
+            .chain(
+                [(&notes, 2, LINE), (&notes, 3, LINE), (&notes, 4, LINE)]
+                    .into_iter()
+                    .zip(notes_keys),
+            );
+        for ((table, record, field), text) in cells {
+            root.put(
+                &[table, &[5], &serial::encode(record), &uint_segment(field)],
+                text_node(&[], text),
+            );
+        }
+        fixture::add_occurrence(&mut root, BY_LINE, "ByLine", NOTES);
+        fixture::add_relationship(&mut root, 47, (OCCURRENCE, LINES), 0, (BY_LINE, LINE));
+        let related = "Substitute ( List ( ByLine::Body ) ; ¶ ; \",\" )";
+        let read = |prefix: &str| -> Vec<ScriptStep> {
+            vec![
+                fixture::go_to_record(1),
+                set_var("$r", &format!("{prefix}{related}")),
+                fixture::go_to_record(4),
+                set_var("$r", &format!("$r & \"|\" & {related}")),
+            ]
+        };
+        let mut steps = read("");
+        steps.extend([
+            // Open Transaction; an edit of b-note's Task, held by it.
+            ScriptStep::new(205),
+            fixture::go_to_layout(NOTES_LAYOUT),
+            fixture::go_to_record(4),
+            fixture::set_field_in(NOTES_OCCURRENCE, TASK, "\"Edited\""),
+            fixture::go_to_layout(fixture::LAYOUT),
+        ]);
+        steps.extend(read("$r & \"/\" & "));
+        // Revert Transaction, and Commit Transaction ending its block.
+        steps.extend([ScriptStep::new(207), ScriptStep::new(206), exit_with("$r")]);
+        root.put(
+            &[&[17], &[5], &uint_segment(14)],
+            script(14, "Lines", steps).encode(),
+        );
+        let file = TempFile::from_tree(&format!("psos-related-lines-{n}"), &root);
+        let port = server::start(&file);
+        let (mut client, _) = server::logged_in(port, "client");
+        assert_eq!(
+            run(&mut client, 14),
+            (0, expected.to_string()),
+            "row {n}: {language} {tasks_keys:?} {notes_keys:?}"
+        );
+    }
 }
 
 #[test]

@@ -664,6 +664,8 @@ fn mcp_2026_07_28_discovers_lists_and_applies_through_the_same_service() {
             "openmaker_broken_references",
             "openmaker_unused_objects",
             "openmaker_script_calls",
+            "openmaker_get_source",
+            "openmaker_search_source",
             "openmaker_commands",
         ]
     );

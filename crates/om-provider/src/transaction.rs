@@ -1096,6 +1096,7 @@ impl NativeProvider {
             keep_written: false,
             imported: false,
             mapped_cells: None,
+            relookup: None,
         }
     }
 
@@ -4211,6 +4212,7 @@ impl NativeProvider {
             keep_written: false,
             imported: false,
             mapped_cells: None,
+            relookup: None,
         };
         let environment = self.record_environment()?;
         let txn = transaction.txn;
