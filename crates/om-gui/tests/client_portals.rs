@@ -3222,6 +3222,60 @@ fn a_pause_keeps_the_selected_row_after_leaving_a_portal_field() {
     assert_eq!(stored(&hosted, NOTES, &[(BODY, 1)]), before);
 }
 
+/// A script that selects a portal row from the record's own field leaves
+/// that field ([#1527](https://github.com/OpenMaker-Dev/openmaker/issues/1527)):
+/// its editor gives up the keyboard once the window draws, and Continue
+/// reads the row with no active field.
+#[test]
+fn selecting_a_portal_row_leaves_the_records_own_field() {
+    let hosted = host_with("select-from-name", |root| {
+        let mut select = go_to_portal_row_number("1");
+        select.set_flag(flag::SELECT_ALL, true);
+        add_script(
+            root,
+            &fixture::script(
+                90,
+                "Select from name",
+                vec![
+                    fixture::on(86, true),
+                    fixture::go_to_layout(PORTALS),
+                    fixture::go_to_record(1),
+                    go_to_field(OCCURRENCE, NAME),
+                    ScriptStep::new(62),
+                    select,
+                    ScriptStep::new(62),
+                    show(&format!("\"selected \" & {OBJECT_STATE}")),
+                ],
+            ),
+        );
+    });
+    let mut app = open(&hosted);
+    let name = By::new()
+        .role(egui::accesskit::Role::TextInput)
+        .label("Name");
+    let focused = |app: &common::App| app.query_all(name.clone()).any(|n| n.is_focused());
+    let resume = |app: &mut common::App| {
+        app.query_all(
+            By::new()
+                .role(egui::accesskit::Role::Button)
+                .label("Continue"),
+        )
+        .next()
+        .unwrap()
+        .click_accesskit();
+    };
+    run_to_pause(&mut app, "Select from name");
+    common::wait_until(&mut app, "Name to take focus", focused);
+    resume(&mut app);
+    common::wait_until(&mut app, "the first pause to end", |app| {
+        !app.state().script_paused()
+    });
+    common::wait_for_label(&mut app, "Script paused");
+    common::wait_until(&mut app, "Name to give up focus", |app| !focused(app));
+    resume(&mut app);
+    expect_shown(&mut app, "selected :1:");
+}
+
 /// A script that leaves the portal altogether once the row's editor has
 /// the keyboard: Continue must not hand that row back
 /// ([#1789](https://github.com/OpenMaker-Dev/openmaker/issues/1789)). A

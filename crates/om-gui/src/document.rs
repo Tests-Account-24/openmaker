@@ -234,6 +234,18 @@ pub(crate) struct DocumentState {
     /// The worker left a portal field, possibly keeping the row selected.
     /// Until the next frame only the exit trigger needs the old editor.
     pub portal_field_exit_pending: bool,
+    /// The worker left the field of the record whose editor has the
+    /// keyboard (Go to Field [], a portal row selected), and its exit
+    /// triggers ran there. The next frame releases the editor without
+    /// running them again.
+    pub local_field_exit_pending: bool,
+    /// The field a script's window update last put in `focus`. While
+    /// `focus` still names it, its editor has not taken the keyboard yet
+    /// and a script starting meanwhile starts in that field.
+    pub scripted_focus: Option<String>,
+    /// The editor of the record's own field that had the keyboard when
+    /// this window last painted.
+    field_editor: Option<egui::Id>,
     /// The related field editor whose text a script's Go to Field [Select]
     /// selects as it gets the focus.
     related_select: Option<egui::Id>,
@@ -2097,6 +2109,7 @@ impl DocumentState {
         self.seen_object = None;
         self.seen_related = None;
         self.related_editor = None;
+        self.field_editor = None;
         self.waiting_portal_set = false;
         if let Some(editor) = &mut self.editor_selection {
             editor.focused = false;
@@ -2104,19 +2117,25 @@ impl DocumentState {
     }
 
     /// The worker already ran the field's exit triggers, and selected a
-    /// whole row or left the portal (`portal_field_exit_pending`). Release
-    /// the old editor in its own viewport before it can take the row back,
-    /// without firing that exit a second time.
-    pub(crate) fn leave_portal_editor(&mut self, ctx: &egui::Context) {
-        if self.portal_field_exit_pending {
-            if let Some(id) = self.related_editor.take() {
-                ctx.memory_mut(|memory| memory.surrender_focus(id));
-            }
-            self.active = None;
+    /// whole row or left the portal (`portal_field_exit_pending`), or left
+    /// the record's own field (`local_field_exit_pending`). Release the old
+    /// editor in its own viewport before it can take the row or the field
+    /// back, without firing that exit a second time.
+    pub(crate) fn leave_exited_editor(&mut self, ctx: &egui::Context) {
+        let editor = if self.portal_field_exit_pending {
             self.active_related = None;
-            self.painted_object = None;
             self.portal_selection = None;
+            self.related_editor.take()
+        } else if self.local_field_exit_pending {
+            self.field_editor.take()
+        } else {
+            return;
+        };
+        if let Some(id) = editor {
+            ctx.memory_mut(|memory| memory.surrender_focus(id));
         }
+        self.active = None;
+        self.painted_object = None;
     }
 
     /// A frame starts: focus and edits are seen again.
@@ -2239,6 +2258,7 @@ impl DocumentState {
         let painted = std::mem::replace(&mut self.painted_object, self.seen_object);
         self.active_object = self.seen_object;
         self.portal_field_exit_pending = false;
+        self.local_field_exit_pending = false;
         let was_related = std::mem::replace(&mut self.active_related, self.seen_related);
         // The focus went from one object of a field to another of it, or
         // from one related record's row to another's in one portal.
@@ -2479,6 +2499,7 @@ impl DocumentState {
         if response.has_focus() && current {
             self.seen_active = Some(field.to_owned());
             self.seen_object = object;
+            self.field_editor = Some(response.id);
             self.scroll.focused(field, response.id);
             let state = egui::TextEdit::load_state(&response.ctx, response.id);
             // A control that is not a text editor (a set's button, a pop-up

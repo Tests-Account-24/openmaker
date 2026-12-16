@@ -2622,10 +2622,18 @@ that script itself entered and left the same target field before
 the redraw. This timing is inferred from
 the [portal observations](re/script-runtime.md#1324-portal-rows-s35-portals).
 
-A focus change [between a portal and a field outside it](https://github.com/OpenMaker-Dev/openmaker/issues/1527)
-can still leave a queued script with no active field or with the old
-outside field. After the redraw the editor with focus determines the
-active row.
+When a script puts the focus in a field of the layout's own table, a
+[script starting before that field's editor draws](https://github.com/OpenMaker-Dev/openmaker/issues/1527)
+starts in that field with no active portal row. This holds whether a
+portal field, another field or no field had the focus before. The
+field's selection is unknown until its editor draws. When a script
+leaves such a field with Go to Field and no field, or by selecting just
+a portal row, the field's editor gives up the focus at the next redraw
+without running its exit triggers again. A script starting before or
+after that redraw sees no active field and the selected row, if any.
+FileMaker's timing here is unmeasured. OpenMaker follows the focus the
+script asked for, as for portal fields above. After the redraw the
+editor with focus determines the active field and row.
 
 Entering a field outside the portal supersedes the row. An
 [exit trigger](https://github.com/OpenMaker-Dev/openmaker/issues/1516)

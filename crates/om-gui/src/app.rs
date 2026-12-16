@@ -2301,9 +2301,10 @@ impl OpenMakerApp {
             }
         }
         self.w.document.begun_rows = begun;
-        // A script that selected a whole row or left the portal: the old
-        // editor must not take its row back in this frame.
-        self.w.document.leave_portal_editor(&ctx);
+        // A script that selected a whole row, left the portal or left the
+        // record's own field: the old editor must not take its row or its
+        // field back in this frame.
+        self.w.document.leave_exited_editor(&ctx);
         self.take_keystrokes(&ctx);
         let scroll_context = self.scroll_context();
         let zoom = self.w.document.zoom.percent();
