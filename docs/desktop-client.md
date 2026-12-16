@@ -2079,6 +2079,11 @@ every key typed in between. Clicking a pop-up menu in a stale row opens
 the list once the same related record is ready. Using another ready
 related control cancels the waiting click
 ([#288](https://github.com/OpenMaker-Dev/openmaker/issues/288)).
+Clicking a protected text box, the layout background or a portal row's
+background also [cancels an earlier click](https://github.com/OpenMaker-Dev/openmaker/issues/1724)
+waiting for a portal refresh. The earlier editor cannot take the next
+keystroke when the rows arrive. A click on a stale row's background
+does not select it. This timing is unmeasured in FileMaker Pro.
 
 On a new row, an edit box uses the layout's [data format](re/data-format.md)
 outside the editor, as on a saved row. A [unit price](https://github.com/OpenMaker-Dev/openmaker/issues/1639)

@@ -1348,8 +1348,13 @@ macOS, local Browse, [#1721](https://github.com/OpenMaker-Dev/openmaker/issues/1
 On two copies of a form, starting outside any field, clicking a populated
 View Only text box left the active field name and contents empty. Clicking
 an empty Edit text box gave its field name. Both clicks left the record
-closed. [U] Select Only, Set by Calculation, List view and clicking while
-another field has an unsaved edit.
+closed. On a separate local copy in the same version, clicking an Edit
+box in saved portal row 1 showed a caret and highlighted the row. Clicking
+a View Only box on the parent removed the editor and highlight. The next
+script read active portal row 0
+([#1724](https://github.com/OpenMaker-Dev/openmaker/issues/1724)).
+[U] A click during a portal refresh, Select Only, Set by Calculation,
+List view and clicking while another field has an unsaved edit.
 
 Field entry behavior [O: FMEngine 26.0.3 arm64, static disassembly only;
 Claris: FileMaker Pro Help, "Allowing or preventing entry into fields"].
