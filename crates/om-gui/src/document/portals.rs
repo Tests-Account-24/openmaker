@@ -12,6 +12,10 @@ use super::layout_cache::LayoutCache;
 use crate::calc::{Evaluator, PortalRow};
 
 const SCROLLS: i32 = 0x1;
+const INLINE_SCROLL: i32 = 0x100;
+/// Width of "Always" in layout points, inferred in layout-model.md 5.3.2.
+const BAR_WIDTH: f32 = 17.0;
+
 /// "Place row for new record at top" (FileMaker Pro 26.1, layout-model.md
 /// 5.3.2): the row for a new related record comes first, in a portal that
 /// does not scroll.
@@ -272,6 +276,52 @@ struct PortalRecords<'a> {
     stale: bool,
 }
 
+/// The permanent bar has a step button at each end. Keep its controls
+/// out of the row clip and Tab order. The track between them belongs to
+/// the scroll area, so dragging its thumb and using the wheel agree.
+fn permanent_bar(ui: &mut Ui, bar: Rect, id: egui::Id, overflow: bool) -> (Rect, f32) {
+    use crate::theme;
+    let mut track = bar;
+    let mut step = 0.0;
+    ui.painter().rect_filled(bar, 0.0, theme::TOOLBAR_BG);
+    ui.painter()
+        .vline(bar.left(), bar.y_range(), (1.0, theme::BORDER));
+    if bar.height() >= 3.0 * BAR_WIDTH && bar.width() >= 10.0 {
+        track = bar.shrink2(vec2(0.0, BAR_WIDTH));
+        for (down, y) in [(false, bar.top()), (true, track.bottom())] {
+            let rect = Rect::from_min_size(pos2(bar.left(), y), vec2(bar.width(), BAR_WIDTH));
+            let button = ui.interact(rect, id.with(("arrow", down)), Sense::CLICK);
+            let direction = if down { 1.0 } else { -1.0 };
+            if overflow && button.clicked() {
+                step = -direction;
+            }
+            let fill = if overflow && button.hovered() {
+                theme::HOVER_FILL
+            } else {
+                theme::CONTROL_BG
+            };
+            ui.painter().rect(
+                rect,
+                0.0,
+                fill,
+                (1.0, theme::BORDER),
+                egui::StrokeKind::Inside,
+            );
+            let center = rect.center();
+            for side in [-1.0, 1.0] {
+                ui.painter().line_segment(
+                    [
+                        center + vec2(side * 3.0, -direction * 1.5),
+                        center + vec2(0.0, direction * 1.5),
+                    ],
+                    (1.0, theme::WEAK_TEXT),
+                );
+            }
+        }
+    }
+    (track, step)
+}
+
 fn paint_rows(
     ui: &mut Ui,
     object: &LayoutObject,
@@ -389,21 +439,74 @@ fn paint_rows(
         );
     };
     if geometry.scrolls {
-        let output = ScrollArea::vertical()
+        use egui::scroll_area::ScrollBarVisibility::{AlwaysHidden, AlwaysVisible};
+        let viewport = geometry.viewport;
+        let mut area = ScrollArea::vertical()
             .id_salt(id)
             .auto_shrink([false, false])
-            .max_height(geometry.viewport.height())
-            .min_scrolled_height(geometry.viewport.height())
-            .show_rows(&mut child, geometry.row_height, total, |ui, rows| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for index in rows {
-                    let (row, _) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), geometry.row_height),
-                        Sense::hover(),
-                    );
-                    paint_row(ui, index, row);
-                }
-            });
+            .max_height(viewport.height())
+            .min_scrolled_height(viewport.height());
+        // A fractional last slot can make the painted rows taller than
+        // the portal even when there is no record left to scroll to.
+        let overflow = records.len().saturating_add(unsaved) as f32 * geometry.row_height
+            > viewport.height().ceil();
+        if !overflow {
+            // The last scroll offset can outlive a find or a deletion.
+            // Show the remaining records as soon as the thumb disappears.
+            area = area
+                .vertical_scroll_offset(0.0)
+                .scroll_source(egui::scroll_area::ScrollSource::NONE)
+                .scroll_bar_visibility(AlwaysHidden);
+        }
+        let mut step = 0.0;
+        let scroll = child.spacing().scroll;
+        if object
+            .portal
+            .as_ref()
+            .is_some_and(|p| p.flags & INLINE_SCROLL == 0)
+        {
+            let width = BAR_WIDTH.min((viewport.width() - 1.0).max(0.0));
+            let bar =
+                Rect::from_min_max(pos2(viewport.right() - width, viewport.top()), viewport.max);
+            let (track, direction) = permanent_bar(&mut child, bar, id, overflow);
+            step = direction * geometry.row_height;
+            if overflow && width > 0.0 && child.clip_rect().right() >= bar.right() {
+                // A solid egui bar animates the row width as records
+                // arrive. Reserve the whole strip from the first frame.
+                child.spacing_mut().scroll = egui::style::ScrollStyle {
+                    floating: true,
+                    floating_allocated_width: width,
+                    floating_width: width,
+                    bar_width: width,
+                    dormant_handle_opacity: 0.4,
+                    handle_min_length: scroll.handle_min_length.min(track.height()),
+                    ..scroll
+                };
+                area = area
+                    .scroll_bar_visibility(AlwaysVisible)
+                    .scroll_bar_rect(track);
+            } else {
+                // egui moves a clipped bar over the last visible fields.
+                // Keep it at the portal edge, including when it has no thumb.
+                area = area
+                    .max_width(viewport.width() - width)
+                    .scroll_bar_visibility(AlwaysHidden);
+            }
+        }
+        let output = area.show_rows(&mut child, geometry.row_height, total, |ui, rows| {
+            ui.spacing_mut().scroll = scroll;
+            if step != 0.0 {
+                ui.scroll_with_delta(vec2(0.0, step));
+            }
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for index in rows {
+                let (row, _) = ui.allocate_exact_size(
+                    vec2(ui.available_width(), geometry.row_height),
+                    Sense::hover(),
+                );
+                paint_row(ui, index, row);
+            }
+        });
         super::note_scroll_area(&child, output.inner_rect);
     } else {
         for index in geometry.visible(child.clip_rect(), total) {
@@ -887,10 +990,10 @@ mod tests {
     fn rows_report_clicks_but_are_not_tab_stops() {
         let context = egui::Context::default();
         let layout = Layout::default();
-        let object = portal(5.0, 1, 0);
         let rect = Rect::from_min_size(pos2(30.0, 50.0), vec2(202.0, 102.0));
-        let geometry = PortalGeometry::new(&object, rect, &ResolvedStyle::default()).unwrap();
-        let frame = |events: Vec<egui::Event>| {
+        let frame = |flags, events: Vec<egui::Event>| {
+            let object = portal(6.0, 1, flags);
+            let geometry = PortalGeometry::new(&object, rect, &ResolvedStyle::default()).unwrap();
             let mut clicked = false;
             context
                 .run_ui(
@@ -925,7 +1028,7 @@ mod tests {
                 .drop_without_applying_deltas();
             clicked
         };
-        assert!(!frame(Vec::new()));
+        assert!(!frame(0x11, Vec::new()));
         let tab = egui::Event::Key {
             key: egui::Key::Tab,
             physical_key: None,
@@ -934,25 +1037,31 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         };
         for _ in 0..4 {
-            assert!(!frame(vec![tab.clone()]));
+            assert!(!frame(0x11, vec![tab.clone()]));
             assert_eq!(
                 context.memory(|memory| memory.focused()),
                 None,
                 "Tab must not stop on a portal row"
             );
         }
-        let second_row = pos2(rect.left() + 10.0, rect.top() + geometry.row_height * 1.5);
-        let click = |pressed| egui::Event::PointerButton {
-            pos: second_row,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
+        let click = |flags, x| {
+            let pos = pos2(x, rect.top() + rect.height() * 0.3);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(flags, vec![egui::Event::PointerMoved(pos)]);
+            frame(flags, vec![button(true)]);
+            frame(flags, vec![button(false)])
         };
-        assert!(frame(vec![
-            egui::Event::PointerMoved(second_row),
-            click(true),
-            click(false),
-        ]));
+        // The records fit. Only Always reserves the strip beside row 2.
+        assert!(click(0x11, rect.left() + 10.0));
+        assert!(!click(0x11, rect.right() - 8.0));
+        for flags in [0x10, 0x111] {
+            assert!(click(flags, rect.right() - 8.0), "flags={flags}");
+        }
     }
 
     #[test]

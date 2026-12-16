@@ -2067,6 +2067,18 @@ runs in its own row in either case. Set Field into the blank creation
 row creates a related record. Delete Portal Row there deletes nothing
 (script-runtime.md 13.24).
 
+In Browse, a portal set to [Always](https://github.com/OpenMaker-Dev/openmaker/issues/1927)
+reserves the right edge for its vertical scroll bar even when every
+record fits. Row content and clicks stop at the bar. Objects anchored
+to the right keep their positions relative to the portal frame.
+With "When scrolling", a floating bar overlays the rows on hover when
+there are more records to show. A portal with scrolling off uses the
+full row width. The 17-point width is inferred from a
+[Browse comparison](re/layout-model.md#532-portal-options-portalflags).
+The arrows move one row per click on portals tall enough to show them.
+The arrow step, hover timing and scrolling at other zoom levels are
+unmeasured in FileMaker Pro.
+
 A portal saved with FileMaker Pro 26.1's "Place row for new record at top"
 (portal option `0x400`, layout-model.md 5.3.2) draws the creation row,
 and the rows begun in it, above its records, when it does not scroll

@@ -918,6 +918,16 @@ named by its tag in `Base.lproj/IDD_PORTAL_SETUP.nib`:
 | `0x200` | `kMasterDetail` | none | [U]; not seen |
 | `0x400` | (26.1.1; no DWARF yet) | "Place row for new record at top" | FileMaker Pro 26.1.1 (x86_64): `CPortalSetupDlog::GetItems` (0x1005e10e4) sets it from the new checkbox, `PortalLayoutObjectView::HasNewRecordRowTop` (0x101d2f3b6) tests it; FMEngine `DataEntryModel::IsVisibleTopNewPortalRow` (0x5d2076) takes the top row only with `0x400` set and `0x1` clear. Claris: the option is offered when the relationship allows creating related records. Not seen in 26.0 files |
 
+**Scroll bar at rest.** [O] In a macOS Browse comparison
+([#1927](https://github.com/OpenMaker-Dev/openmaker/issues/1927), Pro
+version unknown), two portals with flags `0x11` and `0x15` had fewer
+records than slots. Both showed a vertical track at the right edge with
+an arrow at each end. In the supplied image the left portal was about
+318 pixels wide for 279 layout points. Its bar occupied about 20 pixels.
+[I] With scrolling enabled and `0x100` clear, reserve about 17 layout
+points even when the records fit. [U] The exact width at other zoom
+levels, arrow increments and visibility timing with `0x100` set.
+
 **Sorting on an unrelated occurrence.** [O] Ten Save Records as PDF
 exports in FileMaker Pro 26.1.1 on macOS used disposable copies of one
 layout. A portal showed the first ten of 24 records across a single
