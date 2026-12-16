@@ -4938,15 +4938,19 @@ impl OpenMakerApp {
             action => action,
         };
         // A deferred menu command may already have run field-exit triggers.
-        // Stop it or a shortcut before a save or its commit triggers.
+        // Stop it or a shortcut before a save or its commit triggers. A
+        // transfer the user chose before the pause, resuming after its save
+        // (`bypass`, as when an OnWindowTransaction script paused during
+        // that save), still runs: only one chosen during the pause stops.
         if self.w.mode == Mode::Browse && self.script_paused() {
+            let transfer = !self.script.bypass;
             let step = match &action {
                 Action::NewRecord => Some(steps::NEW_RECORD),
                 Action::DuplicateRecord => Some(steps::DUPLICATE_RECORD),
                 Action::DeleteRecord => Some(steps::DELETE_RECORD),
-                Action::ImportRecords => Some(steps::IMPORT_RECORDS),
-                Action::ExportRecords => Some(steps::EXPORT_RECORDS),
-                Action::SaveRecordsAs(format) => Some(format.step_id()),
+                Action::ImportRecords if transfer => Some(steps::IMPORT_RECORDS),
+                Action::ExportRecords if transfer => Some(steps::EXPORT_RECORDS),
+                Action::SaveRecordsAs(format) if transfer => Some(format.step_id()),
                 Action::Step(id, _) => Some(*id),
                 _ => None,
             };
