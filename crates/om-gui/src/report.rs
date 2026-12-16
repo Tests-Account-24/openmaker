@@ -5188,6 +5188,17 @@ pub(crate) fn plan_report_with(
     })
 }
 
+/// Why no page of `layout`'s report can be prepared, whichever page and
+/// records: [`prepare_page`] refuses the objects it prints before it looks
+/// at a page.
+pub(crate) fn objects_refusal(
+    layout: &Layout,
+    paper: &PageSize,
+    content: &mut impl ReportContent,
+) -> Option<ReportError> {
+    report_objects(layout, paper, &chosen_panels(layout, content)).err()
+}
+
 /// Prepare only the selected physical page. The callback receives both the
 /// found-set record position and the actual physical page. Both backends
 /// consume this scene, including root stacking, sliding, text wrapping and

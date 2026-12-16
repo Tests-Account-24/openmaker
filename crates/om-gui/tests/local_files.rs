@@ -2591,17 +2591,20 @@ fn type_and_delete_in_memo(app: &mut App) {
     assert!(!common::editing(app));
 }
 
-/// Wait until a save of the record was seen in flight and nothing is left
-/// unsaved, with `Memo` reading `Draft`. The default shows before its
-/// record lock comes back: a commit that left it out would leave it
-/// unsaved, never saving. Called right after the input, unstepped, so the
-/// save cannot be missed.
+/// Wait until the record, open with an edit when the input went in, is
+/// saved: nothing is left unsaved and `Memo` reads `Draft`. A commit that
+/// left the default out would leave it unsaved. Called right after the
+/// input, unstepped.
+///
+/// The save itself need not be seen in flight: a frame takes the worker's
+/// answers until none is left, so a save the commit sends while the frame
+/// takes them can end in the same frame
+/// ([#2079](https://github.com/OpenMaker-Dev/openmaker/issues/2079)).
 fn wait_for_saved_default(app: &mut App, what: &str) {
-    let mut saving = false;
+    assert!(common::unsaved(app), "the record is not open before {what}");
     common::wait_until(app, what, |app| {
         assert!(app.state().error().is_none(), "{:?}", app.state().error());
-        saving |= common::saving(app);
-        saving && !common::editing(app) && app.state().is_settled() && memo(app) == "Draft"
+        !common::editing(app) && app.state().is_settled() && memo(app) == "Draft"
     });
 }
 
@@ -2735,6 +2738,12 @@ fn committing_a_typed_clear_saves_its_self_default() {
     ]);
     common::wait_for_label(&mut app, "saved [Draft] 0");
     app.get_by_label("OK").click();
+    // The window takes no input until the save trigger has ended: a
+    // Commit sent sooner would be dropped, leaving the record open
+    // ([#2079](https://github.com/OpenMaker-Dev/openmaker/issues/2079)).
+    common::wait_until(&mut app, "the save trigger to end", |app| {
+        app.state().is_settled()
+    });
     common::save_record(&mut app);
     common::wait_until(&mut app, "the record to close", |app| {
         app.state().is_settled() && !common::editing(app)

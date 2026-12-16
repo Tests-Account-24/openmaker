@@ -4090,6 +4090,29 @@ impl RecordPlan {
         })
     }
 
+    /// The fields whose lookup a write that fires it never performs,
+    /// though the plan holds it: a match key computed from a `Random`
+    /// draw, its own or one of a field it is computed from. A host reads
+    /// the related records again for the key a computation leaves and
+    /// computes the record again ([`RelatedNeeds`]), which draws again,
+    /// so the read never has the final key and the write is refused with 3
+    /// ([#1435](https://github.com/OpenMaker-Dev/openmaker/issues/1435)).
+    /// Manage Database refuses such a lookup where it relies on these rules
+    /// alone (schema_draft.rs).
+    pub fn lookups_keyed_by_random(&self) -> BTreeSet<u64> {
+        let drawn = self.computed_from(self.volatile_fields((true, true)));
+        self.fields
+            .iter()
+            .filter(|(_, field)| {
+                field
+                    .lookup
+                    .as_ref()
+                    .is_some_and(|lookup| lookup.matches.iter().any(|m| drawn.contains(m)))
+            })
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     /// The tables (of this file's schema) the write's lookups and related
     /// reads read records of: those whose held records a write in a
     /// transaction must see ([`RecordEnvironment::held`]).
@@ -6695,6 +6718,15 @@ impl RecordPlan {
         let mut history_styles = BTreeMap::new();
         let mut previous: Option<u64> = None;
         let mut passed_over = BTreeSet::new();
+        // The refusal for a lookup not read for its final match key, when
+        // the host reads it and computes the record again
+        // ([`RelatedNeeds`]). The fields after it are computed on, what
+        // depends on it left out, so that the other lookups ask for their
+        // reads in the same round: lookups whose keys do not depend on one
+        // another then take one computation more together, not one each
+        // (https://github.com/OpenMaker-Dev/openmaker/issues/1435). The
+        // write is refused once the fields are computed.
+        let mut unread: Option<DataError> = None;
         for id in &self.evaluation_order {
             if let Some(previous) = previous.replace(*id) {
                 if !deferred.contains(&previous) && !passed_over.contains(&previous) {
@@ -6716,15 +6748,28 @@ impl RecordPlan {
                 continue;
             }
             if let Some(lookup) = &field.lookup {
+                let unsettled = lookup
+                    .matches
+                    .iter()
+                    .any(|m| deferred.contains(m) || passed_over.contains(m));
+                // After an unread lookup a match key computed from it is
+                // deferred, not yet dirty, so `fires` cannot tell whether
+                // it changes: its lookup waits for the key, rather than
+                // count as settled for the formulas after it.
+                if validate
+                    && unread.is_some()
+                    && unsettled
+                    && self.lookup_allowed(*id, lookup, mode, changes, entry)
+                {
+                    deferred.insert(*id);
+                    continue;
+                }
                 if !self.fires(*id, lookup, mode, &dirty, changes, entry) {
                     continue;
                 }
-                if lookup
-                    .matches
-                    .iter()
-                    .any(|m| deferred.contains(m) || passed_over.contains(m))
-                {
-                    if !validate {
+                if unsettled {
+                    // A write defers a field only after an unread lookup.
+                    if !validate || unread.is_some() {
                         deferred.insert(*id);
                         continue;
                     }
@@ -6772,8 +6817,13 @@ impl RecordPlan {
                             deferred.insert(*id);
                             continue;
                         }
-                        return Err(DataError::with_code(error::UNAVAILABLE,
-                            format!("Field {}: its looked-up value was not read for its final match key. No values were changed.", field.name)));
+                        let refusal = DataError::with_code(error::UNAVAILABLE,
+                            format!("Field {}: its looked-up value was not read for its final match key. No values were changed.", field.name));
+                        if environment.related_needs.is_none() {
+                            return Err(refusal);
+                        }
+                        unread.get_or_insert(refusal);
+                        deferred.insert(*id);
                     }
                 }
                 continue;
@@ -7141,6 +7191,9 @@ impl RecordPlan {
                 Err(error) => return Err(error.into_error()),
             };
             assign(&mut row, &mut dirty, *id, value);
+        }
+        if let Some(refusal) = unread {
+            return Err(refusal);
         }
         if let Some(previous) = previous {
             if !deferred.contains(&previous) && !passed_over.contains(&previous) {

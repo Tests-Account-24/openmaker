@@ -122,9 +122,11 @@ as Open is chosen, in Home or the File menu, asks for an account
 ([local-files](re/local-files.md) 3.1); so do those keys held as the
 panel's own Open is clicked, which OpenMaker reads as the panel answers
 (on Linux from the X server, so not on a Wayland session). While a panel is up, Open, Create and the other commands
-that start from no file do nothing, Home takes no keys and, without
-Home, Open Network File steps aside, as for OpenMaker's own choosers; an answer that comes
-once a file is opening anyway is dropped. Both panels start in the user's
+that start from no file are unavailable, the File menu showing them
+disabled, Home takes no keys and, without Home, Open Network File steps
+aside, as for the Create an App sheet and OpenMaker's own choosers, so no
+two of these are up together; an answer that comes once a file is opening
+anyway is dropped. Both panels start in the user's
 Documents folder (or home without one), as OpenMaker's own chooser does,
 so macOS's open panel does not return to the folder last used. GTK's
 chooser also offers "Open files read-only", which an unsandboxed app is
@@ -751,9 +753,16 @@ Browse shows no authoring part tabs or object kind captions.
   second pair are a non-global calculation with a decoded formula
   (`0x80000000`) and an unvalidated global data field that auto-enters
   a constant (`0x00010004`). Other relationships keep all predicates.
+  OpenMaker Server's scripts read such a relationship the same way,
+  Go to Related Record included
+  ([#1445](https://github.com/OpenMaker-Dev/openmaker/issues/1445)).
+  They still scan the related table for it, as for both equalities:
+  keys that share only their first 219 index bytes do not relate, and
+  a target indexed in a language the server cannot key is still read.
   FileMaker Pro returned the first matching Number in local files.
   Applying this to the full set, other returned fields, edits to the
-  global, hosted reads and OpenMaker Go is inferred.
+  global, hosted reads, server scripts and OpenMaker Go is inferred;
+  FileMaker Server is unmeasured.
 - Related sets (related fields, portal rows, calculations over related
   records) of a hosted file are resolved hop by hop over each hop's
   applied predicates. Each hop uses the host's value index when it can:
@@ -1734,8 +1743,9 @@ Inferred, unmeasured in Pro:
   script finishes and the editor has its row back. Three quick moves
   back through a new invoice line reach the description field
   ([#1677](https://github.com/OpenMaker-Dev/openmaker/issues/1677)).
-  In Browse, if a portal Tab stop has an enter trigger, OpenMaker
-  queues every Tab from a focused stop, including portal checkboxes,
+  In Browse, if a portal Tab stop has an OnObjectEnter, OnObjectValidate,
+  OnObjectSave or OnObjectExit script, OpenMaker queues every Tab
+  from a focused stop, including portal checkboxes,
   radio button sets and pop-up menus. Space, composed text and paste
   events wait behind it. The macOS Edit menu targets a particular
   editor, so its field commands are unavailable during the move.
@@ -1765,13 +1775,15 @@ Inferred, unmeasured in Pro:
   This was measured on a local Number field. Other field types and
   partial selections are inferred.
 
-  If the destination has an OnObjectEnter script, an exit script
-  that requests the original field keeps it active without running
-  the destination's triggers. A request for the destination puts
-  focus there, but only an approved exit runs its enter trigger.
-  Without [an enter script](https://github.com/OpenMaker-Dev/openmaker/issues/1739),
-  an approved move back to the original field can still run the
-  destination's exit. These requests identify the row by position.
+  OpenMaker also waits for the exit decision when the destination
+  [has no enter script](https://github.com/OpenMaker-Dev/openmaker/issues/1739).
+  In the invoice trial without OnObjectEnter, both applications
+  put the 4 in cost and left price at 33. OpenMaker also skips the
+  destination's exit on refusal, including across portals.
+  An exit script that requests the original field keeps it active
+  without running the destination's triggers. A request for the destination
+  puts focus there, but only an approved exit runs its enter trigger.
+  These requests identify the row by position.
   A refresh that reorders rows can change which request matches.
   Input held for an editor that lost focus is dropped. Without a
   hold, input can follow the new focus. If the script

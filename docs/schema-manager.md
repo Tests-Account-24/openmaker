@@ -554,7 +554,20 @@ established:
     stored fields, by a value list's order or by Japanese text, or one
     with other than `=` predicates on stored text fields whose start side
     has no auto-entry other than a `Get ( UUID )` key (record-writes.md,
-    Lookups);
+    Lookups). In a file on this computer, a lookup refused only for its
+    match fields is saved when the record rules the file's writes use
+    plan its table with it, as the draft would save it: the local Number
+    key matched by its text against an indexed Text calculation
+    ([#1435](https://github.com/OpenMaker-Dev/openmaker/issues/1435)),
+    for example. The draft's table, field, occurrence and relationship
+    catalogs are planned with the open file's locale, custom functions
+    and value lists. A table the rules refuse for another reason keeps
+    the lookup refused, as does a relationship or order the check above
+    refuses, and a match key computed from `Random`, which a write draws
+    again each time it computes the record (record-writes.md, "A match
+    field the write computes itself"). Only the tables holding such a
+    lookup are planned, once per change. Hosted files keep the check
+    above;
   - deleting a relationship, occurrence, table or copied field a lookup
     reads, and changing the match fields or sort order of a relationship
     a lookup or related auto-entered formula follows (their triggers are
@@ -879,6 +892,19 @@ wrote under the primary weights alone does not stay behind.
 - `cargo test -p om-gui --test database a_lookup_is_set_on_an_openmaker_server`:
   a lookup set through Lookup for Field and saved on an OpenMaker Server
   on loopback, read back, and performed by a write of its match field.
+- `cargo test -p om-provider --test local_files
+  a_lookup_from_a_number_to_a_text_calculation`: in a new file on this
+  computer, a lookup from a Number auto-entering 5 to an indexed Text
+  calculation is refused until the Number's auto-entry makes it one the
+  record rules perform, then saved; making the auto-entry replace values,
+  or auto-entering `Random`, is refused. Four more lookups by the same
+  key, through occurrences of their own, are saved too. After the file
+  opens again, New Record and Set Field copy into all five the records
+  whose codes are spelled `5` and `05`.
+- `cargo test -p om-data --lib
+  a_lookup_sorted_by_a_value_list_stays_refused_with_the_record_rules`:
+  with the record rules, a lookup through a relationship sorted by a
+  custom value list's order stays refused.
 - `cargo test -p om-data --lib related_formulas_are_written`: runs a15
   (an auto-entered `Contacts::Company & "!"` in Phone Numbers) and v28 (a
   validation by `Contacts::Company ≠ ""`) made through Create and Options

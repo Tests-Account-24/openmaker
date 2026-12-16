@@ -205,16 +205,14 @@ mod tests {
             &[databases.clone(), root.join("Missing")],
             &[databases.join("Backups")],
         );
-        let names: Vec<String> = found
-            .iter()
-            .map(|p| {
-                p.strip_prefix(&databases)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        assert_eq!(names, ["A.FMP12", "b.fmp12", "Sales/Orders.fmp12"]);
+        assert_eq!(
+            found,
+            [
+                databases.join("A.FMP12"),
+                databases.join("b.fmp12"),
+                databases.join("Sales").join("Orders.fmp12"),
+            ]
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

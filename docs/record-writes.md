@@ -2634,7 +2634,11 @@ the starting occurrence, must be as FileMaker Pro writes them. It holds:
   formulas, numeric spellings, locales and imports are inferred.
   Relookup through this auto-entered key returns error 3. Hosted
   and routed writes, Server and Go still refuse this lookup.
-  [Manage Database cannot create it yet](https://github.com/OpenMaker-Dev/openmaker/issues/1435);
+  Manage Database saves it in a file on this computer, where the record
+  rules judge it
+  ([#1435](https://github.com/OpenMaker-Dev/openmaker/issues/1435);
+  [schema-manager.md](schema-manager.md#what-it-refuses-error-3-nothing-staged)).
+  How FileMaker Pro's own Manage Database authors it is unmeasured;
 - a local English MDY, value-indexed Date field (`0x80000400`, no
   validation, one repetition) copying plain Text through one unsorted
   equality on ordinary Text keys. Mode 0 keeps the prior date for an
@@ -2882,9 +2886,18 @@ application creation plan.
   - A formula that then follows the relationship by another key, the one
     the write computed, asks for it. The record is read again with that
     key and computed again, at most four times on the desktop: once for
-    each key computed from what another such read gives.
+    each key computed from what another such read gives. Lookups whose
+    keys do not depend on one another's reads ask for theirs in the same
+    computation, so any number of them takes one round. A lookup whose
+    key is computed from a read not yet made waits for that read, so a
+    chain of lookups still takes a round for each and is never read for
+    a key that is not final.
   - A branch that does not follow the relationship needs nothing. One
     that does, past those rounds, refuses the write with 3.
+  - A key computed from `Random` is drawn again each time the record is
+    computed, so its lookup is never read for the final key: a write that
+    fires it is refused with 3, and Manage Database does not save such a
+    lookup where only these rules accept it.
   - OpenMaker Server's scripts do not read again: such a write of theirs
     that follows the relationship is refused with 3.
   - That FileMaker follows the relationship by the computed key is
