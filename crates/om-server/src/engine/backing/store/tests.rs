@@ -1944,9 +1944,46 @@ fn a_write_where_the_store_holds_otherwise_is_stored_or_refused_alike() {
 /// refuses the file engine's save of it, and the file engine's save
 /// succeeds in every case (the stated difference: the file engine stores
 /// it, the store engine refuses it).
+///
+/// A value held in pieces is counted by its length also where a list stood
+/// at its path before the change, which the net edits do not put again,
+/// only its pieces (round 4): under keys of 1,012 bytes an empty list costs
+/// 1,019, a value of 16,511 pieces as much, and one of 16,512 pieces, whose
+/// last key takes three bytes, 1,020, which the import refuses.
 #[test]
 fn the_index_bound_is_where_the_store_engines_import_refuses_the_export() {
     let start = OwnedNode::list(Vec::new(), vec![named(9, leaf(b"x"))]);
+    // What the store backing says of `node` put at `path` in the upkeep,
+    // which must be the stated bound exactly where the store engine's
+    // import refuses the file engine's save of it.
+    let bound = |what: &str, start: &OwnedNode, path: &[Vec<u8>], node: OwnedNode| {
+        let ours = compare_steps(
+            what,
+            start.clone(),
+            &[Hostile::Upkeep(path.to_vec(), node.clone())],
+        );
+        let mut tree = start.clone();
+        let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+        tree.put(&segments, node);
+        let saved = om_hbam::writer::rebuild(&tree, &page_zero())
+            .unwrap_or_else(|e| panic!("{what}: the file engine's save: {e}"));
+        let mut store = MemStore::new(Numbering::Sequential);
+        let name = TreeName::new(b"imported".to_vec()).unwrap();
+        let refused = crate::engine::paged::import(
+            std::io::Cursor::new(saved),
+            &mut store,
+            &name,
+            1,
+            crate::engine::paged::Batch::default(),
+        )
+        .is_err();
+        let expected = match refused {
+            true => Ok(Some(INDEX_BOUND)),
+            false => Ok(None),
+        };
+        assert_eq!(ours, expected, "{what}");
+        refused
+    };
     // The keys of four 201-byte segments and a last one of 196 to 201
     // bytes cost 1,012 to 1,015 (a slot of a code byte, a length and the
     // key each).
@@ -1955,33 +1992,22 @@ fn the_index_bound_is_where_the_store_engines_import_refuses_the_export() {
         path.push(vec![b'e'; last]);
         for value in [1_000usize, 1_001, 65_535, 65_536, 131_073] {
             let what = format!("keys of {} bytes, a value of {value}", 4 * 203 + 2 + last);
-            let node = leaf(&vec![b'z'; value]);
-            let ours = compare_steps(
-                &what,
-                start.clone(),
-                &[Hostile::Upkeep(path.clone(), node.clone())],
-            );
-            let mut tree = start.clone();
-            let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
-            tree.put(&segments, node);
-            let saved = om_hbam::writer::rebuild(&tree, &page_zero())
-                .unwrap_or_else(|e| panic!("{what}: the file engine's save: {e}"));
-            let mut store = MemStore::new(Numbering::Sequential);
-            let name = TreeName::new(b"imported".to_vec()).unwrap();
-            let refused = crate::engine::paged::import(
-                std::io::Cursor::new(saved),
-                &mut store,
-                &name,
-                1,
-                crate::engine::paged::Batch::default(),
-            )
-            .is_err();
-            let expected = match refused {
-                true => Ok(Some(INDEX_BOUND)),
-                false => Ok(None),
-            };
-            assert_eq!(ours, expected, "{what}");
+            bound(&what, &start, &path, leaf(&vec![b'z'; value]));
         }
+    }
+    // Where an empty list stands under keys of 1,012 bytes.
+    let mut path: Vec<Vec<u8>> = (0..4).map(|i| vec![b'a' + i; 201]).collect();
+    path.push(vec![b'e'; 198]);
+    let segments: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+    let mut held = start.clone();
+    held.put(&segments, OwnedNode::list(Vec::new(), Vec::new()));
+    for (value, refused) in [(16_511_000usize, false), (16_512_000, true)] {
+        let what = format!("a list under keys of 1,012 bytes, then a value of {value}");
+        assert_eq!(
+            bound(&what, &held, &path, leaf(&vec![b'z'; value])),
+            refused,
+            "{what}"
+        );
     }
 }
 

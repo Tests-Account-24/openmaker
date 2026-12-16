@@ -2297,11 +2297,15 @@ It checks, over the change's net edits (`StoreBacking::net`):
    writes the node (`om_hbam::writer::written_entry_cost` at most
    `MAX_INDEX_ENTRY`, 1,019 bytes): a value over 1,000 bytes is written as
    a list of its pieces, whose fences and piece keys under the node's path
-   can begin a page, so it costs its path's keys and 7 bytes more, where a
-   shorter value costs them and 4. That is what the import checks of every
-   node of the file the writer writes, so the store refuses a change
-   exactly where its own import would refuse the export of it (review of
-   #1838, round 3).
+   can begin a page, so it costs its path's keys and 7 bytes more (8 from
+   16,512 pieces on, whose last key takes three bytes), where a shorter
+   value costs them and 4. A value held in pieces is counted once, by its
+   length, whenever the change puts a piece of it: also where a list stood
+   at its path before the change, which is the same list after it, so that
+   no net edit puts the node itself (round 4). That is what the import
+   checks of every node of the file the writer writes, so the store
+   refuses a change exactly where its own import would refuse the export
+   of it (review of #1838, round 3).
 
 What the change holds otherwise than the file engine (a value held in
 pieces; what lies past the store's bounds, with the writer's verdict on
