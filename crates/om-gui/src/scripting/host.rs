@@ -4025,13 +4025,21 @@ impl WorkerHost<'_> {
                 return Ok(stored_value(&text, ValueType::Number, &cx));
             }
         }
-        // Only a summary reads unstored calculations itself.
-        let summary = (self.schema().and_then(|s| s.field(occurrence, field)))
-            .is_some_and(|def| def.class == FieldClass::Summary);
-        let variables = summary
-            .then(|| variables.unwrap_or_else(|| self.own_variables(self.report_record.is_some())));
-        self.file_with_variables(variables, |file| {
-            file.field_value_in_context(context, occurrence, record, field, repetition)
+        // Only a summary reads unstored calculations itself. Each attempt
+        // asks its own schema: a read retried once a related file opened
+        // knows that file's occurrences, the first one does not.
+        let (locals, globals) =
+            variables.unwrap_or_else(|| self.own_variables(self.report_record.is_some()));
+        self.file(|file| {
+            let summary = file
+                .schema
+                .field(occurrence, field)
+                .is_some_and(|def| def.class == FieldClass::Summary);
+            let snapshot = summary
+                .then(|| VariableSnapshot::of(locals, globals))
+                .flatten();
+            file.with_variables(snapshot.as_ref())
+                .field_value_in_context(context, occurrence, record, field, repetition)
         })
         .unwrap_or_else(|| self.field_value(occurrence, record, field, repetition))
     }
