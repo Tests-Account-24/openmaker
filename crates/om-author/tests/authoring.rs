@@ -1187,3 +1187,174 @@ fn scripts_resolve_only_referenced_external_occurrences_on_demand() {
 
     handle.shutdown(std::time::Duration::from_secs(2));
 }
+
+/// `get_source` and `search_source` read every script, field formula and
+/// custom function over one connection: each script as `get_script` gives
+/// it, each formula as Manage Database shows it, in pages that walk the
+/// whole file once, and matches placed by line, column and step.
+#[test]
+fn bulk_source_is_listed_in_pages_and_searched() {
+    use om_author::api::{SearchSourceParams, SourceKind, SourceParams};
+    use om_hbam::slot::uint_segment;
+    use om_hbam::OwnedNode;
+    use serde_json::json;
+
+    // An auto-entered calculation, and a custom function `Initial ( text )`.
+    const STAMP: u64 = 0x40;
+    let mut root = indexed_tree();
+    let tasks = (fixture::TABLE, fixture::OCCURRENCE);
+    fixture::add_field(&mut root, fixture::TABLE, STAMP, "Stamp", 1, 1, 0, 0x8, 0);
+    fixture::add_formula(
+        &mut root,
+        &fixture::names(),
+        tasks,
+        STAMP,
+        5,
+        "Upper ( Name )",
+    );
+    let parameters = ["text".to_owned()];
+    let names = fixture::names();
+    let body = om_formula::compile(
+        "Left ( text ; 1 )",
+        &om_formula::Context {
+            parameters: &parameters,
+            ..om_formula::Context::new(&names)
+        },
+    )
+    .unwrap();
+    let function = OwnedNode::list(
+        uint_segment(1),
+        vec![
+            om_scripts::text_node(&[0x10], "Initial"),
+            OwnedNode::leaf(vec![0x20], vec![2, 0, 1]),
+            om_scripts::text_node(&[0x21], "text"),
+            OwnedNode::list(
+                vec![0x23],
+                vec![
+                    OwnedNode::leaf(vec![5], om_formula::formatted::encode(&body.tokens)),
+                    OwnedNode::leaf(vec![6], om_formula::polish::encode(&body.expr)),
+                ],
+            ),
+            OwnedNode::leaf(vec![0x24], vec![1]),
+        ],
+    );
+    root.put(&[&[16], &[5]], OwnedNode::list(vec![5], vec![function]));
+    let file = TempFile::from_tree("author-bulk-source", &root);
+    let host = host(&file, "OpenMaker Server test");
+    let mut service = Service::new(target(&host, ACCOUNT, PASSWORD));
+
+    let all = ok(service.handle(&Command::GetSource(SourceParams::default())));
+    assert_eq!(all["truncated"], false, "{all:#}");
+    assert_eq!(all["next_cursor"], Value::Null);
+    let items = all["items"].as_array().unwrap();
+    let refs: Vec<&str> = items.iter().map(|i| text(&i["ref"])).collect();
+    assert_eq!(
+        refs,
+        [
+            "script:1@Tasks.fmp12",
+            "script:5@Tasks.fmp12",
+            "script:6@Tasks.fmp12",
+            "script:7@Tasks.fmp12",
+            "field:32769.5@Tasks.fmp12",
+            "field:32769.7@Tasks.fmp12",
+            "field:32769.64@Tasks.fmp12",
+            "field:32770.1@Tasks.fmp12",
+            "custom_function:1@Tasks.fmp12",
+        ]
+    );
+    assert_eq!(
+        all["totals"],
+        json!({"scripts": 4, "fields": 4, "custom_functions": 1})
+    );
+    for item in &items[..4] {
+        let one = get(&mut service, text(&item["ref"]));
+        assert_eq!(item["source"], one["source"]);
+        assert_eq!(item["revision"], one["revision"]);
+    }
+    let tasks_context = json!({"ref": "occurrence:13631489@Tasks.fmp12", "name": "Tasks"});
+    assert_eq!(
+        items[4]["formulas"],
+        json!([{"part": "calculation", "context": tasks_context, "text": "Count * 2"}])
+    );
+    assert_eq!(items[5]["formulas"][0]["part"], "validation");
+    assert_eq!(items[5]["formulas"][0]["text"], "Length ( Self ) <= 3");
+    assert_eq!(
+        items[6]["formulas"],
+        json!([{"part": "auto_enter", "context": tasks_context, "text": "Upper ( Name )"}])
+    );
+    assert_eq!(items[8]["parameters"], json!(["text"]));
+    assert_eq!(items[8]["body"], "Left ( text ; 1 )");
+
+    // Pages of one object, or of 1,000 bytes, walk the same list once.
+    for (limit, max_bytes) in [(Some(1), None), (None, Some(1_000))] {
+        let mut cursor = None;
+        let mut paged = Vec::new();
+        loop {
+            let page = ok(service.handle(&Command::GetSource(SourceParams {
+                limit,
+                max_bytes,
+                cursor,
+                ..SourceParams::default()
+            })));
+            assert!(page["bytes"].as_u64().unwrap() <= 1_000 || limit.is_some());
+            for item in page["items"].as_array().unwrap() {
+                paged.push(text(&item["ref"]).to_owned());
+            }
+            cursor = page["next_cursor"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(paged, refs);
+    }
+
+    // Letters match in either case unless asked; each match is placed.
+    let search = |service: &mut Service, needle: &str, case_sensitive: bool, cursor| {
+        ok(service.handle(&Command::SearchSource(SearchSourceParams {
+            text: needle.into(),
+            case_sensitive,
+            limit: Some(1),
+            cursor,
+            ..SearchSourceParams::default()
+        })))
+    };
+    let mut cursor = None;
+    let mut found = Vec::new();
+    loop {
+        let page = search(&mut service, "LENGTH (", false, cursor);
+        assert_eq!(page["total"], 2);
+        found.extend(page["matches"].as_array().unwrap().iter().cloned());
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        found,
+        [
+            json!({"ref": "field:32769.7@Tasks.fmp12", "kind": "field", "name": "Code",
+                   "table": "Tasks", "part": "validation", "line": 1, "column": 1,
+                   "line_text": "Length ( Self ) <= 3"}),
+            json!({"ref": "field:32770.1@Tasks.fmp12", "kind": "field", "name": "Body",
+                   "table": "Notes", "part": "validation", "line": 1, "column": 1,
+                   "line_text": "Length ( Self ) <= 10"}),
+        ]
+    );
+    assert_eq!(search(&mut service, "LENGTH (", true, None)["total"], 0);
+    let who = search(&mut service, "$who", true, None);
+    let source = text(&items[1]["source"]);
+    let line = source.lines().next().unwrap();
+    assert_eq!(
+        who["matches"][0],
+        json!({"ref": GREETING_REF, "kind": "script", "name": "Greeting", "part": "source",
+               "line": 1, "column": line.find("$who").unwrap() + 1, "step": 1,
+               "line_text": line})
+    );
+    let only = ok(service.handle(&Command::SearchSource(SearchSourceParams {
+        text: "left".into(),
+        include: Some(vec![SourceKind::CustomFunctions]),
+        ..SearchSourceParams::default()
+    })));
+    assert_eq!(only["objects_searched"], 1);
+    assert_eq!(only["matches"][0]["part"], "body");
+}

@@ -26,8 +26,8 @@ use crate::api::{
     ErrorKind, FieldControlParams, FieldParams, InspectParams, LayoutParams, LayoutSetupParams,
     LayoutWidthParams, MoveObjectsParams, NoParams, ObjectFramesParams, OtherParams,
     PartOptionsParams, PlaceFieldParams, PlacePortalParams, PlaceTextParams, PlaceWebViewerParams,
-    PlacementParams, RunScriptParams, ScriptParams, TextParams, ValueListParams,
-    ValueListValuesParams, API_VERSION,
+    PlacementParams, RunScriptParams, ScriptParams, SearchSourceParams, SourceParams, TextParams,
+    ValueListParams, ValueListValuesParams, API_VERSION,
 };
 
 /// What a command can change.
@@ -1020,7 +1020,51 @@ pub static SCRIPT_CALLS: CommandSpec = CommandSpec {
     parse: |params| read(params).map(Command::ScriptCalls),
 };
 
-pub static ALL: [&CommandSpec; 44] = [
+pub static GET_SOURCE: CommandSpec = CommandSpec {
+    id: "get_source",
+    cli: "get-source",
+    tool: "openmaker_get_source",
+    title: "Get all source text",
+    description: "One page of the file's source text, read over one connection: each \
+                  script's steps in get_script's text form with its reference and revision, \
+                  each field's calculation, auto-enter, validation and validation message \
+                  formulas as Specify Calculation shows them, with their context occurrence, \
+                  and each custom function's parameters and body. Scripts come first, then \
+                  fields, then custom functions, each kind by id. A page ends at `limit` \
+                  objects or `max_bytes` of JSON; give its `next_cursor` back as `cursor` for \
+                  the next. An object that alone passes `max_bytes` is listed with its texts \
+                  cut and named in `cut`. A formula whose text does not read has text null \
+                  and the reason. Layout calculations are not read yet. Reads metadata only, \
+                  never records.",
+    effect: Effect::Reads,
+    needs: Needs::File,
+    operation: Some("get_source"),
+    params: schema_for_type::<SourceParams>,
+    parse: |params| read(params).map(Command::GetSource),
+};
+
+pub static SEARCH_SOURCE: CommandSpec = CommandSpec {
+    id: "search_source",
+    cli: "search-source",
+    tool: "openmaker_search_source",
+    title: "Search all source text",
+    description: "Each place a text occurs in the source get_source lists (scripts, field \
+                  formulas, custom functions), as a plain substring, in either case unless \
+                  `case_sensitive`: the object's reference and name, the part (`source`, \
+                  `calculation`, `auto_enter`, `validation`, `validation_message`, `body`), \
+                  the line and column (characters, from 1; lines end at CR, LF or CRLF), a \
+                  script's step (get_script's step index) and the line's text. `total` counts \
+                  every match; a page ends at `limit` matches or `max_bytes` of JSON, and its \
+                  `next_cursor` goes on. Texts that do not read are listed in `not_searched`. \
+                  Reads metadata only, never records.",
+    effect: Effect::Reads,
+    needs: Needs::File,
+    operation: Some("search_source"),
+    params: schema_for_type::<SearchSourceParams>,
+    parse: |params| read(params).map(Command::SearchSource),
+};
+
+pub static ALL: [&CommandSpec; 46] = [
     &CAPABILITIES,
     &INSPECT,
     &GET_SCRIPT,
@@ -1064,6 +1108,8 @@ pub static ALL: [&CommandSpec; 44] = [
     &BROKEN_REFERENCES,
     &UNUSED_OBJECTS,
     &SCRIPT_CALLS,
+    &GET_SOURCE,
+    &SEARCH_SOURCE,
     &COMMANDS,
 ];
 
@@ -1168,6 +1214,8 @@ mod tests {
         });
         samples["set_object_anchors"] =
             json!({"object": "o", "expected_revision": "r", "anchors": ["left", "top"]});
+        samples["get_source"] = json!({"include": ["scripts", "field_formulas"], "limit": 10});
+        samples["search_source"] = json!({"text": "Set Field", "case_sensitive": true});
         for spec in ALL {
             assert!(std::ptr::eq(get(spec.id).unwrap(), spec));
             let command = spec.parse(samples[spec.id].clone()).unwrap();

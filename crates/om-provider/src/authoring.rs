@@ -1370,6 +1370,22 @@ impl NativeProvider {
         Ok(Some((script, owned)))
     }
 
+    /// The custom functions `[16]` as stored on the host, read now
+    /// (`om_data::meta::custom_functions`); none when the file has no
+    /// custom function catalog.
+    pub fn custom_function_definitions(
+        &mut self,
+    ) -> Result<Vec<om_data::meta::CustomFunctionEntry>, DataError> {
+        self.require_open()?;
+        let path = vec![key_bytes(om_data::meta::CUSTOM_FUNCTIONS)];
+        let Some(downloaded) = download_node(self.session.as_mut().expect("open session"), path)?
+        else {
+            return Ok(Vec::new());
+        };
+        let tree = download_tree(std::slice::from_ref(&downloaded))?;
+        Ok(om_data::meta::custom_functions(&tree))
+    }
+
     /// The scripts as stored on the host, read now.
     pub fn script_definitions(&mut self) -> Result<ScriptDefinitions, DataError> {
         self.require_open()?;

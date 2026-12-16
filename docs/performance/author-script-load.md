@@ -77,6 +77,30 @@ setting on an 8-core Linux VM.
 | `5. Warm get + validate + plan (+ext)` | 637.80 | 14,214.4 | 60.02 | 97.8 | 10.6x |
 | `6. Cold inspect (all parts)` | 264.50 | 4,748.3 | 179.96 | 2,379.3 | 1.5x |
 
+## Bulk source (#1256)
+
+Scenarios 7 to 10 of the same example, on the same file (500 scripts of
+ten steps, a 2.3 MiB script catalog), compare reading every script one
+`get_script` at a time with `get_source` and `search_source`
+([authoring.md](../authoring.md#bulk-source)). Scenario 7 lists the
+scripts with `inspect` and calls `get_script` by reference for each, on
+one `Service`; scenario 8 is one `get_source` of scripts with `max_bytes`
+50,000,000; scenario 9 pages through them at the default `max_bytes`
+(100,000) on one `Service`; scenario 10 is one `search_source` over every
+kind. The example asserts that 7 and 8 give the same texts, in the same
+order.
+
+| Scenario | 20 ms RTT ms | 0 ms ms | recv KiB | JSON out |
+|---|---:|---:|---:|---:|
+| `7. 500x get_script on 1 Service (MCP)` | 43,398.60 | 386.27 | 18,436.9 | 3,471.2 KiB in 500 responses |
+| `8. 1x get_source (all scripts, one page)` | 1,029.10 | 152.13 | 2,343.6 | 1,382.2 KiB |
+| `9. get_source in default pages (1 Service)` | 7,545.55 | 588.33 | 34,954.8 | 15 pages |
+| `10. 1x search_source (all kinds)` | 1,210.25 | 108.52 | 2,377.2 | |
+
+Release build, single run per setting, on a shared 24-core Linux machine
+under other builds' load. Each `get_source` page downloads the whole
+script catalog again, which is most of scenario 9's time and bytes.
+
 ## Limits
 
 - FileMaker Pro and FileMaker Server timings on this workload are unmeasured

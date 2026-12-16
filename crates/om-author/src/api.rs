@@ -107,6 +107,11 @@ pub enum Command {
     UnusedObjects(UnusedParams),
     /// A script's performs and the scripts that perform it, transitively.
     ScriptCalls(ScriptCallsParams),
+    /// One page of the text of the file's scripts, field formulas and
+    /// custom functions, read over one connection.
+    GetSource(SourceParams),
+    /// Each place a text occurs in that source.
+    SearchSource(SearchSourceParams),
 }
 
 impl Command {
@@ -157,6 +162,8 @@ impl Command {
             Command::BrokenReferences(_) => &catalog::BROKEN_REFERENCES,
             Command::UnusedObjects(_) => &catalog::UNUSED_OBJECTS,
             Command::ScriptCalls(_) => &catalog::SCRIPT_CALLS,
+            Command::GetSource(_) => &catalog::GET_SOURCE,
+            Command::SearchSource(_) => &catalog::SEARCH_SOURCE,
         }
     }
 
@@ -362,6 +369,70 @@ pub struct ScriptCallsParams {
     /// given.
     #[serde(default)]
     pub limit: Option<usize>,
+}
+
+/// A kind of source text `get_source` and `search_source` read.
+#[derive(
+    Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    /// Each script's steps, as `get_script`'s `source`.
+    Scripts,
+    /// Each field's calculation, auto-enter calculation, validation
+    /// calculation and validation message calculation.
+    FieldFormulas,
+    /// Each custom function's body.
+    CustomFunctions,
+}
+
+/// Which source `get_source` lists, and one page of it. Objects come
+/// scripts first, then fields, then custom functions, each kind by id.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SourceParams {
+    /// The kinds to list; every one when absent.
+    #[serde(default)]
+    pub include: Option<Vec<SourceKind>>,
+    /// The most objects listed (default 500, at most 100,000).
+    #[serde(default)]
+    pub limit: Option<usize>,
+    /// The most bytes the listed objects take as JSON (default 100,000,
+    /// at least 1,000, at most 50,000,000). The page ends before an object
+    /// that would pass it; an object that alone passes it is listed with
+    /// its texts cut, and named in `cut`.
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
+    /// Where to go on from: the previous page's `next_cursor`.
+    #[serde(default)]
+    pub cursor: Option<String>,
+}
+
+/// A text to look for in the source `get_source` lists.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SearchSourceParams {
+    /// The text: 1 to 1,000 characters, without a line break. Matched in
+    /// each line of each text, as a plain substring.
+    pub text: String,
+    /// Match case exactly; by default letters match in either case (each
+    /// character's Unicode lowercase).
+    #[serde(default)]
+    pub case_sensitive: bool,
+    /// The kinds to search; every one when absent.
+    #[serde(default)]
+    pub include: Option<Vec<SourceKind>>,
+    /// The most matches listed (default 500, at most 100,000); `total`
+    /// counts them all.
+    #[serde(default)]
+    pub limit: Option<usize>,
+    /// The most bytes the listed matches take as JSON (default 100,000, at
+    /// least 1,000, at most 50,000,000).
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
+    /// Where to go on from: the previous page's `next_cursor`.
+    #[serde(default)]
+    pub cursor: Option<String>,
 }
 
 /// Metadata `inspect` can list.

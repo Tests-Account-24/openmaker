@@ -32,6 +32,7 @@ pub mod mcp;
 pub mod refs;
 pub mod service;
 pub mod source;
+mod sources;
 pub mod target;
 
 pub use api::{AuthorError, Command, ErrorKind, API_VERSION};

@@ -1385,6 +1385,62 @@ pub fn indexed_scripts(tree: &KeyTree<'_>) -> Vec<ScriptEntry> {
         .collect()
 }
 
+/// The custom function catalog `[16]` (calc-encoding.md 8, whose decimal
+/// keys these comments use).
+pub const CUSTOM_FUNCTIONS: u64 = 16;
+
+/// A custom function as stored at `[16, 5, F]`, with its body's formatted
+/// stream, from which Manage Custom Functions shows its text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CustomFunctionEntry {
+    /// The big-endian reading of its key, as every catalog numbers its
+    /// members.
+    pub id: u64,
+    /// Its name `16`; `None` when it does not read.
+    pub name: Option<String>,
+    /// Its parameters' names, `33` split at `;`.
+    pub parameters: Vec<String>,
+    /// The body's formatted stream `[35, 5]`; `None` when the file does
+    /// not hold it (stripped) or it does not read.
+    pub formatted: Option<Vec<u8>>,
+}
+
+/// The custom functions of `tree`'s catalog `[16, 5]`, in id order;
+/// deleted (emptied) members are left out.
+pub fn custom_functions(tree: &KeyTree<'_>) -> Vec<CustomFunctionEntry> {
+    let Some(members) = tree.at(&[CUSTOM_FUNCTIONS, 5]) else {
+        return Vec::new();
+    };
+    let mut out: Vec<CustomFunctionEntry> = members
+        .children
+        .iter()
+        .filter(|n| !(n.children.is_empty() && n.value.is_none_or(<[u8]>::is_empty)))
+        .filter_map(|n| {
+            let id = n.id().filter(|id| *id != 0)?;
+            let text = |key: u64| n.get(key).and_then(Node::text).and_then(Result::ok);
+            Some(CustomFunctionEntry {
+                id,
+                name: text(16),
+                parameters: text(33)
+                    .map(|p| {
+                        p.split(';')
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                formatted: n
+                    .get(35)
+                    .and_then(|body| body.get(5))
+                    .and_then(Node::assembled)
+                    .map(|bytes| bytes.into_owned()),
+            })
+        })
+        .collect();
+    out.sort_by_key(|f| f.id);
+    out
+}
+
 /// Layout catalog flags, preferring the member over the index copy.
 pub fn layout_flags(tree: &KeyTree<'_>, id: u64) -> u64 {
     tree.at(&[LAYOUTS, 5, id, 0xf0])
