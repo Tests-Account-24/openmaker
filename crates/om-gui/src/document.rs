@@ -9611,7 +9611,6 @@ fn paint_label_icon(
     let turn = LabelTurn::read(object).unwrap_or_default();
     let center = frame.center();
     let shown = |upright: Rect| turn.rect(center, upright);
-    let mut rect = shown(frame);
     // Browse supplies its visible label. Layout keeps an authored
     // image-only button image-only even when its library key is missing.
     let label_shows = !matches!(mode, ButtonIconMode::Layout) || direction != 1;
@@ -9624,12 +9623,10 @@ fn paint_label_icon(
     } else {
         [None; 4]
     };
-    let [top, right, bottom, left] = padding.map(|p| p.unwrap_or(0.0).max(0.0) as f32);
-    rect.min += vec2(left, top);
-    rect.max -= vec2(right, bottom);
-    if !rect.is_positive() {
+    let Some(inner) = button_inner_box(&layout_rect(shown(frame)), padding) else {
         return (None, false);
-    }
+    };
+    let rect = egui_rect(&inner);
     let full_label = label_shows.then_some(shown(rect));
     let svg = match mode {
         ButtonIconMode::Browse(svg) => svg,
@@ -9649,13 +9646,7 @@ fn paint_label_icon(
         };
         Some(source)
     };
-    // Without a stored inset, leave the usual six points at the icon
-    // edge, less in a frame too narrow for both (`button_icon_inset`). An
-    // explicit zero allows the icon to reach that edge.
-    let edge = if direction == 5 { 1 } else { 3 };
-    let icon_inset = if padding[edge].is_none() { 6.0 } else { 0.0 };
-    let size = (size.max(1) as f32).min(rect.width()).min(rect.height());
-    let (at, label) = button_icon_and_label(rect, size, direction, has_label, icon_inset, || {
+    let (at, label) = button_icon_and_label(&inner, (size, direction), has_label, padding, || {
         let [top, right, bottom, left] = text_style.padding.map(|p| p.unwrap_or(0.0) as f32);
         ui.fonts_mut(|fonts| {
             let job = rich_text::layout_job(
@@ -9665,11 +9656,12 @@ fn paint_label_icon(
                 rich,
                 (rect.width() - left - right).max(0.0),
             );
-            fonts.layout_job(job).size().y + top + bottom
+            f64::from(fonts.layout_job(job).size().y + top + bottom)
         })
     });
     // The icon is square: it turns in place about its own center.
-    let at = shown(at);
+    let at = shown(egui_rect(&at));
+    let label = egui_rect(&label);
     if let Some(svg) = svg {
         paint_calculated_icon(ui, svg, at, tint, turn);
     } else if let Some(image) = library {
@@ -9701,65 +9693,124 @@ fn turned_image(image: egui::Image<'_>, turn: LabelTurn) -> egui::Image<'_> {
 /// reports place the icon by this rule. OpenMaker's choice: how FileMaker
 /// Pro places the icon in such a frame is unmeasured
 /// ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)).
-pub(crate) fn button_icon_inset(inset: f64, width: f64, side: f64) -> f64 {
+fn button_icon_inset(inset: f64, width: f64, side: f64) -> f64 {
     inset.min(width - side).max(0.0)
 }
 
-/// The icon and label's bounds. For vertical choices the
-/// label uses the whole width and the pair is centered together. Beside
-/// the label, the icon sits `icon_inset` in from its edge, at most what
-/// [`button_icon_inset`] allows.
-fn button_icon_and_label(
-    rect: Rect,
-    size: f32,
-    display_type: i32,
+/// A button's upright `frame` less its inner border's `padding` (component
+/// 2, properties 101-104: top, right, bottom, left; layout-model.md
+/// 5.6.1), where its label and icon go; `None` when the padding leaves no
+/// room, and neither shows. Only a button whose label shows reserves the
+/// padding: an image-only button passes none. Browse, the Layout canvas
+/// and Preview, PDF and Print (`report::label_and_icon`) place a button's
+/// label and icon by this and [`button_icon_and_label`].
+pub(crate) fn button_inner_box(
+    frame: &om_layout::Rect,
+    padding: [Option<f64>; 4],
+) -> Option<om_layout::Rect> {
+    let [top, right, bottom, left] = padding.map(|p| p.unwrap_or(0.0).max(0.0));
+    let inner = om_layout::Rect {
+        top: frame.top + top,
+        left: frame.left + left,
+        bottom: frame.bottom - bottom,
+        right: frame.right - right,
+        ..Default::default()
+    };
+    (inner.width() > 0.0 && inner.height() > 0.0).then_some(inner)
+}
+
+/// The icon's square and the label's box in a button's `inner` box
+/// ([`button_inner_box`]), for its icon size and display type (1 image
+/// only, 2 icon above, 3 below, 5 right of the label, otherwise left). The
+/// icon's side is its size, at most the box's smaller side. Without a
+/// label it sits in the middle. For vertical choices the label uses the
+/// whole width, `label_height` high at most what the icon and an 8 point
+/// gap leave, and the pair is centered together. Beside the label, the icon
+/// sits 6 points in from its edge, or none when `padding` stores that edge
+/// (its value is already reserved), at most what [`button_icon_inset`]
+/// allows, and the label starts 4 points past it. When the icon takes the
+/// label's width, the label's box is empty or inverted: no label shows.
+pub(crate) fn button_icon_and_label(
+    inner: &om_layout::Rect,
+    (icon_size, display_type): (i32, i32),
     has_label: bool,
-    icon_inset: f32,
-    label_height: impl FnOnce() -> f32,
-) -> (Rect, Rect) {
-    // An inset that fits (6, or 0 for stored padding) comes back exactly,
-    // so a frame wide enough for icon and inset places them as before.
-    let icon_inset = button_icon_inset(
-        f64::from(icon_inset),
-        f64::from(rect.width()),
-        f64::from(size),
-    ) as f32;
-    let mut label = rect;
-    let center = if !has_label {
-        rect.center()
+    padding: [Option<f64>; 4],
+    label_height: impl FnOnce() -> f64,
+) -> (om_layout::Rect, om_layout::Rect) {
+    let size = f64::from(icon_size.max(1))
+        .min(inner.width())
+        .min(inner.height());
+    // An explicit inset, zero included, replaces the usual six points at
+    // the icon's edge; a frame too narrow for both takes the inset in.
+    let edge = if display_type == 5 { 1 } else { 3 };
+    let icon_inset = if padding[edge].is_none() { 6.0 } else { 0.0 };
+    let icon_inset = button_icon_inset(icon_inset, inner.width(), size);
+    let mut label = inner.clone();
+    let middle = (
+        (inner.left + inner.right) / 2.0,
+        (inner.top + inner.bottom) / 2.0,
+    );
+    let (x, y) = if !has_label {
+        middle
     } else {
         match display_type {
             2 | 3 => {
                 // Eight points between the icon and the label's line box
                 // in the measured standard-theme buttons (layout-model 5.6.1).
-                let available = (rect.height() - size).max(0.0);
+                let available = (inner.height() - size).max(0.0);
                 let gap = available.min(8.0);
                 let height = label_height().clamp(0.0, available - gap);
-                let top = rect.center().y - (size + gap + height) / 2.0;
-                label.min.y = if display_type == 2 {
+                let top = middle.1 - (size + gap + height) / 2.0;
+                label.top = if display_type == 2 {
                     top + size + gap
                 } else {
                     top
                 };
-                label.max.y = label.min.y + height;
+                label.bottom = label.top + height;
                 let icon_top = if display_type == 2 {
                     top
                 } else {
-                    label.max.y + gap
+                    label.bottom + gap
                 };
-                pos2(rect.center().x, icon_top + size / 2.0)
+                (middle.0, icon_top + size / 2.0)
             }
             5 => {
-                label.max.x -= icon_inset + size + 4.0;
-                pos2(rect.right() - icon_inset - size / 2.0, rect.center().y)
+                label.right -= icon_inset + size + 4.0;
+                (inner.right - icon_inset - size / 2.0, middle.1)
             }
             _ => {
-                label.min.x += icon_inset + size + 4.0;
-                pos2(rect.left() + icon_inset + size / 2.0, rect.center().y)
+                label.left += icon_inset + size + 4.0;
+                (inner.left + icon_inset + size / 2.0, middle.1)
             }
         }
     };
-    (Rect::from_center_size(center, vec2(size, size)), label)
+    let icon = om_layout::Rect {
+        left: x - size / 2.0,
+        top: y - size / 2.0,
+        right: x + size / 2.0,
+        bottom: y + size / 2.0,
+        ..Default::default()
+    };
+    (icon, label)
+}
+
+/// `r` in layout points, as [`button_inner_box`] takes it.
+fn layout_rect(r: Rect) -> om_layout::Rect {
+    om_layout::Rect {
+        top: f64::from(r.top()),
+        left: f64::from(r.left()),
+        bottom: f64::from(r.bottom()),
+        right: f64::from(r.right()),
+        ..Default::default()
+    }
+}
+
+/// `r` as egui's rectangle, an inverted one kept inverted.
+fn egui_rect(r: &om_layout::Rect) -> Rect {
+    Rect::from_min_max(
+        pos2(r.left as f32, r.top as f32),
+        pos2(r.right as f32, r.bottom as f32),
+    )
 }
 
 fn paint_library_image(
@@ -11144,15 +11195,17 @@ mod tests {
 
     #[test]
     fn button_icon_above_or_below_leaves_the_full_width_for_the_label() {
-        let frame = Rect::from_min_size(pos2(20.0, 40.0), vec2(100.0, 90.0));
-        let (above, below_label) = button_icon_and_label(frame, 48.0, 2, true, 0.0, || 18.0);
-        let (below, above_label) = button_icon_and_label(frame, 48.0, 3, true, 0.0, || 18.0);
+        let frame = layout_rect(Rect::from_min_size(pos2(20.0, 40.0), vec2(100.0, 90.0)));
+        let place =
+            |display| button_icon_and_label(&frame, (48, display), true, [None; 4], || 18.0);
+        let ((above, below_label), (below, above_label)) = (place(2), place(3));
         assert_eq!(below_label.width(), frame.width());
         assert_eq!(above_label.width(), frame.width());
-        assert_eq!(above.center().x, frame.center().x);
-        assert_eq!(below.center().x, frame.center().x);
-        assert_eq!(below_label.top() - above.bottom(), 8.0);
-        assert_eq!(below.top() - above_label.bottom(), 8.0);
+        let middle = (frame.left + frame.right) / 2.0;
+        assert_eq!((above.left + above.right) / 2.0, middle);
+        assert_eq!((below.left + below.right) / 2.0, middle);
+        assert_eq!(below_label.top - above.bottom, 8.0);
+        assert_eq!(below.top - above_label.bottom, 8.0);
     }
 
     fn layout_button_icon(
@@ -11238,10 +11291,15 @@ mod tests {
         };
         let (label, has_icon) = layout_button_icon(frame, button, true, None);
         assert_eq!((label, has_icon), (None, true));
-        let (icon, _) = button_icon_and_label(frame, 48.0, 1, label.is_some(), 0.0, || {
-            panic!("an image-only button does not measure a label")
-        });
-        assert_eq!(icon.center(), frame.center());
+        let place = (48, 1);
+        let (icon, _) = button_icon_and_label(
+            &layout_rect(frame),
+            place,
+            label.is_some(),
+            [None; 4],
+            || panic!("an image-only button does not measure a label"),
+        );
+        assert_eq!(egui_rect(&icon).center(), frame.center());
     }
 
     #[test]
@@ -11371,7 +11429,9 @@ mod tests {
             let upright = LabelTurn::read(&object)
                 .unwrap()
                 .rect(frame.center(), frame);
-            let (at, _) = button_icon_and_label(upright, icon as f32, 4, true, 6.0, || 0.0);
+            let (at, _) =
+                button_icon_and_label(&layout_rect(upright), (icon, 4), true, [None; 4], || 0.0);
+            let at = egui_rect(&at);
             assert!(upright.contains_rect(at), "{turn}: {at:?}");
         }
     }

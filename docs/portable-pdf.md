@@ -413,13 +413,9 @@ half turn in its local style (property 613, layout-model.md 6.5): 900,
 with its frame's width and height exchanged for a quarter turn (a half
 turn keeps them), then turned about the frame's center: 900
 counterclockwise and 2700 clockwise. The text turns with its clip. A
-button's icon is placed in the upright frame as
-[Buttons and groups](#buttons-and-groups) describes and turns in its
-square. When that upright frame is too narrow for the icon and its
-usual 6 pt inset, the inset shrinks so the icon stays inside the frame,
-as in Browse; if such a button also stores a label, the report is still
-refused (3), since its label is laid out past the frame, where Browse
-shows none. A button's frame sides turn with it: turned
+button's icon and label are placed in the upright frame as
+[Buttons and groups](#buttons-and-groups) describes, and the icon turns
+in its square. A button's frame sides turn with it: turned
 counterclockwise, its right border shows on top. A Text object's fill
 and borders stay in place.
 
@@ -644,7 +640,9 @@ OpenMaker places report text as FileMaker Pro 26 does on the starters
     converted to points. Any other relative unit, or an automatic keyword,
     refuses the report (error 3), as a text margin does.
   - A text object's is its frame less 1 point on every side.
-  - A button label's is its frame less 2 points at the top and 1 at the left.
+  - A button label's is its label box ([Buttons and groups](#buttons-and-groups)),
+    less 2 points at the top and 1 at the left on the sides where the
+    button's inner border stores no padding.
 - **The first baseline** sits the font's ascent, rounded to a whole point,
   below the text box's top: 12 points for 13-point Arial, 14 for 16-point.
   Later lines follow at the same pitch as before.
@@ -661,7 +659,12 @@ Measured against Pro's PDFs of five starter layouts, 13- and 16-point Arial:
 - where a long pop-up, drop-down or calendar value wraps. Pro's text box was
   measured, but no long value in one was printed;
 - labels that are centered or right-aligned;
-- button labels that are centered, bottom-aligned or beside an icon.
+- button labels that are centered, bottom-aligned or beside an icon;
+- that a button's stored inner padding replaces those 2 and 1 points.
+  Most of the starters' label-only buttons store exactly that padding
+  ([#1922](https://github.com/OpenMaker-Dev/openmaker/pull/1922)), so the
+  measured inset is taken to be it. Whether the three measured header
+  buttons store it was not checked; either way they print as before.
 
 **Vertical alignment flags.** In Preview, PDF and Print, a Text label
 or edit box with `kVertCenter` or `kVertBottom` uses its text style
@@ -926,33 +929,42 @@ PDFs without a stored preview, movies and sounds print as files.
 
 An ordinary button (layout object type 10) prints its style's frame and
 fill, then its icon, then its label, laid out and measured like a text
-object's (the label may hold merge fields). Reports omit the inner
-border padding that Browse reserves for labeled buttons. FileMaker Pro's
-printed placement with that padding is unmeasured. A group
+object's (the label may hold merge fields). A group
 (type 8, including a group that acts as a button) prints its own frame, then
 its members, depth first in `childkey` order, each at its group's origin
 plus its own bounds, as Browse stacks them. Groups may hold groups. The
 button's script step and the group's are not used when printing.
 
-A button's icon (its `libraryKey`'s library image) prints when its
-display type is 1 or 4 (layout-model.md 5.6.1). That covers all 30
-of the starter solutions' icon buttons within US Letter's printable width: 29
-have 1, Button Setup's "Image only", and Add Assignee's labelled button has 4,
-"Icon at left, text at right".
+A button's icon (its `libraryKey`'s library image) prints for display
+types 1 to 5 (layout-model.md 5.6.1). The starter solutions' 30 icon
+buttons within US Letter's printable width use 1 and 4: 29 have 1, Button
+Setup's "Image only", and Add Assignee's labelled button has 4, "Icon at
+left, text at right".
 
-- A square of the icon size, at most the frame's smaller side.
+The icon and label are placed as Browse and Layout mode place them, by
+the same code (`button_inner_box` and `button_icon_and_label` in
+`document.rs`):
+
+- A button whose label shows first reserves its inner border's padding
+  (component 2, properties 101-104, absolute lengths), and its icon and
+  label go in the box that leaves. When the padding leaves nothing,
+  neither prints.
+- The icon is a square of the icon size, at most that box's smaller side.
 - **Type 1:** the square sits alone in the middle of the frame, and a label the
   object stores does not print. FileMaker Pro 26 prints Task Details' "Add
   Assignee" button this way: the "+" alone ([#201](https://github.com/OpenMaker-Dev/openmaker/issues/201)).
-- **Type 4:** the square is centered its inset plus half its side from
-  the frame's left edge, and the label is laid out from the icon's side
-  plus that inset plus 4 points. The inset is 6 points; a frame narrower
-  than the icon and those 6 points takes the inset in so the icon stays
-  inside, as Browse does (OpenMaker's choice; FileMaker Pro unmeasured,
+- **Types 4 and 5:** the square is centered down the box, at its left (4)
+  or right (5) edge, inset 6 points, or not at all when the padding
+  stores that edge (it is already reserved). The label is laid out beside
+  it, from 4 points past the icon. A box narrower than the icon and its
+  inset takes the inset in so the icon stays inside, and then no label
+  prints, as in Browse (OpenMaker's choice; FileMaker Pro unmeasured,
   [#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)).
-  Such a button with a label still does not print: there is no room left
-  for the label, so its first glyph is wider than its text box and
-  Preview, PDF and Print refuse the page (3), where Browse shows no label.
+- **Types 2 and 3:** the square is centered across the box, above (2) or
+  below (3) the label, 8 points from it. The label's box spans the box's
+  width and is as high as its lines, at most what the icon and the gap
+  leave, and its text sits at the top of it. The pair is centered down the
+  box.
 - An SVG is tinted as Browse tints it (the icon component's color, else
   the frame's top border color, fills its `fm_fill` shapes) and drawn as
   Browse draws it (in the SVG worker, images left out), stretched into
@@ -964,11 +976,9 @@ have 1, Button Setup's "Image only", and Add Assignee's labelled button has 4,
 
 Still refused (error 3, before any output file or print job):
 
-- an icon placed above, below or right of its label (display types 2, 3
-  and 5 as inferred in layout-model.md 5.6) or with any other display type,
-  which Browse does not draw either, an icon missing from the library or that does not
-  decode, a button that contains objects, and a button or group with fields
-  this version does not decode;
+- an icon with a display type other than 1 to 5, an icon missing from
+  the library or that does not decode, a button that contains objects,
+  and a button or group with fields this version does not decode;
 - popover buttons, button bars and every other container: an object inside
   anything but a group, a portal or a tab control's front panel refuses
   the report ([Portals](#portals), [Tab controls](#tab-controls)), as does
@@ -982,8 +992,12 @@ Still refused (error 3, before any output file or print job):
   [Rounded frames](#rounded-frames) lists and the conditional formatting
   [Conditional formatting](#conditional-formatting) lists.
 
-That FileMaker Pro prints buttons and groups this way is inferred from the
-model and the Browse rendering, not compared with FileMaker's output.
+FileMaker Pro's Preview and PDFs of the starters show a type 1 icon alone
+and a type 4 icon left of its label (layout-model.md 5.6.1). The rest is
+inferred from the model and the Browse rendering, not compared
+with FileMaker's printed output: the inner padding (FileMaker Pro was
+compared in Browse only, layout-model.md 5.6.1), types 2, 3 and 5, the
+6 and 4 point spacing, the 8 point gap, and groups.
 
 ## Portals
 

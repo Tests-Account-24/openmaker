@@ -3302,6 +3302,149 @@ fn buttons_and_groups_print_and_other_containers_stay_refused() {
         "{:?}",
         pixel(314.0, 136.0)
     );
+    // Icons and labels go where Browse puts them (`paint_label_icon`,
+    // #2410). A labeled button first reserves its inner border's padding:
+    // here 25 points at the left (component 2, property 104), as in
+    // Browse's comparison (#1922). The stored inset replaces the usual 6
+    // points at the icon's edge and the label's 1-point inset at that side.
+    // With the icon at the left (4) the square is (325, 128) to
+    // (341, 144) and the label starts 4 points past it; with the icon at
+    // the right (5) the square is 6 points in from the right edge, (438,
+    // 128) to (454, 144), and the label starts at the padding.
+    let padded = |display: i32| {
+        move |o: &mut LayoutObject| {
+            icon(7, display)(o);
+            let style = o.style.as_mut().unwrap().local_styles.as_mut().unwrap();
+            style.components.push(om_layout::style::ComponentStyle {
+                component: 2,
+                state: 1,
+                properties: vec![Property {
+                    id: 104,
+                    length: Some(om_layout::Length {
+                        value: 25.0,
+                        unit: 6,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+        }
+    };
+    for (display, label, square, beside) in [
+        (4, 345.0, 333.0, [322.0, 343.0]),
+        (5, 325.0, 446.0, [436.0, 456.0]),
+    ] {
+        let mut layout = edited(30, &padded(display));
+        layout.library_images = iconic.library_images.clone();
+        let report = render(&layout).unwrap();
+        let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
+        let [(_, x, y)] = text_origins(&pdf, 1, "Print button")[..] else {
+            panic!("the button's label prints once");
+        };
+        assert!(
+            (x - margins.left - label).abs() < 0.01 && (y - button_y).abs() < 0.01,
+            "{display}: {x}, {y}"
+        );
+        let page = raster(&report.bytes, 0);
+        let pixel =
+            |x: f64, y: f64| *page.get_pixel((margins.left + x) as u32, (margins.top + y) as u32);
+        for (x, y) in [
+            (square - 6.0, 130.0),
+            (square, 136.0),
+            (square + 6.0, 142.0),
+        ] {
+            assert!(
+                near(pixel(x, y), [0.2, 0.3, 0.6]),
+                "{display}: {:?}",
+                pixel(x, y)
+            );
+        }
+        for x in beside {
+            let p = pixel(x, 136.0);
+            assert!(near(p, [0.8, 0.85, 0.95]), "{display} at {x}: {p:?}");
+        }
+    }
+    // Above (2) or below (3) its label, the icon is centered across the
+    // frame and the pair down it, 8 points apart, the label's box as high
+    // as its line: in a 64-point frame the baselines are 24 points apart
+    // (the icon's side and the gap). Each box starts 2 points above the
+    // first baseline, 12 points down, and ends the font's descent `d` below
+    // it, so the pair is 38 + `d` high and the icon's center is 30 points
+    // above the first baseline, or 16 + `d` below the second.
+    let stacked = |display: i32| {
+        let mut layout = edited(30, &|o| {
+            icon(7, display)(o);
+            o.bounds = Some(rect(300.0, 120.0, 160.0, 64.0));
+        });
+        layout.library_images = iconic.library_images.clone();
+        let report = render(&layout).unwrap();
+        let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
+        let [(_, x, y)] = text_origins(&pdf, 1, "Print button")[..] else {
+            panic!("the button's label prints once");
+        };
+        assert!((x - button_x).abs() < 0.01, "{display}: {x}");
+        (792.0 - margins.top - y, raster(&report.bytes, 0))
+    };
+    let ((above, above_page), (below, below_page)) = (stacked(2), stacked(3));
+    let descent = 2.0 * (171.0 - above);
+    assert!(
+        (above - below - 24.0).abs() < 0.01 && (2.0..4.0).contains(&descent),
+        "{above}, {below}"
+    );
+    for (page, center) in [
+        (&above_page, above - 30.0),
+        (&below_page, below + 16.0 + descent),
+    ] {
+        let pixel =
+            |x: f64, y: f64| *page.get_pixel((margins.left + x) as u32, (margins.top + y) as u32);
+        for (x, y, rgb) in [
+            (380.0, center, [0.2, 0.3, 0.6]),
+            (374.0, center - 6.0, [0.2, 0.3, 0.6]),
+            (386.0, center + 6.0, [0.2, 0.3, 0.6]),
+            (380.0, center - 10.0, [0.8, 0.85, 0.95]),
+            (380.0, center + 10.0, [0.8, 0.85, 0.95]),
+            (370.0, center, [0.8, 0.85, 0.95]),
+        ] {
+            assert!(near(pixel(x, y), rgb), "{center} at {y}: {:?}", pixel(x, y));
+        }
+    }
+    // Turned, the pair turns with the frame: a 64 by 130 frame at (360, 84)
+    // is laid out 130 by 64 about its center (392, 149), and at 900 the
+    // icon above the label goes to the left, centered 11 + `d` / 2 points
+    // left of the center.
+    let mut layout = edited(30, &|o| {
+        icon(7, 2)(o);
+        o.bounds = Some(rect(360.0, 84.0, 64.0, 130.0));
+        turn(o, 900);
+    });
+    layout.library_images = iconic.library_images.clone();
+    let page = raster(&render(&layout).unwrap().bytes, 0);
+    let pixel =
+        |x: f64, y: f64| *page.get_pixel((margins.left + x) as u32, (margins.top + y) as u32);
+    let center = 392.0 - 11.0 - descent / 2.0;
+    for (x, y, rgb) in [
+        (center, 149.0, [0.2, 0.3, 0.6]),
+        (center - 6.0, 143.0, [0.2, 0.3, 0.6]),
+        (center - 10.0, 149.0, [0.8, 0.85, 0.95]),
+        (center, 160.0, [0.8, 0.85, 0.95]),
+    ] {
+        assert!(near(pixel(x, y), rgb), "900 at {x}, {y}: {:?}", pixel(x, y));
+    }
+    // A frame too narrow for a label beside its icon prints the icon
+    // alone, where Browse shows no label: its 6-point inset shrinks to the
+    // 4 points the icon leaves, and the label would start past the frame.
+    let mut narrow = edited(30, &|o| {
+        icon(7, 4)(o);
+        o.bounds = Some(rect(300.0, 120.0, 20.0, 32.0));
+    });
+    narrow.library_images = iconic.library_images.clone();
+    let report = render(&narrow).unwrap();
+    let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
+    assert!(text_origins(&pdf, 1, "Print button").is_empty());
+    let page = raster(&report.bytes, 0);
+    let p = *page.get_pixel((margins.left + 312.0) as u32, (margins.top + 136.0) as u32);
+    assert!(near(p, [0.2, 0.3, 0.6]), "{p:?}");
     // A turned button prints as Browse draws it (#2365): laid out upright
     // with its frame's width and height exchanged for a quarter turn, then
     // its label and icon turned about the frame's center, 900
@@ -3389,13 +3532,12 @@ fn buttons_and_groups_print_and_other_containers_stay_refused() {
         o.flags |= om_layout::sliding::UP;
     }))
     .contains("rotation"));
-    // Other icon placements, and a missing icon, refuse.
-    let mut placed = edited(30, &icon(7, 2));
+    // An icon by another display type, and a missing icon, refuse.
+    let mut placed = edited(30, &icon(7, 6));
     placed.library_images = iconic.library_images.clone();
     assert_eq!(
         refuse(&placed),
-        "Report button 30 places its icon by display type 2; only display types 1 (icon alone) \
-         and 4 (icon left of the label) print"
+        "Report button 30 places its icon by display type 6; only display types 1 to 5 print"
     );
     assert_eq!(
         refuse(&edited(30, &icon(8, 1))),

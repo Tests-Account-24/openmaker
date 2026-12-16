@@ -1083,15 +1083,15 @@ Browse shows no authoring part tabs or object kind captions.
   left or right icon when that edge has no padding value. In a frame
   narrower than the icon and that inset (after padding), the inset
   shrinks to the width the icon leaves, so the icon stays inside the frame
-  and no label shows beside it; Preview and PDF cap a type 4 icon's 6 pt
-  inset the same way, but still refuse such a button when it stores a
-  label ([portable PDF](portable-pdf.md), [#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)). That
+  and no label shows beside it ([#2372](https://github.com/OpenMaker-Dev/openmaker/issues/2372)). That
   is OpenMaker's choice: whether FileMaker Pro shrinks the inset or the
   icon, clips the icon, or lets it cross the frame is unmeasured. The 4 pt gap
   beside the icon is an approximation. Applying the padding to label-only
   buttons, segments, popover buttons and other icon placements is inferred
   from buttons with an icon on the right (layout-model.md 5.6.1).
-  Image-only buttons keep their icon centered in the whole frame.
+  Image-only buttons keep their icon centered in the whole frame. Preview,
+  PDF and Print place icons and labels by the same code
+  ([portable PDF](portable-pdf.md#buttons-and-groups)).
 - A button with FileMaker Pro 26.1's "Calculated icon" (`buttonObj.flags`
   `0x4`, layout-model.md 5.3.4) shows in Browse the SVG text its
   `KButtonIconSvgCalc` formula (`0x91`) gives on the record, in the library
