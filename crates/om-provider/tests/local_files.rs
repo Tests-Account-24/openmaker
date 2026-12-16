@@ -4331,13 +4331,22 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
     });
     for name in ["First edit", "Second edit"] {
         std::thread::sleep(std::time::Duration::from_millis(20));
-        let edited = provider
-            .write_record(&ScriptWrite {
-                record: Some(held.id),
-                cells: [(NAME, Some(name.into()))].into(),
-                ..request.clone()
-            })
-            .unwrap();
+        let edit = ScriptWrite {
+            record: Some(held.id),
+            cells: [(NAME, Some(name.into()))].into(),
+            ..request.clone()
+        };
+        // Its pending values replay the samples too, never a fresh one
+        // (#2032).
+        let pending = provider.compute_pending(&edit, &[]).unwrap().unwrap();
+        for (field, value) in &held_samples {
+            assert!(!pending.unknown.contains(field), "{field}: {pending:?}");
+            assert_eq!(
+                pending.values.get(field).and_then(Option::as_deref),
+                Some(value.as_str())
+            );
+        }
+        let edited = provider.write_record(&edit).unwrap();
         for ((_, index), (_, value)) in tracked.iter().zip(&held_samples) {
             assert_eq!(edited.values[*index].as_deref(), Some(value.as_str()));
         }
@@ -4356,6 +4365,85 @@ fn local_new_record_keeps_utc_clock_samples_through_commit() {
             assert_eq!(
                 stored.text(*field).transpose().unwrap().as_deref(),
                 Some(value.as_str())
+            );
+        }
+    }
+
+    // A sample a pending read or a refused check would draw is not the
+    // held record's (#2031's review). SourceTime, a creation Timestamp, is
+    // cleared at New Record, so Stamp, `Case ( SourceTime ; clock )`, has
+    // no sample; Code, `If ( IsEmpty ( Stamp ) ; "" ; "Ship" )`, is checked
+    // always against a value list of a related file's field, which refuses
+    // any value (error 3).
+    const SOURCE: u64 = 42;
+    const STAMP: u64 = 43;
+    let path = folder.file("Stamps.fmp12", PASSWORD, |root| {
+        related::reference(root, (PEER_ROWS, "Peer rows"), 0x8001, "Peer");
+        let mut names = fixture::names();
+        names.add_field(TABLE, SOURCE, "SourceTime");
+        names.add_field(TABLE, STAMP, "Stamp");
+        fixture::add_field(root, TABLE, SOURCE, "SourceTime", 1, 5, 2, 1, 0);
+        fixture::add_field(root, TABLE, STAMP, "Stamp", 1, 2, 0, 8, 0);
+        let clock = "Case ( SourceTime ; Get ( CurrentTimeUTCMilliseconds ) )";
+        fixture::add_formula(root, &names, (TABLE, OCCURRENCE), STAMP, 5, clock);
+        fixture::code_in_list_of(root, NAME);
+        let list = [&[0x21][..], &[5], &[5], &[2]];
+        let mut definition = root.at(&list).unwrap().value.clone().unwrap();
+        definition[5..8].copy_from_slice(&[0xd0, 0, 0x40]);
+        root.put(&list, OwnedNode::leaf(Vec::new(), definition));
+        fixture::set_field_options(root, TABLE, fixture::CODE, 0x88);
+        let code = "If ( IsEmpty ( Stamp ) ; \"\" ; \"Ship\" )";
+        fixture::add_formula(root, &names, (TABLE, OCCURRENCE), fixture::CODE, 5, code);
+    });
+    folder.file("Peer.fmp12", PASSWORD, |_| {});
+    let mut provider = opened(&path);
+    let write = |record: Option<i64>, field: u64, value: &str| ScriptWrite {
+        record,
+        cells: [(field, (!value.is_empty()).then(|| value.to_owned()))].into(),
+        typed: [field].into(),
+        ..request.clone()
+    };
+    let mut saved = Vec::new();
+    for previewed in [false, true] {
+        for refused in [false, true] {
+            provider.begin_record_commit().unwrap();
+            let mut create = write(None, SOURCE, "");
+            if previewed {
+                let preview = provider.preview_new_record(&create).unwrap().unwrap();
+                create.prepared = Some(preview.id);
+            }
+            let held = provider.write_record(&create).unwrap().id;
+            let set = write(Some(held), SOURCE, "12/16/2026 10:00:00 AM");
+            if refused {
+                let error = provider.write_record(&set).unwrap_err();
+                assert_eq!(error.code, Some(3), "{error:?}");
+            } else {
+                // Stamp needs a sample not drawn yet: unknown, as Code.
+                let pending = provider.compute_pending(&set, &[]).unwrap().unwrap();
+                assert!(pending.unknown.contains(&STAMP), "{pending:?}");
+                assert!(pending.unknown.contains(&fixture::CODE), "{pending:?}");
+            }
+            provider
+                .write_record(&write(Some(held), NAME, "Unrelated"))
+                .unwrap_or_else(|e| panic!("previewed {previewed}, refused {refused}: {e:?}"));
+            provider.commit_record_session(false).unwrap();
+            saved.push(held);
+        }
+    }
+    provider.close();
+    let file = om_hbam::HbamFile::open(&path).unwrap();
+    let records = file.records(TABLE).unwrap();
+    for held in saved {
+        let stored = records.iter().find(|r| r.id == held as u64).unwrap();
+        assert_eq!(
+            stored.text(NAME).transpose().unwrap().as_deref(),
+            Some("Unrelated")
+        );
+        for field in [SOURCE, STAMP, fixture::CODE] {
+            assert_eq!(
+                stored.text(field).transpose().unwrap(),
+                None,
+                "{held}: {field}"
             );
         }
     }

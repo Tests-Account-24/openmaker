@@ -826,18 +826,10 @@ impl NativeProvider {
                             let context = match replaced {
                                 // As in hold(), the edit supplies the current
                                 // context, but what the record read at
-                                // creation stays (#1105, #1466). Its clock
-                                // samples do not: their log is shared with
-                                // the held record, and a pending read that
-                                // drew a new one would change what it saves
-                                // (#2032).
+                                // creation stays (#1105, #1466).
                                 true => {
                                     let fresh = window(self)?;
-                                    let clock = fresh.creation_utc_clock.clone();
-                                    WriteContext {
-                                        creation_utc_clock: clock,
-                                        ..crate::transaction::kept_from_creation(&context, fresh)
-                                    }
+                                    crate::transaction::kept_from_creation(&context, fresh)
                                 }
                                 false => context,
                             };
@@ -922,6 +914,18 @@ impl NativeProvider {
                     )
                 }
             };
+        // It replays the clock samples drawn and draws none: a held
+        // record's log is its own, and a sample a pending read added would
+        // be what its commit saves, even after the window discards the
+        // change read (#2032). A value needing a sample not drawn yet is
+        // unknown until a write draws it.
+        let context = WriteContext {
+            creation_utc_clock: context
+                .creation_utc_clock
+                .as_ref()
+                .map(om_data::rules::CreationUtcClock::replay_only),
+            ..context
+        };
         let mut environment = self.rule_environment(record.table, &plan, context)?;
         environment.serials = serials;
         if let Some(stamp) = &stamp {

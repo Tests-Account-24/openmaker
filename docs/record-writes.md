@@ -330,9 +330,10 @@ before the record commit writes it.
     unless it was written from a preview. A held new record still keeps
     what it read at creation: its creation defaults, the file's `$$`
     variables and other tables' globals
-    ([#1466](https://github.com/OpenMaker-Dev/openmaker/issues/1466)). Its
-    clock samples are kept only by its commit: a pending read does not
-    replay them ([#2032](https://github.com/OpenMaker-Dev/openmaker/issues/2032)).
+    ([#1466](https://github.com/OpenMaker-Dev/openmaker/issues/1466)), and
+    the `Get ( CurrentTimeUTCMilliseconds )` samples it has drawn, which a
+    pending read replays without drawing more
+    ([#2032](https://github.com/OpenMaker-Dev/openmaker/issues/2032)).
 
     A value of a pending record its commit may not store is unknown, field
     by field (`RecordPlan::pending_row`): a value its rules leave out (a
@@ -1136,8 +1137,16 @@ and scripted assignments to the measured global.
 A local Text or Number calculated auto-enter may read
 `Get ( CurrentTimeUTCMilliseconds )` at New Record, including through a
 custom function. Each field takes its own samples and replays them
-through later edits and commit of a held creation. Applying the same
-sampling to duplicate, import and portal creations is inferred.
+through later edits and commit of a held creation. Its pending values
+replay them too and draw none: a value that needs a sample not drawn
+yet, and every value computed from it, is unknown until a write draws
+it. The related-value-list check of a held record or a preview's record
+draws into a copy of the samples that it then drops, so a refused change
+leaves no sample for a later edit to save
+([#2032](https://github.com/OpenMaker-Dev/openmaker/issues/2032)). What
+FileMaker shows for such a field between edits of an uncommitted new
+record is unmeasured. Applying the same sampling to duplicate, import
+and portal creations is inferred.
 Evaluating a clock-dependent rule again on an existing record, and
 clock reads in hosted writes, validation and stored calculations, are
 outside this support.

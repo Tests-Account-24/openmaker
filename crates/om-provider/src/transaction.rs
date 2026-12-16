@@ -384,7 +384,7 @@ impl Held {
 /// record number when the change gives none, its creation defaults, its
 /// clock samples, the file's `$$` variables (#1105) and other tables'
 /// globals (#1466). Its pending values and its checks compute it with these
-/// too, except the clock samples, whose log they would add to (#2032).
+/// too; they replay its clock samples without adding to them (#2032).
 pub(crate) fn kept_from_creation(created: &WriteContext, context: WriteContext) -> WriteContext {
     WriteContext {
         record_number: context.record_number.or(created.record_number),
@@ -1423,12 +1423,8 @@ impl NativeProvider {
                 entry.script |= held.script;
                 // The check sees the values its commit will store: it
                 // computes them with the context hold() will keep, a new
-                // record's from creation (#1105, #1466). Not the held clock
-                // samples: their log is shared, and a refused check must not
-                // leave a sample behind (#2032).
-                let clock = context.creation_utc_clock.clone();
+                // record's from creation (#1105, #1466).
                 context = held.later_context(context);
-                context.creation_utc_clock = clock;
             }
             match held.map(|held| held.change) {
                 Some(Change::Deleted) => {
@@ -1480,10 +1476,20 @@ impl NativeProvider {
             }
         }
         changes.extend(cells.clone());
+        // The clock of a held record or a preview outlives the check: it
+        // replays the samples drawn, and what it draws stays its own, so a
+        // refused check leaves none for a later write to save (#2032). A
+        // new record's fresh clock is the write's own.
+        if record.is_some() || prepared.is_some() {
+            context.creation_utc_clock = context
+                .creation_utc_clock
+                .as_ref()
+                .map(om_data::rules::CreationUtcClock::private_copy);
+        }
         let mut environment = RecordEnvironment {
             serials,
             held: self.held_overlay(plan)?,
-            ..self.rule_environment(table.id, plan, context.clone())?
+            ..self.rule_environment(table.id, plan, context)?
         };
         if let Some(stamp) = stamp {
             stamp.apply(&mut environment);
