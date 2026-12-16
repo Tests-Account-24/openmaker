@@ -492,8 +492,9 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   reads the staged value, as in FileMaker Pro, and so does every
   calculation reading a record the transaction holds edited, also after
   leaving it and coming back (inferred). Until Commit Transaction, such a
-  record's stored calculations keep their stored values, and its related
-  sets follow its stored match fields.
+  record's [stored calculations](https://github.com/OpenMaker-Dev/openmaker/issues/2007)
+  keep their stored values, and its related sets follow its stored match
+  fields.
 
   Two differences remain in the portal trial. OpenMaker kept the field
   active on [Open Transaction](https://github.com/OpenMaker-Dev/openmaker/issues/1884),
