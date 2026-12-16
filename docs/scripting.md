@@ -1374,9 +1374,14 @@ Open items:
   and a grouped export's group keys read the order's entries through it,
   on any layout the found set is carried to: an entry the sort used is not
   left out later on a layout whose occurrence cannot reach it, and a
-  related entry is read from the related record the sort read, even where
-  the new layout's occurrence reaches that table differently. The groups
-  then follow the order the records are in. Leaving such an entry out of
+  related entry is read through the relationships from that occurrence,
+  even where the new layout's occurrence reaches that table differently.
+  The window keeps the occurrence the sort started from, not the keys it
+  read: each read follows the relationships and values current then.
+  While they are unchanged the groups follow the order the records are
+  in. A peer's change to a join or a related value between the sort and
+  the read can reach another related record or value, and a relationship
+  removed since fails with 103. Leaving such an entry out of
   the groups instead would group the records by fewer keys than ordered
   them, so one group could gather records the order keeps apart. This is
   OpenMaker's choice, following the rule that an entry is judged once;
@@ -1384,7 +1389,10 @@ Open items:
   ([#2149](https://github.com/OpenMaker-Dev/openmaker/issues/2149)). An
   export reads the sort fields up to the last one it groups by this way,
   as group keys and as columns; its other columns read from the current
-  layout's occurrence. The export matches a sort field to a group-by
+  layout's occurrence. Such a column of another occurrence of the
+  window's table is the record's own field, as on the layout sorted on:
+  it keeps its repetitions, and FMPXMLRESULT names it without its
+  occurrence [I]. The export matches a sort field to a group-by
   field only when both name the same occurrence, so after a layout change
   it does not group by an entry named through the earlier layout's
   occurrence, although summaries do

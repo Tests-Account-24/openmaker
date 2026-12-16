@@ -974,6 +974,8 @@ fn sort_by(entries: &[(u64, u64)]) -> ScriptStep {
 /// tasks, the occurrence sorted on (#2149): Ship's note "b" and Task 6's
 /// "c" put each in a group of its own, after the records without a note,
 /// as the order has them. Before, reading it from Tasks failed with 103.
+/// A repeating group key of Linked tasks, read from the record there,
+/// keeps its repetitions as on Linked tasks; before, only the first.
 #[test]
 fn grouped_exports_summarize_each_group() {
     use fixture::{RUNNING, SHARE, STATUS, TASK, TOTAL};
@@ -1114,6 +1116,80 @@ fn grouped_exports_summarize_each_group() {
         "Done\tTask 4\t4\t4\t1\t26\rOpen\tTask 3\t11\t11\t1\t\r\
          Done\tShip\t5\t5\t1\t\rDone\tTask 6\t6\t6\t1\t\r"
     );
+
+    // A group key of the window's table keeps its repetitions on another
+    // layout: Status repeats twice, and an export of `Linked tasks::Status`
+    // grouped by it, sorted on "Linked tasks", writes both on "Linked
+    // tasks" and again on "Tasks", where the key is read from the record
+    // as the sort read it. Before, "Tasks" wrote only the first.
+    let linked_status = FieldSpec::new(LINKED, STATUS);
+    let options = ExportOptions {
+        fields: vec![ExportField {
+            field: linked_status.clone(),
+            sum_by: FieldSpec::none(),
+        }],
+        group_by: vec![(linked_status, 1)],
+        formatting: false,
+        charset: om_transfer::ExportCharset::Utf8,
+        use_name_alias: Some(1),
+        field_names: None,
+    };
+    let scripts = vec![script(
+        1,
+        "Export repetitions",
+        vec![
+            fixture::on(86, true),
+            fixture::go_to_layout(LINKED_LAYOUT),
+            sort_by(&[(LINKED, STATUS)]),
+            set_variable("$p", "Get ( DocumentsPath ) & \"reps-linked.tab\""),
+            transfer::export_with(&["$p"], options.clone(), FileType::TabSeparated),
+            set_variable("$linked", "Get ( LastError )"),
+            fixture::go_to_layout(fixture::LAYOUT),
+            set_variable("$p", "Get ( DocumentsPath ) & \"reps-tasks.tab\""),
+            transfer::export_with(&["$p"], options, FileType::TabSeparated),
+            fixture::exit_with("$linked & \"/\" & Get ( LastError )"),
+        ],
+    )];
+    let repeating = Layout::new("grouped-reps");
+    let mut root = fixture::tree(&scripts, true);
+    fixture::add_calculated(&mut root);
+    fixture::set_field_repetitions(&mut root, fixture::TABLE, STATUS, 2);
+    fixture::add_occurrence(&mut root, LINKED, "Linked tasks", fixture::TABLE);
+    root.put(
+        &[&[4], &[5], &linked, &[16]],
+        om_scripts::text_node(&[], "Linked tasks"),
+    );
+    root.put(
+        &[&[4], &[5], &linked, &[2]],
+        OwnedNode::leaf(Vec::new(), fixture::layout_def(LINKED)),
+    );
+    // Write tests Open, Ship Done; repetition 2 is cell `Status * 256 + 2`.
+    for (id, status) in [(1u64, "Open"), (2, "Done")] {
+        for (cell, text) in [(STATUS, status), (STATUS * 256 + 2, "second")] {
+            root.put(
+                &[
+                    &t,
+                    &[5],
+                    &om_hbam::serial::encode(id),
+                    &om_hbam::slot::uint_segment(cell),
+                ],
+                om_scripts::text_node(&[], text),
+            );
+        }
+    }
+    let file = TempFile(repeating.0.join("Tasks.fmp12"));
+    fixture::write_tree(&file.0, &root);
+    let port = server::start(&file);
+    let (mut client, _) = server::logged_in(port, "grouped-reps");
+    assert_eq!(run(&mut client, 1), (0, "0/0".into()));
+    let both = "Done\u{1d}second\rOpen\u{1d}second\r";
+    for name in ["reps-linked.tab", "reps-tasks.tab"] {
+        assert_eq!(
+            std::fs::read_to_string(repeating.0.join("Documents").join(name)).unwrap(),
+            both,
+            "{name}"
+        );
+    }
 
     // The native case: values 10, 20, 30 in groups A, A, B, sorted by the
     // group field only; Group, Total, Running Total, Fraction.

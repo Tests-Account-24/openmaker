@@ -17,7 +17,8 @@
 //! The window keeps the occurrence it was sorted on as well: summaries'
 //! break groups and a grouped export's group keys read the order's
 //! entries through it, on any layout the found set is carried to, so
-//! that the groups follow the order the records are in (#2149).
+//! that the groups follow the order the records are in while the
+//! relationships and values the sort read are unchanged (#2149).
 //! Sort Records refuses a self join's field (3, #610). Sorts nested more
 //! than 16 deep inside one another, through related sort fields, stop with
 //! 3 (`om_data::host::SortNesting`). Value lists from fields and the
@@ -58,10 +59,14 @@ pub(super) struct WindowSort {
     /// The entries the sort used ([`ServerHost::kept_order`]).
     pub spec: SortSpec,
     /// The occurrence the sort ran on. Its entries are read through it
-    /// wherever the order groups records ([`ServerHost::groups`]), so a
-    /// related entry is read from the record the sort read it from, even
-    /// on a layout whose occurrence reaches it differently or not at all
-    /// (#2149). OpenMaker's choice: FileMaker is unmeasured [I].
+    /// wherever the order groups records ([`ServerHost::groups`]), also on
+    /// a layout whose occurrence reaches them differently or not at all
+    /// (#2149). This keeps where the sort started, not the keys it read:
+    /// each read follows the relationships and values current then. A
+    /// peer's change to a join or a related value between the sort and
+    /// the read can reach another related record or value, and a path
+    /// removed since fails with 103. OpenMaker's choice: FileMaker is
+    /// unmeasured [I].
     pub occurrence: u64,
 }
 
