@@ -2024,10 +2024,10 @@ script moves to another field or commits directly. Revert discards it.
 
 This requires one matching field object in a portal without its own
 sort or filter. OpenMaker checks that the account can create the row
-and change both the Number and the copied key. An empty result is
-refused (3) to avoid creating a row with only the key. If the layout
-does not permit editing the related field, a nonempty insert returns
-201. If the script ends in the field, the editor keeps the amount
+and change both the Number and the copied key. OpenMaker refuses an
+empty or invalid result (3) before creating a row. If the layout
+does not permit editing the related field, an otherwise valid insert
+returns 201. If the script ends in the field, the editor keeps the amount
 for the user's save. The step does not fire OnObjectEnter or
 OnObjectModify. These choices and validation as typed input are inferred.
 Select off remains unsupported in another table (3). Inserting
@@ -2156,8 +2156,16 @@ must be editable, non-global and reached through the same occurrence.
 It must have one repetition, no validation and either no auto-enter
 calculation or the default above.
 Both edits commit or revert together. OpenMaker refuses other
-existing drafts, a changed match key, an empty result or a row
-whose position no longer matches its identity (3).
+existing drafts, a changed match key or a row whose position no
+longer matches its identity (3).
+
+On a selected portal row, OpenMaker refuses an empty or
+[invalid result](https://github.com/OpenMaker-Dev/openmaker/issues/2261)
+before leaving another field or changing a draft (3). This keeps an
+unreadable calculation from replacing a saved value with `?`. A formula
+that returns the text `"?"` still follows the usual field checks.
+This safeguard is OpenMaker's choice. FileMaker Pro's behavior with
+an unreadable calculation is unmeasured.
 
 If the script ends in the field, the editor keeps the changed amount
 for the user to save or revert. After a
@@ -2492,7 +2500,7 @@ the 2 keeps the amount at 10 until OnObjectSave starts, when it becomes
 with Select on can replace the assigned 2 with 7 on that same
 new line. As with typing, the input changes immediately and the
 amount stays 10 until field save. Commit saves the line once.
-Revert discards it. The step requires a nonempty result, a single
+Revert discards it. The step requires a valid, nonempty result, a single
 matching Number editor in an unsorted, unfiltered portal and
 permission to create the row and edit the input and match key.
 OpenMaker refuses a draft already prepared for commit. When

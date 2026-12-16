@@ -3527,15 +3527,18 @@ impl<'a> WorkerHost<'a> {
                 if !creates && matches!(editor.target, portals::Target::Create) {
                     return Err(HostError::Unsupported);
                 }
+                // Refuse before leaving another editor or starting a draft.
+                // An unreadable calculation displays as "?", which is also
+                // valid literal input. Check the value before converting it.
+                if value.is_invalid() || self.text(&value).is_empty() {
+                    return Err(HostError::Unsupported);
+                }
                 let window = &self.s.file.window;
                 if let Some(row) = window
                     .state
                     .portal
                     .filter(|row| row.field.is_some_and(|object| object != editor.object))
                 {
-                    if self.text(&value).is_empty() {
-                        return Err(HostError::Unsupported);
-                    }
                     return self.run_act(
                         Act::InsertAssigned {
                             window: window.id(),

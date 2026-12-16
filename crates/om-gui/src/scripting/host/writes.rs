@@ -130,11 +130,6 @@ impl WorkerHost<'_> {
         let state = &self.s.file.window.state;
         let layout = state.layout.ok_or(HostError::Unsupported)?;
         let mut row = state.portal.ok_or(HostError::Unsupported)?;
-        // An empty result can mean the calculation failed. Do not erase
-        // a saved amount or create a record with only the copied key.
-        if self.text(value).is_empty() {
-            return Err(HostError::Unsupported);
-        }
         let capabilities = self.p().record_capabilities(layout).map_err(data_error)?;
         if !capabilities.can_edit_related(field.occurrence, field.field) {
             return Err(ErrorCode(FIELD_LOCKED).into());

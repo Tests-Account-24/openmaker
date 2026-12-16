@@ -2975,6 +2975,15 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         fixture::set_field_in(NOTES_OCCURRENCE, UNITS, "2").field_spec(),
     );
     units.set_calculation(0, Some(&fixture::calc("2")));
+    let mut unreadable = units.clone();
+    unreadable.set_calculation(
+        0,
+        Some(&Calculation {
+            context: Some(Calculation::NO_CONTEXT.to_vec()),
+            ..Default::default()
+        }),
+    );
+    let invalid_insert = vec![second.clone(), unreadable, commit.clone()];
     let mut five = insert.clone();
     five.set_calculation(0, Some(&fixture::calc("5")));
     let edit_both = vec![
@@ -3306,6 +3315,7 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
             vec![reading(r#""saved " & Sum ( Notes::Amount )"#)],
         ),
         fixture::script(19, "Insert typed prices", typed_prices),
+        fixture::script(20, "Unreadable insert", invalid_insert),
     ]);
     fixture::add_field(
         &mut root,
@@ -3511,6 +3521,28 @@ fn related_totals_read_the_first_draft_then_the_saved_amount_until_commit() {
         }
     };
     save(&mut app, Some("0|1|20|20/10|10"), "10", "1", "10");
+
+    // A formula with only a context has no readable expression. Its
+    // display text must never replace the saved quantity on row 2.
+    let started = app.state().scripts_started().len();
+    common::open_menu(&mut app, "Scripts");
+    common::click(&mut app, "Unreadable insert");
+    common::wait_until(&mut app, "the insert to stop", |app| {
+        app.state().scripts_started().len() > started && app.state().is_settled()
+    });
+    let rows = om_hbam::HbamFile::open(folder.file())
+        .unwrap()
+        .records(NOTES)
+        .unwrap();
+    let saved = rows.last().unwrap();
+    assert_eq!(saved.text(UNITS).transpose().unwrap().as_deref(), Some("1"));
+    assert!(!common::unsaved(&app));
+    let error = app.state().error().unwrap_or_default();
+    assert!(
+        error.contains("Insert Calculated Result") && error.contains("not supported"),
+        "{error}"
+    );
+    common::click(&mut app, "OK");
 
     // Saved prices 20 and 10. A deletion exposes the other line's edit
     // before commit, even when the deleted line was only a draft.
