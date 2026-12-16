@@ -2365,7 +2365,7 @@ fn a_restored_pdf_opens_on_its_pages_panel_with_an_unused_page_from() {
     }
 }
 
-fn conditional_formula(source: &str) -> om_data::formula::Formula {
+pub(super) fn conditional_formula(source: &str) -> om_data::formula::Formula {
     let mut schema = CalcSchema::new("Root", Locale::en_us());
     schema.add_table(5, "Rows");
     schema.add_occurrence(5, "Rows", 5);

@@ -744,10 +744,11 @@ fn preview_found_set_pages_render_and_controls_preserve_browse_context() {
         app.state().w.session.as_ref().unwrap().preview_position(),
         Some((2, 3))
     );
-    // A layout none of whose pages draws (#1368). Every record is in, yet a
-    // page that fails leaves the others untried: preparing them stalled the
-    // frame and read their values. The navigator goes on to them; once every
-    // page failed it offers none, until a layout that draws.
+    // A layout none of whose pages draws (#1368). Every page prints a field
+    // refused on every record: the first page that fails shows it, the
+    // others untried
+    // ([#2073](https://github.com/OpenMaker-Dev/openmaker/issues/2073)),
+    // and the navigator offers no pages until a layout that draws.
     let refused = "Unsupported repetition or field type in a repeating report field";
     let position = |app: &Harness<'_, OpenMakerApp>| {
         let session = app.state().w.session.as_ref().unwrap();
@@ -756,8 +757,19 @@ fn preview_found_set_pages_render_and_controls_preserve_browse_context() {
             session.planned_preview_position(),
         )
     };
-    app.state_mut().w.session.as_mut().unwrap().page_size = 9;
     app.state_mut().apply(&ctx, Action::SelectLayout(2));
+    shows(&mut app, &format!("Preview unavailable: {refused}"));
+    wait(&mut app, OpenMakerApp::is_settled);
+    shot(&mut app, "preview-unavailable-at-once");
+    assert_eq!(position(&app), (None, Some((0, 3))));
+    assert_eq!(app.get_by_label("Page Number").value().as_deref(), Some(""));
+    assert!(app.get_by_label("Next").accesskit_node().is_disabled());
+    // The same field, hidden by a condition, may not print. Every record is
+    // in, yet a page that fails leaves the others untried: preparing them
+    // stalled the frame and read their values. The navigator goes on to
+    // them; once every page failed it offers none.
+    app.state_mut().w.session.as_mut().unwrap().page_size = 9;
+    app.state_mut().apply(&ctx, Action::SelectLayout(4));
     shows(
         &mut app,
         &format!("Preview unavailable for page 1: {refused}"),
