@@ -1116,6 +1116,31 @@ other formula that reads the global's own value, by name or with
 `Self`, the step stops with error 3 rather than storing the assigned
 value. This includes a global Date default without the `?` test
 ([#1461](https://github.com/OpenMaker-Dev/openmaker/issues/1461)).
+It also stops when the formula may read the global some other way:
+through any `GetField`, `Evaluate`, `ExecuteSQL` or `ExecuteSQLe`, or
+through a custom function, called directly or by way of others, whose
+body names the field, uses `Self` or makes one of those dynamic reads.
+A function the file does not define or that does not decode, or a
+formula reaching more than 1,024 distinct functions, counts as such a
+read. The check reads the whole formula, so a branch that would not run
+counts too. New Record refuses these rules too. A function that reads
+only other fields is treated like the formula reading them itself
+([#2053](https://github.com/OpenMaker-Dev/openmaker/issues/2053)).
+
+The global Evaluate rule above is the one exception. Assigning its
+output keeps the assigned text, as FileMaker Pro did, when the rule is
+the measured one: a local single-repetition Text output with no
+validation, whose input is a plain Text field of the same table, local
+or global, with no auto-entry or validation, read through an occurrence
+that resolves to that table. New Record accepts the same rule and applies
+it as the paragraphs above describe: it refuses with 3 only when it would
+evaluate nonempty input. Where the formula's occurrence is missing from
+the catalog, Set Field refuses with 3, but New Record's planner still
+reduces a plain row-local input to blank and can succeed. An `Evaluate`
+of any other input, such as a calculation, refuses with 3 in New Record,
+and in Set Field when the assignment would run the calculation: with a
+non-replacing output (`0x00010008`), a non-empty assignment keeps the
+assigned text without evaluating, and only clearing the field refuses.
 
 A local desktop global Date can use the replacing rule
 `If ( D = "?" or IsEmpty ( D ) ; Get ( CurrentDate ) ; D )`.

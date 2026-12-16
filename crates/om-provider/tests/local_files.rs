@@ -5310,6 +5310,111 @@ fn global_text_auto_entry_reads_current_or_assigned_self() {
         }
     }
 
+    // A formula may read its global without naming it: through a custom
+    // function, nested or one the file lacks, GetField, or Evaluate of a
+    // calculation reading it. FileMaker is unmeasured there, so Set Field
+    // refuses instead of keeping the assigned text. A function reading
+    // only other fields does not refuse, nor does the measured Evaluate
+    // rule with a plain input (#2053).
+    const INDIRECT: [(u64, &str, &str, bool); 7] = [
+        (40, "Direct", r#"Reads ( "Initial" )"#, true),
+        (41, "Nested", r#"Outer ( "Initial" )"#, true),
+        (42, "Lost", r#"Missing ( "Initial" )"#, true),
+        (
+            43,
+            "Dynamic",
+            r#"If ( IsEmpty ( GetField ( "Dynamic" ) ) ; "Initial" ; GetField ( "Dynamic" ) )"#,
+            true,
+        ),
+        (44, "Unread", r#"Reads ( "Initial" )"#, false),
+        (
+            45,
+            "Evaluated",
+            r#"Let ( result = Evaluate ( Computed ) ; "" )"#,
+            true,
+        ),
+        (
+            46,
+            "Measured",
+            r#"Let ( result = Evaluate ( Source ) ; "" )"#,
+            false,
+        ),
+    ];
+    // Computed, an unstored calculation, reads Evaluated. Source is a
+    // plain local Text input.
+    const COMPUTED: u64 = 47;
+    const SOURCE: u64 = 48;
+    let path = folder.file("Indirect.fmp12", PASSWORD, |root| {
+        let mut names = fixture::names();
+        for (field, name, ..) in INDIRECT {
+            names.add_field(TABLE, field, name);
+        }
+        names.add_field(TABLE, COMPUTED, "Computed");
+        names.add_field(TABLE, SOURCE, "Source");
+        // Missing (3) is named but not in the file's catalog.
+        for (id, name) in [(1, "Reads"), (2, "Outer"), (3, "Missing")] {
+            names.add_custom_function(id, name, 1);
+        }
+        for (id, name, body) in [
+            (
+                1,
+                "Reads",
+                "If ( IsEmpty ( Tasks::Direct & Tasks::Nested ) ; d ; Tasks::Direct )",
+            ),
+            (2, "Outer", "Reads ( d )"),
+        ] {
+            let parameters = ["d".to_owned()];
+            let mut cx = om_formula::Context::new(&names);
+            cx.parameters = &parameters;
+            let body = om_formula::compile(body, &cx).unwrap();
+            for (key, text) in [(16, name), (33, "d")] {
+                root.put(
+                    &[&[16], &[5], &[id], &[key]],
+                    om_scripts::text_node(&[], text),
+                );
+            }
+            root.put(
+                &[&[16], &[5], &[id], &[35], &[6]],
+                om_hbam::OwnedNode::leaf(Vec::new(), om_formula::polish::encode(&body.expr)),
+            );
+        }
+        for (field, name, formula, _) in INDIRECT {
+            fixture::add_field(root, TABLE, field, name, 1, 1, 0, 0x1_0088, 0);
+            fixture::add_formula(root, &names, (TABLE, OCCURRENCE), field, 5, formula);
+        }
+        fixture::add_field(root, TABLE, COMPUTED, "Computed", 2, 1, 0, 0x2_0000, 0);
+        fixture::add_formula(
+            root,
+            &names,
+            (TABLE, OCCURRENCE),
+            COMPUTED,
+            5,
+            r#"If ( IsEmpty ( Evaluated ) ; "G" ; Evaluated )"#,
+        );
+        fixture::add_field(root, TABLE, SOURCE, "Source", 1, 1, 0, 0, 0);
+    });
+    let mut provider = opened(&path);
+    for (field, name, _, refused) in INDIRECT {
+        for text in ["", "Manual"] {
+            let result = provider.set_global(TABLE, field, 1, text);
+            let data = provider
+                .calc_data(&[CalcNeed::Globals { table: TABLE }])
+                .unwrap();
+            let stored = match data.globals[&TABLE].get(field, 1) {
+                Some(Value::Text(text)) => Some(text.as_str().to_owned()),
+                None => None,
+                other => panic!("expected a Text global, got {other:?}"),
+            };
+            if refused {
+                assert_eq!(result.unwrap_err().code, Some(3), "{name}, {text:?}");
+                assert_eq!(stored, None, "{name}");
+            } else {
+                result.unwrap();
+                assert_eq!(stored.unwrap_or_default(), text, "{name}");
+            }
+        }
+    }
+
     // A typed related creation keeps the nonempty global only when
     // the formula returns Self unchanged. A suffix could change it.
     use fixture::{BODY, NOTES, NOTES_OCCURRENCE};

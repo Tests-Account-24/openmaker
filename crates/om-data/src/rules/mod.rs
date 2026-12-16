@@ -3322,9 +3322,11 @@ impl RecordPlan {
                     .as_ref()
                     .map(|formula| {
                         global_text_self::classify(
+                            &schema,
+                            table,
                             &def,
                             Some(&options),
-                            &formula.formula.polish,
+                            &formula.formula,
                             local,
                         )
                     })

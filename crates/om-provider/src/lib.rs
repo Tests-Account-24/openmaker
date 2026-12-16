@@ -2253,10 +2253,12 @@ impl NativeProvider {
             .table(table)
             .and_then(|table| table.fields.get(&field))
             .ok_or_else(|| DataError::with_code(102, "The field is missing."))?;
-        let options = self
+        let catalog = self
             .catalog
             .table(table)
-            .and_then(|table| table.field(field))
+            .ok_or_else(|| DataError::with_code(102, "The field is missing."))?;
+        let options = catalog
+            .field(field)
             .and_then(om_hbam::Field::decoded_options);
         let date = om_data::rules::global_date_assignment(
             &schema,
@@ -2270,7 +2272,7 @@ impl NativeProvider {
             Some(date) => date,
             None => om_data::rules::global_text_assignment(
                 &schema,
-                table,
+                catalog,
                 definition,
                 options.as_ref(),
                 local,
