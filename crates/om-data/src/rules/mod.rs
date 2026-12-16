@@ -6611,6 +6611,40 @@ impl RecordPlan {
             .collect()
     }
 
+    /// The stored Text fields whose stored or auto-entered formula reads
+    /// one of `cells`, directly or through other such fields, the fields
+    /// of `cells` left out. A write's formulas read the character styles a
+    /// script step gave `cells` (#1990, [`WriteContext::styled`]), which
+    /// a preview, reading text alone, does not show (#2391).
+    pub fn styled_from<'a>(&self, cells: impl IntoIterator<Item = &'a u64>) -> BTreeSet<u64> {
+        let given: BTreeSet<u64> = cells
+            .into_iter()
+            .filter_map(|cell| Some(self.cell_field(*cell)?.0))
+            .collect();
+        let mut from = given.clone();
+        loop {
+            let more: Vec<u64> = self
+                .fields
+                .iter()
+                .filter(|(id, field)| {
+                    !from.contains(id)
+                        && field.in_row()
+                        && field.data_type == DataType::Text
+                        && field.expression.as_ref().is_some_and(|expression| {
+                            expression.dependencies.iter().any(|d| from.contains(d))
+                        })
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            from.extend(more);
+        }
+        from.retain(|id| !given.contains(id));
+        from
+    }
+
     /// `fields` with every field computed from one, directly or through
     /// others.
     fn computed_from(&self, mut fields: BTreeSet<u64>) -> BTreeSet<u64> {

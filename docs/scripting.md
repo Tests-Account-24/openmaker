@@ -683,7 +683,10 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   unchanged ([record-writes.md](record-writes.md),
   [#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990),
   [#2390](https://github.com/OpenMaker-Dev/openmaker/issues/2390);
-  inferred, FileMaker is unmeasured).
+  inferred, FileMaker is unmeasured). Before the commit a script reads
+  that text with its styles, and a stored calculation of it returns 3
+  ([#2391](https://github.com/OpenMaker-Dev/openmaker/issues/2391);
+  FileMaker is unmeasured).
 - New Window opens an OS window with its own layout, found set, mode and
   record; Select Window and Close Window work by name.
 - If a script leaves an edit before the desktop loads the record's page,

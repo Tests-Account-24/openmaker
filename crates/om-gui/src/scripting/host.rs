@@ -2855,11 +2855,21 @@ impl<'a> WorkerHost<'a> {
         .flatten();
         if let Some((table, record)) = own {
             if let Some(mut values) = self.stored_values(table.id, record) {
+                // Its cells with character styles, which the layers of text
+                // below read as their text alone.
+                let stored_styles: Vec<_> = values
+                    .values
+                    .iter()
+                    .filter(|(_, value)| !value.to_text(&cx).is_plain())
+                    .map(|(key, value)| (*key, value.clone()))
+                    .collect();
+                let (cells, typed) = self.own_cells(table, record);
+                let styles = state.uncommitted.kept_styles(&cells, &typed);
                 // Its stored calculations and other entered values as the
                 // commit would store them over what the window changed
                 // (#1104); a field the provider cannot know now keeps its
                 // stored value. The window's own changes come over them.
-                let pending = self.pending_own(table, record);
+                let pending = self.pending_own(table, record, (cells, typed), styles.clone());
                 if let Some(pending) = &pending {
                     if !pending.unavailable.is_empty() {
                         values.unavailable_fields = Some(Arc::new(pending.unavailable.clone()));
@@ -2922,6 +2932,7 @@ impl<'a> WorkerHost<'a> {
                         .collect();
                     apply_cells(&mut values, table, &self_values, &cx);
                 }
+                keep_styles(&mut values, table, stored_styles, &styles, &cx);
                 out.push((table.id, record, Arc::new(values)));
             }
         }
@@ -2957,34 +2968,21 @@ impl<'a> WorkerHost<'a> {
     /// and its other unsaved records (`DataProvider::compute_pending`,
     /// #1104), once per change of them. `None` when the provider cannot
     /// compute it, or the window holds a change it cannot be told: a
-    /// related record to delete with the commit.
+    /// related record to delete with the commit. `cells` and `typed` are
+    /// its cells and the user's typing among them ([`Self::own_cells`]),
+    /// `styled` the styled text its commit writes: the provider leaves
+    /// the formulas that read it unknown (`RecordPlan::styled_from`).
     fn pending_own(
         &self,
         table: &om_data::host::TableDef,
         record: u64,
+        (cells, typed): (super::Cells, std::collections::BTreeSet<u64>),
+        styled: std::collections::BTreeMap<u64, om_data::calc::Text>,
     ) -> Option<Arc<om_data::PendingValues>> {
         let state = &self.s.file.window.state;
         let open = &state.uncommitted;
         if open.related.iter().any(|draft| draft.deleted) {
             return None;
-        }
-        // Its cells as its commit writes them (`Window::commit`): a value
-        // no script set is the user's typing.
-        let mut cells = open.cells.clone();
-        let mut typed = std::collections::BTreeSet::new();
-        for (name, value) in &state.drafts {
-            if let Some(def) = table.fields.values().find(|f| f.name == *name) {
-                if open.cells.get(&def.id) != Some(value) {
-                    typed.insert(def.id);
-                }
-                cells.insert(def.id, value.clone());
-            }
-        }
-        for draft in &open.related {
-            if draft.table == table.id && draft.record == Some(record) {
-                cells.extend(draft.cells.clone());
-                typed.extend(draft.user_typed());
-            }
         }
         // The write its commit would make (`Window::commit`), in the
         // window's context: its layout and the session's privilege set.
@@ -3003,7 +3001,7 @@ impl<'a> WorkerHost<'a> {
             single_field_step,
             assignments: open.assignments.clone(),
             assigned_history: open.assigned_history.clone(),
-            styled: Default::default(),
+            styled,
         };
         let others: Vec<om_data::PendingRecord> = open
             .related
@@ -3022,6 +3020,35 @@ impl<'a> WorkerHost<'a> {
             })
             .collect::<Option<_>>()?;
         self.pending_values(own, others, open.session)
+    }
+
+    /// The window's own record `record` of `table`: its cells as its
+    /// commit writes them (`Window::commit`), and the user's typing among
+    /// them, a value no script set.
+    fn own_cells(
+        &self,
+        table: &om_data::host::TableDef,
+        record: u64,
+    ) -> (super::Cells, std::collections::BTreeSet<u64>) {
+        let state = &self.s.file.window.state;
+        let open = &state.uncommitted;
+        let mut cells = open.cells.clone();
+        let mut typed = std::collections::BTreeSet::new();
+        for (name, value) in &state.drafts {
+            if let Some(def) = table.fields.values().find(|f| f.name == *name) {
+                if open.cells.get(&def.id) != Some(value) {
+                    typed.insert(def.id);
+                }
+                cells.insert(def.id, value.clone());
+            }
+        }
+        for draft in &open.related {
+            if draft.table == table.id && draft.record == Some(record) && !draft.deleted {
+                cells.extend(draft.cells.clone());
+                typed.extend(draft.user_typed());
+            }
+        }
+        (cells, typed)
     }
 
     fn pending_values(
@@ -4141,12 +4168,8 @@ pub(crate) fn apply_cells(
     cx: &Ctx,
 ) {
     for (cell, value) in cells {
-        let (field, repetition) = match table.fields.get(cell) {
-            Some(def) => (def, 1),
-            None => match table.fields.get(&(cell >> 8)) {
-                Some(def) => (def, (cell & 0xff) as u32),
-                None => continue,
-            },
+        let Some((field, repetition)) = cell_field(table, *cell) else {
+            continue;
         };
         let text = value.clone().unwrap_or_default();
         values.set(
@@ -4154,6 +4177,57 @@ pub(crate) fn apply_cells(
             repetition,
             stored_value(&text, field.value_type, cx),
         );
+    }
+}
+
+/// The field and repetition of `cell` (a field's id, or `F * 256 + n` for
+/// repetition n).
+fn cell_field(
+    table: &om_data::host::TableDef,
+    cell: u64,
+) -> Option<(&om_data::host::FieldDef, u32)> {
+    match table.fields.get(&cell) {
+        Some(def) => Some((def, 1)),
+        None => Some((table.fields.get(&(cell >> 8))?, (cell & 0xff) as u32)),
+    }
+}
+
+/// A record's values, over which [`apply_cells`] laid the text of its
+/// unsaved cells, read with the character styles its commit stores
+/// (#2391): `stored`, its stored values with styles, where it still holds
+/// their text, which a commit leaves as stored; over them `styled`, the
+/// styled text script steps gave its cells
+/// ([`super::window::Uncommitted::kept_styles`]). A styled cell a formula
+/// replaced, which the commit computes from the styled text and a preview
+/// from the text alone, is unavailable (3).
+fn keep_styles(
+    values: &mut om_data::host::RecordValues,
+    table: &om_data::host::TableDef,
+    stored: Vec<((u64, u32), Value)>,
+    styled: &std::collections::BTreeMap<u64, om_data::calc::Text>,
+    cx: &Ctx,
+) {
+    for (key, value) in stored {
+        if let Some(held) = values.values.get_mut(&key) {
+            let text = held.to_text(cx);
+            if text.is_plain() && text.as_str() == value.to_text(cx).as_str() {
+                *held = value;
+            }
+        }
+    }
+    for (cell, text) in styled {
+        let Some((field, repetition)) = cell_field(table, *cell) else {
+            continue;
+        };
+        let held = values.get(field.id, repetition).map(|v| v.to_text(cx));
+        if held.as_ref().map_or("", |held| held.as_str()) == text.as_str() {
+            let value = om_data::host::stored_text(text.clone(), field.value_type, cx);
+            values.set(field.id, repetition, value);
+        } else {
+            let mut fields = values.unavailable_fields.as_deref().cloned();
+            fields.get_or_insert_default().insert(field.id);
+            values.unavailable_fields = fields.map(Arc::new);
+        }
     }
 }
 

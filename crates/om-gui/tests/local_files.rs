@@ -4588,7 +4588,12 @@ fn field_steps_rewrite_dates_and_stamps_and_duplicate_keeps_a_time_only_stamp() 
 /// ([#1990](https://github.com/OpenMaker-Dev/openmaker/issues/1990)).
 /// Plain text stays an unformatted cell, and so does an auto-entered
 /// account name that replaces styled text of its length. A styled global
-/// is refused too, even set to itself, keeping its stored color.
+/// is refused too, even set to itself, keeping its stored color. Before
+/// Commit a script reads the styled value with its color, and the saved
+/// one while another field's change is held, so writing either back keeps
+/// it; a stored calculation of it, computed then from its text alone,
+/// reads as error 3
+/// ([#2391](https://github.com/OpenMaker-Dev/openmaker/issues/2391)).
 #[test]
 fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     use fixture::{COUNT, NAME, SETTING, TABLE};
@@ -4599,6 +4604,8 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     const BIG: u64 = 41;
     const LOUD: u64 = 42;
     const WHO: u64 = 43;
+    const OTHER: u64 = 44;
+    const COPY: u64 = 45;
     let folder = Folder::new("styled-set-field");
     let mut commit = om_scripts::ScriptStep::new(75);
     commit.flags |= om_scripts::flag::NO_INTERACT;
@@ -4612,6 +4619,17 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
             fixture::set_field(NOTE, r#"TextColor ( "Overdue" ; RGB ( 255 ; 0 ; 0 ) )"#),
             fixture::set_field(NOTE, r#"TextColor ( "Overdue" ; RGB ( 255 ; 0 ; 0 ) )"#),
             error("$red"),
+            // Read before Commit with its color, and written back with it
+            // (#2391).
+            fixture::set_variable(
+                "$css",
+                r#"PatternCount ( GetAsCSS ( GetField ( "Tasks::Note" ) ) ; "FF0000" )"#,
+            ),
+            fixture::set_field(NOTE, r#"GetField ( "Tasks::Note" ) & "!""#),
+            error("$again"),
+            // A stored calculation of it, computed before Commit from its
+            // text alone, is not read.
+            fixture::set_variable("$copy", r#"EvaluationError ( GetField ( "Tasks::Copy" ) )"#),
             fixture::set_field(BIG, r#"TextSize ( "Big" ; 24 )"#),
             error("$big"),
             fixture::set_field(LOUD, r#"TextStyleAdd ( "Loud" ; Bold )"#),
@@ -4628,23 +4646,48 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
             error("$global"),
             commit.clone(),
             error("$saved"),
+            // The saved color, read while another field's change is held.
+            fixture::set_field(OTHER, r#""x""#),
+            fixture::set_variable(
+                "$stored",
+                r#"PatternCount ( GetAsCSS ( GetField ( "Tasks::Note" ) ) ; "FF0000" )"#,
+            ),
+            fixture::set_field(NOTE, r#"GetField ( "Tasks::Note" ) & "?""#),
+            commit.clone(),
             // A new record is held in the window's record session.
             om_scripts::ScriptStep::new(7), // New Record/Request
             fixture::set_field(NOTE, r#"TextColor ( "New" ; RGB ( 255 ; 0 ; 0 ) )"#),
             commit,
             show(
-                r#"$red & "|" & $big & "|" & $bold & "|" & $number & "|" & $restyled & "|" & $global & "|" & PatternCount ( GetAsCSS ( Tasks::Setting ) ; "FF0000" ) & "|" & $saved & "|" & Get ( LastError )"#,
+                r#"$red & "|" & $css & "|" & $again & "|" & $copy & "|" & $stored & "|" & $big & "|" & $bold & "|" & $number & "|" & $restyled & "|" & $global & "|" & PatternCount ( GetAsCSS ( Tasks::Setting ) ; "FF0000" ) & "|" & $saved & "|" & Get ( LastError )"#,
             ),
         ],
     );
     let mut root = fixture::tree(&[script], true);
     fixture::add_local_accounts(&mut root);
     add_name_field(&mut root);
-    for (id, name) in [(NOTE, "Note"), (BIG, "Big"), (LOUD, "Loud")] {
+    for (id, name) in [
+        (NOTE, "Note"),
+        (BIG, "Big"),
+        (LOUD, "Loud"),
+        (OTHER, "Other"),
+    ] {
         fixture::add_field(&mut root, TABLE, id, name, 1, 1, 0, 0, 0);
     }
     // Modification account name (variable 9).
     fixture::add_field(&mut root, TABLE, WHO, "Who", 1, 1, 9, 0x1, 0);
+    // Copy, a stored Text calculation of Note.
+    fixture::add_field(&mut root, TABLE, COPY, "Copy", 2, 1, 0, 0, 0);
+    let mut names = fixture::names();
+    names.add_field(TABLE, NOTE, "Note");
+    fixture::add_formula(
+        &mut root,
+        &names,
+        (TABLE, fixture::OCCURRENCE),
+        COPY,
+        5,
+        "Note",
+    );
     let red = vec![0, 4, 0, 0, 0, 0, 0, 12, 255, 0, 0, 255, 0];
     // Setting stored as "Red" in red: the text's byte and character
     // counts, its SCSU bytes (ASCII) and one run of the style.
@@ -4671,7 +4714,7 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
     wait_open(&mut app);
     common::open_menu(&mut app, "Scripts");
     common::click(&mut app, "Style");
-    common::wait_for_label(&mut app, "0|0|3|3|3|3|1|0|0");
+    common::wait_for_label(&mut app, "0|1|0|3|1|0|3|3|3|3|1|0|0");
     common::click(&mut app, "OK");
     let rows = om_hbam::HbamFile::open(folder.file())
         .unwrap()
@@ -4688,10 +4731,14 @@ fn set_field_saves_a_color_or_size_and_refuses_other_styles() {
         (text.text, runs)
     };
     let size = vec![0, 2, 0, 0, 0, 0, 0, 24, 0, 0, 0, 255, 0];
+    // The text added after the red run, an unformatted run.
+    let plain = vec![0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 255, 0];
     assert_eq!(
         styled(0, NOTE),
-        ("Overdue".into(), vec![(0..7, red.clone())])
+        ("Overdue!?".into(), vec![(0..7, red.clone()), (7..9, plain)])
     );
+    // The commit computed Copy with Note's styles.
+    assert_eq!(styled(0, COPY), styled(0, NOTE));
     assert_eq!(styled(0, BIG), ("Big".into(), vec![(0..3, size)]));
     assert_eq!(styled(0, NAME), ("Plain".into(), Vec::new()));
     assert_eq!(styled(0, WHO), (fixture::ACCOUNT.into(), Vec::new()));

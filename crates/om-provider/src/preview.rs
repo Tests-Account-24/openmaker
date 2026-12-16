@@ -695,6 +695,11 @@ impl NativeProvider {
         }
         let mut affected = BTreeSet::new();
         let mut proposed_self = BTreeSet::new();
+        // Text fields whose formulas the commit computes from a script
+        // step's styled text: computed here from its text alone, they are
+        // unknown, and a read fails with 3 rather than show no styles
+        // (#2391).
+        let mut styled_from = BTreeSet::new();
         if !write.cells.is_empty() {
             let (_, plan) = self.table_plan(table)?;
             affected.extend(plan.replacing_groups_assigned(&write.cells));
@@ -705,6 +710,8 @@ impl NativeProvider {
                 .then_some(*cell)
             }));
             affected.extend(&proposed_self);
+            styled_from = plan.styled_from(write.styled.keys());
+            affected.extend(&styled_from);
         }
         let unavailable = || {
             (!affected.is_empty()).then(|| om_data::PendingValues {
@@ -753,7 +760,7 @@ impl NativeProvider {
             Unknown::new(),
             Some(at),
         );
-        let (row, unknown) = match computed {
+        let (row, mut unknown) = match computed {
             Ok(Some((_, Some(values)))) => values,
             Ok(_) => return Ok(unavailable()),
             Err(_) if !affected.is_empty() => return Ok(unavailable()),
@@ -768,6 +775,7 @@ impl NativeProvider {
                 values.entry(*cell).or_insert(None);
             }
         }
+        unknown.extend(styled_from);
         let unavailable = affected.intersection(&unknown).copied().collect();
         proposed_self.retain(|cell| !unknown.contains(cell));
         for cell in &proposed_self {
