@@ -146,6 +146,12 @@ OpenMaker does the same with the window's record session
   creator, a creation timestamp, a UUID key) and stored calculations of
   its own fields show on record pages and to calculations, a script's
   among them, before the commit. A later change computes them again.
+  The check against a related file's value list that comes before op71,
+  and that of each later change, computes the record with the same
+  clock and UUID, so it judges the values the record holds and its
+  commit stores ([#2186](https://github.com/OpenMaker-Dev/openmaker/issues/2186)).
+  FileMaker has no such separate check: this is OpenMaker's own
+  consistency, not a measured behavior.
   Lookups, related values and `Random` are left to the commit. This holds
   for every new record a transaction holds, a script's Open Transaction
   too.

@@ -660,7 +660,7 @@ impl CreationUtcClock {
         if self.replay_only {
             return Ok(None);
         }
-        let value = match scripted_utc::next() {
+        let value = match scripted::utc() {
             Some(sample) => Value::number(sample),
             None => crate::host::session::utc_milliseconds()?,
         };
@@ -669,30 +669,43 @@ impl CreationUtcClock {
     }
 }
 
-/// Samples a test gives the creation clock's next draws on its thread
-/// (feature `test-clock`), so that two draws decide a formula differently
-/// rather than by chance.
+/// What a test gives the next draws on its thread (feature `test-clock`):
+/// the creation clock's samples and new records' UUIDs, so that two draws
+/// decide a formula differently rather than by chance.
 #[cfg(feature = "test-clock")]
-mod scripted_utc {
+mod scripted {
     use std::cell::RefCell;
     use std::collections::VecDeque;
 
     thread_local! {
         static SAMPLES: RefCell<VecDeque<i64>> = const { RefCell::new(VecDeque::new()) };
+        static UUIDS: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
     }
 
-    pub(super) fn next() -> Option<i64> {
+    pub(super) fn utc() -> Option<i64> {
         SAMPLES.with(|samples| samples.borrow_mut().pop_front())
     }
 
-    pub(super) fn replace(next: Vec<i64>) -> Vec<i64> {
+    pub(super) fn replace_utc(next: Vec<i64>) -> Vec<i64> {
         SAMPLES.with(|samples| samples.replace(next.into()).into())
+    }
+
+    pub(super) fn uuid() -> Option<String> {
+        UUIDS.with(|uuids| uuids.borrow_mut().pop_front())
+    }
+
+    pub(super) fn replace_uuids(next: Vec<String>) -> Vec<String> {
+        UUIDS.with(|uuids| uuids.replace(next.into()).into())
     }
 }
 
 #[cfg(not(feature = "test-clock"))]
-mod scripted_utc {
-    pub(super) fn next() -> Option<i64> {
+mod scripted {
+    pub(super) fn utc() -> Option<i64> {
+        None
+    }
+
+    pub(super) fn uuid() -> Option<String> {
         None
     }
 }
@@ -703,7 +716,29 @@ mod scripted_utc {
 /// the previous call.
 #[cfg(feature = "test-clock")]
 pub fn script_creation_utc_samples(next: impl IntoIterator<Item = i64>) -> Vec<i64> {
-    scripted_utc::replace(next.into_iter().collect())
+    scripted::replace_utc(next.into_iter().collect())
+}
+
+/// The UUID a write's rules read as `Get ( UUID )`
+/// ([`RecordEnvironment::uuid`]): a random version 4 UUID in FileMaker's
+/// upper-case form, `None` without system randomness.
+pub fn record_uuid() -> Option<String> {
+    if let Some(uuid) = scripted::uuid() {
+        return Some(uuid);
+    }
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).ok()?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Some(crate::host::layout_objects::uuid_text(&bytes))
+}
+
+/// Test builds only: the next UUIDs [`record_uuid`] gives on this thread
+/// are `next`, in order, before it draws random ones again. Returns the
+/// UUIDs left unused from the previous call.
+#[cfg(feature = "test-clock")]
+pub fn script_record_uuids(next: impl IntoIterator<Item = String>) -> Vec<String> {
+    scripted::replace_uuids(next.into_iter().collect())
 }
 
 /// How much the writer can establish about the order of local edits.

@@ -28,7 +28,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [dev-dependencies]
 om-calc = { path = "../om-calc" }
-# Tests give a new record's clock samples that decide its formulas.
+# Tests give a new record's clock samples and UUID that decide its formulas.
 om-data = { path = "../om-data", features = ["test-clock"] }
 om-rctransaction = { path = "../om-rctransaction" }
 om-scripts = { path = "../om-scripts" }
