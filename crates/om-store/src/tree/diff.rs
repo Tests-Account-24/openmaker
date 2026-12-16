@@ -203,31 +203,24 @@ impl<S: PageStore + ?Sized> Outside<'_, S> {
     }
 
     /// Holds item `at` of `leaf` to the item given before it: the one
-    /// before it in the leaf, or for the leaf's first the last of the leaf
-    /// read before.
-    fn follows(&mut self, leaf: &Arc<Page>, at: usize) -> Result<()> {
-        if kept(Check::WalkOrder) {
-            let follows = match (at, &self.last) {
-                (0, None) => true,
-                (0, Some((before, i))) => {
-                    self.pages
-                        .follows(before, *i, leaf, 0, Direction::Forward)?
-                }
-                _ if leaf.keys_ordered() => true,
-                _ => self
-                    .pages
-                    .follows(leaf, at - 1, leaf, at, Direction::Forward)?,
-            };
-            if !follows {
-                return Err(fault(
-                    leaf.number(),
-                    leaf.hash(),
-                    Fault::Malformed(NOT_FOLLOWING),
-                ));
+    /// before it in the leaf, or for the leaf's first the last item of the
+    /// leaf read before. Asked only of a leaf's first item and of the items
+    /// of a leaf whose bytes do not prove its keys in order, the others
+    /// following by construction.
+    fn follows(&self, leaf: &Page, at: usize) -> Result<()> {
+        let follows = match (at, &self.last) {
+            (0, None) => true,
+            (0, Some((before, i))) => {
+                self.pages
+                    .follows(before, *i, leaf, 0, Direction::Forward)?
             }
-        }
-        if at + 1 == leaf.count() {
-            self.last = Some((Arc::clone(leaf), at));
+            _ => self
+                .pages
+                .follows(leaf, at - 1, leaf, at, Direction::Forward)?,
+        };
+        if !follows {
+            let why = Fault::Malformed(NOT_FOLLOWING);
+            return Err(fault(leaf.number(), leaf.hash(), why));
         }
         Ok(())
     }
@@ -239,10 +232,17 @@ impl<S: PageStore + ?Sized> Outside<'_, S> {
                     let at = *i;
                     *i += 1;
                     let leaf = Arc::clone(leaf);
-                    self.follows(&leaf, at)?;
+                    if (at == 0 || !leaf.keys_ordered()) && kept(Check::WalkOrder) {
+                        self.follows(&leaf, at)?;
+                    }
                     return self.item(leaf, at).map(Some);
                 }
-                self.leaf = None;
+                // Its last item is the one the next leaf's first follows.
+                if let Some((leaf, _)) = self.leaf.take() {
+                    if let Some(last) = leaf.count().checked_sub(1) {
+                        self.last = Some((leaf, last));
+                    }
+                }
             }
             let Some((page, i)) = self.stack.last_mut() else {
                 return Ok(None);
