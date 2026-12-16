@@ -2903,8 +2903,12 @@ stored tab order.
   Until the host answers, the field is what was sent: the canvas takes no
   drag or click, the Inspector's controls take no input, and Revert Layout
   waits.
-  - Placed: every window of the file reads the layout again, and the edit
-    box shows in Layout mode and in Browse.
+  - After placement, every window of the file reads the layout again.
+    The edit box appears in Layout mode and Browse. If another client
+    deletes the field before that read, OpenMaker keeps any unsaved
+    control change and warns that it cannot be saved, even if the field
+    never appeared on the canvas ([#1146](https://github.com/OpenMaker-Dev/openmaker/issues/1146)).
+    FileMaker Pro locks the layout during editing.
   - The layout changed since it was shown (306): nothing is written, the
     remaining drafts are retained and the layout is read again. Their
     original revisions are kept, so Save cannot silently overwrite another
