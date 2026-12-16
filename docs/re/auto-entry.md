@@ -618,6 +618,28 @@ comparison omitted account and time information. The closed cell kept
 the three runs written by OpenMaker. Their colors and italic settings
 matched the seven native runs on the corresponding lines.
 
+[O] In a separate sample, six cells of a stored Text calculation had
+one color over the whole value. Each `ff/01` stream was 37 bytes long.
+One run at UTF-16 offset zero selected style 0, with no terminal run.
+The only style had use count 1, length 13, mask `0x0004`, RGBA
+`00 00 00 ff` and no extension. The font and size slots varied (4
+and 12, or 8 and 14) with their mask bits clear.
+
+[O] Another stored Text calculation in those six records had three
+visible runs and no terminal run. Each style had length 13, use count
+1 and no extension. The first used mask `0x3fb2`, faces zero and size
+24, the second mask zero and the third mask `0x0002` and size 16.
+The middle run covered one UTF-16 unit. The first covered one or two.
+
+[I] From the [character masks](layout-model.md#81-stored-character-style-masks),
+`0x3fb2` sets the point size and explicitly resets the faces to Plain,
+whereas `0x0002` leaves the faces inherited.
+
+[I] The same color mask and opaque alpha apply to a `TextColor` run
+within mixed text. A reader can ignore the masked-out slots when
+comparing colors. The exact stream FileMaker Pro writes for a new
+auto-entry combining a color with existing runs is unmeasured.
+
 [O] On a separate copy AppleScript assigned 23 successive integers to
 one listed Number field. Each result ended with the entire previous
 history. The length grew from 145 to 992 characters at edit 16, 1045 at
@@ -2245,6 +2267,19 @@ After reopening, both globals were nonempty and differed from the default.
 [U] Whether portal creation evaluates this formula again or leaves the
 global alone. Both yield the same text. An empty global, a formula that
 changes nonempty text and creation by script alone remain unmeasured.
+
+[U] Set Field on a global whose formula reads it only indirectly: through
+a custom function whose body names the field, or through `GetField` or
+`Evaluate` text that names it
+([#2053](https://github.com/OpenMaker-Dev/openmaker/issues/2053)).
+Two related runs suggest that names resolved at run time are not change
+triggers. An ordinary field did not recalculate when a field reached
+only through `GetField` changed
+([GetField in a local custom auto-enter helper](#getfield-in-a-local-custom-auto-enter-helper)).
+A replacing global with the [discarded Evaluate rule](#a-global-calculation-discarding-an-evaluate-result)
+kept text assigned to it directly, but the evaluated text there did not
+name the global. Whether a field named in a custom function's body
+triggers its caller has not been compared.
 
 ### A global Date defaulting to today
 

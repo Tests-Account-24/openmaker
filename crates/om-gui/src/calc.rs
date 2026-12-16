@@ -2981,6 +2981,17 @@ impl<'a> Evaluator<'a> {
         (!measure.pending).then_some(plan)
     }
 
+    /// Why no page of `plan` can be drawn, known before any of its records is
+    /// read ([`crate::report::plan_refusal`]), in this layout's schema.
+    pub fn report_refusal(
+        &self,
+        layout: &om_layout::Layout,
+        plan: &om_layout::pagination::ReportPlan,
+        content: &mut impl crate::report::ReportContent,
+    ) -> Option<crate::report::ReportError> {
+        crate::report::plan_refusal(layout, plan, self.occurrence, self.schema, content)
+    }
+
     /// Report values bypass Browse's object-value cache: page context and
     /// found-set record identity may differ from the current Browse record.
     /// In a sub-summary part (`group`), a summary field of the layout's

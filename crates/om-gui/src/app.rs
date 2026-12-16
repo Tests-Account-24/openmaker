@@ -1637,6 +1637,11 @@ impl OpenMakerApp {
                 });
             }
         }
+        // All windows have taken their input and requested any edit locks.
+        // Continue or a permitted Cancel may already have ended the pause.
+        if let Some((owner, id)) = self.script.pause_request.take() {
+            self.answer_pause_window(&ctx, owner, Some(id));
+        }
         self.present_window(&ctx);
         // After every window has noted its input: a key pressed in another
         // window this frame is activity, not a script's start.
@@ -6788,24 +6793,35 @@ impl OpenMakerApp {
             self.error = Some("The layout has not loaded yet; save it again when it has.".into());
             return;
         };
-        let stored = match &session.render {
-            crate::session::RenderState::Loaded(document) => document
+        // A field just placed by this save is not on the canvas yet.
+        // Only consult the stored field when we need its list.
+        if (1..=4).contains(&control) && value_list.unwrap_or(0) == 0 {
+            let crate::session::RenderState::Loaded(document) = &session.render else {
+                self.error =
+                    Some("OpenMaker cannot check the field until the layout loads.".into());
+                return;
+            };
+            let Some(field) = document
                 .layout
                 .objects
-                .objects
-                .iter()
-                .find(|o| o.id == object)
+                .get(object)
                 .and_then(|o| o.field_obj.as_ref())
-                .map(|field| field.value_list_key),
-            _ => None,
-        };
-        if (1..=4).contains(&control) && value_list.or(stored).unwrap_or(0) == 0 {
-            self.error = Some(
-                "Choose the value list the field shows in the Inspector's Values from, then \
-                 save the layout."
-                    .into(),
-            );
-            return;
+            else {
+                self.error = Some(
+                    "This field is no longer on the layout. Its control change cannot be saved. \
+                     Revert Layout discards all unsaved layout changes."
+                        .into(),
+                );
+                return;
+            };
+            if value_list.unwrap_or(field.value_list_key) == 0 {
+                self.error = Some(
+                    "Choose the value list the field shows in the Inspector's Values from, then \
+                     save the layout."
+                        .into(),
+                );
+                return;
+            }
         }
         self.request_layout_save(
             ctx,
@@ -10553,6 +10569,32 @@ mod tests {
             assert!(!actions.contains(&Action::SaveLayout));
         })
         .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn a_missing_field_cannot_be_fixed_by_choosing_a_value_list() {
+        let ctx = egui::Context::default();
+        let mut app = two_record_windows();
+        app.w.mode = Mode::Layout;
+        app.w.session.as_mut().unwrap().render =
+            crate::session::RenderState::Loaded(Box::new(om_data::RenderLayout {
+                layout: om_layout::Layout::default(),
+                field_bindings: Default::default(),
+            }));
+        app.w
+            .layout_workspace
+            .set_placed_control(7, (2, None), [1; 32]);
+        app.apply(&ctx, Action::SaveLayout);
+        let error = app.error.as_deref().unwrap();
+        assert!(
+            error.contains("no longer") && error.contains("Revert Layout"),
+            "{error}"
+        );
+        assert_eq!(
+            app.w.layout_workspace.controls().objects.get(&7),
+            Some(&(2, None))
+        );
+        assert!(!app.w.layout_workspace.saving);
     }
 
     #[test]

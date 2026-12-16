@@ -1186,6 +1186,18 @@ Serialize` 0x4790b0 writes it as field 1, `textFlags` at + 0x18c as field
 | `0x2` | the label is a calculation (`KLabelCalc`, 5.5) rather than stored text |
 | `0x4` | "Calculated icon" (26.1.1): the icon is the SVG text a calculation returns, `KButtonIconSvgCalc` (`0x91`, decimal 145) in the object's attribute record `[4, 5, L, 5, O]`; without it the icon is the library image `libraryKey` |
 
+[O, FileMaker Pro 26.1.1 on macOS, Browse, 2026-12-16,
+[#2258](https://github.com/OpenMaker-Dev/openmaker/issues/2258)]
+On a local layout, six text segments and three segments with icons
+each had `buttonObj.flags` 2, a lone LF as the text at attribute 1
+and a string literal at `2/6`. All nine displayed the literal. A second
+layout showed the same captions with attribute 1 absent. Across the
+file, 79 segments on 14 layouts had both the LF and a literal.
+
+[I] Bit `0x2` selects the label calculation even when the object still
+stores text. Precedence with nonblank text and on popover buttons
+has not been checked in Pro [U].
+
 `SetButtonIconSvgCalcText` (0x45858c) stores the formula with
 `DBCalcFormula::Set` under the object key and `0x91`, with no context
 occurrence (`KUnknown`), as the other object calculations of 5.5. The
@@ -2273,7 +2285,12 @@ normal.
   to opaque white. The "fill-inverted-*" styles change the border to white
   and its styles. A checkbox set changes its icon component's (4) border.
 
-How FileMaker Pro draws these is unmeasured.
+[O, [#231](https://github.com/OpenMaker-Dev/openmaker/issues/231)]
+FileMaker Pro 26.0.3 draws a focused field of the layout's own table on
+the Contacts starter in that style. How it draws a focused field in a
+portal row, a related field, a selected container, a Find request's
+criterion or a Table view cell, and a focused field under the pointer
+(focus+hover), is unmeasured.
 
 Theme CSS uses the pseudo-classes `normal`, `hover`, `pressed`, `focus`,
 `placeholder`, `checked`, `active`, `activefocus`, `checkedfocus`, `disabled`,
@@ -4909,6 +4926,12 @@ name 26.0.3.307a.
     FileMaker Pro 26.1.1, to confirm the bits as stored; whether popover
     buttons offer the calculated icon; what FileMaker Pro 26.0 shows for
     each (the bits and `0x91` have no reader there [I]).
+16. How FileMaker Pro moves a button between Normal, Hover (2) and
+    Pressed (3) in Browse (6.4): whether the hover bit stays set while
+    pressed and which state then draws (the decision tree's order puts
+    hover first, ties U), what a press dragged off the button shows, and
+    whether a press begun elsewhere hovers it
+    ([#2143](https://github.com/OpenMaker-Dev/openmaker/issues/2143)).
 
 ## 13. Implications for OpenMaker
 

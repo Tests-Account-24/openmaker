@@ -1122,7 +1122,7 @@ fn a_replacing_auto_entry_reads_its_styled_previous_value() {
 /// A calculation that adds to formatted text keeps its character runs at
 /// their new UTF-16 offsets, the added text in the default style, on every
 /// write path: an edit, a held edit, and a transaction's import and the
-/// edits after it. It refuses what it cannot write exactly: a style the
+/// edits after it. It refuses what it cannot write exactly: a face the
 /// formula sets itself, also on a new record; a change or read of a stored
 /// style's attributes; and text it cannot read, formatted or not (#1429,
 /// #2012).
@@ -1196,6 +1196,10 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
         names.add_field(TABLE, LOG, "Log");
         fixture::add_field(root, TABLE, LOG, "Log", 1, 1, 0, 0x88, 0);
         let formula = r##"Case (
+            Name = "Bold" ; TextStyleAdd ( Name ; Bold ) & ¶ & Log ;
+            Name = "Black" or Name = "Black again" ; TextColor ( "😀" ; RGB ( 0 ; 0 ; 0 ) ) ;
+            Name = "Sized" ; TextSize ( TextStyleAdd ( "😀" ; Plain ) ; 24 ) & " " & TextSize ( Name ; 16 ) ;
+            Name = "Blue" ; TextColor ( "😀" ; RGB ( 0 ; 0 ; 255 ) ) ;
             Name = "Red" ; TextColor ( Name ; RGB ( 255 ; 0 ; 0 ) ) & ¶ & Log ;
             Name = "Font" ; Name & TextFontRemove ( Log ) ;
             Name = "Color" ; Name & TextColorRemove ( Log ) ;
@@ -1216,17 +1220,17 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
     });
     let mut provider = opened(&path);
     let layout = LAYOUT as u32;
-    // A style the formula sets; a stored style's attributes changed, laid
+    // A face the formula sets; a stored style's attributes changed, laid
     // under another or read, even where `IsValid` would hide the read or
     // a validation would take it for a value it refuses (507).
-    for refused in ["Red", "Font", "Color", "Swap", "CSS", "Valid", "Check"] {
+    for refused in ["Bold", "Font", "Color", "Swap", "CSS", "Valid", "Check"] {
         let error = provider
             .update_record(layout, 1, name(refused))
             .unwrap_err();
         assert_eq!(error.code, Some(3), "{refused}: {error:?}");
         assert!(error.message.contains("formatting"), "{refused}: {error:?}");
     }
-    let created = provider.create_record(layout, name("Red")).unwrap_err();
+    let created = provider.create_record(layout, name("Bold")).unwrap_err();
     assert_eq!(created.code, Some(3), "{created:?}");
     // Its text is not read: the formula must not read it as empty.
     for record in 2..=4 {
@@ -1313,6 +1317,61 @@ fn a_calculation_adding_to_formatted_text_keeps_its_runs() {
         read(&path, 0),
         ("Dee".into(), om_hbam::Cell::from_owned(&written))
     );
+
+    // A new color beside unstyled text and the previous runs. The
+    // existing red style is shared with the new prefix.
+    let mut provider = opened(&path);
+    provider.update_record(layout, 1, name("Red")).unwrap();
+    provider.create_record(layout, name("Red")).unwrap();
+    provider
+        .begin_transaction(TransactionOptions::default())
+        .unwrap();
+    let cells = [(fixture::NAME, Some("Black".into()))].into();
+    let id = provider.import_record(layout, None, &cells, true).unwrap();
+    provider.commit_transaction(false).unwrap();
+    // Recomputing the same color keeps the one-run stream. A different
+    // color alone would be lost by a text-only comparison.
+    provider
+        .update_record(layout, id, name("Black again"))
+        .unwrap();
+    let refused = provider
+        .update_record(layout, id, name("Blue"))
+        .unwrap_err();
+    assert_eq!(refused.code, Some(3), "{refused:?}");
+    assert!(
+        refused.message.contains("only the formatting"),
+        "{refused:?}"
+    );
+    provider.create_record(layout, name("Sized")).unwrap();
+    provider.close();
+    let edited = cell(
+        "Red\rDee\rEve\rBob\rCafé\rAda😀",
+        stream(
+            &[(0, 1), (3, 0), (21, 1), (24, 2), (26, 0)],
+            &[(2, default), (2, red), (1, bold)],
+        ),
+    );
+    let created = cell(
+        "Red\r",
+        stream(&[(0, 1), (3, 0), (4, 0)], &[(2, default), (1, red)]),
+    );
+    let mut black = default;
+    black[1] = 4;
+    let imported = cell("😀", stream(&[(0, 0)], &[(1, black)]));
+    // The emoji occupies two UTF-16 units. The first size resets faces,
+    // the last inherits them, and the space inherits everything.
+    let plain = [0x3f, 0xb2, 0, 0, 0, 0, 0, 24, 0, 0, 0, 255, 0];
+    let size = [0, 2, 0, 0, 0, 0, 0, 16, 0, 0, 0, 255, 0];
+    let sized = cell(
+        "😀 Sized",
+        stream(
+            &[(0, 0), (2, 1), (3, 2)],
+            &[(1, plain), (1, default), (1, size)],
+        ),
+    );
+    for (row, expected) in [(0, edited), (4, created), (5, imported), (6, sized)] {
+        assert_eq!(read(&path, row).1, om_hbam::Cell::from_owned(&expected));
+    }
 }
 
 #[test]
@@ -5307,6 +5366,111 @@ fn global_text_auto_entry_reads_current_or_assigned_self() {
     for record in [first, second] {
         for (field, ..) in FIELDS {
             assert!(file.cell(TABLE, record, field).unwrap().is_none());
+        }
+    }
+
+    // A formula may read its global without naming it: through a custom
+    // function, nested or one the file lacks, GetField, or Evaluate of a
+    // calculation reading it. FileMaker is unmeasured there, so Set Field
+    // refuses instead of keeping the assigned text. A function reading
+    // only other fields does not refuse, nor does the measured Evaluate
+    // rule with a plain input (#2053).
+    const INDIRECT: [(u64, &str, &str, bool); 7] = [
+        (40, "Direct", r#"Reads ( "Initial" )"#, true),
+        (41, "Nested", r#"Outer ( "Initial" )"#, true),
+        (42, "Lost", r#"Missing ( "Initial" )"#, true),
+        (
+            43,
+            "Dynamic",
+            r#"If ( IsEmpty ( GetField ( "Dynamic" ) ) ; "Initial" ; GetField ( "Dynamic" ) )"#,
+            true,
+        ),
+        (44, "Unread", r#"Reads ( "Initial" )"#, false),
+        (
+            45,
+            "Evaluated",
+            r#"Let ( result = Evaluate ( Computed ) ; "" )"#,
+            true,
+        ),
+        (
+            46,
+            "Measured",
+            r#"Let ( result = Evaluate ( Source ) ; "" )"#,
+            false,
+        ),
+    ];
+    // Computed, an unstored calculation, reads Evaluated. Source is a
+    // plain local Text input.
+    const COMPUTED: u64 = 47;
+    const SOURCE: u64 = 48;
+    let path = folder.file("Indirect.fmp12", PASSWORD, |root| {
+        let mut names = fixture::names();
+        for (field, name, ..) in INDIRECT {
+            names.add_field(TABLE, field, name);
+        }
+        names.add_field(TABLE, COMPUTED, "Computed");
+        names.add_field(TABLE, SOURCE, "Source");
+        // Missing (3) is named but not in the file's catalog.
+        for (id, name) in [(1, "Reads"), (2, "Outer"), (3, "Missing")] {
+            names.add_custom_function(id, name, 1);
+        }
+        for (id, name, body) in [
+            (
+                1,
+                "Reads",
+                "If ( IsEmpty ( Tasks::Direct & Tasks::Nested ) ; d ; Tasks::Direct )",
+            ),
+            (2, "Outer", "Reads ( d )"),
+        ] {
+            let parameters = ["d".to_owned()];
+            let mut cx = om_formula::Context::new(&names);
+            cx.parameters = &parameters;
+            let body = om_formula::compile(body, &cx).unwrap();
+            for (key, text) in [(16, name), (33, "d")] {
+                root.put(
+                    &[&[16], &[5], &[id], &[key]],
+                    om_scripts::text_node(&[], text),
+                );
+            }
+            root.put(
+                &[&[16], &[5], &[id], &[35], &[6]],
+                om_hbam::OwnedNode::leaf(Vec::new(), om_formula::polish::encode(&body.expr)),
+            );
+        }
+        for (field, name, formula, _) in INDIRECT {
+            fixture::add_field(root, TABLE, field, name, 1, 1, 0, 0x1_0088, 0);
+            fixture::add_formula(root, &names, (TABLE, OCCURRENCE), field, 5, formula);
+        }
+        fixture::add_field(root, TABLE, COMPUTED, "Computed", 2, 1, 0, 0x2_0000, 0);
+        fixture::add_formula(
+            root,
+            &names,
+            (TABLE, OCCURRENCE),
+            COMPUTED,
+            5,
+            r#"If ( IsEmpty ( Evaluated ) ; "G" ; Evaluated )"#,
+        );
+        fixture::add_field(root, TABLE, SOURCE, "Source", 1, 1, 0, 0, 0);
+    });
+    let mut provider = opened(&path);
+    for (field, name, _, refused) in INDIRECT {
+        for text in ["", "Manual"] {
+            let result = provider.set_global(TABLE, field, 1, text);
+            let data = provider
+                .calc_data(&[CalcNeed::Globals { table: TABLE }])
+                .unwrap();
+            let stored = match data.globals[&TABLE].get(field, 1) {
+                Some(Value::Text(text)) => Some(text.as_str().to_owned()),
+                None => None,
+                other => panic!("expected a Text global, got {other:?}"),
+            };
+            if refused {
+                assert_eq!(result.unwrap_err().code, Some(3), "{name}, {text:?}");
+                assert_eq!(stored, None, "{name}");
+            } else {
+                result.unwrap();
+                assert_eq!(stored.unwrap_or_default(), text, "{name}");
+            }
         }
     }
 

@@ -681,11 +681,10 @@
       "feature": "Page Setup / printer dispatch",
       "previous_status": "Partial",
       "status": "Partial",
-      "scope": "Page Setup's paper and orientation, Print to CUPS with copies, physical page ranges and the records being browsed or the current record; print and export privilege gates ([printing](printing.md#scripts-and-ownership), [page selection](printing.md#physical-page-selection)).",
-      "remaining": "Settings are lost when the file closes, and scale and margins cannot be changed [#112](https://github.com/OpenMaker-Dev/openmaker/issues/112); FileMaker's print options are missing [#110](https://github.com/OpenMaker-Dev/openmaker/issues/110); Print returns error 3 on Windows [#111](https://github.com/OpenMaker-Dev/openmaker/issues/111) ([Page Setup](page-setup.md#acceptance-and-limits)).",
+      "scope": "Page Setup's paper and orientation, Print to CUPS or the Windows spooler with copies, physical page ranges and the records being browsed or the current record; print and export privilege gates ([printing](printing.md#scripts-and-ownership), [page selection](printing.md#physical-page-selection)).",
+      "remaining": "Settings are lost when the file closes, and scale and margins cannot be changed [#112](https://github.com/OpenMaker-Dev/openmaker/issues/112); FileMaker's print options are missing [#110](https://github.com/OpenMaker-Dev/openmaker/issues/110) ([Page Setup](page-setup.md#acceptance-and-limits)).",
       "issues": [
         110,
-        111,
         112
       ],
       "docs": [

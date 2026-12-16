@@ -639,7 +639,7 @@ indexes, none differ).
 | Export Records, Save a Copy as, Save Records as PDF, Snapshot Link (36, 37, 144, 152) | `kOpenAutomatically` and `kCreateEmail` |
 | Show Custom Dialog (87) | input labels are the calculations in slots 2-4; slots 5-7 hold calculated button labels beside the text labels; numeric slots 3-5 are always stored (slot 3 = 1 in 1,224 of 1,391, OK commits) and 0-2 only with input fields (831/831), so 3-5 are the commit flags and 0-2 the password flags, the CSV's assignment swapped (Med) |
 | Replace Field Contents (91) | `[00 1, 03]` 1 current contents, 2 serial numbers, 3 calculated result (111 calculated = 111 with a calculation); `[00 2, 03]` increment, `[00 3, 01]` initial value, `[00 0, 11]` = `01 00`, `[00 4-6, 03]` options (meanings in 11.8) |
-| Insert File (131) | `8c` (`KFileFilterSpec`, with `kExtendedData`), a calculation in slot 0, `kStoreReference`. In a separate local file, both inline field targets with repetition 0 had formatted and Polish calculation streams in slot 10. The nine with repetition 1 had no calculation there [O]. Slot 10 holds the field repetition by the inline field convention in “FileMaker XML on paste” [I]. Editing and running these field targets in Pro remain unmeasured. |
+| Insert File (131) | `8c` (`KFileFilterSpec`, with `kExtendedData`), a calculation in slot 0, `kStoreReference`. In a separate local file, both inline field targets with repetition 0 had formatted and Polish calculation streams in slot 10. The nine with repetition 1 had no calculation there [O]. For edits to the target see below. Running these field targets in Pro remains unmeasured. |
 | Read from Data File, Set Data File Position (193, 195) | `kExtendedData` accompanies the slot 1 calculation |
 | Get Folder Path (181) | a calculation in slot 2 beside the target variable (its repetition, as Set Variable) |
 | Perform JavaScript in Web Viewer (175) | `[00 0, 03]` = the parameter count; parameter i is the calculation in slot 10 + i (17 parameters reach slot 26) |
@@ -652,6 +652,25 @@ indexes, none differ).
 | Send Event, Send Mail, Speak, Perform AppleScript, New Window, Perform Find/Replace, Save Records as Excel, Set Web Viewer, Insert from Device, AVPlayer Play/Set Options, Configure Region Monitor Script, Local Notification, NFC Reading, Machine Learning Model | further numeric, list and calculation slots and flag bits of the compound element (listed in `CORPUS`); Send Event's numbers are four-character codes (`aevt`, `odoc`, target signatures), Speak's voice too; AppleScript stores a compiled blob under `83`; Send Event, Send Mail, Speak and Perform Find/Replace are mapped in section 12.3, the others' meanings are not mapped |
 | Paste, Dial Phone, Convert File | a `kMenuSelection` step value (0, 1 or 4), meaning not mapped |
 | Add Account, Reset Account Password, Enable Account | the corpus has these steps with `kMenuSelection` and a step value. The server-engine probes mapped the options to zero and nonzero `mStepValue` (local-files.md 2.4) |
+
+**Editing a calculated repetition** [O, FileMaker Pro 26.1.1 on macOS].
+In a local copy I opened a script with four targets showing
+`[$repetition]`, changed them in Specify Target or Specify Field, saved
+the script, closed the file and read the stored steps.
+
+| Step | Edit | Spec repetition | Calculation in slot 10 |
+|---|---|---|---|
+| Insert File | type 1 | 1 | removed |
+| Insert File | select Variable and enter `$out` | 0 | kept, shown as `$out[$repetition]` |
+| Go to Field | type 2 | 2 | removed |
+| Set Field | type 1 | 1 | removed, value calculation still in slot 0 |
+
+Pro cleared `kCalculation` when the last calculation went away. On a
+second copy of the saved script, typing 3 before switching the first
+target to Variable gave a variable spec with repetition 3. Typing 1 on
+the second variable target removed the calculation and stored 1. Neither
+had a calculation at 10 or 32. [U] Other steps with a Target parameter
+were not tried.
 
 ## 11. Stored specs inside steps
 
@@ -1264,6 +1283,11 @@ on three probe steps, section 12). So `[00 6, 03]` = 1 means auto-enter
 options apply; the reader writes no `[00 0, 11]` (the corpus's `01 00` comes
 from FileMaker Pro's own editor) [O].
 
+[O] In FileMaker Pro 26.1.1 on macOS, step 91 with no target and
+dialog off returned 5 and changed neither record when no field had
+focus. With a Number field active the same step returned 0 and
+replaced it on both records. See the comparison with step 249 in 12.4.
+
 **Insert from URL (160)** [O 47 steps, 38 compared with XML]: URL slot 0,
 cURL options slot 1, `kOption` 0x100 = "Do not automatically encode URL"
 (XML `autoEncode` inverted, 38/38), `kSelectAll` = Select, `kVerifySSLCertificates`; a
@@ -1668,6 +1692,15 @@ in typographic quotes, without the `file:` kind. Unmeasured: the text with
 CC, BCC, one email per record, SMTP or OAuth, several attachments, or an
 attachment of another kind.
 
+Windows client availability [O, FileMaker Pro 26.1.1 on Windows, 2026-12-16].
+In a disposable starter, File > Send > Mail, E-mail Client, one email,
+all fields blank, Send showed "No supported email client found." Pro
+asked for a supported email application to be installed and set up.
+Windows had a default `mailto:` application that opened account setup,
+but no default MAPI client was configured. There was no compose window.
+This measures the menu command. The script step's `Get ( LastError )`
+and which registration Pro checks remain unmeasured.
+
 **Send Event (57)** [O 6 steps; `SendEvent` 0x4bb8c0/0x4bb32c]: `Target
 value` = the application name as text `[00 0, 01]` (`kTextData`) and
 `Target id` its signature `[00 6, 03]` (the writer also shows it as
@@ -1717,6 +1750,27 @@ name is the calculation in slot 1 with `kFieldSpecByCalc` (`0x8000000`),
 as Set Field By Name (147) stores its target; slot 1's number `03` and
 calculation leaves are different keys. "With dialog" is `kNoInteract`
 clear.
+
+[O] FileMaker Pro 26.1.1 on macOS, local Browse, two records,
+dialog off, no inline field. In each copy, slot 1 named Number field A
+and slot 0 held `8120 + Get ( RecordNumber )`. The next step recorded
+`Get ( LastError )`. Reading both records after each run gave these
+results ([#1336](https://github.com/OpenMaker-Dev/openmaker/issues/1336)).
+
+| Flags | Active field | Error | Field replaced with 8121 and 8122 |
+|---|---|---|---|
+| `0x4080` | None | 5 | Neither |
+| `0x4080` | A | 0 | A |
+| `0x4080` | Another Number field B | 0 | B |
+| `0x8004080` | None, A or B | 0 | A |
+
+[O] Two more copies also had an inline field B in `mReserved` with
+`kFieldSpec` set and no active field. Both replaced B alone and
+returned 0, whether or not `kFieldSpecByCalc` was set.
+
+[I] The inline field takes precedence, then the enabled name, then
+the active field as in step 91. [U] Whether the unused name is
+evaluated, targets in portals, dialogs and hosted files.
 
 **Set Variable by Name (250)** (`V1_ScriptStepXML::SerializeSetVariable`
 0x50820a, shared with 141): Set Variable's value (calculation slot 1) and
@@ -1973,10 +2027,14 @@ B, `g2` by B and K, `gu`, `gk` grouped by B but unsorted or sorted by K:
   - a running total or count: its value at the end of the group (with
     restart, the group's own);
   - a fraction of total: the group's share of the found set's total;
-  - a subtotaled fraction: 1;
+  - a subtotaled fraction: 1 when grouped by its subtotal field and
+    the group's total is nonzero;
   - any other operation: over the group.
 
   With two levels each summary is by its own level (`g2`, B and K).
+  On record 5, which has no N and starts group c, FileMaker Server
+  wrote 1 for SFS by B and an empty cell for SFS by K (`x5_g2_tab`).
+  The same record's own SFS was 0 (`x5_s_tab`).
 - A summary of a repeating field that summarizes repetitions individually,
   with repetitions of its own, holds per repetition the summary over that
   repetition. Exports write every repetition: without groups the record's
@@ -2053,13 +2111,19 @@ c  3 3   15   5   1    .2 1   3   3                  3    3    ?                
 SNRI by B is `11 8 15`, `1 7 3` and `10` (repetitions 2 and 3 empty) in
 FMPXMLRESULT, and `11|15|18`, `1|15|18`, `10|15|18` in tab.
 
-OpenMaker Server, running the same scripts over the file FileMaker
-generated for x05, differs in:
+OpenMaker Server ran the same scripts over the file FileMaker generated
+for x05. The following differences were recorded in that run.
 
 - repeating summaries ([#190](https://github.com/OpenMaker-Dev/openmaker/issues/190));
 - `GetSummary ( s ; s )` and the grand row of restarting running summaries
-  and subtotaled fractions ([#191](https://github.com/OpenMaker-Dev/openmaker/issues/191));
-- a subtotaled fraction of an empty value that starts its group ([#192](https://github.com/OpenMaker-Dev/openmaker/issues/192));
+  and subtotaled fractions ([#191](https://github.com/OpenMaker-Dev/openmaker/issues/191)).
+  The shared summary calculation now gives 15, 5 and 1 for SRT, SRCR and
+  SFS in the sorted `gets s` case, checked against the recorded values
+  without rerunning the server battery.
+- a subtotaled fraction of an empty value that starts its group
+  ([#192](https://github.com/OpenMaker-Dev/openmaker/issues/192)).
+  The shared calculation now matches SF and SFS on all six records
+  unsorted and in the three recorded sorts. The server battery was not rerun.
 - invalid summaries, error 15 and no file ([#193](https://github.com/OpenMaker-Dev/openmaker/issues/193);
   OpenMaker now writes them in the forms above, checked by unit tests,
   without a rerun of x05);
@@ -2438,8 +2502,10 @@ Rules:
   catalog, never by this file's script with the same id. OpenMaker's
   names (`StepNames::other_script_name`) know it once something opened
   that file: `om-author` opens it to show the text; the desktop Script
-  Workspace does not, and shows `<unknown> from file: “Data source”`
-  ([#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937),
+  Workspace does not, and shows `<unknown> from file: “Data source”`, in
+  the step options' Script row too
+  ([#1938](https://github.com/OpenMaker-Dev/openmaker/issues/1938),
+  [#1937](https://github.com/OpenMaker-Dev/openmaker/issues/1937),
   [#2118](https://github.com/OpenMaker-Dev/openmaker/issues/2118)).
   Whether FileMaker Pro opens the file to name the script, and what it
   shows when the file cannot be opened, is not measured.
@@ -2603,7 +2669,12 @@ round). Stored code that differs from what its text compiles to, or whose
 ids do not stand one for one for the named ones, fails the step: its text
 and code disagree. Ids the text names nothing for, including Add Account's
 flagless privilege-set key, fail the step, as does a reference whose name
-the file lacks. Unused inline reference bytes are dropped. Only the text
+the file lacks. This includes the callback chosen from the list in step
+210 (12.2). Its script and data source keys are text literals. OpenMaker
+resolves the script by name in the file the text specifies and refuses
+a conflicting stored data source. By name leaves the inactive list key
+alone.
+Unused inline reference bytes are dropped. Only the text
 form's own round trip reads with `Origin::ThisFile`, taking every option
 as written.
 
@@ -2817,7 +2888,7 @@ and the cached indexes:
 | Number (one slot) | text field | `set_number` |
 | Field, Target (one spec) | the field (`Table::Field`) or variable, Specify… (Specify Field, Specify Target) | `set_field_spec`, `set_variable_target`; a variable target made a field loses its name text at `0x20 + n` |
 | Layout (`mReserved`) | the layout's name, Specify… (Specify Layout); for Go to Related Record `<Current Layout>` for step value 1, first in its Specify Layout list | `set_member_key`; Go to Layout and Go to Related Record also get step value 5; New Window gets value 5 without `kMenuSelection`. Go to Related Record's `<Current Layout>`, once chosen, is step value 1 (with `kMenuSelection`, as the choice setter writes it) and no layout key, as the step text and XML store it, also for a step that read as no layout (value 0, or 5 without a key); a value 1 step shows it whatever key it still holds. A layout by name or number calculation (values 3 and 4, inferred from Go to Layout, 11.8) keeps the row as stored |
-| Script (`mReserved`) | the script's name, Specify… (Specify Script) | `set_script_key`; a file reference under `20` is removed (the script is this file's) |
+| Script (`mReserved`) | the script's name, Specify… (Specify Script). A step performing another file's script (Perform Script, Perform Script on Server and with Callback: `20` with `kFileReference`) shows the step text's `“Script” from file: “File”`, never the script of this file with the other file's id, and Specify Script opens with none of this file's scripts selected; what FileMaker Pro's Specify Script shows for one is not measured ([#1938](https://github.com/OpenMaker-Dev/openmaker/issues/1938)) | `set_script_key`; a file reference under `20` is removed (the script is this file's), also when the script picked has the other file's id. Other edits and a cancelled Specify Script keep the script key and its file reference as stored |
 | TableOccurrence | the occurrence (Go to Related Record, `[00 0, 11]` as one key) or base table (Truncate Table, `mReserved`), Specify… (Specify Table) | `set_slot_child`, `set_member_key`; Truncate Table also gets value 1 and `kMenuSelection` |
 | Window (Move/Resize Window, Close Window, Select Window, Set Window Title: the step value and slot 0) | a pop-up Current Window / Window Name, and with Window Name the "Window Name" calculation (slot 0) with Specify… | the step value 0 or 1, without `kMenuSelection` (no stored window step has it; the oracle's `WindowReference` is the step value and the calculations only); `set_calculation(0)`, removed when back to Current Window, as FileMaker's XML importer stores no name there. A stored value 2 (by name) shows Window Name and is kept unless changed |
 | File paths (`[00 0, 82]`; not with a data source `20`, `kFileReference`) | the first path, Specify… (Specify Output File for the steps that write a file: Export Records, Save Records as PDF, Excel, JSONL and Snapshot Link, Export Field Contents, Save a Copy as and as XML, Create Data File; Specify File for the others): a text box, one path per line | `set_path_list`: the 11.0 path stream as FileMaker's XML importer writes it (each line `kind:path` stored as its kind, an empty volume and the path; oracle, "Stored specs" below), `kFilePath` set, or both removed for an empty list. A line without its kind (`file:`, `filemac:`, `filewin:`, `filelinux:`, ...) is refused in the dialog: FileMaker's dialog takes one (a lone `$path`), but how it stores one is not established |
@@ -2874,9 +2945,12 @@ parameters), enumerations without labels (the corpus's list choices, New
 Window and Go to Related Record style words other than the three above),
 menu sets,
 privilege sets, data source references (Import Records' and Convert
-File's sources, Open File, Perform Script in another file, and a file path
-list beside a data source), Convert File's import order, Save Records as
-Excel's export order, page setup and print settings.
+File's sources, Open File, Perform Script in another file unless a script
+of this file is picked, which removes the reference (the Script row above),
+and a file path list beside a data source), Perform Script on Server with
+Callback's script by name (the row has no From list choice), Convert File's
+import order, Save Records as Excel's export order, page setup and print
+settings.
 
 **Specify Output File and Specify File.** FileMaker's dialog (Claris,
 "Specify Output File" and "Creating file paths") holds the path list and,
@@ -2898,6 +2972,13 @@ compiled from its text at OK (no context occurrence, as steps store them);
 one that does not compile shows FileMaker's message for its error in an
 alert and the dialog stays open. A calculation answered by Specify
 Calculation is stored as answered while its text is not edited again.
+A step whose data key another step of the script also names shares that
+step's stored subtree, which the definition holds once per key (the
+decoder shares it,
+[#149](https://github.com/OpenMaker-Dev/openmaker/issues/149)): an OK
+that changes its data is refused and the step is kept, since saving it
+would give the other step the change or drop it [OpenMaker's choice;
+whether FileMaker writes such files is not known].
 
 **Sort order** (Sort Records' Specify…, 11.1). FileMaker's Sort Records
 dialog: the table pop-up and its fields (creation order) at the left, the
@@ -2997,9 +3078,10 @@ cell the decoder cannot read (an unpacked key) is kept and not edited.
 
 **Pickers.** Specify Field: the table occurrence pop-up (occurrences in
 display order, the step's occurrence first shown), its table's fields in
-creation order, a Repetition field (a spec with repetition 0, whose
-repetition is the calculation in slot 10, shows 1 and keeps 0 until the
-repetition is edited); a double click answers. Specify Target
+creation order and a Repetition field. A double click answers. For
+steps 17, 76 and 131 the picker shows the slot 10 calculation for
+repetition 0 (section 10). Other steps show 1 for a stored 0 and keep
+0 until the repetition changes. Specify Target
 adds Field and Variable radio buttons and a variable name (`$` or `$$`
 required). Specify Layout: the layouts in display order with folders,
 separators and each layout's occurrence at the right. Specify Script: the

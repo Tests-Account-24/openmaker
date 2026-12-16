@@ -2365,7 +2365,7 @@ fn a_restored_pdf_opens_on_its_pages_panel_with_an_unused_page_from() {
     }
 }
 
-fn conditional_formula(source: &str) -> om_data::formula::Formula {
+pub(super) fn conditional_formula(source: &str) -> om_data::formula::Formula {
     let mut schema = CalcSchema::new("Root", Locale::en_us());
     schema.add_table(5, "Rows");
     schema.add_occurrence(5, "Rows", 5);
@@ -6641,6 +6641,36 @@ fn character_runs_print_in_their_own_colors() {
         assert!((paper.margins.left + 87.0 - colon - advance(":") * 10.0 / 12.0).abs() < 0.001);
     }
     assert_eq!(render(&pair, "Due!").unwrap_err().0, 3);
+    // In Preview, a 650-point layout on Letter with "Due" at 7 points puts
+    // "Due" below the part's bottom and the colon past the printable width.
+    // Neither shows, so the one "Due:" label marks no area, not the box
+    // joining the two edges the runs are cut at
+    // ([#2152](https://github.com/OpenMaker-Dev/openmaker/issues/2152)).
+    {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut cut = pair.clone();
+        cut.def.as_mut().unwrap().base_width = 650.0;
+        let paper = om_layout::pagination::PageSize::for_layout(&cut).unwrap();
+        let caption = &mut cut.objects.objects[0];
+        caption.bounds = Some(rect(paper.printable_width() - 70.0, 97.0, 76.0, 17.0));
+        let due = &mut caption.rich_text.as_mut().unwrap().character_runs[0].style;
+        due.font_size = Some(7.0);
+        due.raw[7] = 7;
+        let mut content = |_: &LayoutObject, _| Ok::<_, crate::report::ReportError>("Due:".into());
+        let plan = (crate::report::render_pdf(&cut, 1, paper, &[], &mut content).unwrap()).plan;
+        let scene =
+            crate::report::prepare_page(&cut, &plan, 0, &Default::default(), &mut content).unwrap();
+        let preview = egui_kittest::Harness::builder()
+            .with_context_setup(crate::theme::install)
+            .build_ui(move |ui| crate::preview::paint(ui, &scene, &plan.paper));
+        let nodes: Vec<(String, egui::Rect)> = (preview
+            .query_all_by_role(egui::accesskit::Role::Label))
+        .map(|node| (node.accesskit_node().value().unwrap(), node.rect()))
+        .collect();
+        assert_eq!(nodes.len(), 1, "{nodes:?}");
+        assert_eq!(nodes[0].0, "Due:");
+        assert_eq!(nodes[0].1.area(), 0.0, "{nodes:?}");
+    }
 
     // An explicit size of 0 is not an unset size, nor are two sizes one.
     let mixed = (3, "Mixed character styles are unsupported".to_owned());
@@ -6680,6 +6710,129 @@ fn character_runs_print_in_their_own_colors() {
             "Report object 1's character runs do not cover its text in order".to_owned()
         )
     );
+}
+
+/// Preview exposes each line of a wrapped label where it draws it: one
+/// label per line, from the line's start across its advances and from its
+/// ascent to its descent, inside the object's frame. An upright label's
+/// lines stack downwards; a label turned counterclockwise reads upwards,
+/// its lines side by side from the left
+/// ([#2152](https://github.com/OpenMaker-Dev/openmaker/issues/2152)).
+#[test]
+fn preview_exposes_each_line_of_a_label_where_it_is_drawn() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let font =
+        ttf_parser::Face::parse(include_bytes!("../../assets/fonts/Inter-Regular.ttf"), 0).unwrap();
+    let advance = |text: &str, size: f64| {
+        text.chars()
+            .map(|ch| {
+                f64::from(
+                    font.glyph_hor_advance(font.glyph_index(ch).unwrap())
+                        .unwrap(),
+                )
+            })
+            .sum::<f64>()
+            * size
+            / f64::from(font.units_per_em())
+    };
+    // Each word wraps to a line of its own.
+    let text = "one two three";
+    let upright = label(
+        1,
+        text,
+        rect(12.0, 10.0, advance("three", 12.0) + 4.0, 60.0),
+        12.0,
+        false,
+    );
+    // Laid out across the turned frame's height.
+    let mut turned = label(
+        2,
+        text,
+        rect(100.0, 10.0, 40.0, advance("three", 10.0) + 4.0),
+        10.0,
+        false,
+    );
+    turned
+        .style
+        .as_mut()
+        .unwrap()
+        .local_styles
+        .as_mut()
+        .unwrap()
+        .components[0]
+        .properties
+        .push(Property {
+            id: 613,
+            int: Some(900),
+            ..Default::default()
+        });
+    let layout = Layout {
+        def: Some(LayoutDef {
+            base_width: 540.0,
+            ..Default::default()
+        }),
+        parts: vec![Part {
+            part_type: 4,
+            height: 100.0,
+            ..Default::default()
+        }],
+        objects: ObjectStore {
+            root: vec![1, 2],
+            objects: vec![upright, turned],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let paper = om_layout::pagination::PageSize::for_layout(&layout).unwrap();
+    let mut content = |object: &LayoutObject, _| {
+        Ok::<_, crate::report::ReportError>(object.text.clone().unwrap_or_default())
+    };
+    let plan = (crate::report::render_pdf(&layout, 1, paper, &[], &mut content).unwrap()).plan;
+    let scene =
+        crate::report::prepare_page(&layout, &plan, 0, &Default::default(), &mut content).unwrap();
+    // Preview draws a page at 100% 16 points inside its gutter.
+    let frames: Vec<egui::Rect> = (scene.parts.iter().flat_map(|part| &part.objects))
+        .map(|object| {
+            let b = &object.bounds;
+            egui::Rect::from_min_max(
+                egui::pos2(b.left as f32, b.top as f32),
+                egui::pos2(b.right as f32, b.bottom as f32),
+            )
+            .translate(egui::vec2(16.0, 16.0))
+        })
+        .collect();
+    let preview = egui_kittest::Harness::builder()
+        .with_context_setup(crate::theme::install)
+        .build_ui(move |ui| crate::preview::paint(ui, &scene, &plan.paper));
+    let nodes: Vec<(String, egui::Rect)> = preview
+        .query_all_by_role(egui::accesskit::Role::Label)
+        .map(|node| (node.accesskit_node().value().unwrap(), node.rect()))
+        .collect();
+    assert_eq!(nodes.len(), 6, "{nodes:?}");
+    for (frame, turned) in frames.into_iter().zip([false, true]) {
+        let mut lines: Vec<_> = (nodes.iter())
+            .filter(|(_, line)| frame.intersects(*line))
+            .collect();
+        if turned {
+            lines.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+        } else {
+            lines.sort_by(|a, b| a.1.min.y.total_cmp(&b.1.min.y));
+        }
+        let labels: Vec<_> = lines.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!(labels, ["one ", "two ", "three"], "{lines:?}");
+        for pair in lines.windows(2) {
+            let (a, b) = (pair[0].1, pair[1].1);
+            if turned {
+                assert!(a.right() <= b.left() + 0.1, "{a:?} {b:?}");
+            } else {
+                assert!(a.bottom() <= b.top() + 0.1, "{a:?} {b:?}");
+            }
+        }
+        for (_, line) in lines {
+            assert!(frame.expand(0.1).contains_rect(*line), "{frame:?} {line:?}");
+            assert_eq!(line.height() > line.width(), turned, "{line:?}");
+        }
+    }
 }
 
 /// Underlined and struck-through text prints with a stroke under, or

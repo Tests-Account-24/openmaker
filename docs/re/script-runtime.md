@@ -4997,11 +4997,24 @@ Server engine (11.3, 11.5)
   `RecordPlan::check_entry`, Set Field's own errors for a field validated
   Always (for a script; a user's entry checks them during data entry
   too), on the value as Set Field gives it (`1/2/26` is not a 4-digit year
-  even once stored as 1/2/2026); a value list of a field's values is
-  checked by the host (`RecordPlan::value_list_field`; the server looks
-  the text's English index key up in the field's value index, else in its
-  stored values, as committed). The commit checks a changed value against
-  them again (an auto-entered one). Existing values are the commit's 505,
+  even once stored as 1/2/2026), then on the spelling the server stores;
+  when they refuse only that one (`13:30:00` past five characters), the
+  value is stored as given if it reads as the same value with the same
+  index keys, and is otherwise refused with that spelling's error (`1/2/26`
+  under a six-character limit is 511: the index keys no two-digit year)
+  (inferred, [#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002):
+  FileMaker is unmeasured, 13.21); a value list of a field's values is
+  checked by the host at Set Field (`RecordPlan::value_list_field`; the
+  server looks the value up by the source field's own index key: typed
+  for a Date, Time or Timestamp source, and for a Number source in a file
+  whose decimal separator is a point (a Number source holding `5` admits
+  `5.0`); otherwise in the field's supported text index form, where a
+  Text source in an index language OpenMaker does not support is 3. It
+  looks in the field's value index, else in its stored values, as
+  committed: `ServerHost::field_holds`). The commit's planner
+  checks a changed value against the other entry rules again (an
+  auto-entered one); it looks a field-based list up again only for an
+  import. Existing values are the commit's 505,
   checked by the host like unique values (`existing_fields_for`; another
   record must hold the value in some repetition, the session's own changes
   counted), for fields validated during data entry too, unless the write
@@ -5149,7 +5162,23 @@ Server engine (11.3, 11.5)
   each right field's value index (built on demand and then stored, as for
   a client's join; a multi-line value matches each line); other operators,
   and a table the session's transaction or open record changed, are
-  matched by scanning every record of the right table. The related set is
+  matched by scanning every record of the right table. A global match
+  field matches by the session's value of every repetition: the one a
+  step set (empty included), else the file's stored value
+  (file-metadata.md 4.3, inferred). The server reads stored global cells
+  for repetitions 1 to 255 only, whose cell ids are specified; it knows
+  no cell id above
+  ([#2260](https://github.com/OpenMaker-Dev/openmaker/issues/2260)), so a
+  higher repetition matches only by a value a step set. A stored value
+  the server cannot read as text (it does not decode, or has character
+  styles), in a repetition no step has set, makes a hop that compares
+  that global 3 rather than an empty value that relates nothing, though
+  a calculation still reads it as empty
+  ([#2250](https://github.com/OpenMaker-Dev/openmaker/issues/2250)). The
+  hop is refused before any record is compared, whatever its other keys
+  hold, even an empty key that would relate nothing: an over-refusal that
+  is OpenMaker's choice, unverified against FileMaker Server. Once a step
+  sets that repetition, the stored bytes no longer count. The related set is
   in creation order, or in the relationship's sort order when the bit of
   the direction travelled is set (`0x40` from left, `0x80` from right; the
   sort specs follow the occurrence keys in `[3, fb, 5, R, 02]`); over a path

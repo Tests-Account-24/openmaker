@@ -1,7 +1,8 @@
 //! Button bars in Browse, on a synthetic file: segments run their actions
 //! through the layout button runtime (parameters, the user's typing saved
 //! first, field exit vetoes), and the active segment shows as the bar
-//! stores it: a chosen segment, or the segment its calculation names.
+//! stores it: a chosen segment, or the segment its calculation names. A
+//! button beside the bar draws its saved Hover style.
 mod common;
 
 use egui::accesskit::Toggled;
@@ -12,9 +13,10 @@ use om_data::{
     Connection, DataError, DataProvider, Field, FieldChanges, FieldKind, HostedFile, LayoutInfo,
     Record, RecordPage, RenderLayout, Script, ScriptCatalog, ScriptStep,
 };
+use om_layout::style::ComponentStyle;
 use om_layout::{
-    ButtonObject, FieldObject, FieldSpec, Layout, LayoutDef, LayoutObject, ObjectStore, Part, Rect,
-    SegmentedBarObject,
+    ButtonObject, Color, FieldObject, FieldSpec, Layout, LayoutDef, LayoutObject, ObjectStore,
+    ObjectStyle, Part, Property, Rect, SegmentedBarObject, StyleSet,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -288,12 +290,63 @@ fn go_to_layout(object: LayoutObject, layout: u32) -> LayoutObject {
     }
 }
 
+/// The fills button 50 stores for its Normal, Hover and Pressed states
+/// (layout-model.md 6.4).
+const STATE_FILLS: [(i32, [u8; 3]); 3] =
+    [(1, [40, 90, 200]), (2, [240, 150, 30]), (3, [30, 150, 60])];
+
+/// Button 50, labelled STYLED, goes to Entry and stores a fill of its own
+/// in each state of [`STATE_FILLS`]. Only Normal centers the label: the
+/// other states take that from it (layout-model.md 6.7).
+fn styled_button() -> LayoutObject {
+    let fill = |&(state, rgb): &(i32, [u8; 3])| {
+        let mut properties = vec![Property {
+            id: 7,
+            color: Some(Color {
+                red: f32::from(rgb[0]) / 255.0,
+                green: f32::from(rgb[1]) / 255.0,
+                blue: f32::from(rgb[2]) / 255.0,
+                alpha: 1.0,
+            }),
+            ..Default::default()
+        }];
+        if state == 1 {
+            properties.extend([(74, 2), (611, 1)].map(|(id, value)| Property {
+                id,
+                int: Some(value),
+                ..Default::default()
+            }));
+        }
+        ComponentStyle {
+            component: 1,
+            state,
+            properties,
+            ..Default::default()
+        }
+    };
+    let button = LayoutObject {
+        id: 50,
+        object_type: 10,
+        text: Some("STYLED".into()),
+        bounds: rect(420.0, 50.0, 120.0, 24.0),
+        style: Some(ObjectStyle {
+            local_styles: Some(StyleSet {
+                components: STATE_FILLS.iter().map(fill).collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    go_to_layout(button, ENTRY)
+}
+
 /// Both layouts: a title, the Given field and navigation bar 30, whose
 /// segments are named after the layouts. Entry chooses its own segment;
 /// Details calculates it from `Get ( LayoutName )`. The Stamp segment
 /// performs script 1 with a calculated parameter and hides on Details.
 /// Details also has bar 40, which stores a calculation it is not set to
-/// use.
+/// use. Entry also has [`styled_button`].
 fn render(id: u32, veto: bool) -> RenderLayout {
     let title = if id == ENTRY {
         "BAR ENTRY"
@@ -374,6 +427,10 @@ fn render(id: u32, veto: bool) -> RenderLayout {
         stamp,
     ];
     let mut root = vec![1, 20, 30];
+    if id == ENTRY {
+        objects.push(styled_button());
+        root.push(50);
+    }
     if id == DETAILS {
         let mut other = LayoutObject {
             id: 40,
@@ -572,4 +629,63 @@ fn a_popover_segment_keeps_selection_separate_from_expansion() {
         expanded(app) == Some(false)
     });
     assert_eq!(active(&app, "ENTRY TAB"), Some(true));
+}
+
+/// A button draws its saved Hover style under the pointer, and Normal
+/// while the mouse button is down on it: its saved Pressed style is not
+/// drawn yet ([#2143](https://github.com/OpenMaker-Dev/openmaker/issues/2143)).
+/// `OM_SCREENSHOTS` keeps the button in each state.
+#[test]
+fn a_button_draws_its_saved_hover_style() {
+    let (mut app, _) = open(false);
+    common::wait_until(&mut app, "the styled button", |app| {
+        app.query_by_role_and_label(Role::Button, "STYLED")
+            .is_some()
+    });
+    let button = app.get_by_role_and_label(Role::Button, "STYLED").rect();
+    let center = button.center();
+    // Clear of the bar, the field and the button.
+    let away = egui::pos2(center.x, button.bottom() + 150.0);
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut shots = Vec::new();
+    for (name, event) in [
+        ("rest", egui::Event::PointerMoved(away)),
+        ("hover", egui::Event::PointerMoved(center)),
+        ("pressed", press(center, true)),
+        ("released", press(center, false)),
+    ] {
+        app.event(event);
+        shots.push((name, common::rendered(&mut app)));
+    }
+    let ppp = app.ctx.pixels_per_point();
+    let pixel = |point: egui::Pos2| ((point.x * ppp) as u32, (point.y * ppp) as u32);
+    if let Some(dir) = std::env::var_os("OM_SCREENSHOTS") {
+        let (x, y) = pixel(button.min - egui::vec2(12.0, 12.0));
+        let (w, h) = pixel(egui::pos2(button.width() + 24.0, button.height() + 24.0));
+        for (name, image) in &shots {
+            image::imageops::crop_imm(image, x, y, w, h)
+                .to_image()
+                .save(std::path::Path::new(&dir).join(format!("button-{name}.png")))
+                .expect("write png");
+        }
+    }
+    // Inside the frame, clear of the centered label.
+    let (x, y) = pixel(egui::pos2(button.left() + 6.0, button.bottom() - 4.0));
+    let shown: Vec<_> = shots
+        .iter()
+        .map(|(name, image)| (*name, image.get_pixel(x, y).0))
+        .collect();
+    let [normal, hover, _] = STATE_FILLS.map(|(_, rgb)| rgb);
+    let expected = [normal, hover, normal, hover];
+    for ((name, shown), expected) in shown.iter().zip(expected) {
+        assert!(
+            (0..3).all(|i| shown[i].abs_diff(expected[i]) <= 2),
+            "{name}: {shown:?}, expected {expected:?}"
+        );
+    }
 }
