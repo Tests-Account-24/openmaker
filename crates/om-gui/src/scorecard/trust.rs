@@ -4,9 +4,9 @@
 //! table is reached as Browse reaches it:
 //!
 //! - through a layout of its own: New Record (`create_record` with no
-//!   values), an edit committed (`update_record`), Duplicate Record
-//!   (`create_record` with the record's fields Browse may change) and
-//!   Delete Record (`delete_record`);
+//!   values), an edit committed (`update_record`), Duplicate Record (the
+//!   copy and the write the Records menu's command makes, in a record
+//!   session then committed) and Delete Record (`delete_record`);
 //! - otherwise through a portal showing it on its parent's layout: typing
 //!   into the creation row (`write_record` of a new related record with the
 //!   relationship's match fields from the parent record, as the window's
@@ -38,6 +38,8 @@ use om_data::meta::{relation_option, JoinOp};
 use om_data::{DataProvider, FieldChanges, RecordCapabilities, ScriptWrite};
 use om_layout::ObjectKind;
 use serde::Serialize;
+
+use crate::scripting::window::{DuplicateCopy, Window};
 
 #[derive(Serialize, Default)]
 pub(super) struct TrustCard {
@@ -516,27 +518,59 @@ fn edit(
         .map_err(|e| format!("committing an edit of {name}: {}", e.message))
 }
 
-/// Duplicate Record of `record`: its fields Browse may change.
-fn duplicate(provider: &mut dyn DataProvider, t: &Target, record: i64) -> Result<i64, String> {
-    let page = provider
-        .records(t.layout, 0, 100_000)
-        .map_err(|e| e.message)?;
-    let row = page
-        .records
-        .iter()
-        .find(|r| r.id == record)
-        .ok_or("the record to duplicate is not on the layout")?;
-    let values: FieldChanges = page
-        .fields
-        .iter()
-        .zip(&row.values)
-        .filter(|(field, _)| t.capabilities.can_edit(field))
-        .map(|(field, value)| (field.name.clone(), value.clone()))
-        .collect();
-    Ok(provider
-        .create_record(t.layout, values)
-        .map_err(|e| format!("Duplicate Record: {}", e.message))?
-        .id)
+/// Duplicate Record of `record` as the Records menu's command makes it
+/// (`WorkerHost::create_duplicate`), in a window showing the record on the
+/// table's layout: the copy the command writes ([`DuplicateCopy::of`]),
+/// written by [`Window::make_duplicate`] in the record session the window
+/// opens for a new record (#892), which is then committed, as leaving the
+/// record commits it.
+fn duplicate(
+    provider: &mut dyn DataProvider,
+    schema: &CalcSchema,
+    t: &Target,
+    record: i64,
+) -> Result<i64, String> {
+    let mut window = Window::default();
+    window.state.layout = Some(t.layout);
+    window.state.record = Some(record);
+    let session = window.open_new_record(provider);
+    let copy = match window.current(provider) {
+        Ok(Some((fields, row))) if row.id == record => DuplicateCopy::of(
+            provider,
+            t.layout,
+            schema.table(t.table_id),
+            &t.capabilities,
+            (fields, row),
+            false,
+        )
+        .map_err(|e| e.message),
+        Ok(_) => Err("the record to duplicate is not on the layout".into()),
+        Err(e) => Err(e.message),
+    };
+    let copy = copy.map_err(|e| {
+        if session {
+            let _ = provider.revert_transaction();
+        }
+        format!("Duplicate Record: {e}")
+    })?;
+    // The set Get ( CurrentPrivilegeSetName ) names, as the window's write
+    // carries it (`WorkerHost::current_set_name`).
+    let privilege_set = provider
+        .account_privileges()
+        .map(|set| set.account_set_name)
+        .filter(|name| !name.is_empty());
+    let made = window
+        .make_duplicate(provider, session, copy, privilege_set)
+        .map_err(|e| format!("Duplicate Record: {}", e.message))?;
+    if session {
+        if let Err(e) = provider.commit_record_session(false) {
+            if provider.record_session_open() {
+                let _ = provider.revert_transaction();
+            }
+            return Err(format!("committing Duplicate Record: {}", e.message));
+        }
+    }
+    Ok(made.record.id)
 }
 
 /// Step 2 for one table: the record created and edited, and the one
@@ -557,7 +591,7 @@ fn work(
             .map_err(|e| format!("deleting a portal row: {}", e.message))?;
         Ok((made, second))
     } else {
-        let copy = duplicate(provider, t, made)?;
+        let copy = duplicate(provider, schema, t, made)?;
         provider
             .delete_record(t.layout, made)
             .map_err(|e| format!("Delete Record: {}", e.message))?;
@@ -818,4 +852,70 @@ fn measure(copy: &Path, card: &mut TrustCard) -> Result<(), String> {
         });
     }
     Ok(())
+}
+
+#[path = "../../../om-server/tests/fixtures/tasks.rs"]
+mod fixture;
+
+/// Duplicate Record of a record of a local table with an ordinary Text
+/// field, an empty embedded Container of 4 repetitions and a replacing
+/// Text auto-entry of 4 repetitions reading its filenames (#1313): the
+/// copy takes the fields the Records menu's command copies, and the
+/// calculated filenames, which the provider refuses a direct write into,
+/// are entered anew, not written.
+#[test]
+fn duplicate_copies_what_the_records_menu_copies() {
+    use fixture::{OCCURRENCE, TABLE};
+    const ATTACHMENT: u64 = 40;
+    const FILENAMES: u64 = 41;
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut root = fixture::tree(&[fixture::script(1, "Greet", Vec::new())], true);
+    fixture::add_local_accounts(&mut root);
+    // The account the file suggests, with the empty password the measure
+    // opens files with.
+    fixture::put_account(&mut root, 2, "", Some(&fixture::ACTIVE_STATUS), 1);
+    fixture::add_field(&mut root, TABLE, ATTACHMENT, "Attachment", 1, 6, 0, 0, 0);
+    fixture::set_field_repetitions(&mut root, TABLE, ATTACHMENT, 4);
+    fixture::add_field(&mut root, TABLE, FILENAMES, "Filenames", 1, 1, 0, 0x88, 0);
+    fixture::set_field_repetitions(&mut root, TABLE, FILENAMES, 4);
+    let mut names = fixture::names();
+    names.add_field(TABLE, ATTACHMENT, "Attachment");
+    fixture::add_formula(
+        &mut root,
+        &names,
+        (TABLE, OCCURRENCE),
+        FILENAMES,
+        5,
+        "GetContainerAttribute ( Attachment ; \"Filename\" )",
+    );
+    let path = dir.path().join(fixture::FILE);
+    fixture::write_tree(&path, &root);
+
+    let mut provider = open(&path).expect("the file opens");
+    let schema = provider.calc_schema().unwrap().expect("a schema");
+    let table = schema.table(TABLE).expect("Tasks");
+    let layout = fixture::LAYOUT as u32;
+    let mut t = Target::new(table, layout, "layout Tasks".into(), Route::Layout);
+    t.capabilities = provider.record_capabilities(layout).unwrap();
+    let copy = duplicate(&mut *provider, &schema, &t, 1).expect("Duplicate Record");
+    assert_ne!(copy, 1);
+    let records = records(&mut *provider, TABLE).unwrap();
+    let (original, made) = (&records[&1], &records[&(copy as u64)]);
+    // The fields Duplicate Record copies, Name the ordinary Text among them.
+    for field in table.fields.values().filter(|f| f.duplicate_copies()) {
+        let id = field.id;
+        let (is, was) = (made.get(id, 1), original.get(id, 1));
+        assert_eq!(format!("{is:?}"), format!("{was:?}"), "{}", field.name);
+    }
+    assert_eq!(text(&schema, made, fixture::NAME), "Write tests");
+    // Auto-entered on the copy: its creator, and the filenames of its
+    // container, which is empty as the original's is.
+    assert_eq!(text(&schema, made, fixture::CREATOR), "Admin");
+    for repetition in 1..=4 {
+        for field in [ATTACHMENT, FILENAMES] {
+            let value = made.get(field, repetition);
+            assert!(value.is_none(), "{field}, {repetition}: {value:?}");
+        }
+    }
+    provider.close();
 }
