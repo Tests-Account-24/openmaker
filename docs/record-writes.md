@@ -2233,14 +2233,22 @@ file's format.
 OpenMaker Server's scripts store a date given as text in the file's
 format and keep a Date field's stored spelling too
 (`scripts::values::to_stored`). Their Set Field checks the given text,
-then the new spelling, and keeps the given text when the entry rules
-refuse only the new one, as the desktop does: `1/2/26` under a
-six-character limit is stored as `1/2/26`, and `01/02/2026` checked
-against a field-based value list that holds only that spelling is stored
-as `01/02/2026`. The server does the same for every value it stores in
-another spelling than the one given, times and timestamps too (`13:30`
-is stored as `13:30:00`, but as `13:30` under a five-character limit)
-([#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002)).
+then the new spelling. When the entry rules refuse only the new one,
+the server keeps the given text only if it reads back as the same
+value and has the same value-index keys, so that Find sees it:
+`01/02/2026` checked against a field-based value list that holds only
+that spelling is stored as `01/02/2026`, and `13:30`, stored as
+`13:30:00`, is kept as `13:30` under a five-character limit. Otherwise
+Set Field fails with the new spelling's error and the field keeps its
+value. `1/2/26` under a six-character limit fails with 511, since the
+value index keys no two-digit year, as does a number set into a Date,
+Time or Timestamp field whose stored spelling is too long (`60` into a
+Time field is 60 seconds, but its text would be 60 hours). The desktop,
+which respells only a date given as text, keeps the given text whenever
+the rules refuse only the new spelling, a two-digit year included,
+which the value index does not key
+([#2278](https://github.com/OpenMaker-Dev/openmaker/issues/2278);
+[#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002)).
 FileMaker Server read `1/2/26` back as
 `01/02/2026` after a plain Set Field in a padded file (script oracle
 s18). Plain Set Field in FileMaker Pro, a copy from another Date field,

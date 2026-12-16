@@ -1473,14 +1473,14 @@ fn server_scripts_validate_every_repetition() {
     // Code (validated Always by `Length ( Self ) <= 3`) gets three
     // repetitions; Name, two, at most 11 characters, validated Always;
     // Tags (three repetitions, value-indexed) unique values, Always; Due
-    // (date), At (time) and Stamp (timestamp) at most 6, 5 and 12
+    // (date), At (time) and Stamp (timestamp) at most 6, 5 and 14
     // characters, Always.
     let mut steps = vec![
         fixture::on(86, true),
         fixture::go_to_record(1),
         set_var("$r", "\"\""),
     ];
-    let probes: [(u64, i16, &str); 9] = [
+    let probes: [(u64, i16, &str); 13] = [
         (fixture::CODE, 2, "\"toolong\""),
         (fixture::CODE, 3, "\"abcd\""),
         (fixture::CODE, 2, "\"abc\""),
@@ -1488,8 +1488,12 @@ fn server_scripts_validate_every_repetition() {
         (NAME, 2, "\"eleven char\""),
         (TAGS, 3, "\"red\""),
         (fixture::DUE, 1, "\"1/2/26\""),
+        (fixture::DUE, 1, "739618"),
         (AT, 1, "\"13:30\""),
+        (AT, 1, "60"),
+        (STAMP, 1, "\"1/2/2026 13:30\""),
         (STAMP, 1, "\"1/2/26 13:30\""),
+        (STAMP, 1, "60"),
     ];
     for (field, repetition, text) in probes {
         steps.extend(commit_repetition(field, repetition, text));
@@ -1504,16 +1508,28 @@ fn server_scripts_validate_every_repetition() {
     ] {
         steps.extend(commit_repetition(field, repetition, text));
     }
-    steps.push(exit_with(
+    steps.push(set_var(
+        "$r",
         "$r & Tasks::Tags[2] & \"|\" & GetNthRecord ( Tasks::Code[2] ; 1 ) & \"|\" & \
          GetNthRecord ( Tasks::Name[2] ; 1 ) & \"|\" & GetNthRecord ( Tasks::Name ; 1 ) & \
          \"|\" & GetNthRecord ( Tasks::Due ; 1 ) & \"|\" & GetNthRecord ( Tasks::At ; 1 ) & \
-         \"|\" & GetNthRecord ( Tasks::Stamp ; 1 )",
+         \"|\" & GetNthRecord ( Tasks::Stamp ; 1 ) & \"|\" & \
+         GetAsNumber ( GetNthRecord ( Tasks::At ; 1 ) ) & \"|\" & \
+         GetAsNumber ( GetNthRecord ( Tasks::Stamp ; 1 ) )",
     ));
+    // The kept spellings are found by value.
+    for (field, criterion) in [(AT, "13:30:00"), (STAMP, "1/2/2026 1:30 PM")] {
+        steps.push(find(28, &[(false, &[(OCCURRENCE, field, criterion)])]));
+        steps.push(set_var(
+            "$r",
+            "$r & \"|\" & Get ( LastError ) & \"/\" & Get ( FoundCount )",
+        ));
+    }
+    steps.push(exit_with("$r"));
     let mut root = tree();
     fixture::add_field(&mut root, TABLE, AT, "At", 1, 4, 0, 0, 0);
     fixture::add_field(&mut root, TABLE, STAMP, "Stamp", 1, 5, 0, 0, 0);
-    for (field, limit) in [(fixture::DUE, 6), (AT, 5), (STAMP, 12)] {
+    for (field, limit) in [(fixture::DUE, 6), (AT, 5), (STAMP, 14)] {
         fixture::set_field_validation(&mut root, TABLE, field, 0x600);
         fixture::set_field_byte_limit(&mut root, TABLE, field, limit);
     }
@@ -1535,14 +1551,19 @@ fn server_scripts_validate_every_repetition() {
     // the commit has nothing to refuse); a unique value may be in no
     // repetition of another record (504). A date, time or timestamp
     // whose spelling in the file's format is over the limit keeps the
-    // text given, which the commit accepts too (FileMaker is unmeasured,
+    // text given when it is the same value under the same index key
+    // (`13:30`, `1/2/2026 13:30`), which the commit accepts too; else Set
+    // Field refuses it (511) and the field keeps its value: `1/2/26` has
+    // no date key, and a number is seconds or days where its text is
+    // hours or no date (FileMaker is unmeasured,
     // [#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002)).
     assert_eq!(
         run(&mut client, 8),
         (
             0,
-            "0/507,0/507,0/0,511/0,0/0,0/0,0/0,0/0,0/0,0/504,0/0,0/0,\
-             green|abc|eleven char|Write tests|1/2/26|13:30|1/2/26 13:30"
+            "0/507,0/507,0/0,511/0,0/0,0/0,511/0,511/0,0/0,511/0,0/0,511/0,511/0,\
+             0/504,0/0,0/0,green|abc|eleven char|Write tests|10/1/2026|13:30|\
+             1/2/2026 13:30|48600|63902957400|0/1|0/1"
                 .to_string()
         )
     );

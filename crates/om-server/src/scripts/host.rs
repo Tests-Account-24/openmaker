@@ -3007,7 +3007,30 @@ impl ServerHost {
             // strict data types, range, value list) are Set Field's own
             // errors, the field keeping its value, for a field validated
             // Always (script oracle s17, s18).
-            if let Some(refused) = self.entry_refusal((table, field.field, cell), &entered)? {
+            let at = (table, field.field, cell);
+            let mut refused = self.entry_refusal(at, &entered)?;
+            // A date, time or timestamp is stored in the file's format,
+            // which the commit checks again, so Set Field checks that
+            // spelling too. When the rules refuse only it (`13:30:00` past
+            // five characters, or not the spelling a field's value list
+            // holds), the field keeps the given text, but only when that
+            // text is the same value under the same index key: else the
+            // stored spelling's refusal is Set Field's. A number set into
+            // a time is seconds, its text hours (calc-values.md 4.4, 4.6);
+            // `1/2/26` is no date to the value index, so Find would miss
+            // it. Inferred: FileMaker is unmeasured here
+            // (script-runtime.md 13.21,
+            // [#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002)).
+            if refused.is_none() {
+                if let Some(text) = stored.clone().filter(|text| *text != entered) {
+                    refused = self.entry_refusal(at, &text)?;
+                    if refused.is_some() && self.same_value(def.data_type, &entered, &text) {
+                        refused = None;
+                        stored = Some(entered);
+                    }
+                }
+            }
+            if let Some(refused) = refused {
                 if refused.code == Some(NOT_IN_LIST.0) {
                     info!(
                         "{:?}: Set Field refused: field {} must hold a value of its value list",
@@ -3015,21 +3038,6 @@ impl ServerHost {
                     );
                 }
                 return Err(rule_error(&refused));
-            }
-            // A date, time or timestamp is stored in the file's format,
-            // which the commit checks again. A spelling the rules refuse
-            // (`1/2/2026` past six characters, or not the spelling a
-            // field's value list holds) keeps the given text, which they
-            // accepted, as the desktop does. Inferred: FileMaker is
-            // unmeasured here (script-runtime.md 13.21,
-            // [#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002)).
-            if let Some(text) = stored.as_ref().filter(|text| **text != entered) {
-                if self
-                    .entry_refusal((table, field.field, cell), text)?
-                    .is_some()
-                {
-                    stored = Some(entered);
-                }
             }
         }
         // Setting a lookup's match field performs the lookup also when the
@@ -3086,11 +3094,12 @@ impl ServerHost {
     }
 
     /// The refusal of `text` by an entry rule of `cell`, a repetition of
-    /// `field` in `table`, as Set Field checks it (none in a transaction
-    /// that skips data entry validation): maximum characters, strict data
-    /// types, range or a value list, with its error code; `None` when none
-    /// refuses it. A check that cannot be made, such as a failed read of a
-    /// value list's field, is an error.
+    /// `field` in `table`, as Set Field checks it: maximum characters,
+    /// strict data types, range or a value list, with its error code;
+    /// `None` when none refuses it. A script's entry is checked only in a
+    /// field validated Always, which a transaction's "Skip data entry
+    /// validation" does not turn off (`Entry::script`). A check that cannot
+    /// be made, such as a failed read of a value list's field, is an error.
     fn entry_refusal(
         &mut self,
         (table, field, cell): (u64, u64, u64),
@@ -3126,6 +3135,35 @@ impl ServerHost {
             }
         }
         Ok(None)
+    }
+
+    /// Whether `given` and `stored`, two spellings of a value set into a
+    /// field of `data_type`, read back as the same date, time or timestamp
+    /// (calc-values.md 4.4, 4.6) and have the same value-index keys
+    /// (query-program.md 7.3), so that a calculation and a find see the
+    /// given one as they would the stored one. Other types: false.
+    fn same_value(&self, data_type: DataType, given: &str, stored: &str) -> bool {
+        fn same<T: PartialEq>(
+            read: impl Fn(&Value) -> Result<Option<T>, CalcError>,
+            (a, b): (&Value, &Value),
+        ) -> bool {
+            matches!((read(a), read(b)), (Ok(Some(a)), Ok(Some(b))) if a == b)
+        }
+        let cx = self.cx();
+        let ty = values::value_type(data_type);
+        let both = (
+            &values::from_text(ty, given, &cx),
+            &values::from_text(ty, stored, &cx),
+        );
+        let read = match ty {
+            ValueType::Date => same(|v| v.to_date(&cx), both),
+            ValueType::Time => same(|v| v.to_time(&cx), both),
+            ValueType::Timestamp => same(|v| v.to_timestamp(&cx), both),
+            _ => false,
+        };
+        let order = self.locale.date_order;
+        let keys = |text| om_query::keys::typed_value_keys(data_type, text, order);
+        read && !keys(stored).is_empty() && keys(given) == keys(stored)
     }
 
     fn value_of(&self, field: FieldRef) -> HostResult<Value> {

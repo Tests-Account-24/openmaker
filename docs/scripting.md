@@ -942,9 +942,19 @@ codes and timing (script-runtime.md 13.21, 291 engine runs):
   validated Always: maximum characters 511, numeric 502, 4-digit year
   500, time 501, range 503, value list 506.
 - They read the value as given, then the spelling the server stores (a
-  date, time or timestamp in the file's format), which Commit checks
-  again. When they refuse only the stored spelling, the field keeps the
-  given text, so Commit does not refuse what Set Field accepted
+  date, time or timestamp in the file's format). The commit's planner
+  repeats the entry checks on that stored text; a field-based value
+  list is looked up only by Set Field (and again at commit only for an
+  import), and the commit's other rules, such as a validation
+  calculation (507), are checked independently. When the entry checks
+  and list lookup refuse only the stored spelling, the field keeps the
+  given text if it reads as the same date, time or timestamp and has
+  the same index keys (`13:30` for `13:30:00`, `01/02/2026` for
+  `1/2/2026`). Otherwise the stored spelling's refusal is Set Field's,
+  and the field keeps its value: `1/2/26` under a six-character limit
+  is 511, since the value index keys no two-digit year, and so is the
+  number 60 set into a Time field with a five-character limit, whose
+  text would read as 60 hours
   ([#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002);
   OpenMaker's choice, FileMaker is unmeasured).
 - Existing value is Commit's 505.

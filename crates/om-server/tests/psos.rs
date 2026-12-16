@@ -818,8 +818,9 @@ fn a_value_list_of_a_number_field_checks_values_as_numbers() {
 /// that must be a member of a value list of Tasks::Name's values, which
 /// holds only that spelling (record 2): the date is not stored in the
 /// file's format, `1/2/2026`, which the list does not hold, but as given,
-/// which it does, as the desktop keeps it. FileMaker is unmeasured here
-/// (script-runtime.md 13.21,
+/// which it does, as the desktop keeps it. It is the same date under the
+/// same index key, so a find for `1/2/2026` finds it. FileMaker is
+/// unmeasured here (script-runtime.md 13.21,
 /// [#2002](https://github.com/OpenMaker-Dev/openmaker/issues/2002)).
 #[test]
 fn a_date_keeps_the_spelling_its_value_list_holds() {
@@ -834,7 +835,14 @@ fn a_date_keeps_the_spelling_its_value_list_holds() {
                 set_field(DUE, "\"01/02/2026\""),
                 set_variable("$set", "Get ( LastError )"),
                 ScriptStep::new(75),
-                exit_with("$set & \"|\" & Get ( LastError )"),
+                set_variable("$set", "$set & \"|\" & Get ( LastError )"),
+                ScriptStep::new(22),
+                set_field(DUE, "\"1/2/2026\""),
+                ScriptStep::new(28),
+                exit_with(
+                    "$set & \"|\" & Get ( LastError ) & \"/\" & Get ( FoundCount ) & \"/\" & \
+                     Get ( RecordID )",
+                ),
             ],
         )],
         true,
@@ -852,7 +860,7 @@ fn a_date_keeps_the_spelling_its_value_list_holds() {
     let file = TempFile::from_tree("date-in-list", &tree);
     let port = start(&file, None);
     let mut client = logged_in(port, "date-in-list");
-    assert_eq!(run(&mut client, 4), (0, "0|0".into()));
+    assert_eq!(run(&mut client, 4), (0, "0|0|0/1/1".into()));
     assert_eq!(cell(&records(&mut client), 1, DUE), Some("01/02/2026"));
     client.disconnect().unwrap();
 }
