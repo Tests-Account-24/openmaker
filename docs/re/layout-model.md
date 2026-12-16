@@ -620,8 +620,8 @@ overhang leaves the text at its saved position with the body as a clip.
 above it. With the 40 pt bottom inset of the fixed-body exports above,
 752 is where the printable area ends, so a label extending below it is
 left out. This copy's bottom inset was not recorded.
-[U] The exact omission rule, other part heights, adjacent rows and
-sliding parts. See [#1348](https://github.com/OpenMaker-Dev/openmaker/issues/1348).
+[U] The exact omission rule, other part heights, adjacent rows, a part
+ending at the bottom of the printable area and sliding parts. See [#1348](https://github.com/OpenMaker-Dev/openmaker/issues/1348).
 
 **Part borders.** [O] The starter lists' header and sub-summary parts
 store 0.25-point borders on all four sides, with a solid style (5) on the top

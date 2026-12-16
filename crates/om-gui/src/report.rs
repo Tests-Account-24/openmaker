@@ -5254,8 +5254,7 @@ pub(crate) fn prepare_page(
                 }
             }
         }
-        // Objects left out of this placement, with what they hold.
-        let mut omitted = BTreeSet::new();
+        let omitted = omitted_objects(&laid, in_part, &prepared.bounds, part, &area);
         for laid in laid.objects {
             let LaidOutObject {
                 index,
@@ -5268,25 +5267,9 @@ pub(crate) fn prepare_page(
                 checks,
                 container: data,
             } = laid;
-            // Pro left out a label whose frame extended below its part and
-            // the printable area, text and all, and printed one ending at
-            // that edge (layout-model.md 4.3). A row background or tab goes
-            // with its portal or tab control, and a child with its container.
-            let source = in_part.objects[index].0;
-            if fill.is_none()
-                && row_clip.is_none()
-                && bounds.bottom > prepared.bounds.bottom + SLIDE_EPSILON
-                && bounds.bottom > area.bottom + SLIDE_EPSILON
-            {
-                omitted.insert(source.id);
-            }
-            if omitted.iter().any(|&id| {
-                id == source.id
-                    || layout
-                        .objects
-                        .get(id)
-                        .is_some_and(|container| holds(layout, container, source))
-            }) {
+            // A row background or tab shares its portal's or tab control's
+            // index.
+            if omitted[index] {
                 continue;
             }
             // A portal row's background, or a tab with its label.
@@ -5512,14 +5495,21 @@ pub(crate) fn prepare_page(
         .fold(area.bottom, f64::min);
     if let Some(body) = layout.parts.iter().find(|p| p.kind() == PartKind::Body) {
         if limit > end {
-            parts.extend(fill_part(
+            let fill = fill_part(
                 Rect {
                     top: end,
                     bottom: limit,
                     ..area.clone()
                 },
                 layout.part_style(body, 1, 1),
-            ));
+            );
+            // Like a part's fill, behind header captions that reach it.
+            match captions {
+                Some((index, lowest)) if end < lowest - SLIDE_EPSILON => {
+                    parts.splice(index..index, fill);
+                }
+                _ => parts.extend(fill),
+            }
         }
     }
     let scene = ReportPage { parts };
@@ -5533,6 +5523,45 @@ pub(crate) fn prepare_page(
         &mut BTreeSet::new(),
     )?;
     Ok(scene)
+}
+
+/// Which of `in_part`'s objects [`prepare_page`] leaves out of `laid`, a
+/// part printed at `printed`, by index. An object's whole printed frame
+/// decides, before any of its cells, rows or tabs is drawn.
+///
+/// Pro left out a label whose frame extended below its part and the
+/// printable area, text and all, and printed one ending at that edge
+/// (layout-model.md 4.3). Every body label and summary total it printed
+/// ended up to 2 pt below its part, or below the part's edge rounded to
+/// the nearest point, and OpenMaker printed those before it left any out:
+/// keep them past the printable area too until Pro is measured there. A
+/// container's contents go with it; the walk visits parents first.
+fn omitted_objects(
+    laid: &LaidOutPart,
+    in_part: &PartObjects<'_, '_>,
+    printed: &Rect,
+    part: &Part,
+    area: &Rect,
+) -> Vec<bool> {
+    // The lowest edge of each object's own cells: a repeating field's
+    // last, not a portal's rows or a tab control's tabs.
+    let mut lowest = vec![f64::NEG_INFINITY; in_part.objects.len()];
+    for object in (laid.objects.iter()).filter(|o| o.fill.is_none() && o.row_clip.is_none()) {
+        lowest[object.index] = lowest[object.index].max(object.bounds.bottom);
+    }
+    let kept = part.bottom().round().max(part.bottom()) + 2.0 - part.bottom();
+    let mut omitted = BTreeSet::new();
+    (in_part.objects.iter().zip(lowest))
+        .map(|((object, _, _), bottom)| {
+            let out = (bottom > printed.bottom + kept + SLIDE_EPSILON
+                && bottom > area.bottom + SLIDE_EPSILON)
+                || object.parent.is_some_and(|id| omitted.contains(&id));
+            if out {
+                omitted.insert(object.id);
+            }
+            out
+        })
+        .collect()
 }
 
 /// A part with no objects that only fills `bounds` with `style`'s fill,

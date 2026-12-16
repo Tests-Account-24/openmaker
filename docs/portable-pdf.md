@@ -425,13 +425,16 @@ depends on the part:
 - **Headers.** A top-level object in a header or title header keeps its
   ink below the header. It paints in order with the other header
   objects, over the fills of the parts it reaches and under their
-  objects. A group, portal or tab control is cut at the header with
-  what it holds, and a portal's object keeps its row clip
-  ([Portals](#portals)).
+  objects, and over the body fill below the last part. A group, portal
+  or tab control is cut at the header with what it holds, and a portal's
+  object keeps its row clip ([Portals](#portals)).
 - **Other parts.** The part clips the object at its lower edge. The
   clipped text stays in the PDF.
-- **Below the page.** An object that extends below both its part and the
-  printable area does not print, nor does anything it holds.
+- **Below the page.** An object that extends below the printable area,
+  and more than 2 pt below its part, does not print, nor does anything
+  it holds. The 2 pt are measured from the part's edge or, if lower, from
+  that edge rounded to the nearest point. The whole frame decides, so a
+  repeating field prints or is left out with all its repetitions.
 
 These rules follow [FileMaker Pro's saved PDFs](re/layout-model.md#43-parts).
 Captions starting at y=62 in a 76 pt header printed. Ink from captions
@@ -444,6 +447,13 @@ in a header followed by a body row. Other objects, other following parts,
 title headers, repeated headers, painting the following parts' borders
 after the object, clipping where another part follows on the same page,
 the printable area as the limit, and Preview are inferred.
+
+The body labels and summary totals Pro printed ended at most 2 pt below
+their part, or below the part's edge rounded to the nearest point, and
+OpenMaker printed such labels before it could leave any out. Pro was
+never measured with a part ending at the bottom of the printable area,
+so OpenMaker keeps printing these small overhangs there, cut at the
+part's edge. Whether Pro does is unknown.
 
 Pro also left out a total extending 9 pt below a trailing grand summary
 that met the footer, well inside the printable area, while one extending

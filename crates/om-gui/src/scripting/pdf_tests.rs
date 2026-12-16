@@ -2607,6 +2607,99 @@ fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow(
         .top as u32;
     assert_eq!(page.get_pixel(x + 60, y + 3).0, [255, 255, 0, 255]);
     assert!((y + 1..y + 12).any(|j| (x..x + 50).any(|i| page.get_pixel(i, j)[0] < 128)));
+    // Below the last row the page takes the body's fill, also behind the
+    // caption: here from y=80, under a 4 pt row.
+    let mut short = summaries.clone();
+    short.parts = vec![
+        Part {
+            part_type: 1,
+            height: 76.0,
+            ..Default::default()
+        },
+        Part {
+            part_type: 4,
+            top: 76.0,
+            height: 4.0,
+            style: crossing.parts[1].style.clone(),
+            ..Default::default()
+        },
+    ];
+    short.objects.root = vec![2];
+    short.objects.objects = vec![label(
+        2,
+        "Below",
+        rect(410.0, 75.0, 90.0, 20.0),
+        12.0,
+        false,
+    )];
+    let report = render(&short).unwrap();
+    let page = raster(&report.bytes, 0);
+    let y = report.plan.paper.margins.top as u32 + 80;
+    assert_eq!(page.get_pixel(x + 60, y + 3).0, [255, 255, 0, 255]);
+    assert!((y..y + 12).any(|j| (x..x + 50).any(|i| page.get_pixel(i, j)[0] < 128)));
+    // A frame up to 2 pt below its part prints, cut at the part's edge, at
+    // the bottom of the printable area too: a total below a trailing grand
+    // summary, and a label below the last of two rows. A third point
+    // leaves the total out. A repeating field prints or is left out whole.
+    let at_bottom = |layout: &Layout, records, text: &str| {
+        let report = crate::report::render_pdf(
+            layout,
+            records,
+            om_layout::pagination::PageSize::default(),
+            &[],
+            |o, _| match o.field_obj.as_ref().and_then(|f| f.field_spec.as_ref()) {
+                Some(spec) => Ok(format!("Value{}", spec.repetition)),
+                None => Ok(o.text.clone().unwrap()),
+            },
+        )
+        .unwrap();
+        text_origins(&String::from_utf8_lossy(&report.bytes), 1, text).len()
+    };
+    let mut bottom = short.clone();
+    bottom.parts = vec![
+        Part {
+            part_type: 4,
+            height: 696.0,
+            ..Default::default()
+        },
+        Part {
+            part_type: 6,
+            top: 696.0,
+            height: 24.0,
+            ..Default::default()
+        },
+    ];
+    bottom.objects.objects = vec![label(
+        2,
+        "Total",
+        rect(12.0, 705.0, 200.0, 17.0),
+        12.0,
+        false,
+    )];
+    assert_eq!(at_bottom(&bottom, 1, "Total"), 1);
+    bottom.objects.objects[0].bounds = Some(rect(12.0, 706.0, 200.0, 17.0));
+    assert_eq!(at_bottom(&bottom, 1, "Total"), 0);
+    bottom.parts = vec![Part {
+        part_type: 4,
+        height: 360.0,
+        ..Default::default()
+    }];
+    bottom.objects.objects = vec![label(
+        2,
+        "Date",
+        rect(12.0, 341.0, 200.0, 20.0),
+        12.0,
+        false,
+    )];
+    assert_eq!(at_bottom(&bottom, 2, "Date"), 2);
+    bottom.parts[0].height = 720.0;
+    for (top, printed) in [(662.0, 1), (680.0, 0)] {
+        let mut cells = field(2, 14, rect(12.0, top, 100.0, 60.0));
+        cells.field_obj.as_mut().unwrap().num_of_reps = 2;
+        bottom.objects.objects = vec![cells];
+        assert_eq!(at_bottom(&bottom, 1, "Value1"), printed);
+        assert_eq!(at_bottom(&bottom, 1, "Value2"), printed);
+    }
     let name = layout
         .objects
         .objects
