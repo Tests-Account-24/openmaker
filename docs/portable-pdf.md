@@ -1050,12 +1050,18 @@ A true condition (including a FileMaker `?` result) leaves the object
 out of the page entirely, including its frame, text and container data.
 Its space remains. Hide when printing still takes precedence.
 
-A field evaluates its condition once, in its first displayed
-repetition, before any of its cells is read. There
-`Get ( CalculationRepetitionNumber )` is that repetition (1 for an
-ordinary field), `Self` and an unsubscripted reference to the repeating
-field read it, and other fields keep their values. A true condition
-leaves out every cell. In FileMaker Pro's saved PDFs, two horizontal
+A field object evaluates its condition once, in its first displayed
+repetition, before its cells are drawn, so a hidden field skips the
+reads only drawing needs (`Self` and the condition's own references
+are still read to decide). There `Get ( CalculationRepetitionNumber )`
+is that repetition, `Self` and an unsubscripted reference to the
+repeating field read it, and other fields keep their values. A true
+condition leaves out every cell. For an ordinary (non-repeating) field
+the repetition number is 1, as in its conditional formatting (5.4);
+for hiding that is inferred, not measured: before #1388 OpenMaker
+gave 0, so a field hidden by `Get ( CalculationRepetitionNumber ) = 0`
+now prints. Other objects (a text object's merge fields) keep
+repetition 0. In FileMaker Pro's saved PDFs, two horizontal
 rows starting at repetition 2 compared the repetition number, the
 unsubscripted field and a non-repeating global, and only the row whose
 condition was false printed

@@ -1,7 +1,8 @@
 //! Hide object when in a printed part (layout-model.md 5.5.2). Both
 //! report hosts use FileHost so a fallback answer can be distinguished
 //! from a real FileMaker result, including a '?' that hides the object.
-//! A field decides once for all of its cells, before any cell is read.
+//! A field decides once for all of its cells, before the cells are
+//! drawn: a hidden field skips the reads only drawing needs.
 
 use om_data::calc::eval::{display, evaluate, CalcHost, Context};
 use om_data::calc::Value;
@@ -77,8 +78,15 @@ pub(crate) fn hidden(
     // As in Browse, one answer covers every cell of a field. Its repetition
     // number and unsubscripted reads of a repeating field are the first
     // displayed repetition's; other fields keep their values
-    // (layout-model.md 5.4).
-    let hidden = layout::holds(host, formula, &layout::condition_context(object, &context));
+    // (layout-model.md 5.4). Only a field object: a text object the file
+    // also gives a field binding keeps repetition 0, so a stray binding
+    // cannot change what a merge label's condition sees (review of #2169).
+    let condition = if object.kind() == ObjectKind::Field {
+        layout::condition_context(object, &context)
+    } else {
+        std::borrow::Cow::Borrowed(&context)
+    };
+    let hidden = layout::holds(host, formula, &condition);
     if host.read_provenance().unknown {
         return Err(unresolved());
     }
