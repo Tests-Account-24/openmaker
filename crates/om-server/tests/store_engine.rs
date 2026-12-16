@@ -104,12 +104,13 @@ fn a_server_stopped_cleanly_leaves_nothing_for_the_next_start_to_replay() {
     handle.close_connections();
     assert!(handle.close_event_log(Duration::from_secs(10)));
     drop(handle);
-    // Its serving thread lets go of the store folder's lock as it ends.
+    // Its serving thread lets go of the store folder's lock as it ends;
+    // until then the folder is refused as one another process holds.
     let deadline = Instant::now() + Duration::from_secs(10);
     let again = loop {
         match server::try_start_on_store(&[(FILE, &file)], &store.0) {
             Ok((_, again)) => break again,
-            Err(why) if why.contains("lock") && Instant::now() < deadline => {
+            Err(why) if why.contains("in use by another process") && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(why) => panic!("the second start: {why}"),
