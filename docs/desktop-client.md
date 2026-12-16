@@ -1574,9 +1574,9 @@ Command-D, selected portal rows, other windows and files, hosted files
 and OpenMaker Go is inferred, as is applying the File menu's limits in
 Preview mode, where the Preview toolbar's Save as Excel follows the menu.
 FileMaker also disables Save a Copy As and Save/Send Records As >
-Snapshot Link during a pause. OpenMaker's File menu has neither entry and
-shows both disabled at all times; a script's Save a Copy As step (37) runs
-on local files. A transfer chosen before a pause that begins during its
+Snapshot Link during a pause. OpenMaker's File menu always shows both
+commands disabled; a script's Save a Copy As step (37) runs on local
+files. A transfer chosen before a pause that begins during its
 save (an OnWindowTransaction script that pauses) still runs once the save
 ends.
 Outside a pause the Records menu can still
