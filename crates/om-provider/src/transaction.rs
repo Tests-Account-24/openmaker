@@ -76,6 +76,7 @@ use om_data::runtime::TransactionOptions;
 use om_data::FieldChanges;
 use om_hbam::OwnedNode;
 use om_protocol::write;
+use std::borrow::Cow;
 
 /// Whose transaction it is (#1006): a window's commit of a record with its
 /// related records, or a script's Open Transaction. Both commit alike
@@ -513,6 +514,48 @@ impl HeldIds {
     }
 }
 
+/// Changes over a saved record. Import Records keeps encoded text for
+/// the write. Subsequent edits, including clears, take precedence.
+pub(crate) struct EditedCells<'a> {
+    imported: Option<&'a EncodedChanges>,
+    values: &'a Cells,
+}
+
+impl Held {
+    fn edits(&self) -> Option<EditedCells<'_>> {
+        let (imported, values) = match &self.change {
+            Change::Edit { values, .. } => (None, values),
+            Change::Imported {
+                mod_count: Some(_),
+                cells,
+                later,
+                ..
+            } => (Some(cells), later),
+            _ => return None,
+        };
+        Some(EditedCells { imported, values })
+    }
+}
+
+impl EditedCells<'_> {
+    fn contains(&self, cell: &u64) -> bool {
+        self.values.contains_key(cell)
+            || self.imported.is_some_and(|cells| cells.contains_key(cell))
+    }
+
+    /// No entry leaves the saved value alone. A clear supplies empty text.
+    pub(crate) fn text(&self, cell: u64) -> Result<Option<Cow<'_, str>>, om_scsu::DecodeError> {
+        if let Some(value) = self.values.get(&cell) {
+            return Ok(Some(Cow::Borrowed(value.as_deref().unwrap_or_default())));
+        }
+        match self.imported.and_then(|cells| cells.get(&cell)) {
+            Some(Some(bytes)) => om_scsu::decode_scsu(bytes).map(|s| Some(Cow::Owned(s))),
+            Some(None) => Ok(Some(Cow::Borrowed(""))),
+            None => Ok(None),
+        }
+    }
+}
+
 /// The held records of the transactions a window's calculations read
 /// ([`NativeProvider::held_edits`]), in the order a page applies them
 /// ([`NativeProvider::overlay_page`]): a later one's cells win.
@@ -526,13 +569,10 @@ impl<'a> HeldEdits<'a> {
     /// The cells held over existing record `key`, in that order. A lookup
     /// per record, so that an answer costs what it reads, not every record
     /// the transaction holds.
-    pub(crate) fn of(&self, key: (u64, u64)) -> impl Iterator<Item = &'a Cells> + '_ {
+    pub(crate) fn of(&self, key: (u64, u64)) -> impl Iterator<Item = EditedCells<'a>> + '_ {
         self.0
             .iter()
-            .filter_map(move |held| match &held.get(&key)?.change {
-                Change::Edit { values, .. } => Some(values),
-                _ => None,
-            })
+            .filter_map(move |held| held.get(&key)?.edits())
     }
 
     /// The existing records of `table` held with a value in one of
@@ -545,13 +585,12 @@ impl<'a> HeldEdits<'a> {
     ) -> impl Iterator<Item = u64> + 's {
         self.0.iter().flat_map(move |held| {
             held.range((table, 0)..=(table, u64::MAX))
-                .filter_map(move |(&(_, record), held)| match &held.change {
-                    Change::Edit { values, .. }
-                        if cells.iter().any(|cell| values.contains_key(cell)) =>
-                    {
-                        Some(record)
-                    }
-                    _ => None,
+                .filter_map(move |(&(_, record), held)| {
+                    let edits = held.edits()?;
+                    cells
+                        .iter()
+                        .any(|cell| edits.contains(cell))
+                        .then_some(record)
                 })
         })
     }
