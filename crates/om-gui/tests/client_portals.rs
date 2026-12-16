@@ -4474,11 +4474,12 @@ fn popover_the_portal(root: &mut OwnedNode) {
 /// and OnObjectSave only when the field has an unsaved editor change, as
 /// a step leaving it does (#1030), and its OnObjectExit always
 /// ([#1807](https://github.com/OpenMaker-Dev/openmaker/issues/1807)).
-/// Another row's Set Field, or a draft Delete Portal Row discarded,
-/// leaves the record changed but not the field. The user's typing changes
-/// it, and so does Insert Text replacing the contents of the field entered
-/// on a self-join portal's row, whose refusing OnObjectValidate then keeps
-/// the popover open (20). Insert Text into Notes::Body is not supported.
+/// A draft Delete Portal Row discarded leaves the record changed but not
+/// the field (another row's Set Field and the user's typing are
+/// `close_popover_saves_only_the_portal_cell_the_user_edited`). Insert
+/// Text replacing the contents of the field entered on a self-join
+/// portal's row changes it, so its refusing OnObjectValidate keeps the
+/// popover open (20). Insert Text into Notes::Body is not supported.
 #[test]
 fn close_popover_saves_a_portal_field_only_when_it_was_typed_into() {
     let close = |label: &str| {
@@ -4506,7 +4507,6 @@ fn close_popover_saves_a_portal_field_only_when_it_was_typed_into() {
                 (TriggerEvent::ObjectValidate, 120),
                 (TriggerEvent::ObjectSave, 121),
                 (TriggerEvent::ObjectExit, 122),
-                (TriggerEvent::ObjectModify, 123),
             ],
         );
         add_object_triggers(
@@ -4530,12 +4530,6 @@ fn close_popover_saves_a_portal_field_only_when_it_was_typed_into() {
             ];
             add_script(root, &hidden(fixture::script(id, mark, log)));
         }
-        add_script(root, &hidden(fixture::script(123, "typed", close("typed"))));
-        let other_row = vec![
-            go_to_object("\"Notes portal\""),
-            go_to_portal_row_number("2"),
-            set_field(NOTES_OCCURRENCE, BODY, 0, "\"changed\""),
-        ];
         let mut creation_row = go_to_portal_row_number("3");
         creation_row.set_flag(flag::SELECT_ALL, true);
         let discarded = vec![
@@ -4547,7 +4541,6 @@ fn close_popover_saves_a_portal_field_only_when_it_was_typed_into() {
         // Each case enters the first row, closes, and reverts.
         for (id, name, label, mut steps) in [
             (124, "Close untouched", "untouched", Vec::new()),
-            (125, "Close clean row", "clean", other_row),
             (126, "Close after discard", "discarded", discarded),
         ] {
             steps.extend(first_row());
@@ -4584,18 +4577,12 @@ fn close_popover_saves_a_portal_field_only_when_it_was_typed_into() {
     };
     for (script, expected) in [
         ("Close untouched", "untouched F:0"),
-        ("Close clean row", "clean F:0"),
         ("Close after discard", "discarded F:0"),
         ("Close after insert", "inserted V:20"),
     ] {
         open_popover(&mut app);
         expect(&mut app, script, expected);
     }
-    // Typing runs OnObjectModify, whose script closes the popover.
-    open_popover(&mut app);
-    select_first_body(&mut app, "first");
-    app.query_all(body_editor()).next().unwrap().type_text("x");
-    expect_shown(&mut app, "typed VSF:0");
 }
 
 /// An Insert Text left in the field entered on a self-join portal's row
