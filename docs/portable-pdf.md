@@ -423,7 +423,8 @@ it was placed, and the part keeps its height. What shows below the edge
 depends on the part:
 
 - **Headers.** A top-level object in a header or title header keeps its
-  ink below the header. It paints in order with the other header
+  ink below the header, down to the bottom of the printable area, where
+  it is cut. It paints in order with the other header
   objects, over the fills of the parts it reaches and under their
   objects, and over the body fill below the last part. A group, portal
   or tab control is cut at the header with what it holds, and a portal's

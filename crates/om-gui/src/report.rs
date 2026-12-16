@@ -5441,9 +5441,11 @@ pub(crate) fn prepare_page(
             // clips what extends below it, as Pro's body and trailing grand
             // summary did at the end of a page. A portal's child keeps its row
             // clip, and a container clips at the header with what it holds.
+            // No ink reaches the bottom margin; the frame stays as it is.
+            let reach = item.bounds.bottom.min(area.bottom);
             if matches!(part.kind(), PartKind::Header | PartKind::TitleHeader)
                 && item.row_clip.is_none()
-                && item.bounds.bottom > prepared.bounds.bottom + SLIDE_EPSILON
+                && reach > prepared.bounds.bottom + SLIDE_EPSILON
                 && object.parent.is_none()
                 && !matches!(
                     object.kind(),
@@ -5455,11 +5457,11 @@ pub(crate) fn prepare_page(
                 // in stacking order.
                 let bounds = prepared.bounds.clone();
                 parts.push(prepared);
-                let (_, lowest) = captions.get_or_insert((parts.len(), item.bounds.bottom));
-                *lowest = lowest.max(item.bounds.bottom);
+                let (_, lowest) = captions.get_or_insert((parts.len(), reach));
+                *lowest = lowest.max(reach);
                 parts.push(ReportPart {
                     bounds: Rect {
-                        bottom: item.bounds.bottom,
+                        bottom: reach,
                         ..bounds.clone()
                     },
                     style: ResolvedStyle::default(),

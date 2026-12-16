@@ -2700,6 +2700,46 @@ fn desktop_pdf_continues_a_fixed_body_only_at_a_clear_break_and_checks_overflow(
         assert_eq!(at_bottom(&bottom, 1, "Value1"), printed);
         assert_eq!(at_bottom(&bottom, 1, "Value2"), printed);
     }
+    // A header object ending 2 pt below its part prints, but leaves no ink
+    // in the bottom margin: under a title header that fills the printable
+    // area, and under a header ending 1 pt above its bottom.
+    for (part_type, height) in [(0, 720.0), (1, 719.0)] {
+        bottom.parts = vec![
+            Part {
+                part_type,
+                height,
+                ..Default::default()
+            },
+            Part {
+                part_type: 4,
+                top: height,
+                height: 1.0,
+                ..Default::default()
+            },
+        ];
+        bottom.objects.objects = vec![LayoutObject {
+            id: 2,
+            object_type: 5,
+            bounds: Some(rect(20.0, height - 18.0, 100.0, 20.0)),
+            style: Some(style(
+                12.0,
+                false,
+                Some(Color {
+                    blue: 1.0,
+                    alpha: 1.0,
+                    ..Default::default()
+                }),
+            )),
+            ..Default::default()
+        }];
+        let report = render(&bottom).unwrap();
+        let page = raster(&report.bytes, 0);
+        let x = report.plan.paper.margins.left as u32 + 54;
+        let edge = (report.plan.paper.height - report.plan.paper.margins.bottom) as u32;
+        assert_eq!(page.get_pixel(x, edge - 1).0, [0, 0, 255, 255]);
+        assert_eq!(page.get_pixel(x, edge).0, [255, 255, 255, 255]);
+        assert_eq!(page.get_pixel(x, edge + 1).0, [255, 255, 255, 255]);
+    }
     let name = layout
         .objects
         .objects
