@@ -144,7 +144,8 @@ pub(crate) enum Markers {
     /// 40 x 21 pt fields; [I] how it changes with the font size, and where
     /// the label sits, are unmeasured. The square has no upper clamp, and
     /// is at least large enough for its cross to show `USABLE_CROSS` inside
-    /// its border (6 pt with a 1 pt border); rows are tall enough for it.
+    /// its border (6 pt with a 1 pt border); rows are tall enough for it
+    /// and its inset, unless that would cost the field a row.
     Printed,
 }
 
@@ -225,10 +226,22 @@ fn placements(
         .filter(|height| height.is_finite())
         .fold(size + 2.0, f32::max);
     // A printed row keeps its marker's inset above it, so a marker larger
-    // than the font does not run into the next row's.
-    let line_height = match markers {
-        Markers::Browse => line_height,
-        Markers::Printed => line_height.max(PRINTED_INSET + side),
+    // than the font does not run into the next row's, unless the field
+    // would then hold fewer of its items' rows. Such a compact field keeps
+    // the rows that fit its markers alone and centers each marker in its
+    // row [I].
+    let rows = |pitch: f32| {
+        let fit = ((rect.height() + 0.001) / pitch).floor().max(1.0);
+        (fit as usize).min(text_sizes.len())
+    };
+    let (line_height, compact) = match markers {
+        Markers::Browse => (line_height, false),
+        Markers::Printed => {
+            let tight = line_height.max(side);
+            let spaced = line_height.max(PRINTED_INSET + side);
+            let compact = rows(spaced) < rows(tight);
+            (if compact { tight } else { spaced }, compact)
+        }
     };
     let mut pitch = line_height.min(rect.height());
     // A one-row control's items take the field's height; Browse centers
@@ -237,11 +250,13 @@ fn placements(
         pitch = rect.height();
     }
     // A printed marker keeps its inset at any field height. A field too
-    // small for the inset centers its marker instead [I].
+    // small for the inset centers its marker instead [I], as does a
+    // compact field's row.
     let inset = (markers == Markers::Printed).then(|| {
+        let height = if compact { pitch } else { rect.height() };
         vec2(
             PRINTED_INSET.min((rect.width() - side) / 2.0),
-            PRINTED_INSET.min((rect.height() - side) / 2.0),
+            PRINTED_INSET.min((height - side) / 2.0),
         )
     });
     let label_left = label_left.unwrap_or(inset.map_or(0.0, |inset| inset.x) + side + 2.0);

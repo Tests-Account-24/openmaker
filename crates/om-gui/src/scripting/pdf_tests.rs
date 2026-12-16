@@ -3604,6 +3604,68 @@ fn checkbox_sets_print_the_list_and_mark_each_records_choices() {
         .filter(|&(x, y)| ink(checked, x, y).abs_diff(ink(empty, x, y)) > 60)
         .count();
     assert!(crossed >= 4, "{crossed} pixels differ");
+    // Related fields that print both choices inside the field, in which
+    // record 102's checked Blue differs from record 103's empty Blue:
+    // - 21 x 14 pt at 5 pt: the 2 pt inset would leave one 8 pt row, so the
+    //   6 pt markers keep two 7 pt rows, each centered in its row;
+    // - 7 x 40 pt at 12 pt, marker only, with a 3 pt empty and a 1 pt
+    //   checked icon border: the checked cross shows inside its own border.
+    let mut compact = layout.clone();
+    compact.objects.objects[2].bounds = Some(rect(20., 0., 21., 14.));
+    compact.objects.objects[2].style = Some(style(5.0, false, None));
+    let mut bordered = layout.clone();
+    bordered.objects.objects[2].bounds = Some(rect(20., 0., 7., 40.));
+    let mut icon = style(12.0, false, None);
+    let icon_border = |state, width| om_layout::style::ComponentStyle {
+        component: 4,
+        state,
+        properties: (28..=31)
+            .map(|id| Property {
+                id,
+                length: Some(om_layout::Length {
+                    value: width,
+                    unit: 6,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    (icon.local_styles.as_mut().unwrap().components)
+        .extend([icon_border(1, 3.0), icon_border(7, 1.0)]);
+    bordered.objects.objects[2].style = Some(icon);
+    for (case, layout) in [("compact", compact), ("bordered", bordered)] {
+        let printed = render(&layout, &mut rows).unwrap();
+        let scene = report::prepare_page(&layout, &printed.plan, 0, &Default::default(), &mut rows)
+            .unwrap();
+        let sets: Vec<_> = (scene.parts.iter().flat_map(|part| &part.objects))
+            .filter(|object| !object.checks.is_empty())
+            .collect();
+        let (blue, none) = (sets[2], sets[3]);
+        for set in [blue, none] {
+            let field = &set.bounds;
+            assert_eq!(set.checks.len(), 2, "{case}: {set:?}");
+            assert!(
+                set.checks.iter().all(|c| c.bounds.left >= field.left
+                    && c.bounds.top >= field.top
+                    && c.bounds.right <= field.right
+                    && c.bounds.bottom <= field.bottom),
+                "{case}: {set:?}"
+            );
+        }
+        assert!(blue.checks[1].checked() && !none.checks[1].checked());
+        let page = raster(&printed.bytes, 0);
+        let ink = |field: &Rect, x: u32, y: u32| {
+            page.get_pixel(field.left as u32 + x, field.top as u32 + y)[0]
+        };
+        let field = &blue.bounds;
+        let differ = (0..field.height() as u32)
+            .flat_map(|y| (0..field.width() as u32).map(move |x| (x, y)))
+            .filter(|&(x, y)| ink(&blue.bounds, x, y).abs_diff(ink(&none.bounds, x, y)) > 60)
+            .count();
+        assert!(differ >= 4, "{case}: {differ} pixels differ");
+    }
     // A field too small for a marker that can show its cross refuses.
     let mut tiny = layout.clone();
     tiny.objects.objects[0].bounds = Some(rect(20., 0., 150., 3.));

@@ -181,16 +181,23 @@ pub(super) fn prepare(
     let mut text = Vec::new();
     let places = styles.place(rect, &sizes, Some(size as f32), options::Markers::Printed);
     // A field smaller than the least usable marker shrinks it. Refuse one
-    // whose cross would not show, as the checked and empty items would
-    // print alike.
-    let thickest = styles.marker_border();
+    // whose checked cross would not show inside the checked border, as the
+    // checked and empty items would print alike, or whose empty outline
+    // would not fit it.
+    let [empty, crossed] = [false, true].map(|checked| options::marker(&styles, checked).1);
     for (((item, lines), place), label) in items.into_iter().zip(labels).zip(places).zip(sizes) {
         if !place.bounds.is_positive() {
             continue;
         }
-        if !options::shows_state(place.mark.width(), thickest) {
+        let side = place.mark.width();
+        if !options::shows_state(side, crossed as f32) {
             return Err(ReportError::unsupported(
                 "A checkbox is too small to show whether it is checked",
+            ));
+        }
+        if empty > f64::from(side) {
+            return Err(ReportError::unsupported(
+                "A checkbox border exceeds its marker",
             ));
         }
         let checked = options::checked(&value, item);

@@ -1204,7 +1204,8 @@ the field's top left. The square and its place were the same in a
 OpenMaker, it does not move with the field's height. The 40 pt wide
 fields showed the item's label. [I] OpenMaker prints a square one point
 smaller than the font, 2 pt from each item's top and left, or centered in
-a field too small for that inset, and centers the label on it. It keeps
+a field too small for that inset (or in its row, where the inset would
+cost a short field a row), and centers the label on it. It keeps
 the square large enough for a cross to show inside its border (at least
 6 pt with a 1 pt border), and refuses a field too small for one
 (portable-pdf.md, Checkbox sets). The size rule fits the one measured font
