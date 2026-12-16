@@ -71,7 +71,7 @@ const BY_GLOBAL: u64 = 0xd0_0048;
 const BY_INDEXED: u64 = 0xd0_0049;
 /// The occurrence of Notes related by Tasks::Setting = Task, of
 /// `a_stored_global_match_field_relates_until_the_session_sets_it` and
-/// `a_global_match_field_relates_above_255_and_in_any_key_order`.
+/// `an_unreadable_global_key_gives_3_and_repetitions_above_255_relate`.
 const BY_SETTING: u64 = 0xd0_004a;
 
 fn names() -> NameTable {
@@ -1105,23 +1105,16 @@ fn a_stored_global_match_field_relates_until_the_session_sets_it() {
 /// two-key relationships: `Tags = Task` and `Setting = Body` in both
 /// orders, read through the value index, and `Tags ≠ Task` with
 /// `Setting = Body`, `Setting ≠ Body` with `Tags = Task`, read by a scan.
-/// Go to Related Record from task 1 gives, for each:
+/// Go to Related Record from task 1 gives 3 for each, before any note is
+/// compared, although the empty Tags would relate nothing. Once a step
+/// sets Setting[1] empty, the same four give 101. Then with only
+/// Setting[256] set to `Ship`, a repetition whose stored cell the server
+/// does not know (#2260), Setting = Task relates b-note and a-note.
 ///
-/// - Tags empty: 101 in every order. An empty key relates nothing,
-///   whatever the unreadable Setting holds.
-/// - Tags `Ship`: 3. Notes whose Task is Ship (b-note, a-note) or is not
-///   (w) remain, and the unreadable value decides which of them relate.
-/// - Tags `Nothing`: 101 where Tags must equal Task, since no note
-///   remains; 3 for `Tags ≠ Task`, which every note passes.
-///
-/// Then with Setting[1] set empty and only Setting[256] set to `Ship`, a
-/// repetition with no stored cell, Setting = Task relates b-note and
-/// a-note.
-///
-/// Refusing with 3 is OpenMaker's choice; what FileMaker Server does with
-/// these keys is unmeasured.
+/// Refusing with 3 whatever the other keys hold is OpenMaker's choice;
+/// what FileMaker Server does with these keys is unmeasured.
 #[test]
-fn a_global_match_field_relates_above_255_and_in_any_key_order() {
+fn an_unreadable_global_key_gives_3_and_repetitions_above_255_relate() {
     let mut root = tree();
     let tasks = uint_segment(TABLE);
     root.put(
@@ -1151,9 +1144,9 @@ fn a_global_match_field_relates_above_255_and_in_any_key_order() {
         (54, 0xd0_004e, [(1, setting, BODY), (0, tags, TASK)]),
     ];
     let mut steps = vec![fixture::on(86, true), fixture::go_to_record(1)];
-    for tags in ["", "Ship", "Nothing"] {
-        if !tags.is_empty() {
-            steps.push(set_field(TAGS, 1, &format!("\"{tags}\"")));
+    for readable in [false, true] {
+        if readable {
+            steps.push(set_field(fixture::SETTING, 1, "\"\""));
         }
         for (n, (_, occurrence, _)) in keys.iter().enumerate() {
             let separator = if n == 0 { "|" } else { "," };
@@ -1177,7 +1170,6 @@ fn a_global_match_field_relates_above_255_and_in_any_key_order() {
         );
     }
     steps.extend([
-        set_field(fixture::SETTING, 1, "\"\""),
         set_field(fixture::SETTING, 256, "\"Ship\""),
         set_var(
             "$r",
@@ -1195,10 +1187,7 @@ fn a_global_match_field_relates_above_255_and_in_any_key_order() {
     let (mut client, _) = server::logged_in(port, "client");
     assert_eq!(
         run(&mut client, 14),
-        (
-            0,
-            "|101,101,101,101|3,3,3,3|101,101,3,101|b-note,a-note|0,2".to_string()
-        )
+        (0, "|3,3,3,3|101,101,101,101|b-note,a-note|0,2".to_string())
     );
 }
 

@@ -3352,12 +3352,13 @@ impl ServerHost {
     /// values"), which every session starts from, as on FileMaker Server
     /// (no other session's changes are seen).
     /// The session's values of `table`'s global fields, laid out like a
-    /// record: those a step set, the file's stored ones otherwise (a
-    /// repetition above 255, which has no stored cell, only when a step
-    /// set it). A container global carries its text only. A stored value
-    /// that does not read as text (it does not decode, or has character
-    /// styles) reads as empty, and its field is listed unavailable, so that
-    /// a relationship does not match by it as empty ([`related`]).
+    /// record: those a step set, the file's stored ones otherwise (above
+    /// repetition 255, where the server knows no cell id, #2260, only when
+    /// a step set it). A container global carries its text only. A stored
+    /// value that does not read as text (it does not decode, or has
+    /// character styles) reads as empty, and its field is listed
+    /// unavailable, so that a relationship refuses it rather than match by
+    /// it as empty ([`related`]).
     fn session_globals(&self, table: u64) -> Arc<RecordValues> {
         let mut values = RecordValues::default();
         let Some(def) = self.schema.catalog.table(table) else {
@@ -3419,11 +3420,16 @@ impl ServerHost {
                     self.session_global(table, f, rep, globals.as_ref(), &named),
                 );
             }
-            // A repetition above 255 has no stored cell ([`cell_id`]): only
-            // the value a step set.
-            for (&(_, _, rep), value) in self.globals.iter().filter(|((t, id, rep), _)| {
-                *t == table && *id == f.id && (256..=repetitions).contains(rep)
-            }) {
+        }
+        // Above repetition 255 the server knows no cell id for a stored value
+        // ([`cell_id`], #2260): only the values a step set, in one pass over
+        // the session's.
+        for (&(t, id, rep), value) in &self.globals {
+            if t != table || rep <= 255 {
+                continue;
+            }
+            let field = def.field(id).filter(|f| ServerHost::is_global(f));
+            if let Some(f) = field.filter(|f| rep <= ServerHost::repetitions(f)) {
                 set(f, rep, value.clone());
             }
         }
