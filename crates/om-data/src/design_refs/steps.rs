@@ -60,6 +60,12 @@ pub(super) const STEPS_NAMING_A_SCRIPT: [u16; 9] = [
 ];
 /// The parameter of step 210 that names its callback.
 const CALLBACK_SCRIPT: &str = "Callback script";
+/// Where a Perform Script-like step's name calculation is read: the one
+/// it performs by.
+const SPECIFY_BY_NAME: &str = "Specify by name";
+/// Where slot 2's name calculation is read when the step performs by
+/// slot 1's, which the runtime evaluates instead.
+const NAME_NOT_EVALUATED: &str = "Specify by name (not evaluated)";
 const SQL_BY_NATURAL_LANGUAGE: u16 = 214;
 const GENERATE_RESPONSE: u16 = 220;
 const FIND_BY_NATURAL_LANGUAGE: u16 = 221;
@@ -143,11 +149,44 @@ type Parted = Vec<(&'static str, Found)>;
 
 /// What a script's steps share, each read once: by data key, what each
 /// shared value found; by descriptor (which holds the data key), the
-/// stored data the step's schema does not explain.
+/// stored data the step's schema does not explain and the script a
+/// Perform Script-like step performs.
 #[derive(Default)]
 pub(super) struct StepCache {
     shared: HashMap<(Vec<u8>, Shared), Rc<Parted>>,
     unexplained: HashMap<[u8; 28], Option<(UnreadReason, Rc<str>)>>,
+    targets: HashMap<[u8; 28], Picked>,
+}
+
+/// What `ScriptStep::script_target` picked, less the file reference,
+/// which [`read_step`] reads from the step itself: the slot of the name
+/// calculation, or the stored key's script id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Picked {
+    Named(u16),
+    Key(Option<u64>),
+}
+
+/// The script a Perform Script-like step performs
+/// (`ScriptStep::script_target`), picked once per descriptor: the
+/// descriptor holds the key and its flags and names the data whose name
+/// calculations the pick decodes, so every step sharing it picks alike.
+/// A script's steps share `cache`; a button's step, read alone, has none.
+/// The first pick needs no charge of its own: `read_script` charged the
+/// step's whole data for its line count, once per descriptor too.
+fn picked(cache: &mut Option<&mut StepCache>, step: &ScriptStep, in_button: bool) -> Picked {
+    let descriptor = step.descriptor();
+    if let Some(picked) = cache.as_deref().and_then(|c| c.targets.get(&descriptor)) {
+        return *picked;
+    }
+    let picked = match step.script_target(in_button) {
+        ScriptTarget::Named(slot) => Picked::Named(slot),
+        ScriptTarget::Key { id, .. } => Picked::Key(id),
+    };
+    if let Some(cache) = cache.as_deref_mut() {
+        cache.targets.insert(descriptor, picked);
+    }
+    picked
 }
 
 /// `found` under the parameter's own part.
@@ -528,9 +567,9 @@ fn read_step(
         id,
         PERFORM_SCRIPT | SERVER_SCRIPT | SERVER_SCRIPT_WITH_CALLBACK
     )
-    .then(|| step.script_target(in_button));
+    .then(|| picked(&mut cache, step, in_button));
     let named_slot = match target {
-        Some(ScriptTarget::Named(slot)) => Some(slot),
+        Some(Picked::Named(slot)) => Some(slot),
         _ => None,
     };
     let script_by_name = named_slot.is_some();
@@ -538,7 +577,7 @@ fn read_step(
     if target.is_some() && choice.is_some_and(|c| c > 1) {
         b.unread(
             holder,
-            place("Specify by name"),
+            place(SPECIFY_BY_NAME),
             UnreadReason::NotDecoded,
             format!(
                 "a script choice {} OpenMaker does not know",
@@ -549,7 +588,7 @@ fn read_step(
     }
     if let Some(slot) = named_slot {
         // `script` or `datasource::script` (script-runtime.md 3.6).
-        let at = place("Specify by name");
+        let at = place(SPECIFY_BY_NAME);
         b.by_name(
             holder,
             at.clone(),
@@ -763,7 +802,17 @@ fn read_step(
                         kind: SlotKind::Calculation,
                     },
                     _,
-                ) => slot_calculation(b, &mut cache, step, holder, &at, &place, slot),
+                ) => {
+                    // Slot 2's name calculation when slot 1's names the
+                    // script: not evaluated, but its references are still
+                    // read, at a place apart from the name performed by.
+                    let at = if slot == 2 && named_slot == Some(1) {
+                        place(NAME_NOT_EVALUATED)
+                    } else {
+                        at
+                    };
+                    slot_calculation(b, &mut cache, step, holder, &at, &place, slot)
+                }
                 (
                     Location::Slot {
                         slot,
@@ -848,11 +897,7 @@ fn read_step(
     }
     // The picked key when the Script parameter, which reads only a key with
     // `kScriptKey`, did not: a layout button's, whatever its flags say.
-    if let Some(ScriptTarget::Key {
-        id: Some(script_id),
-        ..
-    }) = target
-    {
+    if let Some(Picked::Key(Some(script_id))) = target {
         if step.script_key().is_none() {
             script(b, holder, place("Script"), Some(script_id), external);
         }

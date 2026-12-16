@@ -750,7 +750,8 @@ mod completeness {
     /// name calculation falls back to the stored key, and an older name
     /// calculation in slot 1, read for its references, wins over a key in
     /// a button's `mReserved` without `kScriptKey`, which is read only when
-    /// there is no name.
+    /// there is no name. Slot 2's calculation beside it is read at a place
+    /// of its own.
     #[test]
     fn a_perform_script_uses_the_script_the_runtime_performs() {
         const BUTTON: u64 = 2;
@@ -787,15 +788,19 @@ mod completeness {
         };
         let mut older_name = ScriptStep::new(1);
         older_name.set_calculation(1, Some(&step_calculation("\"Server \" & A")));
+        let mut both_names = older_name.clone();
+        both_names.set_calculation(2, Some(&step_calculation("A")));
         let mut by_name_only = ScriptStep::new(1);
         by_name_only.set_list_value(1, Some(1));
         by_name_only.set_script_key(Some(key));
-        // (case, step, in a button, uses of the script, by name)
-        for (case, step, button, uses, by_name) in [
-            ("By name, no name", by_name_only, false, 1, false),
-            ("an older name", older_name.clone(), false, 0, true),
-            ("a button's older name", older_name, true, 0, true),
-            ("a button's key", ScriptStep::new(1), true, 1, false),
+        // (case, step, in a button, uses of the script, by name, A read
+        // where the name is not evaluated)
+        for (case, step, button, uses, by_name, unevaluated) in [
+            ("By name, no name", by_name_only, false, 1, false, 0),
+            ("an older name", older_name.clone(), false, 0, true, 0),
+            ("a button's older name", older_name, true, 0, true, 0),
+            ("a button's key", ScriptStep::new(1), true, 1, false, 0),
+            ("two names", both_names, false, 0, true, 1),
         ] {
             let mut root = base();
             if button {
@@ -819,11 +824,19 @@ mod completeness {
                 b.how == NameUse::ScriptByName && b.place.part.ends_with("Specify by name")
             });
             assert_eq!(named, by_name, "{case}");
-            let name_reads_a = graph
-                .uses_of(field_a)
-                .iter()
-                .any(|u| u.place.part.ends_with("Specify by name"));
-            assert_eq!(name_reads_a, by_name, "{case}");
+            let reads_a = |part: &str| {
+                graph
+                    .uses_of(field_a)
+                    .iter()
+                    .filter(|u| u.place.part.ends_with(part))
+                    .count()
+            };
+            assert_eq!(reads_a("Specify by name"), usize::from(by_name), "{case}");
+            assert_eq!(
+                reads_a("Specify by name (not evaluated)"),
+                unevaluated,
+                "{case}"
+            );
         }
     }
 
