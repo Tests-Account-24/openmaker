@@ -2495,10 +2495,20 @@ each operation's kind, what became of it and the hosted file's name in a
 file, a line of tab-separated columns for each. A debug build of
 the server switches the shadow on at its start too when the variable is
 set, without a test server's read and write checks, so that what real
-clients send is run on both backings: a difference there panics, which
-ends that client's connection and leaves the server running, or, with
-the variable set to `log`, is written to the log as an error while the
-operation answers as the file engine answered it.
+clients send is run on both backings. There a difference is written to
+the log as an error and never panics: the operation answers as the file
+engine answered it, and what follows its answer (the staged records
+settled, the notices to other clients) happens as without the shadow.
+The notes go to a file the server makes new at its start and keeps open:
+a name that exists, or a database's, is refused, and the server does not
+start, so that nothing it hosts is written to. A twin whose store has
+grown past twice the pages it was made with and 4,096 more is made
+again from the file engine's tree, since a twin's pages are held in
+memory and none is freed. The comparison runs while the operation holds
+the file for writing, so the file's other clients wait for it, longest
+while a twin is made; and the deferred work a file is opened with at the
+server's start runs before the shadow is on, so it is not compared (the
+same work after a file is closed and opened again is).
 
 Three more things the transaction offers, for op73's field work and the
 deferred work a file is opened with (`engine::field_work`), each what the

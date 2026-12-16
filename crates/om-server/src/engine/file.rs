@@ -297,6 +297,27 @@ impl FileEngine {
         self.shadow.get_or_init(Default::default);
     }
 
+    /// [`Self::shadow_writes`] for a server under real clients
+    /// (`Shadow::live`): a difference is logged, never panicked with, and
+    /// the notes go to `log`, made new. An error when it cannot be made.
+    #[cfg(debug_assertions)]
+    pub(crate) fn shadow_writes_live(&self, log: Option<&std::path::Path>) -> std::io::Result<()> {
+        if self.shadow.get().is_none() {
+            let shadow = super::shadow::Shadow::live(log)?;
+            let _ = self.shadow.set(std::sync::Arc::new(shadow));
+        }
+        Ok(())
+    }
+
+    /// Make a twin again once its store grew by `pages` past twice those it
+    /// was made with: for tests of that bound.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn shadow_slack(&self, pages: usize) {
+        if let Some(shadow) = self.shadow.get() {
+            shadow.set_slack(pages);
+        }
+    }
+
     /// The shadow's twin of `file`'s current load written into `target`
     /// as the store engine's export of it would be, from the change number
     /// `file`'s last save started from: byte for byte the file that save
@@ -754,9 +775,14 @@ impl FileEngine {
         transaction::release(file.locks(&WRITER), held);
         #[cfg(debug_assertions)]
         if let Some(difference) = differs {
-            // Under real clients a server may be asked to log it and go on
-            // (`shadow::logs_differences`); a test fails on it.
-            if super::shadow::logs_differences() {
+            // A test fails on it. Under real clients it is logged, and the
+            // operation answers as the file engine answered it, with all
+            // that follows its answer (`Shadow::logs_differences`).
+            let logged = self
+                .shadow
+                .get()
+                .is_some_and(|shadow| shadow.logs_differences());
+            if logged {
                 log::error!(
                     "{:?}: the store engine's backing answered otherwise than the file \
                      engine's: {difference}",

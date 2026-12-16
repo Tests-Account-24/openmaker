@@ -108,12 +108,34 @@
 //!
 //! **Under real clients.** A debug build of the server switches the shadow
 //! on at its start when `OM_STORE_SHADOW` is set
-//! (`Server::shadowing_writes_when_asked`), without the read and write
-//! checks of a test server, so that the operations real clients send are
-//! run on both backings. A difference panics there too, which ends the
-//! connection of the client whose operation it was and leaves the server
-//! running; set to `log`, a difference is written to the log as an error
-//! instead and the operation answers as the file engine answered it.
+//! (`Server::shadowing_writes_when_asked`, [`Shadow::live`]), without the
+//! read and write checks of a test server, so that the operations real
+//! clients send are run on both backings. There the shadow changes nothing
+//! a client sees but the time an operation takes:
+//!
+//! - a difference is written to the log as an error and never panics: the
+//!   operation answers as the file engine answered it, and what follows
+//!   its answer (the staged records settled, the notices to other clients)
+//!   happens as without the shadow. A test's shadow panics, so that the
+//!   test fails;
+//! - the notes go to a file the server makes new at its start and keeps
+//!   open, when `OM_STORE_SHADOW_LOG` names one: a name that exists (a
+//!   hosted file, a link to one) or ends in `.fmp12` is refused, and the
+//!   server does not start. A test's shadow appends to the file named, a
+//!   line at a time, so that the binaries of a suite share it;
+//! - a twin whose store has grown past twice the pages it was made with
+//!   and [`TWIN_SLACK`] more is made again from the file engine's tree: a
+//!   twin's pages are held in memory and none is ever freed, so a file
+//!   written for long would otherwise grow without bound.
+//!
+//! What it costs stays: the twin is made, and each operation run again and
+//! compared, while the operation holds the file for writing, so the file's
+//! other clients wait for it (making a twin reads the whole tree). That is
+//! the comparison's price: it compares the two backings on the same state
+//! and the same lock table, which nothing else holds still. And one gap:
+//! the deferred work a file is opened with at the server's start runs
+//! before the shadow is on; the same work after a file is closed and
+//! opened again is compared.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -156,11 +178,13 @@ pub(crate) fn asked() -> bool {
     std::env::var("OM_STORE_SHADOW").is_ok_and(|value| value != "0")
 }
 
-/// Whether a difference is logged rather than panicked with (the module
-/// doc's "Under real clients"): `OM_STORE_SHADOW` set to `log`.
-pub(crate) fn logs_differences() -> bool {
-    std::env::var("OM_STORE_SHADOW").is_ok_and(|value| value == "log")
-}
+/// The pages a twin's store may grow by, past twice those it was made with,
+/// before the twin is made again ([`Twin::outgrown`]).
+pub(crate) const TWIN_SLACK: usize = 4_096;
+
+/// Why a twin is made again though the file engine's tree is the one it
+/// followed: its store grew past its bound.
+pub(crate) const OUTGROWN: &str = "the twin's store grew past its bound";
 
 /// A server's shadow: the twins of its files and what it compared.
 pub(crate) struct Shadow {
@@ -170,6 +194,14 @@ pub(crate) struct Shadow {
     counts: Mutex<ShadowCounts>,
     /// The test that switched it on (its thread's name).
     test: Option<String>,
+    /// Under real clients ([`Shadow::live`]): a difference is logged, and
+    /// the notes go to `log` alone. A test's shadow panics on a difference
+    /// and appends its notes to the file `OM_STORE_SHADOW_LOG` names.
+    live: bool,
+    /// A live shadow's log, made new and kept open.
+    log: Option<Mutex<std::fs::File>>,
+    /// [`TWIN_SLACK`], but in tests.
+    slack: std::sync::atomic::AtomicUsize,
 }
 
 impl Default for Shadow {
@@ -178,8 +210,42 @@ impl Default for Shadow {
             twins: Default::default(),
             counts: Default::default(),
             test: std::thread::current().name().map(str::to_owned),
+            live: false,
+            log: None,
+            slack: TWIN_SLACK.into(),
         }
     }
+}
+
+/// The file at `path` made new for a live shadow's notes: never one that
+/// exists (a hosted file, or a link to one, would be written to), nor a
+/// name a server hosts.
+fn new_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::io::{Error, ErrorKind};
+    let named = format!("OM_STORE_SHADOW_LOG names {}", path.display());
+    let database = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("fmp12"));
+    if database {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!("{named}, a database's name: give the log a name of its own"),
+        ));
+    }
+    std::fs::OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| match error.kind() {
+            ErrorKind::AlreadyExists => Error::new(
+                ErrorKind::AlreadyExists,
+                format!(
+                    "{named}, which exists: the log is made new, so that nothing that is \
+                     there is written to; give a name that does not exist yet"
+                ),
+            ),
+            kind => Error::new(kind, format!("{named}: {error}")),
+        })
 }
 
 /// What a shadow compared and did not (the module doc).
@@ -272,6 +338,8 @@ struct Twin {
     /// How many indexes failed saves had taken out of the file engine's
     /// tree then (`Store::dropped_indexes`).
     dropped: usize,
+    /// The pages its store held when it was made ([`Twin::outgrown`]).
+    made_pages: usize,
 }
 
 /// The name of `operation`'s kind: its variant, the start of its `Debug`
@@ -497,6 +565,7 @@ impl Twin {
             })?;
         let twin = Twin {
             beneath: Arc::new(Beneath::new(Arc::clone(&pages))),
+            made_pages: pages.len(),
             pages,
             name,
             root,
@@ -514,6 +583,16 @@ impl Twin {
             return Err("the store holds the file engine's tree otherwise");
         }
         Ok(twin)
+    }
+
+    /// Whether the twin's store has grown by more than `slack` pages past
+    /// twice those it was made with. Its pages are held in memory and none
+    /// is freed (`MemStore`), every operation writing a few anew, so a twin
+    /// kept for as long as its file is written would grow without bound: it
+    /// is made again instead, from the file engine's tree, which costs what
+    /// making it cost and no more often than the tree is written over once.
+    fn outgrown(&self, slack: usize) -> bool {
+        self.pages.len() > self.made_pages.saturating_mul(2).saturating_add(slack)
     }
 
     /// The twin's tree, owned.
@@ -608,18 +687,53 @@ impl Twin {
 }
 
 impl Shadow {
+    /// A server's shadow under real clients (the module doc): a difference
+    /// is logged, and the notes go to `log`, made new and kept open. An
+    /// error when `log` cannot be made new.
+    pub(crate) fn live(log: Option<&std::path::Path>) -> std::io::Result<Shadow> {
+        let log = match log {
+            Some(path) => Some(Mutex::new(new_log(path)?)),
+            None => None,
+        };
+        Ok(Shadow {
+            live: true,
+            log,
+            ..Shadow::default()
+        })
+    }
+
+    /// Whether a difference is logged rather than panicked with: under real
+    /// clients, where the operation answers as the file engine answered it.
+    pub(crate) fn logs_differences(&self) -> bool {
+        self.live
+    }
+
+    /// Make a twin again once its store has grown by `pages` past twice
+    /// those it was made with: for tests, in place of [`TWIN_SLACK`].
+    #[cfg(test)]
+    pub(crate) fn set_slack(&self, pages: usize) {
+        self.slack
+            .store(pages, std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn count(&self, what: impl FnOnce(&mut ShadowCounts), file: &str, kind: &str, note: &str) {
         what(&mut self.counts.lock().unwrap_or_else(PoisonError::into_inner));
         self.note(file, kind, note);
     }
 
-    /// Note `kind` and `what` in `OM_STORE_SHADOW_LOG`, with the test's
-    /// name, and last the name of the hosted file `file`, so that a server
-    /// hosting several files says which one each operation was of.
+    /// Note `kind` and `what`, with the test's name, and last the name of
+    /// the hosted file `file`, so that a server hosting several files says
+    /// which one each operation was of: a live shadow in its own log, a
+    /// test's in the file `OM_STORE_SHADOW_LOG` names.
     fn note(&self, file: &str, kind: &str, what: &str) {
         use std::io::Write;
-        let Some(log) = std::env::var_os("OM_STORE_SHADOW_LOG") else {
-            return;
+        let shared = match (&self.log, self.live) {
+            (Some(_), _) => None,
+            (None, true) => return,
+            (None, false) => match std::env::var_os("OM_STORE_SHADOW_LOG") {
+                Some(path) => Some(path),
+                None => return,
+            },
         };
         let test = self.test.as_deref().unwrap_or("?");
         let binary = std::env::current_exe()
@@ -627,12 +741,21 @@ impl Shadow {
             .and_then(|exe| Some(exe.file_stem()?.to_string_lossy().into_owned()))
             .unwrap_or_default();
         let line = format!("{binary}\t{test}\t{kind}\t{what}\t{file:?}\n");
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log)
-        {
-            let _ = file.write_all(line.as_bytes());
+        match (&self.log, shared) {
+            (Some(log), _) => {
+                let mut log = log.lock().unwrap_or_else(PoisonError::into_inner);
+                let _ = log.write_all(line.as_bytes());
+            }
+            (None, Some(path)) => {
+                if let Ok(mut log) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                {
+                    let _ = log.write_all(line.as_bytes());
+                }
+            }
+            (None, None) => {}
         }
     }
 
@@ -684,8 +807,11 @@ impl Shadow {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&key);
+        let slack = self.slack.load(std::sync::atomic::Ordering::Relaxed);
         let twin = match kept {
-            Some(mut twin) if twin.tree_changes == store.tree_changes() => {
+            Some(mut twin)
+                if twin.tree_changes == store.tree_changes() && !twin.outgrown(slack) =>
+            {
                 // The state beside the tree as the file engine has it now:
                 // it was the twin's after the last operation, compared, and
                 // anything outside the operations that changed it since
@@ -696,10 +822,15 @@ impl Shadow {
                 twin
             }
             kept => {
-                let why = match kept {
+                let why = match &kept {
                     None => "the first operation of a load",
-                    Some(_) => "the tree changed outside a shadowed operation",
+                    Some(twin) if twin.tree_changes != store.tree_changes() => {
+                        "the tree changed outside a shadowed operation"
+                    }
+                    Some(_) => OUTGROWN,
                 };
+                // The old twin's store goes before the new one is made.
+                drop(kept);
                 match Twin::of(store) {
                     Ok(twin) => {
                         self.count(

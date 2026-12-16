@@ -558,7 +558,7 @@ fn host(
     // write when `OM_STORE_SHADOW` asks for it (`om_server::Server`).
     #[cfg(debug_assertions)]
     {
-        server = server.shadowing_writes_when_asked();
+        server = server.shadowing_writes_when_asked()?;
     }
     let handle = server.handle()?;
     #[cfg(unix)]
