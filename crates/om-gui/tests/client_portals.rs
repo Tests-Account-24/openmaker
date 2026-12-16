@@ -1831,7 +1831,11 @@ fn expect_shown(app: &mut common::App, expected: &str) {
     let prefix = format!("{start} ");
     // As `common::wait_until`, saying on a timeout which dialog it was and
     // what the window shows instead: a script still running, or the
-    // alert of one that failed (#1085).
+    // alert of one that failed (#1085). It names the scripts the window
+    // started and what the running one waits on, which tells a slow
+    // script from another one: a Scripts menu click that slipped a row
+    // ran the script below it, which waited in its own dialog
+    // ([#550](https://github.com/OpenMaker-Dev/openmaker/issues/550)).
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         app.step();
@@ -1840,8 +1844,11 @@ fn expect_shown(app: &mut common::App, expected: &str) {
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "timed out waiting for the dialog {expected:?}: a script running {}, the window's error {:?}",
+            "timed out waiting for the dialog {expected:?}: a script running {}, waiting on {:?}, \
+             the scripts started {:?}, the window's error {:?}",
             app.state().script_running(),
+            app.state().script_prompt(),
+            app.state().scripts_started(),
             app.state().error(),
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
