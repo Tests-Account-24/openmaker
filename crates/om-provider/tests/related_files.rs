@@ -7464,11 +7464,11 @@ fn formulas_name_the_fields_they_read_in_related_files() {
     }
 
     // Prohibit modification saved beside each auto-entered formula keeps
-    // it byte for byte. The calculation is not saved (#1945): as shown,
-    // nor edited, where `tasks` names two occurrences. Nor is the call of
-    // a shared name edited into a read of the field Name, or the formula
-    // evaluated from Notes kept beside a changed option (its Body would
-    // list Tasks' field 1 as an input).
+    // it byte for byte. The calculation is not saved: as shown, since it
+    // reads a file that is not open, nor edited, where `tasks` names two
+    // occurrences. Nor is the call of a shared name edited into a read of
+    // the field Name, or the formula evaluated from Notes kept beside a
+    // changed option (its Body would list Tasks' field 1 as an input).
     provider.begin_schema_edit().unwrap();
     for ((id, ..), (_, mut options)) in ENTERED.into_iter().zip(entered) {
         options.auto_enter.prohibit_modification = true;
@@ -7530,6 +7530,60 @@ fn formulas_name_the_fields_they_read_in_related_files() {
         .flat_map(|t| &t.fields)
         .all(|f| f.calculation.is_none()));
     assert_eq!(auto_entered(&schema)[0].0, "Remote Tasks::Name");
+}
+
+/// A calculation field reads a field of an open related file's table
+/// ([#1945](https://github.com/OpenMaker-Dev/openmaker/issues/1945)):
+/// Specify Calculation's OK with `Remote Tasks::Count` saves it unstored,
+/// the file reopened evaluates it, and a change of its storage alone keeps
+/// the formula.
+#[test]
+fn calculations_read_fields_of_open_related_files() {
+    let mut files = files();
+    // Root's Tasks' entry in the dependency index, which Specify
+    // Calculation's OK rebuilds: the fixture's own fields list no inputs.
+    let entry: [&[u8]; 5] = [&[3], &[17], &[1], &[0x0e], &uint_segment(TABLE)];
+    let marker = [&entry[..], &[&[0xff, 0x03]]].concat();
+    files[0]
+        .1
+        .put(&marker, OwnedNode::leaf(Vec::new(), vec![2, 0, 0x0a]));
+    let host = Host::new("related-calculation", files);
+    let mut provider = host.open(ROOT);
+    let doubled = |schema: &om_data::DatabaseSchema| {
+        let fields = &schema.tables.iter().find(|t| t.id == TABLE).unwrap().fields;
+        let field = fields.iter().find(|f| f.id == fixture::DOUBLED).unwrap();
+        field.calculation.clone().unwrap()
+    };
+    let change = |calculation| SchemaChange::ChangeCalculation {
+        table_id: TABLE,
+        field_id: fixture::DOUBLED,
+        calculation,
+    };
+    let calculation = doubled(&provider.begin_schema_edit().unwrap());
+    provider
+        .apply_schema_change(change(CalculationField {
+            formula: "Remote Tasks::Count".into(),
+            ..calculation
+        }))
+        .unwrap();
+    provider.commit_schema_changes().unwrap();
+    provider.close();
+
+    let mut provider = host.open(ROOT);
+    assert_eq!(
+        Window::new(&mut provider).read(&["Doubled"]),
+        [(0, "37".into())]
+    );
+    let mut calculation = doubled(&provider.begin_schema_edit().unwrap());
+    assert_eq!(calculation.formula, "Remote Tasks::Count");
+    assert!(calculation.storage.unstored);
+    calculation.storage.automatic_indexes = !calculation.storage.automatic_indexes;
+    provider
+        .apply_schema_change(change(calculation.clone()))
+        .unwrap();
+    provider.commit_schema_changes().unwrap();
+    assert_eq!(doubled(&provider.database_schema().unwrap()), calculation);
+    provider.close();
 }
 
 /// Root and Related share one connection (#740): the keepalive keeps it
