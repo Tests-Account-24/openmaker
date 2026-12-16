@@ -3187,14 +3187,15 @@ fn report_object<'a>(
         }
         // A portal lays out its children separately. It must never receive
         // an unsplit field and silently print only its first repetition.
+        // A hide condition is decided once for the whole field, before any
+        // cell is read (visibility.rs).
         if in_portal.is_some()
             || field.display_type != 0
             || object.flags & sliding::LEFT != 0
             || (field.num_of_reps > 0 && object.slide_up().is_some())
-            || object.calcs.hide.is_some()
         {
             return Err(ReportError::unsupported(format!(
-                "Unsupported placement, control or calculation for repeating report field {}",
+                "Unsupported placement or control for repeating report field {}",
                 object.id
             )));
         }

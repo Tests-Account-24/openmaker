@@ -11,9 +11,9 @@
 
 use super::parse::{Issue, Parser, Part};
 use super::xml::parse_xml_steps;
-use super::{script_lines, StepNames, DISABLED};
+use super::{performs_other_files_scripts, script_lines, StepNames, DISABLED};
 use crate::key::FieldSpec;
-use crate::step::{flag, ScriptStep, StepData};
+use crate::step::{flag, ScriptStep, ScriptTarget, StepData};
 use om_hbam::{KeyTree, OwnedNode, SlotReader};
 use std::collections::{BTreeMap, HashMap};
 
@@ -354,7 +354,11 @@ impl Extras {
     /// Whether these extras set `part`, so an issue about it is made up for.
     fn covers(&self, part: Part) -> bool {
         match part {
-            Part::Reserved => self.reserved.is_some(),
+            Part::Reserved | Part::NamedOtherFilesScript => self.reserved.is_some(),
+            // The key and the file it is an id of, both stored.
+            Part::OtherFilesScript => {
+                self.reserved.is_some() && self.covers(Part::Key(StepData::FILE_REFERENCES))
+            }
             Part::Value => self.value.is_some(),
             Part::Flags => self.flags.is_some(),
             Part::Slot(n) => {
@@ -593,13 +597,23 @@ fn diff(target: &ScriptStep, parsed: &ScriptStep, issues: &[Issue]) -> Extras {
             Some(Part::Key(k)) if !extras.covers(Part::Key(k)) => {
                 extras.keys.push((k, td.and_then(|d| d.key(k)).cloned()));
             }
+            Some(Part::OtherFilesScript)
+                if !extras.covers(Part::Key(StepData::FILE_REFERENCES)) =>
+            {
+                let k = StepData::FILE_REFERENCES;
+                extras.keys.push((k, td.and_then(|d| d.key(k)).cloned()));
+            }
             _ => {}
         }
     }
     if target.value != parsed.value || forced(Part::Value) {
         extras.value = Some(target.value);
     }
-    if target.reserved != parsed.reserved || forced(Part::Reserved) {
+    if target.reserved != parsed.reserved
+        || forced(Part::Reserved)
+        || forced(Part::OtherFilesScript)
+        || forced(Part::NamedOtherFilesScript)
+    {
         extras.reserved = Some(target.reserved);
     }
     if target.flags != parsed.flags || forced(Part::Flags) {
@@ -812,13 +826,34 @@ pub fn parse_record(
 ) -> Result<ScriptStep, String> {
     let read = read_record(record, names)?;
     let resolved = read.step.clone();
+    // The text shows another file's script as `<unknown>`: only then may a
+    // stored id stand for it (`from_elsewhere`).
+    let unnamed = read
+        .issues
+        .iter()
+        .any(|i| i.part == Some(Part::OtherFilesScript));
     let mut step = match read.extras.step {
-        Some(step) => step,
+        Some(step) => {
+            // From elsewhere, not even a whole stored step makes up for
+            // another file's script that the text names and that file does
+            // not give: no name of this file checks the id it carries
+            // (#1937).
+            let unfound = read
+                .issues
+                .iter()
+                .find(|i| i.part == Some(Part::NamedOtherFilesScript));
+            if let (Origin::Unknown, Some(issue)) = (origin, unfound) {
+                return Err(issue.message.clone());
+            }
+            step
+        }
         None => {
             // From elsewhere, a reference the text names but this file
             // does not have is not made up for by stored bytes.
             let covered = |part: Part| {
-                read.extras.covers(part) && !(origin == Origin::Unknown && part == Part::Reserved)
+                read.extras.covers(part)
+                    && !(origin == Origin::Unknown
+                        && matches!(part, Part::Reserved | Part::NamedOtherFilesScript))
             };
             let unread = read.issues.iter().find(|i| match i.part {
                 Some(part) => !covered(part),
@@ -833,7 +868,7 @@ pub fn parse_record(
         }
     };
     if origin == Origin::Unknown {
-        from_elsewhere(&mut step, &resolved)?;
+        from_elsewhere(&mut step, &resolved, unnamed)?;
     }
     // A pasted step is a new step: no UUIDs, owner or tags of another.
     if let Some(data) = &mut step.data {
@@ -852,8 +887,13 @@ pub fn parse_record(
 /// text named a part that the options hold under other ids, the bytes can
 /// only be another file's (this file's text names its own objects, and an
 /// ambiguous name already failed), so the part is taken as the names give
-/// it. Ids the text names nothing for fail the step.
-fn from_elsewhere(step: &mut ScriptStep, resolved: &ScriptStep) -> Result<(), String> {
+/// it. Ids the text names nothing for fail the step. `unnamed`: the text
+/// shows another file's script as `<unknown>`.
+fn from_elsewhere(
+    step: &mut ScriptStep,
+    resolved: &ScriptStep,
+    unnamed: bool,
+) -> Result<(), String> {
     // Add Account's privilege set is a key in `mReserved` that no flag
     // marks (local-files.md 2.4), a file-local id its text does not name:
     // from another file it cannot be checked, and dropping it would add the
@@ -910,13 +950,25 @@ fn from_elsewhere(step: &mut ScriptStep, resolved: &ScriptStep) -> Result<(), St
             conflicting.join(", ")
         ));
     }
+    // A script the text names is the one the step performs: no stored
+    // flag, key or byte may turn it into a script of another file, of this
+    // file, or into none (#1937).
+    if resolved.script_id().is_some() && performed(step) != performed(resolved) {
+        return Err(
+            "Its Stored options perform another script than the one its text names \
+             (the text may come from another file)"
+                .into(),
+        );
+    }
     let ours = file_ids(resolved);
+    let unnamed_other = unnamed && unnamed_other_files_script(step, resolved);
     let foreign: Vec<String> = file_ids(step)
         .into_iter()
         .filter(|(at, ids)| match at {
             Place::Slot(n, 0x05) => {
                 bound(step.calculation(*n), resolved.calculation(*n)) != Some(Bound::Named)
             }
+            Place::Reference if unnamed_other => false,
             _ => ours.get(at) != Some(ids),
         })
         .map(|(at, _)| at.describe(step))
@@ -929,6 +981,32 @@ fn from_elsewhere(step: &mut ScriptStep, resolved: &ScriptStep) -> Result<(), St
          (the text may come from another file)",
         foreign.join(", ")
     ))
+}
+
+/// The script a step performs as the runtime picks it: its stored key's
+/// id and the file reference it is an id of (`None` for a name
+/// calculation, [`ScriptStep::script_target`]).
+fn performed(step: &ScriptStep) -> Option<(Option<u64>, Option<&OwnedNode>)> {
+    match step.script_target(false) {
+        ScriptTarget::Key { id, file } => Some((id, file)),
+        ScriptTarget::Named(_) => None,
+    }
+}
+
+/// Whether `step` performs a script of another file that its text shows
+/// as `<unknown> from file: “File”` (`resolved`: the text read alone, the
+/// caller checking that it shows `<unknown>`, not a name that file does
+/// not give): the script key is that file's id, which no name of this
+/// file gives, and its file reference, stored with it
+/// (`Part::OtherFilesScript`), is the data source the text names (#1937).
+/// The stored key is then taken: it is not one of this file's ids, and the
+/// text names the file it is an id of.
+fn unnamed_other_files_script(step: &ScriptStep, resolved: &ScriptStep) -> bool {
+    let Some((None, Some(named))) = performed(resolved) else {
+        return false;
+    };
+    performs_other_files_scripts(step.id())
+        && matches!(performed(step), Some((Some(_), Some(file))) if file == named)
 }
 
 /// The flags that make `mReserved` a reference.
@@ -1369,7 +1447,7 @@ pub fn failed_comment(text: &str) -> ScriptStep {
 
 /// A step's descriptor (data key cleared) and data subtree, as `Stored
 /// step` carries it.
-fn raw_step(step: &ScriptStep) -> Vec<u8> {
+pub(super) fn raw_step(step: &ScriptStep) -> Vec<u8> {
     let mut step = step.clone();
     step.data_key = crate::StoredKey::EMPTY;
     let mut out = step.descriptor().to_vec();
@@ -1403,7 +1481,7 @@ fn wire_node(bytes: &[u8]) -> Option<OwnedNode> {
 /// URL-safe base64: no `/`, so a stored value never reads as a comment.
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-fn base64(bytes: &[u8]) -> String {
+pub(super) fn base64(bytes: &[u8]) -> String {
     let mut out = String::new();
     for chunk in bytes.chunks(3) {
         let n = chunk

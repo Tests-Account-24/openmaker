@@ -6661,8 +6661,14 @@ Files (the data file steps; Claris script steps reference)
   a volume `private`, which does not exist (826); FileMaker Pro's save
   panels write the volume (`/Macintosh HD/private/tmp/report.pdf`), and
   whether its steps take such a path as one on the startup disk is [U]
-  (#570). OpenMaker's in-app file dialogs convert a native absolute path
-  to this form before the step reads it.
+  (#570). OpenMaker's in-app file dialogs that hand the step text convert
+  a native absolute path to this form before the step reads it. Save
+  Records as PDF's dialog does not: the step saves to the native path
+  chosen, as the system names it, since as text a name that is not UTF-8
+  would become U+FFFD and name another file. That path is not resolved:
+  one that is not absolute or has a `..` part is 826 (`..` folded on
+  the text can leave the folder a symbolic link led to), and it is refused
+  where its text would be under the policy below (`files::chosen_file`).
 - Policy: the steps reach what the user's own OS permissions allow, as in
   FileMaker Pro, and nothing a path does not name plainly. `.` and `..`
   are resolved on the text before the path is used; a relative path whose

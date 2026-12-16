@@ -1634,7 +1634,11 @@ Contacts table's own fields [O-run]. Test vectors:
 
 **Not established:** related summary and global fields, and related
 calculations' own triggers (a related field that is a calculation was not
-run). Lookups and an auto-enter formula's related inputs: 5.13.
+run). A field read through an occurrence of another file's table was not
+run either: its trigger, the reader's storage and option `0x80000`, and
+its listing (the formula names it by this file's occurrence and the
+other file's field id, calc-encoding.md 2.5). Lookups and an auto-enter
+formula's related inputs: 5.13.
 
 ### 5.13 Auto-entered calculations, lookups and validation options (High: engine runs, 2026-11-13)
 

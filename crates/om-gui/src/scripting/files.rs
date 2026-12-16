@@ -417,6 +417,44 @@ pub(crate) fn native_target(text: &str) -> Result<PathBuf, ErrorCode> {
     native_absolute(text).ok_or(error(code::INVALID_PATH))
 }
 
+/// The file a save panel chose, saved to exactly as the system names it,
+/// so a name that is not UTF-8 stays its own (as FileMaker text it would be
+/// U+FFFD and name another file). The path is not resolved: it must
+/// already be absolute, with no `..` (826 otherwise). `..` folded on the
+/// text can leave the folder a symbolic link led the panel to for another,
+/// and a relative path (`C:report.pdf` on Windows) would be taken from the
+/// process's folder, not the panel's. A `.` between names names the same
+/// folder and is kept (Rust's parser does not report it). What a typed
+/// path refuses (a NUL, a `:` in a Windows name, a macOS volume that is not
+/// mounted) is refused too, checked on the path's FileMaker text.
+pub(crate) fn chosen_file(path: &Path) -> Result<PathBuf, ErrorCode> {
+    let exact = path.is_absolute()
+        && path.components().all(|part| {
+            matches!(
+                part,
+                Component::Prefix(_) | Component::RootDir | Component::Normal(_)
+            )
+        });
+    // An absolute path's FileMaker text starts with `/`: no Documents
+    // folder is read. On macOS the text is checked with the path's
+    // redundant `.` parts and separators dropped, as its components read:
+    // the resolver must see `/Volumes/./Missing` as the volume `Missing`.
+    // Only there: on Windows, collecting components again reads a name
+    // such as `x:` as a drive (review of #2127). The path saved to stays
+    // as chosen.
+    let checked: PathBuf = if THIS == Platform::Mac {
+        path.components().collect()
+    } else {
+        path.to_owned()
+    };
+    let line = format!("file:{}", filemaker_path(&checked, false));
+    match resolve(&line, Path::new("")) {
+        Ok(Some(_)) if exact => Ok(path.to_owned()),
+        Err(e) => Err(e),
+        _ => Err(error(code::INVALID_PATH)),
+    }
+}
+
 /// The candidates of a path list in order: the usable paths, or the first
 /// error when none is.
 pub(crate) fn candidates(paths: &[String], documents: &Path) -> Result<Vec<PathBuf>, ErrorCode> {
@@ -846,6 +884,43 @@ mod tests {
         // The first usable path of a list.
         let first = candidates(&list(&["fmnet:/h/f", "file:b.txt", "file:c.txt"]), docs).unwrap();
         assert_eq!(first[0], docs.join("b.txt"));
+        // A save panel's file is saved to as it is, never resolved: `..`
+        // could cross a symbolic link, and a relative or drive-relative
+        // path (`C:report.pdf` on Windows) would be taken from the
+        // process's folder rather than the panel's (review of #2127).
+        let chosen = std::env::temp_dir().join("report.pdf");
+        assert_eq!(chosen_file(&chosen), Ok(chosen.clone()));
+        let refused = [
+            PathBuf::from("C:report.pdf"),
+            PathBuf::from("report.pdf"),
+            std::env::temp_dir().join("x").join("..").join("report.pdf"),
+            std::env::temp_dir().join("report.pdf\0"),
+        ];
+        for path in refused {
+            assert_eq!(chosen_file(&path), Err(ErrorCode(code::INVALID_PATH)));
+        }
+        if THIS == Platform::Windows {
+            let stream = std::env::temp_dir().join("report.pdf:hidden");
+            assert_eq!(chosen_file(&stream), Err(ErrorCode(code::INVALID_PATH)));
+            // A last part `x:` is a name with a `:`, refused, not a drive:
+            // the check reads the path as chosen (review of #2127).
+            let named = Path::new(r"C:\tmp\x:");
+            assert_eq!(chosen_file(named), Err(ErrorCode(code::INVALID_PATH)));
+        }
+        if THIS == Platform::Mac {
+            for unmounted in [
+                "/Volumes/No Such Volume 1234/report.pdf",
+                "/Volumes/./No Such Volume 1234/report.pdf",
+            ] {
+                let unmounted = Path::new(unmounted);
+                assert_eq!(chosen_file(unmounted), Err(ErrorCode(code::INVALID_PATH)));
+            }
+            // A mounted volume behind repeated separators is still that
+            // volume, and the path saved to is the one chosen.
+            let mounted = PathBuf::from(format!("/Volumes///{}/report.pdf", boot_volume()));
+            let saved = chosen_file(&mounted).map(PathBuf::into_os_string);
+            assert_eq!(saved, Ok(mounted.into_os_string()));
+        }
     }
 
     /// FileMaker paths to native ones by this platform's rules, a
