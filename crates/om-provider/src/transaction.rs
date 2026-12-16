@@ -11,16 +11,18 @@
 //!   it was read: 306), and the lock is held until the transaction ends.
 //! - The values set are held here, not uploaded. Record pages show them in
 //!   every window of the file: new records join the table, deleted ones
-//!   leave it and held cells replace stored ones, but a page's unstored
-//!   calculations and summaries are computed from the stored values first.
+//!   leave it and held cells replace stored ones.
 //!   Calculation data (`DataProvider::calc_data`, what a script's
 //!   calculations read) has the held new records in every window
 //!   (calc.rs, `overlay_held_new`) and the held edits only in the window
 //!   the transaction was opened in (`overlay_held_edits`); another window
-//!   reads the saved values. Finds run on the host and see its committed
-//!   records only, and so do the related sets of an edited record; its
-//!   stored calculations keep their stored values until Commit
-//!   Transaction computes them.
+//!   reads the saved values. A page's unstored calculations and summaries
+//!   read the held edits as calculation data does (calc/held.rs), but not
+//!   the held new records
+//!   ([#2376](https://github.com/OpenMaker-Dev/openmaker/issues/2376)).
+//!   Finds run on the host and see its committed records only, and so do
+//!   the related sets of an edited record; its stored calculations keep
+//!   their stored values until Commit Transaction computes them.
 //!
 //! Commit Transaction applies the record rules (`om_data::rules`) to every
 //! held record with the transaction's options: auto-enter (unless "Skip

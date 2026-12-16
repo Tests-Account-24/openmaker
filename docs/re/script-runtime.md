@@ -6634,10 +6634,12 @@ Transactions (8; write-path.md; docs/record-writes.md)
   another client since the window read it: 306), and the locks stay until
   the transaction ends, so no other user changes the script's records.
   Record pages show the held records (edits applied, new records in the
-  table's record list, deleted ones gone). Finds run on the host and see
-  its committed records only, and calculations other than on the window's
-  current record read committed values (deviation: FileMaker Pro keeps the
-  transaction's records in its own cache).
+  table's record list, deleted ones gone). In the window that opened the
+  transaction, calculations, a page's unstored calculations and summaries
+  among them, read the held edits (13.10 for the field reference; the
+  rest inferred). Finds run on the host and see its committed records
+  only (deviation: FileMaker Pro keeps the transaction's records in its
+  own cache).
 - Go to Record and Commit Records stage the edit without firing
   OnRecordCommit (13.10). Other ways of leaving a modified record,
   including a layout or mode change, still run it by inference.
