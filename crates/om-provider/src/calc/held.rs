@@ -8,8 +8,8 @@
 //! computes its unstored calculations and summaries over them
 //! ([`HeldSource`]). Pages also read records
 //! [created in the transaction](https://github.com/OpenMaker-Dev/openmaker/issues/2376)
-//! from the transaction itself. Related sets and finds stay the host's,
-//! and the working set of the host's records never takes the held cells.
+//! from the transaction itself, including their relationship keys.
+//! Finds and related sets from saved records stay the host's.
 
 use std::cell::{RefCell, RefMut};
 use std::collections::BTreeMap;
@@ -21,7 +21,7 @@ use om_data::containers::MemberInfo;
 use om_data::host::{stored_value, CalcSchema, CalcSource, FieldClass, RecordValues, ScanRows};
 use om_hbam::RidList;
 
-use super::{cell_key, RecordCache};
+use super::{cell_key, RecordCache, SessionInfo};
 use crate::transaction::{HeldEdits, HeldIds};
 use crate::NativeProvider;
 
@@ -130,10 +130,9 @@ pub(super) fn include_edited(
 /// records directly from the transaction, once per page. Each table
 /// the page queries gets its own adjusted record list.
 /// An index lookup includes both kinds of record for SQL to recheck.
-/// Every other read is `inner`'s, related sets and their match keys
-/// included, as in the calculation data a window asks for. `inner` keeps
-/// only the host's values, so what it read stays valid for the working
-/// set.
+/// Only new records have no saved match keys. Scan their relationships
+/// here, as the window's CachedSource does, so the host's working set
+/// never caches a match that depends on the transaction.
 pub(super) struct HeldSource<'a> {
     provider: &'a NativeProvider,
     changes: RefCell<BTreeMap<u64, HeldIds>>,
@@ -141,6 +140,7 @@ pub(super) struct HeldSource<'a> {
     inner: &'a dyn CalcSource,
     held: HeldEdits<'a>,
     schema: &'a CalcSchema,
+    session: &'a SessionInfo,
     today: Date,
     rows: RefCell<RecordCache>,
 }
@@ -150,6 +150,7 @@ impl<'a> HeldSource<'a> {
         inner: &'a dyn CalcSource,
         provider: &'a NativeProvider,
         schema: &'a CalcSchema,
+        session: &'a SessionInfo,
         today: Date,
     ) -> Option<Self> {
         if !provider.has_held_records() {
@@ -162,6 +163,7 @@ impl<'a> HeldSource<'a> {
             tables: RefCell::default(),
             held: provider.held_edits(),
             schema,
+            session,
             today,
             rows: RefCell::default(),
         })
@@ -177,6 +179,12 @@ impl<'a> HeldSource<'a> {
 
     fn created(&self, table: u64, record: u64) -> bool {
         self.changes(table).created.contains(record)
+    }
+
+    fn new_source(&self, schema: &CalcSchema, from: u64, record: u64) -> bool {
+        schema
+            .table_of(from)
+            .is_some_and(|table| self.created(table.id, record))
     }
 }
 
@@ -256,18 +264,10 @@ impl CalcSource for HeldSource<'_> {
         to: u64,
         cx: &Ctx,
     ) -> Result<Arc<[u64]>, CalcError> {
+        if self.new_source(schema, from, record) {
+            return om_data::host::related_by_scan(self, schema, from, record, to, cx);
+        }
         self.inner.related(schema, from, record, to, cx)
-    }
-
-    fn related_ids(
-        &self,
-        schema: &CalcSchema,
-        from: u64,
-        record: u64,
-        to: u64,
-        cx: &Ctx,
-    ) -> Result<Arc<[u64]>, CalcError> {
-        self.inner.related_ids(schema, from, record, to, cx)
     }
 
     fn related_first(
@@ -278,7 +278,15 @@ impl CalcSource for HeldSource<'_> {
         to: u64,
         cx: &Ctx,
     ) -> Result<Option<u64>, CalcError> {
-        self.inner.related_first(schema, from, record, to, cx)
+        if !self.new_source(schema, from, record) {
+            return self.inner.related_first(schema, from, record, to, cx);
+        }
+        if let Some([hop]) = schema.related_read_path(from, to).as_deref() {
+            if hop.sort.is_none() {
+                return om_data::host::scan_hop_first(self, schema, hop, &[record], cx);
+            }
+        }
+        Ok(self.related(schema, from, record, to, cx)?.first().copied())
     }
 
     fn source_match_values(
@@ -289,8 +297,15 @@ impl CalcSource for HeldSource<'_> {
         field: u64,
         cx: &Ctx,
     ) -> Result<Vec<Value>, CalcError> {
-        self.inner
-            .source_match_values(schema, occurrence, record, field, cx)
+        om_data::host::source_match_values(
+            self,
+            schema,
+            occurrence,
+            record,
+            field,
+            cx,
+            Some(self.session),
+        )
     }
 
     fn has_record(&self, table: u64, record: u64) -> bool {
