@@ -104,37 +104,43 @@ pub(crate) fn decode_images(tree: &KeyTree<'_>, layout: &Layout) -> BTreeMap<u64
     };
     let mut keys = shown_keys(layout);
     // One pass over the members, not a search for each key: a layout's
-    // styles can name many.
-    library
-        .children
-        .iter()
-        .filter_map(|member| {
-            let key = serial::decode(member.segment.0)?;
-            // The first member with the key, as a search would find.
-            if !keys.remove(&key) {
-                return None;
-            }
-            // DBLibraryMember stores each binary stream directly under its member
-            // using the four-byte QuadChar as the key. Chunked HBAM values are
-            // assembled here before passing their exact image bytes to the view.
-            // Prefer a vector original to any raster preview present in the file.
-            let image = member
-                .get(u64::from(u32::from_be_bytes(*b"SVG ")))
-                .and_then(|node| node.assembled())
-                .and_then(|data| decode_stream(&data))
-                .or_else(|| {
-                    member
-                        .children
-                        .iter()
-                        .filter_map(|node| {
-                            let data = node.assembled()?;
-                            decode_stream(&data)
-                        })
-                        .next()
-                })?;
-            Some((key, image))
-        })
-        .collect()
+    // styles can name many. It ends once every key is found, so a layout
+    // that shows no library image decodes no member.
+    let mut images = BTreeMap::new();
+    for member in &library.children {
+        if keys.is_empty() {
+            break;
+        }
+        let Some(key) = serial::decode(member.segment.0) else {
+            continue;
+        };
+        // The first member with the key, as a search would find.
+        if !keys.remove(&key) {
+            continue;
+        }
+        // DBLibraryMember stores each binary stream directly under its member
+        // using the four-byte QuadChar as the key. Chunked HBAM values are
+        // assembled here before passing their exact image bytes to the view.
+        // Prefer a vector original to any raster preview present in the file.
+        let image = member
+            .get(u64::from(u32::from_be_bytes(*b"SVG ")))
+            .and_then(|node| node.assembled())
+            .and_then(|data| decode_stream(&data))
+            .or_else(|| {
+                member
+                    .children
+                    .iter()
+                    .filter_map(|node| {
+                        let data = node.assembled()?;
+                        decode_stream(&data)
+                    })
+                    .next()
+            });
+        if let Some(image) = image {
+            images.insert(key, image);
+        }
+    }
+    images
 }
 
 fn decode_stream(data: &[u8]) -> Option<LibraryImage> {

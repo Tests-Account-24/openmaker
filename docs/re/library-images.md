@@ -30,8 +30,9 @@ QuadChar `SVG ` beneath its member.
 
 [I] The matches support treating `libraryKey` as the logical library id
 throughout the `HBSerialKey` range ([query-program.md](query-program.md)
-2.6). OpenMaker encodes the id before looking up the member. For example,
-the synthetic decoder test uses id 200 and the two-byte segment `80 48`.
+2.6). OpenMaker decodes each member's segment to an id and matches it
+against the ids the layout shows. For example, the synthetic decoder test
+uses id 200 and the two-byte segment `80 48`.
 FileMaker's mapping beyond the measured ids remains unverified.
 
 [O] On one layout in a third-party file, three popover buttons
