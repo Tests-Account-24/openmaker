@@ -252,11 +252,14 @@ impl Decimal {
     /// calc-values.md 2.7's text already reads back, it is that text.
     ///
     /// Stored bytes can hold what no literal gives. The precision shown is
-    /// the one FileMaker's reader takes ([`read_precision`]), and the zeros
-    /// are added only within the literal limits, so the text stays as long
-    /// as the stored digits plus at most 1,599 zeros; such a token's text
-    /// reads back as another token, which a caller that compiles it back
-    /// refuses.
+    /// the one FileMaker's reader takes ([`read_precision`]): the plain
+    /// form pads to at most 800 fraction digits, and the scientific form
+    /// pads its precision only within the literal magnitudes, so the text
+    /// stays as long as the stored digits plus at most 1,599 zeros. Such a
+    /// token's text compiles to another token or fails to compile (1218),
+    /// which a caller that compiles it back and compares refuses; Specify
+    /// Calculation recompiles its text on OK, so it can change such a
+    /// token's stored precision.
     pub fn display(&self, format: u16) -> String {
         let (int, frac) = self.digits();
         // Zero has no sign (calc-values.md 2.7).

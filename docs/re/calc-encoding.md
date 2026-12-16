@@ -386,9 +386,12 @@ token [O]:
   `0.0E-19`); any other literal shows as 2.7 writes it. A token no literal
   compiles to (a stored precision above 800, or one the reader takes as
   negative, 2.2; a magnitude outside the literal limits) shows at the
-  precision the reader takes, with no zeros added for a magnitude outside
-  those limits, so its text stays as long as its digits plus at most 1,599
-  zeros; that text compiles to another token.
+  precision the reader takes: the plain form pads to at most 800 fraction
+  digits, and the scientific form pads its precision only for a magnitude
+  within the literal limits, so its text stays as long as its digits plus
+  at most 1,599 zeros. That text compiles to another token, or fails to
+  compile (1218) for a magnitude past the limits (a stored 10^800 at
+  precision 800 prints a point and 800 zeros, or `1.0E+800`).
 - text literals: `Text::MakeLiteral`: wrapped in `"`, with `"` and `\`
   escaped by `\` [O for the escape characters, I for the full rule, 6.1].
 - whitespace and comments: verbatim; a separator `03` prints as `;` (it has
