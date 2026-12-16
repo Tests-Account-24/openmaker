@@ -5883,7 +5883,7 @@ fn a_pause_keeps_typing_in_a_new_portal_row() {
             common::click(&mut app, "Continue");
             common::wait_for_label(&mut app, "Script paused for 10 seconds");
         }
-        app.query_all(body()).nth(2).unwrap().focus();
+        app.query_all(body()).nth(2).expect(tag).focus();
         app.run_steps(2);
         app.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         app.event(egui::Event::Text("edited".into()));
@@ -5891,7 +5891,7 @@ fn a_pause_keeps_typing_in_a_new_portal_row() {
         assert_eq!(
             app.query_all(body())
                 .nth(2)
-                .unwrap()
+                .expect(tag)
                 .accesskit_node()
                 .value()
                 .as_deref(),
