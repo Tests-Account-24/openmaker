@@ -16,8 +16,9 @@
 //! verification. Other statuses are not errors; the body is the result.
 //! A request whose option values would split it (a method or header with
 //! CR or LF, framing headers that disagree with the body), whose data names
-//! a container variable, or which names a variable the runtime could not
-//! resolve or a file is not sent: 3 ([`fetch`]).
+//! a container variable or reads more than 256 MiB of variables, or which
+//! names a variable the runtime could not resolve or a file is not sent: 3
+//! ([`fetch`]).
 //!
 //! The response becomes its target's value ([`response`]): text, or, into
 //! a container field (or a variable with `--FM-return-container-variable`)
@@ -31,10 +32,12 @@
 //!
 //! Shared by the desktop client and OpenMaker Server.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
+use om_calc::eval::Repetition;
 use om_calc::{Container, Ctx, Date, Locale, Value};
 
 mod smtp;
@@ -93,6 +96,8 @@ struct Options {
     /// (`om_scripts::runtime::curl::variable`: `$v[$i]`) or, after `@` in
     /// `--data-urlencode`, a file, which the request cannot send or write.
     unresolved: bool,
+    /// The variables the data reads add more than `curl::MAX_DATA` bytes.
+    too_large: bool,
 }
 
 /// A transfer's outcome, before it becomes a value ([`response`]).
@@ -267,8 +272,9 @@ pub const MAX_FILE: u64 = MAX_BODY;
 ///
 /// A request is refused with 3 before anything is sent when its option
 /// values would split it (`check_request`), its data names a variable
-/// holding a container (`value_text`), or an option names a variable the
-/// runtime did not resolve or a file (`parse_options`).
+/// holding a container (`value_text`), an option names a variable the
+/// runtime did not resolve or a file, or the variables its data reads add
+/// more than `curl::MAX_DATA` bytes (`parse_options`).
 pub fn fetch(
     request: &UrlRequest,
     deadline: Option<Instant>,
@@ -317,7 +323,7 @@ pub fn fetch(
             "GET".into()
         }
     });
-    if options.container_data || options.unresolved {
+    if options.container_data || options.unresolved || options.too_large {
         return Err(ErrorCode::UNAVAILABLE);
     }
     check_request(
@@ -594,15 +600,6 @@ fn transport_error(error: &ureq::Transport) -> ErrorCode {
     })
 }
 
-/// The value the runtime read for a reference (`$v[2]` in `@$v[2]`), by its
-/// text as written.
-fn variable<'a>(variables: &'a [(String, Value)], reference: &str) -> Option<&'a Value> {
-    variables
-        .iter()
-        .find(|(r, _)| r == reference)
-        .map(|(_, v)| v)
-}
-
 /// The text a variable's value is sent as: its text form in the file's
 /// formats, as `GetAsText` gives it (`42`, `12/16/2026`; a field's stored
 /// number, date or time as the text it stored). Claris documents
@@ -617,94 +614,92 @@ fn value_text(value: &Value, cx: &Ctx) -> Option<String> {
     }
 }
 
-fn parse_options(options: &str, variables: &[(String, Value)], locale: &Locale) -> Options {
+fn parse_options(
+    options: &str,
+    variables: &[((String, Repetition), Value)],
+    locale: &Locale,
+) -> Options {
     // A value's text form does not depend on the day.
     let today = Date::from_day(1).expect("day 1 is a date");
     let cx = Ctx::new(locale, today);
     let mut out = Options::default();
+    let values: HashMap<&(String, Repetition), &Value> =
+        variables.iter().map(|(key, value)| (key, value)).collect();
     // The text `@$name` stands for. The runtime reads every reference that
     // names a variable, empty when it is not set; one it has no value for,
-    // or a file, cannot be sent.
-    let content = |reference: &str, out: &mut Options| {
-        let Some(value) = variable(variables, reference) else {
+    // or a file, cannot be sent, nor more than `curl::MAX_DATA` of them.
+    let mut size = 0usize;
+    let mut content = |source: &str, out: &mut Options| {
+        let Some(value) = curl::key(source).and_then(|key| values.get(&key)) else {
             out.unresolved = true;
             return String::new();
         };
-        value_text(value, &cx).unwrap_or_else(|| {
+        let Some(text) = value_text(value, &cx) else {
             out.container_data = true;
-            String::new()
-        })
+            return String::new();
+        };
+        size = size.saturating_add(text.len());
+        if size > curl::MAX_DATA {
+            out.too_large = true;
+            return String::new();
+        }
+        text
     };
-    let mut args = curl::words(options).into_iter();
-    while let Some(arg) = args.next() {
-        // `--opt=value` is not cURL syntax; options take the next word.
-        let mut value = || args.next().unwrap_or_default();
+    for (arg, value) in curl::arguments(options) {
+        let source = curl::data_source(&arg, &value);
         match arg.as_str() {
-            "-X" | "--request" => out.method = Some(value().to_ascii_uppercase()),
+            "-X" | "--request" => out.method = Some(value.to_ascii_uppercase()),
             "-H" | "--header" => {
-                let header = value();
-                if let Some((name, val)) = header.split_once(':') {
+                if let Some((name, val)) = value.split_once(':') {
                     out.headers
                         .push((name.trim().to_owned(), val.trim().to_owned()));
                 }
             }
+            // `@$var` stands for the variable's content; anything else is
+            // literal.
             "-d" | "--data" | "--data-ascii" | "--data-binary" => {
-                let v = value();
-                // `@$var` stands for the variable's content; anything else
-                // is literal.
-                let data = match v.strip_prefix('@') {
-                    Some(name) if name.starts_with('$') => content(name, &mut out),
-                    _ => v,
+                let data = match source {
+                    Some((_, reference)) => content(reference, &mut out),
+                    None => value,
                 };
                 out.data.push(data);
             }
-            "--data-raw" => out.data.push(value()),
+            "--data-raw" => out.data.push(value),
+            // `name=content`, `content`, or `name@$var`; `name@file` names a
+            // file, which is not read.
             "--data-urlencode" => {
-                let v = value();
-                let encoded = match v.split_once('=') {
-                    Some((name, content)) if !name.contains('@') => {
-                        if name.is_empty() {
-                            percent(content)
-                        } else {
-                            format!("{name}={}", percent(content))
-                        }
-                    }
-                    // `name@$var`; `name@file` names a file, which is not
-                    // read.
-                    _ => match v.split_once('@') {
-                        Some((name, reference)) => {
-                            let content = content(reference, &mut out);
-                            if name.is_empty() {
-                                percent(&content)
-                            } else {
-                                format!("{name}={}", percent(&content))
-                            }
-                        }
-                        None => percent(&v),
+                let (name, content) = match source {
+                    Some((name, source)) => (name, content(source, &mut out)),
+                    None => match value.split_once('=') {
+                        Some((name, content)) => (name, content.to_owned()),
+                        None => ("", value.clone()),
                     },
                 };
-                out.data.push(encoded);
+                out.data.push(if name.is_empty() {
+                    percent(&content)
+                } else {
+                    format!("{name}={}", percent(&content))
+                });
             }
-            "-u" | "--user" => out.user = Some(value()),
+            "-u" | "--user" => out.user = Some(value),
             "-L" | "--location" | "--location-trusted" => out.location = true,
             "-I" | "--head" => out.head = true,
+            // The same reading step 160 writes the headers by.
             "-D" | "--dump-header" => {
-                let v = value();
-                if v.starts_with('$') {
-                    match curl::variable(&v) {
-                        Some(_) => out.dump_header = Some(v),
+                if value.starts_with('$') {
+                    match curl::variable(&value) {
+                        Some(_) => out.dump_header = Some(value),
                         None => out.unresolved = true,
                     }
                 }
             }
-            "-A" | "--user-agent" => out.headers.push(("User-Agent".into(), value())),
+            "-A" | "--user-agent" => out.headers.push(("User-Agent".into(), value)),
             "-e" | "--referer" => {
-                let v = value();
-                let v = v.strip_suffix(";auto").unwrap_or(&v).to_owned();
+                let v = value.strip_suffix(";auto").unwrap_or(&value).to_owned();
                 out.headers.push(("Referer".into(), v));
             }
-            "-m" | "--max-time" => out.max_time = value().parse().ok(),
-            "--connect-timeout" => out.connect_timeout = value().parse().ok(),
+            "-m" | "--max-time" => out.max_time = value.parse().ok(),
+            "--connect-timeout" => out.connect_timeout = value.parse().ok(),
             "-S" | "--show-error" => out.show_error = true,
             "-f" | "--fail" => out.fail = true,
             "--FM-return-container-variable" => out.container = true,
@@ -982,7 +977,9 @@ mod tests {
     #[test]
     fn options_parse_with_quotes_and_variables() {
         let en = Locale::en_us();
-        let vars = vec![("$body".to_owned(), Value::text("{\"a\":1}"))];
+        // What step 160 sends: each variable once, by `curl::key`.
+        let var = |reference: &str, value| (curl::key(reference).unwrap(), value);
+        let vars = vec![var("$body", Value::text("{\"a\":1}"))];
         let options = parse_options(
             r#"-X put --header "Content-Type: application/json" -d @$body -D $$h -L --data-urlencode "q=a b""#,
             &vars,
@@ -998,22 +995,19 @@ mod tests {
         assert!(options.location);
         // A field's stored time is sent as the text it stored.
         let at = om_calc::Time::from_micros(48_600_000_000, om_calc::TimeStyle::TimeOfDay);
-        let vars = vec![(
-            "$t".to_owned(),
+        let vars = vec![var(
+            "$t",
             Value::TimeText(at, om_calc::Text::plain("13:30")),
         )];
         assert_eq!(parse_options("-d @$t", &vars, &en).data, ["13:30"]);
         // Other values are sent as `GetAsText` gives them in the file's
         // formats; container data is not sent (#1954).
         let vars = vec![
-            ("$n".to_owned(), Value::number(42)),
-            (
-                "$d".to_owned(),
-                Value::Date(Date::from_ymd(2026, 12, 16).unwrap()),
-            ),
+            var("$n", Value::number(42)),
+            var("$d", Value::Date(Date::from_ymd(2026, 12, 16).unwrap())),
             // `Time ( 13 ; 30 ; 0 )`.
-            (
-                "$t".to_owned(),
+            var(
+                "$t",
                 Value::Time(om_calc::Time::from_micros(
                     48_600_000_000,
                     om_calc::TimeStyle::Elapsed,
@@ -1024,19 +1018,19 @@ mod tests {
         assert_eq!(options.data, ["42", "d=12%2F16%2F2026", "13:30:00"]);
         assert!(!options.container_data);
         let png = om_calc::functions::typed_file("a.png", "a.png", vec![1, 2], None);
-        let vars = vec![("$c".to_owned(), Value::Container(png))];
+        let vars = vec![var("$c", Value::Container(png))];
         assert!(parse_options("-d @$c", &vars, &en).container_data);
         assert!(parse_options("--data-urlencode c@$c", &vars, &en).container_data);
-        // The runtime reads each reference by its text: a repetition, a
-        // quoted name with a space, a global and an empty variable.
+        // A repetition in any spelling, a quoted name with a space, a
+        // global and an empty variable.
         let vars = vec![
-            ("$v[2]".to_owned(), Value::number(42)),
-            ("$my file".to_owned(), Value::text("a b")),
-            ("$$g".to_owned(), Value::text("g")),
-            ("$e".to_owned(), Value::empty_text()),
+            var("$v[2]", Value::number(42)),
+            var("$my file", Value::text("a b")),
+            var("$$g", Value::text("g")),
+            var("$e", Value::empty_text()),
         ];
         let options = parse_options(
-            r#"-d before -d @$v[2] --data-urlencode n@$v[2] -d "@$my file" -d @$$g -d @$e -d after -D $h[2]"#,
+            r#"-d before -d @$v[2] --data-urlencode n@$V[2.5] -d "@$my file" -d @$$g -d @$e -d after -D $h[2]"#,
             &vars,
             &en,
         );
@@ -1046,6 +1040,12 @@ mod tests {
         );
         assert_eq!(options.dump_header.as_deref(), Some("$h[2]"));
         assert!(!options.unresolved);
+        // A header target is a name taken whole before a repetition.
+        let options = parse_options(r#"-D "$request and response""#, &[], &en);
+        assert_eq!(
+            options.dump_header.as_deref(),
+            Some("$request and response")
+        );
         // What the runtime could not resolve, or a file, is refused (3,
         // `fetch`) rather than sent as empty data.
         for unresolved in [
@@ -1054,6 +1054,8 @@ mod tests {
             "--data-urlencode n@$v[x]",
             "--data-urlencode n@file",
             "-D $h[$i]",
+            "-d @$body//extra",
+            "-D $$h//extra",
         ] {
             assert!(
                 parse_options(unresolved, &[], &en).unresolved,
@@ -1061,8 +1063,12 @@ mod tests {
             );
         }
         // Options that name no variable are sent as written.
-        let options = parse_options("-d @file -d $v -d price=5$", &[], &en);
-        assert_eq!(options.data, ["@file", "$v", "price=5$"]);
+        let options = parse_options(
+            "-d @file -d $v -d price=5$ --data-raw @$v --data-urlencode n=a@b -H @$v",
+            &[],
+            &en,
+        );
+        assert_eq!(options.data, ["@file", "$v", "price=5$", "@$v", "n=a%40b"]);
         assert!(!options.unresolved);
     }
 

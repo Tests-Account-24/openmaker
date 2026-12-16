@@ -123,9 +123,14 @@ fn global(runtime: &mut Runtime, name: &str) -> Option<String> {
 }
 
 fn var_text(vars: &Variables, name: &str, rep: i64) -> Option<String> {
+    vars.get(name, rep).map(text)
+}
+
+/// A value's text form in English formats.
+fn text(value: &Value) -> String {
     let cx_locale = om_calc::Locale::en_us();
     let cx = om_calc::Ctx::new(&cx_locale, om_calc::Date::from_ymd(2026, 1, 1).unwrap());
-    vars.get(name, rep).map(|v| v.to_text(&cx).into_string())
+    value.to_text(&cx).into_string()
 }
 
 fn g(runtime: &mut Runtime, name: &str) -> String {
@@ -1027,6 +1032,68 @@ fn insert_steps_write_variables_and_fields() {
     assert_eq!(g(&mut rt, "$$both"), "8");
 }
 
+#[test]
+fn insert_from_url_reads_each_variable_its_data_names_once() {
+    let mut h = host();
+    h.url_response = Some(UrlResponse {
+        body: Value::text("ok"),
+        // As om-url names `-D` targets: a name is taken whole before a
+        // repetition, and a comment is no target.
+        variables: [
+            ("$$request and response", "a"),
+            ("$$h［2］", "b"),
+            ("$$h[2]", "c"),
+            ("$$h//extra", "d"),
+        ]
+        .map(|(target, text)| (target.to_owned(), Value::text(text)))
+        .into(),
+    });
+    let insert = |options: &str| {
+        let mut step = ScriptStep::new(160);
+        step.set_flag(flag::SELECT_ALL | flag::NO_INTERACT, true);
+        step.set_variable_target(0, "$r");
+        step.set_calculation(0, Some(&calc(&h, "\"http://example.org\"")));
+        step.set_calculation(1, Some(&calc(&h, &format!("\"{options}\""))));
+        step
+    };
+    // Every spelling of `$$v[2]` shares one value, and literal data reads
+    // nothing, not even the 1 MiB `$$b`.
+    let read =
+        insert("-d @$$v[2] --data-urlencode n@$$V[2.5] -d @$$v[ 2 ] --data-raw @$$b -H @$$b");
+    // What the data would add is bounded before any value is copied.
+    let too_large = insert(&"-d @$$b ".repeat(257));
+    let steps = vec![
+        set_var_rep(&h, "$$v", "2", "42"),
+        read,
+        set_var(&h, "$$read", "Get ( LastError )"),
+        too_large,
+        set_var(&h, "$$too_large", "Get ( LastError )"),
+    ];
+    h.add_script(0, script(1, "URL", steps));
+    let mut rt = Runtime::default();
+    rt.globals(0)
+        .set("$$b", 1, Value::text("x".repeat(1 << 20)));
+    run(&mut h, &mut rt, 1);
+    assert_eq!(
+        (g(&mut rt, "$$read"), g(&mut rt, "$$too_large")),
+        ("0".into(), "3".into())
+    );
+    assert_eq!(h.urls.len(), 1);
+    let vars = rt.globals(0);
+    let read: Vec<_> = h.urls[0]
+        .variables
+        .iter()
+        .map(|((name, rep), value)| (name.as_str(), rep.as_i64(), text(value)))
+        .collect();
+    assert_eq!(read, [("$$v", Some(2), "42".into())]);
+    assert_eq!(
+        var_text(vars, "$$request and response", 1).as_deref(),
+        Some("a")
+    );
+    assert_eq!(var_text(vars, "$$h［2］", 1).as_deref(), Some("b"));
+    assert_eq!(var_text(vars, "$$h", 2).as_deref(), Some("c"));
+    assert_eq!(var_text(vars, "$$h", 1), None);
+}
 #[test]
 fn send_mail_reads_the_message_and_its_options_from_filemakers_slots() {
     // script-steps.md 12.3: To, CC, BCC, Subject and Message are

@@ -1497,9 +1497,10 @@ Open items:
   FileMaker sends for a number, date or time is unmeasured), refuses with
   3 one holding a container (what FileMaker sends is unmeasured), reads
   `@$v[2]` as repetition 2 and `"@$my file"` as the variable `$my file`
-  (whether FileMaker takes either there is unmeasured), refuses with 3 a
-  reference it cannot read so (`@$v[$i]`) or a file
-  (`--data-urlencode n@file`), and
+  (whether FileMaker takes either there is unmeasured), refuses with 3 any
+  other reference (`@$v[$i]`, `@$v//x`), a file
+  (`--data-urlencode n@file`) and data whose variables add more than
+  256 MiB, and
   a cancelled transfer keeps its connection
   until the server answers or the transfer's time limit passes (the step
   itself ends at once).

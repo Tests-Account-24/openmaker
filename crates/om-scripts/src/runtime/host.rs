@@ -30,7 +30,7 @@
 
 use std::sync::Arc;
 
-use om_calc::eval::{CalcHost, Context, FieldId, FieldInfo, Storage, Variables};
+use om_calc::eval::{CalcHost, Context, FieldId, FieldInfo, Repetition, Storage, Variables};
 use om_calc::{CalcError, Locale, Value, ValueType};
 use om_hbam::OwnedNode;
 
@@ -568,11 +568,11 @@ pub struct UrlRequest {
     pub with_dialog: bool,
     pub encode_url: bool,
     /// The values the cURL options' data reads (`-d @$data`,
-    /// `--data-urlencode q@$v[2]`), by each reference as written, read
-    /// before the request ([`crate::runtime::curl`]): empty for a variable
-    /// that is not set. A reference that does not name a variable has
-    /// none, and the request is refused (3).
-    pub variables: Vec<(String, Value)>,
+    /// `--data-urlencode q@$v[2]`), read before the request, once each by
+    /// [`crate::runtime::curl::key`] (case-folded name, repetition): empty
+    /// for a variable that is not set. A reference that does not name a
+    /// variable has none, and the request is refused (3).
+    pub variables: Vec<((String, Repetition), Value)>,
     /// The file's formats: a variable holding a number, date, time or
     /// timestamp is sent as its text in them, as `GetAsText` gives it.
     pub locale: Locale,

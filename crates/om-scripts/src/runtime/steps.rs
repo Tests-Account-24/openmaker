@@ -1699,24 +1699,38 @@ impl Runtime {
                 // but cannot change the chosen repetition (13.6).
                 let variable = self.result_variable(host, step);
                 let curl_options = self.slot_text(host, step, 1);
-                // Every reference the data makes that names a variable, by
-                // its text; one that does not gets no value, which refuses
-                // the request (3).
-                let variables = curl_options
-                    .as_deref()
-                    .map(curl::references)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|reference| {
-                        let (name, repetition) = curl::variable(&reference)?;
+                // Each variable the data reads, once however often and
+                // however spelled; a reference that names none gets no
+                // value, which refuses the request (3). What the data would
+                // add is bounded before any value is copied.
+                let mut keys = Vec::new();
+                let mut size = 0usize;
+                let references = curl_options.as_deref().map(curl::references);
+                for reference in references.unwrap_or_default() {
+                    let Some((name, repetition)) = curl::key(&reference) else {
+                        continue;
+                    };
+                    let value = self.variables(host, &name).get(&name, repetition.clone());
+                    size = size.saturating_add(value.map_or(0, curl::data_size));
+                    keys.push((name, repetition));
+                }
+                let too_large = size > curl::MAX_DATA;
+                if too_large {
+                    keys.clear();
+                }
+                let mut variables = Vec::new();
+                let mut seen = std::collections::HashSet::new();
+                for key in keys {
+                    if seen.insert(key.clone()) {
+                        let (name, repetition) = &key;
                         let value = self
-                            .variables(host, &name)
-                            .get(&name, repetition)
+                            .variables(host, name)
+                            .get(name, repetition.clone())
                             .cloned()
                             .unwrap_or_else(Value::empty_text);
-                        Some((reference, value))
-                    })
-                    .collect();
+                        variables.push((key, value));
+                    }
+                }
                 let request = UrlRequest {
                     url: self.slot_text(host, step, 0).unwrap_or_default(),
                     curl_options,
@@ -1734,6 +1748,9 @@ impl Runtime {
                     Ok(target) => target,
                     Err(code) => return Exec::error(code),
                 };
+                if too_large {
+                    return Exec::error(ErrorCode::UNAVAILABLE);
+                }
                 let response = match host.fetch_url(&request) {
                     Ok(response) => response,
                     Err(e) => return Exec::from_host(Err(e)),
