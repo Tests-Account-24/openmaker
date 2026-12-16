@@ -5772,6 +5772,10 @@ fn insert_file_fills_a_portal_rows_container() {
             OwnedNode::leaf(Vec::new(), definition),
         );
         root.put(&[&t, &[3], &[5], &f, &[16]], text_node(&[], "Picture"));
+        root.put(
+            &[&[4], &[5], &uint_segment(PORTALS), &[7]],
+            OwnedNode::leaf(Vec::new(), portal_store(PORTAL_FLAGS | 0x4)),
+        );
         let mut insert = ScriptStep::new(131);
         insert.set_field_spec(0, Some(field_spec(NOTES_OCCURRENCE, PICTURE, 0)));
         insert.flags |= flag::NO_INTERACT;
@@ -5787,12 +5791,16 @@ fn insert_file_fills_a_portal_rows_container() {
                 // Reusing the member acquires another reference. Deleting
                 // this row and reverting must leave just the stored one.
                 go_to_object("\"Note body\""),
-                transfer::with_paths(insert, &["$p"]),
+                transfer::with_paths(insert.clone(), &["$p"]),
                 note("$again", "Get ( LastError )"),
                 without_dialog(104),
                 note("$delete", "Get ( LastError )"),
                 without_dialog(51),
-                show("\"inserted \" & $insert & \":\" & $commit & \":\" & $again & \":\" & $delete & \":\" & Get ( LastError )"),
+                note("$revert", "Get ( LastError )"),
+                // Leave another acquisition open for Records > Delete Record.
+                go_to_object("\"Note body\""),
+                transfer::with_paths(insert, &["$p"]),
+                show("\"inserted \" & $insert & \":\" & $commit & \":\" & $again & \":\" & $delete & \":\" & $revert & \":\" & Get ( LastError )"),
             ],
         );
         add_script(root, &script);
@@ -5801,7 +5809,25 @@ fn insert_file_fills_a_portal_rows_container() {
     expect(&mut app, "Show portals", "on Portals");
     // Row 1, Notes record 2 ("first").
     click_row_button(&mut app, 1);
-    expect_shown(&mut app, "inserted 0:0:0:0:0");
+    expect_shown(&mut app, "inserted 0:0:0:0:0:0");
+    common::wait_until(&mut app, "the edited row", |app| {
+        app.state().is_settled()
+            && common::unsaved(app)
+            && app.query_all(body_editor()).count() == 3
+    });
+    app.get_by_label("Portal Row 1").click_accesskit();
+    app.run_steps(2);
+    common::open_menu(&mut app, "Records");
+    common::click(&mut app, "Delete Record...");
+    common::wait_for_label(&mut app, "Delete this related record?");
+    common::click(&mut app, "Delete");
+    common::wait_until(&mut app, "the pending deletion", |app| {
+        app.state().is_settled() && app.query_all(body_editor()).count() == 2
+    });
+    common::revert_record(&mut app);
+    common::wait_until(&mut app, "the restored row", |app| {
+        app.state().is_settled() && app.query_all(body_editor()).count() == 3
+    });
     let mut other = hosted.opened();
     let data = other
         .calc_data(&[CalcNeed::Record {

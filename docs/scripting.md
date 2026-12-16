@@ -1303,10 +1303,11 @@ Open items:
   before saving an attachment on a related row, OpenMaker releases
   the reference held by the discarded edit. A saved copy on a surviving
   row keeps its reference. If a lock blocks the deletion, the edit
-  can still be saved. These cases are unmeasured in FileMaker Pro.
-  Deleting the edited portal row from the Records menu before reverting
-  can leave an unused library member
-  ([#1308](https://github.com/OpenMaker-Dev/openmaker/issues/1308)).
+  can still be saved. If you [delete the edited portal row](https://github.com/OpenMaker-Dev/openmaker/issues/1308)
+  with Records > Delete Record and then revert, the row returns with
+  its saved contents. OpenMaker releases the pending attachment's
+  reference and keeps any saved copies. These cases are unmeasured in
+  FileMaker Pro.
 - On the desktop Replace Field Contents and Replace Field Contents by Name
   refuse with error 3 a field reached through a relationship from the
   layout's occurrence, a self-join's too, whose related records Set Field

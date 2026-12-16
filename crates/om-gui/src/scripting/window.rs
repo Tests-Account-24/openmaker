@@ -299,6 +299,11 @@ pub(crate) struct Uncommitted {
     pub refreshed_totals: BTreeMap<u64, BTreeMap<u64, Vec<NumericAggregate>>>,
     /// Related records changed, created or deleted through the record.
     pub related: Vec<RelatedDraft>,
+    /// References displaced by a Records menu deletion, keyed by its
+    /// deletion marker. Keep them out of the cells a save would write.
+    /// A save settles unused acquisitions in the record session. Revert
+    /// still needs the field ids to check which references to release.
+    pub deleted_row_containers: HashMap<DraftKey, Cells>,
     /// Delete Portal Row removed a draft. The parent stays open for
     /// record triggers even when there is nothing left to write (13.24).
     pub discarded_related_draft: bool,
