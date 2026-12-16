@@ -155,6 +155,30 @@ fn save(operation: &Operation) -> Save {
     }
 }
 
+/// Whether a read of the file that failed in `operation`'s transaction
+/// makes it not stored, with its reply's storage error 800, "a read of the
+/// file failed" (docs/server-storage.md 5, "A read that fails"): every
+/// operation that runs over a transaction ([`Needs::Transaction`]), the
+/// change taken back with its locks and nothing of it kept in memory,
+/// whether or not it saves at once (a server script's op71, whose
+/// reservation its commit saves, among them), also where its request only
+/// reads (op72 with flags 0, op87 with a delta of 0, op240's Save), which
+/// then answers 800 rather than from what the failed read left; but a
+/// record commit, which answers by `Transaction::past_first_write`, and
+/// field work, which takes its whole savepoint back, each storing nothing
+/// then either. The file engine's reads never fail but in a test
+/// (`READ_FAULT`).
+pub(crate) fn unread_rule(operation: &Operation) -> bool {
+    matches!(needs(operation), Needs::Transaction)
+        && !matches!(
+            operation,
+            Operation::CommitRecords(_)
+                | Operation::CommitScriptRecords(_)
+                | Operation::UpdateTable(_)
+                | Operation::FinishDeferredWork
+        )
+}
+
 /// Whether `operation` would change the file, as its value says before it
 /// runs: on a file that takes no more changes, only these are refused
 /// (docs/server-storage.md 5). op72 that neither replaces nor advances the
@@ -271,6 +295,26 @@ impl FileEngine {
     #[cfg(debug_assertions)]
     pub(crate) fn shadow_writes(&self) {
         self.shadow.get_or_init(Default::default);
+    }
+
+    /// The shadow's twin of `file`'s current load written into `target`
+    /// as the store engine's export of it would be, from the change number
+    /// `file`'s last save started from: byte for byte the file that save
+    /// wrote, when the twin holds what the file engine held. `None` when
+    /// the shadow is off, the load has no twin or the file was not saved.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn shadow_export(
+        &self,
+        file: &Hosted,
+        target: &mut std::fs::File,
+    ) -> Option<Result<(), super::export::ExportError>> {
+        let shadow = self.shadow.get()?;
+        let store = file.read_store();
+        let change_number = store.saved_from()?;
+        let key = (file.id, store.derived().instance());
+        let page_zero = store.derived().page_zero().to_vec();
+        drop(store);
+        shadow.export_twin(key, &page_zero, change_number, target)
     }
 
     /// What the shadow compared so far, when it is on.
@@ -445,6 +489,7 @@ impl FileEngine {
         }
         self.record(&operation);
         let save = save(&operation);
+        let unread_rule = unread_rule(&operation);
         let mut locks = Locks::new(file.locks(&WRITER));
         // The shadow's twin of the file, and the draws and the calls of the
         // lock table of this run recorded for it (`super::shadow`).
@@ -496,6 +541,7 @@ impl FileEngine {
                 unwound(file, &mut store, journal, taken, locks, panic)
             }
         };
+        let unread = tx.failed_read().filter(|_| unread_rule);
         #[cfg(debug_assertions)]
         let check = tx.check.take();
         #[cfg(debug_assertions)]
@@ -561,7 +607,11 @@ impl FileEngine {
             }
             Save::Requested => outcome.reply == Reply::SaveFile(Ok(())),
         };
-        let saved = if !saves {
+        let saved = if unread.is_some() {
+            // Nothing of it is stored: everything it changed is taken back.
+            store.roll_back(journal);
+            Ok(())
+        } else if !saves {
             // Kept in memory, unsaved: lock-table edits, what waits for a
             // later save, what a read-only file holds in memory.
             drop(journal);
@@ -583,11 +633,30 @@ impl FileEngine {
         // Whether the change stays: stored, kept without a save, or written
         // with an unknown outcome.
         #[cfg(debug_assertions)]
-        let kept = match &saved {
-            Ok(()) => true,
-            Err(error) => error.is_unknown(),
+        let ended = match &saved {
+            _ if unread.is_some() => super::shadow::FileEnd::NotStored,
+            Ok(()) if saves => super::shadow::FileEnd::Stored,
+            Ok(()) => super::shadow::FileEnd::Unsaved,
+            Err(error) if error.is_unknown() => super::shadow::FileEnd::Stored,
+            Err(SaveError::NotWritten(error))
+                if error.kind() == std::io::ErrorKind::InvalidData =>
+            {
+                super::shadow::FileEnd::Content(error.to_string())
+            }
+            Err(_) => super::shadow::FileEnd::NotStored,
         };
         let outcome = match saved {
+            _ if unread.is_some() => {
+                #[cfg(debug_assertions)]
+                if let Some(settled) = &settled {
+                    settled.after_roll_back(&store);
+                }
+                locks.take_back();
+                taken.put_back(&mut store);
+                let error = StorageError::unread();
+                warn!("{:?}: not stored: {error}", file.name);
+                outcome.unread(&error)
+            }
             Ok(()) => {
                 #[cfg(debug_assertions)]
                 if let Some(settled) = &settled {
@@ -680,7 +749,7 @@ impl FileEngine {
         }
         // The twin follows, and must hold what the file engine holds.
         #[cfg(debug_assertions)]
-        let differs = twin.and_then(|twin| twin.finish(&store, kept).err());
+        let differs = twin.and_then(|twin| twin.finish(&store, ended).err());
         drop(store);
         transaction::release(file.locks(&WRITER), held);
         #[cfg(debug_assertions)]

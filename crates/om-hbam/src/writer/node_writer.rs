@@ -505,7 +505,7 @@ impl<W: Read + Write + Seek> NodeWriter<W> {
             self.unit(Unit::Pop)?;
         }
         let value = value.unwrap_or_default();
-        if let Some(reason) = refusal_of(segment, list, value, path.len(), self.open.pushed) {
+        if let Some(reason) = refusal_of(segment, list, value.len(), path.len(), self.open.pushed) {
             return Err(Error::Write(reason));
         }
         self.last_value = !list;
