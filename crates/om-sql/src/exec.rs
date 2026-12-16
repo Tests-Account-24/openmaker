@@ -1440,7 +1440,7 @@ fn param(v: &Value, mode: PMode, cx: &Ctx) -> Val {
         return Val::Null;
     }
     match mode {
-        PMode::Raw => Val::Param(v.clone()),
+        PMode::Raw => raw_param(v),
         PMode::Compare(ty) => match ty {
             Ty::Text => match v {
                 Value::Text(t) | Value::InvalidDate(t) => Val::text(t.as_str()),
@@ -1479,7 +1479,7 @@ fn param(v: &Value, mode: PMode, cx: &Ctx) -> Val {
                 _ => Val::Null,
             },
             Ty::Container => Val::Null,
-            Ty::Null | Ty::Param => Val::Param(v.clone()),
+            Ty::Null | Ty::Param => raw_param(v),
         },
         PMode::Convert(ty) => match ty {
             Ty::Text => Val::text(v.to_text(cx).into_string()),
@@ -1487,6 +1487,16 @@ fn param(v: &Value, mode: PMode, cx: &Ctx) -> Val {
             _ => Val::from_calc(v.clone()),
         },
     }
+}
+
+/// A `?` argument that keeps its own type (5.7). A date field's text that
+/// is no date is text here, as [`Val::from_calc`] reads it [I]: `? + 1`
+/// adds 1 to the number its text reads as, not to an invalid date.
+fn raw_param(v: &Value) -> Val {
+    Val::Param(match v.as_text() {
+        Some(t) => Value::Text(t.clone()),
+        None => v.clone(),
+    })
 }
 
 fn d0() -> &'static Date {

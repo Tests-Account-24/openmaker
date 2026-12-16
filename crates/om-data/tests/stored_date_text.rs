@@ -140,10 +140,12 @@ fn empty_and_invalid_stored_dates() {
     // A date field holding other text: concatenation shows the text and
     // `+` reads an invalid date (auto-entry.md "Lookups", "Other data
     // types": `[Widget 42]`, `+1` = 1/1/0001; `IsValid` 0).
-    let mut row = RecordValues::default();
-    row.set(1, 1, stored_text(red("Widget 42"), ValueType::Date, &cx));
     let mut source = MemorySource::new();
-    source.put_record(TABLE, 1, row);
+    for (record, text) in [(1, red("Widget 42")), (2, Text::plain("[1]"))] {
+        let mut row = RecordValues::default();
+        row.set(1, 1, stored_text(text, ValueType::Date, &cx));
+        source.put_record(TABLE, record, row);
+    }
     let info = SessionInfo::default();
     let (mut locals, mut globals) = (Variables::new(), Variables::new());
     let mut host = FileHost::new(
@@ -152,15 +154,27 @@ fn empty_and_invalid_stored_dates() {
         &mut locals,
         &mut globals,
     );
-    for (expression, expected) in [
-        ("\"[\" & Due & \"]\"", "[Widget 42]"),
-        ("Due + 1", "01/01/0001"),
-        ("IsValid ( Due )", "0"),
+    for (record, expression, expected) in [
+        (1, "\"[\" & Due & \"]\"", "[Widget 42]"),
+        (1, "Due + 1", "01/01/0001"),
+        (1, "IsValid ( Due )", "0"),
+        // Everywhere else it is the text it holds: an ExecuteSQL argument,
+        // and JSON text a function gives back.
+        (
+            1,
+            "ExecuteSQL ( \"SELECT ? + 1 FROM Records FETCH FIRST 1 ROWS ONLY\" ; \"\" ; \"\" ; Due )",
+            "43",
+        ),
+        (2, "JSONParsedState ( NormalizeEmbedding ( Due ) )", "4"),
     ] {
-        let result = evaluate_text(expression, &mut host, &Context::record(OCCURRENCE, 1));
+        let result = evaluate_text(expression, &mut host, &Context::record(OCCURRENCE, record));
         assert_eq!(result.code(), 0, "{expression}");
         assert_eq!(result.value.to_text(&cx).as_str(), expected, "{expression}");
     }
     let text = evaluate_text("Due & \"\"", &mut host, &Context::record(OCCURRENCE, 1));
     assert_eq!(text.value.to_text(&cx).style_at(0).color, Some(0xdd0000));
+    // A function that returns it whole is held to the text limit (error 7).
+    host.limits.text = 4;
+    let max = evaluate_text("Max ( Due )", &mut host, &Context::record(OCCURRENCE, 1));
+    assert_eq!(max.code(), 7);
 }

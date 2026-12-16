@@ -388,7 +388,7 @@ impl<'h> Solver<'h> {
             Err(e) if e == CalcError::OUT_OF_MEMORY || e == CalcError::CANCELED => {
                 Err(Abort::error(e))
             }
-            Ok(Value::Text(t)) if t.size() > self.budget.text => {
+            Ok(Value::Text(t) | Value::InvalidDate(t)) if t.size() > self.budget.text => {
                 Err(Abort::error(CalcError::OUT_OF_MEMORY))
             }
             r => Ok(self.check(r)),

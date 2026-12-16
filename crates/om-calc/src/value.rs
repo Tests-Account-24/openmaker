@@ -431,6 +431,17 @@ impl Value {
         matches!(self, Value::Number(n) if n.is_nan())
     }
 
+    /// The text a text value holds, styles and JSON mark included: text,
+    /// or a date field's text that is no date, which only `+`, `-` and
+    /// `IsValid` tell from text ([`Value::InvalidDate`]). Code that takes
+    /// only text values asks this rather than matching [`Value::Text`].
+    pub fn as_text(&self) -> Option<&Text> {
+        match self {
+            Value::Text(t) | Value::InvalidDate(t) => Some(t),
+            _ => None,
+        }
+    }
+
     /// The text form (spec 2.7, 4.5): what `&`, text functions and text
     /// comparison see. Styles are kept for text.
     pub fn to_text(&self, cx: &Ctx) -> Text {
