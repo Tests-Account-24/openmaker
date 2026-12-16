@@ -844,6 +844,18 @@ fn an_interrupted_evaluation_ends_promptly() {
             let took = started.elapsed();
             assert!(took < Duration::from_secs(10), "{formula}: {took:?}");
         }
+        // A related read the host stopped ends the evaluation the same way,
+        // not as the field's error nor as no related record.
+        h.deadline = Some(Instant::now());
+        for formula in [
+            "EvaluationError ( Count ( Rel::x ) )",
+            "EvaluationError ( Rel::x )",
+            "IsValid ( GetNthRecord ( Rel::x ; 2 ) )",
+            "Lookup ( Rel::x ; 0 )",
+        ] {
+            let result = run(&mut h, formula, &on_record());
+            assert_eq!(result, ("?".into(), 1), "{formula}");
+        }
     });
 }
 

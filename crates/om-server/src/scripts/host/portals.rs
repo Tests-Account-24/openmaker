@@ -287,9 +287,14 @@ impl ServerHost {
         let Some(record) = window.record() else {
             return Ok((Vec::new(), 0));
         };
+        // A read the script's abort or time limit stopped is the abort's
+        // 1, which the runtime then keeps; any other failure is 103.
         let records = self
             .related_set(window.occurrence, record, portal.occurrence)
-            .map_err(|_| HostError::Error(ErrorCode(103)))?;
+            .map_err(|e| match e {
+                CalcError::CANCELED => HostError::Error(ErrorCode::CANCELED),
+                _ => HostError::Error(ErrorCode(103)),
+            })?;
         let mut rows = records.len() as u64;
         if portal.scrolls && self.creation_allowed(portal.occurrence) {
             rows += 1;

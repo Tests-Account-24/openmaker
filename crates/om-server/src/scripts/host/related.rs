@@ -19,6 +19,9 @@
 //! The related set is in creation order unless the relationship sorts the
 //! direction travelled (file-metadata.md 4.3 step 3): then in its sort
 //! order, the order of a path being its last relationship's.
+//!
+//! The scan and the comparison of a Text equality's candidates end with
+//! error 1 once the script is stopped or out of time ([`stopped`]).
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -75,6 +78,18 @@ fn no_line(value: &Value) -> bool {
 /// choice; what FileMaker Server does is unmeasured.
 fn unreadable_global() -> CalcError {
     CalcError::from_code(3).expect("nonzero")
+}
+
+/// Error 1 ([`CalcError::CANCELED`]) once the script was stopped or ran out
+/// of time, asked before the first of the records a hop compares and then
+/// every [`super::ABORT_CHECK`], as a sort asks. The evaluator ends the
+/// calculation with it, as an interrupted `While`, and Go to Portal Row
+/// stops with it.
+fn stopped(host: &ServerHost, i: usize) -> Result<(), CalcError> {
+    if i % super::ABORT_CHECK == 0 && host.aborted() {
+        return Err(CalcError::CANCELED);
+    }
+    Ok(())
 }
 
 /// Whether the match values of `def` are a global field's, the same on
@@ -335,7 +350,8 @@ impl SessionSource<'_> {
     /// ([`Self::by_index`]), that relate to it: for each Text equality of
     /// `lookups`, the right field holds a value that one of the source's
     /// values matches as the scan compares ([`values_match`]). `to` is
-    /// shown by `occurrence`.
+    /// shown by `occurrence`. Each candidate is a read: once the script is
+    /// stopped or out of time the check ends with error 1 ([`stopped`]).
     fn compared_again(
         &self,
         to: &TableDef,
@@ -345,7 +361,8 @@ impl SessionSource<'_> {
         cx: &Ctx,
     ) -> Result<RidList, CalcError> {
         let mut related = RidList::new();
-        'candidates: for candidate in candidates.iter() {
+        'candidates: for (i, candidate) in candidates.iter().enumerate() {
+            stopped(self.host, i)?;
             for (field, _, form, ours) in lookups {
                 let Some(form) = form else {
                     continue;
@@ -371,7 +388,8 @@ impl SessionSource<'_> {
     /// calculation's collation and in the form the right field's index keys
     /// text in ([`ServerHost::read_text_keys`]), so a Unicode raw index's
     /// code units count, and lines whose keys collide in the index alone
-    /// are not equal, as when the index answers.
+    /// are not equal, as when the index answers. Once the script is stopped
+    /// or out of time the scan ends with error 1 ([`stopped`]).
     fn by_scan(
         &self,
         schema: &CalcSchema,
@@ -408,7 +426,8 @@ impl SessionSource<'_> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut out = Vec::new();
-        for &candidate in self.records(to.id)?.iter() {
+        for (i, &candidate) in self.records(to.id)?.iter().enumerate() {
+            stopped(self.host, i)?;
             let theirs = hop
                 .predicates
                 .iter()

@@ -4750,9 +4750,10 @@ Server engine (11.3, 11.5)
   joins, filters, groups, aggregates or projects (`SqlSource::interrupted`,
   through om-data's `CalcSource::interrupted` from the session; the query
   ends with FQL's engine error 1, "Operation aborted", and the script with
-  the abort's 1), finds that test candidates and sorts every 256
-  records (error 1), and Import and Export Records before every row and
-  record (error 1; the import's rows are dropped, its own transaction or
+  the abort's 1), finds that test candidates, sorts, and related reads
+  that scan a table or compare a Text equality's index candidates again
+  every 256 records (error 1), and Import and Export Records before every
+  row and record (error 1; the import's rows are dropped, its own transaction or
   taken out of the script's, and the export writes no file; before, an
   import ran on past the limit and committed every row). Before, a three-way join kept a script past its time
   limit and past shutdown's wait for minutes. A calculation asks
@@ -4761,9 +4762,13 @@ Server engine (11.3, 11.5)
   `PatternCount` and `Substitute` about every million characters they
   compare or copy: it ends with error 1 and the result `?` (which
   `EvaluationError` does not catch), the step goes on with that value,
-  and the script stops before its next step with the abort's 1. A record
-  rule's calculation (auto-enter, stored calculation, validation) stopped
-  this way refuses the commit, so the record stays uncommitted and is
+  and the script stops before its next step with the abort's 1. A
+  related read that its check stops ends the calculation the same way:
+  not as that read's error, which `EvaluationError` and `IsValid` would
+  catch, nor as no related record, for which `Lookup` would give its
+  fail value. Go to Portal Row stopped in its related read fails with 1,
+  not 103. A record rule's calculation (auto-enter, stored calculation,
+  validation) stopped this way refuses the commit, so the record stays uncommitted and is
   reverted, and Set Next Serial Value refuses (1) once the script is
   aborted. Before, one formula of nested `While`s (50,000 by 50,000
   iterations, about an hour) kept a script past every limit. FileMaker
