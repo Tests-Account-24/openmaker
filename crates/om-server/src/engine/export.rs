@@ -807,7 +807,7 @@ impl FileEngine {
     }
 }
 
-/// Whether `file` is open for appending.
+/// Whether writes to `file` go to the end even after a seek.
 fn appends(file: &File) -> Result<bool, ExportError> {
     #[cfg(unix)]
     {

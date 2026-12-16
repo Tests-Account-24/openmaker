@@ -1103,11 +1103,11 @@ A walk writes pages at offsets. Before writing, Unix checks for
 `O_APPEND` and Windows checks the access granted to the open handle.
 Windows refuses a handle with `FILE_APPEND_DATA` but no `FILE_WRITE_DATA`.
 If the query fails, the export stops with the I/O error. The export starts
-at the first byte and checks the final length. Windows has no folder descriptors
-here: an export to a folder fails as unsupported, and backups are not
-made on Windows. Memory is what the kernel's copy takes, or what the
-writer and reader hold (a few pages and the open key path) and a page of
-the view's walk; never a part of the file.
+at the first byte and checks the final length. Windows has no folder
+descriptors here. Exports to a folder and backups remain unsupported
+on Windows. Memory is what the kernel's copy takes, or what the writer
+and reader hold (a few pages and the open key path) and a page of the
+view's walk. It does not grow with file size.
 
 **The file engine's limit.** Its view holds the store's read lock for as
 long as the view lives, so a written export holds up every write to the
@@ -1145,7 +1145,6 @@ at any time from a running server, at a clean stop, and `om-server export`
 - What another holder of a caller's file writes while an export fills it
   cannot be seen: it can be overwritten, or make the export wrong.
 - Outside Unix and Windows the caller must check for append mode itself.
-  The desktop's Save a Copy as still passes its own unnamed file on Linux.
 
 **The store engine's file** (`engine::paged`). One file held in a tree of
 `om-store`'s pages, read as a view, filled from an `.fmp12` and written
