@@ -2871,9 +2871,13 @@ stored tab order.
   (`LayoutGeometry::revision`) and the field's table. The provider plans it
   as the host does, and the host checks the account, the layout's lock, the
   revision and the occurrence's table, and saves it whole or not at all.
-  Until the host answers, the field is what was sent: the canvas takes no
-  drag or click, the Inspector's controls take no input, and Revert Layout
-  waits.
+  While the host saves, the canvas and Inspector take no edits and Revert
+  Layout waits. When Save Layout requests fresh geometry, each window on
+  that layout waits for its own reply before accepting new edits, including
+  Insert > Field, Insert > Part and Part Setup. This keeps a new draft from
+  using the previous revision ([#1197](https://github.com/OpenMaker-Dev/openmaker/issues/1197)).
+  Changes already in the same save can continue with the revision the host
+  returned. This timing is OpenMaker's choice.
   - Placed: every window of the file reads the layout again, and the edit
     box shows in Layout mode and in Browse.
   - The layout changed since it was shown (306): nothing is written, the

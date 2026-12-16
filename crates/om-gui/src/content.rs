@@ -1273,6 +1273,9 @@ pub(crate) struct LayoutWorkspace {
     web_viewer_setup: Option<crate::web_viewer_setup::WebViewerSetupDialog>,
     /// Save Layout's placement is with the host.
     pub saving: bool,
+    /// Page request revision of the geometry read after a layout change.
+    /// Earlier reads of the same layout cannot release this hold.
+    pub(crate) geometry_refresh: Option<u64>,
     /// Double-click locking applies only to the Field tool.
     pub field_tool_locked: bool,
     /// A change of the layout's parts sent from this window, held until the
@@ -1314,12 +1317,18 @@ impl PartsHold {
 }
 
 impl LayoutWorkspace {
+    /// Save Layout may still have more writes to send using the revision
+    /// the host just returned. New edits need the geometry at that revision.
+    pub(crate) fn edits_held(&self) -> bool {
+        self.saving || self.geometry_refresh.is_some()
+    }
+
     pub(crate) fn clear_history(&mut self) {
         self.canvas.clear_history();
     }
 
     pub(crate) fn draft_edits(&self, session: &Session) -> (bool, bool) {
-        if self.saving || self.setting_up_button() {
+        if self.edits_held() || self.setting_up_button() {
             return (false, false);
         }
         self.canvas.draft_edits(session)
@@ -1331,7 +1340,7 @@ impl LayoutWorkspace {
         session: &Session,
         edit: crate::layout_canvas::DraftEdit,
     ) -> bool {
-        if self.saving || self.setting_up_button() {
+        if self.edits_held() || self.setting_up_button() {
             return false;
         }
         self.canvas.edit_draft(ctx, session, edit)
@@ -1373,7 +1382,7 @@ impl LayoutWorkspace {
     }
 
     pub(crate) fn clear_selection(&mut self) {
-        if self.saving {
+        if self.edits_held() {
             self.dismiss_deselected_popovers();
         } else {
             self.canvas.clear_selection();
@@ -1502,7 +1511,10 @@ impl LayoutWorkspace {
         own: Option<u64>,
     ) {
         use crate::web_viewer_setup::{WebViewerSetupAnswer, WebViewerSetupDialog};
-        if self.canvas.take_web_viewer_setup() && !self.saving && self.web_viewer_setup.is_none() {
+        if self.canvas.take_web_viewer_setup()
+            && !self.edits_held()
+            && self.web_viewer_setup.is_none()
+        {
             if let Some(viewer) = self.canvas.new_web_viewer() {
                 self.web_viewer_setup = Some(WebViewerSetupDialog::new(
                     viewer.setup.as_ref(),
@@ -1568,7 +1580,7 @@ impl LayoutWorkspace {
         own: Option<u64>,
     ) {
         use crate::portal_setup::{related_occurrences, PortalSetup, PortalSetupAnswer};
-        if self.canvas.take_portal_setup() && !self.saving && self.portal_setup.is_none() {
+        if self.canvas.take_portal_setup() && !self.edits_held() && self.portal_setup.is_none() {
             if let Some(portal) = self.canvas.new_portal() {
                 let occurrences = match (&schema, own) {
                     (Some(schema), Some(own)) => related_occurrences(schema, own),
@@ -1616,7 +1628,7 @@ impl LayoutWorkspace {
         names: Option<std::sync::Arc<om_data::host::CalcSchema>>,
     ) {
         use crate::script_workspace::button_setup::{ButtonSetup, SetupOutcome};
-        if self.canvas.take_button_setup() && !self.saving && self.button_setup.is_none() {
+        if self.canvas.take_button_setup() && !self.edits_held() && self.button_setup.is_none() {
             if let Some(button) = self.canvas.new_button() {
                 self.button_setup =
                     Some(ButtonSetup::new(&button.label, button.step.as_ref(), names));
@@ -1817,7 +1829,8 @@ impl LayoutWorkspace {
 
     /// No answer or read will come for a held change (the connection or
     /// the worker is gone): the hold ends.
-    pub(crate) fn abandon_parts(&mut self) {
+    pub(crate) fn abandon_layout_reads(&mut self) {
+        self.geometry_refresh = None;
         if self.parts_hold.take().is_some() {
             self.saving = false;
         }
@@ -1844,7 +1857,7 @@ impl LayoutWorkspace {
     /// Delete the entire supported selection as an unsaved change. Validation
     /// precedes mutation, so a mixed unsupported set cannot lose only a subset.
     pub(crate) fn delete_selected(&mut self, session: &Session) -> bool {
-        if self.saving {
+        if self.edits_held() {
             return false;
         }
         let before = self.canvas.checkpoint();
@@ -1909,7 +1922,7 @@ fn control_view<'a>(
     let known = om_data::layout_objects::FIELD_CONTROLS
         .iter()
         .any(|(display, ..)| *display == field.display_type);
-    let fixed = if state.saving {
+    let fixed = if state.edits_held() {
         Some("Save Layout is with the host.")
     } else if revision.is_none() {
         Some("The window does not know which version of the layout is shown.")
@@ -1971,7 +1984,7 @@ pub(crate) fn layout(
         ui.style_mut().visuals.disabled_alpha = 1.0;
         ui.disable();
     }
-    let draft_held = state.saving || closing;
+    let draft_held = state.edits_held() || closing;
     state.canvas.synchronize(session);
     let before = if draft_held {
         None
