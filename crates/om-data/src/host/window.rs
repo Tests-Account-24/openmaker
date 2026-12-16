@@ -56,8 +56,8 @@ pub struct WindowInfo {
     pub toolbar_locked: bool,
     /// Permission to show the formatting bar, regardless of its visibility.
     pub formatting_allowed: bool,
-    /// Enable Touch Keyboard permits touch input in this window. The
-    /// keyboard need not be visible for Get ( TouchKeyboardState ) to be 1.
+    /// Whether the touch keyboard is enabled for this window. It need
+    /// not be visible for Get ( TouchKeyboardState ) to be 1.
     pub touch_keyboard: bool,
     pub menubar: bool,
     pub text_ruler: bool,
