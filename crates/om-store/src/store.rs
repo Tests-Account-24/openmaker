@@ -1083,6 +1083,21 @@ fn start_of(checkpoint: &pagefile::Opened) -> log::Position {
     }
 }
 
+/// Whether the install `state` records took effect (format section 6.8):
+/// the newest checkpoint is the one the record names, by number, and at
+/// its entry (index, term and hash). The open finishes such an install,
+/// and a plan or an acceptance of damage is refused under one that
+/// discards the log; any other record is of an install that never took
+/// effect, which the open clears. The one test of both, so that they never
+/// judge a record differently.
+fn took_effect(install: &crate::state::Install, pages: &PageFile) -> bool {
+    let (number, entry) = pages.checkpoint_entry();
+    install.checkpoint == number
+        && install.index == entry.index
+        && install.term == entry.term
+        && install.hash == entry.hash.0
+}
+
 /// The open's error for the log's.
 fn log_error(e: LogError) -> OpenError {
     match e {
@@ -1263,27 +1278,28 @@ impl Store {
     /// matches it.
     pub fn plan_damage(fs: Arc<dyn Fs>, config: Config) -> Result<log::DamagePlan, OpenError> {
         let mut recorded = Vec::new();
-        let planned =
-            (|| {
-                let first = Store::first_steps(&fs, config, None, &mut recorded)?;
-                let start = start_of(&first.checkpoint);
-                // An install under way that discards the log: the plain open
-                // finishes it without reading that log.
-                let newest = first.pages.checkpoint_entry().0;
-                if first.state.values().install.is_some_and(|i| {
-                    !i.keep_log && i.checkpoint == newest && i.index == start.index
-                }) {
-                    return Err(OpenError::Refused(DISCARDS_UNREAD));
-                }
-                Log::plan_damage(
-                    &*fs,
-                    &first.state,
-                    config.log,
-                    start,
-                    &first.journal.earlier_moves(),
-                )
-                .map_err(log_error)
-            })();
+        let planned = (|| {
+            let first = Store::first_steps(&fs, config, None, &mut recorded)?;
+            let start = start_of(&first.checkpoint);
+            // An install under way that discards the log: the plain open
+            // finishes it without reading that log.
+            if first
+                .state
+                .values()
+                .install
+                .is_some_and(|i| !i.keep_log && took_effect(&i, &first.pages))
+            {
+                return Err(OpenError::Refused(DISCARDS_UNREAD));
+            }
+            Log::plan_damage(
+                &*fs,
+                &first.state,
+                config.log,
+                start,
+                &first.journal.earlier_moves(),
+            )
+            .map_err(log_error)
+        })();
         planned.map_err(|e| after_incidents(recorded, e))
     }
 
@@ -1474,13 +1490,7 @@ impl Store {
         // checkpoint's number is never given again. The open never takes an
         // install from the shape of the disk alone.
         let install = state.values().install;
-        let newest_number = pages.checkpoint_entry().0;
-        let finish = install.filter(|i| {
-            i.checkpoint == newest_number
-                && i.index == start.index
-                && i.term == start.term
-                && i.hash == start.hash
-        });
+        let finish = install.filter(|i| took_effect(i, &pages));
         if install.is_some() && finish.is_none() {
             state
                 .update(|v| v.install = None)
