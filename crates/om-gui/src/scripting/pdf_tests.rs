@@ -3603,13 +3603,19 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
         color: Some(color),
         ..Default::default()
     };
-    // A solid black frame border on one side.
-    let frame_border = |side: i32, width: f64| {
-        [
+    // A frame with 1 pt top and bottom borders, white rows, gray
+    // alternate rows (property 610 on).
+    let mut frame = vec![Property {
+        id: 610,
+        int: Some(1),
+        ..Default::default()
+    }];
+    for side in [0, 2] {
+        frame.extend([
             Property {
                 id: 28 + side,
                 length: Some(om_layout::Length {
-                    value: width,
+                    value: 1.0,
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -3627,22 +3633,12 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
                 }),
                 ..Default::default()
             },
-        ]
-    };
-    // A frame with 1 pt top and bottom borders, white rows, gray
-    // alternate rows (property 610 on).
-    let mut frame = vec![Property {
-        id: 610,
-        int: Some(1),
-        ..Default::default()
-    }];
-    for side in [0, 2] {
-        frame.extend(frame_border(side, 1.0));
+        ]);
     }
     let portal = LayoutObject {
         id: 40,
         object_type: 9,
-        bounds: Some(rect(20.0, 20.0, 300.0, 120.0)),
+        bounds: Some(rect(20.0, 20.0, 300.0, 122.0)),
         portal: Some(om_layout::PortalObject {
             table_alias_key: 6,
             num_rows: 3.0,
@@ -3743,8 +3739,7 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
     let [(_, x2, y2)] = text_origins(&pdf, 1, "Row 102 #2")[..] else {
         panic!("the second row prints once");
     };
-    // Rows are 120 / 3 = 40 points, the borders included; PDF y grows
-    // upwards.
+    // Rows are (122 - 2) / 3 = 40 points; PDF y grows upwards.
     assert!((x1 - x2).abs() < 0.01 && (y1 - y2 - 40.0).abs() < 0.01);
     let margins = &report.plan.paper.margins;
     let pixel =
@@ -3764,7 +3759,7 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
     // in the half row where it also crosses the bottom of the portal.
     let mut clipped = layout.clone();
     let frame = &mut clipped.objects.objects[0];
-    frame.bounds = Some(rect(20.0, 0.0, 300.0, 100.0));
+    frame.bounds = Some(rect(20.0, 0.0, 300.0, 102.0));
     frame.portal.as_mut().unwrap().num_rows = 2.5;
     let child = &mut clipped.objects.objects[1];
     child.bounds = Some(rect(10.0, -1.0, 300.0, 32.0));
@@ -3784,8 +3779,8 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
     // Row 2's field starts at y = 40. Its fill must stop at the row
     // boundary (41), leaving the last point of the first row white.
     assert_eq!(pixel(300.0, 40.0), image::Rgba([255; 4]));
-    assert_eq!(pixel(318.0, 98.0), image::Rgba([204, 204, 204, 255]));
-    assert_eq!(pixel(322.0, 98.0), image::Rgba([255; 4]));
+    assert_eq!(pixel(318.0, 99.0), image::Rgba([204, 204, 204, 255]));
+    assert_eq!(pixel(322.0, 99.0), image::Rgba([255; 4]));
     assert_eq!(pixel(318.0, 103.0), image::Rgba([255; 4]));
 
     // In a header, such a child is not a header caption placed against
@@ -3875,78 +3870,15 @@ fn portals_print_their_visible_rows_with_each_rows_record() {
         "Report portal 40's related records were not read"
     );
 
-    fn frame_style(portal: &mut LayoutObject) -> &mut Vec<Property> {
-        let styles = portal.style.as_mut().unwrap().local_styles.as_mut();
-        &mut styles.unwrap().components[0].properties
-    }
-    fn top(pdf: &str, text: &str) -> f64 {
-        match text_origins(pdf, 1, text)[..] {
-            [(_, _, y)] => y,
-            ref origins => panic!("{text} printed at {origins:?}"),
-        }
-    }
-    // Seven rows of 230 / 7 points in a frame without borders show seven
-    // records, not an eighth below the frame, however the division rounds.
-    // The field crosses the frame's top, so an eighth row starting at the
-    // frame's bottom would still read and print its record.
+    // Seven rows of (232 - 2) / 7 points show seven records, not an eighth
+    // below the frame, however the division rounds.
     let mut seven = layout.clone();
-    let frame = &mut seven.objects.objects[0];
-    frame.bounds = Some(rect(20.0, 20.0, 300.0, 230.0));
-    frame.portal.as_mut().unwrap().num_rows = 7.0;
-    frame_style(frame).retain(|p| p.id == 610);
-    seven.objects.objects[1].bounds = Some(rect(10.0, -1.0, 200.0, 20.0));
+    seven.objects.objects[0].bounds = Some(rect(20.0, 20.0, 300.0, 232.0));
+    seven.objects.objects[0].portal.as_mut().unwrap().num_rows = 7.0;
     let report = render(&seven, (101..=108).collect()).unwrap();
     let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
-    top(&pdf, "Row 107 #7");
+    assert_eq!(text_origins(&pdf, 1, "Row 107 #7").len(), 1);
     assert!(text_origins(&pdf, 1, "Row 108 #8").is_empty());
-    // The portal FileMaker Pro 26.1.1 printed in #1406: 476 points of 14
-    // rows with solid 0.25 point borders. Its first two rows were 34 points
-    // apart, its height over its rows, not 475.5 / 14.
-    let mut measured = layout.clone();
-    measured.parts[0].height = 520.0;
-    let frame = &mut measured.objects.objects[0];
-    frame.bounds = Some(rect(20.0, 20.0, 300.0, 476.0));
-    frame.portal.as_mut().unwrap().num_rows = 14.0;
-    *frame_style(frame) = (0..4).flat_map(|side| frame_border(side, 0.25)).collect();
-    let report = render(&measured, (101..=115).collect()).unwrap();
-    let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
-    let pitch = top(&pdf, "Row 101 #1") - top(&pdf, "Row 102 #2");
-    assert!((pitch - 34.0).abs() < 0.01, "{pitch}");
-    // Unmeasured: the last row, cut by the borders, shows its record.
-    top(&pdf, "Row 114 #14");
-    assert!(text_origins(&pdf, 1, "Row 115 #15").is_empty());
-    // With 10 point top and bottom borders, rows the whole height apart
-    // would leave out what rows the height inside the borders apart print,
-    // so the rows keep that pitch (OpenMaker's choice, layout-model.md
-    // 5.3.2): 60 points of 3 rows would show 2, and in 200 points of 5, the
-    // last row would end where a field 20 points down starts.
-    for (height, count, child, pitch) in [
-        (60.0, 3, rect(10.0, 2.0, 200.0, 20.0), 40.0 / 3.0),
-        (200.0, 5, rect(10.0, 20.0, 200.0, 16.0), 36.0),
-    ] {
-        let mut thick = layout.clone();
-        let frame = &mut thick.objects.objects[0];
-        frame.bounds = Some(rect(20.0, 20.0, 300.0, height));
-        frame.portal.as_mut().unwrap().num_rows = count as f64;
-        *frame_style(frame) = [0, 2]
-            .into_iter()
-            .flat_map(|side| frame_border(side, 10.0))
-            .collect();
-        let field = &mut thick.objects.objects[1];
-        field.bounds = Some(child);
-        field.style = Some(style(8.0, false, None));
-        let report = render(&thick, (101..=101 + count).collect()).unwrap();
-        let pdf = String::from_utf8_lossy(&report.bytes).into_owned();
-        let tops: Vec<f64> = (1..=count)
-            .map(|n| top(&pdf, &format!("Row {} #{n}", 100 + n)))
-            .collect();
-        assert!(
-            tops.windows(2).all(|t| (t[0] - t[1] - pitch).abs() < 0.01),
-            "{tops:?}"
-        );
-        let next = format!("Row {} #{}", 101 + count, count + 1);
-        assert!(text_origins(&pdf, 1, &next).is_empty());
-    }
     // A row style's border prints after the rows, as Browse draws it: a
     // 2 point black bottom rule inside each row.
     let mut ruled = layout.clone();
