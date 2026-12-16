@@ -324,7 +324,21 @@ fn executes_sql_against_the_hosted_file() {
         page(&mut provider.borrow_mut()),
         [["Ship", "8"], ["Ship", "8"]]
     );
+    // The script reads through calc_data. Its index lookup and scan
+    // must both count the staged rename, and leave the old name out.
+    let query = |text| sql(&RefCell::new(CalcData::default()), text);
+    let count = "SELECT COUNT(*) FROM Tasks WHERE Name = 'Ship'";
+    assert_eq!(query(count), "2");
+    assert_eq!(
+        query("SELECT COUNT(*) FROM Tasks WHERE Name LIKE 'Ship'"),
+        "2"
+    );
+    assert_eq!(
+        query("SELECT COUNT(*) FROM Tasks WHERE Name = 'Write tests'"),
+        "0"
+    );
     provider.borrow_mut().revert_transaction().unwrap();
+    assert_eq!(query(count), "1");
     assert_eq!(
         page(&mut provider.borrow_mut()),
         [["Write tests", "3"], ["Ship", "5"]]
