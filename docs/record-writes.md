@@ -2114,12 +2114,17 @@ implemented for globals, stays display-only. Supported global fields
 stay editable while a related file needed by another field's write rules
 is still closed. Temporal entry uses the shared typed-global operation and
 the file's entry parser: invalid Date/Timestamp (500) or Time (501) text
-keeps its draft and leaves the session value unchanged. Complete accepted
-Date text survives calculation readback. Time/Timestamp readback uses the
-file locale and the layout object's supported data format, rather than
-preserving the typed spelling. This follows Claris's documented display
-model (script-runtime.md "Globals") as an inferred choice; native global
-readback, field-exit timing and local-file GUI parity remain unmeasured.
+keeps its draft and leaves the session value unchanged. Accepted Date,
+Time and Timestamp text survives calculation readback, as a record
+field's stored text does: a Time global typed `13:30` reads `13:30` in a
+calculation, not `13:30:00` (calc-values.md, "Stored time and timestamp
+text"). What a field object shows is a separate step: one whose data
+format is as entered shows that text, as FileMaker Pro shows a record
+field typed so (write-path.md 1.4), and one with a format of its own
+formats the value (data-format.md). That a global, or a portal row,
+reads and shows its typed text as a record field does is inferred;
+native global readback, field-exit timing and local-file GUI parity
+remain unmeasured.
 Scripts use a separate assignment operation. A calculation field with
 global storage refuses assignment with error 201 and keeps its value.
 A normal global data field with an auto-enter calculation still follows

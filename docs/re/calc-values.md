@@ -1667,11 +1667,24 @@ templates).
   relationship keys and typed exports use the parsed value. A timestamp
   field holding a time alone (`9:41:43 AM`) is the exception that is
   measured: declared as a timestamp it gets the date 1/1/0001
-  (auto-entry.md, "Get ( CurrentTimeUTCMilliseconds )"). That FileMaker
-  reads a time's or timestamp's stored text in calculations is inferred
-  from the date observation above; it is unmeasured for times, as is what
-  a lookup copies from them. Character styles of stored times and
-  timestamps are not read.
+  (auto-entry.md, "Get ( CurrentTimeUTCMilliseconds )"). Set Field,
+  Insert Calculated Result and Replace Field Contents write the stored
+  text only into a field of the value's own type or a text field; into
+  any other field they write the parsed value
+  (`Value::parsed_for_field`), so a time stored as `13` goes into a
+  Timestamp as 1/1/0001 1:00 PM, not as text the timestamp cannot read.
+  A find on an unstored calculation, OpenMaker Server's relationship
+  lookups in a date, time or timestamp index and the desktop's sort of
+  computed values read a date, time or timestamp in one form whatever its
+  stored text (`om_data::found::reader_text`): `13` and `13:00:00` are
+  one time for `!`, and `1/2/2026 24:00` is found by `1/3/2026 0:00`.
+  The script stack's memory guard counts the retained text
+  (script-runtime.md 13.18, inferred). That FileMaker reads a time's or
+  timestamp's stored text in calculations is inferred from the date
+  observation above; it is unmeasured for times, as are what a lookup
+  copies from them and what Set Field writes from one into a field of
+  another type. Character styles of stored times and timestamps are not
+  read.
 - **Stored character-style reads [implementation].** The desktop
   provider decodes record and stored-global character runs with the
   existing layout style-stream reader. Font IDs resolve through the

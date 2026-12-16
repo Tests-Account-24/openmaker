@@ -4363,11 +4363,13 @@ Execution model
   script frame 1,568 bytes, a button's step frame 0x128 (2.6, not
   probed), a parameter or `$` value 1,248 bytes plus 2 per code point (a
   container its reference text and stream bytes; numbers, dates and times
-  the fixed part alone), each `$` variable 28 bytes more plus 2 per code
-  point of its name, and 512 once. Above `Options::stack_memory_limit`
-  (FileMaker's 1 GiB by default) the call fails with 2 after the 104, 9
-  and 5 checks and before the parameter is copied. The values lie inside
-  the ranges the runs allow and reproduce all 21 lines of s15 exactly.
+  the fixed part alone, and one read from a field also the text it stored,
+  2 per code point, inferred), each `$` variable 28 bytes more plus 2 per
+  code point of its name, and 512 once. Above
+  `Options::stack_memory_limit` (FileMaker's 1 GiB by default) the call
+  fails with 2 after the 104, 9 and 5 checks and before the parameter is
+  copied. The values lie inside the ranges the runs allow and reproduce
+  all 21 lines of s15 exactly.
   A recursion without parameters or variables reaches about 685,000
   frames before error 2 (with a short parameter about 381,000); OpenMaker's
   frames are far smaller than FileMaker's, and the server's step budget
