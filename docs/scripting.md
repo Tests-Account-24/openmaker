@@ -663,16 +663,20 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   after another edit has replaced the hidden one. This is an OpenMaker
   safeguard, unmeasured in FileMaker Pro
   ([#1912](https://github.com/OpenMaker-Dev/openmaker/issues/1912)).
-- A script on the visible record starts without the hidden edit. Even
-  if it goes back to the original record, the script cannot commit
-  or revert an edit it never received. Until the script sends back an
-  edit of its own, the window keeps the hidden edit and the related
-  field buffers for both records
+- A script that starts without the hidden edit can still read and
+  navigate. The desktop keeps the edit and the related field buffers
+  for both records
   ([#1905](https://github.com/OpenMaker-Dev/openmaker/issues/1905)).
-  If the script sends back a new edit, even on the same record, that
-  edit can replace the first one
+  While the edit is missing from the script's copy of the window,
+  OpenMaker refuses competing record edits with error 3. This includes
+  setting stored fields and portal values, creating, duplicating or
+  deleting records, Import Records, Relookup Field Contents and Replace
+  Field Contents. Find requests and direct assignments to global
+  fields do not need the record's edit. Commit Records and Revert
+  Record cannot settle the hidden edit. Even if the script returns to
+  the original record or freezes the window, it must receive the edit
+  from the desktop before it can change it
   ([#1910](https://github.com/OpenMaker-Dev/openmaker/issues/1910)).
-  Commit and Revert then clear the new edit.
   When typing requires the provider to prepare an edit, the desktop
   checks for a pending edit on another layout or record before sending
   the request and again when the reply arrives. If the two edits

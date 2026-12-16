@@ -68,6 +68,8 @@ struct Server {
     /// The window's record session is set aside for another window's
     /// transaction (#892): held, not open.
     session_apart: bool,
+    /// An open session can belong to an edit the desktop left out.
+    session_open: bool,
     /// While the window's commit or a computation entered its set-aside
     /// session (`enter_record_session`).
     session_entered: bool,
@@ -714,6 +716,9 @@ impl DataProvider for Provider {
         self.working = None;
         self.note("revert");
         Ok(())
+    }
+    fn record_session_open(&self) -> bool {
+        self.server.lock().unwrap().session_open
     }
     fn record_session_held(&self) -> bool {
         self.server.lock().unwrap().session_apart
@@ -2183,6 +2188,58 @@ fn entry_window() -> WindowState {
         layout: Some(1),
         record: Some(1),
         ..Default::default()
+    }
+}
+
+/// Publishing intermediate steps must not decide which edit survives.
+/// Even after returning to record 17, the worker lacks its original edit.
+#[test]
+fn a_script_cannot_replace_an_edit_omitted_from_its_window() {
+    for frozen in [false, true] {
+        for back in [false, true] {
+            let mut steps = Vec::new();
+            if frozen {
+                steps.push(ScriptStep::new(79));
+            }
+            if back {
+                let mut last = ScriptStep::new(16);
+                last.value = 2;
+                steps.push(last);
+            }
+            steps.extend([
+                set("\"later\""),
+                var("$error", "Get ( LastError )"),
+                ScriptStep::new(75),
+                exit("$error"),
+            ]);
+            let mut client = Client::new(steps, vec![]);
+            {
+                let mut server = client.server.lock().unwrap();
+                server.pdf_rows = vec![1, 17];
+                server.session_open = true;
+            }
+            let omitted_edit = Some((1, 17, 5));
+            client.run_in(WindowState {
+                omitted_edit,
+                ..entry_window()
+            });
+            let state = &client.session.s.file.window.state;
+            assert_eq!(state.record, Some(if back { 17 } else { 1 }));
+            assert_eq!(client.result(), "3", "frozen={frozen}, back={back}");
+            for event in client.events() {
+                let update = match event {
+                    ScriptEvent::Window(w) | ScriptEvent::Finished { window: w, .. } => w,
+                    _ => continue,
+                };
+                assert_eq!(update.state.omitted_edit, omitted_edit);
+                assert!(update.state.uncommitted.is_empty());
+            }
+            let events = &client.server.lock().unwrap().events;
+            assert!(events.iter().all(|e| !matches!(
+                e.as_str(),
+                "Root.fmp12:write" | "Root.fmp12:commit" | "Root.fmp12:revert"
+            )));
+        }
     }
 }
 

@@ -798,6 +798,19 @@ impl Window {
         }))
     }
 
+    /// A window has one pending edit and one record session. Even if a
+    /// script navigates back to the original record, it cannot merge a
+    /// second edit into drafts the desktop left out of its snapshot.
+    pub(super) fn check_record_edit(&self) -> Result<(), DataError> {
+        if let Some((layout, record, _)) = self.state.omitted_edit {
+            return Err(DataError::with_code(
+                3,
+                format!("Save or revert the edit on layout ID {layout}, record ID {record} first."),
+            ));
+        }
+        Ok(())
+    }
+
     fn prepare_edit(
         &mut self,
         provider: &mut dyn DataProvider,
@@ -839,6 +852,7 @@ impl Window {
         text: String,
         (ordered, force_edit): (bool, bool),
     ) -> Result<(), DataError> {
+        self.check_record_edit()?;
         if self.current(provider)?.is_none() {
             return Err(DataError::with_code(101, "There is no current record."));
         }
@@ -931,6 +945,7 @@ impl Window {
             self.touch();
             return Ok(());
         }
+        self.check_record_edit()?;
         let Some((fields, record)) = self.current(provider)? else {
             return Err(DataError::with_code(101, "There is no current record."));
         };
@@ -1351,7 +1366,10 @@ impl Window {
     /// it, or reverted when the commit is refused, so that no later write
     /// of the window is held in it.
     fn settle_stray_session(&mut self, provider: &mut dyn DataProvider) {
-        if !std::mem::take(&mut self.stray_session) || self.state.uncommitted.session {
+        if self.state.omitted_edit.is_some()
+            || !std::mem::take(&mut self.stray_session)
+            || self.state.uncommitted.session
+        {
             return;
         }
         if !provider.record_session_open() {
