@@ -6293,7 +6293,7 @@ commit's error, not 0.
   entry, and only when the newest is older; an import's own follow
   entries it published), so the two are never at one entry. Before an
   import's own checkpoint, as before the compaction's, the pages waiting
-  to die are settled, and what it lets go is freed after it.
+  to die are settled.
 
   **What the fallback covers, and when.** What an open checks falls back
   to the older kept checkpoint, the log from it replayed, only where the

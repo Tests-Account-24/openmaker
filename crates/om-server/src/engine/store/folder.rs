@@ -1453,13 +1453,13 @@ impl Folder {
     /// checkpoint, so it is of a later entry, and the two kept checkpoints
     /// stay apart ([`Folder::compact`]; review of #1872, round 3, P3-1: a
     /// guard for a checkpoint at the newest kept one's entry was never
-    /// reached). As in the compaction, the pages waiting to die are settled
-    /// before it, so that its map records settled the copy the import's
-    /// publication replaced, and what it lets go is freed after it: settled
-    /// only after an import's checkpoint, that copy was held one checkpoint
-    /// longer (server-storage-format.md 4.5, "Holds"), and a file imported
-    /// again at every start that checkpointed at its publication grew the
-    /// page file a copy more (round 3).
+    /// reached). As before the compaction's, the pages waiting to die are
+    /// settled before it, so that its map records settled the copy the
+    /// import's publication replaced: settled only after an import's
+    /// checkpoint, that copy was held one checkpoint longer
+    /// (server-storage-format.md 4.5, "Holds"), and a file imported again at
+    /// every start that checkpointed at its publication grew the page file
+    /// a copy more (round 3).
     fn checkpoint(&mut self) -> Result<(), StoreError> {
         self.settle_dying()?;
         match self.store.checkpoint(None) {
@@ -1472,7 +1472,6 @@ impl Folder {
             }
             Err(e) => return Err(self.not_checkpointed(e)),
         }
-        self.settle_dying()?;
         Ok(())
     }
 
