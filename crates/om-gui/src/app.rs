@@ -1515,6 +1515,9 @@ impl OpenMakerApp {
             self.apply(&ctx, Action::Connect);
         }
         self.poll_worker(&ctx);
+        // A reply may have settled the preparation an answer to a pause
+        // waited for.
+        self.send_pause_answers(&ctx);
         self.web_viewer_outcomes(&ctx);
         self.tick_timer(&ctx);
         self.abort_keys(&ctx);
@@ -2310,9 +2313,7 @@ impl OpenMakerApp {
                 true
             }
         });
-        if front {
-            self.pause_bar(ui);
-        }
+        let pause_holds_field = front && self.pause_bar(ui);
 
         if self.sample_data {
             egui::Panel::top("sample_data_notice")
@@ -2503,8 +2504,11 @@ impl OpenMakerApp {
                 // entered, with its selection, as FileMaker Pro leaves it:
                 // the Insert commands act on it. egui gives a text editor's
                 // focus up on a click anywhere else, as the editor draws.
+                // A click on the pause bar whose answer waits for the
+                // field's edit to be prepared leaves it entered too
+                // (`pause_bar`).
                 let surrender = ctx.options(|o| o.input_options.surrender_focus_on);
-                if on_menus {
+                if on_menus || pause_holds_field {
                     ctx.options_mut(|o| {
                         o.input_options.surrender_focus_on = egui::SurrenderFocusOn::Never;
                     });

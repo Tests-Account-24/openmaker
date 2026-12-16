@@ -194,6 +194,17 @@ pub(super) struct PausedScript {
     pub allow_abort: bool,
 }
 
+/// How a pause ends: the answer the worker waits for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PauseAnswer {
+    /// Continue.
+    Resume,
+    /// Cancel or Esc; `stopping` with Allow User Abort on.
+    Cancel { stopping: bool },
+    /// The worker's request for the paused window (`RequestPauseWindow`).
+    Window(u64),
+}
+
 /// A close can reach a background window. Confirmation must still refer
 /// to the same edit when the user responds and when the worker replies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +221,9 @@ pub(super) struct ScriptUi {
     pub running: bool,
     pub owner_file: Option<u64>,
     pub paused: Option<PausedScript>,
+    /// Answers to the pause, with the window each is given from, until
+    /// they are sent (`send_pause_answers`).
+    pause_answers: Vec<(u32, PauseAnswer)>,
     pub prompt: Option<PromptView>,
     /// The script `FM.RunScriptIdle` scheduled (the MBS plug-in subset),
     /// until it runs: the window whose script scheduled it, which it runs
@@ -2757,6 +2771,8 @@ impl OpenMakerApp {
                 self.script.running = false;
                 self.script.owner_file = None;
                 self.script.paused = None;
+                // Nothing waits for an answer to a pause any more.
+                self.script.pause_answers.clear();
                 self.script.prompt = None;
                 if self.w.globals.revision() != globals.revision() {
                     self.w.calcs.forget_results();
@@ -3750,19 +3766,62 @@ impl OpenMakerApp {
             .paused
             .take()
             .is_some_and(|p| p.allow_abort && id.is_none());
-        let state = self.with_window(owner, |app| {
-            // Keep the editor by record identity across the last redraw.
-            // A later user save still needs its OnObjectSave trigger.
-            if stopping {
-                app.w.document.hold_related_focus();
-            }
-            Box::new(app.window_state())
-        });
-        let (prompt, answer) = match id {
-            Some(id) => (id, Answer::PauseWindow(state)),
-            None => (0, Answer::CancelPause(state)),
+        let answer = match id {
+            Some(id) => PauseAnswer::Window(id),
+            None => PauseAnswer::Cancel { stopping },
         };
-        self.answer_window(ctx, owner, prompt, answer);
+        self.answer_pause(ctx, owner, answer);
+    }
+
+    /// End the pause with `answer`, from `window`'s state. The window is
+    /// the script's from now on, as it is once the answer has gone.
+    fn answer_pause(&mut self, ctx: &egui::Context, window: u32, answer: PauseAnswer) {
+        self.script.paused = None;
+        self.script.pause_answers.push((window, answer));
+        self.send_pause_answers(ctx);
+    }
+
+    /// Send the answers to the pause, oldest first, each once its window
+    /// waits for no edit preparation. Typed text counts in the window's
+    /// state only once its record is locked (the host answered): sent
+    /// earlier, the script went on without it, and its final window then
+    /// dropped the text
+    /// ([#2087](https://github.com/OpenMaker-Dev/openmaker/issues/2087)).
+    pub(super) fn send_pause_answers(&mut self, ctx: &egui::Context) {
+        while let Some(&(window, answer)) = self.script.pause_answers.first() {
+            let preparing = self.with_window(window, |app| app.w.document.preparing_edit());
+            if preparing == Some(true) {
+                return;
+            }
+            self.script.pause_answers.remove(0);
+            if answer == PauseAnswer::Resume {
+                // Continue goes on in the window it was clicked in.
+                let sent = self.with_window(window, |app| {
+                    let answer = Answer::Resume(Box::new(app.window_state()));
+                    app.answer(ctx, 0, answer);
+                });
+                if sent.is_some() {
+                    continue;
+                }
+                // The window closed while its Continue waited: answer as
+                // Cancel does from a closed window, so the script does not
+                // stay paused.
+            }
+            let state = self.with_window(window, |app| {
+                // Keep the editor by record identity across the last
+                // redraw. A later user save still needs its OnObjectSave
+                // trigger.
+                if answer == (PauseAnswer::Cancel { stopping: true }) {
+                    app.w.document.hold_related_focus();
+                }
+                Box::new(app.window_state())
+            });
+            let (prompt, answer) = match answer {
+                PauseAnswer::Window(id) => (id, Answer::PauseWindow(state)),
+                PauseAnswer::Resume | PauseAnswer::Cancel { .. } => (0, Answer::CancelPause(state)),
+            };
+            self.answer_window(ctx, window, prompt, answer);
+        }
     }
 
     /// A worker waiting for an answer must hear back even if another
@@ -3786,31 +3845,34 @@ impl OpenMakerApp {
 
     // ----- drawing ---------------------------------------------------------------
 
-    /// The pause bar: Continue and Cancel.
-    pub(super) fn pause_bar(&mut self, ui: &mut egui::Ui) {
+    /// The pause bar: Continue and Cancel. True when a click on it waits
+    /// for an edit preparation (`send_pause_answers`): the field typed in
+    /// stays entered meanwhile, as the window was when the answer was
+    /// given (Continue goes on from the window as the user left it).
+    pub(super) fn pause_bar(&mut self, ui: &mut egui::Ui) -> bool {
         let Some(PausedScript { owner, seconds, .. }) = self.script.paused else {
-            return;
+            return false;
         };
         let ctx = ui.ctx().clone();
-        let mut answer = None;
+        let (mut resume, mut cancel) = (false, false);
         egui::Panel::top("script_paused").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(match seconds {
                     Some(s) => format!("Script paused for {s} seconds"),
                     None => "Script paused".to_owned(),
                 }));
-                if ui.button("Continue").clicked() {
-                    answer = Some(Answer::Resume(Box::new(self.window_state())));
-                }
-                if ui.button("Cancel").clicked() {
-                    self.answer_pause_window(&ctx, owner, None);
-                }
+                resume = ui.button("Continue").clicked();
+                cancel = ui.button("Cancel").clicked();
             });
         });
-        if let Some(answer) = answer {
-            self.script.paused = None;
-            self.answer(&ctx, 0, answer);
+        if resume {
+            self.answer_pause(&ctx, self.w.id, PauseAnswer::Resume);
+        } else if cancel {
+            self.answer_pause_window(&ctx, owner, None);
+        } else {
+            return false;
         }
+        !self.script.pause_answers.is_empty()
     }
 
     /// The prompt on screen, as a modal.
@@ -4366,6 +4428,67 @@ mod queued_window_tests {
         app.w.found_set_revision = app.w.found_set_revision.wrapping_add(1);
         app.w.calcs.reads_for(app.w.read_context());
         assert!(reads.cancelled(), "the revision alone stops the reads");
+    }
+
+    /// Continue, and the worker's request for the window when the timer
+    /// runs out, wait for the typed edit's preparation. Sent before it was
+    /// granted, they left the typed text out of the window, and the script
+    /// went on without it (#2087).
+    #[test]
+    fn answers_to_a_pause_wait_for_the_typed_edits_preparation() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::two_record_windows();
+        let (worker, jobs) = crate::worker::Worker::capture_jobs();
+        app.worker = worker;
+        let doc = &mut app.w.document;
+        doc.capabilities.prepare_edit = true;
+        doc.set_field(app.w.session.as_ref().unwrap(), "Name", "typed".into())
+            .unwrap();
+        // A fresh keystroke, whose record the host has not locked yet.
+        doc.forget_edit_preparations(1, 1);
+        app.prepare_record_edits(&ctx, true);
+        let Request::PrepareRecordEdit(token, request) = jobs.try_recv().unwrap().request else {
+            panic!("expected a preparation request");
+        };
+        app.script.running = true;
+        app.script.paused = Some(PausedScript {
+            owner: app.w.id,
+            seconds: Some(1.0),
+            allow_abort: true,
+        });
+        app.answer_pause(&ctx, app.w.id, PauseAnswer::Resume);
+        app.answer_pause_window(&ctx, app.w.id, Some(7));
+        app.send_pause_answers(&ctx);
+        assert!(jobs.try_recv().is_err(), "an answer went before the lock");
+        assert!(app.script.busy(), "the window is the script's meanwhile");
+
+        app.on_reply(
+            &ctx,
+            crate::worker::Reply::RecordEditPrepared(
+                token,
+                request,
+                Ok(om_data::EditPreparation::Prepared),
+            ),
+        );
+        app.send_pause_answers(&ctx);
+        let typed = |state: &WindowState| state.drafts.get("Name").cloned().flatten();
+        let answers: Vec<(u64, Option<String>)> = jobs
+            .try_iter()
+            .filter_map(|job| match job.request {
+                Request::Answer {
+                    prompt,
+                    answer: Answer::Resume(state),
+                } => Some((prompt, typed(&state))),
+                Request::Answer {
+                    prompt,
+                    answer: Answer::PauseWindow(Some(state)),
+                } => Some((prompt, typed(&state))),
+                _ => None,
+            })
+            .collect();
+        let typed = Some("typed".to_owned());
+        assert_eq!(answers, [(0, typed.clone()), (7, typed)]);
+        assert!(app.script.pause_answers.is_empty());
     }
 
     #[test]

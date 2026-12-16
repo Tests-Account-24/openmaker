@@ -1626,6 +1626,20 @@ pause waits for the window to respond. A closed window stops the
 script. A duration beyond the clock's range waits for Continue.
 These choices, including the behavior across windows, are inferred.
 
+Text typed during a pause into a record that is not yet open counts
+once its record is locked (on a hosted file, once the host answers).
+Continue, Cancel and the timer's end wait for that answer before the
+script reads the window, and a click on Continue or Cancel leaves the
+field entered meanwhile, so the script reads the typed text
+([#2087](https://github.com/OpenMaker-Dev/openmaker/issues/2087)). If
+the record cannot be locked, the script goes on without the text and the
+window shows why. An Esc that ends the pause before the answer still
+leaves the field, so the script's window has no field entered.
+FileMaker Pro locks the record as the user begins editing it
+([write-path.md 4.1](re/write-path.md#41-lock-model-high)); that its
+script then reads the typed text with the field still entered is
+inferred.
+
 ## Editing records
 
 Creating, editing and deleting records use per-layout operation capabilities
