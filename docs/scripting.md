@@ -659,6 +659,8 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   cards. A [layout draft or a layout save in progress](https://github.com/OpenMaker-Dev/openmaker/issues/978)
   in any of them gives error 3. The desktop checks at the time of the
   step, so this includes changes made while a script was paused.
+  The script receives the result even when another file's window
+  is in front and has lost its connection.
 
   The step also returns 3 if the desktop left a hidden record edit out
   of the script's copy of any of those windows. Both checks apply to

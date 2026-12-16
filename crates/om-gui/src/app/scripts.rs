@@ -3588,8 +3588,18 @@ impl OpenMakerApp {
             Some(id) => (id, Answer::PauseWindow(state)),
             None => (0, Answer::CancelPause(state)),
         };
-        // A different front window may have lost its connection.
-        // Route the reply to the paused window regardless.
+        self.answer_window(ctx, owner, prompt, answer);
+    }
+
+    /// A worker waiting for an answer must hear back even if another
+    /// file is in front and its window has lost its connection.
+    pub(super) fn answer_window(
+        &mut self,
+        ctx: &egui::Context,
+        owner: u32,
+        prompt: u64,
+        answer: Answer,
+    ) {
         let request = Request::Answer { prompt, answer };
         if let Err(err) = self.worker.send(ctx, self.epoch, owner, request) {
             self.fail(&err);

@@ -792,7 +792,12 @@ impl OpenMakerApp {
                     self.script.closing_windows = windows;
                     Ok(())
                 };
-                self.answer(ctx, id, crate::scripting::Answer::CloseWindow(result));
+                self.answer_window(
+                    ctx,
+                    window,
+                    id,
+                    crate::scripting::Answer::CloseWindow(result),
+                );
             }
             Reply::Script(ScriptEvent::WindowCloseDone) => self.script.closing_windows.clear(),
             Reply::Script(ScriptEvent::FileCloseRefused(file)) => {

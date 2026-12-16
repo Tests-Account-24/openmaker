@@ -9737,6 +9737,42 @@ mod tests {
     }
 
     #[test]
+    fn scripted_close_window_gets_its_answer_behind_a_disconnected_file() {
+        use crate::scripting::{Answer, ScriptEvent};
+        let ctx = egui::Context::default();
+        let mut app = two_record_windows();
+        let (worker, jobs) = worker::Worker::capture_jobs();
+        app.worker = worker;
+        app.w.file_id = 9;
+        app.w.connection_lost = Some("offline".into());
+        let epoch = app.epoch;
+        let response = |event| worker::Response {
+            epoch,
+            window: 2,
+            reply: Reply::Script(event),
+        };
+        app.on_response(
+            &ctx,
+            response(ScriptEvent::CheckCloseWindow {
+                id: 7,
+                windows: vec![2],
+            }),
+        );
+        assert_eq!(app.script.closing_windows, [2]);
+        let job = jobs.try_recv().expect("answer to Close Window");
+        assert_eq!(job.window, 2);
+        assert!(matches!(
+            job.request,
+            Request::Answer {
+                prompt: 7,
+                answer: Answer::CloseWindow(Ok(())),
+            }
+        ));
+        app.on_response(&ctx, response(ScriptEvent::WindowCloseDone));
+        assert!(app.script.closing_windows.is_empty());
+    }
+
+    #[test]
     fn scripted_close_window_keeps_layout_drafts_and_pending_saves() {
         use om_data::formula::{polish, Expr, Text};
         use std::time::{Duration, Instant};
