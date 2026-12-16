@@ -1,5 +1,7 @@
 //! The measured local global Text auto-entry forms that read Self.
 
+use std::collections::BTreeSet;
+
 use om_calc::eval::{evaluate_formula, Context, MemoryHost};
 use om_calc::{Date, Value, ValueType};
 use om_formula::{Expr, Formula, Opcode};
@@ -8,7 +10,10 @@ use om_hbam::FieldOptions;
 use crate::host::{for_each_child, CalcSchema, FieldClass, FieldDef};
 use crate::DataError;
 
-use super::{error, walk, BOOKKEEPING_OPTIONS, INDEX_OPTIONS, VALIDATE_ALWAYS};
+use super::{
+    error, global_evaluate, resolves_names_at_run_time, walk, BOOKKEEPING_OPTIONS, INDEX_OPTIONS,
+    VALIDATE_ALWAYS,
+};
 
 #[derive(Clone, Copy, Default)]
 pub(super) enum GlobalTextSelf {
@@ -122,16 +127,95 @@ pub(super) fn identity_default(expr: &Expr) -> Option<&str> {
     self_value(fallback).then_some(default)
 }
 
+/// The most custom functions [`reads_indirectly`] looks into, each once.
+/// A formula that calls more counts as reading the field.
+const MAX_FUNCTIONS: usize = 1024;
+
+/// Whether `formula`, its reads of global `field` of `table` by name
+/// already made `Self` ([`read_name_as_self`]), may still read the field:
+/// through a name resolved when it runs (`GetField`, `Evaluate`,
+/// `ExecuteSQL`), or through a custom function it calls, directly or by
+/// way of others, whose body may name the field, uses `Self` or resolves a
+/// name when it runs. A function the file does not define, or whose body
+/// did not decode, may read it too. FileMaker's behavior for these is
+/// unmeasured (#2053). The measured global Evaluate rule kept an assigned
+/// value (auto-entry.md, "A global calculation discarding an Evaluate
+/// result") and is not counted.
+fn reads_indirectly(schema: &CalcSchema, table: u64, field: u64, formula: &Formula) -> bool {
+    if let Some(context) = &formula.context {
+        if global_evaluate::shape(&context.0, &formula.polish).is_some() {
+            return false;
+        }
+    }
+    // Whether `expr` reads the field itself; it queues the functions it calls.
+    let scan = |expr: &Expr, body: bool, calls: &mut Vec<u64>| {
+        let mut reads = false;
+        walk(expr, &mut |node| {
+            reads |= match node {
+                Expr::CustomCall { function, .. } => match function.id() {
+                    Some(id) => {
+                        calls.push(id);
+                        false
+                    }
+                    None => true,
+                },
+                Expr::Field(reference) | Expr::FieldRef(reference) => {
+                    body && !reference.field.id().is_some_and(|id| id != field)
+                        && reference
+                            .occurrence
+                            .id()
+                            .and_then(|o| schema.table_of(o))
+                            .is_none_or(|other| other.id == table)
+                }
+                Expr::Call { op, .. } if *op == Opcode::SELF => body,
+                node => resolves_names_at_run_time(node),
+            };
+        });
+        reads
+    };
+    let mut calls = Vec::new();
+    if scan(&formula.polish, false, &mut calls) {
+        return true;
+    }
+    // A work list, not recursion: a deep chain of calls cannot exhaust
+    // the stack, and each function is read once.
+    let mut seen = BTreeSet::new();
+    while let Some(id) = calls.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if seen.len() > MAX_FUNCTIONS {
+            return true;
+        }
+        let Some(function) = schema.custom_function(id) else {
+            return true;
+        };
+        if scan(&function.body, true, &mut calls) {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn classify(
+    schema: &CalcSchema,
+    table: u64,
     field: &FieldDef,
     options: Option<&FieldOptions>,
-    expr: &Expr,
+    formula: &Formula,
     local: bool,
 ) -> GlobalTextSelf {
+    let expr = &formula.polish;
     let mut uses_self = false;
     walk(expr, &mut |node| uses_self |= self_value(node));
     if !uses_self {
-        return GlobalTextSelf::Unused;
+        // An assignment would otherwise keep the raw value of a field the
+        // formula may read (#2053).
+        return if reads_indirectly(schema, table, field.id, formula) {
+            GlobalTextSelf::Unsupported
+        } else {
+            GlobalTextSelf::Unused
+        };
     }
     let measured = options.is_some_and(|options| {
         matches!(
@@ -181,7 +265,7 @@ pub fn global_text_assignment(
     if !read_name_as_self(schema, table, field.id, &mut formula.polish) {
         return Err(unavailable(&field.name));
     }
-    match classify(field, options, &formula.polish, local) {
+    match classify(schema, table, field, options, &formula, local) {
         GlobalTextSelf::Unused => return Ok(None),
         GlobalTextSelf::Unsupported => return Err(unavailable(&field.name)),
         GlobalTextSelf::Supported => {}

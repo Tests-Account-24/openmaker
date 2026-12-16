@@ -1110,6 +1110,17 @@ other formula that reads the global's own value, by name or with
 `Self`, the step stops with error 3 rather than storing the assigned
 value. This includes a global Date default without the `?` test
 ([#1461](https://github.com/OpenMaker-Dev/openmaker/issues/1461)).
+It also stops when the formula may read the global some other way:
+through any `GetField`, `Evaluate` or `ExecuteSQL`, or through a custom
+function, called directly or by way of others, whose body names the
+field, uses `Self` or makes one of those dynamic reads. A function the
+file does not define or that does not decode, or a formula reaching
+more than 1,024 functions, counts as such a read. A function that reads
+only other fields is treated like the formula reading them itself
+([#2053](https://github.com/OpenMaker-Dev/openmaker/issues/2053)).
+The global Evaluate rule above is the exception: assigning its output
+keeps the assigned text, as FileMaker Pro did. New Record refuses these
+rules too.
 
 A local desktop global Date can use the replacing rule
 `If ( D = "?" or IsEmpty ( D ) ; Get ( CurrentDate ) ; D )`.

@@ -26,6 +26,14 @@ pub(super) fn classify<'a>(
     context: &[u8],
     polish: &'a Expr,
 ) -> Option<(u64, bool, &'a Expr)> {
+    let (id, body) = shape(context, polish)?;
+    let options = plain_input(table.field(id)?)?;
+    Some((id, options == 0x0001_0000, body))
+}
+
+/// The input field and empty result of `polish` when it has the form
+/// [`classify`] takes, whatever the input's options.
+pub(super) fn shape<'a>(context: &[u8], polish: &'a Expr) -> Option<(u64, &'a Expr)> {
     let Expr::Let { bindings, body } = polish else {
         return None;
     };
@@ -46,9 +54,7 @@ pub(super) fn classify<'a>(
     {
         return None;
     }
-    let id = field.field.id()?;
-    let options = plain_input(table.field(id)?)?;
-    Some((id, options == 0x0001_0000, body.as_ref()))
+    Some((field.field.id()?, body.as_ref()))
 }
 
 /// An output whose formula reads the plain global being assigned.
