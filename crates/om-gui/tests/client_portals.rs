@@ -3500,11 +3500,28 @@ fn a_menu_command_waits_for_the_fields_validation_trigger() {
     assert_eq!(stored(&hosted, TABLE, &[(NAME, 1)]), before);
 }
 
-/// A record shortcut waits for OnObjectSave. A refusal keeps the edit on
-/// the original record. An approved move enters the same field again.
 #[test]
 fn record_shortcuts_wait_for_the_field_save() {
-    let hosted = host_with("record-shortcut", |root| {
+    check_record_moves(
+        "record-shortcut",
+        |app| app.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::ArrowDown),
+        |app| app.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::ArrowUp),
+    );
+}
+
+#[test]
+fn toolbar_arrows_wait_for_the_field_save() {
+    check_record_moves(
+        "record-toolbar",
+        |app| common::click(app, "Next"),
+        |app| common::click(app, "Previous"),
+    );
+}
+
+/// A refusal keeps the edit on the original record. An approved move
+/// commits it and enters the same field again.
+fn check_record_moves(tag: &str, next: fn(&mut common::App), previous: fn(&mut common::App)) {
+    let hosted = host_with(tag, |root| {
         add_object_triggers(
             root,
             TASK_NAME,
@@ -3522,7 +3539,7 @@ fn record_shortcuts_wait_for_the_field_save() {
         app.state().is_settled() && common::unsaved(app)
     });
     let started = app.state().scripts_started().len();
-    app.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::ArrowDown);
+    next(&mut app);
     common::wait_until(&mut app, "first move answered", |app| {
         app.state().is_settled() && app.state().scripts_started().len() > started
     });
@@ -3532,8 +3549,8 @@ fn record_shortcuts_wait_for_the_field_save() {
     assert!(common::unsaved(&app));
     assert_eq!(stored(&hosted, TABLE, &[(NAME, 1)]), expected);
 
-    for (key, number) in [(egui::Key::ArrowDown, "2"), (egui::Key::ArrowUp, "1")] {
-        app.key_press_modifiers(egui::Modifiers::CTRL, key);
+    for (navigate, number) in [(next, "2"), (previous, "1")] {
+        navigate(&mut app);
         common::wait_until(&mut app, "same field on the destination record", |app| {
             app.state().is_settled()
                 && common::record_number(app) == number
