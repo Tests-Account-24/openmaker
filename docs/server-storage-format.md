@@ -3326,15 +3326,29 @@ member as it was, when:
   next time it makes a segment;
 - the page file cannot set aside what those groups hold past what the
   member's own open groups hold now, after the copy's pages set aside and
-  not taken are given back: a disk that cannot grow the file refuses the
-  install here. From the record on, that room only goes back.
+  not taken are given back, and keep free besides what the installed
+  state and the open after it need (`PageFile::hold_install`): the
+  install's checkpoint's meta stream for the new table, and the floor an
+  open computes from the new table, two such streams (4.8), each counted
+  at its largest, as the floor counts one, for the file as it is or as it
+  grows; and the floor of the table now, until the install's unit. Short,
+  the page file frees what it can, then grows once by all it needs, the
+  floor of the grown file included; a disk that cannot give it refuses
+  the install here, the file as it was. From the record on, the groups'
+  room only goes back.
 
 They run in that order. The first three read and write nothing, so their
 refusals leave the disk byte for byte as it was. Before the page file's
 checks the published state is checkpointed if pages of it wait in memory
-(6.6); the log's segment and the groups' room may then make a segment
-file or grow the page file, which the log and the page file take as
-their own afterwards. The checkpoint number is taken last (step 0). From
+(6.6); the log's segment may then make a segment file, which the log
+takes as its next segment afterwards (it makes one ahead of need in its
+own course), and the room grows the page file only when it then holds
+all of it. Measured against the table now, as round 4 of #1896's review
+did, an install could hold its groups' room, succeed, and leave every
+open after it short of the new table's larger floor once its checkpoint
+had taken its own pages, with the older checkpoint retired (the narrow
+re-check of round 4: 1,024 files, a floor of 28 pages before and 34
+after, 5 pages for the checkpoint). The checkpoint number is taken last (step 0). From
 the record on, nothing can fail for a reason known before it: only the
 device (a failed write or flush, a power loss, a new root that does not
 read back at step 1), and every way that ends is below.

@@ -428,18 +428,42 @@ impl Store {
                 Err(e) => return Err(self.stop_log(format!("the log's next segment: {e}"), &e)),
             }
         }
-        // The room the installed state's open groups hold for their later
-        // application (section 6.9), set aside before the record: what it
-        // holds past what the member's own groups hold now, the copy's
-        // pages set aside and not taken given back first. A disk that
-        // cannot give it refuses the install, the member as it was; from
-        // the record on, the room only goes back.
+        // The room the installed state and the open after it need, set
+        // aside before the record (format section 6.8, "Before step 0"),
+        // the copy's pages set aside and not taken given back first: what
+        // the installed state's open groups hold for their later
+        // application (section 6.9) past what the member's own hold now,
+        // set aside; and, free besides, the install's checkpoint's meta
+        // stream for the new table and the floor an open computes from
+        // that table. Measured against the table now, the install could
+        // succeed and every open after it find no room for the new
+        // table's floor (the narrow re-check of #1896's round 4). A disk
+        // that cannot give it refuses the install, the member as it was
+        // (the log's next segment made); from the record on, the groups'
+        // room only goes back.
         copy.release_promise();
         let room = self.pages.space().groups;
         let more = staged.held.saturating_sub(room);
-        if let Err(e) = self.pages.hold(at.index + 1, more, Purpose::Recovery) {
+        let names: usize = trees.iter().map(|(n, _)| n.as_bytes().len()).sum();
+        #[cfg(test)]
+        let old_floor = self.copy_plant == Some(super::CopyPlant::RoomOfOldTable);
+        #[cfg(not(test))]
+        let old_floor = false;
+        #[cfg(test)]
+        let after_record = self.copy_plant == Some(super::CopyPlant::RoomAfterRecord);
+        #[cfg(not(test))]
+        let after_record = false;
+        let held = if after_record {
+            Ok(())
+        } else if old_floor {
+            self.pages.hold(at.index + 1, more, Purpose::Recovery)
+        } else {
+            self.pages
+                .hold_install(at.index + 1, more, trees.len(), names)
+        };
+        if let Err(e) = held {
             return self.copy_refused(format!(
-                "the room the installed state's open groups hold: {e}"
+                "the room the installed state and its next open need: {e}"
             ));
         }
         // The number of the install's checkpoint, taken now from the page
@@ -507,6 +531,15 @@ impl Store {
                 return Err(self.stop(format!("a copy's install was refused: {why}")));
             }
             Err(e) => return Err(self.stop(format!("a copy's install failed: {e}"))),
+        }
+        // Planted (`RoomAfterRecord`, `b413de041`'s install): the groups'
+        // room held only now, once the older checkpoint is retired.
+        if after_record {
+            if let Err(e) = self.pages.hold(at.index + 1, more, Purpose::Recovery) {
+                return Err(self.stop(format!(
+                    "the room the installed state's open groups hold: {e}"
+                )));
+            }
         }
         // The groups the installed state has open hold the room for their
         // later application, as at an open (section 6.9): set aside before

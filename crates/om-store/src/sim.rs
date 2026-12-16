@@ -523,6 +523,11 @@ impl Sim {
         Ok(())
     }
 
+    /// The bytes the disk's files take now, as the capacity counts them.
+    pub fn used(&self) -> u64 {
+        self.world().used()
+    }
+
     /// The disk's size in bytes.
     pub fn set_capacity(&self, bytes: u64) {
         self.world().capacity = bytes;

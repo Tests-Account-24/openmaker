@@ -5529,8 +5529,15 @@ is marked as OpenMaker's decision, with its reason.
     had room);
   - the page file cannot set aside the room those groups hold past what
     the member's own open groups hold now (the copy's pages set aside and
-    not taken given back first): a full disk refuses the install there,
-    and from the record on that room only goes back.
+    not taken given back first), and keep free besides what the installed
+    state and the open after it need: the install's checkpoint's meta
+    stream for the new table, and the floor an open computes from the new
+    table (OpenMaker's decision: measured against the table now, the
+    install held its groups' room, succeeded, and left every open after it
+    short of the new table's floor once its checkpoint had taken its own
+    pages, the older checkpoint retired: the narrow re-check of #1896's
+    round 4). A full disk refuses the install there, the page file as it
+    was, and from the record on the groups' room only goes back.
 
   A refused copy is dropped, what it took given back, and the member goes
   on as it was; the leader's next offer begins another. The checks run in
@@ -5539,8 +5546,13 @@ is marked as OpenMaker's decision, with its reason.
   member's disk byte for byte as it was; then, the published state
   checkpointed first if pages of it wait in memory (as any checkpoint of
   it), the page file's rules, the log's discard and its segment, and the
-  groups' room, which may make the log's next segment or grow the page
-  file, as the log and the page file do in their own course. From the
+  room, which may make the log's next segment (the log makes one ahead of
+  need in its own course) and grows the page file only when it then holds
+  all it needs. A member with that room on its disk installs, opens
+  again on the installed state and takes a checkpoint of its own; one
+  with less is refused and opens again on its old state (`store::tests::every_install_on_a_full_disk_is_refused_or_opens_again`,
+  page by page across that room, for few large trees and 1,024 small
+  ones, with a group open and without). From the
   record on, nothing the install does can fail for a reason known before
   it: what remains is the device's (a write or flush that fails, a power
   loss, a new root that does not read back), and the open finishes the

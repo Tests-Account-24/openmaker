@@ -862,6 +862,13 @@ pub(crate) enum CopyPlant {
     /// A copy going on under a new offer of the same state asks for the
     /// rows it took again, from the first (round 4's rule).
     RowsAgain,
+    /// The install sets aside its groups' room against the floor of the
+    /// member's table now, not what the installed table and its open need
+    /// (round 4's rule).
+    RoomOfOldTable,
+    /// The install holds its groups' room only after its record and its
+    /// checkpoint (`b413de041`).
+    RoomAfterRecord,
 }
 
 /// The bytes the log keeps at the end of its segment while `groups` groups

@@ -7885,6 +7885,287 @@ fn a_latched_failure_of_the_page_file_during_a_copy_stops_the_store() {
         .is_err());
 }
 
+/// A leader for the tests of an install's room: `files` small files (ids
+/// 1 to `files`), or the few large trees of `copy_payloads(60)` when
+/// `files` is 0; with `held`, an open group on file 1 whose opening
+/// records that it holds `held` pages (`apply::FORGED_HELD`). Committed,
+/// published and checkpointed.
+fn room_leader(seed: u64, files: u64, held: Option<u64>) -> Store {
+    let mut payloads: Vec<(u64, Payload)> = if files == 0 {
+        copy_payloads(60)
+    } else {
+        (1..=files)
+            .map(|i| {
+                let added = FileEvent::Added {
+                    name: format!("f{i}").into_bytes(),
+                    flags: 0,
+                    page0: vec![7; 16],
+                };
+                (i, Payload::File(added))
+            })
+            .collect()
+    };
+    if held.is_some() {
+        let id = payloads.len() as u64 + 1;
+        payloads.push((
+            1,
+            Payload::Change(Change {
+                group: Some(crate::entry::Group {
+                    id,
+                    step: Step::Open(vec![GroupPath {
+                        file: 1,
+                        path: vec![b"g".to_vec()],
+                    }]),
+                }),
+                edits: vec![Edit::leaf(vec![b"g".to_vec(), b"x".to_vec()], vec![9; 100])],
+                ..Change::default()
+            }),
+        ));
+    }
+    let sim = Sim::new(seed);
+    let fs: Arc<dyn Fs> = Arc::new(sim.fs());
+    Store::create_member(fs.clone(), &sim.random(), CONFIG).unwrap();
+    let (mut store, _) = Store::open_member(fs, CONFIG, Fencing::Kept).unwrap();
+    let last = payloads.len() - 1;
+    for (k, (file, payload)) in payloads.iter().enumerate() {
+        let forged = (k == last).then_some(held).flatten();
+        crate::apply::FORGED_HELD.with(|f| f.set(forged));
+        store.propose(1, *file, payload).unwrap();
+        let durable = store.flush_member(0).unwrap();
+        store.set_committed(durable.index).unwrap();
+        store.publish(durable.index).unwrap();
+        crate::apply::FORGED_HELD.with(|f| f.set(None));
+        if k % 16 == 15 {
+            store.checkpoint_member().unwrap();
+        }
+    }
+    store.checkpoint_member().unwrap();
+    store
+}
+
+/// One install of an install's room tests: a member started from `mine`
+/// walks `leader`'s copy, its disk then given `room` bytes past what its
+/// files take, and installs. Then, whatever the install did, it opens
+/// again on the same disk and takes a checkpoint of its own. Whether it
+/// installed; an error for what must not happen: an install that fails
+/// once it wrote its record, an open that fails, a refusal that changed
+/// the disk (but for the log's next segment, which the log makes ahead of
+/// need in its own course), or a checkpoint that fails after the open.
+fn room_step(
+    leader: &mut Store,
+    mine: &[(u64, Payload)],
+    plant: Option<CopyPlant>,
+    room: u64,
+    declared: Option<u64>,
+) -> Result<bool, String> {
+    let (sim, fs, mut member) = copy_member(82, mine);
+    if let Some(plant) = plant {
+        member.plant_copy(plant);
+    }
+    let to = member.server();
+    leader.unpin(Some(to));
+    let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+    let pages = declared.unwrap_or(offered.pages);
+    assert!(member
+        .begin_state_copy(offered.at, offered.trees, pages, offered.digest)
+        .unwrap());
+    assert!(walk_copy(leader, &mut member, 1, 1 << 20, &mut |_| ()));
+    sim.set_capacity(sim.used() + room);
+    let image = sim.image();
+    let before = (member.published(), member.root_hashes());
+    let installed = member
+        .install_state()
+        .map_err(|e| format!("the install failed: {e}"))?;
+    let hashes = member.root_hashes();
+    if installed.is_none() {
+        let why = member.copy_refusals().last().cloned().unwrap_or_default();
+        if !why.contains("the room the installed state and its next open need")
+            && !why.contains("the log's next segment")
+        {
+            return Err(format!("refused for another reason: {why}"));
+        }
+        let after = sim.image();
+        let changed: Vec<&String> = after
+            .iter()
+            .filter(|(path, bytes)| {
+                let was = image.iter().find(|(p, _)| p == path).map(|(_, b)| b);
+                was != Some(bytes) && !(was.is_none() && path.starts_with(crate::log::FOLDER))
+            })
+            .map(|(p, _)| p)
+            .collect();
+        let gone = image
+            .iter()
+            .any(|(p, _)| !after.iter().any(|(q, _)| q == p));
+        if !changed.is_empty() || gone {
+            return Err(format!("refused, and the disk changed: {changed:?}"));
+        }
+    }
+    drop(member);
+    sim.restart();
+    let what = if installed.is_some() {
+        "installed"
+    } else {
+        "refused"
+    };
+    let (mut again, _) = Store::open_member(fs, CONFIG, Fencing::Kept)
+        .map_err(|e| format!("{what}, and the open failed: {e}"))?;
+    let now = (again.published(), again.root_hashes());
+    match installed {
+        Some(i)
+            if (now.0.index, now.0.term, now.0.hash, &now.1)
+                != (i.at.index, i.at.term, i.at.hash, &hashes) =>
+        {
+            return Err("installed, and the open came up on another state".into());
+        }
+        None if now != before => {
+            return Err("refused, and the open came up on another state".into());
+        }
+        _ => {}
+    }
+    again
+        .checkpoint_member()
+        .map_err(|e| format!("{what}, opened, and its own checkpoint failed: {e}"))?;
+    Ok(installed.is_some())
+}
+
+/// The re-check's case (the narrow re-check of #1896's round 4, its third
+/// finding): an empty member copies 1,024 small files, `group:1025` and
+/// `store`, the group's held count set to the member's free pages less
+/// the floor its own table gives (two meta streams), on a disk with room
+/// for the log's next segment and nothing more. Round 4's install
+/// (`RoomOfOldTable`, `d85fb9bcb`'s code) holds the group's room against
+/// that floor, installs, and the open after it returns `NoSpace`: the new
+/// checkpoint took meta pages and the new table's floor is larger, and the
+/// older checkpoint is retired. Now the install budgets the installed
+/// table's floor and its checkpoint's pages too, and is refused before its
+/// record: the member opens again on its old state and checkpoints.
+#[test]
+fn an_install_that_leaves_no_room_for_its_next_open_is_refused_before_its_record() {
+    // The group's row holds the count forged and what its own part holds.
+    // The member's free pages once it has walked the copy depend on the
+    // pages the offer declares, which the leader's file gives: the probe's
+    // count, and 1,024 more so that the member's file has room for what
+    // the part holds, is declared for every copy, so that they do not
+    // depend on the count forged.
+    let (free, floor, part, declared) = {
+        let mut leader = room_leader(81, 1_024, Some(0));
+        let rows = crate::apply::StoreTree::of(&*leader.pages)
+            .and_then(|state| state.groups())
+            .unwrap();
+        let part: u64 = rows.iter().map(|(_, row)| row.held).sum();
+        let (_, _, mut member) = copy_member(82, &[]);
+        let to = member.server();
+        let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+        assert_eq!(offered.trees, 1_026);
+        let declared = offered.pages + 1_024;
+        assert!(member
+            .begin_state_copy(offered.at, offered.trees, declared, offered.digest)
+            .unwrap());
+        assert!(walk_copy(&leader, &mut member, 1, 1 << 20, &mut |_| ()));
+        let space = member.space();
+        let floor = space.floor - CONFIG.pages.reserve;
+        (space.free, floor, part, declared)
+    };
+    let mut leader = room_leader(81, 1_024, Some(free - floor - part));
+    let declared = Some(declared);
+    let segment = CONFIG.log.segment_size;
+    let planted = room_step(
+        &mut leader,
+        &[],
+        Some(CopyPlant::RoomOfOldTable),
+        segment,
+        declared,
+    );
+    assert!(
+        matches!(&planted, Err(e) if e.contains("installed, and the open failed")
+            && e.contains("free space")),
+        "planted: {planted:?}"
+    );
+    assert_eq!(
+        room_step(&mut leader, &[], None, segment, declared),
+        Ok(false)
+    );
+}
+
+/// The room an install and the open after it need, page by page (format
+/// section 6.8, "Before step 0"): for the same copy, the member's disk is
+/// given room past what its files take: none, then more in steps found by
+/// halving, then page by page across the first room that installs, 24
+/// pages either side, then plenty. Every step is refused before the
+/// record, the disk as it was but for the log's next segment, or installs;
+/// and either way the member opens again on the same disk and takes a
+/// checkpoint of its own ([`room_step`]). No step installs and then fails
+/// to open. For a table of few large trees and one of 1,024 small trees,
+/// with a group open and without; the groups' room large enough that the
+/// member's page file must grow for it. With a group open, round 4's
+/// checks planted away are looked for across the same steps by page: the
+/// groups' room held only after the record (`RoomAfterRecord`,
+/// `b413de041`), and held against the table now (`RoomOfOldTable`,
+/// `d85fb9bcb`).
+#[test]
+fn every_install_on_a_full_disk_is_refused_or_opens_again() {
+    let few = copy_payloads(60);
+    // What, the leader's files (0: few large trees), the group's count
+    // forged, and what the member holds.
+    type Case<'a> = (&'a str, u64, Option<u64>, &'a [(u64, Payload)]);
+    let cases: [Case; 4] = [
+        ("few large trees", 0, None, &few[..10]),
+        ("few large trees, a group open", 0, Some(40), &few[..10]),
+        ("many small trees", 1_024, None, &[]),
+        ("many small trees, a group open", 1_024, Some(400), &[]),
+    ];
+    let page = 16_384;
+    for (what, files, held, mine) in cases {
+        let mut leader = room_leader(83, files, held);
+        let mut step =
+            |k: u64, plant: Option<CopyPlant>| room_step(&mut leader, mine, plant, k * page, None);
+        let fixed = |k: u64, r: Result<bool, String>| {
+            r.unwrap_or_else(|e| panic!("{what}, {k} pages of room: {e}"))
+        };
+        assert!(!fixed(0, step(0, None)), "{what}: installed with no room");
+        // The first room that installs, by halving.
+        let (mut low, mut high) = (0u64, 1u64);
+        while !fixed(high, step(high, None)) {
+            (low, high) = (high, high * 2);
+        }
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            if fixed(mid, step(mid, None)) {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+        let first = high;
+        // Page by page across it.
+        for k in first.saturating_sub(24)..first + 24 {
+            let installed = fixed(k, step(k, None));
+            assert_eq!(installed, k >= first, "{what}, {k} pages of room");
+        }
+        assert!(fixed(1 << 16, step(1 << 16, None)), "{what}: plenty");
+        eprintln!("{what}: the first install at {first} pages of room");
+        if held.is_none() {
+            continue;
+        }
+        for plant in [CopyPlant::RoomAfterRecord, CopyPlant::RoomOfOldTable] {
+            let found = (first.saturating_sub(24)..first + 24)
+                .find_map(|k| step(k, Some(plant)).err().map(|e| (k, e)));
+            eprintln!("{what}, planted {plant:?}: {found:?}");
+            // Round 4's budget fails only where the installed table's floor
+            // outgrows the member's: many trees.
+            if plant == CopyPlant::RoomOfOldTable && files == 0 {
+                continue;
+            }
+            let (k, e) = found.unwrap_or_else(|| panic!("{what}, {plant:?}: nothing failed"));
+            let expected = match plant {
+                CopyPlant::RoomAfterRecord => "the install failed",
+                _ => "installed, and the open failed",
+            };
+            assert!(e.contains(expected), "{what}, {plant:?}, {k}: {e}");
+        }
+    }
+}
+
 /// A copy takes no page that a read of the installed tree would refuse
 /// (the fourth review by reading of #1896, a note): the copy checks each
 /// page against what its parent says with the read's own checks
