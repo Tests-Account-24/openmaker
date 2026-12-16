@@ -1962,6 +1962,16 @@ record there, whatever the relationships allow. FileMaker Pro's choice of
 record over several relationships
 ([#2156](https://github.com/OpenMaker-Dev/openmaker/issues/2156)), and its
 entry, validation, commit and revert there, are unmeasured.
+While its editor has the focus, a related field outside portals, through
+one relationship or several, keeps the record it showed as it was entered
+(`DocumentState::bound_related`). An edit that changes which record the
+field would show (of a match field on the path, or of the last
+relationship's sort field), and the reads of the related set that a draft
+needs under a sorted last relationship, neither move the editor to another
+record nor take its focus. Once the field is left, it shows the first
+related record as read over the edits, which can be another record or none.
+The edit stays with its record and commits with the window's record. What
+FileMaker Pro shows and edits in these cases is unmeasured.
 A table of another file is that file's: its rules decide, its ordinary
 stored text, number, date, time and timestamp fields take typing, and the
 file writes the record (record-writes.md, "Related records of another

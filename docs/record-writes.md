@@ -1832,9 +1832,9 @@ read-only.
 
 Browse edits stored text, number, date, time and timestamp fields, later
 repetitions included, of the layout's own table, and of related
-records (a portal row's, a related field's first record, also through
-several relationships, or one the user begins in a portal's creation row
-one relationship away), by the related
+records (a portal row's, a related field's first record as its editor
+showed it on entry, also through several relationships, or one the user
+begins in a portal's creation row one relationship away), by the related
 table's own rules; a table of another file is written by that file
 (below). Data globals are edited as session values (below). The window
 commits a record's related edits with it through one transaction (`begin_transaction`, as a script's Commit
