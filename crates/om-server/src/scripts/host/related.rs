@@ -15,6 +15,7 @@
 //! direction travelled (file-metadata.md 4.3 step 3): then in its sort
 //! order, the order of a path being its last relationship's.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -30,6 +31,21 @@ use om_scripts::runtime::{ErrorCode, HostError, HostResult, LayoutTarget, Relate
 use super::{values, FindSource, ServerHost, Window, INDEXES, VALUE_INDEX};
 use crate::engine::NO_LIMIT;
 use crate::modcount;
+
+/// A stored time or timestamp as its plain value, for a relationship's keys
+/// and comparisons. A time stored as `13:30` matches a text or number field
+/// by its formatted value (`13:30:00`, `133000`), as it did before values
+/// kept their stored text, so an existing file's relationships still select
+/// the same related records. Against a time or timestamp field the time
+/// itself is compared either way. What FileMaker matches across these types
+/// is unmeasured.
+fn plain_temporal(value: &Value) -> Cow<'_, Value> {
+    match value {
+        Value::TimeText(time, _) => Cow::Owned(Value::Time(*time)),
+        Value::TimestampText(stamp, _) => Cow::Owned(Value::Timestamp(*stamp)),
+        other => Cow::Borrowed(other),
+    }
+}
 
 /// The session's records as calculation data (`om_data::host`).
 pub(super) struct SessionSource<'a> {
@@ -178,9 +194,10 @@ impl SessionSource<'_> {
                         JoinOp::GreaterEqual => CompareOp::Ge,
                     };
                     ours[i].iter().any(|a| {
+                        let a = plain_temporal(a);
                         theirs[i]
                             .iter()
-                            .any(|b| ops::compare_op(a, op, b, cx).is_true(cx))
+                            .any(|b| ops::compare_op(&a, op, &plain_temporal(b), cx).is_true(cx))
                     })
                 })
             });
@@ -281,10 +298,11 @@ impl ServerHost {
     /// one of `values` (each keyed as a value of `value_type`: into a date,
     /// time or timestamp field from its [`om_data::found::reader_text`] in
     /// the file's date order, so that a stored time spelled `13` is keyed
-    /// as 13:00:00; into another field from its text). Error 3 when the
-    /// index is missing and cannot be built (a text field in a language
-    /// this server does not key, `Store::index_on_demand`): a scan would
-    /// compare in English, which the index would not.
+    /// as 13:00:00; into another field from its text, which for a stored
+    /// time or timestamp is its formatted value, [`plain_temporal`]). Error
+    /// 3 when the index is missing and cannot be built (a text field in a
+    /// language this server does not key, `Store::index_on_demand`): a scan
+    /// would compare in English, which the index would not.
     fn index_lookup(
         &self,
         table: u64,
@@ -311,7 +329,7 @@ impl ServerHost {
                 ValueType::Date | ValueType::Time | ValueType::Timestamp => {
                     om_data::found::reader_text(value, order, cx)
                 }
-                _ => value.to_text(cx).into_string(),
+                _ => plain_temporal(value).to_text(cx).into_string(),
             };
             let keys: BTreeSet<Vec<u8>> = values
                 .iter()
