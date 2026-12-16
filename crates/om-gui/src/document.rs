@@ -3797,6 +3797,7 @@ fn show_document(
                 } else {
                     actions.push(Action::CommitRecord);
                 }
+                state.drop_portal_click();
             }
         });
         return;
@@ -3927,6 +3928,7 @@ fn show_document(
                 }
                 state.empty_field_click = None;
                 if background.clicked() {
+                    state.drop_portal_click();
                     state.selected_row = None;
                     state.left_portal = true;
                 }
@@ -5779,6 +5781,9 @@ fn paint_object_repetition(
                     },
                 );
                 state.painting_stale = outer_stale;
+                if shown.clicked {
+                    state.drop_portal_click();
+                }
                 if shown.pending {
                     state.visibility_undecided();
                 }
@@ -5841,7 +5846,7 @@ fn paint_object_repetition(
                     state.next_new = next + 1;
                 }
                 // A List view row's own click sensor lies under the portal.
-                if shown.clicked && record_index != session.current {
+                if shown.clicked && !shown.pending && record_index != session.current {
                     actions.push(Action::GoToRecord(record_index));
                 }
             }
@@ -6640,6 +6645,9 @@ fn paint_object_repetition(
                         Some(object.id),
                     );
                 } else if response.clicked() {
+                    // A protected field takes no keyboard focus, so end_frame
+                    // cannot tell that the user chose it over a waiting row.
+                    state.drop_portal_click();
                     state.selected_row = None;
                     state.left_portal |= portal.is_none();
                     // This placement took the click over the List row's
@@ -7460,6 +7468,7 @@ fn related_field(
         });
         if !enters {
             if response.clicked() {
+                state.drop_portal_click();
                 state.selected_row = None;
                 state.left_portal |= number.is_none();
             }
