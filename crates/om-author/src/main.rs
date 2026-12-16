@@ -182,9 +182,11 @@ the text) and REF is an occurrence reference from inspect
 (occurrence:13631490@File.fmp12); the default occurrence is the file's first.
 OBJECT for find-uses is --object REF (any reference: script:, table:,
 field:, occurrence:, layout:, layout_object:, value_list:,
-custom_function:, data_source:, relationship:) or one of --script-name,
---table-name, --occurrence-name, --layout-name, --value-list-name,
---custom-function-name, --data-source-name NAME, or --field-name NAME with
+custom_function:, data_source:, relationship:); one of --script,
+--table, --field, --occurrence, --layout, --value-list REF, a reference
+of that option's kind; one of --script-name, --table-name,
+--occurrence-name, --layout-name, --value-list-name,
+--custom-function-name, --data-source-name NAME; or --field-name NAME with
 --table REF or --table-name NAME. N for --limit is how many references,
 objects and coverage places are listed (default 500).
 run-script exits 1 when the script's last
@@ -487,6 +489,69 @@ fn count(text: &Option<String>, option: &str) -> Result<Option<usize>, String> {
         .map(|n| n.parse::<usize>())
         .transpose()
         .map_err(|_| format!("{option} must be a whole number."))
+}
+
+/// find-uses' object. Besides `--object` and the names, the reference
+/// option the other commands take for an object of that kind (`--script`,
+/// `--layout`, ...) names it, so that a reference an agent used with
+/// get-script or get-layout finds that object's uses here too. Each option
+/// is checked to hold a reference of its kind, since the service would
+/// otherwise search for whatever object the reference names. `--table`
+/// with `--field-name` is the field's table, as for the other commands.
+fn find_uses(args: &Args) -> Result<api::ObjectParams, String> {
+    let field_table = args.field_name.is_some();
+    let references = [
+        ("--script", "script", &args.script),
+        (
+            "--table",
+            "table",
+            if field_table { &None } else { &args.table },
+        ),
+        ("--field", "field", &args.field),
+        ("--occurrence", "occurrence", &args.occurrence),
+        ("--layout", "layout", &args.layout),
+        ("--value-list", "value_list", &args.value_list),
+    ];
+    let mut given: Vec<(&str, &String)> = args.objects.iter().map(|o| ("--object", o)).collect();
+    for (option, kind, text) in references {
+        let Some(text) = text else { continue };
+        if text.split_once(':').map(|(k, _)| k) != Some(kind) {
+            return Err(format!(
+                "find-uses takes a {kind}: reference as {option}, not “{text}”; give a \
+                 reference of another kind as --object REF."
+            ));
+        }
+        given.push((option, text));
+    }
+    let object = match given.as_slice() {
+        [] => None,
+        [(_, text)] => Some((*text).clone()),
+        [first @ .., (last, _)] => {
+            let first: Vec<&str> = first.iter().map(|(option, _)| *option).collect();
+            return Err(format!(
+                "find-uses looks for one object, but {} and {last} each name one: give one \
+                 of them.",
+                first.join(", ")
+            ));
+        }
+    };
+    Ok(api::ObjectParams {
+        object,
+        script_name: args.script_name.clone(),
+        table_name: args.table_name.clone(),
+        occurrence_name: args.occurrence_name.clone(),
+        layout_name: args.layout_name.clone(),
+        value_list_name: args.value_list_name.clone(),
+        custom_function_name: args.custom_function_name.clone(),
+        data_source_name: args.data_source_name.clone(),
+        field_name: args.field_name.clone(),
+        table: if field_table {
+            args.table.clone()
+        } else {
+            None
+        },
+        limit: count(&args.limit, "--limit")?,
+    })
 }
 
 /// The command the arguments ask for (not `request` or `mcp`).
@@ -958,19 +1023,7 @@ fn command(name: &str, args: &Args) -> Result<Command, String> {
                 limit: number(&args.limit, "--limit")?,
             })
         }
-        "find_uses" => Command::FindUses(api::ObjectParams {
-            object: args.object.clone(),
-            script_name: args.script_name.clone(),
-            table_name: args.table_name.clone(),
-            occurrence_name: args.occurrence_name.clone(),
-            layout_name: args.layout_name.clone(),
-            value_list_name: args.value_list_name.clone(),
-            custom_function_name: args.custom_function_name.clone(),
-            data_source_name: args.data_source_name.clone(),
-            field_name: args.field_name.clone(),
-            table: args.table.clone(),
-            limit: count(&args.limit, "--limit")?,
-        }),
+        "find_uses" => Command::FindUses(find_uses(args)?),
         "broken_references" => Command::BrokenReferences(api::AnalysisParams {
             limit: count(&args.limit, "--limit")?,
         }),
@@ -1138,13 +1191,18 @@ mod tests {
             source: None,
             ..args.clone()
         };
+        // One object to look for, where `--value-list` would be a second.
+        let object = Args {
+            value_list: None,
+            ..args.clone()
+        };
         for spec in catalog::ALL {
             let built = command(
                 spec.cli,
-                if matches!(spec.cli, "place-text" | "set-text") {
-                    &text
-                } else {
-                    &args
+                match spec.cli {
+                    "place-text" | "set-text" => &text,
+                    "find-uses" => &object,
+                    _ => &args,
                 },
             );
             assert!(
@@ -1159,5 +1217,57 @@ mod tests {
             );
         }
         std::fs::remove_file(source).unwrap();
+    }
+
+    /// find-uses looks for the object a kind's own reference option names,
+    /// and refuses a reference of another kind or a second object rather
+    /// than dropping one.
+    #[test]
+    fn find_uses_takes_each_kinds_reference_option() {
+        let find = |args: Args| match command("find-uses", &args) {
+            Ok(Command::FindUses(params)) => Ok(params),
+            Ok(_) => panic!("not find_uses"),
+            Err(message) => Err(message),
+        };
+        let script = find(Args {
+            script: Some("script:5@F.fmp12".into()),
+            ..Args::default()
+        })
+        .unwrap();
+        assert_eq!(script.object.as_deref(), Some("script:5@F.fmp12"));
+        // `--table` alone is the table; with `--field-name`, the field's table.
+        let table = find(Args {
+            table: Some("table:32769@F.fmp12".into()),
+            ..Args::default()
+        })
+        .unwrap();
+        assert_eq!(
+            (table.object.as_deref(), table.table),
+            (Some("table:32769@F.fmp12"), None)
+        );
+        let field = find(Args {
+            table: Some("table:32769@F.fmp12".into()),
+            field_name: Some("Name".into()),
+            ..Args::default()
+        })
+        .unwrap();
+        assert_eq!(
+            (field.object, field.table.as_deref()),
+            (None, Some("table:32769@F.fmp12"))
+        );
+        let other_kind = find(Args {
+            script: Some("layout:1@F.fmp12".into()),
+            ..Args::default()
+        })
+        .unwrap_err();
+        assert!(other_kind.contains("--object"), "{other_kind}");
+        let two = find(Args {
+            object: Some("layout:1@F.fmp12".into()),
+            objects: vec!["layout:1@F.fmp12".into()],
+            script: Some("script:5@F.fmp12".into()),
+            ..Args::default()
+        })
+        .unwrap_err();
+        assert!(two.contains("--object and --script"), "{two}");
     }
 }
