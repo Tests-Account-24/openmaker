@@ -1841,12 +1841,9 @@ impl Store {
         });
         // The groups the checkpoint's state has open hold the room for their
         // later application again, as their parts held it (section 6.9).
-        let held: u64 = StoreTree::of(&*pages)
-            .and_then(|state| state.groups())
-            .map_err(|e| state_unread(start.index, e))?
-            .iter()
-            .map(|(_, g)| g.held)
-            .sum();
+        let held = StoreTree::of(&*pages)
+            .and_then(|state| apply::groups_held(&state.groups()?))
+            .map_err(|e| state_unread(start.index, e))?;
         match pages.hold(start.index + 1, held, Purpose::Recovery) {
             Ok(()) => {}
             Err(e @ SpaceError::Full { .. }) => return Err(OpenError::NoSpace(e)),

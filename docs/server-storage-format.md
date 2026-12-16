@@ -2822,7 +2822,9 @@ store whose `state` is gone, reported for a restore (server-storage.md
    again. The page file itself frees during the replay what normal
    running frees (4.8), as its reservations do. Before the first entry,
    the pages the checkpoint's open groups hold, which the checkpoint's
-   state records, are held again (4.8);
+   state records, are held again (4.8); their total is added with a
+   check, and rows whose total passes a 64-bit count fail the open as a
+   malformed state (`OpenError::Replay`), never an overflow;
 5. the version the last entry made (or the checkpoint's, with none) is
    pinned and is the published one. When its state has groups open, an
    `empty` entry is appended, which discards them all (5.6,
@@ -3293,7 +3295,14 @@ member as it was, when:
 - the table does not name exactly the trees the store tree accounts for
   (5.3): `store`, `file:<id>` for each file row `[03, id]`, and
   `group:<id>` for each open group's row `[0a, 01, id]`. The listing
-  stops one tree past the table's count.
+  stops one tree past the table's count;
+- the open groups' rows (`[0a, 01, id, 01]`) do not read, or the pages
+  they hold pass a 64-bit count added up (a count the state gives is not
+  room the member has);
+- the page file cannot set aside what those groups hold past what the
+  member's own open groups hold now, after the copy's pages set aside and
+  not taken are given back: a disk that cannot grow the file refuses the
+  install here. From the record on, that room only goes back.
 
 **The install**, in order:
 0. The install takes the number of the checkpoint it will write from the
@@ -3321,7 +3330,9 @@ member as it was, when:
    From here until the member's next checkpoint of its own, the install's
    is the page file's only checkpoint. In memory, the room held for open
    groups (4.8) becomes what the installed state's open groups hold, as at
-   an open (6.2); nothing of it is written.
+   an open (6.2): what they hold past the member's own groups was set aside
+   before step 0, and what the member's own held past theirs goes back
+   now; nothing of it is written, and nothing of it can fail.
 5. The log, as the record says:
    - discarded: the next segment is made (3.7) with its header (3.2)
      giving the state's entry as the entry before its first; one update of
@@ -3408,9 +3419,9 @@ open clears the record and goes on as usual.
 
 **Every way an install ends**, and where its record goes:
 - refused before step 0 (a batch open, a copy not complete or not past
-  the published entry, a staged state that is not the offer's or whose
-  table is not its store tree's, the numbers exhausted), or the copy
-  dropped before
+  the published entry, a staged state that is not the offer's, whose
+  table is not its store tree's or whose groups' room does not add up or
+  fit, the numbers exhausted), or the copy dropped before
   its install (another leader or term, a restart, a copy its own
   publishing passed): no record is written;
 - an error writing the record: the store stops; whatever copy of `state`

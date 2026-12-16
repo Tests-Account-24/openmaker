@@ -7491,3 +7491,66 @@ fn a_row_changed_in_flight_never_completes_and_a_continued_copy_compares_its_row
         .expect("installed");
     assert_eq!(member.root_hashes(), leader.root_hashes());
 }
+
+/// The room an installed state's open groups hold is added with a check,
+/// before the install's record (format section 6.8, "Before step 0"; the
+/// fourth review by reading of #1896, finding 3). A leader's own state has
+/// two open groups whose rows hold `u64::MAX` and 1 pages and more, as a
+/// sender could forge them (`apply::FORGED_HELD`), every page and hash
+/// honest. The member's install is refused before its record, its disk
+/// byte for byte as before, and the member goes on. The leader, a store
+/// that holds such rows, fails to open with an error: `b413de041`'s open
+/// added them unchecked, which panics with overflow checks and wraps to
+/// zero without them.
+#[test]
+fn group_rows_whose_room_overflows_are_refused_at_an_install_and_fail_an_open() {
+    let payloads = copy_payloads(20);
+    let (sim, fs, mut leader) = copy_member(70, &payloads);
+    for (id, held) in [(21u64, u64::MAX), (22, 1)] {
+        let open = Payload::Change(Change {
+            group: Some(crate::entry::Group {
+                id,
+                step: Step::Open(vec![GroupPath {
+                    file: 1,
+                    path: vec![b"g".to_vec(), id.to_be_bytes().to_vec()],
+                }]),
+            }),
+            edits: vec![Edit::leaf(
+                vec![b"g".to_vec(), id.to_be_bytes().to_vec(), b"x".to_vec()],
+                vec![7; 100],
+            )],
+            ..Change::default()
+        });
+        crate::apply::FORGED_HELD.with(|f| f.set(Some(held)));
+        leader.propose(1, 1, &open).unwrap();
+        let d = leader.flush_member(0).unwrap();
+        leader.set_committed(d.index).unwrap();
+        leader.publish(d.index).unwrap();
+        crate::apply::FORGED_HELD.with(|f| f.set(None));
+    }
+    leader.checkpoint_member().unwrap();
+    let (msim, _, mut member) = copy_member(71, &payloads[..5]);
+    let to = member.server();
+    let offered = leader.offer_state(to, 1, 1).unwrap().unwrap();
+    assert_eq!(offered.trees, 4, "file:1, group:21, group:22, store");
+    assert!(member
+        .begin_state_copy(offered.at, offered.trees, offered.pages)
+        .unwrap());
+    assert!(walk_copy(&leader, &mut member, 1, 16 << 10, &mut |_| ()));
+    let image = msim.image();
+    let before = (member.published(), member.space().groups);
+    assert_eq!(member.install_state().unwrap(), None);
+    assert!(msim.image() == image, "the disk changed");
+    assert_eq!((member.published(), member.space().groups), before);
+    assert!(member.stopped().is_none() && !member.copy_open());
+    let why = &member.copy_refusals()[0];
+    assert!(why.contains("more pages than a count holds"), "{why}");
+    // The leader's own store holds the rows: its open fails, saying so.
+    drop(leader);
+    sim.restart();
+    let Err(e) = Store::open_member(fs, CONFIG, Fencing::Kept) else {
+        panic!("the open refused nothing");
+    };
+    let e = e.to_string();
+    assert!(e.contains("more pages than a count holds"), "{e}");
+}

@@ -774,6 +774,12 @@ impl Receiving {
         Some(())
     }
 
+    /// Gives back what the page file set aside for the copy and it did not
+    /// take: a complete copy takes no more pages.
+    pub fn release_promise(&mut self) {
+        self.copy.release_promise();
+    }
+
     /// The page file's copy, to install; planted, one that gives back what
     /// it took and did not write.
     pub fn into_copy(self) -> pagefile::Copy {

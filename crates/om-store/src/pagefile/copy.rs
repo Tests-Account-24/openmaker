@@ -173,6 +173,15 @@ impl Copy {
         Ok(())
     }
 
+    /// Gives back what is set aside for the copy and not taken: a copy
+    /// that is complete takes no more.
+    pub fn release_promise(&mut self) {
+        if self.promised > 0 {
+            self.file.lock().promised -= self.promised;
+            self.promised = 0;
+        }
+    }
+
     /// A number for the next page of the copy: a free page, held for the
     /// copy, as a unit's pages are, from what is set aside for it (set
     /// aside as an entry's pages are, leaving the reserve alone).

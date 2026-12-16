@@ -61,6 +61,15 @@ pub struct Offered {
     pub pages: u64,
 }
 
+/// What a complete copy's staged state holds, read before its install.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Staged {
+    /// Its open groups.
+    groups: u64,
+    /// The pages they hold together for their later application.
+    held: u64,
+}
+
 /// What an install did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Installed {
@@ -277,7 +286,7 @@ impl Store {
     /// store.
     pub(crate) fn install_state(&mut self) -> Result<Option<Installed>, WriteError> {
         self.usable()?;
-        let Some(r) = self.copying.take() else {
+        let Some(mut r) = self.copying.take() else {
             return Ok(None);
         };
         let at = r.at();
@@ -299,9 +308,10 @@ impl Store {
         // The staged state, read before anything is written: it must be
         // the state the offer named (format section 6.8, "Before step 0").
         // A contradiction drops the copy, the member as it was.
-        if let Err(why) = self.staged(at, &trees) {
-            return self.copy_refused(why);
-        }
+        let staged = match self.staged(at, &trees) {
+            Ok(staged) => staged,
+            Err(why) => return self.copy_refused(why),
+        };
         // Pages of the published version waiting in memory are written
         // first: the install's checkpoint writes only what its new trees
         // reach through pages in memory.
@@ -320,6 +330,20 @@ impl Store {
         let holds = holds
             || (self.copy_plant == Some(super::CopyPlant::KeptByIndex)
                 && at.index <= self.log.durable().index);
+        // The room the installed state's open groups hold for their later
+        // application (section 6.9), set aside before the record: what it
+        // holds past what the member's own groups hold now, the copy's
+        // pages set aside and not taken given back first. A disk that
+        // cannot give it refuses the install, the member as it was; from
+        // the record on, the room only goes back.
+        r.release_promise();
+        let room = self.pages.space().groups;
+        let more = staged.held.saturating_sub(room);
+        if let Err(e) = self.pages.hold(at.index + 1, more, Purpose::Recovery) {
+            return self.copy_refused(format!(
+                "the room the installed state's open groups hold: {e}"
+            ));
+        }
         // The number of the install's checkpoint, taken now from the page
         // file's sequence: no other checkpoint of this process is given it,
         // whether or not this install writes its checkpoint. The record
@@ -373,6 +397,7 @@ impl Store {
                 let left = shared || self.copy_plant == Some(super::CopyPlant::RecordLeft);
                 #[cfg(not(test))]
                 let left = false;
+                self.pages.unhold(more);
                 if !left {
                     if let Err(e) = self.log.update_state(|v| v.install = None) {
                         return Err(self.stop_log(format!("the install's record: {e}"), &e));
@@ -386,18 +411,11 @@ impl Store {
             Err(e) => return Err(self.stop(format!("a copy's install failed: {e}"))),
         }
         // The groups the installed state has open hold the room for their
-        // later application, as at an open (section 6.9); what the old
-        // state's groups held goes back first.
-        let groups = match super::StoreTree::of(&*self.pages).and_then(|state| state.groups()) {
-            Ok(groups) => groups,
-            Err(e) => return Err(self.stop(format!("the installed state's groups: {e}"))),
-        };
-        let held: u64 = groups.iter().map(|(_, g)| g.held).sum();
-        self.pages.unhold(self.pages.space().groups);
-        if let Err(e) = self.pages.hold(at.index + 1, held, Purpose::Recovery) {
-            return Err(self.stop(format!("the room of the installed state's groups: {e}")));
-        }
-        self.groups = groups.len() as u64;
+        // later application, as at an open (section 6.9): set aside before
+        // the record, and what the old state's groups held past it goes
+        // back now.
+        self.pages.unhold(room.saturating_sub(staged.held));
+        self.groups = staged.groups;
         let position = log::Position {
             index: at.index,
             term: at.term,
@@ -452,7 +470,7 @@ impl Store {
     /// The offer's entry and the state's, and the table and the state's
     /// trees, are fields the protocol relates, so a copy that breaks one is
     /// malformed (section 7.1, "Trust"). Why, when it is refused.
-    fn staged(&self, at: EntryId, trees: &[(TreeName, Root)]) -> Result<(), String> {
+    fn staged(&self, at: EntryId, trees: &[(TreeName, Root)]) -> Result<Staged, String> {
         let fresh = Fresh(&self.pages);
         let store = TreeId::Store.name();
         let Some((_, root)) = trees.iter().find(|(n, _)| *n == store) else {
@@ -500,9 +518,23 @@ impl Store {
             }
             Ok(())
         };
-        let listed = state
-            .each_file_id(|id| count(TreeId::File(id).name()))
-            .and_then(|()| state.each_group(|id, _| count(TreeId::Group(id).name())));
+        let mut staged = Staged { groups: 0, held: 0 };
+        let listed =
+            state
+                .each_file_id(|id| count(TreeId::File(id).name()))
+                .and_then(|()| {
+                    state.each_group(|id, row| {
+                        // The room its open groups hold, added with a check: a
+                        // count a state gives is not room the member has.
+                        staged.groups += 1;
+                        staged.held = staged.held.checked_add(row.held).ok_or(
+                            crate::apply::Error::Malformed(
+                                "open groups that hold more pages than a count holds",
+                            ),
+                        )?;
+                        count(TreeId::Group(id).name())
+                    })
+                });
         match listed {
             Ok(()) => {}
             Err(crate::apply::Error::Malformed("more trees than the table")) => {}
@@ -522,7 +554,7 @@ impl Store {
                 ))
             ));
         }
-        Ok(())
+        Ok(staged)
     }
 
     /// A complete copy refused before its install wrote anything: dropped,

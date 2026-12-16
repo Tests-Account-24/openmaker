@@ -5432,7 +5432,17 @@ is marked as OpenMaker's decision, with its reason.
     tree under another name, and the store tree would name a file with no
     tree. A digest of the table carried in the offer would hold against
     damage in flight only; this check holds against a sender whose own
-    table is wrong too, and needs no field).
+    table is wrong too, and needs no field);
+  - its open groups' rows do not read, or the pages they hold together
+    pass a 64-bit count (OpenMaker's decision: a count a state gives is
+    not room the member has; added unchecked, two rows of `2^64 - 1` and 1
+    pages overflowed after the older checkpoint was retired, and at every
+    open after it. An open adds them with the same check, and a state on
+    disk that holds such rows fails to open with an error);
+  - the page file cannot set aside the room those groups hold past what
+    the member's own open groups hold now (the copy's pages set aside and
+    not taken given back first): a full disk refuses the install there,
+    and from the record on that room only goes back.
 
   A refused copy is dropped, what it took given back, and the member goes
   on as it was; the leader's next offer begins another.
@@ -5479,8 +5489,9 @@ is marked as OpenMaker's decision, with its reason.
      ([#2069](https://github.com/OpenMaker-Dev/openmaker/issues/2069)).
 
      The groups the installed state has open then hold the room for their
-     later application, as at an open (section 6.9), and what the old
-     state's groups held goes back.
+     later application, as at an open (section 6.9): what they hold past
+     the old state's groups was set aside before step 0, and what the old
+     state's held past theirs goes back now.
   5. The log, as the record says. Kept, it keeps what follows, and an
      update of `state` clears the record. Discarded:
      - a new segment is made that begins after the installed entry;
