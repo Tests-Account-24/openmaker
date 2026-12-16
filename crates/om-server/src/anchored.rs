@@ -372,8 +372,7 @@ impl Folder {
         std::fs::remove_file(self.dir.join(name))
     }
 
-    /// Flush the folder, so that a rename in it is on disk. A folder the
-    /// server may not read cannot be flushed.
+    /// Flush the folder after replacing the file in it.
     pub fn sync(&self) -> io::Result<()> {
         #[cfg(unix)]
         {
@@ -388,7 +387,19 @@ impl Folder {
             )?;
             Ok(rustix::fs::fsync(&dir)?)
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // CreateFile needs this flag to open a directory. FlushFileBuffers
+            // requires write access even when the file itself was flushed.
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            File::options()
+                .write(true)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(&self.dir)?
+                .sync_all()
+        }
+        #[cfg(not(any(unix, windows)))]
         File::open(&self.dir).and_then(|d| d.sync_all())
     }
 }
