@@ -973,10 +973,12 @@ A portal prints the rows it shows without scrolling, as Claris documents
 for printing ("Printing records": only the data visible without
 scrolling prints), laid out as Browse lays them out:
 
-- Rows sit inside the frame's borders, each the frame's height less its
-  top and bottom borders over its number of rows. The first row shows the
-  related record the portal's initial row names; the scroll bar does not
-  print.
+- Row height is the frame height less the top and bottom insets,
+  divided by the number of rows. A solid edge and style 0 reserve space.
+  Only the solid edge draws a line. An unset style and styles 1 and 2
+  leave no gap. These rules come from Browse. FileMaker Pro's printed
+  output for those edges is unmeasured. The first row shows the related
+  record the portal's initial row names. The scroll bar does not print.
 - Each row is filled in the portal's row style (component 12), an
   alternate row also in its alternate style (component 13) when property
   610 is set, and its borders in that style are drawn after every row and

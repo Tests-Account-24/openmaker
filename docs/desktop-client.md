@@ -2429,6 +2429,14 @@ runs in its own row in either case. Set Field into the blank creation
 row creates a related record. Delete Portal Row there deletes nothing
 (script-runtime.md 13.24).
 
+A portal's first row starts inside the frame's solid borders. A width
+with no resolved line style, style 1 or style 2 leaves no space. Style
+0 reserves the width without drawing a line. As in FileMaker Pro,
+`FieldBounds` includes the width for style 2 even though Browse leaves
+no gap there. The [frame measurements](re/layout-model.md#54-field-control-styles-fieldlayoutobjectdisplaytype)
+cover the top and left edges. The other two follow the same rule by
+inference.
+
 In Browse, a portal set to [Always](https://github.com/OpenMaker-Dev/openmaker/issues/1927)
 reserves the right edge for its vertical scroll bar even when every
 record fits. Clicking the empty track neither selects a row nor
