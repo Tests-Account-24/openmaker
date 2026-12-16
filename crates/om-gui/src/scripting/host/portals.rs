@@ -3551,15 +3551,27 @@ impl WorkerHost<'_> {
         draft.cells.get(&cell).cloned().flatten()
     }
 
-    // Delete Portal Row drops these drafts before Revert can see them.
-    // A provider transaction settles its own acquisitions at commit or revert.
     fn release_removed_containers(&mut self, removed: impl Fn(&RelatedDraft) -> bool) {
+        let references = self.related_container_releases(removed);
+        self.release_related_containers(references);
+    }
+
+    /// Check ownership while the provider still holds its transaction.
+    /// Commit or rollback will settle the provider's own acquisitions.
+    pub(super) fn related_container_releases(
+        &mut self,
+        removed: impl Fn(&RelatedDraft) -> bool,
+    ) -> Vec<(u64, String)> {
         let mut references = self.related_container_drafts(removed);
         if !references.is_empty() {
             self.leave_provider_owned(&mut Vec::new(), &mut references);
-            for (table, reference) in references {
-                let _ = self.p().adjust_related_container(table, &reference, -1);
-            }
+        }
+        references
+    }
+
+    pub(super) fn release_related_containers(&mut self, references: Vec<(u64, String)>) {
+        for (table, reference) in references {
+            let _ = self.p().adjust_related_container(table, &reference, -1);
         }
     }
 
