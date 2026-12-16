@@ -743,10 +743,7 @@ impl ExternalFiles {
     }
 
     pub(crate) fn local_source_variable(&self, name: &str) -> Option<&str> {
-        use om_data::calc::Value;
-        let Value::Text(value) = self.file_variables.get(name, 1)? else {
-            return None;
-        };
+        let value = self.file_variables.get(name, 1)?.as_text()?;
         (!value.as_str().is_empty()).then(|| value.as_str())
     }
 

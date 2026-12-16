@@ -3874,7 +3874,8 @@ impl RecordPlan {
                 match existing {
                     Some(Value::Date(_) | Value::DateText(..)) => continue,
                     None => {}
-                    Some(Value::Text(text)) if text.is_plain() && text.as_str() == "?" => {}
+                    Some(Value::Text(text) | Value::InvalidDate(text))
+                        if text.is_plain() && text.as_str() == "?" => {}
                     _ => {
                         return Err(DataError::with_code(
                             error::UNAVAILABLE,
@@ -4729,9 +4730,9 @@ impl RecordPlan {
             return Ok(None);
         };
         // A related value that does not read as its field's type (a date
-        // field holding other text; OpenMaker Server's scripts read it as
-        // `?`) is not copied: the write is refused rather than store text
-        // FileMaker would not copy.
+        // field holding other text: the desktop reads it as an invalid
+        // date, OpenMaker Server's scripts as `?`) is not copied: the write
+        // is refused rather than store text FileMaker would not copy.
         let declared = self
             .schema
             .table_of(lookup.to)
@@ -5033,7 +5034,7 @@ impl RecordPlan {
             let value = match (field.data_type, scope.0.get(name, 1)) {
                 (_, None | Some(Value::Empty(_))) => String::new(),
                 (_, Some(Value::Text(text))) if text.is_empty() => String::new(),
-                (DataType::Text, Some(Value::Text(text)))
+                (DataType::Text, Some(Value::Text(text) | Value::InvalidDate(text)))
                     if text.is_plain() && text.as_str().len() <= remaining =>
                 {
                     text.as_str().to_owned()
@@ -7546,7 +7547,10 @@ impl RecordPlan {
                 )));
             };
             if let Some(value) = scope.0.get(&history.variable, 1) {
-                if !matches!(value, Value::Text(_) | Value::Number(_)) {
+                if !matches!(
+                    value,
+                    Value::Text(_) | Value::InvalidDate(_) | Value::Number(_)
+                ) {
                     return Err(RunError::Unread(DataError::with_code(
                         error::UNAVAILABLE,
                         "Unsupported variable type in a history calculation.",
@@ -7565,7 +7569,7 @@ impl RecordPlan {
             if let Some((name, value)) =
                 name.and_then(|name| snapshot.0.get(name, 1).map(|value| (name, value)))
             {
-                if !matches!(value, Value::Text(_)) {
+                if !matches!(value, Value::Text(_) | Value::InvalidDate(_)) {
                     return Err(RunError::Unread(DataError::with_code(
                         error::UNAVAILABLE,
                         "A non-Text script variable cannot be auto-entered into Text.",
