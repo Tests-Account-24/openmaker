@@ -1129,38 +1129,34 @@ Browse shows no authoring part tabs or object kind captions.
   How FileMaker Pro draws a focused field has not been compared.
 - **Buttons under the pointer.** In Browse and Find mode, a button, a
   popover button or a button bar segment draws in its **Hover** state
-  (state 2, layout-model.md 6.4) while the pointer is over it, and in its
-  **Pressed** state (3) while the primary mouse button, pressed on it, is
-  held over it. The bar's active segment uses checkedhover (10) and
-  checkedpressed (11) instead. Fill, border, label and icon all take the
-  state, and each property falls back as the style cascade does (6.7),
-  down to Normal (or the active segment's Checked state) where the file
-  saves none. In a portal or List view only the row under the pointer
-  changes. Choosing the state requests no repaint of its own, since
-  pointer input already draws a frame; an icon tinted for the new state
-  may still need rasterizing, and the SVG loader repaints while it waits
-  and once the icon is drawn.
-  - OpenMaker's choices, since FileMaker Pro's transitions are unmeasured:
-    the button that took the press stays Pressed while the press is held
-    over it, however long or far it has moved; a press dragged off the
-    button draws Normal until it comes back, as native buttons do; Pressed
-    wins over Hover; a button stays Normal while a press begun elsewhere
-    is held.
-  - A bar segment that performs nothing takes no click or keyboard focus,
-    so it shows hover only: Hover (or checkedhover when it is the active
-    segment) under the pointer, and its plain state, Normal or Checked,
-    while the mouse button is down on it.
+  (state 2, layout-model.md 6.4) while the pointer rests over it and the
+  primary mouse button is up; the bar's active segment uses checkedhover
+  (10). Fill, border, label and icon all take the state, and each property
+  falls back as the style cascade does (6.7), down to Normal (or the
+  active segment's Checked state) where the file saves none. In a portal
+  or List view only the row under the pointer changes. Choosing the state
+  requests no repaint of its own, since pointer input already draws a
+  frame; an icon tinted for the new state may still need rasterizing, and
+  the SVG loader repaints while it waits and once the icon is drawn.
+  - **Pressed (3) and checkedpressed (11) are not drawn yet**
+    ([#2143](https://github.com/OpenMaker-Dev/openmaker/issues/2143)).
+    While the primary mouse button is down, wherever the press began, a
+    button draws its plain state, Normal or Checked, and it hovers again
+    once the button is released over it. FileMaker Pro's transitions are
+    unmeasured, so this is OpenMaker's choice.
+  - A bar segment that performs nothing hovers like the others, and still
+    takes no click or keyboard focus.
   - **Not covered**, drawn Normal as before: buttons that perform nothing
     (other than segments), popover buttons in portal rows, which take no
     click, the objects inside a grouped button, and keyboard focus on a
     button (In Focus, 4). A press held longer than 0.8 seconds or moved
-    more than 6 points runs nothing when it is let go, though it showed
-    Pressed (egui's click limits,
-    [#2254](https://github.com/OpenMaker-Dev/openmaker/issues/2254)).
-  - OpenMaker Go shows no Pressed state: a tap reaches the window only
-    once the touch gesture is recognized, with its press and release in
-    the same pass (`mobile/core/src/surface.rs`), so no frame is drawn
-    with the button held.
+    more than 6 points runs nothing when it is let go (egui's click
+    limits, [#2254](https://github.com/OpenMaker-Dev/openmaker/issues/2254)).
+  - OpenMaker Go has no pointer that rests over a button. A tap reaches the
+    window only once the touch gesture is recognized: it moves the pointer
+    and presses and releases in one pass, and the pointer leaves in the
+    next (`mobile/core/src/surface.rs`). So a tapped button draws Hover in
+    that one frame at most, and a finger held on it changes nothing.
 - The occurrence mapping accepts only the catalog encoding verified in real
   files; other encodings report an error.
 
