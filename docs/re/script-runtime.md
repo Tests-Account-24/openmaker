@@ -4103,6 +4103,16 @@ edits through the line, container assignments and scripts running on the server.
   and the layout bar toggle was grey. Restoring permission brought back
   the formatting bar in the copy where it was originally shown and
   left it hidden in the other. [U] Other modes, cards and hosted files.
+- [O] FileMaker Pro 26.1.1 on Windows, local files in Browse, 2026-12-16.
+  Windows reported no digitizer or touch points. After Enable Touch
+  Keyboard (174), a custom dialog showed `Get ( LastError )` and
+  `Get ( TouchKeyboardState )`. On, Toggle, Toggle and Off in separate
+  script runs gave 0/1, 0/0, 0/1 and 0/0. With the step disabled the
+  reopened file reported 0 for the state. After On in that window,
+  a second file opened at 0 and the first window still read 1.
+  Window > New Window inherited 1. Off in the new window gave 0/0.
+  After closing it the first window still read 1. [U] Keyboard display
+  on a touch screen and reopening a file last closed with the flag on.
 
 ### 13.26 OnWindowTransaction (s35-wintx)
 
@@ -6443,8 +6453,8 @@ Steps
   message): Undo/Redo,
   Export Field Contents, Set Web Viewer, Perform JavaScript in Web Viewer,
   the account steps, Open File and the other database file steps, Show/Hide
-  Text Ruler, Enable Touch Keyboard, and every step of script-steps.md 7
-  tier 3.
+  Text Ruler, Enable Touch Keyboard outside Windows, and every step of
+  script-steps.md 7 tier 3.
 
 Writes (2026-10-29; 13.20-13.22; `scripting/host/writes.rs`, `om-provider`
 `records.rs`)

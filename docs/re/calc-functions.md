@@ -1540,7 +1540,9 @@ saved time format has `"0h" : true`; the calc-oracle file shows
 `Library/Preferences`, which is probably why [I]. `UseSystemFormatsState` is `1` here
 where FileMaker Server's session answered `0` for the same template [U:
 the client's or the generated file's setting]. `TouchKeyboardState` is
-`0`, not empty.
+`0` in this sample. On Windows it follows the window's Enable Touch
+Keyboard setting, even without a touch screen
+([script-runtime.md 13.25](script-runtime.md#1325-windows-s35-windows)).
 
 `Get ( SystemLocaleElements )` gives the system's formats; the same
 answer as in the earlier calc-oracle run. FileMaker writes it with CR

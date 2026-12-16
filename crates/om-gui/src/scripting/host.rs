@@ -71,14 +71,17 @@ pub(crate) const OPENED_MENU_ITEMS: [u16; 2] = [OPEN_MANAGE_DATABASE, OPEN_SCRIP
 const OPEN_MANAGE_DATABASE: u16 = 38;
 const OPEN_SCRIPT_WORKSPACE: u16 = 88;
 
-/// The window's flag a Show/Hide step changes for `bar`. The desktop has
-/// no text ruler and no touch keyboard: `None`, error 3; the alpha
-/// scorecard counts those steps from here.
+/// The window flag a Show/Hide step changes. The alpha scorecard also
+/// uses this lookup to identify unsupported steps (error 3).
 pub(crate) fn bar_flag(state: &mut super::WindowState, bar: Bar) -> Option<&mut bool> {
     match bar {
         Bar::Toolbars { .. } => Some(&mut state.toolbar),
         Bar::Menubar => Some(&mut state.menubar),
-        Bar::TextRuler | Bar::TouchKeyboard => None,
+        #[cfg(target_os = "windows")]
+        Bar::TouchKeyboard => Some(&mut state.touch_keyboard),
+        #[cfg(not(target_os = "windows"))]
+        Bar::TouchKeyboard => None,
+        Bar::TextRuler => None,
     }
 }
 
@@ -3328,6 +3331,7 @@ impl<'a> WorkerHost<'a> {
                 let mut info = p.window_info(state.toolbar, state.menubar, state.zoom, &state.uuid);
                 info.toolbar_locked = state.toolbar_locked;
                 info.formatting_allowed = state.formatting_allowed;
+                info.touch_keyboard = state.touch_keyboard;
                 info.style = state.style.number();
                 info
             }),
@@ -4940,6 +4944,12 @@ impl CalcHost for WorkerHost<'_> {
 
     fn get(&mut self, selector: u8, context: &Context) -> Result<Value, CalcError> {
         // A newly opened window can be queried before its first paint.
+        #[cfg(target_os = "windows")]
+        if selector == om_data::host::session::selector::TOUCH_KEYBOARD_STATE {
+            return Ok(Value::number(i64::from(
+                self.s.file.window.state.touch_keyboard,
+            )));
+        }
         if selector == om_data::host::session::selector::ALLOW_FORMATTING_BAR_STATE {
             return Ok(Value::number(i64::from(
                 self.s.file.window.state.formatting_allowed,
