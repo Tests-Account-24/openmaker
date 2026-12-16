@@ -693,6 +693,14 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   a script busy when the layout arrives cancels the waiting command.
   The wait is an OpenMaker safeguard, unmeasured in FileMaker Pro
   ([#207](https://github.com/OpenMaker-Dev/openmaker/issues/207)).
+- If OpenMaker's data worker stops during a script, the desktop cancels
+  the script, queued jobs and any close in progress. It keeps edits
+  already shown in each window. After dismissing the alert, the user
+  can [quit with clean records](https://github.com/OpenMaker-Dev/openmaker/issues/2307)
+  without running close triggers. If a record needs saving, the window
+  stays open and the alert returns. The desktop cannot tell whether a
+  save in progress reached storage. Keep a copy of the changes before
+  restarting OpenMaker and checking the record.
 - While a connected window still holds a script edit for a different
   record, the user's Close Window, File > Close and Quit commands stop.
   This includes a close waiting for the layout or for a close or commit

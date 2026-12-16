@@ -7498,8 +7498,7 @@ impl OpenMakerApp {
                 Err(PollError::Stopped) => {
                     if !self.worker_stopped {
                         self.worker_stopped = true;
-                        self.script.closing_windows.clear();
-                        self.script.closing_peer = None;
+                        self.stop_worker_scripts();
                         // No answer will come for what waits on one.
                         self.part_setup = None;
                         // Hidden windows too, which Quit counts.
