@@ -61,6 +61,16 @@ fn start(
     clock: &Arc<ManualClock>,
     limits: ScriptLimits,
 ) -> ServerHandle {
+    start_on(file, schedules, clock.clone(), limits)
+}
+
+/// [`start`] on any clock.
+fn start_on(
+    file: &TempFile,
+    schedules: Vec<Schedule>,
+    clock: Arc<dyn Clock>,
+    limits: ScriptLimits,
+) -> ServerHandle {
     let config = ServerConfig {
         identity: ServerIdentity {
             name: "openmaker-test".into(),
@@ -79,7 +89,7 @@ fn start(
     let server = Server::bind("127.0.0.1:0", config, identity)
         .unwrap()
         .with_script_limits(limits)
-        .with_clock(Arc::new(SlowToWatch(clock.clone())))
+        .with_clock(clock)
         .with_schedules(schedules)
         .unwrap();
     // Reads through views are answered through the test view too, and
@@ -447,10 +457,12 @@ fn time_limits_end_the_run_or_only_warn() {
 fn shutdown_aborts_runs_and_starts_no_more() {
     let file = TempFile::new("sched-shutdown", &[fixture::slow(60.0)], true);
     let clock = ManualClock::new(at(8, 59));
-    let handle = start(
+    // Slow to start following the clock, so that a scheduler whose thread
+    // looked at the clock first would not hear the move to 9:00 (#131).
+    let handle = start_on(
         &file,
         vec![schedule("Slow", "Slow")],
-        &clock,
+        Arc::new(SlowToWatch(clock.clone())),
         ScriptLimits::DEFAULT,
     );
     clock.set(at(9, 0));

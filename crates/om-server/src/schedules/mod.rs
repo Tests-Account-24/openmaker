@@ -465,6 +465,24 @@ impl Scheduler {
                 return;
             }
             state.started = true;
+            // The runs ahead are set here, once: a schedule enabled while the
+            // waker below is registered publishes its own next run, which a
+            // later pass would move past a clock already at it.
+            let now = state.clock.now();
+            for entry in &mut state.entries {
+                entry.next = next_run(&entry.schedule, &now);
+                match &entry.next {
+                    Some(next) => info!(
+                        "Schedule {:?} runs next at {}",
+                        entry.schedule.name,
+                        next.datetime()
+                    ),
+                    None if entry.schedule.enabled => {
+                        info!("Schedule {:?} has no run ahead", entry.schedule.name)
+                    }
+                    None => {}
+                }
+            }
             state.clock.clone()
         };
         // Follow the clock before the thread first looks at it. Once it has,
@@ -477,21 +495,6 @@ impl Scheduler {
         let mut state = self.lock();
         if state.stopped {
             return;
-        }
-        let now = state.clock.now();
-        for entry in &mut state.entries {
-            entry.next = next_run(&entry.schedule, &now);
-            match &entry.next {
-                Some(next) => info!(
-                    "Schedule {:?} runs next at {}",
-                    entry.schedule.name,
-                    next.datetime()
-                ),
-                None if entry.schedule.enabled => {
-                    info!("Schedule {:?} has no run ahead", entry.schedule.name)
-                }
-                None => {}
-            }
         }
         let scheduler = self.clone();
         let shared = shared.clone();
