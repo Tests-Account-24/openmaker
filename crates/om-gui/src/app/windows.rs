@@ -877,7 +877,7 @@ impl OpenMakerApp {
                 let id = update.state.id;
                 if self.closed_windows.contains(&id) {
                     self.script.running = false;
-                    self.script.paused = None;
+                    self.script.end_pause();
                     self.script.prompt = None;
                     self.presentation = None;
                     // A close or Quit the script asked for still goes on.
@@ -975,7 +975,7 @@ impl OpenMakerApp {
                 self.script.discard_pending_close();
                 self.script.running = false;
                 self.script.owner_file = None;
-                self.script.paused = None;
+                self.script.end_pause();
                 self.script.prompt = None;
             }
             Reply::Script(event @ ScriptEvent::ClosePopover { .. }) => {

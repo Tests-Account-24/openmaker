@@ -1639,7 +1639,15 @@ impl ScriptSession {
                         answer: Answer::Resume(window),
                         ..
                     } => {
-                        io.route(&mut self.s, window.id);
+                        // A window of a file the session no longer has is
+                        // not taken: the paused file's writes would go to
+                        // its state. The paused window answers, as at the
+                        // end of the duration.
+                        if !io.route(&mut self.s, window.id) {
+                            deadline = None;
+                            window_prompt.get_or_insert_with(|| self.request_pause_window(io));
+                            continue;
+                        }
                         self.s.adopt_current(*window);
                         io.provider.use_window(self.s.file.window.id());
                         self.resume(io);
@@ -1725,6 +1733,26 @@ impl ScriptSession {
                     request => {
                         let file = self.s.file.id;
                         if !io.route(&mut self.s, job.window) {
+                            // The window's file is no longer open here. Its
+                            // edit's preparation is refused, not left
+                            // unanswered: an answer to the pause waits for
+                            // it ([#2087](https://github.com/OpenMaker-Dev/openmaker/issues/2087)),
+                            // and the typed text stays for the user to
+                            // discard.
+                            if let Request::PrepareRecordEdit(token, request) = request {
+                                let refused =
+                                    Err(DataError::new("This window's file is no longer open."));
+                                let reply =
+                                    worker::Reply::RecordEditPrepared(token, request, refused);
+                                let response = Response {
+                                    epoch: job.epoch,
+                                    window: job.window,
+                                    reply,
+                                };
+                                if io.responses.send(response).is_ok() {
+                                    job.ctx.request_repaint();
+                                }
+                            }
                             continue;
                         }
                         let reply = self.window_request(io, job.window, request);

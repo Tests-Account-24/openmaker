@@ -1631,14 +1631,26 @@ once its record is locked (on a hosted file, once the host answers).
 Continue, Cancel and the timer's end wait for that answer before the
 script reads the window, and a click on Continue or Cancel leaves the
 field entered meanwhile, so the script reads the typed text
-([#2087](https://github.com/OpenMaker-Dev/openmaker/issues/2087)). If
-the record cannot be locked, the script goes on without the text and the
-window shows why. An Esc that ends the pause before the answer still
-leaves the field, so the script's window has no field entered.
+([#2087](https://github.com/OpenMaker-Dev/openmaker/issues/2087)). An
+Esc that ends the pause before the answer still leaves the field, so the
+script's window has no field entered. An Esc while a Continue waits
+cancels in its place when Allow User Abort is on, so the script takes the
+window's edits before it stops; with it off, Esc does nothing more.
+
+If the record cannot be locked, the pause does not end: the window shows
+why, the typed text stays in the field to copy, and **Discard Input**
+drops it ([recovery.md](recovery.md#saving-over-another-clients-change)).
+Continue and Cancel are given again after that, and the timer's end
+waits for it. If the window of another file that Continue was clicked in
+loses its connection first, the pause is canceled from the paused
+script's own window, with its edits: the script goes on as after Cancel,
+and the lost window keeps its text.
+
 FileMaker Pro locks the record as the user begins editing it
 ([write-path.md 4.1](re/write-path.md#41-lock-model-high)); that its
 script then reads the typed text with the field still entered is
-inferred.
+inferred. How FileMaker Pro refuses an entry during a pause, and what
+Continue does in a window whose file was disconnected, are unmeasured.
 
 ## Editing records
 
