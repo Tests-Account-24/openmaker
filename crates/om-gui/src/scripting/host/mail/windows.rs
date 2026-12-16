@@ -44,6 +44,10 @@ pub(super) fn mail_argv(url: &str) -> Result<Vec<String>, String> {
 // Parse the registered command before substituting the URL. Its percent
 // escapes and the separators between fields belong to one argument.
 fn argv(command: &str, url: &str) -> Option<Vec<String>> {
+    // winsafe passes a null pointer to CommandLineToArgvW for an empty string.
+    if command.trim().is_empty() {
+        return None;
+    }
     let mut args = CommandLineToArgv(command).ok()?;
     let (program, options) = args.split_first_mut()?;
     let path = Path::new(program);
@@ -83,6 +87,8 @@ mod tests {
             argv(command, url).unwrap(),
             [r"C:\Program Files\Mail\mail.exe", "-osint", "-compose", url]
         );
+        assert!(argv("", url).is_none());
+        assert!(argv(" \t", url).is_none());
         // A launcher which never receives the draft could still exit zero.
         assert!(argv(r"C:\Mail\mail.exe -compose", url).is_none());
         assert!(argv(r"C:\Mail\mail.exe %1 %2", url).is_none());

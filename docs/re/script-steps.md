@@ -1664,7 +1664,7 @@ in typographic quotes, without the `file:` kind. Unmeasured: the text with
 CC, BCC, one email per record, SMTP or OAuth, several attachments, or an
 attachment of another kind.
 
-Windows client availability [O, FileMaker Pro 26.1 on Windows, 2026-12-16].
+Windows client availability [O, FileMaker Pro 26.1.1 on Windows, 2026-12-16].
 In a disposable starter, File > Send > Mail, E-mail Client, one email,
 all fields blank, Send showed "No supported email client found." Pro
 asked for a supported email application to be installed and set up.
