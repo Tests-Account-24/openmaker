@@ -1,6 +1,6 @@
 //! Focused end-to-end acceptance through the real desktop script host.
 use super::*;
-use crate::scripting::Prompt;
+use crate::scripting::{PdfDialog, Prompt};
 use om_layout::{
     Color, DataFormat, FieldObject, Layout, LayoutDef, LayoutObject, NumberFormat, ObjectStore,
     ObjectStyle, Part, Property, Rect, StyleSet,
@@ -2077,32 +2077,8 @@ fn desktop_pdf_outputs_found_set_and_current_record_and_preserves_existing_on_re
     assert_eq!(std::fs::read(&all).unwrap(), existing);
     let mut dialog = pdf(&path(&all), false);
     dialog.flags &= !flag::NO_INTERACT;
-    let mut c = client(vec![dialog, exit("Get ( LastError )")]);
-    let sender = c._keep_jobs.clone();
-    let responses = std::mem::replace(&mut c.events, mpsc::channel().1);
-    let cancel = std::thread::spawn(move || {
-        while let Ok(response) = responses.recv_timeout(std::time::Duration::from_secs(10)) {
-            if let worker::Reply::Script(ScriptEvent::Prompt {
-                id,
-                prompt: Prompt::Pdf(_),
-            }) = response.reply
-            {
-                sender
-                    .send(Job {
-                        epoch: 1,
-                        window: 1,
-                        ctx: Default::default(),
-                        request: Request::Answer {
-                            prompt: id,
-                            answer: Answer::Pdf(None),
-                        },
-                    })
-                    .unwrap();
-                return;
-            }
-        }
-        panic!("The PDF output dialog was not shown");
-    });
+    let mut c = client(vec![dialog.clone(), exit("Get ( LastError )")]);
+    let cancel = answer_pdf_dialog(&mut c, |_| None);
     c.run();
     cancel.join().unwrap();
     assert_eq!(c.result(), "1");
@@ -2114,6 +2090,60 @@ fn desktop_pdf_outputs_found_set_and_current_record_and_preserves_existing_on_re
         .events
         .iter()
         .any(|s| s.ends_with(":write")));
+    // The dialog's file is the native path chosen: a name that is not
+    // UTF-8 gets the report, and the file its lossy text names is kept.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let chosen = temporary
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"Bad\xff.pdf"));
+        let lossy = temporary.path().join("Bad\u{FFFD}.pdf");
+        std::fs::write(&chosen, b"chosen").unwrap();
+        std::fs::write(&lossy, b"sibling").unwrap();
+        let mut c = client(vec![dialog, exit("Get ( LastError )")]);
+        let path = chosen.clone();
+        let save = answer_pdf_dialog(&mut c, move |dialog| Some(PdfDialog { path, ..dialog }));
+        c.run();
+        save.join().unwrap();
+        assert_eq!(c.result(), "0");
+        assert!(std::fs::read(&chosen).unwrap().starts_with(b"%PDF-1.7"));
+        assert_eq!(std::fs::read(&lossy).unwrap(), b"sibling");
+        assert_eq!(std::fs::read(&all).unwrap(), existing);
+    }
+}
+
+/// Answers the PDF dialog the script shows: `save` gives what Save sends
+/// for the dialog shown, or `None` for Cancel.
+fn answer_pdf_dialog(
+    c: &mut Client,
+    save: impl FnOnce(PdfDialog) -> Option<PdfDialog> + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    let sender = c._keep_jobs.clone();
+    let responses = std::mem::replace(&mut c.events, mpsc::channel().1);
+    std::thread::spawn(move || {
+        while let Ok(response) = responses.recv_timeout(std::time::Duration::from_secs(10)) {
+            if let worker::Reply::Script(ScriptEvent::Prompt {
+                id,
+                prompt: Prompt::Pdf(dialog),
+            }) = response.reply
+            {
+                sender
+                    .send(Job {
+                        epoch: 1,
+                        window: 1,
+                        ctx: Default::default(),
+                        request: Request::Answer {
+                            prompt: id,
+                            answer: Answer::Pdf(save(dialog)),
+                        },
+                    })
+                    .unwrap();
+                return;
+            }
+        }
+        panic!("The PDF output dialog was not shown");
+    })
 }
 
 /// A restored step as a production solution stores it (script-steps.md

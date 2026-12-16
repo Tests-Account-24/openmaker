@@ -382,12 +382,12 @@ fn resolve(line: &str, documents: &Path) -> Result<Option<PathBuf>, ErrorCode> {
     Ok(Some(path))
 }
 
-/// A native absolute path with `.` and `..` resolved on its text; `None`
+/// A native absolute path with `.` and `..` resolved on its parts; `None`
 /// for a relative path, a NUL, `..` above the root, or (on Windows) a `:`
-/// in a name.
-fn native_absolute(text: &str) -> Option<PathBuf> {
-    let path = Path::new(text);
-    if text.contains('\0') || !path.is_absolute() {
+/// in a name. Names are kept as the system gives them, UTF-8 or not.
+fn native_absolute(path: impl AsRef<Path>) -> Option<PathBuf> {
+    let path = path.as_ref();
+    if path.as_os_str().as_encoded_bytes().contains(&0) || !path.is_absolute() {
         return None;
     }
     let mut out = PathBuf::new();
@@ -415,6 +415,16 @@ fn native_absolute(text: &str) -> Option<PathBuf> {
 /// otherwise): where a whole-file read, write or delete acts.
 pub(crate) fn native_target(text: &str) -> Result<PathBuf, ErrorCode> {
     native_absolute(text).ok_or(error(code::INVALID_PATH))
+}
+
+/// The file a save panel chose, as a native absolute path with `.` and
+/// `..` resolved as in a typed path (826 otherwise); a relative one is
+/// taken from the current directory, where the panel listed it. It is not
+/// made a FileMaker path, which is text: a name that is not UTF-8 would
+/// become U+FFFD there and name another file.
+pub(crate) fn chosen_file(path: &Path) -> Result<PathBuf, ErrorCode> {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    native_absolute(path).ok_or(error(code::INVALID_PATH))
 }
 
 /// The candidates of a path list in order: the usable paths, or the first
