@@ -720,6 +720,8 @@ pub(crate) enum Action {
     EditValueList(u64),
     /// Edit Value List's OK: save the list's values.
     SetValueListValues(om_data::value_lists::ValuesChange),
+    /// Explicit confirmation from the stopped close, including its target.
+    DiscardHiddenEdit(scripts::HiddenEdit),
     DismissAlert,
     /// Close the host administrator's message shown (`host_message`).
     DismissHostMessage,
@@ -4519,6 +4521,12 @@ impl OpenMakerApp {
             (None, Some(error)) => (error.clone(), Action::DismissAlert),
             (None, None) => return,
         };
+        let offer = self
+            .script
+            .discard_offer
+            .as_ref()
+            .filter(|(_, text)| self.forced_alert.is_none() && *text == message)
+            .map(|(target, _)| *target);
         let frame = egui::Frame::new()
             .fill(theme::DIALOG_BG)
             .stroke(egui::Stroke::new(1.0, theme::BORDER))
@@ -4529,7 +4537,7 @@ impl OpenMakerApp {
             .frame(frame)
             .backdrop_color(theme::SCRIM)
             .show(ctx, |ui| {
-                ui.set_width(260.0);
+                ui.set_width(if offer.is_some() { 300.0 } else { 260.0 });
                 ui.vertical_centered(|ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(52.0, 52.0), egui::Sense::hover());
                     ui.painter()
@@ -4566,9 +4574,7 @@ impl OpenMakerApp {
                             });
                         });
                     ui.add_space(14.0);
-                    let ok = widgets::dialog_button(ui, "OK", true, true);
-                    // Alerts are modal: only OK, Return or Escape dismiss
-                    // them, never a click outside. Only a new press: the
+                    // Return and Escape always keep the edit. Only a new press: the
                     // repeats of a key held since an earlier alert do not
                     // dismiss the next one too (#859).
                     let key = ui.input(|input| {
@@ -4584,7 +4590,30 @@ impl OpenMakerApp {
                             )
                         })
                     });
-                    if ok.clicked() || key {
+                    if let Some(target) = offer {
+                        ui.horizontal(|ui| {
+                            let discard = widgets::dialog_button(
+                                ui,
+                                "Discard Changes",
+                                false,
+                                !self.script.running,
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let keep =
+                                        widgets::dialog_button(ui, "Keep Changes", true, true);
+                                    if key || keep.clicked() {
+                                        actions.push(dismiss.clone());
+                                    } else if discard.clicked()
+                                        && !ui.input(|i| i.key_pressed(Key::Enter))
+                                    {
+                                        actions.push(Action::DiscardHiddenEdit(target));
+                                    }
+                                },
+                            );
+                        });
+                    } else if widgets::dialog_button(ui, "OK", true, true).clicked() || key {
                         actions.push(dismiss.clone());
                     }
                 });
@@ -5964,7 +5993,9 @@ impl OpenMakerApp {
                     self.request_page(ctx, key);
                 }
             }
+            Action::DiscardHiddenEdit(target) => self.discard_hidden_edit(ctx, target),
             Action::DismissAlert => {
+                self.script.discard_offer = None;
                 if self.waiting_alerts.front() == self.error.as_ref() {
                     self.waiting_alerts.pop_front();
                 }

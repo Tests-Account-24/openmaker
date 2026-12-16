@@ -652,9 +652,14 @@ and OnWindowTransaction, as FileMaker Server's engine answered them
   step starts a separate close and can run the close triggers again.
   This safeguard is unmeasured in FileMaker Pro
   ([#1908](https://github.com/OpenMaker-Dev/openmaker/issues/1908)).
-  If the record is unreachable (for example, a script deleted it), the
-  user cannot close the window or quit while the edit remains. There is
-  no separate discard command
+  If the record is unreachable, choose **Discard Changes** in the close
+  alert to revert just that record's edit. This also removes an unsaved
+  new record. **Keep Changes** is the default (Return or Escape). Neither
+  choice resumes the close. Try closing again after the discard succeeds.
+  While a script runs or pauses, or a save or recovery needs attention,
+  finish that work first. A changed edit needs fresh confirmation and a
+  refused discard keeps the edit. This is an OpenMaker safeguard,
+  unmeasured in FileMaker Pro
   ([#1907](https://github.com/OpenMaker-Dev/openmaker/issues/1907)).
 - The Close Window script step returns error 3 if the desktop left a
   hidden edit out of the script's copy of the target window or any of

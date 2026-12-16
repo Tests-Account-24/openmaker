@@ -184,6 +184,15 @@ pub(super) struct PausedScript {
     pub allow_abort: bool,
 }
 
+/// A close can reach a background window. Confirmation must still refer
+/// to the same edit when the user responds and when the worker replies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HiddenEdit {
+    file: u64,
+    window: u32,
+    key: (u32, i64, u64),
+}
+
 /// The window's script state.
 #[derive(Default)]
 pub(super) struct ScriptUi {
@@ -222,6 +231,8 @@ pub(super) struct ScriptUi {
     /// The window whose record the worker saves or reverts for the user
     /// (`Start::Commit`, `Start::Revert`) until the job ends.
     saving: Option<u32>,
+    pub(super) discard_offer: Option<(HiddenEdit, String)>,
+    discarding: Option<HiddenEdit>,
     saving_record: Option<(u32, i64)>,
     /// Exit Application asked to quit: when its script has ended, every
     /// window of the file closes as Quit closes them.
@@ -259,6 +270,7 @@ fn described(start: &Start) -> String {
         Start::Idle => "Idle".into(),
         Start::Callback { .. } => "Callback".into(),
         Start::Commit => "Commit".into(),
+        Start::DiscardHidden { .. } => "Discard Hidden Edit".into(),
         Start::Revert => "Revert".into(),
         Start::WebViewer { .. } => "WebViewer".into(),
     }
@@ -1270,15 +1282,7 @@ impl OpenMakerApp {
                 window.record = Some(*record);
                 window.uncommitted = open.clone();
                 window.omitted_edit = None;
-                window.drafts = self
-                    .w
-                    .document
-                    .drafts()
-                    .remove(&(*layout, *record))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|d| (d.name, (!d.value.is_empty()).then_some(d.value)))
-                    .collect();
+                window.drafts = self.record_drafts(*layout, *record);
             }
         }
         window.placement = Some(self.placement(ctx));
@@ -1646,7 +1650,116 @@ impl OpenMakerApp {
         Some(Start::WindowTransaction { script, parameter })
     }
 
+    fn record_drafts(&self, layout: u32, record: i64) -> om_data::FieldChanges {
+        self.w
+            .document
+            .drafts()
+            .remove(&(layout, record))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| (d.name, (!d.value.is_empty()).then_some(d.value)))
+            .collect()
+    }
+
+    fn pending_edit(&self) -> Option<HiddenEdit> {
+        let &(layout, record, _) = self.w.uncommitted.as_ref()?;
+        Some(HiddenEdit {
+            file: self.w.file_id,
+            window: self.w.id,
+            key: (layout, record, self.w.script_edit_revision),
+        })
+    }
+
+    fn can_discard_hidden(&self) -> bool {
+        self.w.session.is_some()
+            && self.w.connection_lost.is_none()
+            && self.w.unsettled.is_none()
+            && self.w.unrecreated.is_none()
+            && !self.recovery_holds()
+            && !self.w.document.pending
+            && !self.w.document.preparing_edit()
+            && !self.worker_stopped
+            && !self.script.running
+            && self.script_edits().is_none()
+    }
+
+    pub(super) fn discard_hidden_edit(&mut self, ctx: &egui::Context, target: HiddenEdit) {
+        if !self
+            .script
+            .discard_offer
+            .take()
+            .is_some_and(|(edit, text)| edit == target && self.error.as_ref() == Some(&text))
+        {
+            return;
+        }
+        self.error = None;
+        self.with_window(target.window, |app| {
+            if app.pending_edit() != Some(target) || !app.can_discard_hidden() {
+                app.error = Some("The window changed. Check your edits and try again.".into());
+                return;
+            }
+            let Some((layout, record, open)) = &app.w.uncommitted else {
+                return;
+            };
+            let start = Start::DiscardHidden {
+                key: target.key,
+                open: Box::new(open.clone()),
+                drafts: app.record_drafts(*layout, *record),
+            };
+            app.script.discarding = Some(target);
+            app.save_on_worker(ctx, start);
+        });
+    }
+
+    fn hidden_edit_discarded(&mut self, ctx: &egui::Context, key: (u32, i64, u64)) {
+        let Some(target) = self.script.discarding else {
+            return;
+        };
+        if key != target.key
+            || self.pending_edit() != Some(target)
+            || self.w.connection_lost.is_some()
+        {
+            return;
+        }
+        let (layout, record, revision) = key;
+        let Some((_, _, open)) = self.w.uncommitted.take() else {
+            return;
+        };
+        self.w.script_edit_revision = revision.wrapping_add(1);
+        self.w.document.clear_record(layout, record);
+        self.w
+            .document
+            .retain_related(|f| (f.layout, f.parent) != (u64::from(layout), record));
+        self.recovered_record_saved(ctx, layout, record);
+        self.w.calcs.forget_results();
+        // Only removing a new record can change the visible found set.
+        if open.new && !open.saved {
+            let page = self.w.session.as_mut().and_then(|s| s.refresh());
+            self.request_page(ctx, page);
+        }
+    }
+
+    fn finish_hidden_discard(&mut self) {
+        if let Some(target) = self.script.discarding.take() {
+            self.with_window(target.window, |app| {
+                app.w.document.pending = false;
+                app.w.in_flight = None;
+            });
+        }
+    }
+
     pub(super) fn unsaved_record_message(
+        &self,
+        doc: &super::windows::Doc,
+        layout: u64,
+        record: i64,
+    ) -> String {
+        let mut text = self.unsaved_record_location(doc, layout, record);
+        text.push_str(" Save or revert the changes on that record before continuing.");
+        text
+    }
+
+    fn unsaved_record_location(
         &self,
         doc: &super::windows::Doc,
         layout: u64,
@@ -1663,14 +1776,11 @@ impl OpenMakerApp {
                 |l| format!("layout “{}”", l.name),
             );
         let show = if doc.hidden {
-            "Choose Window > Show Window to display it. "
+            " Choose Window > Show Window to display it."
         } else {
             ""
         };
-        format!(
-            "Window “{window}” has unsaved changes on {layout} (record ID {record}). \
-             {show}Save or revert the changes on that record before continuing."
-        )
+        format!("Window “{window}” has unsaved changes on {layout} (record ID {record}).{show}")
     }
 
     fn check_peer_close(&self, file: u64, mut edits: CloseFileEdits) -> Result<(), String> {
@@ -1750,13 +1860,26 @@ impl OpenMakerApp {
         if !closing(action) || self.w.connection_lost.is_some() {
             return false;
         }
-        let Some((layout, record, _)) = &self.w.uncommitted else {
+        let Some((layout, record, open)) = &self.w.uncommitted else {
             return false;
         };
         if self.script_edits().is_some() {
             return false;
         }
-        self.error = Some(self.unsaved_record_message(&self.w, (*layout).into(), *record));
+        let offer = self.pending_edit().filter(|_| self.can_discard_hidden());
+        let text = if offer.is_some() {
+            let location = self.unsaved_record_location(&self.w, (*layout).into(), *record);
+            let choice = if open.new && !open.saved {
+                "Discard Changes will permanently remove this unsaved new record."
+            } else {
+                "Return to that record to save your changes, or discard them permanently."
+            };
+            format!("{location}\n\n{choice} The window will stay open.")
+        } else {
+            self.unsaved_record_message(&self.w, (*layout).into(), *record)
+        };
+        self.script.discard_offer = offer.map(|target| (target, text.clone()));
+        self.error = Some(text);
         // A standalone Close Window has no close id to invalidate. A trigger
         // can still hold it or have returned it for the end of the job.
         // Neither it nor a layout reply may revive the refused close.
@@ -2419,6 +2542,7 @@ impl OpenMakerApp {
                 self.script.running = true;
                 self.script.paused = None;
             }
+            ScriptEvent::HiddenEditDiscarded(key) => self.hidden_edit_discarded(ctx, key),
             ScriptEvent::Window(update) => self.apply_window(ctx, *update),
             ScriptEvent::SaveRefused {
                 layout,
@@ -2598,7 +2722,12 @@ impl OpenMakerApp {
                     }
                 }
                 self.w.globals = *globals;
-                self.apply_window(ctx, *window);
+                if self.script.discarding.is_some() {
+                    // The visible snapshot did not participate in the revert.
+                    self.finish_hidden_discard();
+                } else {
+                    self.apply_window(ctx, *window);
+                }
                 self.script.entered_during_exit = None;
                 // The field being left can run an exit script first.
                 // Its completion does not end the new portal editor's
@@ -2715,6 +2844,7 @@ impl OpenMakerApp {
                 self.script.paused = None;
                 self.script.prompt = None;
                 self.error = Some(message);
+                self.finish_hidden_discard();
                 // As at Finished: a save the worker was making for the user
                 // ended (failed, the window keeping its edits), and the jobs
                 // waiting behind the script run now.
@@ -2980,6 +3110,8 @@ impl OpenMakerApp {
     /// the file) would go on without the save it was to make first, and
     /// discard the record's edits the banner keeps.
     pub(super) fn stop_scripts(&mut self) {
+        self.script.discard_offer = None;
+        self.script.discarding = None;
         self.w.timer = None;
         self.script.queued.clear();
         self.script.entered_during_exit = None;
@@ -5127,6 +5259,53 @@ mod queued_window_tests {
             loaded(&mut app);
             assert_eq!(app.script.started, ["Commit"], "quiet: {quiet}");
         }
+    }
+
+    #[test]
+    fn discarding_an_unreachable_edit_requires_confirmation_for_that_edit() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::two_record_windows();
+        let mut open = Uncommitted::default();
+        open.cells.insert(1, Some("pending".into()));
+        app.w.uncommitted = Some((1, 17, open));
+        app.w
+            .document
+            .put_draft(1, 1, "Name", "Ada".into(), "keep".into());
+        app.w
+            .document
+            .put_draft(1, 17, "Name", "old".into(), "pending".into());
+
+        let confirm = |app: &mut OpenMakerApp| {
+            let target = app.script.discard_offer.as_ref().unwrap().0;
+            app.apply(&ctx, Action::DiscardHiddenEdit(target));
+        };
+        app.apply(&ctx, Action::CloseWindow);
+        app.apply(&ctx, Action::DismissAlert);
+        assert_eq!(app.w.uncommitted.as_ref().unwrap().1, 17);
+
+        // A different edit on the same record superseded the offer.
+        app.apply(&ctx, Action::CloseWindow);
+        app.w.script_edit_revision += 1;
+        confirm(&mut app);
+        assert!(app.script.started.is_empty());
+        assert_eq!(app.w.uncommitted.as_ref().unwrap().1, 17);
+        app.apply(&ctx, Action::DismissAlert);
+
+        app.apply(&ctx, Action::CloseWindow);
+        confirm(&mut app);
+        assert!(app.w.document.pending && app.w.uncommitted.is_some());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.script.running {
+            assert!(Instant::now() < deadline, "discard did not finish");
+            app.poll_worker(&ctx);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!app.w.document.pending && app.w.uncommitted.is_none());
+        let drafts = app.w.document.drafts();
+        assert!(!drafts.contains_key(&(1, 17)));
+        assert_eq!(drafts[&(1, 1)][0].value, "keep");
+        assert_eq!(app.window_ids(), [1, 2]);
+        assert!(app.closing.is_none());
     }
 
     #[test]
