@@ -6219,13 +6219,15 @@ fn page_number_symbols_print_each_pages_number() {
         ("Page {{PageNumber}}", false),
         ("Printed {{CurrentDate}}", true),
         ("Total <<$$total>>", true),
+        ("Due <<ƒ:Get ( CurrentDate ) + 30>>", true),
     ] {
         formatted.objects.objects[1].text = Some(text.into());
         assert_eq!(
             render(&formatted).err(),
             refused.then(|| {
-                "Report object 2 formats numbers, dates or times and holds a merge variable \
-                 or layout symbol; whether FileMaker formats them is unmeasured"
+                "Report object 2 formats numbers, dates or times and holds a merge variable, \
+                 layout symbol or layout calculation; whether FileMaker formats them is \
+                 unmeasured"
                     .to_owned()
             }),
             "{text}"
