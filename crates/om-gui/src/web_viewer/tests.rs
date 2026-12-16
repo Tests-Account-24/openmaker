@@ -29,6 +29,8 @@ fn number(parent: NativeParent) -> u64 {
         NativeParent::X11(window) => window,
         #[cfg(all(feature = "web-viewer", target_os = "macos"))]
         NativeParent::AppKit(number) => number.unsigned_abs() as u64,
+        #[cfg(all(feature = "web-viewer", windows))]
+        NativeParent::Win32(hwnd) => hwnd as u64,
         #[cfg(all(feature = "web-viewer", target_os = "linux"))]
         NativeParent::Composited => 0,
     }

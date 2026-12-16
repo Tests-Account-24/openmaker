@@ -3,7 +3,7 @@
 //! window system delivers: WebKitGTK under an X server, with its GTK thread
 //! and real X11 input (XTest), or WKWebView on macOS, with mouse events
 //! posted to the window (they reach the page as a click does, without
-//! moving the pointer).
+//! moving the pointer), or WebView2 on Windows with UI Automation.
 //!
 //! - The layout's web viewer is decoded from native wire bytes (an external
 //!   object of type `WEBV` with "Allow interaction" and "Allow JavaScript to
@@ -40,7 +40,7 @@
 //! `tools/xvfb-run.sh cargo test -p om-gui --features web-viewer --test
 //! web_viewer_native` on Linux, skipped without a display;
 //! `cargo test -p om-gui --features web-viewer --test web_viewer_native` on
-//! macOS, which opens a window.
+//! macOS and Windows, which open a window.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -934,8 +934,84 @@ mod native {
     }
 }
 
-/// Elsewhere there is no native backend to test.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+mod native {
+    use super::Child;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    pub type Parent = u64;
+    pub const IN_PIXELS: bool = true;
+    pub struct Native;
+
+    impl Native {
+        pub fn start() -> Option<Self> {
+            Some(Self)
+        }
+
+        pub fn parent(frame: &eframe::Frame) -> Parent {
+            let RawWindowHandle::Win32(hwnd) = frame.window_handle().unwrap().as_raw() else {
+                panic!("expected Win32");
+            };
+            hwnd.hwnd.get() as u64
+        }
+
+        pub fn children(&self, parent: Parent) -> Vec<Child> {
+            let mut children = Vec::new();
+            winsafe::EnumThreadWindows(winsafe::GetCurrentThreadId(), |w| {
+                if w.ptr() as u64 == parent {
+                    w.EnumChildWindows(|child| {
+                        if child.GetClassName().as_deref() == Ok("WRY_WEBVIEW") {
+                            let r = w.ScreenToClientRc(child.GetWindowRect().unwrap()).unwrap();
+                            children.push((
+                                child.ptr() as u64,
+                                r.left,
+                                r.top,
+                                (r.right - r.left) as u32,
+                                (r.bottom - r.top) as u32,
+                                child.IsWindowVisible(),
+                            ));
+                        }
+                        true
+                    });
+                }
+                true
+            })
+            .unwrap();
+            children
+        }
+
+        pub fn shot(&self, _: Parent, _: &str) {}
+
+        pub fn click(&self, _: Parent, child: u64, _: i16, _: i16) {
+            // Invoke the test page's button through Windows accessibility
+            // from another process, leaving the event loop free to answer.
+            use std::os::windows::process::CommandExt;
+            let script = r#"
+                Add-Type -AssemblyName UIAutomationClient
+                $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new(CHILD))
+                $condition = New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::NameProperty, 'Send')
+                $button = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+                $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            "#.replace("CHILD", &child.to_string());
+            std::thread::spawn(move || {
+                let status = std::process::Command::new("powershell.exe")
+                    .creation_flags(0x0800_0000)
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                    .status();
+                if !status.is_ok_and(|s| s.success()) {
+                    super::fail("could not invoke Send on the WebView2 page".into());
+                }
+            });
+        }
+
+        pub fn web_processes() -> Option<usize> {
+            None
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod native {
     use super::Child;
 
